@@ -666,8 +666,13 @@ pub(in crate::native_bridge) fn media_add_text_track_callback<'s>(
     };
     let media = args.this();
     let manual = manual_text_track_array(scope, media);
-    let index = manual.length();
-    let _ = manual.set_index(scope, index, track.into());
+    // Adding a manual track must not invoke an inherited numeric setter.
+    let Some(index) = crate::util::v8_string(scope, &manual.length().to_string()) else {
+        return;
+    };
+    if manual.create_data_property(scope, index.into(), track.into()) != Some(true) {
+        return;
+    }
     if let Some(list) = get_private_value(scope, media, TEXT_TRACKS_CACHE_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {

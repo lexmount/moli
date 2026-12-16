@@ -1504,6 +1504,34 @@ async fn slotted_media_state_invalidates_shadow_stylesheet_source() {
 }
 
 #[test]
+fn manual_text_tracks_ignore_inherited_array_setters() {
+    let mut vm =
+        new_storage_html_test_vm("https://manual-text-tracks-ignore-inherited-array-setters.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const video = document.createElement('video');
+          const first = video.addTextTrack('metadata', 'first');
+          const list = video.textTracks;
+          let calls = 0, second;
+          Object.defineProperty(Array.prototype, '1', {
+            configurable: true,
+            set() { calls++; }
+          });
+          try { second = video.addTextTrack('captions', 'second'); }
+          finally { delete Array.prototype[1]; }
+          const third = video.addTextTrack('subtitles', 'third');
+          return calls === 0 && list === video.textTracks && list.length === 3 &&
+              list[0] === first && list[1] === second && list[2] === third;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn media_text_track_surface_exposes_reflected_tracks_and_lists() {
     let mut vm = new_storage_test_vm("https://media-text-track-surface.test/");
 
