@@ -3005,6 +3005,55 @@ async fn viewport_cut_round_trips_text_between_images_and_respects_custom_writes
 }
 
 #[tokio::test]
+async fn viewport_cut_keeps_an_image_containing_a_range_endpoint() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction as Action};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<div id=box contenteditable></div>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    for (index, (html, selection)) in [
+        ("abc<img>", "box.firstChild, 0, box.lastChild, 0"),
+        ("<img>abc", "box.lastChild, 3, box.firstChild, 0"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        page.evaluate_runtime_expression_async(&format!(
+            "box.innerHTML = '{html}'; box.focus(); getSelection().setBaseAndExtent({selection})"
+        ))
+        .await?;
+        let editor = page.viewport_editor().await?.context("editing host")?;
+        let (reply, text) = tokio::sync::oneshot::channel();
+        let result = page
+            .edit_viewport(RendererViewportEdit {
+                document,
+                target: editor.target,
+                revision: editor.revision,
+                sequence: index as u64 + 1,
+                previous: None,
+                action: Action::Cut { reply },
+            })
+            .await?;
+        assert!(result.applied, "{html}");
+        assert_eq!(text.await?.as_deref(), Some("abc"));
+        assert_eq!(
+            page.evaluate_runtime_expression_async("box.innerHTML")
+                .await?["value"],
+            "<img>"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_ime_replaces_a_selection_across_contenteditable_nodes() -> Result<()> {
     use moli_core::{RendererViewportEdit, RendererViewportEditAction};
 
