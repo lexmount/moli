@@ -126,6 +126,9 @@ impl StylesheetElementRead {
     pub fn from_dom(dom: &NativeDom, node_id: NativeNodeId) -> Option<Self> {
         let node = dom.node(node_id)?;
         let element = node.as_element()?;
+        if element.is_declarative_css_module() {
+            return None;
+        }
         let parser_blocking_eligible = if element.is_html_element("link") {
             element.link_created_by_parser()
         } else {

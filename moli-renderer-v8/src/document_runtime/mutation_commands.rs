@@ -2409,6 +2409,7 @@ impl DocumentRuntime {
             .iter()
             .map(|change| {
                 let owner = change.owner();
+                self.process_declarative_css_module(scope, host_ptr, owner);
                 (
                     owner,
                     self.capture_connected_style_request_source(

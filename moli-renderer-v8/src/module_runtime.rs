@@ -454,6 +454,16 @@ impl ModuleOwnerState {
             .register_import_map(source, base_url)
     }
 
+    pub(crate) fn register_inline_module(
+        &mut self,
+        specifier: &str,
+        url: &str,
+        base_url: &Url,
+    ) -> bool {
+        self.import_map_registry
+            .register_inline_module(specifier, url, base_url)
+    }
+
     pub(crate) fn resolve_module_specifier(
         &mut self,
         specifier: &str,

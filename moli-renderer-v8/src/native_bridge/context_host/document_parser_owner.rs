@@ -244,6 +244,7 @@ impl ParserMutationEffectConsumer for ContextDocumentParserOwner<'_, '_, '_> {
                 {
                     checked_inline_styles.push(owner);
                     runtime.apply_inline_style_element_csp_check(self.scope, host_ptr, owner);
+                    runtime.process_declarative_css_module(self.scope, host_ptr, owner);
                 }
             }
 

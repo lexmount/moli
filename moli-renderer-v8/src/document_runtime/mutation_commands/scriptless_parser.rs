@@ -45,6 +45,7 @@ impl DocumentRuntime {
                 .is_some_and(|element| {
                     element.namespace() != "http://www.w3.org/1999/xhtml"
                         || element.is_image_resource_element()
+                        || element.is_declarative_css_module()
                         || matches!(
                             element.local_name(),
                             "iframe"
@@ -141,6 +142,11 @@ impl DocumentRuntime {
         self.queue_devtools_dom_mutations(facts);
         let changes = effects.stylesheet_owners().changes();
         if !changes.is_empty() {
+            // Module styles activate a Window above. Ordinary styles still
+            // acquire their permanent kind before a later script can edit them.
+            for change in changes {
+                self.begin_style_module_registration(change.owner());
+            }
             let prime =
                 self.prime_stylesheet_owner_runtime_changes(host_ptr, changes, &HashMap::new());
             self.pending_connected_style_load_prime_result.extend(prime);
