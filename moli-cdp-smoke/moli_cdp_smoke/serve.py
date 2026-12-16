@@ -98,12 +98,14 @@ async def start_moli_serve(
     layout: bool = True,
     extra_args: tuple[str, ...] = (),
     env_overrides: dict[str, str | None] | None = None,
+    command_prefix: tuple[str, ...] = (),
 ) -> BrowserProcess:
     if os.environ.get(BROWSER_ENV) == "chromium":
         raise RuntimeError("a Chromium smoke worker must not launch Moli")
     binary = moli_binary()
     data_dir = tempfile.mkdtemp(prefix="moli-cdp-smoke-cache-")
     command = [
+        *command_prefix,
         str(binary),
         "serve",
         "--debugger",
@@ -117,7 +119,9 @@ async def start_moli_serve(
     ]
     if layout:
         command.append("--layout")
-    command.extend(("--http-cache-dir", data_dir, *extra_args))
+    if "--profile-dir" not in extra_args:
+        command.extend(("--http-cache-dir", data_dir))
+    command.extend(extra_args)
     env = clear_proxy_env(os.environ)
     for key, value in (env_overrides or {}).items():
         if value is None:
