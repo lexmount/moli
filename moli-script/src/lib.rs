@@ -11,6 +11,7 @@ mod scheduling;
 pub use classify::{
     classify_script_element, classify_script_kind, classify_script_mode,
     classify_script_preparation, html_script_element_supports_type,
+    script_fetch_is_render_blocking,
 };
 pub use nonce::script_element_nonce_is_nonceable;
 pub use scheduling::{
@@ -295,6 +296,37 @@ mod tests {
                 });
 
             assert_eq!(classification.disposition, expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod render_blocking_tests {
+    use super::script_fetch_is_render_blocking as blocking;
+    use moli_page_types::{ScriptKind::*, ScriptSourceKind::*};
+
+    #[test]
+    fn only_a_synchronous_parser_classic_is_implicitly_blocking() {
+        assert!(blocking(Classic, External, true, false, None, true));
+        assert!(!blocking(Classic, External, true, true, None, true));
+        assert!(!blocking(Classic, External, false, false, None, true));
+        assert!(!blocking(Module, External, true, false, None, true));
+        assert!(!blocking(Classic, External, true, false, None, false));
+    }
+
+    #[test]
+    fn explicit_render_tokens_respect_document_and_source_kind() {
+        let tokens = Some("other\tReNdEr\nunused");
+        assert!(blocking(Module, External, false, true, tokens, true));
+        assert!(blocking(Classic, External, false, true, tokens, true));
+        assert!(!blocking(Module, External, false, true, tokens, false));
+        assert!(blocking(Module, Inline, false, true, tokens, false));
+        assert!(!blocking(Classic, Inline, true, false, tokens, true));
+        for kind in [ImportMap, DataBlock] {
+            assert!(!blocking(kind, External, true, false, tokens, true));
+        }
+        for token in ["renderer", "pre-render", "render,other", ""] {
+            assert!(!blocking(Module, Inline, false, false, Some(token), true));
         }
     }
 }
