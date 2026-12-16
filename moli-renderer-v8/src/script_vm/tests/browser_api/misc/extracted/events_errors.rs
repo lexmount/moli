@@ -875,22 +875,45 @@ fn location_protocol_setter_rejects_invalid_schemes_without_navigation() {
     );
 }
 
+fn assert_unchanged_protocol_navigation(base: &str, scheme: &str) {
+    for (fragment, same_document) in [("", false), ("#", true), ("#frag", true)] {
+        let original = format!("{base}{fragment}");
+        let mut vm = new_storage_test_vm(&original);
+        let result = vm
+            .eval(&format!(
+                r#"
+                const events = [];
+                navigation.onnavigate = e =>
+                  events.push([e.navigationType, e.destination.sameDocument, e.hashChange]);
+                location.protocol = {};
+                JSON.stringify([location.href, events])
+                "#,
+                serde_json::to_string(scheme).unwrap()
+            ))
+            .expect("protocol assignment should still navigate");
+        let actual: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(actual[0], original);
+        let events = actual[1].as_array().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0][1], same_document);
+        assert_eq!(events[0][2], false);
+        if same_document {
+            assert_eq!(events[0][0], "replace");
+        }
+        let pending = vm.take_pending_location_navigation_with_seed();
+        assert_eq!(
+            pending.as_ref().map(|request| request.url.as_str()),
+            (!same_document).then_some(original.as_str()),
+            "{original} -> {scheme}"
+        );
+    }
+}
+
 #[test]
 fn location_protocol_setter_uses_scheme_state_override_navigation_rules() {
-    let original = "http://example.com/path?x=1#frag";
-    let mut same_vm = new_storage_test_vm(original);
-    same_vm
-        .eval(r#"location.protocol = "ht\ntp:gunk"; "queued""#)
-        .expect("same Location protocol probe should evaluate");
-    assert_eq!(
-        same_vm
-            .take_pending_location_navigation_with_seed()
-            .expect("same protocol assignment should still navigate")
-            .url
-            .as_str(),
-        original
-    );
+    assert_unchanged_protocol_navigation("http://example.com/path?x=1", "ht\ntp:gunk");
 
+    let original = "http://example.com/path?x=1#frag";
     let mut changed_vm = new_storage_test_vm(original);
     changed_vm
         .eval(r#"location.protocol = "https::::"; "queued""#)
@@ -908,27 +931,16 @@ fn location_protocol_setter_uses_scheme_state_override_navigation_rules() {
 #[test]
 fn location_protocol_setter_navigates_after_rejected_scheme_changes() {
     for (original, scheme) in [
-        ("http://example.com/path?x=1#frag", "data"),
-        ("http://example.com/path?x=1#frag", "x"),
-        ("http://example.com/path?x=1#frag", "http+x"),
-        ("https://example.com/path?x=1#frag", "data:gunk"),
-        ("http://example.com:8080/path?x=1#frag", "file"),
-        ("https://example.com:8443/path?x=1#frag", "file"),
-        ("http://user@example.com/path?x=1#frag", "file"),
-        ("http://:password@example.com/path?x=1#frag", "file"),
+        ("http://example.com/path?x=1", "data"),
+        ("http://example.com/path?x=1", "x"),
+        ("http://example.com/path?x=1", "http+x"),
+        ("https://example.com/path?x=1", "data:gunk"),
+        ("http://example.com:8080/path?x=1", "file"),
+        ("https://example.com:8443/path?x=1", "file"),
+        ("http://user@example.com/path?x=1", "file"),
+        ("http://:password@example.com/path?x=1", "file"),
     ] {
-        let mut vm = new_storage_test_vm(original);
-        let result = vm
-            .eval(&format!(
-                "location.protocol = {}; location.href",
-                serde_json::to_string(scheme).unwrap()
-            ))
-            .expect("incompatible scheme assignment should not throw");
-        assert_eq!(result, original, "{original} -> {scheme}");
-        let navigation = vm
-            .take_pending_location_navigation_with_seed()
-            .unwrap_or_else(|| panic!("{original} -> {scheme} must still navigate"));
-        assert_eq!(navigation.url.as_str(), original);
+        assert_unchanged_protocol_navigation(original, scheme);
     }
 }
 
