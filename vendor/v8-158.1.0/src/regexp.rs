@@ -72,12 +72,8 @@ impl RegExp {
   /// of backtracks done in one [`exec`] call hits the limit, a match failure is
   /// immediately returned.
   ///
-  /// # Panics
-  ///
-  /// Panics if `backtrack_limit` is zero, which V8 reserves to mean "no
-  /// limit", or if it exceeds [`max_backtrack_limit()`]. V8 itself responds to
-  /// both by aborting the process even in release builds, so these are checked
-  /// here to fail with a usable message instead.
+  /// Returns `None` for zero (V8's unlimited sentinel) or values above
+  /// [`max_backtrack_limit()`], before entering V8.
   ///
   /// [`new`]: RegExp::new
   /// [`exec`]: RegExp::exec
@@ -89,16 +85,9 @@ impl RegExp {
     flags: RegExpCreationFlags,
     backtrack_limit: u32,
   ) -> Option<Local<'s, RegExp>> {
-    assert!(
-      backtrack_limit != 0,
-      "backtrack_limit must not be zero; zero is V8's \"no limit\" sentinel, \
-       use RegExp::new() instead"
-    );
-    let max = Self::max_backtrack_limit();
-    assert!(
-      backtrack_limit <= max,
-      "backtrack_limit {backtrack_limit} exceeds the maximum of {max}"
-    );
+    if backtrack_limit == 0 || backtrack_limit > Self::max_backtrack_limit() {
+      return None;
+    }
     unsafe {
       scope.cast_local(|sd| {
         v8__RegExp__NewWithBacktrackLimit(
