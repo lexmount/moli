@@ -236,7 +236,7 @@ pub(in crate::native_bridge) fn fieldset_disabled_setter_function<'s>(
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .is_some_and(|element| element.has_attribute("disabled"))
+        .is_some_and(|element| element.has_attribute_ns("", "disabled"))
         && runtime
             .active_element_handle()
             .is_some_and(|active| node_contains(runtime, handle, active))
