@@ -674,7 +674,7 @@ impl PageScriptHost {
             );
             state.discard_full_screen_paint();
             for (document, member) in state.latest_layout.members() {
-                self.accept_image_layout(document, member.tree.principal_box_sources());
+                self.accept_image_layout(document, &member.tree);
             }
         }
         self.finish_layout_geometry_publication(document, viewport, Some(metrics), true);
@@ -1263,9 +1263,31 @@ impl PageScriptHost {
         if geometry.is_empty() {
             return Ok(());
         }
-        self.document_layout_state
-            .borrow_mut()
-            .append_svg_geometry(document, root, geometry)
+        self.append_screen_svg_geometry(document, root, geometry)
+    }
+
+    pub(super) fn append_screen_svg_geometry(
+        &self,
+        document: DomHandle,
+        root: DomHandle,
+        scenes: crate::layout_renderer::SvgGeometry,
+    ) -> Result<(), LayoutError> {
+        // A geometry query or retained paint may solve foreignObject CSS
+        // after the outer layout was published. Quad-only updates add no boxes.
+        let adds_css = scenes.iter().any(|scene| {
+            scene
+                .result
+                .as_ref()
+                .is_some_and(|input| !input.embedded.is_empty())
+        });
+        let mut state = self.document_layout_state.borrow_mut();
+        state
+            .latest_layout
+            .append_svg_geometry(document, root, scenes)?;
+        if adds_css && let Some(tree) = state.latest_layout(document) {
+            self.accept_image_layout(document, tree);
+        }
+        Ok(())
     }
 
     pub(crate) fn prepare_svg_point(

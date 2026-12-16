@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Weak},
 };
 
@@ -47,6 +47,8 @@ enum ImageResourceState {
 
 struct ImageLayoutBinding {
     document: DomHandle,
+    // Embedded CSS is laid out separately from the outer SVG viewport.
+    svg_root: Option<DomHandle>,
     // A binding owns display content, never the request (which would keep
     // its URL in the Document's list of available images).
     displayed: Option<LayoutImage>,
@@ -458,6 +460,30 @@ impl ImageResourceStore {
         self.slots.get(&element)?.layout_image()
     }
 
+    /// SVG caches its own paint, including images from embedded CSS. Only
+    /// compare identity here: a strong reference would pin the old decode
+    /// across the owner's budget check.
+    pub(super) fn svg_paint_source(
+        &self,
+        element: DomHandle,
+        svg_image: bool,
+    ) -> Weak<DecodedImage> {
+        if !svg_image
+            && !self
+                .bindings
+                .borrow()
+                .get(&element)
+                .is_some_and(|binding| binding.svg_root.is_some())
+        {
+            return Weak::new();
+        }
+        self.layout_image(element)
+            .and_then(|image| image.decoded)
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
+    }
+
     pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<LayoutImageResource> {
         let image = self.layout_image(element)?;
         Some(layout_image(
@@ -607,22 +633,35 @@ impl ImageResourceStore {
         }
     }
 
-    /// The complete set of principal boxes for one accepted screen layout,
-    /// including retained subtrees. Transient projections never call this.
-    pub(super) fn accept_layout(
+    /// Reconcile only the trees covered by this accepted screen pass. A
+    /// measured SVG viewport can still be waiting for its embedded CSS solve.
+    pub(in crate::native_bridge::context_host) fn accept_layout(
         &self,
         document: DomHandle,
-        sources: impl Iterator<Item = DomHandle>,
+        sources: impl Iterator<Item = (DomHandle, Option<DomHandle>)>,
+        deferred_svg: impl Fn(DomHandle) -> bool,
     ) {
+        let mut current: HashMap<_, _> = sources.collect();
         let mut bindings = self.bindings.borrow_mut();
-        let mut missing: HashSet<_> = bindings
-            .iter()
-            .filter_map(|(&element, binding)| (binding.document == document).then_some(element))
-            .collect();
-        for element in sources {
-            if missing.remove(&element) {
-                continue;
+        let mut removed_display = false;
+        bindings.retain(|element, binding| {
+            if binding.document != document {
+                return true;
             }
+            if let Some(root) = current.remove(element) {
+                binding.svg_root = root;
+                return true;
+            }
+            if binding.svg_root.is_some_and(&deferred_svg) {
+                return true;
+            }
+            removed_display |= binding.displayed.is_some();
+            false
+        });
+        if removed_display {
+            self.visual_generation.bump();
+        }
+        for (element, svg_root) in current {
             let displayed = self
                 .slots
                 .get(&element)
@@ -632,17 +671,10 @@ impl ImageResourceStore {
                 element,
                 ImageLayoutBinding {
                     document,
+                    svg_root,
                     displayed,
                 },
             );
-        }
-        for element in missing {
-            if bindings
-                .remove(&element)
-                .is_some_and(|binding| binding.displayed.is_some())
-            {
-                self.visual_generation.bump();
-            }
         }
     }
 
@@ -827,7 +859,11 @@ mod tests {
             assert_eq!(store.intrinsic_dimensions(first.element), Some((0.5, 0.5)));
             assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
         };
-        store.accept_layout(first.document_handle, std::iter::once(first.element));
+        store.accept_layout(
+            first.document_handle,
+            std::iter::once((first.element, None)),
+            |_| false,
+        );
         check_display(&store);
         let shared = store
             .ready_by_request

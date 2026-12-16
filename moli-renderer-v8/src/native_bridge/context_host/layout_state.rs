@@ -2,9 +2,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[cfg(feature = "devtools")]
 use moli_layout::RetainedLayoutWorld;
-use moli_layout::{
-    DocumentLayoutServices, FrozenLayoutTree, LayoutError, LayoutPoint, LayoutViewport,
-};
+use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, LayoutPoint, LayoutViewport};
 
 use super::layout_snapshot::LatestLayoutTreeCache;
 #[cfg(feature = "devtools")]
@@ -252,16 +250,6 @@ impl DocumentLayoutState {
         document: DomHandle,
     ) -> Option<&FrozenLayoutTree<DomHandle>> {
         self.latest_layout.get(document)
-    }
-
-    pub(super) fn append_svg_geometry(
-        &mut self,
-        document: DomHandle,
-        root: DomHandle,
-        scenes: crate::layout_renderer::SvgGeometry,
-    ) -> Result<(), LayoutError> {
-        self.latest_layout
-            .append_svg_geometry(document, root, scenes)
     }
 
     #[cfg(feature = "devtools")]

@@ -150,12 +150,13 @@ where
         self.source_view(source).principal_box()
     }
 
-    /// Sources with a principal box in this Document, including embedded CSS trees.
-    pub fn principal_box_sources(&self) -> impl Iterator<Item = N> + '_ {
-        self.css_layout_trees().flat_map(|tree| {
+    /// Each principal box source and the outer SVG viewport, if any,
+    /// that must be solved to determine its presence.
+    pub fn principal_box_sources(&self) -> impl Iterator<Item = (N, Option<N>)> + '_ {
+        self.css_layout_trees().flat_map(|(tree, root)| {
             tree.boxes
                 .iter()
-                .filter_map(|layout_box| layout_box.principal_source)
+                .filter_map(move |layout_box| Some((layout_box.principal_source?, root)))
         })
     }
 
@@ -217,7 +218,7 @@ where
     /// the frozen tree, and no DOM or style input is consulted.
     pub fn used_sizes(&self) -> impl Iterator<Item = (N, LayoutUsedSize)> + '_ {
         self.css_layout_trees()
-            .flat_map(|tree| tree.boxes.iter())
+            .flat_map(|(tree, _)| tree.boxes.iter())
             .filter_map(|layout_box| Some((layout_box.principal_source?, layout_box.used_size()?)))
     }
 

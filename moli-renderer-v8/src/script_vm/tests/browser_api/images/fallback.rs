@@ -609,6 +609,96 @@ async fn numeric_layout_can_attach_and_detach_an_image_before_geometry_publicati
 }
 
 #[tokio::test]
+async fn numeric_layout_preserves_foreign_object_image_until_embedded_layout_updates() {
+    for first_layout in ["paint", "geometry"] {
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
+        let mut page = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-fallback.test/",
+            &loader,
+        );
+        page.set_layout_policy(LayoutPolicy::Realtime);
+        page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+        page.eval(FOREIGN_OBJECT_IMAGE).unwrap();
+        page.eval("image.src = 'first.gif'").unwrap();
+        let first = page.take_pending_subresource_fetch_infos();
+        page.fulfill_pending_subresource_fetch(
+            first[0].internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/gif".to_vec())],
+            one_by_one_gif_response_body(),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut page, &loader, "first image").await;
+        if first_layout == "paint" {
+            page.publish_layout_for_test().unwrap();
+        } else {
+            assert_eq!(
+                page.eval("image.getBoundingClientRect().width").unwrap(),
+                "1"
+            );
+        }
+        let element = page
+            ._context_host
+            .borrow()
+            .dom_host()
+            .element_handle_by_id("embedded")
+            .unwrap();
+        page.eval("image.src = 'pending.gif'; document.body.style.width = '801px'")
+            .unwrap();
+        let publications = page.layout_pass_observability_for_test().1;
+        {
+            let host = page._context_host.borrow();
+            assert!(host.ready_image_for_layout(element).is_some());
+            host.accept_numeric_layout_for_test();
+            assert_eq!(host.image_resource_intrinsic_size(element), Some((1., 1.)));
+            assert!(host.ready_image_for_layout(element).is_some());
+        }
+        assert_eq!(page.layout_pass_observability_for_test().1, publications);
+        page.publish_layout_for_test().unwrap();
+        assert!(
+            page._context_host
+                .borrow()
+                .ready_image_for_layout(element)
+                .is_some()
+        );
+        // A same-size replacement changes only the pixels captured by SVG.
+        let pending = page.take_pending_subresource_fetch_infos();
+        assert_eq!(pending.len(), 1);
+        let green = [0, 255, 0, 255];
+        let pixel = moli_image::RgbaImage::try_new(1, 1, green.to_vec()).unwrap();
+        page.fulfill_pending_subresource_fetch(
+            pending[0].internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/png".to_vec())],
+            crate::runtime::RendererSyntheticResponseBody::from_bytes(
+                moli_image::encode_png(&pixel).unwrap().bytes,
+            ),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut page, &loader, "same-size replacement").await;
+        let viewport = {
+            let host = page._context_host.borrow();
+            host.layout_viewport_for_document(host.document_handle())
+        };
+        let snapshot = page.screenshot_layout_snapshot(viewport).unwrap().unwrap();
+        let painted = moli_paint::raster_snapshot(&snapshot).unwrap();
+        assert!(painted.rgba.as_chunks::<4>().0.contains(&green));
+
+        page.eval("image.src = 'last.gif'").unwrap();
+        page.eval("image.style.display = 'none'").unwrap();
+        page.publish_layout_for_test().unwrap();
+        assert!(
+            page._context_host
+                .borrow()
+                .ready_image_for_layout(element)
+                .is_none()
+        );
+        assert_eq!(page.take_pending_subresource_fetch_infos().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn losing_the_image_box_drops_only_the_old_display_during_replacement() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);

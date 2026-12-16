@@ -156,13 +156,18 @@ impl super::PageScriptHost {
             (
                 host.image_resources.intrinsic_dimensions(element),
                 host.image_resource_is_potentially_available(element),
-                svg_image.then(|| host.image_resources.ready_for_layout(element)),
             )
         };
-        let before = realtime.then(|| inputs(self));
+        let before = realtime.then(|| {
+            (
+                inputs(self),
+                self.image_resources.svg_paint_source(element, svg_image),
+            )
+        });
         let result = update(self);
-        if let Some(before) = before
-            && before != inputs(self)
+        if let Some((before, pixels)) = before
+            && (before != inputs(self)
+                || !pixels.ptr_eq(&self.image_resources.svg_paint_source(element, svg_image)))
             && let Some(document) = self.dom_host().owner_document_handle(element)
         {
             self.note_realtime_element_layout_input_change(document, element);
@@ -254,12 +259,28 @@ impl super::PageScriptHost {
     pub(super) fn accept_image_layout(
         &self,
         document: DomHandle,
-        sources: impl Iterator<Item = DomHandle>,
+        tree: &moli_layout::FrozenLayoutTree<DomHandle>,
     ) {
-        self.image_resources.accept_layout(
-            document,
-            sources.filter(|&element| self.dom_host().is_html_element_named(element, "img")),
-        );
+        let images = tree
+            .principal_box_sources()
+            .filter(|&(element, _)| self.dom_host().is_html_element_named(element, "img"));
+        self.image_resources
+            .accept_layout(document, images, |root| {
+                tree.pending_svg_viewport(root).is_some() && tree.svg_layout_result(root).is_none()
+            });
+    }
+
+    pub(super) fn accept_numeric_image_layout(
+        &self,
+        document: DomHandle,
+        measured: &moli_layout::MeasuredLayoutPass<DomHandle>,
+    ) {
+        let images = measured
+            .principal_box_sources()
+            .filter(|&element| self.dom_host().is_html_element_named(element, "img"))
+            .map(|element| (element, None));
+        self.image_resources
+            .accept_layout(document, images, |root| measured.has_principal_box(root));
     }
 
     pub(crate) fn discard_removed_image_displays(

@@ -8,6 +8,15 @@ use tokio::{
 mod fallback;
 mod resource_cache;
 
+const FOREIGN_OBJECT_IMAGE: &str = r#"
+    document.body.innerHTML = `<svg width="100" height="100">
+        <g><foreignObject width="100" height="100">
+            <img xmlns="http://www.w3.org/1999/xhtml" id="embedded">
+        </foreignObject></g>
+    </svg>`;
+    globalThis.image = document.getElementById('embedded');
+"#;
+
 const ONE_BY_ONE_GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
 
 #[tokio::test]
