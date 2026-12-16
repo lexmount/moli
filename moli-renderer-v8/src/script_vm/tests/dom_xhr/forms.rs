@@ -5008,6 +5008,38 @@ fn dispatched_label_click_preserves_modifiers_for_control_activation() {
 }
 
 #[test]
+fn label_activation_uses_html_attributes_to_identify_interactive_children() {
+    let mut vm = new_parsed_test_vm(
+        "https://label-interactive-content.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          for (const [tag, name] of [['a', 'href'], ['video', 'controls'], ['audio', 'controls']]) {
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            const label = document.createElement('label');
+            const child = document.createElement(tag);
+            label.append(box, child);
+            document.body.append(label);
+            child.setAttributeNS('urn:other', name, '#missing');
+            child.click();
+            if (!box.checked) return false;
+            child.setAttributeNS(null, name, '#missing');
+            child.click();
+            if (!box.checked) return false;
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn area_link_descendants_do_not_activate_label_controls() {
     let mut vm = new_parsed_test_vm(
         "https://label-area-click.test/path/index.html",
