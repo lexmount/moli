@@ -90,7 +90,8 @@ jobs:
   format:
     name: Format
     runs-on: ubuntu-latest
-    container: rust:1.100.0-bookworm
+    # Use Docker's official ECR Public image on hosted runners to avoid Docker Hub pull limits.
+    container: &hosted_rust public.ecr.aws/docker/library/rust:1.100.0-bookworm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -114,7 +115,7 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
-    container: rust:1.100.0-bookworm
+    container: *hosted_rust
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -525,7 +526,7 @@ jobs:
     if: ${{ !cancelled() && needs.resolve-refs.result == 'success' && needs.build-release-head.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    container: rust:1.100.0-bookworm
+    container: *hosted_rust
     steps:
       - uses: actions/checkout@v4
         with:
@@ -672,7 +673,7 @@ jobs:
     needs: [resolve-refs, build-release-head]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    container: rust:1.100.0-bookworm
+    container: *hosted_rust
     steps:
       - uses: actions/checkout@v4
         with:
@@ -713,7 +714,7 @@ jobs:
     needs: [resolve-refs, build-release-head]
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    container: rust:1.100.0-bookworm
+    container: *hosted_rust
     steps:
       - uses: actions/checkout@v4
         with:
