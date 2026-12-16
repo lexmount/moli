@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Weak},
 };
 
@@ -586,6 +586,67 @@ impl ImageResourceStore {
         }
         self.prune_dead_ready_requests();
         removed
+    }
+
+    pub(super) fn discard_removed_displays(
+        &self,
+        dom: &crate::dom::native::DomHost,
+        effects: &crate::dom::native::DomMutationEffects,
+    ) {
+        let mut previous = self.previous.borrow_mut();
+        if previous.is_empty() {
+            return;
+        }
+        let before = previous.len();
+        for root in effects
+            .style()
+            .child_list_mutations()
+            .iter()
+            .flat_map(|change| change.removed_nodes())
+        {
+            previous.retain(|&element, _| {
+                !dom.dom()
+                    .is_host_including_inclusive_ancestor(*root, element)
+            });
+        }
+        if previous.len() != before {
+            self.visual_generation.bump();
+        }
+    }
+
+    pub(in crate::native_bridge::context_host) fn discard_boxless_displays(
+        &self,
+        layout: &super::super::layout_snapshot::LatestLayoutTreeCache,
+    ) {
+        let mut previous = self.previous.borrow_mut();
+        if previous.is_empty() {
+            return;
+        }
+        // Check only published documents. Scan each tree at most once even
+        // when a whole gallery is switching sources together.
+        let mut missing: HashSet<_> = previous
+            .keys()
+            .copied()
+            .filter(|element| {
+                layout
+                    .member(self.slots[element].identity.document_handle)
+                    .is_some()
+            })
+            .collect();
+        for (_, member) in layout.members() {
+            for source in member.tree.principal_box_sources() {
+                missing.remove(&source);
+                if missing.is_empty() {
+                    return;
+                }
+            }
+        }
+        if !missing.is_empty() {
+            for element in missing {
+                previous.remove(&element);
+            }
+            self.visual_generation.bump();
+        }
     }
 
     pub(super) fn retire_document(&mut self, document: DomHandle) -> usize {

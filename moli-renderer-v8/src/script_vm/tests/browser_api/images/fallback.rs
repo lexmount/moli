@@ -542,6 +542,84 @@ async fn first_layout_during_replacement_does_not_show_an_undisplayed_decode() {
 }
 
 #[tokio::test]
+async fn losing_the_image_box_drops_only_the_old_display_during_replacement() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        for (detach, attach, publish_hidden) in [
+            ("image.remove()", "wrapper.append(image)", false),
+            ("wrapper.remove()", "document.body.append(wrapper)", false),
+            ("document.body.moveBefore(image, null)", "", false),
+            ("document.body.append(image)", "", false),
+            (
+                "wrapper.style.display = 'none'",
+                "wrapper.style.display = 'block'",
+                true,
+            ),
+        ] {
+            let mut page = new_storage_page_task_executor_test_vm_with_loader(
+                "https://image-fallback.test/",
+                &loader,
+            );
+            page.set_layout_policy(policy);
+            page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+            let budget = page._context_host.borrow().image_decode_budget_for_test();
+            page.eval(
+                "globalThis.wrapper = document.createElement('div');
+                 globalThis.image = new Image(); document.body.append(wrapper);
+                 wrapper.append(image); image.src = 'first.gif'",
+            )
+            .unwrap();
+            let first = page.take_pending_subresource_fetch_infos();
+            page.fulfill_pending_subresource_fetch(
+                first[0].internal_id,
+                200,
+                vec![("Content-Type".into(), b"image/gif".to_vec())],
+                one_by_one_gif_response_body(),
+            )
+            .unwrap();
+            run_next_image_event_task(&mut page, &loader, "first image").await;
+            page.publish_layout_for_test().unwrap();
+            page.eval(
+                "globalThis.events = []; image.onload = image.onerror = e => events.push(e.type);
+                 image.src = 'replacement.gif';
+                 wrapper.style.display = 'none'; wrapper.style.display = 'block'",
+            )
+            .unwrap();
+            let pending = page.take_pending_subresource_fetch_infos();
+            assert_eq!(pending.len(), 1);
+            // Toggling display without a layout in between keeps the existing box.
+            page.publish_layout_for_test().unwrap();
+            assert_eq!(budget.counters().2, 4);
+            page.eval(detach).unwrap();
+            // Removing and reinserting can happen without any intervening layout.
+            if publish_hidden {
+                page.publish_layout_for_test().unwrap();
+            }
+            assert_eq!(budget.counters().2, 0, "{policy:?} {detach}");
+            page.eval(attach).unwrap();
+            assert!(fallback_snapshot(&mut page).images.is_empty());
+            assert_eq!(
+                page.eval("[image.width,image.height,image.naturalWidth,image.complete].join('|')")
+                    .unwrap(),
+                "0|0|0|false"
+            );
+            assert!(page.take_pending_subresource_fetch_infos().is_empty());
+            page.fulfill_pending_subresource_fetch(
+                pending[0].internal_id,
+                200,
+                vec![("Content-Type".into(), b"image/gif".to_vec())],
+                one_by_one_gif_response_body(),
+            )
+            .unwrap();
+            run_next_image_event_task(&mut page, &loader, "replacement image").await;
+            assert_eq!(page.eval("events.join(',')").unwrap(), "load");
+            assert_eq!(fallback_snapshot(&mut page).images.len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn pending_image_replacements_keep_the_last_painted_pixels_until_ready_or_failed() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);

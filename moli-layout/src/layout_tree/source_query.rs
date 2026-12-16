@@ -150,6 +150,15 @@ where
         self.source_view(source).principal_box()
     }
 
+    /// Sources with a principal box in this Document, including embedded CSS trees.
+    pub fn principal_box_sources(&self) -> impl Iterator<Item = N> + '_ {
+        self.css_layout_trees().flat_map(|tree| {
+            tree.boxes
+                .iter()
+                .filter_map(|layout_box| layout_box.principal_source)
+        })
+    }
+
     pub(super) fn local_principal_box_for_source(&self, source: N) -> Option<&FrozenLayoutBox<N>> {
         self.boxes
             .iter()
