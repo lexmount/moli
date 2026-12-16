@@ -1730,6 +1730,32 @@ fn element_aria_element_reference_reflection_tracks_dom_owned_associations() {
 }
 
 #[test]
+fn aria_idrefs_match_only_unqualified_source_and_target_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://aria-reference-lookup.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const owner = document.createElement('div');
+          const wrong = document.createElement('div');
+          const right = document.createElement('div');
+          wrong.setAttributeNS('urn:other', 'id', 'target');
+          right.id = 'target';
+          document.body.append(owner, wrong, right);
+          owner.setAttributeNS('urn:other', 'aria-labelledby', 'target');
+          owner.setAttributeNS('urn:other', 'aria-activedescendant', 'target');
+          if (owner.ariaLabelledByElements !== null || owner.ariaActiveDescendantElement !== null) return false;
+          owner.setAttributeNS(null, 'aria-labelledby', 'target');
+          owner.setAttributeNS(null, 'aria-activedescendant', 'target');
+          return owner.ariaLabelledByElements.length === 1 && owner.ariaLabelledByElements[0] === right &&
+            owner.ariaActiveDescendantElement === right;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn aria_labelled_by_elements_reflects_visible_and_hidden_labels() {
     let mut vm = new_storage_test_vm("https://example.com/");
     let result = vm
