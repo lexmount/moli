@@ -4009,6 +4009,44 @@ fn keyboard_deletion_excludes_the_adjacent_image_from_the_paragraph_break() {
 }
 
 #[test]
+fn exec_command_delete_edits_fallback_text_in_objects_without_data() {
+    let mut vm = new_storage_html_test_vm("https://delete-object.test/");
+    let failures = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement("div");
+  host.contentEditable = "true";
+  document.body.append(host);
+  host.focus();
+  const selection = getSelection(), failures = [];
+  for (const forward of [false, true]) {
+    const command = forward ? "forwardDelete" : "delete";
+    for (const data of [null, "", "   ", "about:blank"]) {
+      host.innerHTML = "abc<object>def</object>ghi";
+      const object = host.firstElementChild;
+      if (data !== null) object.setAttribute("data", data);
+      const html = host.innerHTML;
+      const replaced = data === "about:blank";
+      const expected = replaced ? "abcghi" : html.replace("def", forward ? "ef" : "de");
+      if (forward) selection.collapse(host.firstChild, 3);
+      else selection.collapse(host.lastChild, 0);
+      if (!document.execCommand(command) || host.innerHTML !== expected ||
+          (replaced ? object.isConnected : host.firstElementChild !== object) ||
+          !document.execCommand("undo") || host.innerHTML !== html ||
+          !document.execCommand("redo") || host.innerHTML !== expected)
+        failures.push([command, data, host.innerHTML]);
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("delete next to an object");
+    assert_eq!(failures, "[]");
+}
+
+#[test]
 fn exec_command_delete_removes_meter_and_progress_as_whole_controls() {
     let mut vm = new_storage_html_test_vm("https://delete-indicators.test/");
     vm.eval(
