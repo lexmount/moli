@@ -1478,6 +1478,39 @@ fn exec_command_insert_text_enforces_maxlength_in_utf16_units() {
 }
 
 #[test]
+fn text_editing_commands_skip_picker_inputs() {
+    let mut vm = new_storage_html_test_vm("https://text-editing-commands-skip-picker-inputs.test/");
+    let result = vm.eval(r#"
+        (() => {
+          for (const type of ['range', 'file', 'color', 'date', 'month', 'week', 'time', 'datetime-local']) {
+            const field = document.createElement('input');
+            field.type = type;
+            document.body.append(field);
+            field.focus();
+            const original = field.value;
+            let events = 0;
+            field.oninput = field.onbeforeinput = () => ++events;
+            for (const command of ['insertText', 'delete', 'forwardDelete']) {
+              if (document.queryCommandEnabled(command) || document.execCommand(command, false, '3')) return false;
+            }
+            if (events || field.value !== original) return false;
+            field.remove();
+          }
+          for (const type of ['number', 'email', 'text']) {
+            const field = document.createElement('input');
+            field.type = type;
+            document.body.append(field);
+            field.focus();
+            if (!document.execCommand('insertText', false, '3') || field.value !== '3') return false;
+            field.remove();
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_delete_reports_direction_in_text_controls() {
     let mut vm = new_parsed_test_vm(
         "https://control-delete-events.test/",
