@@ -414,6 +414,50 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn legacy_decoders_reprocess_ascii_after_an_invalid_trail() {
+        for (encoding, bytes, expected) in [
+            (encoding_rs::BIG5, [0xfe, 0x40], "\u{9442}"),
+            (encoding_rs::SHIFT_JIS, [0x81, 0x87], "\u{221e}"),
+            (encoding_rs::EUC_KR, [0x81, 0x41], "\u{ac02}"),
+        ] {
+            for fatal in [false, true] {
+                let mut decoder = TextDecoderState::new(encoding, fatal, false);
+                assert_eq!(decoder.decode(&bytes[..1], true).unwrap(), "");
+                assert_eq!(decoder.decode(&[], true).unwrap(), "");
+                let result = decoder.decode(b"\nA", true);
+                if fatal {
+                    assert!(result.is_err(), "{}", encoding.name());
+                } else {
+                    assert_eq!(result.unwrap(), "\u{fffd}\nA", "{}", encoding.name());
+                }
+                assert_eq!(
+                    decoder.decode(&bytes, false).unwrap(),
+                    expected,
+                    "{}",
+                    encoding.name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_final_chunk_still_flushes_pending_legacy_input() {
+        for fatal in [true, false] {
+            let mut decoder = TextDecoderState::new(encoding_rs::BIG5, fatal, false);
+            assert_eq!(decoder.decode(&[0xfe], true).unwrap(), "");
+            assert_eq!(decoder.decode(&[], true).unwrap(), "");
+            let result = decoder.decode(&[], false);
+            if fatal {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap(), "\u{fffd}");
+            }
+            assert_eq!(decoder.decode(b"A", false).unwrap(), "A");
+        }
+    }
+
     #[test]
     fn text_decoder_state_resets_iso2022jp_after_fatal_errors() {
         for (escape, byte) in [(0x4a, 0x7e), (0x49, 0x42)] {
