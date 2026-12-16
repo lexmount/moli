@@ -43,6 +43,8 @@ struct AudioParamPrototypeDeclaration {
     linear_ramp_to_value_at_time: (),
     #[webapi(method, length = 2, callback = exponential_ramp_to_value_at_time)]
     exponential_ramp_to_value_at_time: (),
+    #[webapi(method, length = 3, callback = set_target_at_time)]
+    set_target_at_time: (),
     #[webapi(method, length = 1, callback = cancel_scheduled_values)]
     cancel_scheduled_values: (),
     #[webapi(method, length = 1, callback = cancel_and_hold_at_time)]
@@ -224,6 +226,9 @@ fn read_events<'s>(
                 2 => AutomationKind::ExponentialRamp {
                     initial_value: read_event_number(scope, event, 3),
                 },
+                3 => AutomationKind::SetTarget {
+                    time_constant: read_event_number(scope, event, 3) as f32,
+                },
                 _ => unreachable!("AudioParam automation event kind"),
             };
             events.push(AutomationEvent {
@@ -389,6 +394,47 @@ fn exponential_ramp_to_value_at_time<'s>(
 }
 
 #[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioParam.setTargetAtTime")]
+struct SetTargetArgs {
+    #[webidl(required)]
+    target: f32,
+    #[webidl(required, converter = "double")]
+    start_time: f64,
+    #[webidl(required)]
+    time_constant: f32,
+}
+
+fn set_target_at_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some(parsed) = webidl::parse_args::<SetTargetArgs>(scope, &args) else {
+        return;
+    };
+    if parsed.start_time < 0.0 || parsed.time_constant < 0.0 {
+        throw_range_error(
+            scope,
+            "AudioParam start time and time constant must not be negative.",
+        );
+        return;
+    }
+    let param = args.this();
+    schedule_event(
+        scope,
+        param,
+        AutomationEvent {
+            time: parsed.start_time,
+            value: parsed.target,
+            kind: AutomationKind::SetTarget {
+                time_constant: parsed.time_constant,
+            },
+        },
+    );
+    rv.set(param.into());
+}
+
+#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "AudioParam")]
 struct CancelTimeArgs {
     #[webidl(required, converter = "double")]
@@ -484,6 +530,7 @@ fn store_event<'s>(
         AutomationKind::SetValue => (0, 0.0),
         AutomationKind::LinearRamp { initial_value } => (1, initial_value),
         AutomationKind::ExponentialRamp { initial_value } => (2, initial_value),
+        AutomationKind::SetTarget { time_constant } => (3, f64::from(time_constant)),
     };
     v8::Array::new_with_elements(
         scope,

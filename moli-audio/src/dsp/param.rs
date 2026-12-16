@@ -11,13 +11,27 @@ pub enum AutomationKind {
     SetValue,
     LinearRamp { initial_value: f64 },
     ExponentialRamp { initial_value: f64 },
+    SetTarget { time_constant: f32 },
 }
 
 #[derive(Clone, Copy)]
 enum Curve {
     Constant(f64),
-    Linear { from: f64, to: f64, end: f64 },
-    Exponential { from: f64, to: f64, end: f64 },
+    Linear {
+        from: f64,
+        to: f64,
+        end: f64,
+    },
+    Exponential {
+        from: f64,
+        to: f64,
+        end: f64,
+    },
+    Target {
+        from: f64,
+        to: f64,
+        time_constant: f64,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -37,6 +51,11 @@ impl Segment {
                     from * (to / from).powf(elapsed / (end - self.start))
                 }
             }
+            Curve::Target {
+                from,
+                to,
+                time_constant,
+            } => to + (from - to) * (-elapsed / time_constant).exp(),
             Curve::Constant(value) => value,
             Curve::Linear { from, to, end } => from + (to - from) * (elapsed / (end - self.start)),
         }
@@ -92,9 +111,17 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
             }
             segments.push(current);
         }
+        let curve = match event.kind {
+            AutomationKind::SetTarget { time_constant } if time_constant > 0.0 => Curve::Target {
+                from: current.value_at(frame),
+                to: value,
+                time_constant: f64::from(time_constant) * rate,
+            },
+            _ => Curve::Constant(value),
+        };
         current = Segment {
             start: frame,
-            curve: Curve::Constant(value),
+            curve,
         };
     }
     segments.push(current);
@@ -104,20 +131,28 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
 pub fn cancel_and_hold(value: f32, events: &mut Vec<AutomationEvent>, time: f64) {
     events.sort_by(|first, second| first.time.total_cmp(&second.time));
     let keep = events.partition_point(|event| event.time <= time);
-    let hold = events.get(keep).and_then(|next| match next.kind {
-        AutomationKind::SetValue => None,
-        kind @ (AutomationKind::LinearRamp { .. } | AutomationKind::ExponentialRamp { .. }) => {
-            let original = automation_segments(value, events, 1.0);
-            let held_value = original
-                .iter()
-                .rfind(|segment| segment.start <= time)
-                .expect("AudioParam timeline starts at zero")
-                .value_at(time);
-            Some(AutomationEvent {
-                time,
-                value: held_value as f32,
-                kind,
-            })
+    let kind = match events.get(keep).map(|event| event.kind) {
+        Some(
+            kind @ (AutomationKind::LinearRamp { .. } | AutomationKind::ExponentialRamp { .. }),
+        ) => Some(kind),
+        _ if events[..keep]
+            .last()
+            .is_some_and(|event| matches!(event.kind, AutomationKind::SetTarget { .. })) =>
+        {
+            Some(AutomationKind::SetValue)
+        }
+        _ => None,
+    };
+    let hold = kind.map(|kind| {
+        let held_value = automation_segments(value, events, 1.0)
+            .into_iter()
+            .rfind(|segment| segment.start <= time)
+            .expect("AudioParam timeline starts at zero")
+            .value_at(time);
+        AutomationEvent {
+            time,
+            value: held_value as f32,
+            kind,
         }
     });
     events.truncate(keep);
@@ -296,5 +331,49 @@ mod tests {
         let mut param = ramp(-f32::MAX, f32::MAX, false);
         assert_eq!(param.at(1500), f32::MAX / 2.0);
         assert_eq!(param.at(2000), f32::MAX);
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    fn target(time: f64, value: f32, time_constant: f32) -> AutomationEvent {
+        AutomationEvent {
+            time,
+            value,
+            kind: AutomationKind::SetTarget { time_constant },
+        }
+    }
+
+    #[test]
+    fn targets_start_at_the_preceding_value_and_zero_is_a_step() {
+        let mut param = Param::with_automation(
+            0.0,
+            vec![
+                target(0.0, 1.0, 0.5),
+                target(0.5, 0.0, 0.25),
+                target(1.0, 0.75, 0.0),
+            ],
+            128.0,
+            f64::MIN..=f64::MAX,
+            false,
+        );
+        let one = (-1.0_f32).exp();
+        assert_eq!(param.at(0), 0.0);
+        assert!((param.at(64) - (1.0 - one)).abs() < 1e-6);
+        assert!((param.at(96) - (1.0 - one) * one).abs() < 1e-6);
+        assert_eq!(param.at(128), 0.75);
+    }
+
+    #[test]
+    fn cancel_and_hold_keeps_the_prefix_of_a_target() {
+        let mut events = vec![target(0.0, 0.0, 1.0), target(3.0, 7.0, 1.0)];
+        cancel_and_hold(1.0, &mut events, 1.5);
+        let mut param = Param::with_automation(1.0, events, 8.0, f64::MIN..=f64::MAX, false);
+        for frame in 0..32 {
+            let time = (frame.min(12) as f32) / 8.0;
+            assert!((param.at(frame) - (-time).exp()).abs() < 1e-6);
+        }
     }
 }
