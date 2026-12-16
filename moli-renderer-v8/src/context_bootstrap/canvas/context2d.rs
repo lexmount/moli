@@ -2032,7 +2032,7 @@ pub(crate) fn canvas_context_create_linear_gradient_callback<'s>(
         return;
     }
 
-    let gradient = moli_webapi::canvas_gradient::build(scope);
+    let gradient = create_canvas_gradient(scope, args.this());
     rv.set(gradient.into());
 }
 
@@ -2076,8 +2076,18 @@ pub(crate) fn canvas_context_create_radial_gradient_callback<'s>(
         );
         return;
     }
-    let gradient = moli_webapi::canvas_gradient::build(scope);
+    let gradient = create_canvas_gradient(scope, args.this());
     rv.set(gradient.into());
+}
+
+fn create_canvas_gradient<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    let relevant_context = canvas_context_relevant_context(scope, context)
+        .unwrap_or_else(|| scope.get_current_context());
+    let scope = &mut v8::ContextScope::new(scope, relevant_context);
+    moli_webapi::canvas_gradient::build(scope)
 }
 
 pub(crate) fn canvas_context_measure_text_callback<'s>(

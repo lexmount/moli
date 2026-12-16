@@ -88,3 +88,35 @@ fn canvas_native_dimensions_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn canvas_gradient_factories_use_the_context_realm_after_adoption() {
+    let mut vm = new_storage_html_test_vm("https://canvas-gradient-realm.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const frame = document.createElement('iframe');
+            document.body.append(frame);
+            const child = frame.contentWindow;
+            for (const [owner, caller] of [[window, child], [child, window]]) {
+                const canvas = owner.document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                caller.document.body.append(canvas);
+                const methods = caller.CanvasRenderingContext2D.prototype;
+                const linear = methods.createLinearGradient.call(ctx, 0, 0, 10, 10);
+                const radial = methods.createRadialGradient.call(ctx, 0, 0, 1, 0, 0, 5);
+                for (const gradient of [linear, radial]) {
+                    if (Object.getPrototypeOf(gradient) !== owner.CanvasGradient.prototype) {
+                        return 'wrong gradient prototype';
+                    }
+                    gradient.addColorStop(0.5, 'red');
+                }
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
