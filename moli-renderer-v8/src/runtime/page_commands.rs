@@ -369,6 +369,10 @@ impl PageVm {
                 .dispatch_viewport_wheel(input)
                 .map(|()| RendererPageReply::Unit),
             #[cfg(feature = "molio")]
+            RendererPageCommand::DispatchViewportPinch { document, viewport_revision, pinch } => self
+                .dispatch_viewport_pinch(document, viewport_revision, pinch)
+                .map(|()| RendererPageReply::Unit),
+            #[cfg(feature = "molio")]
             RendererPageCommand::SetViewportPointerPosition { viewport_revision, position } => {
                 self.set_viewport_pointer_position(viewport_revision, position);
                 Ok(RendererPageReply::Unit)
@@ -456,6 +460,7 @@ fn renderer_page_command_action_barrier(
         #[cfg(feature = "molio")]
         RendererPageCommand::WakeViewportFrames
         | RendererPageCommand::DispatchViewportWheel(_)
+        | RendererPageCommand::DispatchViewportPinch { .. }
         | RendererPageCommand::SetViewportPointerPosition { .. } => None,
         _ => Some(moli_action_window::ActionBarrier::Explicit),
     }

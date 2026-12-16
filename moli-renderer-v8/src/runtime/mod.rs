@@ -459,8 +459,8 @@ pub use self::page_viewport::{
     RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
     RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
     RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
-    RendererViewportPointerInput, RendererViewportState, RendererViewportSubscription,
-    RendererViewportWheelInput, RendererViewportWheelPhase,
+    RendererViewportPinch, RendererViewportPointerInput, RendererViewportState,
+    RendererViewportSubscription, RendererViewportWheelInput, RendererViewportWheelPhase,
 };
 pub(crate) use self::page_vm::PageVm;
 use self::page_vm::PageVmDropTracker;

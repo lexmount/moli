@@ -85,6 +85,23 @@ impl Page {
         self.handle.enqueue_viewport_wheel(input)
     }
 
+    pub async fn dispatch_viewport_pinch(
+        &mut self,
+        document: crate::RendererDocumentLifecycleIdentity,
+        viewport_revision: u64,
+        pinch: crate::RendererViewportPinch,
+    ) -> Result<()> {
+        self.dispatch_unit_page_command_async(
+            RendererPageCommand::DispatchViewportPinch {
+                document,
+                viewport_revision,
+                pinch,
+            },
+            "dispatch viewport pinch",
+        )
+        .await
+    }
+
     pub async fn viewport_selected_text(
         &mut self,
         document: crate::RendererDocumentLifecycleIdentity,

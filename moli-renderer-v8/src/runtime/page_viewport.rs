@@ -10,7 +10,9 @@ use super::{
     RendererScreencastPaintSession, RendererVisualStateToken,
 };
 use crate::layout_renderer::layout_viewport_for_surface;
-use crate::native_bridge::LayoutPublicationRequest;
+use crate::native_bridge::{LayoutPublicationRequest, element::WheelScrollTarget};
+use crate::script_vm::WheelDispatchOptions;
+use crate::wheel_input::{WheelInput, WheelPhase, WheelSource};
 
 mod types;
 
@@ -21,8 +23,8 @@ pub use self::types::{
     RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
     RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
     RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
-    RendererViewportPointerInput, RendererViewportState, RendererViewportWheelInput,
-    RendererViewportWheelPhase,
+    RendererViewportPinch, RendererViewportPointerInput, RendererViewportState,
+    RendererViewportWheelInput, RendererViewportWheelPhase,
 };
 
 pub struct RendererViewportSubscription {
@@ -148,7 +150,8 @@ impl PageVm {
             .as_ref()
             .is_some_and(|state| state.subscription.viewport_revision == viewport_revision)
         {
-            self.update_viewport_pointer_position(position);
+            let zoom = self.vm().pinch_zoom();
+            self.update_viewport_pointer_position(position.map(|point| zoom.layout_point(point)));
         }
     }
 
@@ -197,6 +200,7 @@ impl PageVm {
                 input.buttons = 0;
             }
         }
+        input.position = self.vm().pinch_zoom().layout_point(input.position);
         let outcome = self.dispatch_viewport_mouse(input, (0., 0.))?;
         if outcome.is_some() {
             self.viewport_frames
@@ -293,12 +297,72 @@ impl PageVm {
         }
     }
 
+    pub(super) fn dispatch_viewport_pinch(
+        &mut self,
+        document: RendererDocumentLifecycleIdentity,
+        viewport_revision: u64,
+        pinch: RendererViewportPinch,
+    ) -> anyhow::Result<()> {
+        let Some(state) = self.viewport_frames.active.as_ref() else {
+            return Ok(());
+        };
+        if self.document_lifecycle.identity() != document
+            || state.subscription.viewport_revision != viewport_revision
+        {
+            return Ok(());
+        }
+        let zoom = self.vm().pinch_zoom();
+        match pinch {
+            RendererViewportPinch::End => {
+                self.vm().wheel_input.borrow_mut().end_platform_sequence()
+            }
+            RendererViewportPinch::Reset => {
+                if zoom.scale != 1. {
+                    let pointer = state.pointer.map(|point| zoom.surface_point(point));
+                    self.vm().reset_pinch_zoom();
+                    self.update_viewport_pointer_position(pointer);
+                    self.wake_viewport_frames();
+                }
+            }
+            RendererViewportPinch::Update {
+                position,
+                scale_delta,
+                modifiers,
+                first,
+            } => {
+                if !scale_delta.is_finite()
+                    || scale_delta <= 0.
+                    || scale_delta == 1.
+                    || !self.wheel_position_in_bounds(position.0, position.1)
+                    || !self.accepts_viewport_input(document, viewport_revision)
+                {
+                    return Ok(());
+                }
+                // Chromium exposes a pinch as a Ctrl+wheel event. The inverse
+                // mapping used by web applications is exp(-deltaY / 100).
+                self.dispatch_viewport_wheel_update(
+                    position,
+                    (0., -100. * scale_delta.ln()),
+                    modifiers | InputModifiers::CONTROL.bits(),
+                    if first {
+                        WheelPhase::Began
+                    } else {
+                        WheelPhase::Changed
+                    },
+                    Some(WheelScrollTarget::Pinch {
+                        position,
+                        scale_delta,
+                    }),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn dispatch_viewport_wheel(
         &mut self,
         input: RendererViewportWheelInput,
     ) -> anyhow::Result<()> {
-        use crate::script_vm::WheelDispatchOptions;
-        use crate::wheel_input::{WheelInput, WheelPhase, WheelSource};
         if input.document != self.document_lifecycle.identity() {
             return Ok(());
         }
@@ -321,35 +385,53 @@ impl PageVm {
         };
         let result =
             if has_update && self.accepts_viewport_input(input.document, input.viewport_revision) {
-                let buttons = self.viewport_pressed_buttons();
-                let result = self.vm_mut().dispatch_wheel_input(
-                    WheelInput {
-                        position: input.position,
-                        delta: input.delta,
-                        modifiers: input.modifiers,
-                        timestamp: std::time::Instant::now(),
-                        phase: if phase == WheelPhase::Ended {
-                            WheelPhase::Changed
-                        } else {
-                            phase
-                        },
-                        source: WheelSource::Platform,
+                let scale = self.vm().pinch_zoom().scale;
+                self.dispatch_viewport_wheel_update(
+                    input.position,
+                    (input.delta.0 / scale, input.delta.1 / scale),
+                    input.modifiers,
+                    if phase == WheelPhase::Ended {
+                        WheelPhase::Changed
+                    } else {
+                        phase
                     },
-                    WheelDispatchOptions {
-                        buttons: Some(buttons),
-                        ..Default::default()
-                    },
-                );
-                if result.is_ok() {
-                    self.update_viewport_pointer_position(Some(input.position));
-                }
-                result
+                    None,
+                )
             } else {
-                Ok(RendererInputDispatchOutcome::default())
+                Ok(())
             };
         if input.phase.is_terminal() {
             self.vm().wheel_input.borrow_mut().end_platform_sequence();
         }
+        result
+    }
+
+    fn dispatch_viewport_wheel_update(
+        &mut self,
+        position: (f64, f64),
+        delta: (f64, f64),
+        modifiers: u8,
+        phase: WheelPhase,
+        scroll_target: Option<WheelScrollTarget>,
+    ) -> anyhow::Result<()> {
+        let document = self.document_lifecycle.identity();
+        let buttons = self.viewport_pressed_buttons();
+        let before = self.vm().pinch_zoom();
+        let result = self.vm_mut().dispatch_wheel_input(
+            WheelInput {
+                position: before.layout_point(position),
+                delta,
+                modifiers,
+                timestamp: std::time::Instant::now(),
+                phase,
+                source: WheelSource::Platform,
+            },
+            WheelDispatchOptions {
+                buttons: Some(buttons),
+                scroll_target,
+                ..Default::default()
+            },
+        );
         if let Err(error) = &result {
             if error.downcast_ref::<moli_layout::LayoutError>()
                 == Some(&moli_layout::LayoutError::NoLayoutSnapshot)
@@ -357,6 +439,12 @@ impl PageVm {
                 return Ok(());
             }
             tracing::warn!(%error, "viewport wheel dispatch failed");
+        } else if self.document_lifecycle.identity() == document {
+            let after = self.vm().pinch_zoom();
+            self.update_viewport_pointer_position(Some(after.layout_point(position)));
+            if after != before {
+                self.wake_viewport_frames();
+            }
         }
         result.map(drop)
     }
@@ -442,6 +530,7 @@ impl PageVm {
         {
             return Ok(false);
         }
+        let (x, y) = self.vm().pinch_zoom().layout_point((x, y));
         let data = super::RendererDragData {
             items: Vec::new(),
             files,
@@ -469,7 +558,18 @@ impl PageVm {
             return None;
         }
         let editing = &self.viewport_frames.active.as_ref()?.editing;
-        self.vm.as_mut()?.viewport_editor_snapshot(editing)
+        let vm = self.vm.as_mut()?;
+        let mut editor = vm.viewport_editor_snapshot(editing)?;
+        let zoom = vm.pinch_zoom();
+        if zoom.scale != 1. {
+            if let Some(rect) = &mut editor.caret_rect {
+                zoom.project_rect(rect);
+            }
+            for (_, rect) in &mut editor.mark_rects {
+                zoom.project_rect(rect);
+            }
+        }
+        Some(editor)
     }
 
     fn last_viewport_frame_sequence(&self) -> u64 {
@@ -533,7 +633,10 @@ impl PageVm {
         let pointer = visible_pointer_position(
             subscription.surface,
             self.document_settings.document_activity.visible,
-            subscription.initial_pointer_position.take(),
+            subscription
+                .initial_pointer_position
+                .take()
+                .map(|point| self.vm().pinch_zoom().layout_point(point)),
         );
         if pointer.is_none() {
             self.vm().clear_viewport_hover();
@@ -569,8 +672,12 @@ impl PageVm {
     }
 
     pub(super) fn take_viewport_frames(&mut self) -> Option<Box<ViewportFrameState>> {
-        let frames = self.viewport_frames.active.take()?;
+        let mut frames = self.viewport_frames.active.take()?;
         if let Some(vm) = &self.vm {
+            // A replacement document starts unmagnified at the same physical pointer.
+            frames.pointer = frames
+                .pointer
+                .map(|point| vm.pinch_zoom().surface_point(point));
             vm.set_viewport_display_clock(None);
         }
         Some(frames)
@@ -658,7 +765,10 @@ impl PageVm {
 
         let vm = self.vm_mut();
         let reason = LayoutFlushReason::RenderingOpportunity;
-        let capture = PaintCaptureRequest::viewport();
+        let capture = PaintCaptureRequest {
+            region: vm.pinch_zoom().capture(viewport),
+            ..PaintCaptureRequest::viewport()
+        };
         let snapshot = match vm
             .paint_current_screen_layout(Some(&paint_session), viewport, capture, reason)
             .and_then(|snapshot| match snapshot {

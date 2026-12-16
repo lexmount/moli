@@ -91,6 +91,7 @@ impl RendererPageCommand {
             | Self::DispatchViewportPointer(..)
             | Self::CancelViewportPointer { .. }
             | Self::DispatchViewportWheel(..)
+            | Self::DispatchViewportPinch { .. }
             | Self::SetViewportPointerPosition { .. }
             | Self::NavigateViewport(..)
             | Self::OpenViewportResource { .. }

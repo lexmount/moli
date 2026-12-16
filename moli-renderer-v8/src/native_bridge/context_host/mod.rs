@@ -142,7 +142,11 @@ mod video_playback;
 pub(crate) use video_playback::start_video_if_playing;
 mod animation_frames;
 mod misc_platform_api_tasks;
+#[cfg(feature = "molio")]
+mod pinch_zoom;
 mod realtime_layout;
+#[cfg(feature = "molio")]
+pub(crate) use pinch_zoom::PinchZoom;
 mod rendering_environment;
 mod rendering_events;
 mod rendering_scheduler;

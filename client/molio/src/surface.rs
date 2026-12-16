@@ -4,14 +4,15 @@ use gpui::{
     App, BgraImage, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
     ElementInputHandler, EntityInputHandler, ExternalPaths, FocusHandle, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, ScrollWheelEvent, Subscription, TouchPhase, UTF16Selection, Window, canvas, div,
-    point, prelude::*, px, rgb, size,
+    PinchEvent, Pixels, Point, ScrollWheelEvent, Subscription, TouchPhase, UTF16Selection, Window,
+    canvas, div, point, prelude::*, px, rgb, size,
 };
 use moli_core::{
     RendererDocumentLifecycleIdentity, RendererViewportClipboard,
     RendererViewportClipboardSource as ClipboardSource, RendererViewportCursorKind,
     RendererViewportEdit, RendererViewportEditAction, RendererViewportEditor,
-    RendererViewportPointerInput, RendererViewportWheelInput, RendererViewportWheelPhase,
+    RendererViewportPinch, RendererViewportPointerInput, RendererViewportWheelInput,
+    RendererViewportWheelPhase,
     page::{VIEWPORT_BAND_HEIGHT, ViewportFrameRef, ViewportOutput},
     protocol_types::{DocumentActivity, ViewportSurface},
 };
@@ -34,6 +35,38 @@ struct WheelRoute {
     phased: bool,
 }
 
+struct PinchGesture {
+    document: RendererDocumentLifecycleIdentity,
+    viewport_revision: u64,
+    first: bool,
+    #[cfg(target_os = "linux")]
+    scale: f64,
+}
+
+impl PinchGesture {
+    fn scale_delta(&mut self, delta: f32) -> Option<f64> {
+        if !delta.is_finite() || delta == 0. {
+            return None;
+        }
+        // GPUI's Wayland and X11 backends report differences of absolute
+        // scales. AppKit and Direct Manipulation report relative changes.
+        #[cfg(target_os = "linux")]
+        {
+            let next = self.scale + f64::from(delta);
+            if next <= 0. {
+                return None;
+            }
+            let factor = next / self.scale;
+            self.scale = next;
+            Some(factor)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            (delta > -1.).then_some(1. + f64::from(delta))
+        }
+    }
+}
+
 pub struct MoliSurface {
     pub focus: FocusHandle,
     commands: Option<mpsc::UnboundedSender<TabCommand>>,
@@ -52,6 +85,7 @@ pub struct MoliSurface {
     document: Option<RendererDocumentLifecycleIdentity>,
     presented: Option<(RendererDocumentLifecycleIdentity, u64)>,
     wheel_route: Option<WheelRoute>,
+    pinch: Option<PinchGesture>,
     text_input: MoliTextInputBridge,
     _subscriptions: Vec<Subscription>,
 }
@@ -205,6 +239,7 @@ impl MoliSurface {
             document: None,
             presented: None,
             wheel_route: None,
+            pinch: None,
             text_input: MoliTextInputBridge::default(),
             _subscriptions: subscriptions,
         }
@@ -219,6 +254,7 @@ impl MoliSurface {
             if !window.is_window_active() {
                 surface.finish_composition();
                 surface.cancel_wheel();
+                surface.finish_pinch();
             }
             surface.sync_activity(window);
         });
@@ -298,10 +334,22 @@ impl MoliSurface {
         cx.notify();
     }
 
+    pub fn reset_pinch_zoom(&mut self) {
+        self.finish_pinch();
+        if let Some(document) = self.document {
+            self.send(TabCommand::Pinch {
+                document,
+                viewport_revision: self.revision,
+                pinch: RendererViewportPinch::Reset,
+            });
+        }
+    }
+
     pub fn clear_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_menu = None;
         self.cancel_pointer();
         self.cancel_wheel();
+        self.finish_pinch();
         self.presented = None;
         self.drop_image(window);
         cx.notify();
@@ -505,6 +553,7 @@ impl MoliSurface {
         }
         if self.viewport != Some(surface) {
             self.cancel_pointer();
+            self.finish_pinch();
             self.viewport = Some(surface);
             self.revision += 1;
             self.presented = None;
@@ -654,6 +703,66 @@ impl MoliSurface {
         }
     }
 
+    fn pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.phase == TouchPhase::Started {
+            self.finish_pinch();
+            let Some((document, _)) = self.viewport_input_position(event.position) else {
+                return;
+            };
+            self.cancel_pending_menu();
+            self.cancel_wheel();
+            self.pinch = Some(PinchGesture {
+                document,
+                viewport_revision: self.revision,
+                first: true,
+                #[cfg(target_os = "linux")]
+                scale: 1.,
+            });
+        }
+        if self.pinch.is_some() {
+            self.update_pinch(event);
+            cx.stop_propagation();
+        }
+    }
+
+    fn update_pinch(&mut self, event: &PinchEvent) {
+        let Some((document, position)) = self.viewport_input_position(event.position) else {
+            return;
+        };
+        let Some(gesture) = &mut self.pinch else {
+            return;
+        };
+        if gesture.document != document || gesture.viewport_revision != self.revision {
+            return;
+        }
+        let Some(scale_delta) = gesture.scale_delta(event.delta) else {
+            return;
+        };
+        let first = std::mem::take(&mut gesture.first);
+        self.send(TabCommand::Pinch {
+            document,
+            viewport_revision: self.revision,
+            pinch: RendererViewportPinch::Update {
+                position,
+                scale_delta,
+                modifiers: modifiers(event.modifiers),
+                first,
+            },
+        });
+    }
+
+    fn finish_pinch(&mut self) {
+        if let Some(gesture) = self.pinch.take()
+            && !gesture.first
+        {
+            self.send(TabCommand::Pinch {
+                document: gesture.document,
+                viewport_revision: gesture.viewport_revision,
+                pinch: RendererViewportPinch::End,
+            });
+        }
+    }
+
     fn wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.pending_menu = None;
         use RendererViewportWheelPhase as Phase;
@@ -673,6 +782,7 @@ impl MoliSurface {
             TouchPhase::Moved => Phase::Unspecified,
             TouchPhase::Ended | TouchPhase::Cancelled => return,
         };
+        self.finish_pinch();
         let route = WheelRoute {
             document,
             viewport_revision: self.revision,
@@ -980,6 +1090,7 @@ impl Render for MoliSurface {
                 }
             })
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_pinch(cx.listener(Self::pinch))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .on_drop(cx.listener(Self::drop_files))
             .on_key_down(cx.listener(Self::key_down))
@@ -992,8 +1103,27 @@ impl Render for MoliSurface {
                 |_, _, _| (),
                 move |bounds, (), window, cx| {
                     let wheel_surface = surface.downgrade();
+                    let pinch_surface = surface.downgrade();
                     // End and Cancel still belong to this viewport when the
                     // pointer or the last painted frame leaves its hitbox.
+                    window.on_mouse_event(move |event: &PinchEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture
+                            && matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled)
+                            && let Some(surface) = pinch_surface.upgrade()
+                            && surface.read(cx).pinch.is_some()
+                        {
+                            surface.update(cx, |surface, _| {
+                                if event.phase == TouchPhase::Ended
+                                    && surface
+                                        .bounds
+                                        .is_some_and(|bounds| bounds.contains(&event.position))
+                                {
+                                    surface.update_pinch(event);
+                                }
+                                surface.finish_pinch();
+                            });
+                        }
+                    });
                     window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture
                             && matches!(

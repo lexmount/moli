@@ -703,8 +703,12 @@ impl BrowserWindow {
             LEVELS[(index as i32 + step).clamp(0, LEVELS.len() as i32 - 1) as usize]
         };
         let zoom = tab.zoom;
-        self.surface
-            .update(cx, |surface, cx| surface.set_zoom(zoom, cx));
+        self.surface.update(cx, |surface, cx| {
+            if step == 0 {
+                surface.reset_pinch_zoom();
+            }
+            surface.set_zoom(zoom, cx);
+        });
         cx.notify();
     }
 
@@ -1436,6 +1440,80 @@ mod tests {
             anyhow::ensure!(Instant::now() < deadline, "{message}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn trackpad_pinch_uses_the_page_origin_and_reset_zoom_shortcut() -> anyhow::Result<()> {
+        use gpui::{PinchEvent, TouchPhase, point};
+
+        let (host, events) = BrowserHost::start(None, Some(60), None)?;
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let url = html_url(
+            r#"<!doctype html><title>1,0,0</title><p>Pinch here</p>
+            <script>
+            visualViewport.onresize = () => {
+                document.title = [visualViewport.scale, Math.round(visualViewport.offsetLeft),
+                    Math.round(visualViewport.offsetTop)].join(',');
+            };
+            </script>"#,
+        );
+        let browser = app.open_window(size(px(640.), px(480.)), |window, cx| {
+            BrowserWindow::new(
+                Rc::new(host),
+                events,
+                Some(url),
+                Default::default(),
+                window,
+                cx,
+            )
+        });
+        let mut cx = VisualTestContext::from_window(browser.into(), &app);
+        cx.update(|window, _| window.activate());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        wait_for_browser(&browser, &mut cx, "no initial page", |browser| {
+            browser.current().is_some_and(|tab| {
+                tab.title() == "1,0,0"
+                    && tab.connection.as_ref().unwrap().viewport.read(|frame| {
+                        Some(frame.document) == tab.state.document && frame.pixels.is_some()
+                    }) == Some(true)
+            })
+        })?;
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+        let position = origin + point(px(120.), px(80.));
+        for (phase, delta, at) in [
+            (TouchPhase::Started, 0., position),
+            (TouchPhase::Moved, 1., position),
+            (TouchPhase::Ended, 0., point(px(20.), px(10.))),
+            // The previous gesture ended over the toolbar.
+            (TouchPhase::Moved, 0.5, position),
+        ] {
+            cx.simulate_event(PinchEvent {
+                position: at,
+                delta,
+                modifiers: Default::default(),
+                phase,
+            });
+        }
+        wait_for_browser(
+            &browser,
+            &mut cx,
+            "pinch did not zoom around the cursor",
+            |view| {
+                view.current()
+                    .is_some_and(|tab| tab.zoom == 1. && tab.title() == "2,60,40")
+            },
+        )?;
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-0"
+        } else {
+            "ctrl-0"
+        });
+        wait_for_browser(&browser, &mut cx, "pinch was not reset", |view| {
+            view.current().is_some_and(|tab| tab.title() == "1,0,0")
+        })
     }
 
     #[test]

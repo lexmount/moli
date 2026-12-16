@@ -621,6 +621,9 @@ pub(crate) enum MouseDispatchCompletion {
 }
 
 pub(crate) struct WheelDispatchOptions {
+    /// Overrides the default action for this sample without changing which
+    /// scroll box the wheel controller will latch for subsequent events.
+    pub(crate) scroll_target: Option<WheelScrollTarget>,
     pub(crate) button: i32,
     /// An omitted value retains the currently pressed buttons.
     pub(crate) buttons: Option<i32>,
@@ -630,9 +633,16 @@ pub(crate) struct WheelDispatchOptions {
     pub(crate) completion: MouseDispatchCompletion,
 }
 
+struct WheelDispatch {
+    hit: InputSurfaceHit,
+    prepared: crate::wheel_input::PreparedWheel,
+    override_target: Option<WheelScrollTarget>,
+}
+
 impl Default for WheelDispatchOptions {
     fn default() -> Self {
         Self {
+            scroll_target: None,
             button: -1,
             buttons: None,
             click_count: 0,
@@ -1052,6 +1062,7 @@ impl ScriptVm {
                 (delta_x, delta_y),
                 modifiers,
                 WheelDispatchOptions {
+                    scroll_target: None,
                     button,
                     buttons,
                     click_count,
@@ -1092,17 +1103,19 @@ impl ScriptVm {
         modifiers: u8,
         intercept_drags: bool,
         completion: MouseDispatchCompletion,
-        wheel: Option<(InputSurfaceHit, crate::wheel_input::PreparedWheel)>,
+        wheel: Option<WheelDispatch>,
     ) -> Result<RendererInputDispatchOutcome> {
-        let (surface_hit, prepared_wheel) = if let Some((hit, prepared)) = wheel {
-            (hit, Some(prepared))
+        let (surface_hit, prepared_wheel, override_target) = if let Some(wheel) = wheel {
+            (wheel.hit, Some(wheel.prepared), wheel.override_target)
         } else {
-            (self.mouse_input_surface_hit(x, y, event_name)?, None)
+            (self.mouse_input_surface_hit(x, y, event_name)?, None, None)
         };
         let wheel_cancelable = prepared_wheel.as_ref().is_none_or(|wheel| wheel.cancelable);
-        let wheel_scroll_target = prepared_wheel
-            .as_ref()
-            .and_then(|wheel| wheel.scroll_target.as_ref());
+        let wheel_scroll_target = override_target.as_ref().or_else(|| {
+            prepared_wheel
+                .as_ref()
+                .and_then(|wheel| wheel.scroll_target.as_ref())
+        });
         let prepared = self.prepare_mouse_input_dispatch(event_name, button, buttons);
         let is_release = event_name == "mouseup";
         let full_release = is_release && prepared.buttons == 0;
