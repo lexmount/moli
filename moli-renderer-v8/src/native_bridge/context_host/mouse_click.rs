@@ -158,12 +158,12 @@ impl PageScriptHost {
         captured_click_target: Option<DomHandle>,
     ) -> Option<MouseReleaseFollowUp> {
         let pressed = self.mouse_input.presses.remove(&button)?;
+        let dom = self.dom_host();
+        if !dom.is_connected(pressed) {
+            return None;
+        }
         match button {
             0 | 1 => {
-                let dom = self.dom_host();
-                if !dom.is_connected(pressed) {
-                    return None;
-                }
                 let target = if let Some(target) = captured_click_target {
                     target
                 } else {
@@ -181,10 +181,19 @@ impl PageScriptHost {
                     }
                 })
             }
-            2 if pressed == released => Some(MouseReleaseFollowUp::DispatchEvent {
-                name: "contextmenu",
-                target: released,
-            }),
+            2 => {
+                // Editors can move a focused textarea under the pointer during
+                // mousedown. Use the current hit within the press document.
+                if !dom.is_connected(released)
+                    || dom.owner_document_handle(pressed)? != dom.owner_document_handle(released)?
+                {
+                    return None;
+                }
+                Some(MouseReleaseFollowUp::DispatchEvent {
+                    name: "contextmenu",
+                    target: released,
+                })
+            }
             _ => None,
         }
     }

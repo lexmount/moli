@@ -686,6 +686,56 @@ fn editor_menu_preserves_focus_for_paste_and_protects_passwords() -> Result<()> 
 }
 
 #[test]
+fn editor_menu_targets_the_textarea_moved_under_the_pointer_on_mousedown() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <div id="surface" style="height:80px">SELECT 'Hello World!'</div>
+        <style>textarea { position:absolute; left:0; top:0; opacity:0; transform:translateX(-300px) }</style>
+        <textarea id="input">placeholder</textarea>
+        <script>
+        // Code editors paint their own selection and move a focused textarea
+        // over it for the browser's native clipboard commands.
+        input.focus();
+        surface.onmousedown = e => {
+            if (e.button !== 2) return;
+            e.preventDefault();
+            input.select();
+            input.style.transform = 'translate(' + (e.clientX-2) + 'px,' + (e.clientY-2) + 'px)';
+        };
+        input.oncontextmenu = () => input.style.transform = '';
+        input.oncopy = input.oncut = e => {
+            e.clipboardData.setData('text/plain', 'Hello World!');
+            e.preventDefault();
+            document.title = e.type;
+        };
+        </script>"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    let clipboard = cx.cx.clone();
+    for (item, event) in [("context-item-1", "copy"), ("context-item-0", "cut")] {
+        clipboard.write_to_clipboard(ClipboardItem::new_string("original".into()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        open_menu(&browser, &mut cx, origin + point(px(80.), px(20.)))?;
+        let command = cx.debug_bounds(item).unwrap().center();
+        cx.simulate_click(command, Default::default());
+        wait_for_browser(
+            &browser,
+            &mut cx,
+            "editor clipboard command failed",
+            |view| {
+                view.current().unwrap().title() == event
+                    && clipboard
+                        .read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref()
+                        == Some("Hello World!")
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn editor_menu_copy_validates_the_original_selection_before_dispatch() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title>
