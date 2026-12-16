@@ -86,6 +86,10 @@ pub(super) struct ViewportFrameState {
 }
 
 impl ViewportFrameState {
+    pub(super) fn subscribed_surface(&self) -> Option<ViewportSurface> {
+        (!self.subscription.updates.is_closed()).then_some(self.subscription.surface)
+    }
+
     fn pressed_pointer_for(
         &self,
         document: RendererDocumentLifecycleIdentity,

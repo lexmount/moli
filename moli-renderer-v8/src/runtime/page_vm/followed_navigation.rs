@@ -1398,10 +1398,15 @@ impl PageVm {
 
     pub(in crate::runtime) fn validate_prepared_document_response(
         &mut self,
-        request: crate::runtime::owner::RendererCreateStreamingRawPageRequest,
+        mut request: crate::runtime::owner::RendererCreateStreamingRawPageRequest,
         mut bootstrap: crate::script_vm::RendererDocumentIsolateBootstrap,
         reservation: crate::runtime::owner_local_store::RendererDocumentIsolateReservation,
     ) -> Result<PageVmValidatedFollowedNavigationCommit> {
+        // Resolve the viewport before scripts run. The frame subscription itself
+        // reattaches only after the replacement document has bootstrapped.
+        request.document_settings.viewport_surface = self
+            .viewport_frames
+            .resolve_surface(request.document_settings.viewport_surface);
         request.validate_bootstrap_configuration()?;
         let navigation_bootstrap_entry = match request
             .main_document_commit
