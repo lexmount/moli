@@ -3146,6 +3146,59 @@ fn checkable_input_colors(snapshot: &PaintSnapshot) -> Vec<[u8; 4]> {
 }
 
 #[test]
+fn native_checkable_inputs_use_fixed_checkbox_corners_and_solid_tiny_squares() {
+    use moli_layout::{PaintCornerRadii, PaintCornerRadius};
+    use style::{
+        properties::{ComputedValues, style_structs::Font},
+        values::{
+            computed::{Appearance, CSSPixelLength, Display, LengthPercentage, Size},
+            generics::NonNegative,
+        },
+    };
+
+    let initial = ComputedValues::initial_values_with_font_override(Font::initial_values());
+    for size in [1.0, 2.0, 13.0, 16.0, 20.0, 26.0] {
+        let mut computed = (*initial).clone();
+        computed.mutate_box().set_display(Display::Block);
+        computed.mutate_box().set_appearance(Appearance::Auto);
+        let side = Size::LengthPercentage(NonNegative(LengthPercentage::new_length(
+            CSSPixelLength::new(size),
+        )));
+        computed.mutate_position().set_width(side.clone());
+        computed.mutate_position().set_height(side);
+        for (control, radius) in [
+            (LayoutInputControlKind::Checkbox, 2.0),
+            (LayoutInputControlKind::Radio, size / 2.0),
+        ] {
+            for checked in [false, true] {
+                let snapshot = paint_checkable_input(control, checked, computed.clone());
+                let shape = snapshot
+                    .fragments
+                    .iter()
+                    .find_map(|fragment| match fragment {
+                        PaintFragment::Fill { shape, .. } => Some(shape),
+                        _ => None,
+                    })
+                    .unwrap();
+                let rect = PaintRect::new(0.0, 0.0, size, size);
+                if size <= 2.0 {
+                    assert_eq!(*shape, PaintShape::Rect(rect));
+                    let color = if checked {
+                        [0, 117, 255, 255]
+                    } else {
+                        [118, 118, 118, 255]
+                    };
+                    assert_eq!(checkable_input_colors(&snapshot), [color]);
+                } else {
+                    let radii = PaintCornerRadii::all(PaintCornerRadius::new(radius, radius));
+                    assert_eq!(*shape, PaintShape::RoundedRect { rect, radii });
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn native_checkbox_remains_visible_with_white_text_and_uses_the_checked_accent() {
     use style::{
         color::AbsoluteColor,
