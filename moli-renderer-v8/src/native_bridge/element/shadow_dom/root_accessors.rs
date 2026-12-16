@@ -316,40 +316,20 @@ fn refresh_declarative_css_module_sheets<'s>(
     else {
         return;
     };
-    let mut declarative_modules = None;
     let mut declarative_import_map = None;
     let mut seen = HashSet::new();
     for specifier in value.split_ascii_whitespace() {
         if !seen.insert(specifier) {
             continue;
         }
-        refresh_declarative_css_module_sheet(
+        let _ = declarative_css_module_sheet_for_specifier(
             scope,
             runtime,
             shadow_root,
             specifier,
             &mut declarative_import_map,
-            &mut declarative_modules,
         );
     }
-}
-
-fn refresh_declarative_css_module_sheet<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime: &mut crate::native_bridge::PageScriptHost,
-    shadow_root: crate::document_runtime::DomHandle,
-    specifier: &str,
-    declarative_import_map: &mut Option<HashMap<String, String>>,
-    declarative_modules: &mut Option<HashMap<String, DeclarativeCssModule>>,
-) {
-    let _ = declarative_css_module_sheet_for_specifier(
-        scope,
-        runtime,
-        shadow_root,
-        specifier,
-        declarative_import_map,
-        declarative_modules,
-    );
 }
 
 fn populate_declarative_adopted_style_sheets<'s>(
@@ -365,7 +345,6 @@ fn populate_declarative_adopted_style_sheets<'s>(
         return;
     };
     let mut sheets = Vec::new();
-    let mut declarative_modules = None;
     let mut declarative_import_map = None;
     let mut seen = HashSet::new();
     for specifier in value.split_ascii_whitespace() {
@@ -378,7 +357,6 @@ fn populate_declarative_adopted_style_sheets<'s>(
             shadow_root,
             specifier,
             &mut declarative_import_map,
-            &mut declarative_modules,
         );
         if let Some(sheet) = sheet {
             sheets.push(sheet.into());
@@ -391,22 +369,30 @@ fn populate_declarative_adopted_style_sheets<'s>(
     runtime.set_shadow_root_adopted_style_sheet_installations(shadow_root, installations);
 }
 
-#[derive(Clone)]
-struct DeclarativeCssModule {
-    cache_key: String,
-    css_text: String,
-}
-
 fn declarative_css_module_sheet_for_specifier<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime: &mut crate::native_bridge::PageScriptHost,
     shadow_root: crate::document_runtime::DomHandle,
     specifier: &str,
     declarative_import_map: &mut Option<HashMap<String, String>>,
-    declarative_modules: &mut Option<HashMap<String, DeclarativeCssModule>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let owner_document = shadow_root_owner_document(runtime, shadow_root);
     let base_url = shadow_root_adopted_style_base_url(runtime, shadow_root);
+    let resolved = match runtime.owner_dispatch_scope_for_node(shadow_root) {
+        Some(OwnerDispatchScope::Top) => runtime
+            .resolve_module_specifier_with_base(specifier, &base_url)
+            .ok(),
+        // An initial about:blank frame can own styles before its script realm
+        // exists. Resolve against its document and retain the URL fallback.
+        Some(OwnerDispatchScope::Child(child)) => owner_document
+            .and_then(|document| runtime.current_child_document_import_map_mut(child, document))
+            .and_then(|map| map.resolve_module_specifier(specifier, &base_url).ok()),
+        _ => None,
+    };
+    if let Some(url) = resolved {
+        return css_module_sheet_for_resolved_url(scope, runtime, shadow_root, &url);
+    }
+    // Detached documents can contain a declarative import map without a Window.
     if let Some(owner_document) = owner_document {
         let import_map = declarative_import_map
             .get_or_insert_with(|| collect_declarative_import_map_entries(runtime, owner_document));
@@ -421,12 +407,6 @@ fn declarative_css_module_sheet_for_specifier<'s>(
         {
             return Some(sheet);
         }
-        if owner_document == runtime.document_handle()
-            && let Ok(resolved_url) =
-                runtime.resolve_module_specifier_with_base(specifier, &base_url)
-        {
-            return css_module_sheet_for_resolved_url(scope, runtime, shadow_root, &resolved_url);
-        }
     }
     if css_module_specifier_is_url_like(specifier)
         && let Some(sheet) =
@@ -434,18 +414,7 @@ fn declarative_css_module_sheet_for_specifier<'s>(
     {
         return Some(sheet);
     }
-    let owner_document = owner_document?;
-    let modules = declarative_modules.get_or_insert_with(|| {
-        collect_declarative_css_module_entries_for_document(runtime, owner_document)
-    });
-    modules.get(specifier).and_then(|module| {
-        css_module_sheet_for_url(
-            scope,
-            &module.cache_key,
-            &module.cache_key,
-            Some(&module.css_text),
-        )
-    })
+    None
 }
 
 fn css_module_sheet_for_mapped_specifier<'s>(
@@ -584,38 +553,6 @@ fn collect_declarative_import_map_entries(
         stack.extend(runtime.dom_host().child_handles_reversed(handle));
     }
     HashMap::new()
-}
-
-fn collect_declarative_css_module_entries_for_document(
-    runtime: &crate::native_bridge::PageScriptHost,
-    document: crate::document_runtime::DomHandle,
-) -> HashMap<String, DeclarativeCssModule> {
-    let mut entries = HashMap::new();
-    let mut stack = vec![document];
-    while let Some(handle) = stack.pop() {
-        if let Some(node) = runtime.dom_host().node(handle)
-            && node.as_element().is_some_and(|element| {
-                element.is_html_element("style")
-                    && runtime
-                        .dom_host()
-                        .get_attribute(handle, "type")
-                        .is_some_and(|value| value.eq_ignore_ascii_case("module"))
-            })
-            && runtime.dom_host().is_connected(handle)
-            && let Some(specifier) = runtime.dom_host().get_attribute(handle, "specifier")
-            && let Some(css_text) = runtime.dom_host().text_content(handle)
-        {
-            entries.insert(
-                specifier,
-                DeclarativeCssModule {
-                    cache_key: format!("declarative-css-module:{}", handle.index()),
-                    css_text,
-                },
-            );
-        }
-        stack.extend(runtime.dom_host().child_handles_reversed(handle));
-    }
-    entries
 }
 
 fn decoded_css_data_url_text(url: &url::Url) -> Option<String> {

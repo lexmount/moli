@@ -40,6 +40,16 @@ impl PageScriptHost {
             )
     }
 
+    pub(crate) fn current_child_document_import_map_mut(
+        &mut self,
+        child: DomHandle,
+        document: DomHandle,
+    ) -> Option<&mut moli_import_map::ImportMapRegistryState> {
+        self.frame_owner_store
+            .current_child_document_import_map_mut(child, document)
+            .ok()
+    }
+
     pub(crate) fn resolve_frame_document_module_specifier(
         &mut self,
         owner: crate::frame_owner_model::FrameDocumentOwner,

@@ -1295,6 +1295,28 @@ impl Element {
         self.control_state().style_children_parsing()
     }
 
+    pub fn is_declarative_css_module(&self) -> bool {
+        self.is_html_element("style")
+            && self.control_state().style_is_module.unwrap_or_else(|| {
+                self.attribute("type")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("module"))
+            })
+    }
+
+    /// The first processing of a connected HTML style fixes its kind, even
+    /// when the module has no specifier or its registration is rejected.
+    pub fn begin_style_module_registration(&mut self) -> bool {
+        if !self.is_html_element("style")
+            || self.style_children_parsing()
+            || self.control_state().style_is_module.is_some()
+        {
+            return false;
+        }
+        let is_module = self.is_declarative_css_module();
+        self.control_state_mut().style_is_module = Some(is_module);
+        is_module
+    }
+
     pub fn finish_parsing_style_children(&mut self) -> bool {
         if !self.style_children_parsing() {
             return false;

@@ -3689,6 +3689,15 @@ impl FrameOwnerStore {
         source: &str,
         base_url: &Url,
     ) -> Result<(), String> {
+        self.current_child_document_import_map_mut(child_handle, document_handle)?
+            .register_import_map(source, base_url)
+    }
+
+    pub(crate) fn current_child_document_import_map_mut(
+        &mut self,
+        child_handle: DomHandle,
+        document_handle: DomHandle,
+    ) -> Result<&mut moli_import_map::ImportMapRegistryState, String> {
         let owner = self
             .current_child_document_owner(child_handle)
             .ok_or_else(|| "child import map has no current Document owner".to_owned())?;
@@ -3703,11 +3712,11 @@ impl FrameOwnerStore {
             .ok_or_else(|| {
                 "child import map no longer belongs to the current Document".to_owned()
             })?;
-        self.local_windows
+        Ok(&mut self
+            .local_windows
             .get_mut(&document.local_window_id)
             .ok_or_else(|| "child import map Window settings are unavailable".to_owned())?
-            .import_map_registry
-            .register_import_map(source, base_url)
+            .import_map_registry)
     }
 
     pub(crate) fn resolve_current_child_document_module_integrity(

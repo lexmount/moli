@@ -20,7 +20,8 @@ pub(crate) fn stylesheet_owner_type_is_supported(element: &Element) -> bool {
     if element.is_html_element("style")
         || (element.namespace() == "http://www.w3.org/2000/svg" && element.local_name() == "style")
     {
-        return moli_web_mime::is_css_style_element_type_attribute(type_attribute);
+        return !element.is_declarative_css_module()
+            && moli_web_mime::is_css_style_element_type_attribute(type_attribute);
     }
     if element.is_html_element("link") {
         return moli_web_mime::is_css_stylesheet_type_hint(type_attribute);
