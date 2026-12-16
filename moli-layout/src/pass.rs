@@ -520,6 +520,11 @@ where
         self.prepared.world.len()
     }
 
+    /// Includes retained boxes when numeric layout is accepted before projection.
+    pub fn principal_box_sources(&self) -> impl Iterator<Item = N> + '_ {
+        self.prepared.world.source_mapping.keys().copied()
+    }
+
     /// Commit the constraints against the source whose damage was just handled.
     pub fn accept_layout(&mut self, source: &impl LayoutSource<NodeId = N>) {
         let world = &mut self.prepared.world;

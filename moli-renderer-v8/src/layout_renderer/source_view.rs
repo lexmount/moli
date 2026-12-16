@@ -330,7 +330,7 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
 
     fn image_fallback(&self, node: Self::NodeId) -> Option<LayoutImageFallback> {
         let element = self.host().node(node)?.as_element()?;
-        if !self.runtime.image_source_selection_started(node) && !element.initial_image_fallback() {
+        if !self.runtime.image_uses_fallback(node) {
             return None;
         }
         let alt = element.attribute("alt");

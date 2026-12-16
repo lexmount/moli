@@ -1195,40 +1195,29 @@ impl Element {
         self.control_state().image_source_selection_started
     }
 
-    pub fn note_image_source_selection(&mut self) {
+    pub fn note_image_source_selection(&mut self, has_candidate: bool) {
         if self.is_html_element("img") {
-            self.control_state_mut().image_source_selection_started = true;
+            let state = self.control_state_mut();
+            state.image_source_selection_started = true;
+            state.image_fallback = !has_candidate;
         }
     }
 
-    /// An unsourced image chooses its presentation on insertion. While
-    /// connected, alt/title changes only update existing fallback content.
-    pub fn note_initial_image_presentation(&mut self) {
+    /// An unsourced placeholder can enter fallback on any insertion. Editing
+    /// alt/title while connected changes only the content of that fallback.
+    pub(in crate::native) fn connect_image_presentation(&mut self) {
         if self.is_html_element("img")
-            && !self.image_source_selection_started()
-            && self.control_state().initial_image_fallback.is_none()
+            && self
+                .attribute_ns("", "alt")
+                .or_else(|| self.attribute_ns("", "title"))
+                .is_some_and(|text| !text.is_empty())
         {
-            let fallback = self.initial_image_fallback();
-            self.control_state_mut().initial_image_fallback = Some(fallback);
+            self.control_state_mut().image_fallback = true;
         }
     }
 
-    pub(in crate::native) fn disconnect_image_presentation(&mut self) {
-        // A placeholder can enter fallback on the next insertion. Once
-        // fallback has been selected, clearing the text keeps it active.
-        if self.control_state().initial_image_fallback == Some(false) {
-            self.control_state_mut().initial_image_fallback = None;
-        }
-    }
-
-    pub fn initial_image_fallback(&self) -> bool {
-        self.control_state()
-            .initial_image_fallback
-            .unwrap_or_else(|| {
-                self.attribute_ns("", "alt")
-                    .or_else(|| self.attribute_ns("", "title"))
-                    .is_some_and(|text| !text.is_empty())
-            })
+    pub fn image_fallback(&self) -> bool {
+        self.control_state().image_fallback
     }
 
     pub fn cryptographic_nonce(&self) -> Option<&str> {

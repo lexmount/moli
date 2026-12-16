@@ -21,6 +21,11 @@ impl PageScriptHost {
         .unwrap()
     }
 
+    pub(crate) fn accept_numeric_layout_for_test(&self) {
+        self.ensure_layout_current(moli_layout::LayoutFlushReason::SynchronousGeometry)
+            .unwrap();
+    }
+
     pub(crate) fn realtime_main_numeric_solves_for_test(&self) -> usize {
         self.realtime_layout_state
             .as_ref()

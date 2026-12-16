@@ -673,6 +673,9 @@ impl PageScriptHost {
                 embedded,
             );
             state.discard_full_screen_paint();
+            for (document, member) in state.latest_layout.members() {
+                self.accept_image_layout(document, member.tree.principal_box_sources());
+            }
         }
         self.finish_layout_geometry_publication(document, viewport, Some(metrics), true);
     }
@@ -684,8 +687,6 @@ impl PageScriptHost {
         metrics: Option<moli_layout::LayoutPassMetrics>,
         frame_placements_changed: bool,
     ) {
-        self.image_resources
-            .discard_boxless_displays(&self.document_layout_state.borrow().latest_layout);
         #[cfg(feature = "devtools")]
         {
             let state = self.document_layout_state.borrow();

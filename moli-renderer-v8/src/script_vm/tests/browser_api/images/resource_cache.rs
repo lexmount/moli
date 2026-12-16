@@ -41,6 +41,13 @@ async fn replacing_an_image_reclaims_its_exclusive_decode_at_the_byte_limit() {
             ),
         )
         .unwrap();
+        if name == "green" {
+            run_next_image_event_task(&mut vm, &loader, "budget request").await;
+            assert_eq!(
+                vm.eval("events.length + ':' + image.complete").unwrap(),
+                "0:false"
+            );
+        }
         run_next_image_event_task(&mut vm, &loader, name).await;
         assert_eq!(vm.eval("events.join()").unwrap(), "load", "{name}");
         vm.eval("events.length = 0").unwrap();
@@ -51,6 +58,158 @@ async fn replacing_an_image_reclaims_its_exclusive_decode_at_the_byte_limit() {
     drop(occupied);
     vm.eval("image.removeAttribute('src')").unwrap();
     assert_eq!(budget.counters().2, 0);
+}
+
+#[tokio::test]
+async fn superseding_an_image_with_a_queued_budget_request_cannot_reclaim_its_successors_display() {
+    use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for policy in [
+        moli_page_types::LayoutPolicy::Lazy,
+        moli_page_types::LayoutPolicy::Realtime,
+    ] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-budget.test/",
+            &loader,
+        );
+        vm.set_layout_policy(policy);
+        vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+        let budget = vm._context_host.borrow().image_decode_budget_for_test();
+        let occupied = budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
+            .unwrap();
+        vm.eval(
+            "globalThis.image = new Image(); document.body.append(image);
+                 globalThis.events = []; image.onload = image.onerror = e => events.push(e.type)",
+        )
+        .unwrap();
+        let viewport = {
+            let host = vm._context_host.borrow();
+            host.layout_viewport_for_document(host.document_handle())
+        };
+        for (name, color) in [("a", [255, 0, 0, 255]), ("b", [0, 255, 0, 255])] {
+            vm.eval(&format!("image.src = '{name}.png'")).unwrap();
+            let pending = vm.take_pending_subresource_fetch_infos();
+            let pixels = moli_image::RgbaImage::try_new(1, 1, color.to_vec()).unwrap();
+            vm.fulfill_pending_subresource_fetch(
+                pending[0].internal_id,
+                200,
+                vec![("Content-Type".into(), b"image/png".to_vec())],
+                crate::runtime::RendererSyntheticResponseBody::from_bytes(
+                    moli_image::encode_png(&pixels).unwrap().bytes,
+                ),
+            )
+            .unwrap();
+            if name == "a" {
+                run_next_image_event_task(&mut vm, &loader, "first load").await;
+                vm.publish_layout_for_test().unwrap();
+            }
+        }
+        // The worker has asked for space, but the owner has not granted it.
+        wait_for_image_event_task(&mut vm, "B awaiting budget").await;
+        vm.eval("image.src = 'c.gif'").unwrap();
+        let pending = vm.take_pending_subresource_fetch_infos();
+        assert_eq!(pending.len(), 1);
+        run_next_image_event_task(&mut vm, &loader, "stale B budget request").await;
+        assert_eq!(
+            vm.eval("[events.join(),image.complete,image.naturalWidth].join('|')")
+                .unwrap(),
+            "load|false|0"
+        );
+        assert_eq!(
+            vm.screenshot_layout_snapshot(viewport)
+                .unwrap()
+                .unwrap()
+                .images[0]
+                .image
+                .rgba,
+            [255, 0, 0, 255]
+        );
+        assert_eq!(vm.eval("image.width").unwrap(), "1");
+        assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+        drop(occupied);
+        vm.fulfill_pending_subresource_fetch(
+            pending[0].internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/gif".to_vec())],
+            one_by_one_gif_response_body(),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "C load").await;
+        assert_eq!(vm.eval("events.join()").unwrap(), "load,load");
+        assert_eq!(budget.counters().2, 4);
+    }
+}
+
+#[tokio::test]
+async fn svg_growth_can_reclaim_an_old_display_before_one_bounded_retry() {
+    use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://image-budget.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+    let budget = vm._context_host.borrow().image_decode_budget_for_test();
+    vm.eval(
+        "globalThis.image = new Image(); document.body.append(image);
+             globalThis.events = []; image.onload = image.onerror = e => events.push(e.type);
+             image.src='old.png'",
+    )
+    .unwrap();
+    let pending = vm.take_pending_subresource_fetch_infos();
+    let pixels = moli_image::RgbaImage::try_new(64, 64, vec![255; 64 * 64 * 4]).unwrap();
+    vm.fulfill_pending_subresource_fetch(
+        pending[0].internal_id,
+        200,
+        vec![("Content-Type".into(), b"image/png".to_vec())],
+        crate::runtime::RendererSyntheticResponseBody::from_bytes(
+            moli_image::encode_png(&pixels).unwrap().bytes,
+        ),
+    )
+    .unwrap();
+    run_next_image_event_task(&mut vm, &loader, "old raster").await;
+    vm.publish_layout_for_test().unwrap();
+    // Keep the source compact so the parsed nodes exceed the initial reservation.
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="17" height="8"><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><rect width="17" height="8"/></svg>"#;
+    let estimate = svg.len() * 8;
+    let before = budget.counters().2;
+    let measured = moli_svg_dom::SvgImageDocument::parse(
+        svg,
+        url::Url::parse("https://image-budget.test/new.svg").unwrap(),
+    )
+    .unwrap()
+    .retained_byte_estimate(svg.len());
+    assert!(estimate < measured && measured <= before + estimate);
+    let occupied = budget
+        .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - before - estimate)
+        .unwrap();
+    vm.eval("image.src='new.svg'").unwrap();
+    let pending = vm.take_pending_subresource_fetch_infos();
+    vm.fulfill_pending_subresource_fetch(
+        pending[0].internal_id,
+        200,
+        vec![("Content-Type".into(), b"image/svg+xml".to_vec())],
+        crate::runtime::RendererSyntheticResponseBody::from_bytes(svg.to_vec()),
+    )
+    .unwrap();
+    run_next_image_event_task(&mut vm, &loader, "measured SVG reservation").await;
+    assert_eq!(
+        vm.eval("[events.join(),image.width,image.complete].join('|')")
+            .unwrap(),
+        "load|64|false"
+    );
+    run_next_image_event_task(&mut vm, &loader, "SVG load").await;
+    drop(occupied);
+    assert_eq!(
+        vm.eval("[events.join(),image.naturalWidth].join('|')")
+            .unwrap(),
+        "load,load|17"
+    );
+    let (jobs, encoded, retained) = budget.counters();
+    assert_eq!((jobs, encoded), (0, 0));
+    assert_eq!(retained, measured);
 }
 
 #[tokio::test]
@@ -130,8 +289,13 @@ async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
             )
             .unwrap();
         }
-        run_next_image_event_task(&mut vm, &loader, "first replacement").await;
-        run_next_image_event_task(&mut vm, &loader, "second replacement").await;
+        // Each replacement can require one nonterminal reservation turn.
+        for _ in 0..4 {
+            run_next_image_event_task(&mut vm, &loader, "replacement").await;
+            if vm.eval("events.length").unwrap() == "2" {
+                break;
+            }
+        }
         assert_eq!(vm.eval("events.join()").unwrap(), "load,load", "{second}");
         drop(occupied);
         assert_eq!(budget.counters().2, width * 4);

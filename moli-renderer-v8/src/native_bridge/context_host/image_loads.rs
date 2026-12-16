@@ -380,7 +380,7 @@ impl PageScriptHost {
         &mut self,
         task_id: RendererPageImageLoadEventTaskId,
     ) -> bool {
-        let _ = self.discard_image_decode_completion(task_id);
+        self.discard_image_decode_completion(task_id);
         let Some(pending) =
             self.take_pending_image_load_event_if_matches(task_id.element(), task_id.sequence())
         else {
