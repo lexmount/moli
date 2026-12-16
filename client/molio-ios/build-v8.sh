@@ -74,32 +74,35 @@ fetch_tool() {
     chmod +x "$dir/$tool"
 }
 if [[ -z ${GN:-} ]]; then
-    fetch_tool gn/gn/mac-arm64 git_revision:641ace93dd9560e75e7add0d08f77b446fbb3b78 gn
+    fetch_tool gn/gn/mac-arm64 git_revision:938087829fcbcc8fd87835ee301dd522c7637685 gn
     export GN="$work/host-tools/$v8_version/gn/gn"
 fi
 if [[ -z ${NINJA:-} ]]; then
     fetch_tool infra/3pp/tools/ninja/mac-arm64 version:3@1.12.1.chromium.4 ninja
     export NINJA="$work/host-tools/$v8_version/ninja/ninja"
 fi
-# The Chromium host Rust toolchain is distinct from the Cargo toolchain.
-read -r chromium_rust_url chromium_rust_sha < <(
-    PYTHONPATH=tools PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -c '
+# V8's metagen uses libclang separately from the Chromium host Rust toolchain.
+for dep_dir in third_party/rust-toolchain third_party/llvm-libclang; do
+    read -r dep_url dep_sha < <(
+        PYTHONPATH=tools PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -c '
+import sys
 from v8_deps import deps
-dep = deps["third_party/rust-toolchain"]
+dep = deps[sys.argv[1]]
 obj = next(o for o in dep["objects"] if o["object_name"].startswith("Mac_arm64/"))
 print("https://storage.googleapis.com/" + dep["bucket"] + "/" + obj["object_name"], obj["sha256sum"])
-'
-)
-chromium_rust=third_party/rust-toolchain
-if [[ ! -f "$chromium_rust/.rusty_v8_version" ]] ||
-   [[ $(cat "$chromium_rust/.rusty_v8_version") != "$chromium_rust_url" ]]; then
-    chromium_archive="$work/chromium-rust.tar.xz"
-    curl --retry 3 --max-time 600 -fsSL "$chromium_rust_url" -o "$chromium_archive"
-    printf '%s  %s\n' "$chromium_rust_sha" "$chromium_archive" | shasum -a 256 -c -
-    mkdir -p "$chromium_rust"
-    tar -xJf "$chromium_archive" -C "$chromium_rust"
-    printf '%s' "$chromium_rust_url" > "$chromium_rust/.rusty_v8_version"
-fi
+' "$dep_dir"
+    )
+    if [[ -f "$dep_dir/.rusty_v8_version" ]] &&
+       [[ $(cat "$dep_dir/.rusty_v8_version") == "$dep_url" ]]; then
+        continue
+    fi
+    archive="$work/${dep_dir##*/}.tar.xz"
+    curl --retry 3 --max-time 600 -fsSL "$dep_url" -o "$archive"
+    printf '%s  %s\n' "$dep_sha" "$archive" | shasum -a 256 -c -
+    mkdir -p "$dep_dir"
+    tar -xJf "$archive" -C "$dep_dir"
+    printf '%s' "$dep_url" > "$dep_dir/.rusty_v8_version"
+done
 
 for name in binding.cc binding.hpp; do
     vendored="$repo/vendor/v8-$v8_version/src/$name"
@@ -196,7 +199,7 @@ grep 'Snapshot::DefaultSnapshotBlob()' "$work/v8-symbols.log"
 ) > binding-source.sha256
 shasum -a 256 binding-source.sha256 librusty_v8.a src_binding.rs args.gn cxx-defines.txt effective-gn-args.txt > SHA256SUMS
 {
-    printf 'Moli %s\nrusty_v8 %s %s\nV8 15.2.124.1 %s\n' "$(git -C "$repo" rev-parse HEAD)" "$v8_version" "$rusty_commit" "$v8_commit"
+    printf 'Moli %s\nrusty_v8 %s %s\nV8 15.8.62.23 %s\n' "$(git -C "$repo" rev-parse HEAD)" "$v8_version" "$rusty_commit" "$v8_commit"
     xcodebuild -version
     xcrun --sdk "$sdk" --show-sdk-version
     cargo -V
