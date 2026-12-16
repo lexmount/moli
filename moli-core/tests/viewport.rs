@@ -2885,6 +2885,38 @@ async fn viewport_clipboard_preserves_the_native_contenteditable_range() -> Resu
         );
     }
 
+    for (html, selection) in [
+        (
+            "<svg><rect></rect></svg>abc",
+            "box.firstChild, 0, box.lastChild, 3",
+        ),
+        (
+            "abc<svg><rect></rect></svg>",
+            "box.lastChild, 1, box.firstChild, 0",
+        ),
+    ] {
+        page.evaluate_runtime_expression_async(&format!(
+            "box.innerHTML = '{html}'; events.length = 0;
+             getSelection().setBaseAndExtent({selection})"
+        ))
+        .await?;
+        let editor = page
+            .viewport_editor()
+            .await?
+            .context("partial SVG selection")?;
+        let (reply, text) = tokio::sync::oneshot::channel();
+        let result = page
+            .edit_viewport(edit(editor.revision, Action::Cut { reply }))
+            .await?;
+        assert!(!result.applied, "{html}");
+        assert_eq!(text.await?, None);
+        assert_eq!(
+            page.evaluate_runtime_expression_async("events.join(',') + ':' + box.innerHTML")
+                .await?["value"],
+            format!("cut:{html}")
+        );
+    }
+
     // A listener can add a non-text node without changing either range endpoint.
     for event in ["cut", "beforeinput"] {
         page.evaluate_runtime_expression_async(&format!(
