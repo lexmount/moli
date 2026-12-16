@@ -590,13 +590,15 @@ impl PageVm {
     }
 
     pub(super) fn wake_viewport_frames(&mut self) {
-        if self
-            .viewport_frames
-            .active
-            .as_ref()
-            .is_some_and(|state| !state.subscription.updates.is_closed())
+        if let Some(state) = self.viewport_frames.active.as_ref()
+            && !state.subscription.updates.is_closed()
         {
-            self.vm().request_viewport_frame();
+            // A new surface or a position-only update can move the page under
+            // the cursor without a DOM move. Keep picker input out of the page.
+            let pointer = state
+                .pointer
+                .filter(|_| !self.devtools.overlay.captures_pointer());
+            self.vm().request_viewport_frame(pointer);
         }
     }
 
