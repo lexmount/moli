@@ -2,15 +2,14 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$repo_root/scripts/v8-version.sh"
 target=armv7-unknown-linux-gnueabihf
-v8_version=152.2.0
-rusty_commit=2768994f664e8a6e3aba27503606c58339136e2a
-v8_commit=c4ca1eccb90c5464d826b7713dc27178a53b0cfe
 
 work="${MOLI_LINUX_ARMV7_V8_BUILD_DIR:-$repo_root/target/linux-armv7-v8}"
 mkdir -p "$work"
 work="$(cd "$work" && pwd)"
-source="$work/rusty-v8-source"
+prepare_v8_python "$work" "$(command -v python3)"
+source="$work/rusty-v8-source-$v8_version"
 if [[ ! -d "$source/.git" ]]; then
     git clone --depth 1 --branch "v$v8_version" https://github.com/denoland/rusty_v8.git "$source"
 fi
@@ -28,7 +27,7 @@ cp -a "$repo_root/vendor/v8-$v8_version/src/." src/
 python3 build/linux/sysroot_scripts/install-sysroot.py --arch=amd64
 
 export RUSTUP_TOOLCHAIN="$(cat "$repo_root/rust-toolchain")"
-export CARGO_TARGET_DIR="$work/v8-build"
+export CARGO_TARGET_DIR="$work/v8-build-$v8_version"
 export RUSTY_V8_GLIBC_PREFIX="${RUSTY_V8_GLIBC_PREFIX:-/usr/arm-linux-gnueabihf}"
 export V8_FROM_SOURCE=1
 export GN_ARGS='use_glib=false'

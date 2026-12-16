@@ -2,7 +2,7 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 (cd "$v8" && sha256sum -c SHA256SUMS)
-(cd vendor/v8-152.2.0/src && sha256sum -c "$v8/binding-source.sha256")
+(cd "vendor/v8-$v8_version/src" && sha256sum -c "$v8/binding-source.sha256")
 grep -Fxq "target_cpu = \"$cpu\"" "$v8/args.gn"
 export RUSTY_V8_ARCHIVE="$v8/librusty_v8.a" RUSTY_V8_SRC_BINDING_PATH="$v8/src_binding.rs"
 export RUSTY_V8_ARCHIVE_SHA256=$(awk '$2 == "librusty_v8.a" {print $1}' "$v8/SHA256SUMS")

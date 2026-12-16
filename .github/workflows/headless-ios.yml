@@ -3,9 +3,10 @@ on:
   pull_request:
     paths:
       - moli-headless/**
+      - vendor/v8-*/**
+      - scripts/v8-version.sh
       - client/molio-ios/**
       - moli-v8-init/**
-      - vendor/v8-152.2.0/build.rs
       - .github/workflows/headless-ios.yml
   workflow_dispatch:
 
