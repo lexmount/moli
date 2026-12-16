@@ -941,15 +941,11 @@ fn assert_unchanged_protocol_navigation(base: &str, scheme: &str) {
                 serde_json::to_string(scheme).unwrap()
             ))
             .expect("protocol assignment should still navigate");
-        let actual: serde_json::Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(actual[0], original);
-        let events = actual[1].as_array().unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0][1], same_document);
-        assert_eq!(events[0][2], false);
-        if same_document {
-            assert_eq!(events[0][0], "replace");
-        }
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+            serde_json::json!([original, [["replace", same_document, false]]]),
+            "{original} -> {scheme}"
+        );
         let pending = vm.take_pending_location_navigation_with_seed();
         assert_eq!(
             pending.as_ref().map(|request| request.url.as_str()),
