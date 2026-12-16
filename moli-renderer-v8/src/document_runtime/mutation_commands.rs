@@ -1336,11 +1336,20 @@ impl DocumentRuntime {
             )
         };
         if changed {
-            self.dispatch_custom_element_form_state_attribute_change(scope, host_ptr, handle, name);
-            Self::apply_frame_owner_attribute_mutation_followup(
-                scope, host_ptr, handle, name, !enabled,
-            );
+            self.did_change_reflected_attribute(scope, host_ptr, handle, name, !enabled);
         }
+    }
+
+    pub(crate) fn did_change_reflected_attribute(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        name: &str,
+        removed: bool,
+    ) {
+        self.dispatch_custom_element_form_state_attribute_change(scope, host_ptr, handle, name);
+        Self::apply_frame_owner_attribute_mutation_followup(scope, host_ptr, handle, name, removed);
     }
 
     fn set_boolean_attribute_with_reaction_policy(

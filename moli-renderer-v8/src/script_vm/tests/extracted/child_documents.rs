@@ -2371,6 +2371,8 @@ async fn srcdoc_replacement_keeps_old_owner_until_navigation_commit() {
   const body = document.body || root.appendChild(document.createElement("body"));
   const frame = document.createElement("iframe");
   frame.id = "srcdoc-owner-transition";
+  // A foreign attribute must neither start a navigation nor suppress the later IDL write.
+  frame.setAttributeNS("urn:other", "srcdoc", "foreign");
   body.appendChild(frame);
 })()
 "#,

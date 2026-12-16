@@ -368,113 +368,113 @@ impl DomHost {
         name: &str,
         value: &str,
     ) -> DomAttributeMutationOutcome {
-        let checked_radio_owner = if name.eq_ignore_ascii_case("form") {
-            let owner = self.checked_radio_form_owner_snapshot(handle);
-            self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-            owner
-        } else {
-            None
-        };
-        let records_enabled = self.mutation_records_enabled();
+        self.mutate_qualified_attribute(handle, name, Some(value))
+    }
+
+    fn mutate_qualified_attribute(
+        &mut self,
+        handle: DomHandle,
+        name: &str,
+        value: Option<&str>,
+    ) -> DomAttributeMutationOutcome {
         let Some(AttributeBeforeMutation {
             local_name,
             namespace,
             prior_value,
         }) = self.qualified_attribute_before_mutation(handle, name)
         else {
-            return DomAttributeMutationOutcome::new(DomMutationEffects::default(), None);
+            return DomAttributeMutationOutcome::default();
         };
-        let prior_slot_name = if name.eq_ignore_ascii_case("slot") {
-            self.node(handle)
-                .and_then(Node::as_element)
-                .map(|_| self.slot_name_for_node(handle))
-        } else {
-            None
-        };
-        let prior_shadow_slot_name = self.shadow_tree_slot_name_change(handle, name);
-        let host_child_slot_assignment_snapshots = if name.eq_ignore_ascii_case("slot") {
-            self.node(handle)
-                .and_then(Node::parent_node)
-                .map(|parent| {
-                    let mut slot_names = Vec::new();
-                    if let Some(prior_name) = prior_slot_name.as_deref() {
-                        slot_names.push(prior_name);
-                    }
-                    slot_names.push(value);
-                    self.slot_assignment_snapshots_for_host_child_names(parent, handle, &slot_names)
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let shadow_slot_assignment_snapshots = prior_shadow_slot_name
-            .as_ref()
-            .map(|(shadow_root, prior_name, _prior_assigned_nodes)| {
-                self.slot_assignment_snapshots_for_shadow_slot_names(
-                    *shadow_root,
-                    &[prior_name.as_str(), value],
-                )
-            })
-            .unwrap_or_default();
-        let focus_before =
-            self.focus_before_attribute_change(handle, namespace.as_deref(), &local_name);
-        let selected = self.selected_option_before_select_attribute_change(
+        self.mutate_attribute(
             handle,
             namespace.as_deref(),
             &local_name,
-        );
-        let changed = self.dom.set_attribute(handle, name, value);
-        if changed {
-            self.preserve_select_attribute_selection(selected);
-            self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
-            if namespace.is_none() && prior_value.is_none() {
-                self.sync_select_state_after_option_selected_attribute(handle, &local_name);
-            }
-            self.record_attribute_mutation_with_named_lookup(
+            prior_value,
+            value,
+            |dom| match value {
+                Some(value) => dom.set_attribute(handle, name, value),
+                None => dom.remove_attribute(handle, name),
+            },
+        )
+    }
+
+    // The lookup determines which attribute changes. Its resolved identity
+    // determines the same DOM effects for named and namespace-aware writes.
+    fn mutate_attribute(
+        &mut self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        local_name: &str,
+        prior_value: Option<Arc<str>>,
+        value: Option<&str>,
+        apply: impl FnOnce(&mut NativeDom) -> bool,
+    ) -> DomAttributeMutationOutcome {
+        let content_name = namespace.is_none().then_some(local_name);
+        let checked_radio_owner =
+            if content_name == Some("form") && (value.is_some() || prior_value.is_some()) {
+                let owner = self.checked_radio_form_owner_snapshot(handle);
+                self.reset_parser_form_owner_for_form_attribute_mutation(handle);
+                owner
+            } else {
+                None
+            };
+        let records_enabled = self.mutation_records_enabled();
+        let host_child_slot_assignment_snapshots = if content_name == Some("slot")
+            && let Some(parent) = self.parent_node(handle)
+        {
+            self.slot_assignment_snapshots_for_host_child_names(
+                parent,
                 handle,
-                name,
-                namespace.as_deref(),
-                &local_name,
-            );
+                &[
+                    prior_value.as_deref().unwrap_or_default(),
+                    value.unwrap_or_default(),
+                ],
+            )
+        } else {
+            Vec::new()
+        };
+        let prior_shadow_slot_name =
+            content_name.and_then(|name| self.shadow_tree_slot_name_change(handle, name));
+        let shadow_slot_assignment_snapshots = prior_shadow_slot_name
+            .as_ref()
+            .map(|(shadow_root, prior_name, _)| {
+                self.slot_assignment_snapshots_for_shadow_slot_names(
+                    *shadow_root,
+                    &[prior_name.as_str(), value.unwrap_or_default()],
+                )
+            })
+            .unwrap_or_default();
+        let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
+        let selected =
+            self.selected_option_before_select_attribute_change(handle, namespace, local_name);
+        let effects = if apply(&mut self.dom) {
+            self.preserve_select_attribute_selection(selected);
+            self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
+            if content_name == Some("selected") && prior_value.is_none() && value.is_some() {
+                self.sync_select_state_after_option_selected_attribute(handle);
+            }
+            self.record_attribute_mutation_with_named_lookup(handle, namespace, local_name);
             let mut effects = self.node_update_effects(handle);
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
                 handle,
-                namespace.as_deref(),
-                &local_name,
+                namespace,
+                local_name,
             );
-            if self.is_script_element(handle) {
-                let source_attribute = self.node(handle).and_then(Node::as_element).is_some_and(
-                    |element| match element.namespace() {
-                        "http://www.w3.org/1999/xhtml" => name.eq_ignore_ascii_case("src"),
-                        "http://www.w3.org/2000/svg" => name.eq_ignore_ascii_case("href"),
-                        _ => false,
-                    },
-                );
-                if source_attribute
-                    && prior_value.as_deref().is_none_or(str::is_empty)
-                    && !value.is_empty()
-                {
-                    effects.mark_script_prepare_trigger(
-                        handle,
-                        ScriptPrepareTriggerKind::SourceAttributeAdded,
-                    );
-                } else if name.eq_ignore_ascii_case("async") {
-                    effects.mark_script_prepare_trigger(
-                        handle,
-                        ScriptPrepareTriggerKind::AsyncAttributeAdded,
-                    );
-                }
+            if let Some(trigger) =
+                self.script_attribute_trigger(handle, content_name, prior_value.as_deref(), value)
+            {
+                effects.mark_script_prepare_trigger(handle, trigger);
             }
             effects.mark_attribute_change(
                 handle,
-                &local_name,
-                namespace.as_deref(),
+                local_name,
+                namespace,
                 prior_value.clone(),
-                Some(value),
+                value,
                 records_enabled,
             );
-            if name.eq_ignore_ascii_case("slot") {
+            if content_name == Some("slot") {
                 self.record_host_child_slot_changes_from_snapshots(
                     &mut effects,
                     host_child_slot_assignment_snapshots,
@@ -494,37 +494,56 @@ impl DomHost {
                 );
             }
             self.finish_focus_mutation(focus_before, &mut effects);
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
-            );
-            return DomAttributeMutationOutcome::new(effects, prior_value);
-        }
-        if prior_value.as_deref() == Some(value) {
-            let effects = self.same_value_attribute_effects(
+            effects
+        } else if let Some(value) = value
+            && prior_value.as_deref() == Some(value)
+        {
+            self.same_value_attribute_effects(
                 handle,
-                &local_name,
-                namespace.as_deref(),
+                local_name,
+                namespace,
                 prior_value.clone(),
                 value,
                 records_enabled,
-            );
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
-            );
-            return DomAttributeMutationOutcome::new(effects, prior_value);
-        }
-        DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value)
+            )
+        } else {
+            return DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value);
+        };
+        self.normalize_checked_radio_groups_after_form_owner_changes(
+            checked_radio_owner.as_slice(),
+        );
+        DomAttributeMutationOutcome::new(effects, prior_value)
+    }
+
+    fn script_attribute_trigger(
+        &self,
+        handle: DomHandle,
+        content_name: Option<&str>,
+        prior_value: Option<&str>,
+        value: Option<&str>,
+    ) -> Option<ScriptPrepareTriggerKind> {
+        let value = value?;
+        let is_source = match content_name? {
+            "async" => {
+                return self
+                    .is_script_element(handle)
+                    .then_some(ScriptPrepareTriggerKind::AsyncAttributeAdded);
+            }
+            "src" => self.is_html_element_named(handle, "script"),
+            "href" => self.element(handle)?.is_svg_element("script"),
+            _ => return None,
+        };
+        (is_source && prior_value.is_none_or(str::is_empty) && !value.is_empty())
+            .then_some(ScriptPrepareTriggerKind::SourceAttributeAdded)
     }
 
     fn record_attribute_mutation_with_named_lookup(
         &mut self,
         handle: DomHandle,
-        lookup_name: &str,
         namespace: Option<&str>,
         local_name: &str,
     ) {
-        let changes_named_lookup =
-            lookup_name.eq_ignore_ascii_case("id") || lookup_name.eq_ignore_ascii_case("name");
+        let changes_named_lookup = namespace.is_none() && matches!(local_name, "id" | "name");
         if changes_named_lookup {
             // Live lookup validates the current value in the monotonic candidate index.
             self.record_named_index_candidate(handle);
@@ -577,8 +596,8 @@ impl DomHost {
         }
     }
 
-    fn sync_select_state_after_option_selected_attribute(&mut self, handle: DomHandle, name: &str) {
-        if !name.eq_ignore_ascii_case("selected") || !self.is_html_element_named(handle, "option") {
+    fn sync_select_state_after_option_selected_attribute(&mut self, handle: DomHandle) {
+        if !self.is_html_element_named(handle, "option") {
             return;
         }
         let Some(select) = self.option_nearest_ancestor_select(handle) else {
@@ -624,9 +643,7 @@ impl DomHost {
         local_name: &str,
         value: &str,
     ) -> DomAttributeMutationOutcome {
-        self.set_attribute_ns_mutation_with_prefix_mode(
-            handle, namespace, prefix, local_name, value, false,
-        )
+        self.mutate_attribute_ns(handle, namespace, prefix, local_name, Some(value), false)
     }
 
     /// Keep a replacement Attr at the same namespace and local-name position.
@@ -638,86 +655,41 @@ impl DomHost {
         local_name: &str,
         value: &str,
     ) -> DomAttributeMutationOutcome {
-        self.set_attribute_ns_mutation_with_prefix_mode(
-            handle, namespace, prefix, local_name, value, true,
-        )
+        self.mutate_attribute_ns(handle, namespace, prefix, local_name, Some(value), true)
     }
 
-    fn set_attribute_ns_mutation_with_prefix_mode(
+    fn mutate_attribute_ns(
         &mut self,
         handle: DomHandle,
         namespace: Option<&str>,
         prefix: Option<&str>,
         local_name: &str,
-        value: &str,
+        value: Option<&str>,
         replace_existing_prefix: bool,
     ) -> DomAttributeMutationOutcome {
         let namespace = namespace.filter(|namespace| !namespace.is_empty());
-        let checked_radio_owner = if namespace.is_none() && local_name.eq_ignore_ascii_case("form")
-        {
-            let owner = self.checked_radio_form_owner_snapshot(handle);
-            self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-            owner
-        } else {
-            None
-        };
-        let records_enabled = self.mutation_records_enabled();
         let prior_value = self
-            .get_attribute_ns(handle, namespace, local_name)
-            .map(Arc::from);
-        let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
-        let selected =
-            self.selected_option_before_select_attribute_change(handle, namespace, local_name);
-        let changed = self.dom.set_attribute_ns_with_prefix_mode(
+            .dom
+            .find_attribute_ns(handle, namespace, local_name)
+            .map(|attribute| Arc::from(attribute.value()));
+        self.mutate_attribute(
             handle,
             namespace,
-            prefix,
             local_name,
+            prior_value,
             value,
-            replace_existing_prefix,
-        );
-        if changed {
-            self.preserve_select_attribute_selection(selected);
-            self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
-            self.record_attribute_mutation_with_named_lookup(
-                handle, local_name, namespace, local_name,
-            );
-            let mut effects = self.node_update_effects(handle);
-            self.mark_stylesheet_owner_attribute_change(
-                &mut effects,
-                handle,
-                namespace,
-                local_name,
-            );
-            effects.mark_attribute_change(
-                handle,
-                local_name,
-                namespace,
-                prior_value.clone(),
-                Some(value),
-                records_enabled,
-            );
-            self.finish_focus_mutation(focus_before, &mut effects);
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
-            );
-            return DomAttributeMutationOutcome::new(effects, prior_value);
-        }
-        if prior_value.as_deref() == Some(value) {
-            let effects = self.same_value_attribute_effects(
-                handle,
-                local_name,
-                namespace,
-                prior_value.clone(),
-                value,
-                records_enabled,
-            );
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
-            );
-            return DomAttributeMutationOutcome::new(effects, prior_value);
-        }
-        DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value)
+            |dom| match value {
+                Some(value) => dom.set_attribute_ns_with_prefix_mode(
+                    handle,
+                    namespace,
+                    prefix,
+                    local_name,
+                    value,
+                    replace_existing_prefix,
+                ),
+                None => dom.remove_attribute_ns(handle, namespace, local_name),
+            },
+        )
     }
 
     fn same_value_attribute_effects(
@@ -771,104 +743,7 @@ impl DomHost {
         handle: DomHandle,
         name: &str,
     ) -> DomAttributeMutationOutcome {
-        let records_enabled = self.mutation_records_enabled();
-        let Some(AttributeBeforeMutation {
-            local_name,
-            namespace,
-            prior_value,
-        }) = self.qualified_attribute_before_mutation(handle, name)
-        else {
-            return DomAttributeMutationOutcome::default();
-        };
-        let namespace = namespace.as_deref();
-        let checked_radio_owner = if prior_value.is_some() && name.eq_ignore_ascii_case("form") {
-            let owner = self.checked_radio_form_owner_snapshot(handle);
-            self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-            owner
-        } else {
-            None
-        };
-        let prior_slot_name = if name.eq_ignore_ascii_case("slot") {
-            self.node(handle)
-                .and_then(Node::as_element)
-                .map(|_| self.slot_name_for_node(handle))
-        } else {
-            None
-        };
-        let prior_shadow_slot_name = self.shadow_tree_slot_name_change(handle, name);
-        let host_child_slot_assignment_snapshots = if name.eq_ignore_ascii_case("slot") {
-            self.node(handle)
-                .and_then(Node::parent_node)
-                .map(|parent| {
-                    let mut slot_names = Vec::new();
-                    if let Some(prior_name) = prior_slot_name.as_deref() {
-                        slot_names.push(prior_name);
-                    }
-                    slot_names.push("");
-                    self.slot_assignment_snapshots_for_host_child_names(parent, handle, &slot_names)
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let shadow_slot_assignment_snapshots = prior_shadow_slot_name
-            .as_ref()
-            .map(|(shadow_root, prior_name, _prior_assigned_nodes)| {
-                self.slot_assignment_snapshots_for_shadow_slot_names(
-                    *shadow_root,
-                    &[prior_name.as_str(), ""],
-                )
-            })
-            .unwrap_or_default();
-        let focus_before = self.focus_before_attribute_change(handle, namespace, &local_name);
-        let selected =
-            self.selected_option_before_select_attribute_change(handle, namespace, &local_name);
-        let removed = self.dom.remove_attribute(handle, name);
-        if removed {
-            self.preserve_select_attribute_selection(selected);
-            self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
-            self.record_attribute_mutation_with_named_lookup(handle, name, namespace, &local_name);
-            let mut effects = self.node_update_effects(handle);
-            self.mark_stylesheet_owner_attribute_change(
-                &mut effects,
-                handle,
-                namespace,
-                &local_name,
-            );
-            effects.mark_attribute_change(
-                handle,
-                &local_name,
-                namespace,
-                prior_value.clone(),
-                None,
-                records_enabled,
-            );
-            if name.eq_ignore_ascii_case("slot") {
-                self.record_host_child_slot_changes_from_snapshots(
-                    &mut effects,
-                    host_child_slot_assignment_snapshots,
-                );
-            }
-            if let Some((shadow_root, prior_name, prior_assigned_nodes)) = prior_shadow_slot_name {
-                self.record_slot_assignment_changes_from_snapshots(
-                    &mut effects,
-                    shadow_slot_assignment_snapshots,
-                );
-                self.record_slot_changes_for_shadow_tree_slot_name_change(
-                    &mut effects,
-                    shadow_root,
-                    handle,
-                    &prior_name,
-                    &prior_assigned_nodes,
-                );
-            }
-            self.finish_focus_mutation(focus_before, &mut effects);
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
-            );
-            return DomAttributeMutationOutcome::new(effects, prior_value);
-        }
-        DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value)
+        self.mutate_qualified_attribute(handle, name, None)
     }
 
     pub fn remove_attribute_ns_effects(
@@ -887,52 +762,7 @@ impl DomHost {
         namespace: Option<&str>,
         local_name: &str,
     ) -> DomAttributeMutationOutcome {
-        let records_enabled = self.mutation_records_enabled();
-        let prior_value = self
-            .get_attribute_ns(handle, namespace, local_name)
-            .map(Arc::from);
-        let checked_radio_owner = if prior_value.is_some()
-            && namespace.is_none()
-            && local_name.eq_ignore_ascii_case("form")
-        {
-            let owner = self.checked_radio_form_owner_snapshot(handle);
-            self.reset_parser_form_owner_for_form_attribute_mutation(handle);
-            owner
-        } else {
-            None
-        };
-        let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
-        let selected =
-            self.selected_option_before_select_attribute_change(handle, namespace, local_name);
-        let removed = self.dom.remove_attribute_ns(handle, namespace, local_name);
-        if removed {
-            self.preserve_select_attribute_selection(selected);
-            self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
-            self.record_attribute_mutation_with_named_lookup(
-                handle, local_name, namespace, local_name,
-            );
-            let mut effects = self.node_update_effects(handle);
-            self.mark_stylesheet_owner_attribute_change(
-                &mut effects,
-                handle,
-                namespace,
-                local_name,
-            );
-            effects.mark_attribute_change(
-                handle,
-                local_name,
-                namespace,
-                prior_value.clone(),
-                None,
-                records_enabled,
-            );
-            self.finish_focus_mutation(focus_before, &mut effects);
-            self.normalize_checked_radio_groups_after_form_owner_changes(
-                checked_radio_owner.as_slice(),
-            );
-            return DomAttributeMutationOutcome::new(effects, prior_value);
-        }
-        DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value)
+        self.mutate_attribute_ns(handle, namespace, None, local_name, None, false)
     }
 
     pub fn remove_attribute(&mut self, handle: DomHandle, name: &str) -> bool {
@@ -1009,6 +839,50 @@ mod tests {
         host.remove_attribute(input, "ID");
         assert_eq!(host.attribute_by_qualified_name(input, "ID"), Some("local"));
         assert!(host.has_attribute(input, "id"));
+    }
+
+    #[test]
+    fn namespace_aware_script_writes_only_prepare_for_content_attributes() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let script = host.create_element("script");
+        for (name, value, kind) in [
+            (
+                "src",
+                "app.js",
+                ScriptPrepareTriggerKind::SourceAttributeAdded,
+            ),
+            ("async", "", ScriptPrepareTriggerKind::AsyncAttributeAdded),
+        ] {
+            let foreign =
+                host.set_attribute_ns_effects(script, Some("urn:other"), None, name, name, value);
+            assert!(foreign.scripts().prepare_triggers().is_empty());
+            let local = host.set_attribute_ns_effects(script, None, None, name, name, value);
+            let triggers = local.scripts().prepare_triggers();
+            assert_eq!(triggers.len(), 1);
+            assert_eq!(triggers[0].kind(), kind);
+            let same = host.set_attribute_ns_effects(script, None, None, name, name, value);
+            assert!(same.scripts().prepare_triggers().is_empty());
+        }
+    }
+
+    #[test]
+    fn namespace_aware_selected_write_updates_single_select_state() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let select = host.create_element("select");
+        let first = host.create_element("option");
+        let second = host.create_element("option");
+        host.append_child(select, first);
+        host.append_child(select, second);
+        host.set_attribute(first, "selected", "");
+        host.set_attribute_ns(second, Some("urn:other"), None, "selected", "");
+        assert_eq!(host.select_selected_option_elements(select), [first]);
+        host.set_attribute_ns(second, None, None, "selected", "");
+        assert_eq!(host.select_selected_option_elements(select), [second]);
+        assert!(!host.element(first).unwrap().selected());
     }
 
     #[test]
