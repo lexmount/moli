@@ -408,3 +408,42 @@ fn replacing_document_handlers_preserves_registered_listeners() {
         r#"[[["first","last","replacement"],["first","last"]],[["first","last","replacement"],["first","last"]]]"#
     );
 }
+
+#[test]
+fn selection_handlers_respect_windowless_scripting_state() {
+    let mut vm = new_storage_html_test_vm("https://selectstart-windowless.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const detached = document.implementation.createHTMLDocument('');
+            for (const d of [document, detached]) {
+              for (const [namespace, tag] of [
+                ['http://www.w3.org/1999/xhtml', 'div'],
+                ['http://www.w3.org/2000/svg', 'svg'],
+                ['http://www.w3.org/1998/Math/MathML', 'math']
+              ]) {
+                const element = d.createElementNS(namespace, tag);
+                if (tag === 'math' && !(element instanceof MathMLElement)) throw new Error('MathML interface');
+                element.setAttribute('onselectstart', 'this.setAttribute("called", event.type); return false');
+                if (d === detached) {
+                  if (element.onselectstart !== null ||
+                      !element.dispatchEvent(new Event('selectstart', {cancelable:true})) ||
+                      element.hasAttribute('called')) throw new Error(tag + ': windowless content handler');
+                  element.onselectstart = function(event) {
+                    this.setAttribute('called', event.type);
+                    return false;
+                  };
+                }
+                const event = new Event('selectstart', {cancelable:true});
+                if (element.dispatchEvent(event) !== false ||
+                    element.getAttribute('called') !== 'selectstart' ||
+                    typeof element.onselectstart !== 'function') throw new Error(tag + ': dispatch');
+                element.removeAttribute('onselectstart');
+                if (element.onselectstart !== null ||
+                    !element.dispatchEvent(new Event('selectstart', {cancelable:true}))) throw new Error(tag + ': removed');
+              }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
