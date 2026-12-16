@@ -842,6 +842,36 @@ fn readonly_menu_copy_uses_the_selection_after_the_copy_event() -> Result<()> {
 }
 
 #[test]
+fn document_menu_copy_follows_focus_changed_by_the_copy_handler() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <p id="paragraph" style="margin:0;font:24px sans-serif">abc</p>
+        <input id="field" value="xyz">
+        <script>
+        paragraph.oncontextmenu = () => getSelection().selectAllChildren(paragraph);
+        document.oncopy = () => {
+            field.focus();
+            field.select();
+            document.title = 'Copied';
+        };
+        </script>"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    open_menu(&browser, &mut cx, origin + point(px(14.), px(18.)))?;
+    cx.simulate_keystrokes("down enter");
+    wait_for_browser(&browser, &mut cx, "copy was not dispatched", |view| {
+        view.current().unwrap().title() == "Copied"
+    })?;
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("xyz")
+    );
+    Ok(())
+}
+
+#[test]
 fn menu_copy_dispatches_in_the_frame_that_owns_the_selection() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<style>body{margin:0}iframe{display:block;border:0}</style>
