@@ -520,10 +520,11 @@ impl ScriptVm {
         dom.set_document_content_type_for_handle(document, mime);
         dom.set_attribute(image, "src", url.as_str());
         let response = moli_image::probe_raster_image(&bytes).ok().map(|metadata| {
-            (
-                crate::native_bridge::ImageResponseDescriptor::raster(metadata),
-                crate::resource::EncodedImage::uncached(manager.from_frozen_bytes(bytes)),
-            )
+            let encoded = manager.from_frozen_bytes(bytes);
+            let descriptor = crate::native_bridge::ImageResponseDescriptor::raster(metadata);
+            #[cfg(feature = "molio")]
+            let descriptor = descriptor.with_download(&url, &[], &encoded);
+            (descriptor, crate::resource::EncodedImage::uncached(encoded))
         });
         let mut host = self._context_host.borrow_mut();
         let target = host

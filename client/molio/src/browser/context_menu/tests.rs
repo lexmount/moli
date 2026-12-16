@@ -194,7 +194,7 @@ fn save_image_at(
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(40.), px(y));
     open_menu(browser, cx, position)?;
-    let save = cx.debug_bounds("context-item-1").unwrap().center();
+    let save = cx.debug_bounds("context-item-2").unwrap().center();
     cx.simulate_click(save, Default::default());
     wait_for_browser(browser, cx, "image download did not finish", |_| {
         path.exists()
@@ -1339,10 +1339,11 @@ fn opening_a_linked_bitmap_paints_the_response_and_keeps_each_referrer_policy() 
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_pixel(16, 12, image::Rgba([225, 40, 19, 255]))
         .write_to(&mut png, image::ImageFormat::Png)?;
-    let png = png.into_inner();
+    let expected = png.into_inner();
+    let png = expected.clone();
     let (requests, responses) = std::sync::mpsc::channel();
     let app = Router::new()
-        .route("/source", get(async || Html(r#"<title>Ready</title>
+        .route("/source", get(async || Html(r#"<body onload="document.title='Ready'">
             <a href="/landing" referrerpolicy="origin">
             <img src="/picture" width="160" height="80" referrerpolicy="unsafe-url"></a>"#)))
         .route("/picture", get(move |headers: HeaderMap| {
@@ -1355,7 +1356,8 @@ fn opening_a_linked_bitmap_paints_the_response_and_keeps_each_referrer_policy() 
             Html(format!("<title>Loaded|{referer}|</title><script>document.title += document.referrer</script>"))
         }));
     let server = runtime.spawn(async move { axum::serve(listener, app).await });
-    let (browser, mut cx) = open_url(source.clone(), None)?;
+    let directory = tempfile::tempdir()?;
+    let (browser, mut cx) = open_url(source.clone(), Some(directory.path()))?;
     let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(30.), px(20.));
     open_menu(&browser, &mut cx, position)?;
     browser.update(&mut cx, |view, _, _| {
@@ -1384,6 +1386,16 @@ fn opening_a_linked_bitmap_paints_the_response_and_keeps_each_referrer_policy() 
     cx.simulate_click(open, Default::default());
     let picture = format!("{origin}picture");
     verify_background_image(&browser, &mut cx, &source, &picture, [19, 40, 225, 255])?;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let center = cx.debug_bounds("moli-surface").unwrap().center();
+    open_menu(&browser, &mut cx, center)?;
+    let save = cx.debug_bounds("context-item-2").unwrap().center();
+    cx.simulate_click(save, Default::default());
+    let saved = directory.path().join("picture");
+    wait_for_browser(&browser, &mut cx, "bitmap document was not saved", |_| {
+        saved.exists()
+    })?;
+    assert_eq!(std::fs::read(saved)?, expected);
     let requests: Vec<_> = responses.try_iter().collect();
     assert_eq!(requests.len(), 2, "one embedded image and one navigation");
     assert_eq!(requests[1]["referer"], source);
