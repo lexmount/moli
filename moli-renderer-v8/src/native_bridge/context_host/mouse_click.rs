@@ -39,6 +39,16 @@ impl PageScriptHost {
         self.mouse_input.hover = sample;
     }
 
+    #[cfg(feature = "molio")]
+    pub(crate) fn update_hover_position(&mut self, position: (f64, f64)) {
+        // A viewport can be subscribed before any DOM mouse input.
+        if let Some(sample) = &mut self.mouse_input.hover
+            && sample.pointer.pointer_type == "mouse"
+        {
+            sample.position = position;
+        }
+    }
+
     pub(crate) fn update_hover_modifiers(&mut self, modifiers: u8) {
         if let Some(sample) = &mut self.mouse_input.hover {
             sample.modifiers = modifiers;

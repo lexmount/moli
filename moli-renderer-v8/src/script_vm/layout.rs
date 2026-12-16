@@ -256,10 +256,12 @@ impl ScriptVm {
     }
 
     #[cfg(feature = "molio")]
-    pub(crate) fn request_viewport_frame(&self) {
-        self._context_host
-            .borrow()
-            .request_realtime_rendering_opportunity();
+    pub(crate) fn request_viewport_frame(&self, pointer: Option<(f64, f64)>) {
+        let mut host = self._context_host.borrow_mut();
+        if let Some(position) = pointer {
+            host.update_hover_position(position);
+        }
+        host.request_realtime_rendering_opportunity();
     }
 
     #[cfg(feature = "molio")]
