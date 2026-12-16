@@ -247,9 +247,9 @@ impl BrowserWindow {
         if let Some(editor) = request.menu.editor {
             menu.separate();
             menu.edit_items(EditTarget::Page(editor), editor.can_copy, cx);
-        } else if let Some(text) = &target.selected_text {
+        } else if let Some((selection, text)) = &target.selection {
             menu.separate();
-            menu.item("Copy", Command::CopySelection(target.copy_target))
+            menu.item("Copy", Command::CopySelection(*selection))
                 .shortcut = Some(shortcut("C"));
             let query = text.trim();
             if !query.is_empty() && query.len() <= 2048 {

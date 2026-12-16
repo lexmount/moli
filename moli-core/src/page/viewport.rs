@@ -148,7 +148,7 @@ impl Page {
                 document,
                 action,
                 sequence,
-                shortcut: None,
+                source: Default::default(),
             })
             .await?;
         Ok(match reply.result {
@@ -168,7 +168,7 @@ impl Page {
                 document,
                 action: RendererViewportClipboardAction::Paste(text),
                 sequence,
-                shortcut: None,
+                source: Default::default(),
             })
             .await?;
         Ok(matches!(

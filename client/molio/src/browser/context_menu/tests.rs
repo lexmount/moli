@@ -730,6 +730,43 @@ fn editor_menu_copy_validates_the_original_selection_before_dispatch() -> Result
 }
 
 #[test]
+fn editor_menu_cut_follows_the_selection_left_by_the_event() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <input id="field" value="abcdef" style="width:200px;height:60px">
+        <script>
+        field.oncontextmenu = () => { field.focus(); field.select() };
+        let keys = 0;
+        field.onkeydown = e => {
+            if (e.key === 'F2') document.title = keys + '|' + field.value;
+            else ++keys;
+        };
+        field.oncut = () => queueMicrotask(() => field.setSelectionRange(1, 3));
+        </script>"#,
+    )?;
+    cx.write_to_clipboard(ClipboardItem::new_string("original".into()));
+    let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(20.), px(25.));
+    open_menu(&browser, &mut cx, position)?;
+    let cut = cx.debug_bounds("context-item-0").unwrap().center();
+    cx.simulate_click(cut, Default::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("f2");
+    wait_for_browser(
+        &browser,
+        &mut cx,
+        "menu cut did not use the updated range",
+        |view| view.current().unwrap().title() == "0|adef",
+    )?;
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("bc")
+    );
+    Ok(())
+}
+
+#[test]
 fn password_menu_pastes_after_an_unrelated_dom_change() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title>

@@ -66,23 +66,17 @@ impl MoliTextInputBridge {
         let editor = self.editor.as_mut()?;
         let (sequence, _) = self.edits.reserve();
         match action {
-            ClipboardAction::Copy | ClipboardAction::CopyFrom(_) | ClipboardAction::Paste(None) => {
-            }
+            ClipboardAction::Copy | ClipboardAction::Paste(None) => {}
             ClipboardAction::Cut => predict_cut(editor),
             ClipboardAction::Paste(Some(text)) => predict_paste(editor, text),
         }
         Some(sequence)
     }
 
-    // A menu starts from an exact renderer revision, independently of any
-    // pending IME edits. Let the reply update the bridge after validation.
-    pub fn menu_edit(
-        &mut self,
-        editor: crate::host::MenuEditor,
-        action: RendererViewportEditAction,
-    ) -> RendererViewportEdit {
-        self.edits
-            .submit_at(editor.document, editor.target, editor.revision, action)
+    // A menu validates the captured revision, not the last queued IME edit.
+    // Wait for its acknowledgement without predicting a change to the live editor.
+    pub fn menu_sequence(&mut self) -> u64 {
+        self.edits.reserve().0
     }
 
     pub fn edit(&mut self, action: RendererViewportEditAction) -> Option<RendererViewportEdit> {
@@ -111,7 +105,7 @@ impl MoliTextInputBridge {
             }
             RendererViewportEditAction::Cut { .. } => predict_cut(editor),
             RendererViewportEditAction::Paste { text } => predict_paste(editor, text),
-            RendererViewportEditAction::Copy { .. } | RendererViewportEditAction::SelectAll => {}
+            RendererViewportEditAction::SelectAll => {}
             RendererViewportEditAction::Finish | RendererViewportEditAction::Cancel => {
                 editor.marked = None
             }

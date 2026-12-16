@@ -8,9 +8,10 @@ use gpui::{
     point, prelude::*, px, rgb, size,
 };
 use moli_core::{
-    RendererDocumentLifecycleIdentity, RendererViewportCursorKind, RendererViewportEditAction,
-    RendererViewportEditor, RendererViewportPointerInput, RendererViewportWheelInput,
-    RendererViewportWheelPhase,
+    RendererDocumentLifecycleIdentity, RendererViewportClipboard,
+    RendererViewportClipboardSource as ClipboardSource, RendererViewportCursorKind,
+    RendererViewportEdit, RendererViewportEditAction, RendererViewportEditor,
+    RendererViewportPointerInput, RendererViewportWheelInput, RendererViewportWheelPhase,
     page::{VIEWPORT_BAND_HEIGHT, ViewportFrameRef, ViewportOutput},
     protocol_types::{DocumentActivity, ViewportSurface},
 };
@@ -748,6 +749,43 @@ impl MoliSurface {
         }
     }
 
+    fn clipboard(
+        &mut self,
+        document: RendererDocumentLifecycleIdentity,
+        source: ClipboardSource,
+        action: ClipboardAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sequence = match source {
+            ClipboardSource::Shortcut { .. } => self.text_input.clipboard(&action),
+            ClipboardSource::Editor { .. } => Some(self.text_input.menu_sequence()),
+            ClipboardSource::Selection(_) | ClipboardSource::Direct => None,
+        };
+        let reply = if matches!(action, ClipboardAction::Paste(_)) {
+            None
+        } else {
+            let (reply, text) = oneshot::channel::<Option<String>>();
+            cx.spawn_in(window, async move |_, cx| {
+                if let Ok(Some(text)) = text.await {
+                    let _ =
+                        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+                }
+            })
+            .detach();
+            Some(reply)
+        };
+        self.send(TabCommand::Clipboard {
+            input: RendererViewportClipboard {
+                document,
+                source,
+                action,
+                sequence,
+            },
+            reply,
+        });
+    }
+
     pub fn copy_selection(
         &mut self,
         target: moli_core::RendererViewportCopyTarget,
@@ -755,29 +793,14 @@ impl MoliSurface {
         cx: &mut Context<Self>,
     ) {
         if let Some(document) = self.document {
-            let (reply, text) = oneshot::channel();
-            self.send(TabCommand::Clipboard {
+            self.clipboard(
                 document,
-                key: None,
-                action: ClipboardAction::CopyFrom(target),
-                sequence: None,
-                reply: Some(reply),
-            });
-            Self::write_clipboard(text, window, cx);
+                ClipboardSource::Selection(target),
+                ClipboardAction::Copy,
+                window,
+                cx,
+            );
         }
-    }
-
-    fn write_clipboard(
-        text: oneshot::Receiver<Option<String>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn_in(window, async move |_, cx| {
-            if let Ok(Some(text)) = text.await {
-                let _ = cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
-            }
-        })
-        .detach();
     }
 
     pub fn edit_command(
@@ -788,25 +811,34 @@ impl MoliSurface {
         cx: &mut Context<Self>,
     ) {
         let action = match command {
-            EditCommand::Copy | EditCommand::Cut => {
-                let (reply, text) = oneshot::channel();
-                Self::write_clipboard(text, window, cx);
-                if command == EditCommand::Copy {
-                    RendererViewportEditAction::Copy { reply }
-                } else {
-                    RendererViewportEditAction::Cut { reply }
-                }
-            }
+            EditCommand::Copy => ClipboardAction::Copy,
+            EditCommand::Cut => ClipboardAction::Cut,
             EditCommand::Paste => {
-                let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-                    return;
-                };
-                RendererViewportEditAction::Paste { text }
+                ClipboardAction::Paste(cx.read_from_clipboard().and_then(|item| item.text()))
             }
-            EditCommand::SelectAll => RendererViewportEditAction::SelectAll,
+            EditCommand::SelectAll => {
+                let sequence = self.text_input.menu_sequence();
+                self.send(TabCommand::Edit(RendererViewportEdit {
+                    document: editor.document,
+                    target: editor.target,
+                    revision: editor.revision,
+                    sequence,
+                    previous: None,
+                    action: RendererViewportEditAction::SelectAll,
+                }));
+                return;
+            }
         };
-        let edit = self.text_input.menu_edit(editor, action);
-        self.send(TabCommand::Edit(edit));
+        self.clipboard(
+            editor.document,
+            ClipboardSource::Editor {
+                target: editor.target,
+                revision: editor.revision,
+            },
+            action,
+            window,
+            cx,
+        );
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -838,32 +870,13 @@ impl MoliSurface {
                 self.key("keydown", &event.keystroke, event.is_held, None);
                 return;
             };
-            let (action, reply) = if shortcut == "v" {
-                let text = cx.read_from_clipboard().and_then(|item| item.text());
-                (ClipboardAction::Paste(text), None)
-            } else {
-                let (reply, text) = oneshot::channel();
-                Self::write_clipboard(text, window, cx);
-                let action = if shortcut == "x" {
-                    ClipboardAction::Cut
-                } else {
-                    ClipboardAction::Copy
-                };
-                (action, Some(reply))
+            let action = match shortcut {
+                "c" => ClipboardAction::Copy,
+                "x" => ClipboardAction::Cut,
+                _ => ClipboardAction::Paste(cx.read_from_clipboard().and_then(|item| item.text())),
             };
-            let sequence = self.text_input.clipboard(&action);
-            self.send(TabCommand::Clipboard {
-                document,
-                key: Some(viewport_key_input(
-                    "keydown",
-                    &event.keystroke,
-                    event.is_held,
-                    None,
-                )),
-                action,
-                sequence,
-                reply,
-            });
+            let key = viewport_key_input("keydown", &event.keystroke, event.is_held, None);
+            self.clipboard(document, key.clipboard_shortcut(), action, window, cx);
             cx.stop_propagation();
             window.prevent_default();
             return;
@@ -1333,7 +1346,11 @@ mod tests {
         let mut commands = std::iter::from_fn(|| received.try_recv().ok());
         let sequence = commands.find_map(|command| match command {
             TabCommand::Clipboard {
-                action, sequence, ..
+                input:
+                    RendererViewportClipboard {
+                        action, sequence, ..
+                    },
+                ..
             } => {
                 assert!(matches!(
                     (key, action),

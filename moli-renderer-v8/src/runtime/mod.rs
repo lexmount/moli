@@ -455,7 +455,7 @@ pub(crate) use self::page_surface::{
 pub use self::page_viewport::{
     RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
     RendererViewportClipboardReply, RendererViewportClipboardResult,
-    RendererViewportClipboardShortcut, RendererViewportContextMenu, RendererViewportCopyTarget,
+    RendererViewportClipboardSource, RendererViewportContextMenu, RendererViewportCopyTarget,
     RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
     RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
     RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
