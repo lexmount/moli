@@ -34,7 +34,7 @@ moli-url = { path = "../moli-url" }
 moli-url-policy = { path = "../moli-url-policy" }
 moli-web-bot-auth = { path = "../moli-web-bot-auth" }
 moli-web-mime = { path = "../moli-web-mime" }
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 percent-encoding = "2"
 serde = { version = "1.0.228", features = ["derive"] }
 strum = { version = "0.28.0", features = ["derive"] }

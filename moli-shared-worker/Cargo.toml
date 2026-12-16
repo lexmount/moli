@@ -6,7 +6,7 @@ edition = "2024"
 
 [dependencies]
 moli-storage-key = { path = "../moli-storage-key" }
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 
 [lints]
 workspace = true

@@ -13,7 +13,7 @@ moli-header-field = { path = "../moli-header-field" }
 cookie_store = { package = "moli-cookie-store", path = "../moli-cookie-store", default-features = false, features = ["public_suffix"] }
 moli-site = { path = "../moli-site" }
 moli-storage-key = { path = "../moli-storage-key" }
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 time = "0.3"
 tracing = "0.1.41"
 url = "2.5.7"

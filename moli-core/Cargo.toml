@@ -40,7 +40,7 @@ moli-cookie-db = { path = "../moli-cookie-db" }
 moli-web-storage = { path = "../moli-web-storage" }
 moli-cookie-jar = { path = "../moli-cookie-jar" }
 moli-fetch = { path = "../moli-fetch" }
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 percent-encoding = "2.3"
 sanitize-filename = "=0.6.0"
 serde = { version = "1.0.228", features = ["derive"] }

@@ -15,7 +15,7 @@ moli-audio = { path = "../moli-audio" }
 moli-streams = { path = "../moli-streams" }
 moli-file-api = { path = "../moli-file-api" }
 encoding_rs = "0.8"
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 moli-websocket-types = { path = "../moli-types/moli-websocket-types" }
 moli-indexeddb-types = { path = "../moli-types/moli-indexeddb-types" }
 base64 = "0.22"

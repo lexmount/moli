@@ -26,7 +26,7 @@ moli-protocol-cdp-defs = { path = "../moli-protocol-cdp-defs" }
 moli-protocol-webdriver-bidi = { path = "../moli-protocol-webdriver-bidi" }
 moli-protocol-webdriver-classic = { path = "../moli-protocol-webdriver-classic" }
 moli-trace = { path = "../moli-trace" }
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 percent-encoding = "2.3"
 # Share the Rand version used by Axum's WebSocket stack.
 rand = "0.9.5"
