@@ -3863,6 +3863,7 @@ css/css-typed-om/the-stylepropertymap/inline/getAll-shorthand.html
 css/css-typed-om/the-stylepropertymap/inline/set-shorthand.html
 css/css-typed-om/the-stylepropertymap/invalidation.html
 css/css-typed-om/the-stylepropertymap/properties/anchor-scope.html
+css/css-typed-om/the-stylepropertymap/properties/backdrop-filter.html
 css/css-typed-om/the-stylepropertymap/properties/backface-visibility.html
 css/css-typed-om/the-stylepropertymap/properties/background-attachment.html
 css/css-typed-om/the-stylepropertymap/properties/background-blend-mode.html
@@ -3909,6 +3910,7 @@ css/css-typed-om/the-stylepropertymap/properties/direction.html
 css/css-typed-om/the-stylepropertymap/properties/dominant-baseline.html
 css/css-typed-om/the-stylepropertymap/properties/empty-cells.html
 css/css-typed-om/the-stylepropertymap/properties/fill-rule.html
+css/css-typed-om/the-stylepropertymap/properties/filter.html
 css/css-typed-om/the-stylepropertymap/properties/flex-basis.html
 css/css-typed-om/the-stylepropertymap/properties/flex-direction.html
 css/css-typed-om/the-stylepropertymap/properties/flex-wrap.html

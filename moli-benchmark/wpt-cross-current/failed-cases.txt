@@ -1509,7 +1509,6 @@ css/css-typed-om/the-stylepropertymap/properties/animation-name.html
 css/css-typed-om/the-stylepropertymap/properties/animation-play-state.html
 css/css-typed-om/the-stylepropertymap/properties/animation-timing-function.html
 css/css-typed-om/the-stylepropertymap/properties/animation.html
-css/css-typed-om/the-stylepropertymap/properties/backdrop-filter.html
 css/css-typed-om/the-stylepropertymap/properties/background-position.html
 css/css-typed-om/the-stylepropertymap/properties/border-image-outset.html
 css/css-typed-om/the-stylepropertymap/properties/border-image-slice.html
@@ -1524,7 +1523,6 @@ css/css-typed-om/the-stylepropertymap/properties/display.html
 css/css-typed-om/the-stylepropertymap/properties/fill-color.html
 css/css-typed-om/the-stylepropertymap/properties/fill-opacity.html
 css/css-typed-om/the-stylepropertymap/properties/fill.html
-css/css-typed-om/the-stylepropertymap/properties/filter.html
 css/css-typed-om/the-stylepropertymap/properties/flex-flow.html
 css/css-typed-om/the-stylepropertymap/properties/flex-grow.html
 css/css-typed-om/the-stylepropertymap/properties/flex-shrink.html
