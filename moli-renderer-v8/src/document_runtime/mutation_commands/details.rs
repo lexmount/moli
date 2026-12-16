@@ -66,7 +66,7 @@ impl DocumentRuntime {
             return None;
         }
         self.dom_host
-            .get_attribute(handle, "name")
+            .get_attribute_ns(handle, None, "name")
             .filter(|name| !name.is_empty())
     }
 
@@ -78,8 +78,12 @@ impl DocumentRuntime {
             .collect_matching_elements(root, true, |candidate| {
                 candidate != handle
                     && self.dom_host.is_html_element_named(candidate, "details")
-                    && self.dom_host.get_attribute(candidate, "name").as_deref() == Some(name)
-                    && self.dom_host.get_attribute(candidate, "open").is_some()
+                    && self
+                        .dom_host
+                        .get_attribute_ns(candidate, None, "name")
+                        .as_deref()
+                        == Some(name)
+                    && self.dom_host.has_attribute_ns(candidate, None, "open")
             })
     }
 
@@ -112,7 +116,7 @@ impl DocumentRuntime {
         handle: DomHandle,
         reaction_policy: AttributeChangedReactionPolicy,
     ) {
-        if self.dom_host.get_attribute(handle, "open").is_none() {
+        if !self.dom_host.has_attribute_ns(handle, None, "open") {
             return;
         }
         let Some(name) = self.details_group_name(handle) else {
