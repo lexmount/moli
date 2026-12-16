@@ -5,14 +5,16 @@ use std::{fmt::Debug, hash::Hash};
 
 use style::{
     computed_value_flags::ComputedValueFlags,
-    values::{computed::Appearance, generics::color::ColorOrAuto},
+    device::Device,
+    values::{computed::Appearance, generics::color::ColorOrAuto, specified::color::SystemColor},
 };
 
-use super::geometry::canonical_shape;
+use super::{composite_canvas_background, geometry::canonical_shape};
 use crate::{
     LayoutBox, LayoutElementCategory, LayoutFormControlKind, LayoutInputControlKind, LayoutRect,
     LayoutTransform2D, PaintBrush, PaintColor, PaintCornerRadii, PaintFragment, PaintLineCap,
-    PaintLineJoin, PaintPath, PaintPathElement, PaintSnapshot, PaintStroke,
+    PaintLineJoin, PaintPath, PaintPathElement, PaintShape, PaintSnapshot, PaintStroke,
+    style::absolute_paint_color,
 };
 
 pub(super) fn project_form_control_appearance<N>(
@@ -76,19 +78,19 @@ pub(super) fn project_form_control_appearance<N>(
         && let Some(style) = computed
         && let ColorOrAuto::Color(color) = style.clone_accent_color()
     {
-        accent =
-            crate::style::absolute_paint_color(color.resolve_to_absolute(&style.clone_color()));
-        // Chromium flattens translucent accents against the system Canvas
-        // before selecting the contrasting glyph, even on colored pages.
+        accent = absolute_paint_color(color.resolve_to_absolute(&style.clone_color()));
+        // Use the CSS Canvas of this control's used scheme, even on colored pages.
         if accent.alpha < 1.0 {
-            let canvas = if dark { 18.0 / 255.0 } else { 1.0 };
-            let alpha = (accent.alpha * 255.0).round() / 255.0;
-            let over_canvas = |c: f32| c.clamp(0.0, 1.0) * alpha + canvas * (1.0 - alpha);
-            accent = PaintColor::new(
-                over_canvas(accent.red),
-                over_canvas(accent.green),
-                over_canvas(accent.blue),
-                1.0,
+            let canvas = Device::system_color_for_scheme(SystemColor::Canvas, dark);
+            // Chromium composites with 8-bit alpha before choosing the mark color.
+            accent = composite_canvas_background(
+                PaintColor::new(
+                    accent.red.clamp(0.0, 1.0),
+                    accent.green.clamp(0.0, 1.0),
+                    accent.blue.clamp(0.0, 1.0),
+                    (accent.alpha * 255.0).round() / 255.0,
+                ),
+                absolute_paint_color(canvas),
             );
         }
         // Blink switches schemes for the checkmark or the radio's inner ring
@@ -107,16 +109,6 @@ pub(super) fn project_form_control_appearance<N>(
     let size = rect.width.min(rect.height);
     let x = rect.x + (rect.width - size) / 2.0;
     let y = rect.y + (rect.height - size) / 2.0;
-    let radio = control == LayoutInputControlKind::Radio;
-    let radius = if radio { size / 2.0 } else { size * 2.0 / 13.0 };
-    let shape = |inset: f32| {
-        let side = size - 2.0 * inset;
-        let r = (radius - inset).max(0.0);
-        canonical_shape(
-            LayoutRect::new(x + inset, y + inset, side, side),
-            PaintCornerRadii::all(crate::PaintCornerRadius::new(r, r)),
-        )
-    };
     let mut fill = |shape, color| {
         snapshot.push_fragment(PaintFragment::Fill {
             fill_rule: crate::PaintFillRule::NonZero,
@@ -125,12 +117,30 @@ pub(super) fn project_form_control_appearance<N>(
             transform,
         });
     };
+    let outer = if checked { accent } else { border };
+    // At most two CSS pixels leave no room inside the one-pixel border.
+    if size <= 2.0 {
+        fill(PaintShape::Rect(LayoutRect::new(x, y, size, size)), outer);
+        return;
+    }
+    let radio = control == LayoutInputControlKind::Radio;
+    let radius = if radio {
+        size / 2.0
+    } else {
+        2.0_f32.min(size / 2.0)
+    };
+    let shape = |inset: f32| {
+        let side = size - 2.0 * inset;
+        let r = (radius - inset).max(0.0);
+        canonical_shape(
+            LayoutRect::new(x + inset, y + inset, side, side),
+            PaintCornerRadii::all(crate::PaintCornerRadius::new(r, r)),
+        )
+    };
     // Keep the entire border inside the control's content box.
-    fill(shape(0.0), if checked { accent } else { border });
+    fill(shape(0.0), outer);
     if !checked || radio {
-        if size > 2.0 {
-            fill(shape(1.0), surface);
-        }
+        fill(shape(1.0), surface);
         if checked {
             fill(shape(size * 0.2), accent);
         }

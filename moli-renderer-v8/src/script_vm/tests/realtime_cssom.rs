@@ -47,20 +47,30 @@ fn shadow_styles_can_explicitly_resolve_to_initial_font_size() {
 
 #[test]
 fn translucent_native_accents_composite_over_the_system_canvas_before_contrast() {
-    let mut vm = realtime_vm(
+    let mut markup = String::from(
         r#"<!doctype html><style>
-          body { display:flex; background:magenta; margin:0 }
-          input { width:24px; height:24px; margin:0; accent-color:transparent; color-scheme:light }
-          .dark { color-scheme:dark }
-          .red { accent-color:rgb(255 0 0 / 50%) }
-        </style>
-        <input type=checkbox checked><input type=radio checked>
-        <input type=checkbox checked class=red><input type=radio checked class=red>
-        <input type=checkbox checked class=dark><input type=radio checked class=dark>
-        <input type=checkbox checked class="dark red"><input type=radio checked class="dark red">"#,
+          body { background:magenta; margin:0 }
+          div { display:flex }
+          input, span { width:24px; height:24px; margin:0 }
+          span { background:Canvas }
+        </style>"#,
     );
+    for scheme in ["light", "dark"] {
+        write!(markup, "<div style='color-scheme:{scheme}'><span></span>").unwrap();
+        for accent in ["transparent", "Canvas", "rgb(255 0 0 / 50%)"] {
+            for kind in ["checkbox", "radio"] {
+                write!(
+                    markup,
+                    "<input type={kind} checked style='accent-color:{accent}'>"
+                )
+                .unwrap();
+            }
+        }
+        markup.push_str("</div>");
+    }
+    let mut vm = realtime_vm(&markup);
     let snapshot = vm
-        .screenshot_layout_snapshot(moli_layout::PaintViewport::new(192, 24, 1.0))
+        .screenshot_layout_snapshot(moli_layout::PaintViewport::new(168, 48, 1.0))
         .unwrap()
         .unwrap();
     let image = moli_paint::raster_snapshot(&snapshot).unwrap();
@@ -68,22 +78,17 @@ fn translucent_native_accents_composite_over_the_system_canvas_before_contrast()
         let start = (y * image.width as usize + x) * 4;
         <[u8; 4]>::try_from(&image.rgba[start..start + 4]).unwrap()
     };
-    let white = [255; 4];
-    let dark = [59, 59, 59, 255];
-    for (i, (accent, mark)) in [
-        (white, dark),
-        ([255, 127, 127, 255], dark),
-        ([18, 18, 18, 255], white),
-        ([137, 9, 9, 255], white),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let x = i * 48;
-        assert_eq!(pixel(x + 12, 4), accent, "checkbox {i}");
-        assert_eq!(pixel(x + 10, 16), mark, "checkmark {i}");
-        assert_eq!(pixel(x + 36, 12), accent, "radio {i}");
-        assert_eq!(pixel(x + 27, 12), mark, "radio ring {i}");
+    for (y, mark) in [(0, [59, 59, 59, 255]), (24, [255; 4])] {
+        // Use the rendered CSS Canvas swatch, including for the 128/255 red blend.
+        let canvas = pixel(12, y + 12);
+        let [r, g, b, _] = canvas.map(|v| ((u16::from(v) * 127 + 127) / 255) as u8);
+        let half_red = [128 + r, g, b, 255];
+        for (x, face) in [(24, canvas), (72, canvas), (120, half_red)] {
+            assert_eq!(pixel(x + 12, y + 4), face, "checkbox at {x},{y}");
+            assert_eq!(pixel(x + 10, y + 16), mark, "checkmark at {x},{y}");
+            assert_eq!(pixel(x + 36, y + 12), face, "radio at {x},{y}");
+            assert_eq!(pixel(x + 27, y + 12), mark, "radio ring at {x},{y}");
+        }
     }
 }
 
