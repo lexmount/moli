@@ -910,6 +910,32 @@ fn child_document_select_exposes_detached_mutation_surface() {
 }
 
 #[test]
+fn option_click_ignores_foreign_multiple_when_deciding_to_toggle() {
+    let mut vm = new_parsed_test_vm("https://option-click.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const select = document.createElement('select');
+          select.innerHTML = '<option selected>one</option><option>two</option>';
+          document.body.append(select);
+          select.setAttributeNS('urn:other', 'multiple', '');
+          const events = [];
+          select.oninput = () => events.push('input');
+          select.onchange = () => events.push('change');
+          select.options[0].click();
+          if (events.length || select.selectedIndex !== 0) return false;
+          select.setAttributeNS(null, 'multiple', '');
+          select.options[0].click();
+          return events.join() === 'input,change' && select.selectedIndex === -1;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn option_click_default_action_updates_select_selectedness_and_events() {
     let mut vm = new_storage_test_vm("https://option-click-default-action.test/");
 
