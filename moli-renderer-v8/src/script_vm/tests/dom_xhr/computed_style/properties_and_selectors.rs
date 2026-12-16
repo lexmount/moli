@@ -428,6 +428,29 @@ host.attachShadow({ mode: 'open' }).innerHTML = `
 }
 
 #[test]
+fn borrowed_computed_style_map_uses_the_element_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-computed-style-map-uses-the-element-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const box = owner.document.body.appendChild(owner.document.createElement('div'));
+            box.style.fontSize = '19px';
+            const map = caller.Element.prototype.computedStyleMap.call(box);
+            if (!(map instanceof owner.StylePropertyMapReadOnly) || map instanceof caller.StylePropertyMapReadOnly) return false;
+            if (map !== box.computedStyleMap() || String(map.get('font-size')) !== '19px') return false;
+            box.style.fontSize = '21px';
+            if (String(map.get('font-size')) !== '21px') return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn computed_style_map_exposes_live_typed_values_and_readonly_map_shape() {
     let mut vm = new_storage_test_vm("https://computed-style-map.test/");
 
