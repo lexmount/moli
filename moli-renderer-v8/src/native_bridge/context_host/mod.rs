@@ -170,9 +170,9 @@ mod mouse_click;
 #[cfg(feature = "devtools")]
 mod wheel_targets;
 #[cfg(feature = "devtools")]
-pub(crate) use mouse_click::MouseReleaseFollowUp;
-#[cfg(feature = "devtools")]
 pub(crate) use mouse_click::common_flat_tree_ancestor;
+#[cfg(feature = "devtools")]
+pub(crate) use mouse_click::{HoverSample, MouseReleaseFollowUp};
 mod navigation;
 mod navigator_overrides;
 mod permissions;

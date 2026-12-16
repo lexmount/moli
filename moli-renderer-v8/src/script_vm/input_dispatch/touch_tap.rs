@@ -101,6 +101,10 @@ pub(super) fn dispatch_touch_tap_activation(
     y: f64,
     completed_tap: &mut Option<TouchTapState>,
 ) -> Result<RendererInputDispatchOutcome> {
+    if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+        return Ok(input_dispatch_outcome(true));
+    }
+    unsafe { &mut *runtime_ptr }.set_hover_sample(None);
     let position = InputPosition::headless(x, y);
     let coordinates = |target, sample: Option<&PublishedFrameGeometry>| {
         tap_event_coordinates(unsafe { &*runtime_ptr }, position, target, sample)
@@ -111,9 +115,6 @@ pub(super) fn dispatch_touch_tap_activation(
         host.move_mouse_boundary(None);
         Ok(input_dispatch_outcome(true))
     };
-    if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
-        return Ok(input_dispatch_outcome(true));
-    }
     let (mut hover, mut fallback_sample) = update_tap_hover(scope, runtime_ptr, position)?;
     let Some(mut hit) = hover else {
         return Ok(input_dispatch_outcome(true));
