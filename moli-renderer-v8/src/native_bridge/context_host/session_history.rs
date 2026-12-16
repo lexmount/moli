@@ -2,13 +2,21 @@ use super::OwnerDispatchScope;
 use moli_session_history::{JointSessionHistory, SessionHistoryContextId};
 use std::collections::HashMap;
 
+/// Keep the traversable with the context. Once a frame is disconnected, its
+/// owner Document no longer reliably identifies the original popup.
+#[derive(Clone, Copy)]
+pub(crate) struct HistoryBinding {
+    pub(crate) popup: Option<u64>,
+    pub(crate) context: SessionHistoryContextId,
+}
+
 /// Each traversable owns one history. Lightweight popup Windows share a V8
 /// host with their opener, but have independent traversables.
 #[derive(Default)]
 pub(crate) struct RendererSessionHistories {
     main: JointSessionHistory,
     popups: HashMap<u64, JointSessionHistory>,
-    contexts: HashMap<OwnerDispatchScope, SessionHistoryContextId>,
+    contexts: HashMap<OwnerDispatchScope, HistoryBinding>,
 }
 
 impl RendererSessionHistories {
@@ -22,24 +30,20 @@ impl RendererSessionHistories {
         owner: OwnerDispatchScope,
         entry: &moli_session_history::SessionHistoryEntry,
     ) -> bool {
-        let Some(context) = self.contexts.get(&owner).copied() else {
+        let Some(binding) = self.contexts.get(&owner) else {
             return false;
         };
-        self.main.entry(context) == Some(entry)
-            || self
-                .popups
-                .values()
-                .any(|history| history.entry(context) == Some(entry))
+        let history = match binding.popup {
+            None => Some(&self.main),
+            Some(id) => self.popups.get(&id),
+        };
+        history.and_then(|history| history.entry(binding.context)) == Some(entry)
     }
 
-    pub(crate) fn detach(&mut self, owner: OwnerDispatchScope) {
-        if let Some(context) = self.contexts.remove(&owner) {
-            self.main.detach(context);
-            for history in self.popups.values_mut() {
-                history.detach(context);
-            }
-        }
+    pub(crate) fn unbind(&mut self, owner: OwnerDispatchScope) -> Option<HistoryBinding> {
+        self.contexts.remove(&owner)
     }
+
     pub(crate) fn get_mut(&mut self, popup: Option<u64>) -> &mut JointSessionHistory {
         match popup {
             None => &mut self.main,
@@ -47,15 +51,25 @@ impl RendererSessionHistories {
         }
     }
 
-    pub(crate) fn context(&mut self, owner: OwnerDispatchScope) -> SessionHistoryContextId {
+    pub(crate) fn binding(
+        &mut self,
+        owner: OwnerDispatchScope,
+        popup: Option<u64>,
+    ) -> HistoryBinding {
         match owner {
-            OwnerDispatchScope::Top | OwnerDispatchScope::LightweightPopup(_) => {
-                SessionHistoryContextId::ROOT
+            OwnerDispatchScope::Top | OwnerDispatchScope::LightweightPopup(_) => HistoryBinding {
+                popup,
+                context: SessionHistoryContextId::ROOT,
+            },
+            OwnerDispatchScope::Child(_) => {
+                *self
+                    .contexts
+                    .entry(owner)
+                    .or_insert_with(|| HistoryBinding {
+                        popup,
+                        context: SessionHistoryContextId::allocate(),
+                    })
             }
-            OwnerDispatchScope::Child(_) => *self
-                .contexts
-                .entry(owner)
-                .or_insert_with(SessionHistoryContextId::allocate),
         }
     }
 
@@ -70,8 +84,8 @@ impl RendererSessionHistories {
                 OwnerDispatchScope::LightweightPopup,
             ));
         }
-        self.contexts
-            .iter()
-            .find_map(|(owner, id)| (*id == context).then_some(*owner))
+        self.contexts.iter().find_map(|(owner, binding)| {
+            (binding.context == context && binding.popup == popup).then_some(*owner)
+        })
     }
 }

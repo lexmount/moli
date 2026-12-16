@@ -143,6 +143,21 @@ async fn joint_session_history_syncs_child_steps_cursor_and_reload_bootstrap() {
             3,
             4,
         ),
+        (
+            r#"(() => {
+                const frame = document.createElement('iframe');
+                document.body.append(frame);
+                frame.contentWindow.history.pushState('child-1', '');
+                b.history.pushState('b3', '');
+                frame.contentWindow.history.pushState('child-2', '');
+                const before = history.length;
+                frame.remove();
+                return [before, ...held.map(h => h.length), b.history.state];
+            })()"#,
+            json!([7, 5, 5, 5, "b3"]),
+            4,
+            5,
+        ),
     ];
     for (expression, expected, index, length) in operations {
         ctx.process_async(json!({"id":9281,"method":"Runtime.evaluate","sessionId":"SID-1", "params":{"expression":expression,"awaitPromise":true,"returnByValue":true}})).await;

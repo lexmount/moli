@@ -447,9 +447,13 @@ impl TargetNavigationHistoryState {
                     SessionHistoryUpdateKind::Push => self.push_entry(entry),
                     SessionHistoryUpdateKind::Replace => self.replace_current_entry(entry),
                     SessionHistoryUpdateKind::Traverse { .. }
+                    | SessionHistoryUpdateKind::RemoveChildSteps { .. }
                     | SessionHistoryUpdateKind::PruneAllButCurrent => unreachable!(),
                 }
                 true
+            }
+            SessionHistoryUpdateKind::RemoveChildSteps { indices } => {
+                self.remove_child_history_steps(&indices)
             }
             SessionHistoryUpdateKind::PruneAllButCurrent => self.prune_all_but_current(),
             SessionHistoryUpdateKind::Traverse { delta } => {
@@ -477,6 +481,37 @@ impl TargetNavigationHistoryState {
                 true
             }
         }
+    }
+
+    fn remove_child_history_steps(&mut self, indices: &[usize]) -> bool {
+        let Some(current_index) = self.current_index else {
+            return false;
+        };
+        // The indices describe one pre-removal snapshot. Validate the entire
+        // batch before changing either the list or its cursor.
+        if indices.is_empty()
+            || indices[0] == 0
+            || indices[indices.len() - 1] >= self.entries.len()
+            || !indices.windows(2).all(|pair| pair[0] < pair[1])
+        {
+            return false;
+        }
+        let mut removed = indices.iter().copied().peekable();
+        let mut old_index = 0;
+        self.entries.retain(|_| {
+            let keep = removed.next_if_eq(&old_index).is_none();
+            old_index += 1;
+            keep
+        });
+        // A removed current step shares the preceding step's surviving entries.
+        self.current_index =
+            Some(current_index - indices.partition_point(|&step| step <= current_index));
+        if let Some(PendingNavigationHistoryUpdate::TraverseToEntry(entry_id)) = self.pending_update
+            && !self.entries.iter().any(|entry| entry.id == entry_id)
+        {
+            self.pending_update = None;
+        }
+        true
     }
 }
 
@@ -552,6 +587,44 @@ mod tests {
             SessionHistoryUpdateKind::Traverse { delta: -1 },
         ));
         assert_eq!(history.snapshot(), before);
+    }
+
+    #[test]
+    fn removing_child_steps_retains_browser_entry_ids_and_rebases_cursor() {
+        let mut history = TargetNavigationHistoryState::default();
+        let url = "https://example.test/a";
+        for _ in 0..5 {
+            assert!(history.record_session_history_update(
+                url.to_owned(),
+                String::new(),
+                SessionHistoryUpdateKind::Push,
+            ));
+        }
+        assert!(history.record_session_history_update(
+            url.to_owned(),
+            String::new(),
+            SessionHistoryUpdateKind::Traverse { delta: -1 },
+        ));
+        history.mark_traverse_to_entry(2);
+        let before = history.snapshot();
+        for invalid in [&[][..], &[0], &[1, 1], &[3, 1], &[1, 5]] {
+            assert!(!history.remove_child_history_steps(invalid));
+            assert_eq!(history.snapshot(), before);
+        }
+        assert!(history.record_session_history_update(
+            url.to_owned(),
+            String::new(),
+            SessionHistoryUpdateKind::RemoveChildSteps {
+                indices: Box::new([1, 3]),
+            },
+        ));
+        let (index, entries) = history.snapshot();
+        assert_eq!(index, 1);
+        assert_eq!(
+            entries.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+            [1, 3, 5]
+        );
+        assert!(history.pending_update.is_none());
     }
 
     #[test]

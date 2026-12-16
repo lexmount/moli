@@ -54,6 +54,7 @@ use crate::{
 use hashlink::LinkedHashMap;
 use indexmap::IndexMap;
 use moli_shared_worker::SharedWorkerClientOwnerId;
+pub(crate) use session_history::HistoryBinding;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
