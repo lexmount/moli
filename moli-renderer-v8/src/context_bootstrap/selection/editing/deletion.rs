@@ -361,13 +361,11 @@ pub(crate) fn delete_editable_selection(
             || runtime.dom_host().first_child(right).is_none()
             || has_inline_before_child_block(runtime, host, right)
     });
-    // When the selection consumes a whole item leading into a deeper list,
-    // the surviving line belongs to that list. Reverse the join to prune
-    // only the empty branch, and anchor the caret before it is removed.
-    let (other_blocks, caret_range) = if source == DeletionSource::Keyboard
-        && !order.is_eq()
+    // When the surviving line belongs to a list, reverse the join to prune
+    // only the empty branch. Anchor the caret before removing that branch.
+    let (other_blocks, caret_range) = if !order.is_eq()
         && let Some([left, right]) = other_blocks
-        && keep_nested_item(runtime.dom_host(), host, [left, right])
+        && keep_list_line(runtime.dom_host(), host, [left, right], source, forward)
         && is_editable(runtime, left)
         && is_editable(runtime, right)
     {
@@ -1634,8 +1632,30 @@ fn ignorable_line_edge(
             })
 }
 
-fn keep_nested_item(dom: &DomHost, host: DomHandle, [left, right]: [DomHandle; 2]) -> bool {
-    if dom.first_child(left).is_some() || !is_deeper_list_item(dom, host, right, left) {
+fn keep_list_line(
+    dom: &DomHost,
+    host: DomHandle,
+    [left, right]: [DomHandle; 2],
+    source: DeletionSource,
+    forward: bool,
+) -> bool {
+    if dom.first_child(left).is_some() {
+        return false;
+    }
+    // Forward deletion can consume a whole paragraph up to a block inside
+    // the following list. Keep that block in its item. Text directly inside
+    // an item still joins the preceding paragraph.
+    if forward
+        && dom.first_child(right).is_some()
+        && let Some(list) = dom.next_sibling(left)
+        && EditingListKind::at(dom, list).is_some()
+        && let Some(item) = dom.parent_node(right)
+        && dom.is_html_element_named(item, "li")
+        && dom.parent_node(item) == Some(list)
+    {
+        return true;
+    }
+    if source != DeletionSource::Keyboard || !is_deeper_list_item(dom, host, right, left) {
         return false;
     }
     // A sublist inside a sibling item keeps its own caret line even when
