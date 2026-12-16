@@ -30,6 +30,26 @@ fn same_site_hosts_respect_public_suffix_boundaries() {
 }
 
 #[test]
+fn private_suffixes_separate_tenants_but_keep_their_subdomains_together() {
+    assert!(!same_site_hosts("a.pages.dev", "b.pages.dev"));
+    assert!(same_site_hosts("a.pages.dev", "img.a.pages.dev"));
+    assert!(host_is_public_suffix("region.usercontent.goog"));
+    assert!(!same_site_hosts(
+        "a.region.usercontent.goog",
+        "b.region.usercontent.goog",
+    ));
+}
+
+#[test]
+fn international_suffixes_match_ascii_url_hosts() {
+    let url = Url::parse("https://a.shop.hamarøy.no").unwrap();
+    assert_eq!(
+        registrable_site_host(url.host_str().unwrap()),
+        "shop.xn--hamary-fya.no"
+    );
+}
+
+#[test]
 fn same_site_hosts_require_exact_match_for_ip_addresses() {
     assert!(same_site_hosts("127.0.0.1", "127.0.0.1"));
     assert!(!same_site_hosts("127.0.0.1", "127.0.0.2"));
@@ -203,7 +223,7 @@ fn public_suffix_list_returns_the_shared_snapshot() {
 #[test]
 fn static_public_suffix_tables_are_compact_and_allocation_free() {
     assert_eq!(std::mem::size_of::<StaticPublicSuffixList>(), 0);
-    assert_eq!(STATIC_RULE_COUNT, 8_818);
+    assert_eq!(STATIC_RULE_COUNT, 10_603);
     assert!(static_table_size_bytes() < 256 * 1024);
 }
 
