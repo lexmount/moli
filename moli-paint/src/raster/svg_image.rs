@@ -14,8 +14,9 @@ use peniko::{
     kurbo::{Affine, Rect},
 };
 
-use super::RasterPaintResources;
+use super::{RasterPaintResources, remaining_raster_bytes};
 use crate::{
+    PaintError,
     geometry::device_transform,
     scene::{positioned_svg_image, raster_brush},
 };
@@ -63,8 +64,11 @@ impl RasterPaintResources<'_> {
         size: [u32; 2],
         content: [u32; 2],
         placement: LayoutTransform2D,
-    ) -> Option<Arc<RgbaImage>> {
-        self.svg_images.as_deref_mut()?.rasterize(
+    ) -> Result<Option<Arc<RgbaImage>>, PaintError> {
+        let Some(cache) = self.svg_images.as_deref_mut() else {
+            return Ok(None);
+        };
+        cache.rasterize(
             svg,
             size,
             content,
@@ -130,7 +134,7 @@ impl RasterCache {
             f64::from(width) / viewport.width(),
             f64::from(height) / viewport.height(),
         );
-        let Some(raster) = self.rasterize(svg, dimensions, dimensions, placement, None) else {
+        let Ok(Some(raster)) = self.rasterize(svg, dimensions, dimensions, placement, None) else {
             return false;
         };
         let brush = raster_brush(
@@ -150,7 +154,7 @@ impl RasterCache {
         content: [u32; 2],
         placement: LayoutTransform2D,
         transient_bytes: Option<&mut usize>,
-    ) -> Option<Arc<RgbaImage>> {
+    ) -> Result<Option<Arc<RgbaImage>>, PaintError> {
         let key = SvgRasterKey {
             scene: Arc::as_ptr(svg).addr(),
             size,
@@ -159,20 +163,23 @@ impl RasterCache {
         };
         if let Some(hit) = self.images.to_back(&key) {
             hit.paint = self.paint;
-            return hit.pixels.clone();
+            return Ok(hit.pixels.clone());
         }
-        let bytes = (size[0] as usize)
-            .checked_mul(size[1] as usize)?
-            .checked_mul(4)?;
-        if bytes == 0 || bytes > MAX_BYTES {
-            return None;
-        }
+        let Some(bytes) = (size[0] as usize)
+            .checked_mul(size[1] as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .filter(|bytes| (1..=MAX_BYTES).contains(bytes))
+        else {
+            return Ok(None);
+        };
         let retain = self.make_room(bytes);
         if !retain {
             // A band can skip earlier images that filled the cache on a full
             // paint. Render the same period against the transient budget.
-            let remaining = transient_bytes?;
-            *remaining = remaining.checked_sub(bytes)?;
+            let Some(remaining) = transient_bytes else {
+                return Ok(None);
+            };
+            *remaining = remaining_raster_bytes(*remaining, bytes)?;
         }
         let mut tile = PaintSnapshot::new(
             PaintViewport::new(size[0], size[1], 1.0),
@@ -190,9 +197,13 @@ impl RasterCache {
         if content != size {
             tile.push_fragment(PaintFragment::PopLayer);
         }
-        let pixels = super::raster_snapshot(&tile).ok().map(Arc::new);
+        let pixels = match super::raster_snapshot(&tile) {
+            Ok(image) => Some(Arc::new(image)),
+            Err(error @ PaintError::TransientRasterBudgetExceeded { .. }) => return Err(error),
+            Err(_) => None,
+        };
         if !retain {
-            return pixels;
+            return Ok(pixels);
         }
         let entry = RasterizedSvg {
             scene: Arc::downgrade(svg),
@@ -201,7 +212,7 @@ impl RasterCache {
         };
         self.bytes += entry.bytes();
         self.images.insert(key, entry);
-        pixels
+        Ok(pixels)
     }
 
     fn make_room(&mut self, bytes: usize) -> bool {
@@ -241,6 +252,7 @@ mod tests {
             let placement = LayoutTransform2D::scale(f64::from(size) / 2.0, 1.0);
             let image = cache
                 .rasterize(&svg, [size, 2], [size, 2], placement, None)
+                .unwrap()
                 .unwrap();
             Arc::downgrade(&image)
         };
