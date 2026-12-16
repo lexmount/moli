@@ -1123,10 +1123,17 @@ MOLI_BIN="$PWD/target/release/moli" uv run --project moli-cdp-smoke python -m mo
 With `--profile-dir`, browser-managed scratch files must stay under the selected
 profile, including files used by private contexts. The check gives Moli a
 writable system temp directory and traces file operations across threads.
-It checks where writable files are opened, counts bytes written to anonymous
-response pools in each partition, and checks cleanup after shutdown. The
-fixtures use no explicit output paths or cache overrides. Those remain under
-the caller's control.
+It checks writable opens and path changes against the launch directory and
+the directory descriptors reported by `strace`. An unresolved successful
+operation fails the check. The CDP interaction has a 30-second deadline,
+with process cleanup outside that deadline.
+
+The check measures total bytes written to one anonymous file per writing
+partition and verifies scratch cleanup. The byte counts do not identify
+individual requests. The Rust test
+`browser_profile_pools_response_bodies_without_system_temp` checks that
+writing through a browser request client grows its partition's pool.
+The fixtures leave explicit output paths and cache overrides unset.
 
 Then run the smoke project:
 
