@@ -684,6 +684,8 @@ impl PageScriptHost {
         metrics: Option<moli_layout::LayoutPassMetrics>,
         frame_placements_changed: bool,
     ) {
+        self.image_resources
+            .discard_boxless_displays(&self.document_layout_state.borrow().latest_layout);
         #[cfg(feature = "devtools")]
         {
             let state = self.document_layout_state.borrow();

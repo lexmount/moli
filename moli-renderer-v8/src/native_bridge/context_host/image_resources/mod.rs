@@ -254,6 +254,14 @@ impl super::PageScriptHost {
         })
     }
 
+    pub(crate) fn discard_removed_image_displays(
+        &self,
+        dom: &crate::dom::native::DomHost,
+        effects: &crate::dom::native::DomMutationEffects,
+    ) {
+        self.image_resources.discard_removed_displays(dom, effects);
+    }
+
     pub(crate) fn retire_image_resources_for_document(&mut self, document: DomHandle) -> usize {
         let removed = self.image_resources.retire_document(document);
         if removed > 0 {
