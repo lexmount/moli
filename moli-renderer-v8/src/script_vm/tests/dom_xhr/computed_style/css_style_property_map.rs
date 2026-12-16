@@ -87,6 +87,47 @@ fn font_variant_caps_round_trips_through_typed_and_computed_styles() {
 }
 
 #[test]
+fn text_indent_preserves_keywords_when_copying_typed_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-indent.test/",
+        "<!doctype html><div></div><div style='font-size: 20px'></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const [source, target] = document.querySelectorAll('div');
+                const prop = 'text-indent';
+                for (const [input, specified, computed] of [
+                    ['each-line 2em', '2em each-line', '40px each-line'],
+                    ['hanging -15%', '-15% hanging', '-15% hanging'],
+                    ['each-line 1em HANGING', '1em hanging each-line', '20px hanging each-line'],
+                ]) {
+                    source.style.textIndent = input;
+                    const value = source.attributeStyleMap.get(prop);
+                    if (value?.constructor !== CSSStyleValue || String(value) !== specified)
+                        return input + ' read as ' + value;
+                    target.attributeStyleMap.set(prop, value);
+                    if (target.style.textIndent !== specified)
+                        return input + ' copied as ' + target.style.textIndent;
+                    const resolved = getComputedStyle(target).textIndent;
+                    if (resolved !== computed) return input + ' computed as ' + resolved;
+                }
+                for (const invalid of ['hanging', 'each-line 1px each-line', '1px hanging 2px']) {
+                    if (CSS.supports(prop, invalid)) return 'accepted ' + invalid;
+                }
+                target.attributeStyleMap.set(prop, CSS.px(3));
+                const simple = target.attributeStyleMap.get(prop);
+                return simple instanceof CSSUnitValue && simple.value === 3 && simple.unit === 'px'
+                    ? 'ok' : 'lost simple length';
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn break_keywords_round_trip_without_extending_page_break_shorthands() {
     let mut vm = new_parsed_test_vm("https://break.test/", "<!doctype html><div></div>");
     let result = vm.eval(r#"
