@@ -13,7 +13,7 @@ pub(crate) use selection::{
 };
 pub(crate) use selection::{
     replace_text_control_selection, replace_text_control_selection_for_insert_html,
-    text_control_set_selection_range_internal,
+    text_control_break_target, text_control_set_selection_range_internal,
 };
 pub(in crate::native_bridge) use selection::{
     text_control_select_callback, text_control_selection_direction_getter_function,
