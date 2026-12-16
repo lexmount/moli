@@ -1330,6 +1330,28 @@ fn hover_removal_and_reinsertion_reenters_the_leaf_without_out_on_the_parent() {
 }
 
 #[test]
+fn touch_compat_release_retargets_after_mousedown_removes_the_pressed_node() {
+    for prevent_default in [false, true] {
+        let mut vm = hover_removal_vm();
+        vm.eval(&format!(
+            "tap.onmousedown = e => {{ if ({prevent_default}) e.preventDefault(); tap.remove(); }};
+             document.onclick = e => events.push('click@' + e.target.id)"
+        ))
+        .unwrap();
+        for event in ["touchstart", "touchend"] {
+            vm.dispatch_touch_event_at_point(120.0, 20.0, event, false)
+                .unwrap();
+        }
+        assert_eq!(
+            vm.eval("events.slice(events.indexOf('mousedown@tap')).join(' ')")
+                .unwrap(),
+            "mousedown@tap mouseover@right/right mouseup@right"
+        );
+        assert!(vm.touch_tap.is_none());
+    }
+}
+
+#[test]
 fn hover_removal_after_a_tap_preserves_the_independent_mouse_pointer() {
     let mut vm = hover_removal_vm();
     for event in ["touchstart", "touchend"] {

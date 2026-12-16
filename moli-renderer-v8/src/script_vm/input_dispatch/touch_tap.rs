@@ -46,7 +46,7 @@ fn update_tap_hover(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     position: InputPosition,
-) -> Result<(Option<DomHandle>, Option<Rc<PublishedFrameGeometry>>)> {
+) -> Result<(Option<DomHandle>, Option<Rc<PublishedFrameGeometry>>), moli_layout::LayoutError> {
     let (current, fallback_sample) = {
         let host = unsafe { &*runtime_ptr };
         let hit = observable_input_hit_test(host, host.document_handle(), position.layout_point())?;
@@ -156,6 +156,10 @@ pub(super) fn dispatch_touch_tap_activation(
             return Ok(input_dispatch_outcome(true));
         }
         pressed = hit;
+        let Some(press_document) = InputDocument::for_target(unsafe { &*runtime_ptr }, pressed)
+        else {
+            return Ok(input_dispatch_outcome(true));
+        };
         let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
             return clear_hover();
         };
@@ -170,21 +174,26 @@ pub(super) fn dispatch_touch_tap_activation(
             1,
             0,
         ) && dispatch_public_event(scope, runtime_ptr, hit, event).allows_default()
+            && touch_tap_is_live(unsafe { &*runtime_ptr }, tap)
+            && press_document.contains(unsafe { &*runtime_ptr }, pressed)
         {
-            if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
-                return Ok(input_dispatch_outcome(true));
-            }
             perform_mouse_focus_default_action(scope, runtime_ptr, hit);
         }
-        if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+        // Removing the pressed node cancels its click, but the live document
+        // still gets a mouseup at the point now exposed under the finger.
+        if !press_document.is_current(unsafe { &*runtime_ptr }) {
             return Ok(input_dispatch_outcome(true));
         }
-        (hover, fallback_sample) = update_tap_hover(scope, runtime_ptr, position)?;
+        (hover, fallback_sample) = match update_tap_hover(scope, runtime_ptr, position) {
+            // Replacing the document root can retire the entire snapshot.
+            Err(moli_layout::LayoutError::NoLayoutSnapshot) => return clear_hover(),
+            result => result?,
+        };
         let Some(next) = hover else {
             return Ok(input_dispatch_outcome(true));
         };
         hit = next;
-        if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+        if !press_document.contains(unsafe { &*runtime_ptr }, hit) {
             return Ok(input_dispatch_outcome(true));
         }
         let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
