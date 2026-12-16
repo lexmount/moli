@@ -981,6 +981,40 @@ fn realtime_rebreaks_a_resized_paragraph_and_reshapes_after_a_font_change() {
 }
 
 #[test]
+fn cleared_list_stays_below_the_heading_when_an_earlier_float_shrinks() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+            body { margin: 0 }
+            section { display: flow-root; width: 809px }
+            #earlier { float: left; width: 20px; height: 20px }
+            header { height: 60px }
+            #directory { clear: both; min-height: 100px }
+            #directory::after { content: ''; display: block; clear: both }
+            ul { margin: 9px 0 0; padding: 0; list-style: none }
+            li { float: left; width: 50%; height: 40px }
+        </style>
+        <section>
+            <div id=earlier></div><header></header>
+            <div id=directory><ul><li></li><li></li><li></li><li></li></ul></div>
+        </section>"#,
+    );
+    let geometry = r#"JSON.stringify(Array.from(document.querySelectorAll('li'), item => {
+        const rect = item.getBoundingClientRect();
+        return [rect.left, rect.top];
+    }))"#;
+    let below_heading = "[[0,69],[404.5,69],[0,109],[404.5,109]]";
+    assert_eq!(vm.eval(geometry).unwrap(), below_heading);
+    vm.eval("earlier.style.height = '100px'").unwrap();
+    assert_eq!(
+        vm.eval(geometry).unwrap(),
+        "[[0,100],[404.5,100],[0,140],[404.5,140]]"
+    );
+    vm.eval("earlier.style.height = '20px'").unwrap();
+    assert_eq!(vm.eval(geometry).unwrap(), below_heading);
+}
+
+#[test]
 fn realtime_reuses_numeric_links_until_box_roles_change() {
     let mut vm = realtime_vm(concat!(
         "<!doctype html><style>body{margin:0;overflow:hidden}",
