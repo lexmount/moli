@@ -13,8 +13,7 @@ use crate::{
 
 use super::super::node::set_text_content_in_reaction_scope;
 use super::super::{
-    PageScriptHost, document::set_detached_text_replacement_value,
-    node::node_runtime_and_handle_from_object_or_detached, throw_dom_exception,
+    PageScriptHost, node::node_runtime_and_handle_from_object_or_detached, throw_dom_exception,
 };
 use super::{
     html_element_getter_receiver, html_element_setter_receiver, observable_sources_with_fragments,
@@ -1136,8 +1135,23 @@ pub(in crate::native_bridge) fn title_text_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = node_direct_text_content(unsafe { &*runtime_ptr }, handle).unwrap_or_default();
-    if let Some(value) = v8_string(scope, &value) {
+    let runtime = unsafe { &*runtime_ptr };
+    let mut units = Vec::new();
+    for child in runtime.dom_host().child_handles(handle) {
+        if runtime.dom_host().node(child).is_some_and(|node| {
+            matches!(
+                node.node_type(),
+                moli_dom::native::NodeType::Text | moli_dom::native::NodeType::CDataSection
+            )
+        }) {
+            units.extend(
+                runtime
+                    .character_data_utf16_units(child)
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    if let Some(value) = crate::util::v8_string_from_utf16_units(scope, &units) {
         rv.set(value.into());
     } else {
         rv.set_empty_string();
@@ -1155,14 +1169,18 @@ pub(in crate::native_bridge) fn title_text_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(value) = property_string_value(scope, args.get(0)) else {
-        return;
+    let value = match webidl::convert::<webidl::DomString16>(
+        scope,
+        args.get(0),
+        webidl::Context::member("HTMLTitleElement", "text"),
+    ) {
+        Ok(value) => moli_dom::native::DomStringValue::from_utf16(&value.0),
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
     };
-    if set_detached_text_replacement_value(scope, args.this(), &value).is_some() {
-        rv.set_undefined();
-        return;
-    }
-    let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, &value);
+    let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, value);
     rv.set_undefined();
 }
 
