@@ -148,10 +148,10 @@ stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f268
 stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
 stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
-taffy = { git = "https://github.com/lexmount/taffy", rev = "1768613245519ad17f94ba5188eb0ff6c49fe306" }
+taffy = { git = "https://github.com/lexmount/taffy", rev = "ef92525cc3f656dc5deb88f8d112a6d62b52f0b2" }
 
 [patch."https://github.com/DioxusLabs/taffy"]
-taffy = { git = "https://github.com/lexmount/taffy", rev = "1768613245519ad17f94ba5188eb0ff6c49fe306" }
+taffy = { git = "https://github.com/lexmount/taffy", rev = "ef92525cc3f656dc5deb88f8d112a6d62b52f0b2" }
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"

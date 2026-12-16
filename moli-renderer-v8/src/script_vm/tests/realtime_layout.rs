@@ -981,6 +981,34 @@ fn realtime_rebreaks_a_resized_paragraph_and_reshapes_after_a_font_change() {
 }
 
 #[test]
+fn floats_wrap_at_the_header_width_when_it_overflows_a_narrow_viewport() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+            body { margin: 0 }
+            section { display: flow-root; width: 390px }
+            header { width: 1280px; margin-left: 18px }
+            header::after { content: ''; display: block; clear: both }
+            #logo { float: left; width: 590px; height: 149px }
+            #search { float: right; width: 410px; height: 115px }
+        </style>
+        <section><header><div id=logo></div><div id=search></div></header></section>"#,
+    );
+    let geometry = r#"(() => {
+        const header = document.querySelector('header');
+        const rect = header.lastElementChild.getBoundingClientRect();
+        return JSON.stringify([rect.left, rect.top, header.offsetHeight]);
+    })()"#;
+    assert_eq!(vm.eval(geometry).unwrap(), "[888,0,149]");
+    vm.eval("document.querySelector('header').style.width = '999px'")
+        .unwrap();
+    assert_eq!(vm.eval(geometry).unwrap(), "[607,149,264]");
+    vm.eval("document.querySelector('header').style.width = '1000px'")
+        .unwrap();
+    assert_eq!(vm.eval(geometry).unwrap(), "[608,0,149]");
+}
+
+#[test]
 fn cleared_list_stays_below_the_heading_when_an_earlier_float_shrinks() {
     let mut vm = realtime_vm(
         r#"<!doctype html>
