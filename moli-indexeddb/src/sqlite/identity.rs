@@ -25,8 +25,8 @@ macro_rules! schema_id {
         }
 
         impl rusqlite::ToSql for $name {
-            fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-                self.0.to_sql()
+            fn to_sql(&self, target: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+                self.0.to_sql(target)
             }
         }
     };

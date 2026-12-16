@@ -19,7 +19,7 @@ moli-sqlite = { path = "../moli-sqlite" }
 moli-storage-key = { path = "../moli-storage-key" }
 parking_lot = "0.12"
 postcard = { version = "1.1", default-features = false, features = ["alloc", "use-std"] }
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive"] }
 tokio = { version = "1.53.1", features = ["sync", "time", "macros"] }
 tokio-util = { version = "0.7.18", features = ["rt"] }
