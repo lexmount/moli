@@ -3199,6 +3199,8 @@ pub(super) fn svg_transform_list_create_transform_from_matrix_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let list = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("SVGTransformList receiver validated by WebIDL");
     let Some(components) = svg_dom_matrix_2d_init_arg(
         scope,
         &args,
@@ -3206,6 +3208,10 @@ pub(super) fn svg_transform_list_create_transform_from_matrix_callback<'s>(
     ) else {
         return;
     };
+    let context = list
+        .get_creation_context(scope)
+        .expect("native SVG list has an owner realm");
+    let scope = &mut v8::ContextScope::new(scope, context);
     rv.set(build_svg_transform(scope, SvgTransform::matrix(components)).into());
 }
 
@@ -3222,6 +3228,12 @@ pub(super) fn svg_transform_list_consolidate_callback<'s>(
     let product =
         svg_geometry::consolidate_transform_matrices(svg_transform_list_components(scope, items))
             .unwrap_or_else(SvgMatrixComponents::identity);
+    let list = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGTransformList receiver");
+    let context = list
+        .get_creation_context(scope)
+        .expect("native SVG list has an owner realm");
+    let scope = &mut v8::ContextScope::new(scope, context);
     let transform = build_svg_transform(scope, SvgTransform::matrix(product));
     let Some(consolidated_items) = serialize_v8_array(scope, [transform]) else {
         return;
