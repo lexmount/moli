@@ -1113,6 +1113,21 @@ cargo build -p moli
 
 If both debug and release binaries exist, the runner uses the newest one by file modification time. Set `MOLI_BIN` when you need an exact binary.
 
+On Linux, CI runs a separate profile storage check on the release binary. Install
+`strace` and run it from the repository root with
+
+```bash
+MOLI_BIN="$PWD/target/release/moli" uv run --project moli-cdp-smoke python -m moli_cdp_smoke.profile_storage
+```
+
+With `--profile-dir`, browser-managed scratch files must stay under the selected
+profile, including files used by private contexts. The check gives Moli a
+writable system temp directory and traces file operations across threads.
+It checks where writable files are opened, counts bytes written to anonymous
+response pools in each partition, and checks cleanup after shutdown. The
+fixtures use no explicit output paths or cache overrides. Those remain under
+the caller's control.
+
 Then run the smoke project:
 
 ```bash

@@ -549,8 +549,14 @@ jobs:
           cache-dependency-path: moli-cdp-smoke/package-lock.json
       - name: Install dependencies
         run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends strace
           uv sync --project moli-cdp-smoke --locked
           npm ci --prefix moli-cdp-smoke
+      - name: Verify profile storage and response offload
+        run: |
+          export MOLI_BIN="$PWD/target/ci-bin/moli-release-head/moli"
+          uv run --project moli-cdp-smoke --no-sync python -m moli_cdp_smoke.profile_storage
       - name: Run full CDP smoke
         run: |
           export MOLI_BIN="$PWD/target/ci-bin/moli-release-head/moli"
