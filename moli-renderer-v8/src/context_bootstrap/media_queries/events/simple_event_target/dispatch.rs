@@ -3,6 +3,7 @@ pub(crate) use propagation::dispatch_simple_event_target_event_with_ancestors;
 
 use super::*;
 use crate::context_bootstrap::shared_event_targets::{ResolvedEventTarget, resolve_event_target};
+use crate::event_listener_args::EventTypeKey;
 use crate::{
     callback_invocation::{CallbackInvocation, CallbackInvocationOutcome, CallbackInvoker},
     context_bootstrap::events::{
@@ -138,7 +139,7 @@ fn dispatch_resolved_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: ResolvedEventTarget<'s>,
     registry: SimpleEventListenerRegistry<'s>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
     mut callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
     checkpoint: Option<fn(&mut v8::PinScope<'s, '_>)>,
@@ -175,14 +176,14 @@ fn invoke_simple_event_listeners<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
     registry: SimpleEventListenerRegistry<'s>,
-    event_type: &str,
+    event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
     capture: Option<bool>,
     mut callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
 ) -> SimpleEventDispatchResult {
     let mut dispatched = false;
     let mut did_listeners_throw = false;
-    let error_arguments = if event_type == "error"
+    let error_arguments = if event_type.label() == "error"
         && (crate::web_api_interfaces::WorkerGlobalScope::is_instance(scope, target)
             || crate::web_api_interfaces::Window::is_instance(scope, target))
     {
@@ -227,8 +228,8 @@ fn invoke_simple_event_listeners<'s>(
         let callback_arguments = [callback_event.into()];
         let outcome = invoke_simple_event_listener_collecting_errors(
             scope,
-            event_type,
-            &format!("simple event target {event_type} listener"),
+            event_type.label(),
+            &format!("simple event target {} listener", event_type.label()),
             &listener,
             callback_target.into(),
             if listener.handler_slot.is_some() {
