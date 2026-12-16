@@ -54,17 +54,14 @@ impl Panner {
         };
         let mut frame = start;
         while frame < end {
-            let [x, y, z, ox, oy, oz, lx, ly, lz, fx, fy, fz, ux, uy, uz] = self
+            let values = self
                 .parameters
                 .each_mut()
-                .map(|parameter| f64::from(parameter.at(frame)));
-            let source = Vector(x - lx, y - ly, z - lz);
-            let distance = source.dot(source).sqrt();
-            let direction = source.normalized();
-            let pan = equal_power_pan(direction, Vector(fx, fy, fz), Vector(ux, uy, uz));
-            let gain = (self.settings.distance_gain(distance)
-                * self.settings.cone_gain(direction, Vector(ox, oy, oz)))
-                as f32;
+                .map(|parameter| parameter.at(frame));
+            let (direction, gain) = scene(values, &self.settings);
+            // Fold the directions behind the listener into the equal-power stereo range.
+            let pan = direction.0.atan2(direction.2.abs()) / FRAC_PI_2;
+            let gain = gain as f32;
             let span_end = self
                 .parameters
                 .iter_mut()
@@ -161,17 +158,28 @@ impl Vector {
     }
 }
 
-fn equal_power_pan(direction: Vector, forward: Vector, up: Vector) -> f64 {
+fn scene(values: [f32; 15], settings: &PannerSettings) -> (Vector, f64) {
+    let [x, y, z, ox, oy, oz, lx, ly, lz, fx, fy, fz, ux, uy, uz] = values.map(f64::from);
+    let source = Vector(x - lx, y - ly, z - lz);
+    let distance = source.dot(source).sqrt();
+    let direction = source.normalized();
+    let gain = settings.distance_gain(distance) * settings.cone_gain(direction, Vector(ox, oy, oz));
+    let forward = Vector(fx, fy, fz);
+    let up = Vector(ux, uy, uz);
     let right = forward.cross(up).normalized();
     if right == Vector::ZERO || direction == Vector::ZERO {
-        return 0.0;
+        return (Vector::ZERO, gain);
     }
-    // The azimuth ignores elevation. Folding the back half of the listener's
-    // plane forward gives the same stereo pan for corresponding directions.
-    direction
-        .dot(right)
-        .atan2(direction.dot(forward.normalized()).abs())
-        / FRAC_PI_2
+    let forward = forward.normalized();
+    let up = right.cross(forward);
+    (
+        Vector(
+            direction.dot(right),
+            direction.dot(up),
+            direction.dot(forward),
+        ),
+        gain,
+    )
 }
 
 fn pan_channels(
@@ -206,4 +214,53 @@ fn pan_channels(
 fn equal_power_gains(position: f64) -> (f32, f32) {
     let (right, left) = (position * FRAC_PI_2).sin_cos();
     (left as f32, right as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> PannerSettings {
+        PannerSettings {
+            distance_model: DistanceModel::Inverse,
+            ref_distance: 1.0,
+            max_distance: 100.0,
+            rolloff_factor: 1.0,
+            cone_inner_angle: 60.0,
+            cone_outer_angle: 120.0,
+            cone_outer_gain: 0.25,
+        }
+    }
+
+    #[test]
+    fn listener_rotation_changes_the_pan_but_keeps_world_space_attenuation() {
+        let mut values = [5., 1., 2., 0., 0., -1., 5., 1., 0., 2., 0., 0., 0., 3., 0.];
+        let (right, gain) = scene(values, &settings());
+        assert_eq!([right.0, right.1, right.2], [1., 0., 0.]);
+        assert_eq!(gain, 0.5);
+        values[9] = -2.;
+        let (left, turned_gain) = scene(values, &settings());
+        assert_eq!(left.0, -1.0);
+        assert_eq!(turned_gain, gain);
+        values[5] = 1.;
+        assert_eq!(scene(values, &settings()).1, 0.125);
+    }
+
+    #[test]
+    fn front_and_rear_directions_fold_together_and_degenerate_axes_center() {
+        let mut values = [1., 0., -1., 0., 0., 0., 0., 0., 0., 0., 0., -1., 0., 1., 0.];
+        let (front, _) = scene(values, &settings());
+        values[2] = 1.;
+        let (rear, _) = scene(values, &settings());
+        assert_eq!(front.0, rear.0);
+        assert_eq!(front.2, -rear.2);
+        values[11] = 0.;
+        assert!(scene(values, &settings()).0 == Vector::ZERO);
+        values[11] = -1.;
+        values[0] = 0.;
+        values[2] = 0.;
+        let (center, gain) = scene(values, &settings());
+        assert!(center == Vector::ZERO);
+        assert_eq!(gain, 1.0);
+    }
 }
