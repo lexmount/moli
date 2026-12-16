@@ -497,6 +497,69 @@ fn text_control_keyboard_moves_by_grapheme_word_and_line() {
     });
 }
 
+#[test]
+fn text_control_word_movement_stops_at_emoji_and_punctuation_runs() {
+    use moli_input::InputModifiers as Modifiers;
+    run_page_vm_large_stack_async_test("text-control-word-symbols", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = editor_page(&loader);
+        let word = if cfg!(target_os = "macos") {
+            Modifiers::ALT
+        } else {
+            Modifiers::CONTROL
+        };
+        page.vm_mut().eval("field.focus()").unwrap();
+        for symbols in ["😂", "👨‍👩‍👧‍👦", "...!?", "😂!?"] {
+            let end = 4 + symbols.encode_utf16().count();
+            let next = end + usize::from(cfg!(target_os = "windows"));
+            page.vm_mut()
+                .eval(&format!(
+                    "field.value='abc {symbols} def';field.setSelectionRange(4,4)"
+                ))
+                .unwrap();
+            key(&mut page, "ArrowRight", word);
+            assert_eq!(
+                selection(&mut page, "field"),
+                format!("{next}:{next}:none"),
+                "{symbols}"
+            );
+            key(&mut page, "ArrowLeft", word);
+            assert_eq!(selection(&mut page, "field"), "4:4:none", "{symbols}");
+            key(&mut page, "ArrowRight", word | Modifiers::SHIFT);
+            assert_eq!(
+                selection(&mut page, "field"),
+                format!("4:{next}:forward"),
+                "{symbols}"
+            );
+            assert!(page.vm_mut().insert_text_into_active_control("X").unwrap());
+            let expected = if cfg!(target_os = "windows") {
+                "abc Xdef"
+            } else {
+                "abc X def"
+            };
+            assert_eq!(
+                page.vm_mut().eval("field.value").unwrap(),
+                expected,
+                "{symbols}"
+            );
+        }
+        for (value, selected) in [
+            ("abc,def", ","),
+            ("abc.def", "."),
+            ("abc:def", ":"),
+            ("1.25", "1.25"),
+        ] {
+            page.vm_mut()
+                .eval(&format!(
+                    "field.value='{value}';field.setSelectionRange(4,4)"
+                ))
+                .unwrap();
+            key(&mut page, "ArrowLeft", word | Modifiers::SHIFT);
+            assert_eq!(selected_value(&mut page, "field"), selected, "{value}");
+        }
+    });
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn text_control_reversing_word_selection_returns_to_the_anchor() {
