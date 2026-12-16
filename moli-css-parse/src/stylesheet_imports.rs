@@ -236,6 +236,36 @@ mod tests {
     }
 
     #[test]
+    fn import_modifiers_survive_after_dropping_the_original_stylesheet() {
+        let base = Url::parse("https://example.test/").unwrap();
+        let lock = SharedRwLock::new();
+        let copy = {
+            let stylesheet = parse_detached_author_stylesheet_with_stylo(
+                r#"@import "basic.css" layer;
+                   @import "screen.css" layer(theme.colors) supports((display: block)) screen;
+                   @import "print.css" print;"#,
+                &base,
+                QuirksMode::NoQuirks,
+            );
+            clone_detached_stylesheet_contents_with_stylo(&stylesheet, &lock)
+        };
+        let guard = lock.read();
+        let serialized: Vec<_> = copy
+            .rules(&guard)
+            .iter()
+            .map(|rule| rule.to_css_string(&guard))
+            .collect();
+        assert_eq!(
+            serialized,
+            [
+                r#"@import url("basic.css") layer;"#,
+                r#"@import url("screen.css") layer(theme.colors) supports((display: block)) screen;"#,
+                r#"@import url("print.css") print;"#,
+            ]
+        );
+    }
+
+    #[test]
     fn detached_stylesheet_clone_preserves_nested_declarations() {
         let base = Url::parse("https://example.test/").unwrap();
         let stylesheet = parse_detached_author_stylesheet_with_stylo(
