@@ -385,6 +385,41 @@ fn press_inside_selection() -> StandaloneScriptVmHarness {
 }
 
 #[test]
+fn realtime_mouse_preserves_selection_restored_during_focus() {
+    check_restored_selection("focus", 160.0);
+    check_restored_selection("focusin", 23.0);
+}
+
+#[test]
+fn realtime_mouse_preserves_selection_restored_during_release() {
+    check_restored_selection("mouseup", 32.0);
+}
+
+fn check_restored_selection(event: &str, x: f64) {
+    let mut vm = focused_mouse_editor();
+    vm.eval(&format!(
+        r#"
+        const text = editor.firstChild;
+        text.data = 'abcdef';
+        const selection = getSelection();
+        selection.setBaseAndExtent(text, 0, text, 3);
+        if ('{event}' !== 'mouseup') editor.blur();
+        editor.addEventListener('{event}', () => {{
+            const saved = selection.getRangeAt(0).cloneRange();
+            selection.removeAllRanges();
+            selection.addRange(saved);
+        }}, {{ once: true }});
+        "#
+    ))
+    .unwrap();
+    assert_eq!(vm.eval("String(getSelection())").unwrap(), "abc");
+    click_at(&mut vm, x);
+    assert_eq!(vm.eval("String(getSelection())").unwrap(), "abc", "{event}");
+    assert!(vm.insert_text_into_active_control("X").unwrap());
+    assert_eq!(vm.eval("editor.textContent").unwrap(), "Xdef", "{event}");
+}
+
+#[test]
 fn realtime_mouse_up_inside_selection_collapses_only_on_uncanceled_click() {
     let mut vm = press_inside_selection();
     mouse(&mut vm, "mouseup").unwrap();
@@ -403,6 +438,21 @@ fn realtime_mouse_up_inside_selection_collapses_only_on_uncanceled_click() {
 
     for (handler, expected) in [
         ("e.preventDefault()", "selected"),
+        // Repeating the same endpoints and direction is not a change.
+        (
+            "getSelection().setBaseAndExtent(editor.firstChild, 8, editor.firstChild, 0)",
+            "",
+        ),
+        // Reversing the selection changes the anchor even with identical paint.
+        (
+            "getSelection().setBaseAndExtent(editor.firstChild, 0, editor.firstChild, 8)",
+            "selected",
+        ),
+        (
+            "{ const r = getSelection().getRangeAt(0);
+               r.setStart(editor.firstChild, 2); r.setStart(editor.firstChild, 0); }",
+            "selected",
+        ),
         (
             "getSelection().setBaseAndExtent(editor.firstChild, 0, editor.firstChild, 3)",
             "sel",
