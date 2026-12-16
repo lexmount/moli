@@ -3,6 +3,13 @@ use crate::document_runtime::DomHandle;
 use url::Url;
 
 impl PageScriptHost {
+    pub(crate) fn child_navigation_url_is_handled(&self, url: &Url) -> bool {
+        self.child_document_url_requires_async_load(url)
+            || matches!(url.scheme(), "blob" | "data" | "javascript")
+            || moli_url::is_about_blank(url)
+            || moli_url::is_about_srcdoc(url)
+    }
+
     pub(in crate::native_bridge::context_host::child_documents) fn child_document_url_requires_async_load(
         &self,
         url: &Url,

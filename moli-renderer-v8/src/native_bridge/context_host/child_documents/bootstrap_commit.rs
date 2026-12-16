@@ -18,15 +18,19 @@ impl PageScriptHost {
         if !self.child_browsing_contexts.contains_key(&handle) {
             return None;
         }
-        if self
-            .child_browsing_contexts
-            .get(&handle)
-            .and_then(|entry| entry.navigation_entry_seed().session_history.admitted_entry)
-            .is_some_and(|entry| {
-                !self
-                    .session_histories
-                    .entry_is_current(super::super::OwnerDispatchScope::Child(handle), &entry)
-            })
+        // An initial src can reach bootstrap without a Location command.
+        let unhandled_url = matches!(&bootstrap, ChildBrowsingContextBootstrap::Url(url)
+            if !self.child_navigation_url_is_handled(url));
+        if unhandled_url
+            || self
+                .child_browsing_contexts
+                .get(&handle)
+                .and_then(|entry| entry.navigation_entry_seed().session_history.admitted_entry)
+                .is_some_and(|entry| {
+                    !self
+                        .session_histories
+                        .entry_is_current(super::super::OwnerDispatchScope::Child(handle), &entry)
+                })
         {
             self.clear_child_browsing_context_pending_navigation(handle);
             if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
