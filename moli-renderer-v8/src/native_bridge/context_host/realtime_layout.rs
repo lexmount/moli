@@ -303,6 +303,9 @@ impl PageScriptHost {
                 metrics.extend(feedback.working_set_metrics);
             }
             for (document, coverage) in feedback.documents {
+                if let Some(member) = layout.latest_layout.member(document) {
+                    self.accept_image_layout(document, member.tree.principal_box_sources());
+                }
                 if let Some(coverage) = coverage {
                     self.style_engine.publish_screen_styles(document, coverage);
                 }

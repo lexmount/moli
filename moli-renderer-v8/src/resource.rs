@@ -3,10 +3,9 @@
 
 pub(crate) mod image_budget;
 
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
 use moli_parkable_image::ParkableImage;
-use parking_lot::Mutex;
 
 use self::image_budget::{ImageDecodedBytesPermit, SharedImageResourceBudget};
 
@@ -64,27 +63,20 @@ impl ImageDecodeMetadata {
     }
 }
 
-/// A fresh slot belongs to one response version. Only a hit on that exact
-/// memory-cache entry can obtain another handle. The last consumer releases
-/// the decoded bytes even if the encoded response stays cached.
+/// One in-flight decode or weak result. The memory cache scopes its slot to
+/// a response version. A coordinator can also key a slot by verified input
+/// after all consumers have passed their own Fetch checks.
 #[derive(Clone, Default, Debug)]
 pub(crate) struct SharedImageDecode(Arc<tokio::sync::Mutex<Weak<DecodedImage>>>);
 
 pub(crate) struct DecodedImage {
     pub(crate) content: DecodedImageContent,
     permit: ImageDecodedBytesPermit,
-    // Keep at most one discardable reference per decode, even when different
-    // request slots (or densities) share the same pixels.
-    previous: Mutex<Weak<PreviousImagePixels>>,
 }
 
 impl DecodedImage {
     pub(crate) fn new(content: DecodedImageContent, permit: ImageDecodedBytesPermit) -> Self {
-        Self {
-            content,
-            permit,
-            previous: Mutex::default(),
-        }
+        Self { content, permit }
     }
 
     fn matches(&self, metadata: ImageDecodeMetadata, svg_base_url: Option<&url::Url>) -> bool {
@@ -96,78 +88,14 @@ impl DecodedImage {
             _ => false,
         }
     }
-
-    pub(crate) fn retain_for_display(self: &Arc<Self>) -> Arc<PreviousImagePixels> {
-        let mut previous = self.previous.lock();
-        if let Some(shared) = previous.upgrade() {
-            shared.replacement.get_or_init(Arc::default);
-            return shared;
-        }
-        let shared = Arc::new(PreviousImagePixels {
-            pixels: Mutex::new(Some(self.clone())),
-            replacement: OnceLock::new(),
-        });
-        *previous = Arc::downgrade(&shared);
-        shared
-    }
 }
 
-pub(crate) struct PreviousImagePixels {
-    pixels: Mutex<Option<Arc<DecodedImage>>>,
-    // Only shared displays need to coordinate concurrent replacements.
-    // A worker can join without owning the old image or blocking paint.
-    pub(crate) replacement: OnceLock<Arc<SharedReplacement>>,
-}
-
-#[derive(Default)]
-pub(crate) struct SharedReplacement {
-    first: OnceLock<([u8; 32], Mutex<Weak<DecodedImage>>)>,
-}
-
-impl SharedReplacement {
-    /// Two responses can arrive before either has entered the Document's
-    /// available-image list. Share one reservation only for identical input.
-    pub(crate) fn decode(
-        &self,
-        bytes: &[u8],
-        metadata: ImageDecodeMetadata,
-        base_url: Option<&url::Url>,
-        decode: impl FnOnce() -> Result<Arc<DecodedImage>, String>,
-    ) -> Result<Arc<DecodedImage>, String> {
-        let digest = moli_crypto::sha256_digest(bytes);
-        let (first, shared) = self.first.get_or_init(|| (digest, Mutex::default()));
-        if *first != digest {
-            return decode();
+impl Drop for DecodedImage {
+    fn drop(&mut self) {
+        match &self.content {
+            DecodedImageContent::Raster(pixels) => self.permit.retire_with(pixels),
+            DecodedImageContent::Svg { document, .. } => self.permit.retire_with(document),
         }
-        let mut slot = shared.lock();
-        if let Some(decoded) = slot.upgrade()
-            && decoded.matches(metadata, base_url)
-        {
-            return Ok(decoded);
-        }
-        let decoded = decode()?;
-        *slot = Arc::downgrade(&decoded);
-        Ok(decoded)
-    }
-}
-
-impl PreviousImagePixels {
-    pub(crate) fn with_image<T>(&self, read: impl FnOnce(&DecodedImage) -> T) -> Option<T> {
-        self.pixels.lock().as_deref().map(read)
-    }
-
-    /// Keep a normal consumer's decode intact. Drop the byte permit before
-    /// waking any other replacement that may also need to retry its reserve.
-    pub(crate) fn release_if_unused(&self) -> bool {
-        let mut pixels = self.pixels.lock();
-        let Some(decoded) = pixels.take() else {
-            return false;
-        };
-        if let Err(in_use) = Arc::try_unwrap(decoded) {
-            *pixels = Some(in_use);
-            return false;
-        }
-        true
     }
 }
 
@@ -180,6 +108,10 @@ pub(crate) enum DecodedImageContent {
 }
 
 impl SharedImageDecode {
+    pub(crate) fn in_use(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+
     /// Serialize only work on this representation. Waiting consumers never
     /// take a decoder permit or hold the renderer cache lock.
     pub(crate) async fn get_or_decode(

@@ -227,23 +227,20 @@ impl super::PageScriptHost {
 
     pub(in crate::native_bridge) fn reset_image_resource(&mut self, element: DomHandle) {
         self.with_image_layout_input_change(element, |host| {
-            // Only an existing layout box can carry an image across a source
-            // change. A detached preload or a display:none image has no such box.
-            if host.image_resources.intrinsic_dimensions(element).is_some()
-                && host.dom_host().is_html_element_named(element, "img")
-                && host.dom_host().is_connected(element)
-                && let Some(document) = host.dom_host().owner_document_handle(element)
-                && crate::native_bridge::element::image_selected_request_key(host, element)
-                    .is_some()
-                && host
-                    .with_latest_layout_tree_for_document(document, |tree| {
-                        tree.principal_box_for_source(element).is_some()
-                    })
-                    .unwrap_or(false)
-            {
-                host.image_resources.prepare_replacement(element, document);
+            let has_candidate =
+                crate::native_bridge::element::image_selected_request_key(host, element).is_some();
+            if has_candidate && host.dom_host().is_html_element_named(element, "img") {
+                host.image_resources.retire_request(element);
             } else {
                 host.image_resources.retire_element(element);
+            }
+            if let Some(image) = host
+                .dom_host_mut()
+                .node_mut(element)
+                .and_then(|node| node.data_mut().as_element_mut())
+            {
+                image.note_image_source_selection(has_candidate);
+                let _ = image.set_image_load_dispatched(false);
             }
         });
     }
@@ -252,6 +249,17 @@ impl super::PageScriptHost {
         self.with_image_layout_input_change(element, |host| {
             host.image_resources.retire_element(element)
         })
+    }
+
+    pub(super) fn accept_image_layout(
+        &self,
+        document: DomHandle,
+        sources: impl Iterator<Item = DomHandle>,
+    ) {
+        self.image_resources.accept_layout(
+            document,
+            sources.filter(|&element| self.dom_host().is_html_element_named(element, "img")),
+        );
     }
 
     pub(crate) fn discard_removed_image_displays(
@@ -471,14 +479,37 @@ impl super::PageScriptHost {
     pub(crate) fn image_source_selection_started(&self, handle: DomHandle) -> bool {
         let host = self.dom_host();
         host.element(handle).is_some_and(|image| {
-            image.image_source_selection_started()
-                || image.has_attribute_ns("", "src")
-                || image.has_attribute_ns("", "srcset")
-                || image.has_attribute_ns("", "sizes")
-                || host
-                    .parent_node(handle)
-                    .is_some_and(|parent| host.is_html_element_named(parent, "picture"))
+            image.image_source_selection_started() || self.image_has_source_inputs(handle, image)
         })
+    }
+
+    fn image_has_source_inputs(
+        &self,
+        handle: DomHandle,
+        image: &crate::dom::native::Element,
+    ) -> bool {
+        image.has_attribute_ns("", "src")
+            || image.has_attribute_ns("", "srcset")
+            || image.has_attribute_ns("", "sizes")
+            || self
+                .dom_host()
+                .parent_node(handle)
+                .is_some_and(|parent| self.dom_host().is_html_element_named(parent, "picture"))
+    }
+
+    /// Only consulted for an unavailable image. A failed request and a
+    /// selection with no candidates both replace the initial placeholder.
+    pub(crate) fn image_uses_fallback(&self, handle: DomHandle) -> bool {
+        self.image_resources
+            .potential_availability(handle)
+            .map_or_else(
+                || {
+                    self.dom_host().element(handle).is_some_and(|image| {
+                        image.image_fallback() || self.image_has_source_inputs(handle, image)
+                    })
+                },
+                |available| !available,
+            )
     }
 
     pub(crate) fn image_resource_is_potentially_available(&self, element: DomHandle) -> bool {
@@ -626,7 +657,7 @@ impl super::PageScriptHost {
             };
         }
         if decode_enabled {
-            let Some(previous) = self
+            let Some(inbox) = self
                 .image_resources
                 .mark_decode_queued(identity, descriptor.clone())
             else {
@@ -643,7 +674,7 @@ impl super::PageScriptHost {
                         identity.clone(),
                         pending.target(),
                         (descriptor, encoded),
-                        previous,
+                        inbox,
                     )
                 });
             if submission.is_ok() {
@@ -699,20 +730,26 @@ impl super::PageScriptHost {
         ) {
             return None;
         }
-        let identity = self.image_resources.identity(task_id.element())?;
-        if identity.sequence != task_id.sequence() {
+        if pending.target() != target {
             return None;
         }
         self.image_resources
-            .decode
-            .completion_kind(task_id, identity, target)
+            .decode_inbox(task_id.element(), task_id.sequence())?
+            .lock()
+            .as_ref()
+            .map(decode::DecodeMessage::kind)
     }
 
     pub(crate) fn discard_image_decode_completion(
         &mut self,
         task_id: RendererPageImageLoadEventTaskId,
-    ) -> bool {
-        self.image_resources.decode.discard_completion(task_id)
+    ) {
+        if let Some(inbox) = self
+            .image_resources
+            .decode_inbox(task_id.element(), task_id.sequence())
+        {
+            inbox.lock().take();
+        }
     }
 
     pub(crate) fn commit_image_decode_completion_if_current(
@@ -751,14 +788,26 @@ impl super::PageScriptHost {
         {
             return false;
         }
-        let Some(completion) = self
+        if kind == RendererPageImageLoadEventKind::DecodeBudget {
+            // Evict the owner's reusable paint before asking for the same
+            // bytes again. In-flight captures keep their own charge.
+            self.document_layout_state
+                .borrow_mut()
+                .discard_full_screen_paint();
+            return self.image_resources.service_budget_request(&identity);
+        }
+        let Some(inbox) = self
             .image_resources
-            .decode
-            .take_completion(task_id, &identity, target, kind)
+            .decode_inbox(identity.element, identity.sequence)
         else {
             return false;
         };
-        let successful = match completion.result {
+        let Some(decode::DecodeMessage::Complete { result, .. }) =
+            inbox.lock().take_if(|message| message.kind() == kind)
+        else {
+            return false;
+        };
+        let successful = match result {
             decode::ImageDecodeResult::Ready(ready) => {
                 self.image_resources.complete_decode(&identity, ready)
             }

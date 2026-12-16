@@ -133,12 +133,6 @@ fn queue_image_load_event(
     let invalid_empty_source =
         selected_source.is_empty() && connected_empty_src_without_srcset(runtime, handle);
     if selected_source.is_empty() && !invalid_empty_source {
-        if let Some(node) = runtime.dom_host_mut().node_mut(handle)
-            && node.is_connected()
-            && let Some(element) = node.data_mut().as_element_mut()
-        {
-            element.note_initial_image_presentation();
-        }
         runtime.cancel_image_load(handle);
         let _ = runtime.process_image_decode_requests_for_element(scope, handle);
         return;
@@ -653,14 +647,6 @@ pub(crate) fn apply_image_attribute_mutation_plan(
 pub(crate) fn reset_image_load_dispatch(runtime: &mut PageScriptHost, handle: DomHandle) {
     runtime.cancel_image_load(handle);
     runtime.reset_image_resource(handle);
-    if let Some(element) = runtime
-        .dom_host_mut()
-        .node_mut(handle)
-        .and_then(|node| node.data_mut().as_element_mut())
-    {
-        element.note_image_source_selection();
-        let _ = element.set_image_load_dispatched(false);
-    }
 }
 
 pub(crate) fn mark_image_load_dispatched(runtime: &mut PageScriptHost, handle: DomHandle) {
@@ -738,6 +724,9 @@ fn dispatch_queued_image_load_event(
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let event_type = match kind {
+        RendererPageImageLoadEventKind::DecodeBudget => {
+            unreachable!("budget work never dispatches events")
+        }
         RendererPageImageLoadEventKind::Load => "load",
         RendererPageImageLoadEventKind::Error => "error",
     };

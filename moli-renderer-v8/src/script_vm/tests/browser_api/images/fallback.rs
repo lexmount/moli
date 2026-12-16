@@ -575,6 +575,40 @@ async fn first_layout_during_replacement_does_not_show_an_undisplayed_decode() {
 }
 
 #[tokio::test]
+async fn numeric_layout_can_attach_and_detach_an_image_before_geometry_publication() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut page =
+        new_storage_page_task_executor_test_vm_with_loader("https://image-fallback.test/", &loader);
+    page.set_layout_policy(LayoutPolicy::Realtime);
+    page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+    let budget = page._context_host.borrow().image_decode_budget_for_test();
+    page.eval("globalThis.image = new Image(); image.src = 'first.gif'")
+        .unwrap();
+    let first = page.take_pending_subresource_fetch_infos();
+    page.fulfill_pending_subresource_fetch(
+        first[0].internal_id,
+        200,
+        vec![("Content-Type".into(), b"image/gif".to_vec())],
+        one_by_one_gif_response_body(),
+    )
+    .unwrap();
+    run_next_image_event_task(&mut page, &loader, "preloaded").await;
+    let publications = page.layout_pass_observability_for_test().1;
+    page.eval("document.body.append(image)").unwrap();
+    page._context_host.borrow().accept_numeric_layout_for_test();
+    page.eval("image.src = 'second.gif'").unwrap();
+    assert_eq!(budget.counters().2, 4);
+    page.eval("image.style.display = 'none'").unwrap();
+    page._context_host.borrow().accept_numeric_layout_for_test();
+    assert_eq!(page.layout_pass_observability_for_test().1, publications);
+    assert_eq!(budget.counters().2, 0);
+    page.eval("image.style.display = 'block'").unwrap();
+    assert!(fallback_snapshot(&mut page).images.is_empty());
+    assert_eq!(page.take_pending_subresource_fetch_infos().len(), 1);
+}
+
+#[tokio::test]
 async fn losing_the_image_box_drops_only_the_old_display_during_replacement() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);

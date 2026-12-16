@@ -200,6 +200,7 @@ impl PageScriptHost {
         state
             .main_numeric_solves
             .set(state.main_numeric_solves.get() + 1);
+        self.accept_image_layout(document, measured.principal_box_sources());
         let mut feedback = feedback.commit();
         if let Some(coverage) = feedback.documents.get_mut(&document).and_then(Option::take) {
             self.style_engine.publish_screen_styles(document, coverage);
@@ -758,6 +759,9 @@ impl PageScriptHost {
                 .css_images_need_preparation
                 .set(!update.images.is_empty());
             *state.css_images.borrow_mut() = update.images.into();
+            for &document in &update.retired {
+                self.accept_image_layout(document, std::iter::empty());
+            }
             self.did_publish_screen_layout(state, feedback.commit());
             state.has_complete_publication.set(false);
         } else {

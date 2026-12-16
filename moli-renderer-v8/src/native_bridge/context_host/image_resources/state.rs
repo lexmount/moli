@@ -10,20 +10,21 @@ use parking_lot::Mutex;
 use super::{
     ImageResourceRequestIdentity, ImageResponseDescriptor,
     css::CssImageResourceStore,
-    decode::ImageDecodeCoordinator,
+    decode::{DecodeInbox, DecodeMessage, ImageDecodeCoordinator},
     preload::{ScannedImagePreloadStore, SharedScannedImagePreloadLoad},
 };
 use crate::native_bridge::context_host::visual_resource_generation::VisualResourceGeneration;
 use crate::types::ImageRequestKey;
 use crate::{
     document_runtime::DomHandle,
-    resource::{DecodedImage, DecodedImageContent, PreviousImagePixels},
+    resource::{DecodedImage, DecodedImageContent},
 };
 
 pub(in crate::native_bridge::context_host) struct ImageResourceStore {
     slots: HashMap<DomHandle, ImageResourceSlot>,
-    // Layout can discard a transition without cancelling the new request.
-    previous: RefCell<HashMap<DomHandle, PreviousImage>>,
+    // Only accepted screen layout attaches an image. Detaching it leaves
+    // the request and its consumers (decode(), canvas, etc.) untouched.
+    bindings: RefCell<HashMap<DomHandle, ImageLayoutBinding>>,
     ready_by_request: ReadyImageResourceIndex,
     pub(super) css: CssImageResourceStore,
     pub(super) scanned: ScannedImagePreloadStore,
@@ -38,55 +39,34 @@ struct ImageResourceSlot {
 }
 
 enum ImageResourceState {
-    AwaitingReplacement,
     Pending,
-    DecodeQueued(ImageResponseDescriptor),
+    DecodeQueued(ImageResponseDescriptor, Arc<DecodeInbox>),
     Ready(Arc<ReadyImageResource>),
     Failed,
 }
 
-// Keep the decode and its byte permit together while the old image is painted.
-// Retaining ReadyImageResource would also keep the old request reusable.
-struct PreviousImage {
-    decoded: Arc<PreviousImagePixels>,
+struct ImageLayoutBinding {
+    document: DomHandle,
+    // A binding owns display content, never the request (which would keep
+    // its URL in the Document's list of available images).
+    displayed: Option<LayoutImage>,
+}
+
+#[derive(Clone)]
+struct LayoutImage {
+    decoded: Option<Arc<DecodedImage>>,
     intrinsic_size: (f32, f32),
-    release: Option<Arc<PreviousImageRelease>>,
 }
 
-impl PreviousImage {
-    fn revoke_release(&mut self) {
-        if let Some(release) = self.release.take() {
-            *release.decoded.lock() = Weak::new();
-        }
-    }
-}
-
-impl Drop for PreviousImage {
-    fn drop(&mut self) {
-        self.revoke_release();
-    }
-}
-
-/// A queued decoder may reclaim pixels only while it owns the replacement.
-/// Serialize revocation with reclamation even if the worker has already
-/// upgraded its weak handle. Never hold this lock while decoding.
-pub(super) struct PreviousImageRelease {
-    decoded: Mutex<Weak<PreviousImagePixels>>,
-    visual_generation: VisualResourceGeneration,
-}
-
-impl PreviousImageRelease {
-    pub(super) fn shared_replacement(&self) -> Option<Arc<crate::resource::SharedReplacement>> {
-        self.decoded.lock().upgrade()?.replacement.get().cloned()
-    }
-
-    pub(super) fn release_if_unused(&self) {
-        let current = self.decoded.lock();
-        if let Some(decoded) = current.upgrade()
-            && decoded.release_if_unused()
-        {
-            self.visual_generation.bump();
-        }
+impl ImageResourceSlot {
+    fn layout_image(&self) -> Option<LayoutImage> {
+        let ImageResourceState::Ready(resource) = &self.state else {
+            return None;
+        };
+        Some(LayoutImage {
+            decoded: resource.decoded.clone(),
+            intrinsic_size: intrinsic_dimensions(resource, self.identity.request_key.density()),
+        })
     }
 }
 
@@ -241,7 +221,7 @@ impl ImageResourceStore {
         let decode = ImageDecodeCoordinator::default();
         Self {
             slots: HashMap::new(),
-            previous: RefCell::default(),
+            bindings: RefCell::default(),
             css: CssImageResourceStore::new(ready_by_request.clone(), visual_generation.clone()),
             scanned: ScannedImagePreloadStore::new(
                 ready_by_request.clone(),
@@ -260,30 +240,38 @@ impl ImageResourceStore {
             .get(identity.document_handle, &identity.request_key)
             .map(ImageResourceState::Ready)
             .unwrap_or(ImageResourceState::Pending);
-        if matches!(state, ImageResourceState::Ready(_))
-            || self
-                .slots
-                .get(&identity.element)
-                .is_some_and(|slot| slot.identity.document_handle != identity.document_handle)
-        {
-            self.previous.get_mut().remove(&identity.element);
-        } else if let Some(previous) = self.previous.get_mut().get_mut(&identity.element) {
-            previous.revoke_release();
-        }
+        let element = identity.element;
         self.slots.insert(
-            identity.element,
+            element,
             ImageResourceSlot {
                 identity,
                 state,
                 scanned_preload: None,
             },
         );
+        self.update_binding(element);
+    }
+
+    /// The request can progress while detached. A pending request leaves a
+    /// continuous binding alone, including across multiple reselections.
+    fn update_binding(&mut self, element: DomHandle) {
+        let slot = &self.slots[&element];
+        let bindings = self.bindings.get_mut();
+        if let Some(binding) = bindings.get_mut(&element) {
+            if binding.document != slot.identity.document_handle {
+                bindings.remove(&element);
+            } else if matches!(
+                slot.state,
+                ImageResourceState::Ready(_) | ImageResourceState::Failed
+            ) {
+                binding.displayed = slot.layout_image();
+            }
+        }
         self.visual_generation.bump();
     }
 
     pub(super) fn identity(&self, element: DomHandle) -> Option<&ImageResourceRequestIdentity> {
-        let slot = self.slots.get(&element)?;
-        (!matches!(slot.state, ImageResourceState::AwaitingReplacement)).then_some(&slot.identity)
+        Some(&self.slots.get(&element)?.identity)
     }
 
     pub(super) fn claim_scanned_preload(
@@ -304,28 +292,74 @@ impl ImageResourceStore {
         &mut self,
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
-    ) -> Option<Weak<PreviousImageRelease>> {
+    ) -> Option<Weak<DecodeInbox>> {
         let slot = self.slots.get_mut(&identity.element)?;
         if slot.identity != *identity || !matches!(slot.state, ImageResourceState::Pending) {
             return None;
         }
         slot.scanned_preload = None;
-        slot.state = ImageResourceState::DecodeQueued(descriptor);
-        let release = self
-            .previous
-            .get_mut()
-            .get_mut(&identity.element)
-            .map(|previous| {
-                let release = Arc::new(PreviousImageRelease {
-                    decoded: Mutex::new(Arc::downgrade(&previous.decoded)),
-                    visual_generation: self.visual_generation.clone(),
-                });
-                let handle = Arc::downgrade(&release);
-                previous.release = Some(release);
-                handle
-            })
-            .unwrap_or_default();
-        Some(release)
+        // A replaced slot drops any outstanding reservation request. The
+        // decoder can post a message, but never access a display binding.
+        let inbox = Arc::default();
+        let sender = Arc::downgrade(&inbox);
+        slot.state = ImageResourceState::DecodeQueued(descriptor, inbox);
+        Some(sender)
+    }
+
+    pub(super) fn decode_inbox(
+        &self,
+        element: DomHandle,
+        sequence: super::super::ImageLoadEventId,
+    ) -> Option<&DecodeInbox> {
+        let slot = self.slots.get(&element)?;
+        match &slot.state {
+            ImageResourceState::DecodeQueued(_, inbox) if slot.identity.sequence == sequence => {
+                Some(inbox)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn service_budget_request(
+        &mut self,
+        identity: &ImageResourceRequestIdentity,
+    ) -> bool {
+        let Some(inbox) = self.decode_inbox(identity.element, identity.sequence) else {
+            return false;
+        };
+        let Some(DecodeMessage::Reserve(request)) = inbox.lock().take() else {
+            return false;
+        };
+        request.fulfill(self.decode.budget(), || {
+            // Only pressure warrants scanning the bindings. A live request or
+            // CSS consumer still holding this decode protects every display.
+            let bindings = self.bindings.get_mut();
+            let Some(decoded) = bindings
+                .get(&identity.element)
+                .and_then(|binding| binding.displayed.as_ref()?.decoded.as_ref())
+            else {
+                return;
+            };
+            let matching: Vec<_> = bindings
+                .iter()
+                .filter_map(|(&element, binding)| {
+                    Arc::ptr_eq(binding.displayed.as_ref()?.decoded.as_ref()?, decoded)
+                        .then_some(element)
+                })
+                .collect();
+            if matching.len() == Arc::strong_count(decoded) {
+                for element in matching {
+                    if let Some(image) = bindings
+                        .get_mut(&element)
+                        .and_then(|binding| binding.displayed.as_mut())
+                    {
+                        image.decoded = None;
+                    }
+                }
+                self.visual_generation.bump();
+            }
+        });
+        true
     }
 
     pub(super) fn complete_metadata(
@@ -344,7 +378,7 @@ impl ImageResourceStore {
         let descriptor = match self.slots.get(&identity.element) {
             Some(ImageResourceSlot {
                 identity: current,
-                state: ImageResourceState::DecodeQueued(descriptor),
+                state: ImageResourceState::DecodeQueued(descriptor, _),
                 ..
             }) if current == identity => descriptor.clone(),
             _ => return false,
@@ -374,15 +408,12 @@ impl ImageResourceStore {
                 true
             }
             ImageResourceState::Pending => {
-                self.previous.get_mut().remove(&identity.element);
                 slot.state = ImageResourceState::Ready(resource);
                 slot.scanned_preload = None;
-                self.visual_generation.bump();
+                self.update_binding(identity.element);
                 true
             }
-            ImageResourceState::AwaitingReplacement
-            | ImageResourceState::DecodeQueued(..)
-            | ImageResourceState::Failed => false,
+            ImageResourceState::DecodeQueued(..) | ImageResourceState::Failed => false,
         }
     }
 
@@ -407,10 +438,9 @@ impl ImageResourceStore {
             identity.request_key.clone(),
             &resource,
         );
-        self.previous.get_mut().remove(&identity.element);
         slot.state = ImageResourceState::Ready(resource);
         slot.scanned_preload = None;
-        self.visual_generation.bump();
+        self.update_binding(identity.element);
         true
     }
 
@@ -421,23 +451,26 @@ impl ImageResourceStore {
         if slot.identity != *identity {
             return false;
         }
-        self.previous.get_mut().remove(&identity.element);
         slot.state = ImageResourceState::Failed;
         slot.scanned_preload = None;
-        self.visual_generation.bump();
+        self.update_binding(identity.element);
         true
     }
 
-    pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<LayoutImageResource> {
-        let slot = self.slots.get(&element)?;
-        if let ImageResourceState::Ready(resource) = &slot.state {
-            return resource.for_layout(slot.identity.request_key.density());
+    fn layout_image(&self, element: DomHandle) -> Option<LayoutImage> {
+        if let Some(binding) = self.bindings.borrow().get(&element) {
+            return binding.displayed.clone();
         }
-        let previous = self.previous.borrow();
-        let image = previous.get(&element)?;
-        image
-            .decoded
-            .with_image(|decoded| layout_image(decoded, image.intrinsic_size))
+        // A newly constructed box uses the current request on its first pass.
+        self.slots.get(&element)?.layout_image()
+    }
+
+    pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<LayoutImageResource> {
+        let image = self.layout_image(element)?;
+        Some(layout_image(
+            image.decoded.as_deref()?,
+            image.intrinsic_size,
+        ))
     }
 
     pub(super) fn canvas_image_pixels(
@@ -517,14 +550,7 @@ impl ImageResourceStore {
     }
 
     pub(super) fn intrinsic_dimensions(&self, element: DomHandle) -> Option<(f32, f32)> {
-        let slot = self.slots.get(&element)?;
-        let ImageResourceState::Ready(resource) = &slot.state else {
-            return Some(self.previous.borrow().get(&element)?.intrinsic_size);
-        };
-        Some(intrinsic_dimensions(
-            resource,
-            slot.identity.request_key.density(),
-        ))
+        Some(self.layout_image(element)?.intrinsic_size)
     }
 
     pub(super) fn natural_dimensions(&self, element: DomHandle) -> Option<(u32, u32)> {
@@ -543,49 +569,22 @@ impl ImageResourceStore {
         Some((width.max(0.0) as u32, height.max(0.0) as u32))
     }
 
-    pub(super) fn prepare_replacement(&mut self, element: DomHandle, document: DomHandle) {
-        let Some(slot) = self
-            .slots
-            .get_mut(&element)
-            .filter(|slot| slot.identity.document_handle == document)
-        else {
-            self.retire_element(element);
-            return;
-        };
-        let previous = self.previous.get_mut();
-        if let ImageResourceState::Ready(resource) = &slot.state
-            && let Some(decoded) = &resource.decoded
-        {
-            previous.insert(
-                element,
-                PreviousImage {
-                    decoded: decoded.retain_for_display(),
-                    intrinsic_size: intrinsic_dimensions(
-                        resource,
-                        slot.identity.request_key.density(),
-                    ),
-                    release: None,
-                },
-            );
-        } else if let Some(image) = previous.get_mut(&element) {
-            image.revoke_release();
-        } else {
-            self.retire_element(element);
-            return;
+    pub(super) fn retire_request(&mut self, element: DomHandle) -> bool {
+        if self.slots.remove(&element).is_none() {
+            return false;
         }
-        slot.state = ImageResourceState::AwaitingReplacement;
-        slot.scanned_preload = None;
         self.prune_dead_ready_requests();
+        self.visual_generation.bump();
+        true
     }
 
     pub(super) fn retire_element(&mut self, element: DomHandle) -> bool {
-        self.previous.get_mut().remove(&element);
-        let removed = self.slots.remove(&element).is_some();
-        if removed {
+        if let Some(binding) = self.bindings.get_mut().get_mut(&element)
+            && binding.displayed.take().is_some()
+        {
             self.visual_generation.bump();
         }
-        self.prune_dead_ready_requests();
-        removed
+        self.retire_request(element)
     }
 
     pub(super) fn discard_removed_displays(
@@ -593,59 +592,66 @@ impl ImageResourceStore {
         dom: &crate::dom::native::DomHost,
         effects: &crate::dom::native::DomMutationEffects,
     ) {
-        let mut previous = self.previous.borrow_mut();
-        if previous.is_empty() {
+        let mut bindings = self.bindings.borrow_mut();
+        if bindings.is_empty() {
             return;
         }
-        let before = previous.len();
+        let before = bindings.len();
         for root in effects
             .style()
             .child_list_mutations()
             .iter()
             .flat_map(|change| change.removed_nodes())
         {
-            previous.retain(|&element, _| {
-                !dom.dom()
-                    .is_host_including_inclusive_ancestor(*root, element)
-            });
+            bindings.remove(root);
+            if dom.first_child(*root).is_some() || dom.shadow_root_handle(*root).is_some() {
+                bindings.retain(|&element, _| {
+                    !dom.dom()
+                        .is_host_including_inclusive_ancestor(*root, element)
+                });
+            }
         }
-        if previous.len() != before {
+        if bindings.len() != before {
             self.visual_generation.bump();
         }
     }
 
-    pub(in crate::native_bridge::context_host) fn discard_boxless_displays(
+    /// The complete set of principal boxes for one accepted screen layout,
+    /// including retained subtrees. Transient projections never call this.
+    pub(super) fn accept_layout(
         &self,
-        layout: &super::super::layout_snapshot::LatestLayoutTreeCache,
+        document: DomHandle,
+        sources: impl Iterator<Item = DomHandle>,
     ) {
-        let mut previous = self.previous.borrow_mut();
-        if previous.is_empty() {
-            return;
-        }
-        // Check only published documents. Scan each tree at most once even
-        // when a whole gallery is switching sources together.
-        let mut missing: HashSet<_> = previous
-            .keys()
-            .copied()
-            .filter(|element| {
-                layout
-                    .member(self.slots[element].identity.document_handle)
-                    .is_some()
-            })
+        let mut bindings = self.bindings.borrow_mut();
+        let mut missing: HashSet<_> = bindings
+            .iter()
+            .filter_map(|(&element, binding)| (binding.document == document).then_some(element))
             .collect();
-        for (_, member) in layout.members() {
-            for source in member.tree.principal_box_sources() {
-                missing.remove(&source);
-                if missing.is_empty() {
-                    return;
-                }
+        for element in sources {
+            if missing.remove(&element) {
+                continue;
             }
+            let displayed = self
+                .slots
+                .get(&element)
+                .filter(|slot| slot.identity.document_handle == document)
+                .and_then(ImageResourceSlot::layout_image);
+            bindings.insert(
+                element,
+                ImageLayoutBinding {
+                    document,
+                    displayed,
+                },
+            );
         }
-        if !missing.is_empty() {
-            for element in missing {
-                previous.remove(&element);
+        for element in missing {
+            if bindings
+                .remove(&element)
+                .is_some_and(|binding| binding.displayed.is_some())
+            {
+                self.visual_generation.bump();
             }
-            self.visual_generation.bump();
         }
     }
 
@@ -654,9 +660,9 @@ impl ImageResourceStore {
         self.slots
             .retain(|_, slot| slot.identity.document_handle != document);
         self.prune_dead_ready_requests();
-        self.previous
+        self.bindings
             .get_mut()
-            .retain(|element, _| self.slots.contains_key(element));
+            .retain(|_, binding| binding.document != document);
         let removed = before - self.slots.len();
         if removed != 0 {
             self.visual_generation.bump();
@@ -797,10 +803,14 @@ mod tests {
 
     #[test]
     fn replacement_keeps_the_displayed_decode_charged_until_it_is_discarded() {
-        use crate::resource::image_budget::SharedImageResourceBudget;
+        use super::super::decode::DecodeBudgetRequest;
+        use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
 
-        let budget = SharedImageResourceBudget::default();
         let mut store = ImageResourceStore::default();
+        let budget = store.decode.budget().clone();
+        let occupied = budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
+            .unwrap();
         let mut first = identity(11, 1, 10, 0, "https://example.test/first.png");
         first.request_key = ImageRequestKey::with_density(
             first.request_key.url().to_owned(),
@@ -824,8 +834,9 @@ mod tests {
         let check_display = |store: &ImageResourceStore| {
             assert!(weak.upgrade().is_some());
             assert_eq!(store.intrinsic_dimensions(first.element), Some((0.5, 0.5)));
-            assert_eq!(budget.counters().2, 4);
+            assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
         };
+        store.accept_layout(first.document_handle, std::iter::once(first.element));
         check_display(&store);
         let shared = store
             .ready_by_request
@@ -834,34 +845,48 @@ mod tests {
             .decoded
             .clone()
             .unwrap();
-        store.prepare_replacement(first.element, first.document_handle);
+        store.retire_request(first.element);
         assert!(!store.has_ready_request(first.document_handle, &first.request_key));
         check_display(&store);
         store.begin(next.clone());
         check_display(&store);
-        let release = store
+        let route = store
             .mark_decode_queued(&next, one_pixel_descriptor())
             .unwrap();
-        check_display(&store);
-        release.upgrade().unwrap().release_if_unused();
+        let post = || {
+            let (reply, result) = tokio::sync::oneshot::channel();
+            *route.upgrade().unwrap().lock() = Some(DecodeMessage::Reserve(DecodeBudgetRequest {
+                bytes: 4,
+                reply,
+            }));
+            result
+        };
+        let mut active = post();
+        assert!(store.service_budget_request(&next));
+        assert!(
+            active.try_recv().unwrap().is_err(),
+            "a live consumer protects the decode"
+        );
         assert!(store.ready_for_layout(next.element).is_some());
         drop(shared);
         check_display(&store);
-        // The worker has upgraded its handle but has yet to reclaim anything.
-        let stale = release.upgrade().unwrap();
-        store.prepare_replacement(next.element, next.document_handle);
+        let mut stale = post();
+        store.retire_request(next.element);
         check_display(&store);
         let last = identity(11, 3, 10, 0, "https://example.test/last.png");
         store.begin(last.clone());
         let generation = store.visual_generation();
-        stale.release_if_unused();
+        assert!(!store.service_budget_request(&next));
+        assert!(matches!(
+            stale.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
         assert!(store.ready_for_layout(last.element).is_some());
         assert_eq!(store.visual_generation(), generation);
         check_display(&store);
-        drop(stale);
-        assert!(release.upgrade().is_none());
         assert!(store.fail(&last));
         assert!(weak.upgrade().is_none());
+        drop(occupied);
         assert_eq!(budget.counters().2, 0);
     }
 

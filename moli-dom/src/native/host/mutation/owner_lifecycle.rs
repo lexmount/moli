@@ -541,16 +541,15 @@ impl NativeDom {
                 // Removal ends the modal opening but leaves the open attribute intact.
                 // Remove its entry from the old Document before changing ownership.
                 self.set_dialog_modal(handle, false);
-                if let Some(element) = self
-                    .node_mut(handle)
-                    .and_then(|node| node.data_mut().as_element_mut())
-                {
-                    element.disconnect_image_presentation();
-                }
             }
-            self.node_mut(handle)
-                .expect("node must exist")
-                .set_tree_scope(owner_document, connected, in_document_tree);
+            let node = self.node_mut(handle).expect("node must exist");
+            if connected
+                && !node.is_connected()
+                && let Some(element) = node.data_mut().as_element_mut()
+            {
+                element.connect_image_presentation();
+            }
+            node.set_tree_scope(owner_document, connected, in_document_tree);
             // Deliver metadata after installing its actual Document ancestry,
             // including windowless documents whose connected flag is false.
             if matches!(
