@@ -355,6 +355,43 @@ fn css_style_property_maps_reject_numeric_shorthand_writes_atomically() {
 }
 
 #[test]
+fn css_style_property_maps_round_trip_grid_auto_flow_with_repeated_tracks() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-grid-shorthand.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.createElement("div");
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(".grid {}");
+  const rule = sheet.cssRules[0];
+  for (const [css, track, value] of [
+    ["repeat(3, 80px) / auto-flow", "grid-template-rows", "repeat(3, 80px)"],
+    ["auto-flow dense 10px / repeat(auto-fill, 2em)", "grid-template-columns", "repeat(auto-fill, 2em)"]
+  ]) {
+    element.style.grid = css;
+    const parsed = CSSStyleValue.parse("grid", css);
+    const entries = element.attributeStyleMap.getAll("grid");
+    if (parsed.constructor !== CSSStyleValue || String(parsed) !== css ||
+        entries.length !== 1 || entries[0].constructor !== CSSStyleValue || String(entries[0]) !== css)
+      return "read " + css;
+    rule.styleMap.set("grid", entries[0]);
+    if (rule.style.grid !== css || rule.style.getPropertyValue(track) !== value ||
+        String(rule.styleMap.get("grid")) !== css)
+      return "copy " + css;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("grid should keep repeated tracks across inline and rule style maps");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_style_property_maps_reify_single_grid_line_identifiers() {
     let mut vm = new_parsed_test_vm("https://typed-grid-lines.test/", "<!doctype html><body>");
     let result = vm
