@@ -4968,6 +4968,7 @@ dependencies = [
  "font8x8",
  "moli-image",
  "moli-web-mime",
+ "strum 0.28.0",
 ]
 
 [[package]]
