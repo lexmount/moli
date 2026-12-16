@@ -1831,6 +1831,13 @@ struct SvgMarkerElementPrototypeAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
+struct SvgAElementTargetAccessorsDeclaration {
+    #[webapi(accessor_property = "target", getter = svg_a_target_getter)]
+    target: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(name = "SVGURIReference", enumerable)]
 struct SvgUriReferencePrototypeAccessorsDeclaration {
     #[webapi(accessor_property = "href", getter = svg_uri_href_getter)]
@@ -2352,7 +2359,13 @@ pub(super) fn install_svg_element_accessor_bindings<'s>(
                 scope, prototype,
             );
         }
-        "SVGAElement" | "SVGScriptElement" => {
+        "SVGAElement" => {
+            SvgUriReferencePrototypeAccessorsDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+            SvgAElementTargetAccessorsDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "SVGScriptElement" => {
             SvgUriReferencePrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );

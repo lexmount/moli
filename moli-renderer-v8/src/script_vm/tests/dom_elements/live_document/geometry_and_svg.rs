@@ -2986,6 +2986,31 @@ fn svg_lengths_preserve_specified_units_and_resolve_live_context() {
 }
 
 #[test]
+fn svg_anchor_target_retains_a_live_animated_string() {
+    let mut vm =
+        new_storage_html_test_vm("https://svg-anchor-target-retains-a-live-animated-string.test/");
+    let result = vm.eval(r#"
+        (() => {
+          const descriptor = Object.getOwnPropertyDescriptor(SVGAElement.prototype, 'target');
+          if (!descriptor || descriptor.set !== undefined || !descriptor.enumerable) return false;
+          for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+            const anchor = doc.createElementNS('http://www.w3.org/2000/svg', 'a');
+            const target = anchor.target;
+            if (!(target instanceof SVGAnimatedString) || target.baseVal !== '' || target === anchor.href) return false;
+            anchor.setAttribute('target', '\ud83c\udf31frame');
+            if (target.baseVal !== '\ud83c\udf31frame' || target.animVal !== target.baseVal) return false;
+            target.baseVal = '_blank';
+            if (anchor.getAttribute('target') !== '_blank' || target.animVal !== '_blank') return false;
+            anchor.removeAttribute('target');
+            if (anchor.target !== target || target.animVal !== '' || target.baseVal !== '') return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_switch_and_mpath_use_native_interfaces_and_live_href() {
     let mut vm = new_parsed_test_vm("https://svg-switch-mpath.test/", "<body></body>");
     assert_eq!(
