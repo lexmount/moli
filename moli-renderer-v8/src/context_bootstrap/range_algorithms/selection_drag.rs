@@ -2,7 +2,7 @@ use super::*;
 
 /// Clicks and drags use the same selected fragments, including for a
 /// backwards selection. Only a drag needs to serialize the selected text.
-pub(in crate::context_bootstrap) fn selection_boundaries_at_point(
+fn selection_boundaries_at_point(
     scope: &mut v8::PinScope<'_, '_>,
     runtime: &PageScriptHost,
     selection: native_bridge::DocumentSelectionSnapshot,
@@ -35,6 +35,16 @@ pub(in crate::context_bootstrap) fn selection_boundaries_at_point(
         return None;
     }
     Some(boundaries)
+}
+
+pub(crate) fn selection_contains_point(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &PageScriptHost,
+    selection: native_bridge::DocumentSelectionSnapshot,
+    point: moli_layout::LayoutPoint,
+) -> bool {
+    selection_boundaries_at_point(scope, runtime, selection, point.x.into(), point.y.into())
+        .is_some()
 }
 
 pub(crate) struct NativeSelectionDragSnapshot {

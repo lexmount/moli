@@ -165,6 +165,7 @@ pub(crate) use range_algorithms::selection_text_element_is_hidden;
 #[cfg(feature = "devtools")]
 pub(crate) use range_algorithms::{
     NativeSelectionDragSnapshot, document_selection_drag_snapshot_at_point,
+    selection_contains_point,
 };
 mod range_live;
 mod range_surface;
@@ -250,9 +251,9 @@ pub(crate) use navigation_result::{
 pub(crate) use navigation_traversal_coordinator::abort_history_traversal_admissions;
 pub(crate) use navigation_traversal_execution::apply_authorized_history_traversal_task;
 pub(crate) use selection_callbacks::select_all_children;
-pub(crate) use selection_surface::window_selection_is_collapsed;
 #[cfg(feature = "devtools")]
-pub(crate) use selection_surface::{PendingSelectionCollapse, place_mouse_caret_in_editing_host};
+pub(crate) use selection_surface::set_editing_host_caret;
+pub(crate) use selection_surface::window_selection_is_collapsed;
 pub(crate) use selection_surface::{
     bind_isolated_window_selection_owner, focus_editing_host_selection, selection_value_for_window,
     sync_selection_owner_document_for_window,

@@ -161,6 +161,47 @@ fn text_control_pointer_places_caret_and_extends_a_selection() {
 }
 
 #[test]
+fn text_control_release_respects_selection_changes_even_when_endpoints_match() {
+    run_page_vm_large_stack_async_test("text-control-release-selection", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = editor_page(&loader);
+        for control in ["field", "area"] {
+            for (handler, range, typed) in [
+                (
+                    "this.setSelectionRange(0,0); this.setSelectionRange(0,3,'forward')",
+                    "0:3:forward",
+                    "Xdef",
+                ),
+                ("this.selectionDirection='backward'", "0:3:backward", "Xdef"),
+                (
+                    "this.selectionDirection='backward'; this.selectionDirection='forward'",
+                    "0:3:forward",
+                    "Xdef",
+                ),
+                (
+                    "this.setSelectionRange(0,3,'forward')",
+                    "1:1:none",
+                    "aXbcdef",
+                ),
+            ] {
+                page.vm_mut().eval(&format!(
+                    "{control}.value='abcdef'; {control}.focus(); {control}.setSelectionRange(0,3,'forward');
+                     {control}.onmouseup = function() {{ {handler} }}"
+                )).unwrap();
+                let point = character_point(&mut page, control, 1);
+                click(&mut page, point, 1, 0);
+                assert_eq!(selection(&mut page, control), range, "{control} {handler}");
+                assert!(page.vm_mut().insert_text_into_active_control("X").unwrap());
+                assert_eq!(
+                    page.vm_mut().eval(&format!("{control}.value")).unwrap(),
+                    typed
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn text_control_mouse_preserves_focus_ranges_until_the_next_click() {
     run_page_vm_large_stack_async_test("text-control-focus-selection", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

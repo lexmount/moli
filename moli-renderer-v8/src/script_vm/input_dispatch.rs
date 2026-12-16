@@ -13,13 +13,15 @@ mod boundary;
 #[cfg(feature = "molio")]
 mod cursor;
 mod drag_source;
+mod editing_host_selection;
 mod text_control_selection;
 mod touch_tap;
 mod wheel;
 use crate::native_bridge::element::InputSurfaceHit;
 use boundary::update_mouse_boundary;
 use drag_source::dispatch_drag_source_event;
-pub(super) use text_control_selection::TextControlMouseSelection;
+pub(super) use editing_host_selection::PendingSelectionCollapse;
+use text_control_selection::TextControlMouseSelection;
 use touch_tap::dispatch_touch_tap_activation;
 
 use super::input_dispatch_outcome;
@@ -124,6 +126,11 @@ impl InputPosition {
             .and_then(|document| runtime.input_frame_transform(document, fallback_sample));
         self.coordinates(transform)
     }
+}
+
+pub(super) enum PrimaryMouseGesture {
+    DragCandidate(PendingDragGesture),
+    ControlSelection(TextControlMouseSelection),
 }
 
 #[derive(Clone, Copy)]
@@ -1153,7 +1160,7 @@ impl ScriptVm {
         if is_release {
             self.suppress_compat_mouse_events = false;
             if prepared.button == 0 || full_release {
-                self.text_control_mouse_selection = None;
+                self.primary_mouse_gesture = None;
             }
         }
         if full_release {
@@ -1188,8 +1195,7 @@ impl ScriptVm {
     ) -> Result<()> {
         self.pressed_mouse_buttons = 0;
         self.mouse_routed_frame = None;
-        self.pending_drag_gesture = None;
-        self.text_control_mouse_selection = None;
+        self.primary_mouse_gesture = None;
         self.active_scrollbar_drag = None;
 
         let _current_input_event = CurrentInputEventScope::enter(
@@ -1439,8 +1445,7 @@ impl ScriptVm {
         }
         let primary_release = event_name == "mouseup" && button == 0;
         if (event_name == "mousedown" && button == 0) || (buttons & 1 == 0 && !primary_release) {
-            self.pending_drag_gesture = None;
-            self.text_control_mouse_selection = None;
+            self.primary_mouse_gesture = None;
         }
         PreparedMouseInputDispatch {
             button,
@@ -1475,16 +1480,6 @@ impl ScriptVm {
             button, buttons, ..
         } = prepared;
         let position = InputPosition::headless(x, y);
-        // Crossing the drag threshold consumes the gesture, even when script
-        // cancels dragstart. Only a stationary primary release can collapse it.
-        let released_caret = if event_name == "mouseup" && button == 0 {
-            self.pending_drag_gesture
-                .take()
-                .filter(|press| press.position.root == position.root)
-                .and_then(|press| press.deferred_caret)
-        } else {
-            None
-        };
         let sampled = self._context_host.borrow().published_frame_geometry();
         let drag_input = DragInput {
             position,
@@ -1642,33 +1637,31 @@ impl ScriptVm {
             }
             return Ok(input_dispatch_outcome(false));
         };
-        let drag_start = if event_name == "mousemove"
+        use PrimaryMouseGesture::{ControlSelection, DragCandidate};
+        let mut gesture = self.primary_mouse_gesture.take();
+        let mut drag_start = None;
+        if event_name == "mousemove"
             && buttons & 1 != 0
             && self.active_drag_session.is_none()
+            && let Some(DragCandidate(press)) = &gesture
         {
-            if !self._context_host.borrow().has_mouse_button_press(0) {
-                self.pending_drag_gesture = None;
+            let point = press.root_to_frame.map_point(position.layout_point());
+            let threshold = if cfg!(target_os = "macos") { 3.0 } else { 4.0 };
+            if self
+                ._context_host
+                .borrow()
+                .mouse_button_press_handle(0)
+                .is_none()
+            {
+                gesture = None;
+            } else if (f64::from(point.x).floor() - press.x.floor()).abs() >= threshold
+                || (f64::from(point.y).floor() - press.y.floor()).abs() >= threshold
+            {
+                // A canceled dragstart still consumes the original press.
+                drag_start = Some(*press);
+                gesture = None;
             }
-            let gesture = self.pending_drag_gesture.filter(|gesture| {
-                let point = gesture.root_to_frame.map_point(position.layout_point());
-                #[cfg(target_os = "macos")]
-                let threshold = 3.0;
-                #[cfg(not(target_os = "macos"))]
-                let threshold = 4.0;
-                (f64::from(point.x).floor() - gesture.x.floor()).abs() >= threshold
-                    || (f64::from(point.y).floor() - gesture.y.floor()).abs() >= threshold
-            });
-            if let Some(gesture) = gesture {
-                // The gesture is consumed even if dragstart is canceled. A
-                // held button cannot start another drag until a fresh press.
-                self.pending_drag_gesture = None;
-                Some(gesture)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        }
 
         if event_name == "mousedown" && button == 0 {
             let runtime = self._context_host.borrow();
@@ -1677,22 +1670,18 @@ impl ScriptVm {
                 .and_then(|document| runtime.input_frame_transform(document, sampled.as_deref()))
                 .unwrap_or(LayoutTransform2D::IDENTITY);
             let coordinates = position.coordinates(Some(root_to_frame));
-            self.pending_drag_gesture = Some(PendingDragGesture {
+            gesture = Some(DragCandidate(PendingDragGesture {
                 handle: initial_target,
                 deferred_caret: None,
                 position,
                 x: coordinates.client_x,
                 y: coordinates.client_y,
                 root_to_frame,
-            });
+            }));
         }
 
         let active_drag_session: *mut Option<ActiveDragSession> = &mut self.active_drag_session;
         let intercepted_drag = Cell::new(None);
-        let mouse_down_allows_drag = Cell::new(true);
-        let mut text_control_selection = self.text_control_mouse_selection;
-        let mut deferred_caret = None;
-
         let mut suppress_compat_mouse_events = self.suppress_compat_mouse_events;
 
         let result = self.with_default_context_scope(|scope, runtime_ptr| {
@@ -1841,7 +1830,9 @@ impl ScriptVm {
                     dispatch_public_event(scope, runtime_ptr, pointer_dispatch_handle, event);
                 if event_name == "mousedown" && !dispatched.allows_default() {
                     suppress_compat_mouse_events = true;
-                    mouse_down_allows_drag.set(false);
+                    if button == 0 {
+                        gesture = None;
+                    }
                 }
             }
             let mouse_dispatch_handle = if pointer_event_name.is_some() {
@@ -1949,8 +1940,8 @@ impl ScriptVm {
                         });
                     }
                     if !dispatched.allows_default() {
-                        if event_name == "mousedown" {
-                            mouse_down_allows_drag.set(false);
+                        if event_name == "mousedown" && button == 0 {
+                            gesture = None;
                         }
                     } else if event_name == "mousedown" {
                         // Chromium transfers mouse focus only after the
@@ -1978,7 +1969,7 @@ impl ScriptVm {
                         let untouched_range =
                             unsafe { &mut *runtime_ptr }.take_untouched_control_range();
                         if button == 0 {
-                            text_control_selection = TextControlMouseSelection::begin(
+                            if let Some(selection) = TextControlMouseSelection::begin(
                                 scope,
                                 runtime_ptr,
                                 hit,
@@ -1986,33 +1977,45 @@ impl ScriptVm {
                                 click_count,
                                 moli_input::InputModifiers::from_bits(modifiers),
                                 untouched_range,
-                            )?;
-                        }
-                        if place_dom_caret && text_control_selection.is_none() {
-                            deferred_caret =
-                                crate::context_bootstrap::place_mouse_caret_in_editing_host(
-                                    scope,
-                                    runtime_ptr,
-                                    hit,
-                                    surface_hit.hover_source(),
-                                    client_point,
-                                    selection_before_focus,
-                                )?;
+                            )? {
+                                gesture = Some(ControlSelection(selection));
+                            } else if place_dom_caret
+                                && let Some(DragCandidate(press)) = &mut gesture
+                            {
+                                press.deferred_caret =
+                                    editing_host_selection::place_mouse_caret_in_editing_host(
+                                        scope,
+                                        runtime_ptr,
+                                        hit,
+                                        surface_hit.hover_source(),
+                                        client_point,
+                                        selection_before_focus,
+                                    )?;
+                            }
                         }
                     } else if event_name == "mouseup" && button == 0 {
-                        if let Some(selection) = text_control_selection.take() {
-                            selection.release(scope, runtime_ptr, position)?;
-                        } else if let Some(caret) = released_caret
-                            && runtime().mouse_press_handle() == Some(mouse_dispatch_handle)
-                        {
-                            caret.release(scope, runtime_ptr, client_point)?;
+                        match gesture.take() {
+                            Some(ControlSelection(selection)) => {
+                                selection.release(scope, runtime_ptr, position)?
+                            }
+                            Some(DragCandidate(PendingDragGesture {
+                                position: press,
+                                deferred_caret: Some(caret),
+                                ..
+                            })) if press.root == position.root
+                                && runtime().mouse_button_press_handle(0)
+                                    == Some(mouse_dispatch_handle) =>
+                            {
+                                caret.release(scope, runtime_ptr, client_point)?;
+                            }
+                            _ => {}
                         }
                     } else if event_name == "mousemove"
                         && buttons & 1 != 0
-                        && let Some(selection) = &mut text_control_selection
+                        && let Some(ControlSelection(selection)) = &mut gesture
                         && !selection.extend(scope, runtime_ptr, position)?
                     {
-                        text_control_selection = None;
+                        gesture = None;
                     }
                 }
             }
@@ -2241,14 +2244,7 @@ impl ScriptVm {
             self.mouse_routed_frame = None;
         }
         self.suppress_compat_mouse_events = suppress_compat_mouse_events;
-        if text_control_selection.is_some() || !mouse_down_allows_drag.get() {
-            self.pending_drag_gesture = None;
-        } else if let Some(caret) = deferred_caret
-            && let Some(press) = &mut self.pending_drag_gesture
-        {
-            press.deferred_caret = Some(caret);
-        }
-        self.text_control_mouse_selection = text_control_selection;
+        self.primary_mouse_gesture = gesture;
         result.map(|mut outcome| {
             outcome.intercepted_drag = intercepted_drag.take();
             outcome
@@ -2256,7 +2252,7 @@ impl ScriptVm {
     }
 
     fn finish_active_drag(&mut self, reason: DragFinishReason, modifiers: u8) -> Result<()> {
-        self.pending_drag_gesture = None;
+        self.primary_mouse_gesture = None;
         let Some(session) = self.active_drag_session.as_ref() else {
             // An unrelated button press survives when there is no drag to finish.
             return Ok(());

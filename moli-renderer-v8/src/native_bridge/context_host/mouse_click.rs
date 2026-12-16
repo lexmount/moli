@@ -5,7 +5,7 @@ use crate::dom::native::{DomHost, Node};
 pub(super) struct MouseInputState {
     pub(super) presses: std::collections::BTreeMap<i32, DomHandle>,
     pub(super) origin: BoundaryOrigin,
-    pre_focus_range: Option<(DomHandle, u32, u32)>,
+    pre_focus_range: Option<(DomHandle, u64)>,
     #[cfg(feature = "molio")]
     compat_press_owners: [Option<WindowDocumentTaskTarget>; 5],
 }
@@ -19,8 +19,8 @@ pub(crate) enum MouseReleaseFollowUp {
 }
 
 impl PageScriptHost {
-    pub(crate) fn has_mouse_button_press(&self, button: i32) -> bool {
-        self.mouse_input.presses.contains_key(&button)
+    pub(crate) fn mouse_button_press_handle(&self, button: i32) -> Option<DomHandle> {
+        self.mouse_input.presses.get(&button).copied()
     }
 
     #[cfg(feature = "molio")]
@@ -50,13 +50,17 @@ impl PageScriptHost {
         self.mouse_input.presses.clear();
     }
 
-    pub(crate) fn track_control_range_for_mouse_focus(&mut self, hit: DomHandle) {
-        self.mouse_input.pre_focus_range = self
-            .dom_host()
-            .node(hit)
+    pub(crate) fn control_selection_revision(&self, control: DomHandle) -> Option<u64> {
+        self.dom_host()
+            .node(control)
             .and_then(Node::as_element)
             .filter(|element| element.is_html_input() || element.is_html_textarea())
-            .map(|element| (hit, element.selection_start(), element.selection_end()));
+            .map(|element| element.selection_revision())
+    }
+
+    pub(crate) fn track_control_range_for_mouse_focus(&mut self, hit: DomHandle) {
+        self.mouse_input.pre_focus_range =
+            self.control_selection_revision(hit).map(|rev| (hit, rev));
     }
 
     pub(crate) fn note_text_control_range_set(&mut self, control: DomHandle) {
@@ -72,11 +76,11 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn take_untouched_control_range(&mut self) -> Option<(u32, u32)> {
+    pub(crate) fn take_untouched_control_range(&mut self) -> Option<u64> {
         self.mouse_input
             .pre_focus_range
             .take()
-            .map(|(_, start, end)| (start, end))
+            .map(|(_, revision)| revision)
     }
 
     pub(crate) fn clear_mouse_input_state(&mut self) {

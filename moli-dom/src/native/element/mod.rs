@@ -991,6 +991,11 @@ impl Element {
             .set_link_explicitly_enabled(explicitly_enabled)
     }
 
+    /// Advances only when a text control's endpoints or direction change.
+    pub fn selection_revision(&self) -> u64 {
+        self.control_state().selection_revision()
+    }
+
     pub fn selection_start(&self) -> u32 {
         self.control_state().selection_start().unwrap_or(0)
     }
