@@ -7,6 +7,8 @@ pub(super) const IMAGE_DOCUMENT_SHELL: &str =
 pub(super) struct ImageDocument {
     pub(super) mime: String,
     pub(super) bytes: Vec<u8>,
+    #[cfg(feature = "molio")]
+    pub(super) download_headers: Vec<(String, Vec<u8>)>,
 }
 
 pub(super) struct ParseTimeDriverState {
@@ -54,14 +56,14 @@ impl ParseTimeDriverState {
         state
     }
 
-    pub(super) fn new_image(final_url: Url, mime: String, bytes: Vec<u8>) -> Self {
+    pub(super) fn new_image(final_url: Url, image: ImageDocument) -> Self {
         let mut state = Self::new_with_scripting_enabled(final_url, false);
         // Only the browser-owned shell enters the parser. The navigation body
         // is consumed once by the image loader, without a speculative fetch.
         state
             .parser_session
             .queue_arrived_chunk(IMAGE_DOCUMENT_SHELL.to_owned());
-        state.image_document = Some(Box::new(ImageDocument { mime, bytes }));
+        state.image_document = Some(Box::new(image));
         state
     }
 

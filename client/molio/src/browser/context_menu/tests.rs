@@ -1345,11 +1345,15 @@ fn opening_a_linked_bitmap_paints_the_response_and_keeps_each_referrer_policy() 
     let app = Router::new()
         .route("/source", get(async || Html(r#"<body onload="document.title='Ready'">
             <a href="/landing" referrerpolicy="origin">
-            <img src="/picture" width="160" height="80" referrerpolicy="unsafe-url"></a>"#)))
+            <img src="/picture?id=1" width="160" height="80" referrerpolicy="unsafe-url"></a>"#)))
         .route("/picture", get(move |headers: HeaderMap| {
             let _ = requests.send(headers);
             let bytes = png.clone();
-            async move { ([("Content-Type", "image/png"), ("Cache-Control", "no-store")], bytes) }
+            async move { ([
+                ("Content-Type", "image/png"),
+                ("Content-Disposition", "inline; filename=\"photo.png\""),
+                ("Cache-Control", "no-store"),
+            ], bytes) }
         }))
         .route("/landing", get(async |headers: HeaderMap| {
             let referer = headers.get("referer").and_then(|value| value.to_str().ok()).unwrap_or_default();
@@ -1384,14 +1388,14 @@ fn opening_a_linked_bitmap_paints_the_response_and_keeps_each_referrer_policy() 
     open_menu(&browser, &mut cx, position)?;
     let open = cx.debug_bounds("context-item-3").unwrap().center();
     cx.simulate_click(open, Default::default());
-    let picture = format!("{origin}picture");
+    let picture = format!("{origin}picture?id=1");
     verify_background_image(&browser, &mut cx, &source, &picture, [19, 40, 225, 255])?;
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let center = cx.debug_bounds("moli-surface").unwrap().center();
     open_menu(&browser, &mut cx, center)?;
     let save = cx.debug_bounds("context-item-2").unwrap().center();
     cx.simulate_click(save, Default::default());
-    let saved = directory.path().join("picture");
+    let saved = directory.path().join("photo.png");
     wait_for_browser(&browser, &mut cx, "bitmap document was not saved", |_| {
         saved.exists()
     })?;

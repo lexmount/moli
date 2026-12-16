@@ -75,14 +75,13 @@ pub(in crate::runtime) fn rebind_main_document_parser_before_parsing(
 pub(super) fn initialize_image_document(
     parser: &mut DocumentParserSession,
     page: &mut PageVm,
-    mime: String,
-    bytes: Vec<u8>,
+    image: super::state::ImageDocument,
 ) -> Result<()> {
     let outcome = page.vm_mut().with_dom_host_parse_step(|vm| {
         let document = vm.document_runtime.document_handle();
         vm.document_runtime
             .dom_host_mut()
-            .set_document_content_type_for_handle(document, mime);
+            .set_document_content_type_for_handle(document, image.mime);
         parser.advance_next_step(
             super::state::IMAGE_DOCUMENT_SHELL.len(),
             &mut PhaseOneParserOwner { vm },
@@ -96,7 +95,12 @@ pub(super) fn initialize_image_document(
     let manager = loader
         .request_client()
         .parkable_image_manager(&loader.task_runner());
-    page.vm_mut().install_image_document(bytes, &manager)
+    page.vm_mut().install_image_document(
+        image.bytes,
+        #[cfg(feature = "molio")]
+        image.download_headers,
+        &manager,
+    )
 }
 
 impl LiveDocumentParserOwner for PhaseOneParserOwner<'_> {}

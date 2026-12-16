@@ -508,6 +508,7 @@ impl ScriptVm {
     pub(crate) fn install_image_document(
         &mut self,
         bytes: Vec<u8>,
+        #[cfg(feature = "molio")] download_headers: Vec<(String, Vec<u8>)>,
         manager: &moli_parkable_image::ParkableImageManager,
     ) -> Result<()> {
         let document = self.document_runtime.document_handle();
@@ -523,7 +524,7 @@ impl ScriptVm {
             let descriptor = crate::native_bridge::ImageResponseDescriptor::raster(metadata)
                 .with_document_canvas_readback(&url, host.document_security_origin(document));
             #[cfg(feature = "molio")]
-            let descriptor = descriptor.with_download(&url, &[], &encoded);
+            let descriptor = descriptor.with_download(&url, download_headers, &encoded);
             (descriptor, crate::resource::EncodedImage::uncached(encoded))
         });
         let target = host

@@ -270,7 +270,16 @@ impl ConcurrentParseTimeRuntime {
                     &runtime_hooks,
                 )
             } else {
-                ParseTimeDriverState::new_image(final_url, content_type, body)
+                let image = super::state::ImageDocument {
+                    mime: content_type,
+                    bytes: body,
+                    #[cfg(feature = "molio")]
+                    download_headers:
+                        crate::native_bridge::ImageResponseDescriptor::download_headers(
+                            &response_headers,
+                        ),
+                };
+                ParseTimeDriverState::new_image(final_url, image)
             };
             let outcome = Self::finish_creation_from_buffered_state(
                 page_id,

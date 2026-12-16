@@ -37,12 +37,7 @@ impl ConcurrentParseTimeRuntime {
                     |page_vm, parser| {
                         page_vm.set_document_character_set(document_character_set.clone());
                         if let Some(image) = state.image_document.take() {
-                            super::parser_turn::initialize_image_document(
-                                parser,
-                                page_vm,
-                                image.mime,
-                                image.bytes,
-                            )?;
+                            super::parser_turn::initialize_image_document(parser, page_vm, *image)?;
                         }
                         admit_pending_preloads(
                             page_vm,
