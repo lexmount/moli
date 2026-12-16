@@ -4948,3 +4948,38 @@ fn image_bitmap_copies_the_native_image_data_pixels() {
         "[1,1,10,20,30,255]"
     );
 }
+
+#[test]
+fn canvas_gradient_add_color_stop_distinguishes_conversion_range_and_syntax_errors() {
+    let mut vm = new_storage_html_test_vm("https://gradient-stop-validation.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const ctx = document.createElement('canvas').getContext('2d');
+            for (const gradient of [ctx.createLinearGradient(0, 0, 1, 1),
+                                    ctx.createRadialGradient(0, 0, 1, 1, 1, 2)]) {
+                const calls = [];
+                const badColor = {toString() { calls.push('color'); return 'red extra'; }};
+                for (const [offset, color, expected] of [
+                    [NaN, badColor, 'TypeError'], [Infinity, badColor, 'TypeError'],
+                    [-1, badColor, 'IndexSizeError'], [2, 'invalid', 'IndexSizeError'],
+                    [0.5, badColor, 'SyntaxError'], [0, 'var(--red)', 'SyntaxError'],
+                    [1, 'rgb(', 'SyntaxError']
+                ]) {
+                    try { gradient.addColorStop(offset, color); return 'missing ' + expected; }
+                    catch (error) { if (error.name !== expected) return error.name; }
+                }
+                if (calls.length !== 2) return 'color conversion count';
+                for (const color of ['red', 'currentColor', 'rgb(1 2 3 / 50%)', '#ff00ff80']) {
+                    gradient.addColorStop(0, color);
+                    gradient.addColorStop(1, color);
+                }
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
