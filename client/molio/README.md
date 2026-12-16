@@ -16,7 +16,7 @@ Use `--block-host-file-access` or set `MOLI_BLOCK_HOST_FILE_ACCESS=1` to block f
 
 Files save to your system's Downloads folder. Open the Downloads tab from the toolbar, the browser menu, or with Ctrl+J (Cmd+J on macOS). Search by file name or source, cancel a transfer, open a finished file, or reveal it in its folder. With `--profile-dir`, Molio restores download history on startup.
 
-Right-click a page, link, image, selection, text field, tab or the address bar for relevant commands. Use ↑ and ↓ to move between commands, Enter to choose one and Esc to dismiss the menu. **Inspect** selects the clicked element in DevTools. **Save link** and **Save image** download HTTP and HTTPS resources to the Downloads folder. Pages can provide their own menu by canceling the `contextmenu` event.
+Right-click a page, link, image, selection, text field, tab or the address bar for relevant commands. Use ↑ and ↓ to move between commands, Enter to choose one and Esc to dismiss the menu. **Inspect** selects the clicked element in DevTools. **Save link** downloads an HTTP or HTTPS resource. **Save image** writes the original bytes of a successfully loaded HTTP or HTTPS image to Downloads without fetching it again. Pages can provide their own menu by canceling the `contextmenu` event.
 
 Molio's clipboard supports plain text. If a selection includes an image or another embedded object, **Cut** leaves both the selection and the clipboard intact unless the page handles the cut itself. Select just the text to cut it.
 

@@ -18,7 +18,7 @@ pub struct RendererViewportCursor {
 /// An image and its enclosing link can have different referrer policies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RendererViewportMenuResource {
-    pub image_request: Option<crate::network_host::RendererImageDownload>,
+    pub image_response: Option<Arc<crate::runtime::RendererPendingDownloadResponse>>,
     pub url: url::Url,
     pub suggested_filename: Option<String>,
     pub initiator: Option<crate::runtime::RendererNavigationInitiator>,

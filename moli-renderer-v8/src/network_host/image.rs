@@ -18,8 +18,6 @@ use moli_fetch::{
 
 #[cfg(feature = "molio")]
 mod download;
-#[cfg(feature = "molio")]
-pub(crate) use download::RendererImageDownload;
 
 fn image_request(
     request: Request,
@@ -450,8 +448,11 @@ pub(crate) fn image_response_descriptor_from_parkable(
     encoded: &moli_parkable_image::ParkableImage,
 ) -> Option<crate::native_bridge::ImageResponseDescriptor> {
     let snapshot = encoded.snapshot().ok()?;
-    image_response_descriptor_from_bytes(&response.headers, &snapshot)
-        .map(|descriptor| descriptor.with_response_url(&response.final_url))
+    let descriptor = image_response_descriptor_from_bytes(&response.headers, &snapshot)?
+        .with_response_url(&response.final_url);
+    #[cfg(feature = "molio")]
+    let descriptor = descriptor.with_download(&response.final_url, &response.headers, encoded);
+    Some(descriptor)
 }
 
 fn image_response_descriptor_from_bytes(

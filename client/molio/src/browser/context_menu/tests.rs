@@ -184,9 +184,31 @@ fn image_menu_uses_the_loaded_srcset_url_in_a_gbk_document() -> Result<()> {
     Ok(())
 }
 
+fn save_image_at(
+    browser: &WindowHandle<BrowserWindow>,
+    cx: &mut VisualTestContext,
+    y: f32,
+    path: &std::path::Path,
+) -> Result<Vec<u8>> {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(40.), px(y));
+    open_menu(browser, cx, position)?;
+    let save = cx.debug_bounds("context-item-1").unwrap().center();
+    cx.simulate_click(save, Default::default());
+    wait_for_browser(browser, cx, "image download did not finish", |_| {
+        path.exists()
+    })?;
+    Ok(std::fs::read(path)?)
+}
+
 #[test]
-fn save_image_uses_the_image_cache_or_repeats_the_image_request() -> Result<()> {
-    use axum::{Router, http::HeaderMap, response::Html, routing::get};
+fn save_image_writes_the_displayed_response_without_refetching() -> Result<()> {
+    use axum::{
+        Router,
+        http::{HeaderMap, StatusCode},
+        response::Html,
+        routing::get,
+    };
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -209,10 +231,12 @@ fn save_image_uses_the_image_cache_or_repeats_the_image_request() -> Result<()> 
         <img src="/photo.png" referrerpolicy="no-referrer">
         <img crossorigin="anonymous" src="/cors.png">
         <img src="/cached.png">
+        <img src="/invalid.png">
     "#,
             )
         }),
     );
+    app = app.route("/invalid.png", get(async || Html("<title>Preview</title>")));
     for name in ["photo.png", "cors.png", "cached.png"] {
         let sent = sent.clone();
         let bytes = expected.clone();
@@ -233,7 +257,18 @@ fn save_image_uses_the_image_cache_or_repeats_the_image_request() -> Result<()> 
                 } else {
                     ("text/html", b"<title>Preview</title>".to_vec())
                 };
-                async move { ([("Content-Type", mime), ("Cache-Control", cache)], body) }
+                let status = if name == "photo.png" {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::OK
+                };
+                async move {
+                    (
+                        status,
+                        [("Content-Type", mime), ("Cache-Control", cache)],
+                        body,
+                    )
+                }
             }),
         );
     }
@@ -241,34 +276,102 @@ fn save_image_uses_the_image_cache_or_repeats_the_image_request() -> Result<()> 
     let directory = tempfile::tempdir()?;
     let (browser, mut cx) = open_url(origin, Some(directory.path()))?;
     for (name, y) in [("photo.png", 30.), ("cors.png", 90.), ("cached.png", 150.)] {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(40.), px(y));
-        open_menu(&browser, &mut cx, position)?;
-        let save = cx.debug_bounds("context-item-1").unwrap().center();
-        cx.simulate_click(save, Default::default());
-        let path = directory.path().join(name);
-        wait_for_browser(&browser, &mut cx, "image download did not finish", |_| {
-            path.exists()
-        })?;
-        assert_eq!(std::fs::read(path)?, expected, "{name}");
+        let saved = save_image_at(&browser, &mut cx, y, &directory.path().join(name))?;
+        assert_eq!(saved, expected, "{name}");
     }
+    let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(40.), px(210.));
+    open_menu(&browser, &mut cx, position)?;
+    browser.update(&mut cx, |view, _, _| {
+        let Some(Popup::Context(menu)) = &view.popup else { panic!() };
+        assert!(menu.items.iter().any(|item|
+            matches!(&item.command, Some(Command::CopyAddress(url)) if url.ends_with("/invalid.png"))
+        ));
+        assert!(!menu.items.iter().any(|item| matches!(item.command, Some(Command::Download(_)))));
+    })?;
     let requests: Vec<_> = received.try_iter().collect();
-    for (name, mode, count) in [
-        ("photo.png", "no-cors", 2),
-        ("cors.png", "cors", 2),
-        ("cached.png", "no-cors", 1),
+    for (name, mode) in [
+        ("photo.png", "no-cors"),
+        ("cors.png", "cors"),
+        ("cached.png", "no-cors"),
     ] {
         let hits: Vec<_> = requests.iter().filter(|(path, _)| *path == name).collect();
-        assert_eq!(hits.len(), count, "{name}");
-        if name == "photo.png" {
-            assert!(hits[1].1.get("referer").is_none());
-        }
+        assert_eq!(hits.len(), 1, "{name}");
         for (_, headers) in hits {
             assert_eq!(headers["sec-fetch-dest"], "image");
             assert_eq!(headers["sec-fetch-mode"], mode);
             assert!(headers["accept"].to_str()?.contains("image/"));
         }
     }
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn save_image_keeps_the_service_worker_response_instead_of_server_html() -> Result<()> {
+    use axum::{Router, response::Html, routing::get};
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(8, 8, image::Rgb([27, 38, 49]))
+        .write_to(&mut png, image::ImageFormat::Png)?;
+    let expected = png.into_inner();
+    let worker = format!(
+        r#"
+        self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+        self.addEventListener('fetch', e => {{
+            if (new URL(e.request.url).pathname === '/worker.png') {{
+                e.respondWith(new Response(new Uint8Array({expected:?}), {{
+                    headers: {{'Content-Type':'image/png', 'Cache-Control':'no-store'}}
+                }}));
+            }}
+        }});
+    "#
+    );
+    let (sent, received) = std::sync::mpsc::channel();
+    let app = Router::new()
+        .route(
+            "/",
+            get(async || {
+                Html(
+                    r#"
+            <img id="photo" width="100" height="80" onload="document.title='Ready'">
+            <script>
+            (async () => {
+                const controlled = navigator.serviceWorker.controller ? Promise.resolve() :
+                    new Promise(resolve => navigator.serviceWorker.addEventListener(
+                        'controllerchange', resolve, {once:true}));
+                await navigator.serviceWorker.register('/sw.js');
+                await navigator.serviceWorker.ready;
+                await controlled;
+                photo.src = '/worker.png';
+            })();
+            </script>
+        "#,
+                )
+            }),
+        )
+        .route(
+            "/sw.js",
+            get(async move || ([("content-type", "text/javascript")], worker)),
+        )
+        .route(
+            "/worker.png",
+            get(async move || {
+                let _ = sent.send(());
+                Html("<title>Preview</title>")
+            }),
+        );
+    let server = runtime.spawn(async move { axum::serve(listener, app).await });
+    let directory = tempfile::tempdir()?;
+    let (browser, mut cx) = open_url(origin, Some(directory.path()))?;
+    let saved = save_image_at(&browser, &mut cx, 30., &directory.path().join("worker.png"))?;
+    assert_eq!(saved, expected);
+    assert!(received.try_recv().is_err(), "unexpected network fallback");
     server.abort();
     Ok(())
 }
@@ -1025,7 +1128,7 @@ fn page_supplied_urls_are_not_treated_as_address_bar_input() {
         let mut menu = ContextMenu::new(1, Point::default());
         menu.resource(
             &RendererViewportMenuResource {
-                image_request: None,
+                image_response: None,
                 url: url::Url::parse(address).unwrap(),
                 suggested_filename: None,
                 initiator: None,
