@@ -1479,7 +1479,6 @@ css/css-typed-om/the-stylepropertymap/properties/text-decoration.html
 css/css-typed-om/the-stylepropertymap/properties/text-indent.html
 css/css-typed-om/the-stylepropertymap/properties/text-overflow.html
 css/css-typed-om/the-stylepropertymap/properties/text-size-adjust.html
-css/css-typed-om/the-stylepropertymap/properties/touch-action.html
 css/css-typed-om/the-stylepropertymap/properties/transform-style.html
 css/css-typed-om/the-stylepropertymap/properties/transition-delay.html
 css/css-typed-om/the-stylepropertymap/properties/transition-duration.html
@@ -2213,8 +2212,6 @@ permissions-policy/picture-in-picture-supported-by-permissions-policy.html
 permissions-policy/reporting/sync-xhr-reporting.html
 png/cicp-chunk.html
 png/exif-chunk.html
-pointerevents/compat/pointerevent_touch-action-verification.html
-pointerevents/pointerevent_touch-action-verification.html
 preload/preload-with-unsupported-type.html
 quirks/line-height-calculation.html
 quirks/percentage-height-calculation.html
