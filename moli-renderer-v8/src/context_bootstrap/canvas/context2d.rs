@@ -2005,6 +2005,29 @@ pub(crate) fn canvas_context_get_line_dash_callback<'s>(
     rv.set(v8::Array::new_with_elements(scope, &values).into());
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasRenderingContext2D.createConicGradient")]
+struct ConicGradientArgs {
+    #[webidl(required, converter = "double")]
+    _angle: f64,
+    #[webidl(required, converter = "double")]
+    _x: f64,
+    #[webidl(required, converter = "double")]
+    _y: f64,
+}
+
+pub(crate) fn canvas_context_create_conic_gradient_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if webidl::parse_args::<ConicGradientArgs>(scope, &args).is_none() {
+        return;
+    }
+    let gradient = create_canvas_gradient(scope, args.this());
+    rv.set(gradient.into());
+}
+
 pub(crate) fn canvas_context_create_linear_gradient_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
