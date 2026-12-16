@@ -3982,6 +3982,7 @@ css/css-typed-om/the-stylepropertymap/properties/scroll-behavior.html
 css/css-typed-om/the-stylepropertymap/properties/scroll-margin.html
 css/css-typed-om/the-stylepropertymap/properties/scroll-padding.html
 css/css-typed-om/the-stylepropertymap/properties/scroll-snap-stop.html
+css/css-typed-om/the-stylepropertymap/properties/scroll-snap-type.html
 css/css-typed-om/the-stylepropertymap/properties/scrollbar-gutter.html
 css/css-typed-om/the-stylepropertymap/properties/scrollbar-width.html
 css/css-typed-om/the-stylepropertymap/properties/shape-margin.html
