@@ -731,6 +731,46 @@ fn computed_animation_and_transition_lists_follow_the_cascade_and_timeline() {
 }
 
 #[test]
+fn cssom_preserves_unresolved_math_while_recomputing_its_operands() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-math-serialization.test/",
+        r#"<!doctype html>
+           <style>#target { orphans: pow(2, sign(1em - 18px)); }</style>
+           <div id="target" style="font-size: 20px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const rule = document.styleSheets[0].cssRules[0];
+  const values = [rule.cssText, getComputedStyle(target).orphans];
+  target.style.fontSize = '18px';
+  values.push(rule.style.orphans, getComputedStyle(target).orphans);
+  target.style.widows = 'calc(pow(2, sibling-index()))';
+  values.push(target.style.widows, getComputedStyle(target).widows);
+  target.before(document.createElement('b'));
+  values.push(target.style.widows, getComputedStyle(target).widows);
+  target.style.opacity = 'min(1, pow(2, sibling-index()))';
+  target.style.rotate = 'atan2(1em, 2px)';
+  values.push(target.style.opacity, target.style.rotate);
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("CSSOM should serialize the specified expression independently of its result");
+    assert_eq!(
+        result,
+        concat!(
+            "#target { orphans: calc(pow(2, sign(1em - 18px))); }|2|",
+            "calc(pow(2, sign(1em - 18px)))|1|",
+            "calc(pow(2, sibling-index()))|2|calc(pow(2, sibling-index()))|4|",
+            "min(1, pow(2, sibling-index()))|calc(atan2(1em, 2px))"
+        )
+    );
+}
+
+#[test]
 fn computed_sign_resolves_relative_lengths_before_folding() {
     let mut vm = new_parsed_test_vm(
         "https://css-relative-sign.test/",
