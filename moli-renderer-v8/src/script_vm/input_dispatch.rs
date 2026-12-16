@@ -1759,10 +1759,31 @@ impl ScriptVm {
                     if runtime().layout_policy().is_realtime() {
                         runtime().ensure_observable_layout()?;
                     }
+                    // A detached child Document has no surviving target in its
+                    // own coordinate space. Route only the remaining move again.
+                    let move_hit = if input_document
+                        .owner
+                        .dispatch_scope()
+                        .child_window()
+                        .is_some()
+                        && !input_document.is_current(runtime())
+                    {
+                        let hit = input_surface_hit_test(
+                            runtime(),
+                            runtime().document_handle(),
+                            position.layout_point(),
+                            InputHitTestPolicy::INTERACTIVE,
+                            InputHitTestMode::Mouse,
+                        )?;
+                        unsafe { &mut *runtime_ptr }
+                            .set_hovered_element_for_input(hit.hover_source());
+                        hit.target
+                    } else {
+                        routed_target.filter(|target| input_document.contains(runtime(), *target))
+                    };
                     let next_target = runtime()
                         .pending_pointer_capture_target(pointer_id)
-                        .or(routed_target
-                            .filter(|target| input_document.contains(runtime(), *target)))
+                        .or(move_hit)
                         .or_else(|| {
                             runtime()
                                 .pointer_origin(pointer_id)
@@ -1785,7 +1806,7 @@ impl ScriptVm {
                     let Some(target) = input_document.target_after_capture(
                         runtime(),
                         pointer_id,
-                        routed_target.into_iter().chain(after_raw.target()),
+                        move_hit.into_iter().chain(after_raw.target()),
                         position,
                     ) else {
                         return Ok(input_dispatch_outcome(false));

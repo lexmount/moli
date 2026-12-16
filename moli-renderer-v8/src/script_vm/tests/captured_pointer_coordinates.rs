@@ -447,6 +447,42 @@ async fn raw_update_release_preserves_pressed_mouse_frame_route() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn raw_update_removing_the_frame_routes_the_move_in_root_coordinates() {
+    for (nested, x, y) in [(false, 130.0, 90.0), (true, 140.0, 100.0)] {
+        let mut vm = captured_child_vm(nested, false).await;
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.eval("outside.style.width = outside.style.height = '200px'")
+            .unwrap();
+        dispatch(&mut vm, "mousemove", x, y, 0);
+        vm.eval(
+            r#"
+            events.length = 0;
+            captured.onpointerrawupdate = () => { events.push('raw'); frame.remove(); };
+            outside.onpointerover = outside.onmouseover = e =>
+                events.push([e.type, e.relatedTarget === null]);
+            outside.onpointerrawupdate = () => events.push('extra raw');
+            outside.onmousemove = e => events.push([e.type, e.clientX, e.clientY]);
+            "#,
+        )
+        .unwrap();
+        dispatch(&mut vm, "mousemove", x + 1.0, y, 0);
+        let events: serde_json::Value =
+            serde_json::from_str(&vm.eval("JSON.stringify(events)").unwrap()).unwrap();
+        let (x, y) = (x as i32 + 1, y as i32);
+        assert_eq!(
+            events,
+            serde_json::json!([
+                "raw",
+                ["pointerover", true],
+                ["mouseover", true],
+                ["pointermove", "outside", x, y],
+                ["mousemove", x, y]
+            ])
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn raw_update_capture_transfer_requires_active_document() {
     let mut vm = captured_child_vm(false, false).await;
     vm.eval(r#"
