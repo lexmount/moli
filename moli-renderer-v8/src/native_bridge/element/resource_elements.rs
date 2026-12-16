@@ -106,8 +106,10 @@ pub(super) fn html_referrer_policy_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    let value =
-        element_attribute(unsafe { &*runtime_ptr }, handle, "referrerpolicy").unwrap_or_default();
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, "referrerpolicy")
+        .unwrap_or_default();
     let Some(value) = v8_string(scope, canonical_referrer_policy_value(&value)) else {
         rv.set_null();
         return;
@@ -130,7 +132,10 @@ fn html_cross_origin_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    match element_attribute(unsafe { &*runtime_ptr }, handle, "crossorigin") {
+    match unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, "crossorigin")
+    {
         Some(value) => {
             let Some(value) = v8_string(scope, canonical_cross_origin_value(&value)) else {
                 rv.set_null();
