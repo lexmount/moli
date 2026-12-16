@@ -83,6 +83,11 @@ pub(super) fn computed_style_property_value_after_style_update(
             runtime, handle, property, &value, resolution,
         );
     }
+    if property == "color"
+        && let Some(color) = inherited_shadow_animation_color(runtime, handle, resolution)
+    {
+        return color;
+    }
     if property == "animation" {
         return computed_animation_shorthand_value(runtime, handle, context);
     }
@@ -182,10 +187,6 @@ pub(super) fn computed_style_property_value_after_style_update(
     let value = raw_value
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| computed_style_default_value(runtime, handle, property));
-    let value = shadow_tree_inherited_value_for_initial_stylo_value(
-        runtime, handle, property, &value, resolution,
-    )
-    .unwrap_or(value);
     if let Some(value) = active_registered_length_custom_property_animation_value(
         runtime, handle, property, &value, resolution,
     ) {
@@ -199,6 +200,36 @@ pub(super) fn computed_style_property_value_after_style_update(
         })
         .unwrap_or(value);
     resolve_moli_computed_style_value(runtime, handle, property, &value, context, resolution)
+}
+
+// Static keyframe colors are sampled by CSSOM after Stylo has cascaded the
+// tree. Follow actual flat-tree inheritance up to the nearest color source.
+// A local declaration is a boundary even when its value matches the parent.
+fn inherited_shadow_animation_color(
+    runtime: &PageScriptHost,
+    mut handle: DomHandle,
+    resolution: StyleResolutionContext<'_>,
+) -> Option<String> {
+    if resolution.retained_style?.1.has_own_text_color() {
+        return None;
+    }
+    let observation = resolution.observation?;
+    while observation.containing_shadow_root(handle).is_some() {
+        handle = inherited_style_parent(runtime, handle)?;
+        let style = observation.style_snapshot(handle)?;
+        if style.specifies_animations()
+            && let Some(value) =
+                active_css_animation_static_value(runtime, handle, "color", resolution)
+        {
+            return Some(resolve_computed_color_property_value(
+                runtime, handle, "color", &value, resolution,
+            ));
+        }
+        if style.has_own_text_color() {
+            break;
+        }
+    }
+    None
 }
 
 pub(super) fn computed_property_requires_stylesheet_sources(
@@ -2030,32 +2061,4 @@ fn serialize_single_transition(
         components.push("all");
     }
     components.join(" ")
-}
-
-fn shadow_tree_inherited_value_for_initial_stylo_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: &str,
-    resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
-    let initial = match property {
-        "color" => "rgb(0, 0, 0)",
-        _ => return None,
-    };
-    if resolution
-        .observation
-        .map_or_else(
-            || runtime.dom_host().containing_shadow_root(handle),
-            |observation| observation.containing_shadow_root(handle),
-        )
-        .is_none()
-        || value != initial
-        || inline_style_entry_for_inline_style(runtime, handle, property).is_some()
-    {
-        return None;
-    }
-    inherited_style_parent(runtime, handle)
-        .map(|parent| resolution.computed_property(runtime, parent, property))
-        .filter(|value| !value.is_empty() && value != initial)
 }

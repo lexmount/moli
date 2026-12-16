@@ -305,6 +305,16 @@ impl StyloComputedStyleSnapshot {
         style_traits::ToCss::to_css_string(&self.primary.get_box().original_display)
     }
 
+    pub(crate) fn has_own_text_color(&self) -> bool {
+        self.primary
+            .flags
+            .contains(ComputedValueFlags::HAS_OWN_TEXT_COLOR)
+    }
+
+    pub(crate) fn specifies_animations(&self) -> bool {
+        self.primary.get_ui().specifies_animations()
+    }
+
     pub(crate) fn has_own_visibility_value(&self) -> bool {
         self.primary
             .flags
