@@ -51,7 +51,7 @@ tokio = { version = "1.51.0", features = ["fs", "io-util", "macros", "net", "rt-
 tracing = "0.1.41"
 url = "2.5.7"
 v_htmlescape = "0.17.0"
-v8 = "152.2.0"
+v8.workspace = true
 time = "0.3"
 chromiumoxide_cdp = "0.9.1"
 data-url = "0.3.2"
