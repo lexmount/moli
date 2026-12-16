@@ -1324,6 +1324,57 @@ async fn viewport_bitmap_document_fits_under_a_restrictive_style_policy() -> Res
 }
 
 #[tokio::test]
+async fn viewport_bitmap_document_pixels_are_readable_from_its_origin() -> Result<()> {
+    let browser = bitmap_document_browser()?;
+    let url = bitmap_document_url("style-src 'none'").await?;
+    let mut page = browser.fetch(&url).await?;
+    let pixels = page
+        .evaluate_runtime_expression_with_await_async(
+            r#"
+            (async () => {
+                const image = document.images[0];
+                await image.decode();
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 1;
+                const ctx = canvas.getContext('2d');
+                function sample(source) {
+                    ctx.clearRect(0, 0, 1, 1);
+                    ctx.drawImage(source, 0, 0);
+                    return Array.from(ctx.getImageData(0, 0, 1, 1).data).join(',');
+                }
+                return sample(image) + '|' + sample(await createImageBitmap(image));
+            })()
+            "#,
+            true,
+        )
+        .await?;
+    assert_eq!(pixels["value"], "255,0,0,255|255,0,0,255", "{pixels}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_bitmap_document_sandbox_does_not_grant_pixel_access() -> Result<()> {
+    let browser = bitmap_document_browser()?;
+    let url = bitmap_document_url("sandbox allow-scripts").await?;
+    let mut page = browser.fetch(&url).await?;
+    let result = page
+        .evaluate_runtime_expression_with_await_async(
+            r#"
+            (async () => {
+                const image = document.images[0];
+                await image.decode();
+                const result = await createImageBitmap(image).then(() => 'readable', e => e.name);
+                return self.origin + '|' + result;
+            })()
+            "#,
+            true,
+        )
+        .await?;
+    assert_eq!(result["value"], "null|InvalidStateError", "{result}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_bitmap_documents_keep_the_url_and_ignore_response_markup() -> Result<()> {
     let browser =
         Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;

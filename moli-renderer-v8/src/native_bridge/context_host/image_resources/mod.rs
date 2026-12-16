@@ -82,6 +82,18 @@ impl ImageResponseDescriptor {
         self
     }
 
+    /// The image is the committed navigation response. Use the new document's
+    /// security origin, which can be opaque even for an HTTP URL.
+    pub(crate) fn with_document_canvas_readback(
+        mut self,
+        url: &url::Url,
+        document_origin: url::Origin,
+    ) -> Self {
+        self.readable_from_request_origin =
+            matches!(url.scheme(), "http" | "https") && url.origin() == document_origin;
+        self
+    }
+
     pub(crate) fn with_canvas_readback(
         mut self,
         request_url: &url::Url,

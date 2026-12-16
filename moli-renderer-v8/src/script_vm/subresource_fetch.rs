@@ -517,14 +517,15 @@ impl ScriptVm {
             return Err(anyhow!("image document has no image element"));
         };
         dom.set_attribute(image, "src", url.as_str());
+        let mut host = self._context_host.borrow_mut();
         let response = moli_image::probe_raster_image(&bytes).ok().map(|metadata| {
             let encoded = manager.from_frozen_bytes(bytes);
-            let descriptor = crate::native_bridge::ImageResponseDescriptor::raster(metadata);
+            let descriptor = crate::native_bridge::ImageResponseDescriptor::raster(metadata)
+                .with_document_canvas_readback(&url, host.document_security_origin(document));
             #[cfg(feature = "molio")]
             let descriptor = descriptor.with_download(&url, &[], &encoded);
             (descriptor, crate::resource::EncodedImage::uncached(encoded))
         });
-        let mut host = self._context_host.borrow_mut();
         let target = host
             .current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
             .ok_or_else(|| anyhow!("image document has no current owner"))?;
