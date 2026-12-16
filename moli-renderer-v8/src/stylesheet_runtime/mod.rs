@@ -57,6 +57,84 @@ pub(super) use owner_state::{StylesheetOwnerCspDisposition, StylesheetOwnerRunti
 pub(crate) use source_install::{InstallLinkedStylesheet, PreparedLinkedStylesheetResource};
 
 impl DocumentRuntime {
+    pub(super) fn begin_style_module_registration(&mut self, owner: DomHandle) -> bool {
+        self.dom_host.is_connected(owner)
+            && self
+                .dom_host
+                .node_mut(owner)
+                .and_then(|node| node.data_mut().as_element_mut())
+                .is_some_and(|element| element.begin_style_module_registration())
+    }
+
+    pub(crate) fn process_declarative_css_module(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        owner: DomHandle,
+    ) {
+        use crate::native_bridge::OwnerDispatchScope;
+
+        if !self.begin_style_module_registration(owner)
+            || self.stylesheet_owner_is_csp_blocked(owner)
+        {
+            return;
+        }
+        let Some(specifier) = self
+            .dom_host
+            .get_attribute(owner, "specifier")
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let Some(document) = self.dom_host.owner_document_handle(owner) else {
+            return;
+        };
+        // The source and its object URL belong to the style's document, even
+        // when a script in another Window performs the insertion.
+        let Some(context) =
+            native_bridge::node_owner_document_relevant_context(scope, host_ptr, owner)
+        else {
+            return;
+        };
+        let scope = &mut v8::ContextScope::new(scope, context);
+        // SAFETY: the parser or mutation callback keeps this host alive.
+        let host = unsafe { &mut *host_ptr };
+        let Some(dispatch) = host.owner_dispatch_scope_for_node(owner) else {
+            return;
+        };
+        let Some(storage) = host.storage_context_for_dispatch_scope(dispatch) else {
+            return;
+        };
+        let css = self.dom_host.dom().child_text_content(owner);
+        let Some(blob) =
+            crate::blob::build_blob_object(scope, css.as_bytes().to_vec(), "text/css".into())
+        else {
+            return;
+        };
+        let key = storage.storage_key().clone();
+        let Some(url) = crate::blob::create_object_url_for_object(scope, blob, key.clone()) else {
+            return;
+        };
+        let base = host.document_base_url_for_handle(document);
+        let registered = match dispatch {
+            OwnerDispatchScope::Top => self
+                .script_lifecycle
+                .scripts_mut()
+                .register_inline_module(&specifier, &url, &base),
+            OwnerDispatchScope::Child(child) => host
+                .current_child_document_import_map_mut(child, document)
+                .is_some_and(|map| map.register_inline_module(&specifier, &url, &base)),
+            OwnerDispatchScope::LightweightPopup(_) => false,
+        };
+        if !registered {
+            crate::blob::revoke_object_url(scope, &url, key);
+            return;
+        }
+        // Declarative shadow roots can adopt the sheet synchronously. A later
+        // static or dynamic import must expose that very same CSSStyleSheet.
+        native_bridge::element::css_module_sheet_for_url(scope, &url, &url, Some(&css));
+    }
+
     pub(crate) fn apply_default_style_pragma(
         &mut self,
         host: &mut PageScriptHost,
@@ -111,10 +189,7 @@ impl DocumentRuntime {
 pub(super) fn is_declarative_css_module_style_element(
     element: &crate::dom::native::Element,
 ) -> bool {
-    element.is_html_element("style")
-        && element
-            .attribute("type")
-            .is_some_and(|value| value.eq_ignore_ascii_case("module"))
+    element.is_declarative_css_module()
 }
 
 pub(super) fn is_inline_style_element(element: &crate::dom::native::Element) -> bool {

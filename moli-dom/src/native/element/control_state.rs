@@ -169,6 +169,7 @@ pub struct ElementControlState {
     indeterminate_override: Option<bool>,
     script: Option<Box<ScriptElementState>>,
     style_children_parsing: bool,
+    pub(super) style_is_module: Option<bool>,
     link_created_by_parser: bool,
     link_explicitly_enabled: bool,
     selection_revision: u64,

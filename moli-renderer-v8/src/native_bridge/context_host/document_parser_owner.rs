@@ -235,6 +235,16 @@ impl ParserMutationEffectConsumer for ContextDocumentParserOwner<'_, '_, '_> {
             runtime.apply_parser_default_style_pragmas(self.host, &effects);
             runtime.note_parser_meta_refresh_mutation(self.scope, host_ptr, &effects);
             runtime.apply_parser_style_policy(host_ptr, &effects);
+            let mut checked_inline_styles = Vec::new();
+            for change in effects.stylesheet_owners().changes() {
+                let owner = change.owner();
+                if runtime.dom_host().is_inline_style_sheet_owner(owner)
+                    && !checked_inline_styles.contains(&owner)
+                {
+                    checked_inline_styles.push(owner);
+                    runtime.process_declarative_css_module(self.scope, host_ptr, owner);
+                }
+            }
 
             // Admit the resource while this parser element is inserted/finished,
             // before a later meta can become policy for an earlier request.
