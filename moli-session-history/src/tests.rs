@@ -329,3 +329,75 @@ fn browser_position_includes_opaque_steps_and_push_uses_the_cursor() {
     assert!(SessionHistoryPosition::new(0, 0).is_none());
     assert!(SessionHistoryPosition::new(3, 3).is_none());
 }
+
+#[test]
+fn removing_child_history_prunes_descendant_steps_and_preserves_a_sibling() {
+    let mut history = JointSessionHistory::default();
+    let root = SessionHistoryContextId::ROOT;
+    let child = SessionHistoryContextId::allocate();
+    let grandchild = SessionHistoryContextId::allocate();
+    let sibling = SessionHistoryContextId::allocate();
+    history.attach(root, None, entry("top", "top"));
+    history.attach(child, Some(root), entry("child", "c"));
+    history.attach(grandchild, Some(child), entry("nested", "g"));
+    history.attach(sibling, Some(root), entry("sibling", "s"));
+    let initial = history.current_step();
+    history.push(grandchild, entry("nested2", "g"));
+    let nested = history.current_step();
+    history.push(sibling, entry("sibling2", "s"));
+    let retained = history.current_step();
+    history.push(child, entry("child2", "c"));
+    let last = history.current_step();
+    let stale = history.plan_traversal(initial).unwrap();
+
+    assert_eq!(
+        history.remove_child_history(child),
+        [
+            RemovedSessionHistoryStep {
+                index: 1,
+                step: nested,
+                predecessor: initial
+            },
+            RemovedSessionHistoryStep {
+                index: 3,
+                step: last,
+                predecessor: retained
+            },
+        ]
+    );
+    assert_eq!(history.current_step(), retained);
+    assert_eq!(
+        history.position(),
+        SessionHistoryPosition {
+            index: 1,
+            length: 2
+        }
+    );
+    assert_eq!(history.entry(child), None);
+    assert_eq!(history.entry(grandchild), None);
+    assert_eq!(history.entry(sibling), Some(&entry("sibling2", "s")));
+    assert_eq!(history.commit_traversal(&stale), None);
+    let plan = history.plan_traversal(initial).unwrap();
+    assert_eq!(history.commit_traversal(&plan), Some(-1));
+    assert_eq!(history.entry(sibling), Some(&entry("sibling", "s")));
+}
+
+#[test]
+fn removing_a_child_without_a_push_invalidates_only_affected_traversal_plans() {
+    let mut history = JointSessionHistory::default();
+    let root = SessionHistoryContextId::ROOT;
+    let child = SessionHistoryContextId::allocate();
+    history.attach(root, None, entry("a", "doc"));
+    let initial = history.current_step();
+    history.push(root, entry("b", "doc"));
+    history.attach(child, Some(root), entry("child", "child"));
+    let plan = history.plan_traversal(initial).unwrap();
+    assert!(history.remove_child_history(root).is_empty());
+    assert!(history.is_traversal_plan_current(&plan));
+    assert!(history.remove_child_history(child).is_empty());
+    assert_eq!(history.position().length, 2);
+    assert!(!history.is_traversal_plan_current(&plan));
+    let next = history.plan_traversal(initial).unwrap();
+    assert!(history.remove_child_history(child).is_empty());
+    assert!(history.is_traversal_plan_current(&next));
+}
