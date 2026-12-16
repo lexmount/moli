@@ -159,10 +159,6 @@ fn animated_string_getter<'s>(
     ) else {
         return;
     };
-    let Some(context) = args.this().get_creation_context(scope) else {
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
     svg_animated_string_attribute_getter(scope, args, rv, slot, attribute);
 }
 

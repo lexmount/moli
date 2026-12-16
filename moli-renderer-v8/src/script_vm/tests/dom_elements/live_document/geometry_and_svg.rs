@@ -3331,3 +3331,38 @@ fn svg_legacy_redraw_methods_convert_arguments_and_leave_the_dom_unchanged() {
         .unwrap();
     assert_eq!(value, "1|2|true");
 }
+
+#[test]
+fn borrowed_svg_string_getters_cache_in_the_element_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-svg-string-getters-cache-in-the-element-realm.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const cases = [
+              [caller.SVGElement.prototype, 'className', 'class'],
+              [caller.SVGAElement.prototype, 'target', 'target']
+            ];
+            for (const [proto, key, attr] of cases) {
+              const link = owner.document.createElementNS('http://www.w3.org/2000/svg', 'a');
+              link.setAttribute(attr, 'before');
+              const value = Object.getOwnPropertyDescriptor(proto, key).get.call(link);
+              if (!(value instanceof owner.SVGAnimatedString) || value !== link[key]) return false;
+              if (value.baseVal !== 'before') return false;
+              link.setAttribute(attr, 'updated');
+              if (value.baseVal !== 'updated') return false;
+              value.baseVal = 'after';
+              if (link.getAttribute(attr) !== 'after') return false;
+            }
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}

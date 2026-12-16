@@ -406,6 +406,10 @@ pub(super) fn svg_animated_string_attribute_getter<'s>(
         rv.set(value);
         return;
     }
+    let Some(context) = owner.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let value = build_svg_animated_string_for_attribute(scope, owner, attribute);
     set_private_value(scope, owner, slot, value.into());
     rv.set(value.into());
