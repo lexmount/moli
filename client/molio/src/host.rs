@@ -13,8 +13,9 @@ use std::{
 use anyhow::{Context as _, Result};
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask, RendererDocumentLifecycleIdentity,
-    RendererOwnerAction, RendererViewportEdit, RendererViewportEditor, RendererViewportNavigation,
-    RendererViewportPointerInput, RendererViewportWheelInput,
+    RendererOwnerAction, RendererViewportClipboard, RendererViewportClipboardResult,
+    RendererViewportClipboardShortcut, RendererViewportEdit, RendererViewportEditor,
+    RendererViewportNavigation, RendererViewportPointerInput, RendererViewportWheelInput,
     page::{
         BufferedViewportFrames, CompletedPageCommand, Page, PageInputExt, RendererAuxiliaryWindow,
         RendererDraggedFile, RendererPageWindowIdentity, RendererPopupActivationParts,
@@ -116,6 +117,8 @@ pub enum TabCommand {
         document: RendererDocumentLifecycleIdentity,
         key: KeyInput,
         action: ClipboardAction,
+        sequence: Option<u64>,
+        reply: Option<oneshot::Sender<Option<String>>>,
     },
     DropFiles {
         document: RendererDocumentLifecycleIdentity,
@@ -125,17 +128,7 @@ pub enum TabCommand {
     },
 }
 
-pub enum ClipboardAction {
-    Copy(oneshot::Sender<Option<String>>),
-    Cut {
-        reply: oneshot::Sender<Option<String>>,
-        sequence: Option<u64>,
-    },
-    Paste {
-        text: Option<String>,
-        sequence: Option<u64>,
-    },
-}
+pub(crate) use moli_core::RendererViewportClipboardAction as ClipboardAction;
 
 impl TabCommand {
     fn superseded_by(&self, next: &Self) -> bool {
@@ -871,62 +864,31 @@ async fn run_tab(
                         });
                         publish_editor_ack(&tab.state, sequence, editor)
                     }
-                    TabCommand::Clipboard { document, key, action } => {
-                        let allowed = if activity.focused && tab.state.borrow().document == Some(document) {
-                            page.dispatch_key_event_with_outcome_async(
-                                key.event, &key.key, &key.code, "", key.modifiers, key.repeat, false,
-                            ).await.map(|outcome| {
-                                if let Some(activation) = outcome.pending_download {
-                                    downloads.start(activation);
+                    TabCommand::Clipboard { document, key, action, sequence, reply }
+                        if activity.focused && tab.state.borrow().document == Some(document) => {
+                        let input = RendererViewportClipboard {
+                            document, action, sequence,
+                            shortcut: Some(RendererViewportClipboardShortcut {
+                                key: key.key, code: key.code, modifiers: key.modifiers, repeat: key.repeat,
+                            }),
+                        };
+                        match page.dispatch_viewport_clipboard(input).await {
+                            Ok(result) => {
+                                if let Some(download) = result.pending_download {
+                                    downloads.start(download);
                                 }
-                                outcome.handled
-                            })
-                        } else {
-                            Ok(false)
-                        };
-                        let sequence = match &action {
-                            ClipboardAction::Cut { sequence, .. }
-                            | ClipboardAction::Paste { sequence, .. } => *sequence,
-                            ClipboardAction::Copy(_) => None,
-                        };
-                        let result = match (allowed, action) {
-                            (Ok(true), ClipboardAction::Copy(reply)) => {
-                                page.copy_viewport_selection(document).await.map(|text| {
+                                if let (Some(reply), RendererViewportClipboardResult::Write(text)) =
+                                    (reply, result.result)
+                                {
                                     let _ = reply.send(text);
-                                })
+                                }
+                                publish_viewport_state(&mut capture, &tab.state, result.state, result.sequence);
+                                Ok(())
                             }
-                            (Ok(true), ClipboardAction::Cut { reply, sequence }) => {
-                                page.cut_viewport_selection_with_sequence(document, sequence).await.map(|text| {
-                                    let _ = reply.send(text);
-                                })
-                            }
-                            (Ok(true), ClipboardAction::Paste { text, sequence }) => {
-                                page.paste_viewport_text(document, text, sequence).await.map(|_| ())
-                            }
-                            (Ok(false), _) => match sequence {
-                                Some(sequence) => page.acknowledge_canceled_viewport_clipboard_edit(document, sequence).await,
-                                None => Ok(()),
+                            Err(error) => match sequence {
+                                Some(sequence) => publish_editor_ack(&tab.state, sequence, Err(error)),
+                                None => Err(error),
                             },
-                            (Err(error), _) => Err(error),
-                        };
-                        if let Some(sequence) = sequence {
-                            let editor = match result {
-                                Ok(()) => page.viewport_editor_state().await.map(|state| {
-                                    if state.document != document {
-                                        return None;
-                                    }
-                                    if let Some(capture) = &mut capture {
-                                        capture.last_editor_frame = state.sequence;
-                                    }
-                                    state.editor
-                                }),
-                                Err(error) => Err(error),
-                            };
-                            publish_editor_ack(&tab.state, sequence, editor)
-                        } else if result.is_ok() {
-                            refresh_editor(&mut page, &mut capture, &tab.state).await
-                        } else {
-                            result
                         }
                     }
                     TabCommand::DropFiles { document, position, paths, modifiers } if activity.visible => {
@@ -1035,25 +997,31 @@ async fn refresh_editor(
     capture: &mut Option<ViewportCapture>,
     state: &watch::Sender<TabState>,
 ) -> Result<()> {
-    let ViewportState {
-        document,
-        sequence,
-        editor,
-    } = page.viewport_editor_state().await?;
+    publish_viewport_state(capture, state, page.viewport_editor_state().await?, None);
+    Ok(())
+}
+
+fn publish_viewport_state(
+    capture: &mut Option<ViewportCapture>,
+    state: &watch::Sender<TabState>,
+    snapshot: ViewportState,
+    ack: Option<u64>,
+) {
     state.send_if_modified(|state| {
-        if state.document != Some(document) {
+        if state.document != Some(snapshot.document) {
             return false;
         }
         if let Some(capture) = capture {
-            capture.last_editor_frame = sequence;
+            capture.last_editor_frame = snapshot.sequence;
         }
-        if state.editor == editor {
+        if let Some(sequence) = ack {
+            state.editor_ack = Some(sequence);
+        } else if state.editor == snapshot.editor {
             return false;
         }
-        state.editor = editor;
+        state.editor = snapshot.editor;
         true
     });
-    Ok(())
 }
 
 async fn refresh_capture(
@@ -1928,7 +1896,9 @@ mod tests {
                         modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
                         repeat: false,
                     },
-                    action: ClipboardAction::Copy(reply),
+                    action: ClipboardAction::Copy,
+                    sequence: None,
+                    reply: Some(reply),
                 })
                 .map_err(|_| anyhow::anyhow!("dispatch copy shortcut"))?;
             let text = tokio::time::timeout(Duration::from_secs(5), result).await?;
@@ -2007,7 +1977,7 @@ mod tests {
             .clone();
             let mut input = MoliTextInputBridge::default();
             input.refresh(Some(document), editor, None);
-            let cut_sequence = input.cut().context("editor before cut")?;
+            let cut_sequence = input.clipboard(&ClipboardAction::Cut).context("editor before cut")?;
             let predicted = input.editor().context("predicted cut")?;
             assert_eq!(predicted.text, "AC", "{case}");
             assert_eq!(predicted.selection, 1..1, "{case}");
@@ -2031,10 +2001,9 @@ mod tests {
                         modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
                         repeat: false,
                     },
-                    action: ClipboardAction::Cut {
-                        reply,
-                        sequence: Some(cut_sequence),
-                    },
+                    action: ClipboardAction::Cut,
+                    sequence: Some(cut_sequence),
+                    reply: Some(reply),
                 },
                 TabCommand::Edit(edit),
             ] {
@@ -2063,9 +2032,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn copy_shortcut_keeps_the_next_edit_after_script_changes_the_editor() -> Result<()> {
+        for event in ["keydown", "copy"] {
+            check_clipboard_followed_by_typing(
+                ClipboardAction::Copy,
+                &format!(
+                    "editor.addEventListener('{event}',e=>{{
+                    e.preventDefault();
+                    queueMicrotask(()=>{{editor.value='ABCD';editor.setSelectionRange(2,3)}});
+                }});"
+                ),
+                "AB!D",
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn canceled_paste_keydown_keeps_the_next_edit() -> Result<()> {
-        check_paste_followed_by_typing(
-            Some("X"),
+        check_clipboard_followed_by_typing(
+            ClipboardAction::Paste(Some("X".into())),
             "editor.addEventListener('keydown',e=>e.preventDefault(),{once:true});
              editor.addEventListener('paste',()=>editor.value='unexpected');",
             "A!C",
@@ -2076,8 +2063,8 @@ mod tests {
     #[tokio::test]
     async fn empty_paste_listener_retargets_the_next_edit() -> Result<()> {
         for text in [Some(""), None] {
-            check_paste_followed_by_typing(
-                text,
+            check_clipboard_followed_by_typing(
+                ClipboardAction::Paste(text.map(str::to_owned)),
                 "editor.addEventListener('paste',e=>{
                     e.preventDefault();
                     editor.value='ABCD';
@@ -2090,8 +2077,8 @@ mod tests {
         Ok(())
     }
 
-    async fn check_paste_followed_by_typing(
-        text: Option<&str>,
+    async fn check_clipboard_followed_by_typing(
+        action: ClipboardAction,
         handlers: &str,
         expected: &str,
     ) -> Result<()> {
@@ -2103,11 +2090,11 @@ mod tests {
         navigate(
             &tab,
             format!(
-                "data:text/html,<title>Cancel Paste</title><input id=editor value=ABC><script>
+                "data:text/html,<title>Clipboard barrier</title><input id=editor value=ABC><script>
                  editor.focus();editor.setSelectionRange(1,2);{handlers}</script>",
             ),
         )?;
-        let document = show_tab(&mut tab, "Cancel Paste", 1, [255; 4]).await?;
+        let document = show_tab(&mut tab, "Clipboard barrier", 1, [255; 4]).await?;
         let editor = tokio::time::timeout(
             Duration::from_secs(5),
             tab.state.wait_for(|state| {
@@ -2120,11 +2107,16 @@ mod tests {
         .await??
         .editor
         .clone()
-        .context("editor before paste shortcut")?;
+        .context("editor before clipboard shortcut")?;
         let mut input = MoliTextInputBridge::default();
         input.refresh(Some(document), Some(editor.clone()), None);
-        let sequence = input.paste(text).context("paste sequence")?;
-        if text.is_none_or(str::is_empty) {
+        let sequence = input.clipboard(&action).context("clipboard sequence")?;
+        let key = match &action {
+            ClipboardAction::Copy => "c",
+            ClipboardAction::Paste(_) => "v",
+            ClipboardAction::Cut => unreachable!(),
+        };
+        if !matches!(&action, ClipboardAction::Paste(Some(text)) if !text.is_empty()) {
             assert_eq!(input.editor(), Some(&editor));
         }
         let edit = input
@@ -2141,15 +2133,14 @@ mod tests {
                 key: KeyInput {
                     text: None,
                     event: "keydown",
-                    key: "v".into(),
-                    code: "KeyV".into(),
+                    key: key.into(),
+                    code: format!("Key{}", key.to_uppercase()),
                     modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
                     repeat: false,
                 },
-                action: ClipboardAction::Paste {
-                    text: text.map(str::to_owned),
-                    sequence: Some(sequence),
-                },
+                action,
+                sequence: Some(sequence),
+                reply: None,
             },
             TabCommand::Edit(edit),
         ] {
@@ -2165,7 +2156,7 @@ mod tests {
         assert_eq!(
             state.editor.as_ref().context("editor after typing")?.text,
             expected,
-            "clipboard text {text:?}"
+            "shortcut {key}, {handlers}"
         );
         Ok(())
     }

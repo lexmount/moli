@@ -3,8 +3,7 @@ mod editor;
 mod history;
 pub(crate) use history::ControlHistory;
 
-use self::clipboard::{ClipboardEvent, dispatch_clipboard_event};
-use std::ops::{ControlFlow, Range};
+use std::ops::Range;
 
 use moli_webapi::events::subclasses::construct_native_composition_event;
 
@@ -211,34 +210,7 @@ impl ViewportEditing {
                     self.composition = existing;
                     return false;
                 }
-                if let ControlFlow::Break(text) =
-                    dispatch_clipboard_event(scope, host_ptr, target, ClipboardEvent::Cut)
-                {
-                    let _ = reply.send(text);
-                    true
-                } else {
-                    // A versioned cut must never delete a range changed by a listener.
-                    let host = unsafe { &*host_ptr };
-                    if active_target(host) != Some(target)
-                        || read_editor(scope, host, target)
-                            .is_none_or(|live| live.revision(host) != revision)
-                    {
-                        return false;
-                    }
-                    let applied = !editor.password
-                        && !editor.selection.is_empty()
-                        && replace_range(
-                            scope,
-                            host_ptr,
-                            &editor,
-                            revision,
-                            &editor.selection,
-                            "",
-                            TextEditInputType::DeleteByCut,
-                        );
-                    let _ = reply.send(applied.then(|| text_at(&editor.text, &editor.selection)));
-                    applied
-                }
+                clipboard::cut_versioned_selection(scope, host_ptr, &editor, revision, reply)
             }
             RendererViewportEditAction::Paste { text } => {
                 let document = clipboard_document(unsafe { &*host_ptr });

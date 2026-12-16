@@ -372,7 +372,9 @@ pub use runtime::{
 };
 #[cfg(feature = "molio")]
 pub use runtime::{
-    RendererPageNavigationState, RendererViewportCursor, RendererViewportCursorKind,
+    RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
+    RendererViewportClipboardReply, RendererViewportClipboardResult,
+    RendererViewportClipboardShortcut, RendererViewportCursor, RendererViewportCursorKind,
     RendererViewportEdit, RendererViewportEditAction, RendererViewportEditReply,
     RendererViewportEditor, RendererViewportFrame, RendererViewportNavigation,
     RendererViewportPointerInput, RendererViewportState, RendererViewportSubscription,

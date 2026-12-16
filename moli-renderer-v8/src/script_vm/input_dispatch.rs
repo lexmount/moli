@@ -874,46 +874,33 @@ impl ScriptVm {
         })
     }
 
-    pub(crate) fn copy_or_cut_viewport_selection(
+    pub(crate) fn dispatch_viewport_clipboard(
         &mut self,
         editing: &mut ViewportEditing,
-        cut: bool,
+        action: Option<crate::runtime::RendererViewportClipboardAction>,
         sequence: Option<u64>,
-    ) -> Result<Option<String>> {
-        self.with_viewport_clipboard_edit(editing, sequence, |scope, host, editing| {
-            viewport_edit::copy_or_cut_viewport_selection(scope, host, editing, cut)
-        })
-    }
-
-    pub(crate) fn paste_viewport_text(
-        &mut self,
-        editing: &mut ViewportEditing,
-        text: Option<&str>,
-        sequence: Option<u64>,
-    ) -> Result<bool> {
-        self.with_viewport_clipboard_edit(editing, sequence, |scope, host, editing| {
-            editing.paste_from_clipboard(scope, host, text)
-        })
-    }
-
-    pub(crate) fn complete_canceled_clipboard_edit(
-        &mut self,
-        editing: &mut ViewportEditing,
-        sequence: u64,
-    ) -> Result<()> {
-        self.with_viewport_clipboard_edit(editing, Some(sequence), |_, _, _| ())
-    }
-
-    fn with_viewport_clipboard_edit<T>(
-        &mut self,
-        editing: &mut ViewportEditing,
-        sequence: Option<u64>,
-        dispatch: impl FnOnce(&mut v8::PinScope<'_, '_>, *mut PageScriptHost, &mut ViewportEditing) -> T,
-    ) -> Result<T> {
+    ) -> Result<crate::runtime::RendererViewportClipboardResult> {
+        use crate::runtime::{
+            RendererViewportClipboardAction as Action, RendererViewportClipboardResult as Outcome,
+        };
         let result = self.with_native_callback_scope(|scope, host| {
             let document =
                 sequence.and_then(|_| viewport_edit::clipboard_document(unsafe { &*host }));
-            Ok((dispatch(scope, host, editing), document))
+            let outcome = match action {
+                Some(action @ (Action::Copy | Action::Cut)) => {
+                    Outcome::Write(viewport_edit::copy_or_cut_viewport_selection(
+                        scope,
+                        host,
+                        editing,
+                        matches!(action, Action::Cut),
+                    ))
+                }
+                Some(Action::Paste(text)) => {
+                    Outcome::Paste(editing.paste_from_clipboard(scope, host, text.as_deref()))
+                }
+                None => Outcome::Canceled,
+            };
+            Ok((outcome, document))
         });
         let (outcome, document) = self.finish_input_event_dispatch_turn(result)?;
         // The next queued edit depends on the live editor even when this edit was canceled.

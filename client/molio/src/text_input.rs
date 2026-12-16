@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use moli_core::{
-    RendererDocumentLifecycleIdentity, RendererViewportEdit, RendererViewportEditAction,
-    RendererViewportEditor,
+    RendererDocumentLifecycleIdentity, RendererViewportClipboardAction as ClipboardAction,
+    RendererViewportEdit, RendererViewportEditAction, RendererViewportEditor,
 };
 
 use crate::address::{utf8_range, utf16_range};
@@ -51,21 +51,17 @@ impl MoliTextInputBridge {
         text_for_range(&editor.text, editor.text_start, range, actual)
     }
 
-    pub fn cut(&mut self) -> Option<u64> {
+    /// Every shortcut can change the editor through keydown or clipboard
+    /// listeners. Only predict default actions that replace text.
+    pub fn clipboard(&mut self, action: &ClipboardAction) -> Option<u64> {
         self.document?;
         let editor = self.editor.as_mut()?;
         let (sequence, _) = self.edits.reserve();
-        predict_cut(editor);
-        Some(sequence)
-    }
-
-    pub fn paste(&mut self, text: Option<&str>) -> Option<u64> {
-        self.document?;
-        let editor = self.editor.as_mut()?;
-        // Even an empty paste can change the editor in keydown or paste
-        // listeners. Chain the next edit to the renderer's actual result.
-        let (sequence, _) = self.edits.reserve();
-        predict_paste(editor, text.unwrap_or_default());
+        match action {
+            ClipboardAction::Copy | ClipboardAction::Paste(None) => {}
+            ClipboardAction::Cut => predict_cut(editor),
+            ClipboardAction::Paste(Some(text)) => predict_paste(editor, text),
+        }
         Some(sequence)
     }
 

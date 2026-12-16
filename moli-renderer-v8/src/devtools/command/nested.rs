@@ -96,10 +96,7 @@ impl RendererPageCommand {
             | Self::TraverseViewportHistory(..)
             | Self::ReadViewportEditor
             | Self::ReadViewportSelection(..)
-            | Self::CopyViewportSelection(..)
-            | Self::CutViewportSelection { .. }
-            | Self::PasteViewportText { .. }
-            | Self::CompleteCanceledClipboardEdit { .. }
+            | Self::DispatchViewportClipboard(..)
             | Self::ApplyViewportEdit(..)
             | Self::DropViewportFiles { .. }
             | Self::WakeViewportFrames => OwnerOnly,

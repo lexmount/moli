@@ -15,7 +15,9 @@ use crate::native_bridge::LayoutPublicationRequest;
 mod types;
 
 pub use self::types::{
-    RendererPageNavigationState, RendererViewportCursor, RendererViewportCursorKind,
+    RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
+    RendererViewportClipboardReply, RendererViewportClipboardResult,
+    RendererViewportClipboardShortcut, RendererViewportCursor, RendererViewportCursorKind,
     RendererViewportEdit, RendererViewportEditAction, RendererViewportEditReply,
     RendererViewportEditor, RendererViewportFrame, RendererViewportNavigation,
     RendererViewportPointerInput, RendererViewportState, RendererViewportWheelInput,
@@ -366,65 +368,59 @@ impl PageVm {
         self.vm_mut().viewport_selected_text()
     }
 
-    pub(super) fn copy_or_cut_viewport_selection(
+    pub(super) fn dispatch_viewport_clipboard(
         &mut self,
-        document: RendererDocumentLifecycleIdentity,
-        cut: bool,
-        sequence: Option<u64>,
-    ) -> anyhow::Result<Option<String>> {
-        if document != self.document_lifecycle.identity()
-            || !self.document_settings.document_activity.focused
-        {
-            return Ok(None);
-        }
-        let mut transient_editing = Default::default();
-        let editing = self
-            .viewport_frames
-            .active
-            .as_mut()
-            .map_or(&mut transient_editing, |state| &mut state.editing);
-        let Some(vm) = self.vm.as_mut() else {
-            return Ok(None);
+        input: RendererViewportClipboard,
+    ) -> anyhow::Result<RendererViewportClipboardReply> {
+        let current = |page: &Self| {
+            page.document_lifecycle.identity() == input.document
+                && page.document_settings.document_activity.focused
+                && page.vm.is_some()
         };
-        let text = vm.copy_or_cut_viewport_selection(editing, cut, sequence)?;
-        self.wake_viewport_frames();
-        Ok(text)
-    }
-
-    pub(super) fn paste_viewport_text(
-        &mut self,
-        document: RendererDocumentLifecycleIdentity,
-        text: Option<&str>,
-        sequence: Option<u64>,
-    ) -> anyhow::Result<bool> {
-        if document != self.document_lifecycle.identity()
-            || !self.document_settings.document_activity.focused
-        {
-            return Ok(false);
+        // Finish the normal keydown checkpoint before resolving the live
+        // clipboard target. A listener can redirect focus or cancel the action.
+        let mut allowed = current(self);
+        let mut pending_download = None;
+        if allowed && let Some(key) = input.shortcut {
+            let outcome = self.dispatch_key_event(
+                "keydown",
+                &key.key,
+                &key.code,
+                "",
+                key.modifiers,
+                key.repeat,
+                false,
+                0,
+            )?;
+            allowed = outcome.handled;
+            pending_download = outcome.pending_download;
         }
-        let (Some(state), Some(vm)) = (self.viewport_frames.active.as_mut(), self.vm.as_mut())
-        else {
-            return Ok(false);
-        };
-        let applied = vm.paste_viewport_text(&mut state.editing, text, sequence)?;
-        self.wake_viewport_frames();
-        Ok(applied)
-    }
-
-    pub(super) fn complete_canceled_clipboard_edit(
-        &mut self,
-        document: RendererDocumentLifecycleIdentity,
-        sequence: u64,
-    ) -> anyhow::Result<()> {
-        if document == self.document_lifecycle.identity()
-            && self.document_settings.document_activity.focused
-            && let (Some(state), Some(vm)) =
-                (self.viewport_frames.active.as_mut(), self.vm.as_mut())
+        let mut result = RendererViewportClipboardResult::Canceled;
+        if current(self)
+            && let Some(vm) = self.vm.as_mut()
         {
-            vm.complete_canceled_clipboard_edit(&mut state.editing, sequence)?;
+            // Document selection can be copied without a frame subscription.
+            let mut transient = Default::default();
+            let editing = match self.viewport_frames.active.as_mut() {
+                Some(state) => &mut state.editing,
+                None => {
+                    allowed &= !matches!(input.action, RendererViewportClipboardAction::Paste(_));
+                    &mut transient
+                }
+            };
+            result = vm.dispatch_viewport_clipboard(
+                editing,
+                allowed.then_some(input.action),
+                input.sequence,
+            )?;
             self.wake_viewport_frames();
         }
-        Ok(())
+        Ok(RendererViewportClipboardReply {
+            result,
+            sequence: input.sequence,
+            state: self.read_viewport_state(),
+            pending_download,
+        })
     }
 
     pub(super) fn drop_viewport_files(

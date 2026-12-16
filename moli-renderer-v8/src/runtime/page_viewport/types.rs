@@ -54,6 +54,40 @@ pub struct RendererViewportEdit {
     pub action: RendererViewportEditAction,
 }
 
+/// One native clipboard action, including its optional keydown and edit barrier.
+pub struct RendererViewportClipboard {
+    pub document: RendererDocumentLifecycleIdentity,
+    pub action: RendererViewportClipboardAction,
+    pub shortcut: Option<RendererViewportClipboardShortcut>,
+    pub sequence: Option<u64>,
+}
+
+pub enum RendererViewportClipboardAction {
+    Copy,
+    Cut,
+    Paste(Option<String>),
+}
+
+pub struct RendererViewportClipboardShortcut {
+    pub key: String,
+    pub code: String,
+    pub modifiers: u8,
+    pub repeat: bool,
+}
+
+pub enum RendererViewportClipboardResult {
+    Canceled,
+    Write(Option<String>),
+    Paste(bool),
+}
+
+pub struct RendererViewportClipboardReply {
+    pub result: RendererViewportClipboardResult,
+    pub sequence: Option<u64>,
+    pub state: RendererViewportState,
+    pub pending_download: Option<crate::runtime::RendererPendingDownloadActivation>,
+}
+
 pub enum RendererViewportEditAction {
     Compose {
         range: Option<Range<usize>>,
@@ -64,9 +98,13 @@ pub enum RendererViewportEditAction {
         range: Option<Range<usize>>,
         text: String,
     },
+    /// Versioned edit. Reject a changed selection after cut listeners and
+    /// return the default text only on successful deletion. System shortcuts
+    /// use RendererViewportClipboard and follow the live selection instead.
     Cut {
         reply: tokio::sync::oneshot::Sender<Option<String>>,
     },
+    /// Versioned paste requires the original target and editor revision.
     Paste {
         text: String,
     },

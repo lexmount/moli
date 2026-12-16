@@ -730,10 +730,9 @@ impl MoliSurface {
                 self.key("keydown", &event.keystroke, event.is_held, None);
                 return;
             };
-            let action = if shortcut == "v" {
+            let (action, reply) = if shortcut == "v" {
                 let text = cx.read_from_clipboard().and_then(|item| item.text());
-                let sequence = self.text_input.paste(text.as_deref());
-                ClipboardAction::Paste { text, sequence }
+                (ClipboardAction::Paste(text), None)
             } else {
                 let (reply, text) = oneshot::channel();
                 cx.spawn_in(window, async move |_, cx| {
@@ -743,19 +742,20 @@ impl MoliSurface {
                     }
                 })
                 .detach();
-                if shortcut == "x" {
-                    ClipboardAction::Cut {
-                        reply,
-                        sequence: self.text_input.cut(),
-                    }
+                let action = if shortcut == "x" {
+                    ClipboardAction::Cut
                 } else {
-                    ClipboardAction::Copy(reply)
-                }
+                    ClipboardAction::Copy
+                };
+                (action, Some(reply))
             };
+            let sequence = self.text_input.clipboard(&action);
             self.send(TabCommand::Clipboard {
                 document,
                 key: viewport_key_input("keydown", &event.keystroke, event.is_held, None),
                 action,
+                sequence,
+                reply,
             });
             cx.stop_propagation();
             window.prevent_default();
@@ -1174,6 +1174,11 @@ mod tests {
     }
 
     #[test]
+    fn copy_during_preedit_keeps_escape_routed_to_cancel() -> anyhow::Result<()> {
+        check_preedit_shortcut("c")
+    }
+
+    #[test]
     fn empty_paste_during_preedit_keeps_escape_routed_to_cancel() -> anyhow::Result<()> {
         check_preedit_shortcut("v")
     }
@@ -1219,17 +1224,16 @@ mod tests {
         let mut commands = std::iter::from_fn(|| received.try_recv().ok());
         let sequence = commands.find_map(|command| match command {
             TabCommand::Clipboard {
-                action: ClipboardAction::Cut { sequence, .. },
-                ..
-            } if key == "x" => sequence,
-            TabCommand::Clipboard {
-                action:
-                    ClipboardAction::Paste {
-                        text: None,
-                        sequence,
-                    },
-                ..
-            } if key == "v" => sequence,
+                action, sequence, ..
+            } => {
+                assert!(matches!(
+                    (key, action),
+                    ("c", ClipboardAction::Copy)
+                        | ("x", ClipboardAction::Cut)
+                        | ("v", ClipboardAction::Paste(None))
+                ));
+                sequence
+            }
             _ => None,
         });
         assert!(sequence.is_some());
