@@ -185,6 +185,95 @@ fn image_menu_uses_the_loaded_srcset_url_in_a_gbk_document() -> Result<()> {
 }
 
 #[test]
+fn save_image_uses_the_image_cache_or_repeats_the_image_request() -> Result<()> {
+    use axum::{Router, http::HeaderMap, response::Html, routing::get};
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(32, 24, image::Rgb([17, 81, 148]))
+        .write_to(&mut png, image::ImageFormat::Png)?;
+    let expected = png.into_inner();
+    let (sent, received) = std::sync::mpsc::channel();
+    let mut app = Router::new().route(
+        "/",
+        get(async || {
+            Html(
+                r#"
+        <body style="margin:0" onload="document.title='Ready'">
+        <style>img{display:block;width:120px;height:60px}</style>
+        <img src="/photo.png" referrerpolicy="no-referrer">
+        <img crossorigin="anonymous" src="/cors.png">
+        <img src="/cached.png">
+    "#,
+            )
+        }),
+    );
+    for name in ["photo.png", "cors.png", "cached.png"] {
+        let sent = sent.clone();
+        let bytes = expected.clone();
+        app = app.route(
+            &format!("/{name}"),
+            get(move |headers: HeaderMap| {
+                let image = headers
+                    .get("sec-fetch-dest")
+                    .is_some_and(|dest| dest == "image");
+                let _ = sent.send((name, headers));
+                let cache = if name == "cached.png" {
+                    "max-age=3600"
+                } else {
+                    "no-store"
+                };
+                let (mime, body) = if image {
+                    ("image/png", bytes.clone())
+                } else {
+                    ("text/html", b"<title>Preview</title>".to_vec())
+                };
+                async move { ([("Content-Type", mime), ("Cache-Control", cache)], body) }
+            }),
+        );
+    }
+    let server = runtime.spawn(async move { axum::serve(listener, app).await });
+    let directory = tempfile::tempdir()?;
+    let (browser, mut cx) = open_url(origin, Some(directory.path()))?;
+    for (name, y) in [("photo.png", 30.), ("cors.png", 90.), ("cached.png", 150.)] {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(40.), px(y));
+        open_menu(&browser, &mut cx, position)?;
+        let save = cx.debug_bounds("context-item-1").unwrap().center();
+        cx.simulate_click(save, Default::default());
+        let path = directory.path().join(name);
+        wait_for_browser(&browser, &mut cx, "image download did not finish", |_| {
+            path.exists()
+        })?;
+        assert_eq!(std::fs::read(path)?, expected, "{name}");
+    }
+    let requests: Vec<_> = received.try_iter().collect();
+    for (name, mode, count) in [
+        ("photo.png", "no-cors", 2),
+        ("cors.png", "cors", 2),
+        ("cached.png", "no-cors", 1),
+    ] {
+        let hits: Vec<_> = requests.iter().filter(|(path, _)| *path == name).collect();
+        assert_eq!(hits.len(), count, "{name}");
+        if name == "photo.png" {
+            assert!(hits[1].1.get("referer").is_none());
+        }
+        for (_, headers) in hits {
+            assert_eq!(headers["sec-fetch-dest"], "image");
+            assert_eq!(headers["sec-fetch-mode"], mode);
+            assert!(headers["accept"].to_str()?.contains("image/"));
+        }
+    }
+    server.abort();
+    Ok(())
+}
+
+#[test]
 fn page_menu_fits_at_the_edge_and_skips_disabled_commands() -> Result<()> {
     let (browser, mut cx) = page(
         "<title>Ready</title><body style='height:100vh' onclick='document.title=\"clicked\"'>",
@@ -781,6 +870,7 @@ fn page_supplied_urls_are_not_treated_as_address_bar_input() {
         let mut menu = ContextMenu::new(1, Point::default());
         menu.resource(
             &RendererViewportMenuResource {
+                image_request: None,
                 url: url::Url::parse(address).unwrap(),
                 suggested_filename: None,
                 initiator: None,
