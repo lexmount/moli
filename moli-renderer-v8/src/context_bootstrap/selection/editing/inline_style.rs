@@ -662,9 +662,24 @@ impl<'a> InlineStyleChange<'a> {
     }
 
     fn matches_declaration(self, value: &str) -> bool {
-        value == self.declaration()
+        if value == self.declaration()
             || self.property() == TEXT_DECORATION
                 && value == format!("{TEXT_DECORATION_LINE}: {};", self.css_value())
+        {
+            return true;
+        }
+        // A neighboring color span can use a different spelling of the same
+        // color. Never extend unrelated styles or a context-dependent color.
+        let Self::Value(EditingInlineProperty::Color, color) = self else {
+            return false;
+        };
+        let block = moli_css_parse::parse_declaration_block(value);
+        block.len() == 1
+            && !block.property_priority("color")
+            && block.property_value("color").is_some_and(|specified| {
+                moli_css_parse::parse_absolute_css_color(&specified)
+                    .is_some_and(|parsed| parsed.to_css_string() == *color.css_value)
+            })
     }
 
     fn matches(self, observation: &mut StyleObservation<'_>, node: DomHandle) -> bool {
@@ -1740,7 +1755,9 @@ impl InlineStyleEdit<'_, '_, '_> {
                     // of an <s> alias even when it specifies a different line.
                     (self.change.specified(self.runtime(), node) || self.is_strike_alias(node))
                         && boundary_at_ancestor_edge(self.dom(), point, node).is_none()
-                        && (self.change.script_position().is_some() || !self.matches(node))
+                        && (self.change.script_position().is_some()
+                            || !self.matches(node)
+                            || self.should_split_color_run(node))
                         // When the parent supplies the requested size, restore
                         // the old size on the unselected runs after both cuts.
                         && !(matches!(self.change, InlineStyleChange::Value(EditingInlineProperty::FontSize, _))
@@ -1784,6 +1801,39 @@ impl InlineStyleEdit<'_, '_, '_> {
                 return Some(true);
             }
         }
+    }
+
+    // When a selection crosses into a run in the other styling mode, isolate
+    // its selected text so it can join the new wrapper. Leave an inherited
+    // color surrounding the entire selection in place.
+    fn should_split_color_run(&self, node: DomHandle) -> bool {
+        if !matches!(
+            self.change,
+            InlineStyleChange::Value(EditingInlineProperty::Color, _)
+        ) {
+            return false;
+        }
+        let Some(element) = self.dom().element(node) else {
+            return false;
+        };
+        if element.attributes().len() != 1 {
+            return false;
+        }
+        let other_mode = if self.change.legacy_tag(self.css) == Some("font") {
+            element.is_html_element("span")
+                && element
+                    .attribute_ns("", "style")
+                    .is_some_and(|style| self.change.matches_declaration(style))
+        } else {
+            element.is_html_element("font") && element.has_attribute("color")
+        };
+        other_mode
+            && self.subtree_is_editable(node)
+            && self.bounds().is_some_and(|bounds| {
+                bounds
+                    .iter()
+                    .any(|point| !self.dom().dom().contains(node, point.container))
+            })
     }
 
     fn can_split_font_ancestor(&self, node: DomHandle) -> bool {

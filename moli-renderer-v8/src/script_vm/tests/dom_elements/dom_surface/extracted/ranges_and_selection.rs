@@ -7223,6 +7223,63 @@ fn exec_command_background_reuses_ancestor_color_without_repainting_other_text()
 }
 
 #[test]
+fn exec_command_forecolor_joins_compatible_runs_across_selection_boundaries() {
+    let mut vm = new_parsed_test_vm(
+        "https://forecolor-runs.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r##"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  function apply(left, right, css, expected) {
+    editor.innerHTML = left + right;
+    const original = editor.innerHTML;
+    const first = editor.firstChild, last = editor.lastChild;
+    selection.setBaseAndExtent(last.firstChild, 1, first.firstChild, 2);
+    const range = selection.getRangeAt(0);
+    document.execCommand("styleWithCSS", false, String(css));
+    if (!document.execCommand("foreColor", false, "blue") ||
+        selection.getRangeAt(0) !== range || selection.direction !== "backward" ||
+        selection.toString() !== "ob" || document.queryCommandIndeterm("foreColor") ||
+        document.queryCommandValue("foreColor") !== "rgb(0, 0, 255)" ||
+        !expected(first, last)) {
+      failures.push([css, original, editor.innerHTML, selection.toString()]);
+      return;
+    }
+    const after = editor.innerHTML;
+    if (!document.execCommand("undo") || editor.innerHTML !== original ||
+        !document.execCommand("redo") || editor.innerHTML !== after || selection.toString() !== "ob")
+      failures.push(["history", original, editor.innerHTML]);
+  }
+  const brown = '<span style="color:brown">foo</span>';
+  const blue = '<span style="color:#0000ff">bar</span>';
+  apply(brown, blue, true, (first, last) =>
+    editor.children.length === 2 && editor.lastChild === last && last.textContent === "obar");
+  apply('<span style="color: blue">foo</span>', '<span style="color:red">bar</span>', true,
+    first => editor.children.length === 2 && editor.firstChild === first && first.textContent === "foob");
+  apply(brown, blue, false, () =>
+    editor.innerHTML === '<span style="color:brown">fo</span><font color="#0000ff">ob</font><span style="color:#0000ff">ar</span>');
+  apply(brown, '<font color="blue">bar</font>', true, () =>
+    editor.children.length === 3 && editor.children[1].localName === "span" &&
+    editor.children[1].textContent === "ob" && editor.lastChild.outerHTML === '<font color="blue">ar</font>');
+  for (const attrs of ['id="keep" style="color:blue"', 'style="color:blue!important"',
+                       'style="color:blue;font-style:italic"', 'style="color:var(--ink, blue)"']) {
+    apply(brown, '<span ' + attrs + '>bar</span>', true, (first, last) =>
+      editor.lastChild === last && last.textContent === "bar" && editor.children[1].textContent === "o");
+  }
+  return JSON.stringify(failures);
+})()
+"##,
+        )
+        .expect("foreColor should format only the selected text across color boundaries");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_combines_legacy_font_attributes_and_reuses_inherited_color() {
     let mut vm = new_parsed_test_vm(
         "https://inline-font-editing.test/",
