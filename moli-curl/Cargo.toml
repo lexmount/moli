@@ -12,7 +12,7 @@ name = "host_resolve"
 harness = false
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23.1"
 anyhow = "1.0.100"
 cidr = "0.3.2"
 crossbeam-channel = "0.5.15"

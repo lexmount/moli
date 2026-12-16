@@ -1,0 +1,11 @@
+[package]
+license.workspace = true
+name = "moli-base64"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.23.1"
+
+[lints]
+workspace = true

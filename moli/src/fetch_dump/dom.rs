@@ -1,5 +1,4 @@
 use anyhow::Result;
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use moli_core::page::{
     Page, RendererContentStripOptions, RendererHtmlSerializeOptions, RendererMarkdownOptions,
     SubresourceResponseWaitCriteria,
@@ -73,7 +72,7 @@ pub(super) fn render_raw_json_payload(
     // representation instead of changing the schema based on UTF-8 validity.
     payload.insert(
         "body_base64".to_owned(),
-        Value::String(BASE64_STANDARD.encode(body)),
+        Value::String(moli_base64::encode(body)),
     );
     Ok(serde_json::to_string_pretty(&Value::Object(payload))?)
 }

@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use moli_protocol::automation::{
     AutomationResult, DevToolsBrowserContextId, DevToolsError, DevToolsErrorKind,
     DevToolsNetworkDataBytesType, DevToolsScriptResult, RuntimeConsoleEvent,
@@ -302,7 +301,7 @@ fn bidi_result_payload_from_devtools_result(result: AutomationResult) -> Value {
             "defaultValue": result.default_prompt,
         }),
         AutomationResult::CaptureScreenshot(result) => json!({
-            "data": BASE64_STANDARD.encode(result.bytes.as_ref()),
+            "data": moli_base64::encode(result.bytes.as_ref()),
         }),
     }
 }

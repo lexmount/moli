@@ -1,6 +1,5 @@
 use anyhow::Result;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::{Value, json};
 
 use super::{CapturedRequestBody, CapturedResponseBody, collectors::CollectedNetworkDataBody};
@@ -94,7 +93,7 @@ fn no_such_network_data() -> DevToolsError {
 fn encode_cdp_body(bytes: Vec<u8>) -> (String, bool) {
     match String::from_utf8(bytes) {
         Ok(body) => (body, false),
-        Err(error) => (BASE64_STANDARD.encode(error.into_bytes()), true),
+        Err(error) => (moli_base64::encode(error.into_bytes()), true),
     }
 }
 
@@ -106,7 +105,7 @@ fn network_data_result(bytes: Vec<u8>) -> DevToolsNetworkDataResult {
         },
         Err(error) => DevToolsNetworkDataResult {
             bytes_type: DevToolsNetworkDataBytesType::Base64,
-            value: BASE64_STANDARD.encode(error.into_bytes()),
+            value: moli_base64::encode(error.into_bytes()),
         },
     }
 }

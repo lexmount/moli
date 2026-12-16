@@ -17,7 +17,7 @@ media-ext = ["moli-core/media-ext"]
 [dependencies]
 anyhow = "1.0.100"
 axum = { version = "0.8.6", features = ["ws"] }
-base64 = "0.22.1"
+moli-base64 = { path = "../moli-base64" }
 cidr = "0.3.2"
 clap = { version = "4.5.39", features = ["derive", "env"] }
 moli-cookie-cache = { path = "../moli-cookie-cache" }
@@ -48,6 +48,7 @@ tikv-jemalloc-sys = { version = "0.7.1", optional = true, default-features = fal
 tikv-jemallocator = { version = "0.7.0", optional = true, default-features = false, features = ["override_allocator_on_supported_platforms"] }
 
 [dev-dependencies]
+base64 = "0.23.1"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
 futures-util = "0.3.31"
 lopdf = { version = "0.45.0", default-features = false }

@@ -6,7 +6,7 @@ edition = "2024"
 description = "Renderer-neutral WebCrypto algorithms, keys, and JWK validation for Moli"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23.1"
 ed448-goldilocks = { version = "=0.14.0-pre.15", default-features = false, features = ["alloc", "signing"] }
 moli-crypto = { path = "../moli-crypto" }
 openssl = { version = "0.10.80", features = ["aws-lc"] }

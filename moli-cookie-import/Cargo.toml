@@ -6,7 +6,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.100"
-base64 = "0.22.1"
+base64 = "0.23.1"
 moli-browser-profile = { path = "../moli-browser-profile" }
 moli-cookie-cache = { path = "../moli-cookie-cache" }
 moli-cookie-db = { path = "../moli-cookie-db" }
