@@ -1421,7 +1421,6 @@ css/css-typed-om/the-stylepropertymap/properties/background-position.html
 css/css-typed-om/the-stylepropertymap/properties/border-image-outset.html
 css/css-typed-om/the-stylepropertymap/properties/border-image-slice.html
 css/css-typed-om/the-stylepropertymap/properties/border-image-width.html
-css/css-typed-om/the-stylepropertymap/properties/break.html
 css/css-typed-om/the-stylepropertymap/properties/clip-path.html
 css/css-typed-om/the-stylepropertymap/properties/column-count.html
 css/css-typed-om/the-stylepropertymap/properties/column-height.html
