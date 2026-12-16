@@ -24,6 +24,10 @@ impl RendererPreparedNetworkResourceLoad {
         }
     }
 
+    pub fn disk_pool(&self) -> Option<moli_disk_pool::DiskPool> {
+        self.request_client.disk_pool()
+    }
+
     pub async fn execute(self) -> RendererNetworkResourceLoadOutcome {
         self.execute_with_cancel(FetchCancelHandle::new()).await
     }
