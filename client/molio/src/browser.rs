@@ -63,6 +63,12 @@ struct Tab {
 }
 
 impl Tab {
+    fn send(&self, command: TabCommand) {
+        if let Some(connection) = &self.connection {
+            let _ = connection.commands.send(command);
+        }
+    }
+
     fn title(&self) -> String {
         if self.connection.is_none() {
             return "Downloads".to_owned();
@@ -239,8 +245,8 @@ impl BrowserWindow {
     }
 
     fn send(&self, command: TabCommand) {
-        if let Some(connection) = self.current().and_then(|tab| tab.connection.as_ref()) {
-            let _ = connection.commands.send(command);
+        if let Some(tab) = self.current() {
+            tab.send(command);
         }
     }
 
