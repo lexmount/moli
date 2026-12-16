@@ -11,6 +11,7 @@ use crate::conn::{
 use crate::domains::command_output::CommandOutputPlan;
 
 pub(crate) struct PreparedPdfOutput {
+    pool: Option<moli_disk_pool::DiskPool>,
     owner: RuntimePageScope,
     bytes: Vec<u8>,
     transfer_mode: DevToolsPrintToPdfTransferMode,
@@ -53,6 +54,7 @@ impl PreparedPdfOutput {
             }
         };
         Ok(Self {
+            pool: conn.body_disk_pool(scope.target_id()),
             owner: scope,
             bytes,
             transfer_mode,
@@ -64,6 +66,7 @@ impl PreparedPdfOutput {
         driver: &mut ProtocolWorkflowDriver,
     ) -> Result<CommandOutputPlan> {
         let Self {
+            pool,
             owner,
             bytes,
             transfer_mode,
@@ -74,7 +77,7 @@ impl PreparedPdfOutput {
                     PdfOutput::Base64(BASE64_STANDARD.encode(bytes))
                 }
                 DevToolsPrintToPdfTransferMode::ReturnAsStream => {
-                    PdfOutput::Stream(CapturedBody::from_bytes_spooled(bytes))
+                    PdfOutput::Stream(CapturedBody::from_bytes_spooled_in(bytes, pool))
                 }
             })
         })

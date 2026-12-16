@@ -1280,6 +1280,7 @@ impl PausedDocumentTransfer {
         };
         let (body, buffered_body) = match *body {
             DocumentBodySource::StreamingRaw {
+                disk_pool,
                 requested_url,
                 request_method,
                 request_headers,
@@ -1296,7 +1297,7 @@ impl PausedDocumentTransfer {
                         response,
                         network_observation_journal,
                         body_progress_source,
-                        captured_body: CapturedBodyWriter::default(),
+                        captured_body: CapturedBodyWriter::with_disk_pool(disk_pool),
                         unread_body: Vec::new(),
                         offset: 0,
                         finished: false,
@@ -1366,6 +1367,7 @@ pub enum DocumentBodySource {
         network_observation_journal: NetworkObservationJournal,
     },
     StreamingRaw {
+        disk_pool: Option<moli_disk_pool::DiskPool>,
         requested_url: Url,
         request_method: String,
         request_headers: moli_fetch::RequestHeaders,
@@ -1580,6 +1582,7 @@ impl DocumentBodySource {
                 }
             }
             Self::StreamingRaw {
+                disk_pool,
                 requested_url,
                 request_method,
                 request_headers,
@@ -1588,7 +1591,7 @@ impl DocumentBodySource {
                 body_progress_source,
             } => {
                 let preserved_head = response.head();
-                let (head, body) = match capture_streaming_raw_response(response).await {
+                let (head, body) = match capture_streaming_raw_response(response, disk_pool).await {
                     Ok(captured) => captured,
                     Err(error) => {
                         let error = error.context(StreamingDocumentBodyCaptureFailed);
@@ -1655,9 +1658,10 @@ impl DocumentBodySource {
 
 async fn capture_streaming_raw_response(
     mut response: StreamingRawResponse,
+    disk_pool: Option<moli_disk_pool::DiskPool>,
 ) -> Result<(ResponseHead, CapturedBody)> {
     let head = response.head();
-    let mut body = CapturedBodyWriter::default();
+    let mut body = CapturedBodyWriter::with_disk_pool(disk_pool);
     while let Some(chunk) = response.next_chunk().await {
         body.append_async(chunk)
             .await

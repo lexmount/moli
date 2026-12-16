@@ -574,7 +574,10 @@ impl CompletedTrace {
         self.interrupted_start_response.take()
     }
 
-    pub(crate) fn into_output(self) -> Result<CompletedTraceOutput, serde_json::Error> {
+    pub(crate) fn into_output(
+        self,
+        pool: Option<moli_disk_pool::DiskPool>,
+    ) -> Result<CompletedTraceOutput, serde_json::Error> {
         match self.transfer_mode {
             TraceTransferMode::ReportEvents => Ok(CompletedTraceOutput::ReportEvents {
                 chunks: report_event_chunks(self.events),
@@ -589,7 +592,7 @@ impl CompletedTrace {
                     },
                 }))?;
                 Ok(CompletedTraceOutput::ReturnAsStream {
-                    body: CapturedBody::from_bytes_spooled(bytes),
+                    body: CapturedBody::from_bytes_spooled_in(bytes, pool),
                     data_loss_occurred: self.data_loss_occurred,
                 })
             }

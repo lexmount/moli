@@ -8,6 +8,7 @@ use moli_browser_profile::{
     BrowserProfile, COOKIE_DATABASE_RELATIVE_PATH, LOCAL_STORAGE_DATABASE_RELATIVE_PATH,
 };
 use moli_cookie_jar::{CookieSource, SharedBrowserCookieStore, StoredCookie};
+use moli_disk_pool::DiskPool;
 use moli_renderer_v8::{
     RendererServiceWorkerStorage, ServiceWorkerResourceStore, SharedIndexedDbManager,
     downgrade_indexed_db_manager,
@@ -40,11 +41,12 @@ pub struct StoragePartitionState {
     storage_bucket_store: SharedStorageBucketStore,
     service_worker_resource_store: ServiceWorkerResourceStore,
     http_cache: moli_fetch::HttpCacheStore,
-    profile: Option<Arc<BrowserProfile>>,
+    disk_pool: Option<DiskPool>,
     sqlite_runtime: parking_lot::Mutex<Option<moli_sqlite::Runtime>>,
     // Drop after storage handles: temporary disk backing has partition scope,
     // while an explicit profile keeps its files after the partition closes.
     temporary_directory: tempfile::TempDir,
+    profile: Option<Arc<BrowserProfile>>,
 }
 
 #[derive(Clone)]
@@ -94,19 +96,48 @@ impl fmt::Debug for StoragePartitionState {
 
 impl StoragePartitionState {
     pub fn open(profile_dir: Option<&Path>) -> Result<Self> {
-        let runtime = moli_sqlite::Runtime::new()?;
         let profile = profile_dir.map(BrowserProfile::open).transpose()?;
-        Self::from_profile(profile.map(Arc::new), runtime)
+        let directory = Self::create_temporary_directory(profile_dir)?;
+        Self::initialize(profile.map(Arc::new), directory)
     }
 
-    fn from_profile(
+    /// Give a private browsing context its own disposable databases and pool
+    /// on the same filesystem, without opening the default profile a second time.
+    pub fn new_ephemeral_partition(&self) -> Result<Self> {
+        let parent = self
+            .temporary_directory
+            .path()
+            .parent()
+            .context("missing parent of partition directory")?;
+        Self::initialize(None, Self::create_temporary_directory(Some(parent))?)
+    }
+
+    fn create_temporary_directory(parent: Option<&Path>) -> Result<tempfile::TempDir> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("moli-storage-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        match parent {
+            Some(parent) => builder.tempdir_in(parent),
+            None => builder.tempdir(),
+        }
+        .context("failed to create temporary browser storage directory")
+    }
+
+    fn initialize(
         profile: Option<Arc<BrowserProfile>>,
-        sqlite_runtime: moli_sqlite::Runtime,
+        temporary_directory: tempfile::TempDir,
     ) -> Result<Self> {
-        let temporary_directory = tempfile::Builder::new()
-            .prefix("moli-storage-")
-            .tempdir()
-            .context("failed to create temporary browser storage directory")?;
+        let sqlite_runtime = moli_sqlite::Runtime::new()?;
+        let disk_pool = DiskPool::new_in(temporary_directory.path(), None);
+        let disk_pool = if profile.is_some() {
+            Some(disk_pool.context("failed to create profile disk pool")?)
+        } else {
+            disk_pool.ok()
+        };
         let (root, lifetime) = match &profile {
             Some(profile) => (
                 profile.default_partition().partition_root(),
@@ -242,6 +273,7 @@ impl StoragePartitionState {
             storage_bucket_store,
             service_worker_resource_store,
             http_cache: moli_fetch::HttpCacheStore::new(http_cache_root),
+            disk_pool,
             profile,
             sqlite_runtime: parking_lot::Mutex::new(Some(sqlite_runtime)),
             temporary_directory,
@@ -258,6 +290,11 @@ impl StoragePartitionState {
 
     pub(crate) fn cookie_store(&self) -> SharedBrowserCookieStore {
         self.cookie_store.clone()
+    }
+
+    /// Anonymous backing shared by resource runtimes and body captures in this partition.
+    pub fn disk_pool(&self) -> Option<DiskPool> {
+        self.disk_pool.clone()
     }
 
     pub(crate) fn web_storage_store(&self) -> SharedWebStorageStore {
@@ -697,6 +734,38 @@ mod tests {
     }
 
     #[test]
+    fn profile_scratch_is_private_to_each_partition_and_removed_on_close() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let sentinel = profile.path().join("moli-storage-keep");
+        fs::create_dir(&sentinel)?;
+        let partition = StoragePartitionState::open(Some(profile.path()))?;
+        let private = partition.new_ephemeral_partition()?;
+        let first = partition.temporary_directory.path().to_owned();
+        let second = private.temporary_directory.path().to_owned();
+        assert_eq!(first.parent(), Some(profile.path()));
+        assert_eq!(second.parent(), Some(profile.path()));
+        assert_ne!(first, second);
+        assert!(private.http_cache_directory().starts_with(&second));
+        assert_eq!(
+            private.persistence(),
+            StoragePartitionPersistence::Ephemeral
+        );
+        assert!(private.disk_pool().is_some());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(first.metadata()?.permissions().mode() & 0o077, 0);
+        }
+        drop(private);
+        assert!(!second.exists());
+        assert!(first.is_dir());
+        drop(partition);
+        assert!(!first.exists());
+        assert!(sentinel.is_dir());
+        Ok(())
+    }
+
+    #[test]
     fn profile_partition_owns_lock_and_default_paths() -> Result<()> {
         let profile_dir = TempProfileDir::new("profile-backed");
         let paths = BrowserProfilePaths::new(&profile_dir.path);
@@ -823,7 +892,9 @@ mod tests {
                     .with_extension("sqlite-wal")
                     .is_file()
             );
-            assert!(!session_database.starts_with(&profile_dir.path));
+            let paths = BrowserProfilePaths::new(&profile_dir.path);
+            assert!(session_database.starts_with(&paths.root));
+            assert!(!session_database.starts_with(&paths.partition_root));
             session_database
         };
         assert!(!session_database.exists());

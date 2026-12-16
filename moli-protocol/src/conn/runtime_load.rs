@@ -873,6 +873,7 @@ async fn first_nonempty_response_body_chunk(
 
 fn spawn_streaming_body_capture(
     mut response: StreamingRawResponse,
+    mut body: CapturedBodyWriter,
     initial_chunk: Option<Vec<u8>>,
     body_tx: mpsc::Sender<Vec<u8>>,
     completion_tx: oneshot::Sender<Result<()>>,
@@ -883,7 +884,6 @@ fn spawn_streaming_body_capture(
         // transport-backed capture did before sharing errors with both owners.
         let mut renderer_body_tx = Some(body_tx);
         let result = async {
-            let mut body = CapturedBodyWriter::default();
             if let Some(chunk) = initial_chunk {
                 let chunk = body
                     .append_async(chunk)
@@ -1758,8 +1758,14 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
                 (producer.clone(), head)
             });
     let streaming_body = StreamingMainDocumentCapture::default();
+    let pool = load_inputs
+        .renderer_runtime
+        .current_browser_resource_runtime()
+        .ok()
+        .and_then(|runtime| runtime.disk_pool());
     let body_capture_task = spawn_streaming_body_capture(
         response,
+        CapturedBodyWriter::with_disk_pool(pool),
         initial_body_chunk,
         body_tx,
         completion_tx,
@@ -3883,6 +3889,7 @@ mod tests {
             let streaming_body = super::StreamingMainDocumentCapture::default();
             let task = super::spawn_streaming_body_capture(
                 response,
+                super::CapturedBodyWriter::with_disk_pool(None),
                 None,
                 body_tx,
                 completion_tx,

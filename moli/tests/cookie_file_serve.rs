@@ -68,7 +68,11 @@ fn spawn_serving_child(cookie_file: &std::path::Path) -> ServingChild {
 }
 
 fn spawn_serving_child_with_args(args: &[&OsStr]) -> ServingChild {
-    let child = Command::new(env!("CARGO_BIN_EXE_moli"))
+    spawn_serving_command(Command::new(env!("CARGO_BIN_EXE_moli")), args)
+}
+
+fn spawn_serving_command(mut command: Command, args: &[&OsStr]) -> ServingChild {
+    let child = command
         .args([
             "serve",
             "--host",
@@ -349,6 +353,56 @@ fn seed_profile_cookie(path: &std::path::Path) {
     let cookies = moli_cookie_cache::read_cookie_file(SEED_COOKIE.as_bytes()).unwrap();
     assert_eq!(partition.import_cookies(cookies).unwrap(), 1);
     partition.shutdown().expect("persist seed profile");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_serve_opens_a_private_context_without_system_temp() {
+    let profile = unique_temp_file("serve-profile");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_moli"));
+    command.env("TMPDIR", profile.join("missing"));
+    let mut serving =
+        spawn_serving_command(command, &[OsStr::new("--profile-dir"), profile.as_os_str()]);
+    let mut socket = connect_browser((std::net::Ipv4Addr::LOCALHOST, serving.port).into()).await;
+    let _session = attached_page_session(&mut socket, 1).await;
+    let reply = send_cdp_command(
+        &mut socket,
+        3,
+        "Target.createBrowserContext",
+        None,
+        json!({}),
+    )
+    .await;
+    let id = reply["result"]["browserContextId"]
+        .as_str()
+        .expect("private browser context");
+    let page = send_cdp_command(
+        &mut socket,
+        4,
+        "Target.createTarget",
+        None,
+        json!({
+            "url": "about:blank", "browserContextId": id
+        }),
+    )
+    .await;
+    assert!(page["result"]["targetId"].is_string(), "{page}");
+    assert!(
+        close_browser_and_wait_exit(&mut socket, &mut serving)
+            .await
+            .success()
+    );
+    assert!(!profile.join("missing").exists());
+    for entry in std::fs::read_dir(&profile).unwrap() {
+        assert!(
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("moli-storage-")
+        );
+    }
+    std::fs::remove_dir_all(profile).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

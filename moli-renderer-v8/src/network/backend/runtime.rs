@@ -164,6 +164,14 @@ impl BrowserResourceRuntimeOwner {
         config: &FetchConfig,
         cookie_store: SharedBrowserCookieStore,
     ) -> BrowserResourceRuntimeOwnerRegistration {
+        Self::with_disk_pool(config, cookie_store, DiskPool::new(None).ok())
+    }
+
+    pub fn with_disk_pool(
+        config: &FetchConfig,
+        cookie_store: SharedBrowserCookieStore,
+        disk_pool: Option<DiskPool>,
+    ) -> BrowserResourceRuntimeOwnerRegistration {
         // A browser-scoped resource executor keeps Send loading futures moving
         // when a renderer or Worker synchronously waits. Its sole lifetime owner
         // stays here, outside all cloneable request/Document handles.
@@ -181,7 +189,6 @@ impl BrowserResourceRuntimeOwner {
         let runtime_id = NEXT_BROWSER_RESOURCE_RUNTIME_ID
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
-        let disk_pool = DiskPool::new(None).ok();
         let parkable_image_schedule_notify = Arc::new(tokio::sync::Notify::new());
         let schedule_notify = Arc::clone(&parkable_image_schedule_notify);
         let parkable_images = ParkableImageManager::new_with_schedule_wakeup(

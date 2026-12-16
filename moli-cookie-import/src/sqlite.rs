@@ -17,9 +17,9 @@ pub(crate) struct SqliteSnapshot {
 impl SqliteSnapshot {
     /// Copy a database and its WAL companions. The source files must stay
     /// stable during copying; this is not an online-backup transaction.
-    pub fn open(source: &Path, label: &str) -> Result<Self> {
-        let directory =
-            tempfile::tempdir().with_context(|| format!("failed to create {label} snapshot"))?;
+    pub fn open(source: &Path, destination: &Path, label: &str) -> Result<Self> {
+        let directory = crate::snapshot_directory(destination)
+            .with_context(|| format!("failed to create {label} snapshot"))?;
         let database = directory.path().join("database.sqlite");
         fs::copy(source, &database)
             .with_context(|| format!("failed to snapshot {label} `{}`", source.display()))?;
@@ -116,7 +116,7 @@ mod tests {
                 Ok((path, bytes))
             })
             .collect::<std::io::Result<Vec<_>>>()?;
-        let snapshot = SqliteSnapshot::open(&source, "test database")?;
+        let snapshot = SqliteSnapshot::open(&source, directory.path(), "test database")?;
         let value: String =
             snapshot
                 .connection

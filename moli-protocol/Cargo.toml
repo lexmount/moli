@@ -19,6 +19,7 @@ bytes = "1"
 indexmap = "2.14.2"
 moli-bounded-buffer = { path = "../moli-bounded-buffer" }
 moli-core = { path = "../moli-core", features = ["devtools"] }
+moli-disk-pool = { path = "../moli-disk-pool" }
 moli-file-api = { path = "../moli-file-api" }
 moli-header-field = { path = "../moli-header-field" }
 moli-page-types = { path = "../moli-types/moli-page-types" }
@@ -58,7 +59,6 @@ http = "1"
 
 [dev-dependencies]
 moli-web-storage = { path = "../moli-web-storage", features = ["test-support"] }
-moli-disk-pool = { path = "../moli-disk-pool" }
 moli-indexeddb = { path = "../moli-indexeddb" }
 moli-paint = { path = "../moli-paint" }
 moli-layout = { path = "../moli-layout" }

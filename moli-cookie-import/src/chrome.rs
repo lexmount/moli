@@ -13,7 +13,6 @@ use moli_cookie_jar::{
 use moli_crypto::derive_pbkdf2_hmac_sha1;
 use moli_crypto::{aes_128_cbc_pkcs7_decrypt, aes_256_gcm_decrypt, sha256_digest};
 use rusqlite::Connection;
-use tempfile::TempDir;
 use time::OffsetDateTime;
 
 use crate::{ChromeCryptoKey, sqlite::SqliteSnapshot, storage::LocalStorage};
@@ -22,6 +21,7 @@ pub(super) const CHROME_EPOCH_OFFSET_MICROS: i64 = 11_644_473_600_000_000;
 
 pub(crate) fn import_cookies(
     profile: &Path,
+    destination: &Path,
     key_source: &ChromeCryptoKey,
 ) -> Result<Vec<StoredCookie>> {
     let source = [profile.join("Network/Cookies"), profile.join("Cookies")]
@@ -33,7 +33,7 @@ pub(crate) fn import_cookies(
                 profile.display()
             )
         })?;
-    let snapshot = SqliteSnapshot::open(&source, "Chrome Cookies")?;
+    let snapshot = SqliteSnapshot::open(&source, destination, "Chrome Cookies")?;
     let connection = &snapshot.connection;
     let schema_version = connection
         .query_row("SELECT value FROM meta WHERE key = 'version'", [], |row| {
@@ -251,12 +251,19 @@ fn decrypt_cookie_value(
     String::from_utf8(plaintext.to_vec()).context("decrypted cookie value is not UTF-8")
 }
 
-pub(crate) fn read_local_storage(profile: &Path) -> Result<LocalStorage> {
+pub(crate) fn read_local_storage(profile: &Path, destination: &Path) -> Result<LocalStorage> {
     let source = profile.join("Local Storage/leveldb");
     if !source.is_dir() {
         return Ok(LocalStorage::new());
     }
-    let snapshot = TempDir::new().context("failed to create localStorage snapshot directory")?;
+    // A snapshot inside its own source would copy itself recursively.
+    if destination
+        .canonicalize()?
+        .starts_with(source.canonicalize()?)
+    {
+        anyhow::bail!("destination profile is inside the source localStorage directory");
+    }
+    let snapshot = crate::snapshot_directory(destination)?;
     copy_dir(&source, snapshot.path())?;
     let entries = moli_leveldb_parser::read_snapshot(snapshot.path())
         .context("failed to read Chrome localStorage LevelDB snapshot")?;
@@ -441,7 +448,7 @@ mod tests {
                 assert!(network.join("Cookies-wal").is_file());
             }
 
-            let cookies = import_cookies(profile.path(), &ChromeCryptoKey::System)?;
+            let cookies = import_cookies(profile.path(), profile.path(), &ChromeCryptoKey::System)?;
             assert_eq!(cookies.len(), 1);
             let cookie = &cookies[0];
             assert_eq!(cookie.name, "session");

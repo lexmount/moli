@@ -465,6 +465,7 @@ fn failing_streamed_document(
         completion_rx,
     );
     crate::conn::DocumentBodySource::StreamingRaw {
+        disk_pool: None,
         requested_url: navigation.requested_url.clone(),
         request_method: navigation.request_method.clone(),
         request_headers: navigation.request_headers.clone(),

@@ -56,9 +56,9 @@ mod tests {
 
     fn read_source(profile: &Path, chrome: bool) -> Result<Vec<StoredCookie>> {
         if chrome {
-            crate::chrome::import_cookies(profile, &crate::ChromeCryptoKey::System)
+            crate::chrome::import_cookies(profile, profile, &crate::ChromeCryptoKey::System)
         } else {
-            crate::firefox::import_cookies(profile)
+            crate::firefox::import_cookies(profile, profile)
         }
     }
 

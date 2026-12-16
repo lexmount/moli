@@ -49,6 +49,54 @@ fn browser_navigation_request(url: &str) -> Result<Request> {
 }
 
 #[test]
+#[cfg(unix)]
+fn browser_profile_pools_response_bodies_without_system_temp() -> Result<()> {
+    // Keep the invalid TMPDIR local to this test, even under a parallel harness.
+    const PROFILE: &str = "MOLI_TEST_RESPONSE_BODY_PROFILE";
+    let Some(root) = std::env::var_os(PROFILE) else {
+        let directory = tempfile::tempdir()?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .arg("--exact")
+            .arg("runtime::tests::browser_profile_pools_response_bodies_without_system_temp")
+            .env("TMPDIR", directory.path().join("missing"))
+            .env(PROFILE, directory.path())
+            .output()?;
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+        assert!(directory.path().join("moli-profile.lock").is_file());
+        assert!(!directory.path().read_dir()?.any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("moli-storage-")
+        }));
+        return Ok(());
+    };
+
+    assert!(tempfile::tempfile().is_err());
+    let mut config = AppConfig::default();
+    config.set_profile_dir(Some(root.into()));
+    let browser = Browser::new(config)?;
+    let client = browser.resource_request_client();
+    let mut writer =
+        moli_page_types::SubresourceResponseBodyWriter::with_disk_pool(client.disk_pool());
+    let bytes = vec![42; 4 * 1024 * 1024];
+    writer.append(&bytes);
+    let body = writer.finish();
+    assert_eq!(body.materialize_bytes()?, bytes);
+    assert!(body.renderer_transport_retained_memory_bytes() < 1024 * 1024);
+    let pool = browser
+        .partition
+        .disk_pool()
+        .context("missing partition disk pool")?;
+    assert_eq!(pool.diagnostics().disk_footprint_bytes, bytes.len() as u64);
+    Ok(())
+}
+
+#[test]
 fn browser_clone_keeps_shared_renderer_and_fetch_owners_live_after_source_drop() -> Result<()> {
     let browser = Browser::new(AppConfig::default())?;
     let expected_runtime_id = browser
