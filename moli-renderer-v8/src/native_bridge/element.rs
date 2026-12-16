@@ -1824,7 +1824,11 @@ fn aria_element_by_id_including_disconnected(
     let mut stack = vec![root];
     while let Some(candidate) = stack.pop() {
         if node_is_element(runtime, candidate)
-            && runtime.dom_host().get_attribute(candidate, "id").as_deref() == Some(id)
+            && runtime
+                .dom_host()
+                .get_attribute_ns(candidate, None, "id")
+                .as_deref()
+                == Some(id)
         {
             return Some(candidate);
         }
@@ -1838,7 +1842,9 @@ fn aria_element_reference_content_handles(
     owner: DomHandle,
     attribute: &str,
 ) -> Option<Vec<DomHandle>> {
-    let value = runtime.dom_host().get_attribute(owner, attribute)?;
+    let value = runtime
+        .dom_host()
+        .get_attribute_ns(owner, None, attribute)?;
     if aria_element_reference_is_singular(attribute) {
         return Some(
             aria_element_by_id_including_disconnected(runtime, owner, &value)
