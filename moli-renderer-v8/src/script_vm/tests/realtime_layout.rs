@@ -2204,6 +2204,119 @@ async fn realtime_scroll_reuses_layout_for_paint_only_hover_damage() {
         .await;
 }
 
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_table_hover_repaints_rows_and_links_while_scrolling() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0; height:2000px }
+                    table { border-spacing:0; width:300px }
+                    td { height:40px; padding:0 }
+                    tr:hover { background-color:lime }
+                    a { color:black; text-decoration:none; font:16px/40px monospace }
+                    a:hover { color:blue; text-decoration:underline }
+                    #shift a { display:block; transform:translateX(1px) }
+                    #shift a:hover { transform:translateX(20px) }
+                    #far a { text-underline-offset:60px }
+                    #collapsed { border:2px solid red }
+                    #collapsed:hover { border-color:blue }
+                    #resize:hover { height:80px }
+                </style><table>
+                    <tr id=first><td><a>first file</a></td></tr>
+                    <tr id=second><td><a>second file</a></td></tr>
+                    <tr id=shift><td><a>moving file</a></td></tr>
+                    <tr id=far><td><a>offset</a></td></tr>
+                    <tr id=resize><td>resize</td></tr>
+                </table><table style="border-collapse:collapse">
+                    <tr id=collapsed><td>collapsed borders</td></tr>
+                </table>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let document = host.borrow().document_handle();
+            let viewport = host.borrow().layout_viewport_for_document(document);
+            let session = crate::runtime::RendererScreencastPaintSession::default();
+            let paint = |vm: &mut StandaloneScriptVmHarness| {
+                vm.paint_current_screen_layout(
+                    Some(&session),
+                    viewport,
+                    moli_layout::PaintCaptureRequest::viewport(),
+                    moli_layout::LayoutFlushReason::RenderingOpportunity,
+                )
+                .unwrap()
+                .unwrap()
+            };
+            paint(&mut vm);
+            for (scroll, x, expected, needs_layout) in [
+                (0, 270., "first", false),
+                (40, 270., "second", false),
+                (40, 10., "second", false),
+                (0, 10., "first", false),
+                (0, 270., "first", false),
+                (80, 10., "shift", false),
+                (120, 10., "far", true),
+                (120, 270., "far", true),
+                (200, 270., "collapsed", true),
+                (160, 270., "resize", true),
+            ] {
+                let builds = vm.layout_pass_observability_for_test().1;
+                vm.eval(&format!("scrollTo(0,{scroll})")).unwrap();
+                let hit = vm.mouse_input_surface_hit(x, 20., "mousemove").unwrap();
+                assert!(
+                    host.borrow_mut().set_hovered_element_for_input(hit.target),
+                    "scroll={scroll} x={x}"
+                );
+                if expected == "second" && x == 10. {
+                    vm.eval("getComputedStyle(second.querySelector('a')).color")
+                        .unwrap();
+                    assert_eq!(
+                        host.borrow().observed_screen_style_damage_for_test(),
+                        style::servo::restyle_damage::ServoRestyleDamage::REPAINT,
+                    );
+                }
+                let snapshot = paint(&mut vm);
+                assert_eq!(
+                    vm.layout_pass_observability_for_test().1,
+                    builds + u64::from(needs_layout),
+                    "scroll={scroll} x={x}"
+                );
+                assert_eq!(
+                    vm.eval("document.querySelector('tr:hover').id").unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    vm.eval("!!document.querySelector('a:hover')").unwrap(),
+                    (x == 10.).to_string()
+                );
+                if expected == "shift" {
+                    assert_eq!(
+                        vm.eval("document.querySelector('#shift a').getBoundingClientRect().left")
+                            .unwrap(),
+                        "20"
+                    );
+                }
+                let fresh = host
+                    .borrow()
+                    .build_layout_pass_for_document(
+                        document,
+                        moli_layout::LayoutPassRequest::with_paint(
+                            viewport,
+                            moli_layout::LayoutFlushReason::Screenshot,
+                        ),
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    Some(&snapshot),
+                    fresh.paint_snapshot(),
+                    "scroll={scroll} x={x}"
+                );
+            }
+        })
+        .await;
+}
+
 #[test]
 fn realtime_zoomed_rtl_scroll_matches_a_fresh_layout_without_rebuilding() {
     let mut vm = realtime_vm(
