@@ -325,6 +325,42 @@ fn navigation_runtime_state_ignores_proto_pollution_slots() {
     );
 }
 #[test]
+fn hyperlink_target_lookup_ignores_foreign_attributes() {
+    let mut vm = new_storage_html_test_vm(
+        "https://hyperlink-target-lookup-ignores-foreign-attributes.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          for (const tag of ['a', 'area']) {
+            const events = [];
+            for (const name of ['foreign', 'actual']) {
+              const frame = document.createElement('iframe');
+              frame.name = tag + name;
+              document.body.append(frame);
+              frame.contentWindow.navigation.onnavigate = event => {
+                events.push(name);
+                event.preventDefault();
+              };
+            }
+            const link = document.createElement(tag);
+            link.href = '/next';
+            document.body.append(link);
+            link.setAttributeNS('urn:other', 'target', tag + 'foreign');
+            link.setAttributeNS(null, 'target', tag + 'actual');
+            link.click();
+            if (events.join() !== 'actual') return false;
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn targeted_anchor_click_dispatches_navigate_on_named_child_window() {
     let mut vm = new_storage_html_test_vm("https://targeted-child-navigate.test/page.html");
 
