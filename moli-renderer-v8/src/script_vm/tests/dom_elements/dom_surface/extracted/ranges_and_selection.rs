@@ -3492,6 +3492,100 @@ fn exec_command_delete_limits_block_styles_to_the_original_text_when_joining_inl
 }
 
 #[test]
+fn exec_command_forward_delete_retains_the_paragraph_in_the_following_list() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-to-list.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div"), selection = getSelection(), failures = [];
+  box.focus();
+  for (const tag of ["ol", "ul"]) {
+    for (const backward of [false, true]) {
+      const first = "<" + tag + "><li>one</li></" + tag + ">";
+      const rest = "<" + tag + ' class="keep"><li><p>word</p><p>two</p></li><li>three</li></' + tag + ">";
+      box.innerHTML = first + "<p>drop</p>" + rest;
+      const before = box.innerHTML;
+      const [previous, removed, list] = box.children;
+      const item = list.firstChild, paragraph = item.firstChild, text = paragraph.firstChild;
+      const other = document.createRange();
+      other.setStart(text, 1);
+      other.setEnd(text, 3);
+      if (backward) selection.setBaseAndExtent(text, 0, removed.firstChild, 0);
+      else selection.setBaseAndExtent(removed.firstChild, 0, text, 0);
+      const events = [];
+      box.oninput = e => events.push(e.inputType);
+      if (!document.execCommand("forwardDelete") || box.innerHTML !== first + rest ||
+          box.firstChild !== previous || previous.nextSibling !== list || removed.isConnected ||
+          list.firstChild !== item || item.firstChild !== paragraph || paragraph.firstChild !== text ||
+          !selection.isCollapsed || selection.anchorNode !== text || selection.anchorOffset !== 0 ||
+          other.startContainer !== text || other.toString() !== "or" || events.join() !== "deleteContentForward")
+        failures.push([tag, backward, "delete", box.innerHTML, events]);
+      if (!document.execCommand("undo") || box.innerHTML !== before || selection.toString() !== "drop" ||
+          selection.direction !== (backward ? "backward" : "forward") ||
+          !document.execCommand("redo") || box.innerHTML !== first + rest ||
+          !document.execCommand("insertText", false, "X") ||
+          box.innerHTML !== first + rest.replace("word", "Xword"))
+        failures.push([tag, backward, "history", box.innerHTML]);
+    }
+  }
+
+  for (const [command, left, right, contents, expected] of [
+    ["forwardDelete", 0, 1, "<p>word</p>", "<ol><li><p>ord</p></li></ol>"],
+    ["forwardDelete", 2, 0, "<p>word</p>", "<p>drword</p>"],
+    ["forwardDelete", 0, 4, "<p>word</p>", "<p><br></p>"],
+    ["forwardDelete", 0, 0, "word", "<p>word</p>"],
+    ["delete", 0, 0, "<p>word</p>", "<p>word</p>"],
+  ]) {
+    box.innerHTML = "<p>drop</p><ol><li>" + contents + "</li></ol>";
+    selection.setBaseAndExtent(box.firstChild.firstChild, left, (box.querySelector("li p") ||
+        box.querySelector("li")).firstChild, right);
+    if (!document.execCommand(command) || box.innerHTML !== expected)
+      failures.push([command, left, right, contents, box.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#).unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_forward_delete_keeps_the_caret_in_the_following_list_paragraph() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-key-to-list.test/",
+        "<!doctype html><div contenteditable><p>drop</p><ul><li><p>keep</p></li></ul></div>",
+    );
+    vm.eval(r#"
+        const box = document.querySelector("div"), selection = getSelection();
+        box.focus();
+        const from = box.firstChild.firstChild, list = box.lastChild, to = list.querySelector("p").firstChild;
+        selection.setBaseAndExtent(from, 0, to, 0);
+        const events = [];
+        box.onbeforeinput = event => {
+          const [range] = event.getTargetRanges();
+          events.push(range.startContainer === from && range.startOffset === 0 &&
+                      range.endContainer === to && range.endOffset === 0);
+        };
+        box.oninput = event => events.push(event.inputType);
+    "#).unwrap();
+    vm.dispatch_key_event("keydown", "Delete", "Delete", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+        box.firstChild === list && box.innerHTML === "<ul><li><p>keep</p></li></ul>" &&
+        selection.isCollapsed && selection.anchorNode === to && selection.anchorOffset === 0 &&
+        events.join() === "true,deleteContentForward"
+    "#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn exec_command_delete_joins_adjacent_lists_and_preserves_their_ranges() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-list-join.test/");
     let result = vm
