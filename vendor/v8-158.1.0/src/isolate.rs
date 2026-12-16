@@ -83,7 +83,7 @@ use std::sync::atomic::AtomicUsize;
 #[repr(C)]
 pub enum MicrotasksPolicy {
   Explicit = 0,
-  // Scoped = 1 (RAII) is omitted for now, doesn't quite map to idiomatic Rust.
+  Scoped = 1,
   Auto = 2,
 }
 
