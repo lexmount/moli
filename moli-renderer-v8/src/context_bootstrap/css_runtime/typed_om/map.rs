@@ -94,6 +94,10 @@ fn element_computed_style_map_callback<'s>(
         rv.set(map.into());
         return;
     }
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let Some(style) = window_host::build_computed_style_object(
         scope,
         host_ptr,
