@@ -74,6 +74,17 @@ impl MoliTextInputBridge {
         Some(sequence)
     }
 
+    // A menu starts from an exact renderer revision, independently of any
+    // pending IME edits. Let the reply update the bridge after validation.
+    pub fn menu_edit(
+        &mut self,
+        editor: crate::host::MenuEditor,
+        action: RendererViewportEditAction,
+    ) -> RendererViewportEdit {
+        self.edits
+            .submit_at(editor.document, editor.target, editor.revision, action)
+    }
+
     pub fn edit(&mut self, action: RendererViewportEditAction) -> Option<RendererViewportEdit> {
         let document = self.document?;
         let editor = self.editor.as_mut()?;

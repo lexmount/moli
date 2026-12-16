@@ -11,32 +11,17 @@ use super::{BrowserWindow, Popup, Tab, TabCommand, TabId};
 use crate::{
     address_target::search_url,
     devtools::Action,
-    host::PageFormat,
+    host::{MenuEditor, PageFormat},
     icons::{Icon, glyph},
     palette::Palette,
     surface::ContextMenuRequest,
     text_input::EditCommand,
 };
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy)]
 enum EditTarget {
-    Page {
-        document: RendererDocumentLifecycleIdentity,
-        target: u32,
-        revision: u64,
-    },
+    Page(MenuEditor),
     Address,
-}
-
-impl EditTarget {
-    fn page(state: &crate::host::TabState) -> Option<Self> {
-        let editor = state.editor.as_ref()?;
-        Some(Self::Page {
-            document: state.document?,
-            target: editor.target,
-            revision: editor.revision,
-        })
-    }
 }
 
 enum Command {
@@ -123,7 +108,7 @@ impl ContextMenu {
             ("Paste", "V", EditCommand::Paste, can_paste),
             ("Select all", "A", EditCommand::SelectAll, true),
         ] {
-            self.item(label, enabled.then(|| Command::Edit(target.clone(), edit)))
+            self.item(label, enabled.then(|| Command::Edit(target, edit)))
                 .shortcut = Some(shortcut(key));
         }
     }
@@ -240,7 +225,7 @@ impl BrowserWindow {
         let Some(tab) = self.current().filter(|tab| tab.state.error.is_none()) else {
             return;
         };
-        let target = &request.target;
+        let target = &request.menu.target;
         let mut menu = ContextMenu::new(tab.id, request.position);
         if let Some(link) = &target.link {
             menu.resource(link, false, target.allows_downloads);
@@ -248,21 +233,9 @@ impl BrowserWindow {
         if let Some(image) = &target.image {
             menu.resource(image, true, target.allows_downloads);
         }
-        if let Some(id) = target.editor_target {
-            // The pointer reply follows the editor refresh. Its watch notification
-            // may still be queued on the UI thread.
-            let Some(connection) = &tab.connection else {
-                return;
-            };
-            let state = connection.state.borrow();
-            let Some(editor) = state.editor.as_ref().filter(|editor| editor.target == id) else {
-                return;
-            };
-            let Some(target) = EditTarget::page(&state) else {
-                return;
-            };
+        if let Some(editor) = request.menu.editor {
             menu.separate();
-            menu.edit_items(target, !editor.password && editor.has_selection, cx);
+            menu.edit_items(EditTarget::Page(editor), editor.can_copy, cx);
         } else if let Some(text) = &target.selected_text {
             menu.separate();
             menu.item("Copy", Command::CopySelection(target.copy_target))
@@ -411,24 +384,10 @@ impl BrowserWindow {
                 self.send(TabCommand::SavePage { document, format })
             }
             Command::Search(text) => self.add_tab(Some(search_url(&text)), window, cx),
-            Command::Edit(expected @ EditTarget::Page { .. }, edit) => {
-                let Some(connection) = self.current().and_then(|tab| tab.connection.as_ref())
-                else {
-                    return;
-                };
-                let state = connection.state.borrow();
-                if EditTarget::page(&state) == Some(expected) {
-                    self.surface.update(cx, |surface, cx| {
-                        surface.update_editor(
-                            state.document,
-                            state.editor.clone(),
-                            state.editor_ack,
-                            window,
-                            cx,
-                        );
-                        surface.edit_command(edit, window, cx);
-                    });
-                }
+            Command::Edit(EditTarget::Page(editor), edit) => {
+                self.surface.update(cx, |surface, cx| {
+                    surface.edit_command(edit, editor, window, cx);
+                });
             }
             Command::Edit(EditTarget::Address, edit) => {
                 self.address

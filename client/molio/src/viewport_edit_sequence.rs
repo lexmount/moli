@@ -30,13 +30,26 @@ impl ViewportEditSequence {
         editor: &RendererViewportEditor,
         action: RendererViewportEditAction,
     ) -> RendererViewportEdit {
-        let (sequence, previous) = self.reserve();
+        let previous = self.pending;
+        let mut edit = self.submit_at(document, editor.target, editor.revision, action);
+        edit.previous = previous;
+        edit
+    }
+
+    pub(crate) fn submit_at(
+        &mut self,
+        document: RendererDocumentLifecycleIdentity,
+        target: u32,
+        revision: u64,
+        action: RendererViewportEditAction,
+    ) -> RendererViewportEdit {
+        let (sequence, _) = self.reserve();
         RendererViewportEdit {
             document,
-            target: editor.target,
-            revision: editor.revision,
+            target,
+            revision,
             sequence,
-            previous,
+            previous: None,
             action,
         }
     }
