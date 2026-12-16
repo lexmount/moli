@@ -539,6 +539,27 @@ fn text_control_keyboard_moves_by_grapheme_word_and_line() {
 }
 
 #[test]
+#[cfg(target_os = "windows")]
+fn text_control_word_extension_stops_before_a_line_break() {
+    use moli_input::InputModifiers as Modifiers;
+    run_page_vm_large_stack_async_test("text-control-word-newline", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = editor_page(&loader);
+        page.vm_mut()
+            .eval("area.value='foo\\nbar';area.focus();area.setSelectionRange(1,1)")
+            .unwrap();
+        key(
+            &mut page,
+            "ArrowRight",
+            Modifiers::CONTROL | Modifiers::SHIFT,
+        );
+        assert_eq!(selected_value(&mut page, "area"), "oo");
+        assert!(page.vm_mut().insert_text_into_active_control("X").unwrap());
+        assert_eq!(page.vm_mut().eval("area.value").unwrap(), "fX\nbar");
+    });
+}
+
+#[test]
 fn text_control_word_movement_stops_at_emoji_and_punctuation_runs() {
     use moli_input::InputModifiers as Modifiers;
     run_page_vm_large_stack_async_test("text-control-word-symbols", || async move {

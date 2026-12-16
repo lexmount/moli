@@ -14,6 +14,7 @@ mod boundary;
 mod cursor;
 mod drag_source;
 mod editing_host_selection;
+mod text_boundaries;
 mod text_control_selection;
 mod touch_tap;
 mod wheel;
