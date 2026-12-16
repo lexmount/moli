@@ -585,6 +585,7 @@ where
     /// Native track positions and names read by Taffy's out-of-flow pass.
     pub(crate) native_grid_details: HashMap<LayoutBoxId, DetailedLayoutInfo<Atom>>,
     pub(crate) source_mapping: HashMap<N, LayoutBoxId>,
+    pub(crate) image_box_changes: crate::ImageBoxChanges<N>,
     /// Password shadows share their mask offsets between selection and projection.
     pub(crate) password_offsets: HashMap<N, crate::form::PasswordOffsetMap>,
     /// Ordered contributions used by scrolling and print-link queries.
@@ -911,6 +912,7 @@ where
             grid_layout_outputs: HashMap::new(),
             native_grid_details: HashMap::new(),
             source_mapping: HashMap::new(),
+            image_box_changes: crate::ImageBoxChanges::new(true),
             password_offsets: HashMap::new(),
             display_contents_mapping: HashMap::new(),
             root,
@@ -1392,7 +1394,24 @@ where
         }
         let started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);
         self.numeric_tree = None;
-        self.boxes.retain(|id| live.contains_key(id));
+        self.source_mapping.retain(|_, id| live.contains_key(*id));
+        self.boxes.retain(|id, item| {
+            if live.contains_key(id) {
+                return true;
+            }
+            // A rebuilt principal can already have a different live ID.
+            if let Some(node) = item.source
+                && let Some(element) = item.element_semantics()
+                && !self.source_mapping.contains_key(&node)
+            {
+                if element.is_html_element("img") {
+                    self.image_box_changes.detached.push(node);
+                } else if element.replaced == Some(crate::LayoutReplacedKind::Svg) {
+                    self.image_box_changes.removed_svg_viewport = true;
+                }
+            }
+            false
+        });
         self.inline_static_positions
             .retain(|id, position| live.contains_key(*id) && live.contains_key(position.owner));
         self.inline_containing_edges
@@ -1422,7 +1441,6 @@ where
                     .is_some_and(|b| b.inline_layout.is_some())
             });
         }
-        self.source_mapping.retain(|_, id| live.contains_key(*id));
         self.display_contents_mapping.retain(|_, ids| {
             ids.retain(|id| live.contains_key(*id));
             !ids.is_empty()

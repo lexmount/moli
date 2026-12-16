@@ -277,6 +277,7 @@ pub struct FrozenLayoutTree<N> {
     /// Geometry for a split inline can span more than one physical box.
     /// Only those sources need an explicit order for their CSSOM fragments.
     pub(crate) split_inline_boxes: HashMap<N, Vec<LayoutOutputBoxId>>,
+    pub(crate) image_sources: Vec<N>,
     /// Source/box relationships for `display: contents` nodes, which own no
     /// principal box but can still nominate rendered descendants for scroll.
     pub scroll_proxy_links: Vec<(N, LayoutOutputBoxId)>,
@@ -659,6 +660,7 @@ where
         });
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
+            .saturating_add(allocation::<N>(self.image_sources.capacity()))
             .saturating_add(allocation::<LayoutFragment>(self.fragments.capacity()))
             .saturating_add(allocation::<LayoutScrollbarControls>(
                 self.scrollbar_controls.capacity(),
@@ -852,6 +854,7 @@ where
             inline_box_models,
             scrollbar_controls: Vec::new(),
             split_inline_boxes: HashMap::new(),
+            image_sources: Vec::new(),
             scroll_proxy_links,
             object_geometry: Vec::new(),
             published_svg_layouts: None,

@@ -105,9 +105,9 @@ impl<N> LayoutBoxes<N> {
         self.storage_revision
     }
 
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(LayoutBoxId) -> bool) {
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(LayoutBoxId, &LayoutBox<N>) -> bool) {
         let previous_len = self.entries.len();
-        self.entries.retain(|id, _| keep(id));
+        self.entries.retain(|id, item| keep(id, item));
         if self.entries.len() != previous_len {
             self.storage_revision += 1;
         }

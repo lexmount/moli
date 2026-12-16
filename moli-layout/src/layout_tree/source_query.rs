@@ -150,14 +150,10 @@ where
         self.source_view(source).principal_box()
     }
 
-    /// Each principal box source and the outer SVG viewport, if any,
-    /// that must be solved to determine its presence.
-    pub fn principal_box_sources(&self) -> impl Iterator<Item = (N, Option<N>)> + '_ {
-        self.css_layout_trees().flat_map(|(tree, root)| {
-            tree.boxes
-                .iter()
-                .filter_map(move |layout_box| Some((layout_box.principal_source?, root)))
-        })
+    /// HTML image principals and their outer SVG viewport, if any.
+    pub fn image_box_sources(&self) -> impl Iterator<Item = (N, Option<N>)> + '_ {
+        self.css_layout_trees()
+            .flat_map(|(tree, root)| tree.image_sources.iter().map(move |&source| (source, root)))
     }
 
     pub(super) fn local_principal_box_for_source(&self, source: N) -> Option<&FrozenLayoutBox<N>> {
