@@ -936,6 +936,13 @@ pub(super) fn build_svg_transform<'s>(
     )
     .bind(scope)
     .expect("SVGTransform declaration should bind");
+    // The matrix stays with this transform even when it moves between lists.
+    moli_webapi::svg_values::matrix::bind_svg_matrix_owner(
+        scope,
+        matrix,
+        object,
+        TRANSFORM_MATRIX_OWNER_HOOKS,
+    );
     store_rotation_center(scope, object, transform);
     object
 }
