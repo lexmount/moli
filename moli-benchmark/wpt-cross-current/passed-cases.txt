@@ -4004,6 +4004,7 @@ css/css-typed-om/the-stylepropertymap/properties/text-transform.html
 css/css-typed-om/the-stylepropertymap/properties/text-underline-offset.html
 css/css-typed-om/the-stylepropertymap/properties/text-underline-position.html
 css/css-typed-om/the-stylepropertymap/properties/top.html
+css/css-typed-om/the-stylepropertymap/properties/touch-action.html
 css/css-typed-om/the-stylepropertymap/properties/transform-box.html
 css/css-typed-om/the-stylepropertymap/properties/transform-interpolated.html
 css/css-typed-om/the-stylepropertymap/properties/transform.html
@@ -9535,6 +9536,7 @@ permissions/all-permissions.html
 permissions/midi-permission.html
 permissions/permissionsstatus-name.html
 png/trns-chunk.html
+pointerevents/compat/pointerevent_touch-action-verification.html
 pointerevents/inheritance.html
 pointerevents/parsing/touch-action-computed.html
 pointerevents/parsing/touch-action-invalid.html
@@ -9546,6 +9548,7 @@ pointerevents/pointerevent_root_computed_style.html
 pointerevents/pointerevent_root_hit_test.html
 pointerevents/pointerevent_tiltX_tiltY_to_azimuth_altitude.html
 pointerevents/pointerevent_touch-action-illegal.html
+pointerevents/pointerevent_touch-action-verification.html
 pointerlock/constructor.html
 pointerlock/pointerlock-requires-gesture.html
 preload/avoid-delaying-onload-link-modulepreload-exec.html
