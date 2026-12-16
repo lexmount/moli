@@ -17,7 +17,10 @@ use super::super::throw_dom_exception;
 use super::focus::is_disabled_form_control;
 use super::focus::{focus_element, is_focusable, update_focus};
 #[cfg(feature = "devtools")]
-use super::forms::{form_associated_form_owner, is_valid_submit_button, normalized_button_command};
+use super::forms::{
+    form_associated_form_owner, is_valid_submit_button, normalized_button_command,
+    popover_command_action,
+};
 use super::toggle_event::{construct_toggle_event_with_source, queue_element_toggle_event};
 use super::{
     PageScriptHost, dispatch_public_event, reflected_attribute, remove_reflected_attribute,
@@ -1029,11 +1032,7 @@ fn popover_light_dismiss_invoker_target(
             return None;
         }
         let command = normalized_button_command(reflected_attribute(runtime, handle, "command"));
-        return matches!(
-            command.as_str(),
-            "show-popover" | "hide-popover" | "toggle-popover"
-        )
-        .then_some(target);
+        return popover_command_action(&command).map(|_| target);
     }
     if form_owner.is_some() && is_valid_submit_button(runtime, handle) {
         return None;
