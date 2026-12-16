@@ -1220,26 +1220,31 @@ pub(in crate::native_bridge) fn button_command_for_element_getter_function<'s>(
     set_wrapped_button_element_or_null(scope, &mut rv, runtime_ptr, source, target);
 }
 
+pub(in crate::native_bridge::element) fn popover_command_action(
+    command: &str,
+) -> Option<&'static str> {
+    match command {
+        "toggle-popover" | "toggle-menu" => Some("toggle"),
+        "show-popover" | "show-menu" => Some("show"),
+        "hide-popover" | "hide-menu" => Some("hide"),
+        _ => None,
+    }
+}
+
 pub(in crate::native_bridge::element) fn normalized_button_command(
     value: Option<String>,
 ) -> String {
-    let Some(value) = value else {
+    let Some(mut value) = value else {
         return String::new();
     };
     if value.starts_with("--") {
         return value;
     }
-    for keyword in [
-        "toggle-popover",
-        "show-popover",
-        "hide-popover",
-        "close",
-        "request-close",
-        "show-modal",
-    ] {
-        if value.eq_ignore_ascii_case(keyword) {
-            return keyword.to_owned();
-        }
+    value.make_ascii_lowercase();
+    if popover_command_action(&value).is_some()
+        || matches!(value.as_str(), "close" | "request-close" | "show-modal")
+    {
+        return value;
     }
     String::new()
 }

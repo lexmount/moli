@@ -214,6 +214,7 @@ fn button_command_reflects_keywords_and_custom_values() {
               descriptor.get.length !== 0 || descriptor.set.length !== 1) return 'descriptor';
           if (button.command !== '') return 'initial';
           for (const keyword of ['toggle-popover', 'show-popover', 'hide-popover',
+                                 'toggle-menu', 'show-menu', 'hide-menu',
                                  'show-modal', 'close', 'request-close']) {
             button.setAttribute('command', keyword.toUpperCase());
             if (button.command !== keyword) return keyword;
@@ -352,5 +353,51 @@ fn dispatched_bubbling_child_click_uses_ancestor_button_activation_behavior() {
     assert_eq!(
         result,
         r#"{"allowed":true,"nonBubblingAllowed":true,"submits":[true]}"#
+    );
+}
+
+#[test]
+fn button_menu_commands_preserve_command_events_and_control_the_menulist() {
+    let mut vm = new_parsed_test_vm(
+        "https://button-menu.test/",
+        r#"<!doctype html><button commandfor="actions" command="ToGgLe-MeNu" disabled>Open</button>
+           <menulist id="actions"></menulist>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const button = document.querySelector('button');
+          const menu = document.getElementById('actions');
+          const open = () => menu.matches(':popover-open');
+          const commands = [];
+          menu.addEventListener('command', event => {
+            commands.push(event.source === button ? event.command : 'wrong source');
+          });
+          button.click();
+          if (open() || commands.length) return 'disabled';
+          button.disabled = false;
+          menu.addEventListener('command', event => event.preventDefault(), { once: true });
+          button.click();
+          if (open()) return 'canceled';
+          button.click();
+          if (!open()) return 'toggle open';
+          button.click();
+          if (open()) return 'toggle closed';
+          button.command = 'SHOW-MENU';
+          button.click();
+          button.click();
+          if (!open()) return 'show';
+          button.command = 'hide-menu';
+          button.click();
+          if (open()) return 'hide';
+          return commands.join(',');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "toggle-menu,toggle-menu,toggle-menu,show-menu,show-menu,hide-menu"
     );
 }

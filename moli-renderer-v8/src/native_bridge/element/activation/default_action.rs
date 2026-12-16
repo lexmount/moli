@@ -30,7 +30,7 @@ use moli_page_types::NavigationHistoryMutation;
 use super::super::super::PageScriptHost;
 use super::super::forms::{
     FormAssociatedResetCallbackTiming, dispatch_form_reset_event, normalized_button_command,
-    reset_form_default_action,
+    popover_command_action, reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -1394,12 +1394,7 @@ fn dispatch_button_command_event_if_needed(
     let Some(target) = command_for_element_target(runtime_ptr, handle) else {
         return false;
     };
-    let popover_action = match command.as_str() {
-        "show-popover" => Some("show"),
-        "hide-popover" => Some("hide"),
-        "toggle-popover" => Some("toggle"),
-        _ => None,
-    };
+    let popover_action = popover_command_action(&command);
     if popover_action.is_some()
         && super::super::popover::effective_popover_state(runtime, target).is_none()
     {
