@@ -33,6 +33,7 @@ impl RasterStreamState {
         viewport_overlay: Option<Arc<moli_layout::PaintSnapshot>>,
         coverage: moli_paint::RasterRegion,
         viewport: moli_paint::RasterRegion,
+        composite_on_black: bool,
         profile: bool,
     ) -> Result<moli_paint::RasterImage> {
         let (scene, recording_changed) = match &mut self.scene {
@@ -49,15 +50,16 @@ impl RasterStreamState {
         let layout =
             moli_paint::raster_buffer_layout(viewport.width as f32, viewport.height as f32, 1.0)?;
         let mut rgba = vec![0; layout.byte_len];
-        let metrics = scene
-            .paint_with_overlay(
-                viewport,
-                &mut rgba,
-                viewport_overlay.as_deref(),
-                self.pixel_budget
-                    .unwrap_or(moli_paint::MAX_TRANSIENT_RASTER_BYTES),
-            )?
-            .context("retained viewport is outside the recording")?;
+        let overlay = viewport_overlay.as_deref();
+        let pixel_budget = self
+            .pixel_budget
+            .unwrap_or(moli_paint::MAX_TRANSIENT_RASTER_BYTES);
+        let metrics = if composite_on_black {
+            scene.paint_with_overlay_on_black(viewport, &mut rgba, overlay, pixel_budget)?
+        } else {
+            scene.paint_with_overlay(viewport, &mut rgba, overlay, pixel_budget)?
+        }
+        .context("retained viewport is outside the recording")?;
         if profile {
             if recording_changed {
                 let (measured, reused) = scene.text_ink_counts();
@@ -353,7 +355,7 @@ mod tests {
             ));
             let mut state = RasterStreamState::default();
             state
-                .render_document_viewport(snapshot, None, viewport, viewport, false)
+                .render_document_viewport(snapshot, None, viewport, viewport, false, false)
                 .unwrap();
             state
         };

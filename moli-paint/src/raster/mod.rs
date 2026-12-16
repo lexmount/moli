@@ -399,6 +399,17 @@ fn unpremultiply<const BGRA: bool>(rgba: &mut [u8]) {
     }
 }
 
+// JPEG uses a black background. The existing rounded straight-alpha conversion
+// followed by rounded composition produces min(channel, alpha) for every byte.
+fn composite_premultiplied_on_black(rgba: &mut [u8]) {
+    for [red, green, blue, alpha] in rgba.as_chunks_mut::<4>().0 {
+        *red = (*red).min(*alpha);
+        *green = (*green).min(*alpha);
+        *blue = (*blue).min(*alpha);
+        *alpha = 255;
+    }
+}
+
 fn validate_resource_budget(
     dimensions: RasterBufferLayout,
     max_filter_depth: usize,
