@@ -3,11 +3,7 @@ use super::render::Block;
 pub const MAX_COEFFICIENTS: usize = 20;
 const MAX_HISTORY: usize = MAX_COEFFICIENTS - 1;
 
-#[derive(Clone, Default)]
-struct History {
-    input: [f64; MAX_HISTORY],
-    output: [f64; MAX_HISTORY],
-}
+type History = super::filter_channels::History<MAX_HISTORY>;
 
 pub struct IirFilter {
     feedforward: Vec<Tap>,
@@ -173,4 +169,24 @@ pub fn frequency_response(
     let di = di / denominator;
     let phase = (ni * dr - nr * di).atan2(nr * dr + ni * di);
     (magnitude as f32, phase as f32)
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn delayed_input_and_feedback_survive_a_block_boundary_per_channel() {
+        let mut filter = IirFilter::new(&[1.0, 0.0, 0.25], &[1.0, -0.5]);
+        let mut data = [[0.0; 128]; 2];
+        let last = data[0].len() - 1;
+        data[0][last] = 1.0;
+        filter.render(last + 1, &mut data);
+        assert_eq!(data[0][last], 1.0);
+        data[0].fill(0.0);
+        data[1][0] = -1.0;
+        filter.render(3, &mut data);
+        assert_eq!(&data[0][..3], &[0.5, 0.5, 0.25]);
+        assert_eq!(&data[1][..3], &[-1.0, -0.5, -0.5]);
+    }
 }

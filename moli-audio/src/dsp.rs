@@ -5,6 +5,7 @@ mod biquad;
 mod buffer_source;
 mod compressor;
 mod fft;
+mod filter_channels;
 mod iir;
 mod oscillator;
 mod panner;
