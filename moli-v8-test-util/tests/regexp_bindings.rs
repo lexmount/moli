@@ -41,7 +41,12 @@ fn invalid_backtrack_limits_are_rejected_without_a_process_abort() {
     let try_catch = pin!(v8::TryCatch::new(scope));
     let scope = &mut try_catch.init();
     let source = v8::String::new(scope, "a").unwrap();
-    for limit in [0, u32::MAX] {
+    let max = v8::RegExp::max_backtrack_limit();
+    assert!(
+        v8::RegExp::new_with_backtrack_limit(scope, source, v8::RegExpCreationFlags::empty(), max)
+            .is_some()
+    );
+    for limit in [0, max + 1, u32::MAX] {
         assert!(
             v8::RegExp::new_with_backtrack_limit(
                 scope,

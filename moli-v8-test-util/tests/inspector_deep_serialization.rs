@@ -53,6 +53,46 @@ impl ChannelImpl for Output {
 }
 
 #[test]
+fn inspector_session_state_round_trips_through_the_linked_archive() {
+    moli_v8_test_util::ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let inspector = V8Inspector::create(&mut isolate, V8InspectorClient::new(Box::new(Client)));
+    v8::scope!(let scope, &mut isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let _scope = &mut v8::ContextScope::new(scope, context);
+    inspector.context_created(
+        context,
+        1,
+        StringView::empty(),
+        StringView::empty(),
+        StringView::empty(),
+    );
+    let connect = |state: &[u8]| {
+        inspector.connect(
+            1,
+            Channel::new(Box::new(Output::default())),
+            StringView::from(state),
+            V8InspectorClientTrustLevel::FullyTrusted,
+        )
+    };
+    let enabled = |state: &[u8]| {
+        let json = v8::crdtp::cbor_to_json(state).expect("Inspector CBOR state");
+        let state: Value = serde_json::from_slice(&json).unwrap();
+        state["Runtime"]["runtimeEnabled"] == true
+    };
+    let session = connect(&[]);
+    assert!(!enabled(&session.state()));
+    session.dispatch_protocol_message(StringView::from(
+        br#"{"id":1,"method":"Runtime.enable"}"#.as_slice(),
+    ));
+    let state = session.state();
+    assert!(enabled(&state));
+    drop(session);
+    let restored = connect(&state);
+    assert!(enabled(&restored.state()));
+}
+
+#[test]
 fn inspector_archive_calls_deep_serializer_and_keeps_original_handles() {
     moli_v8_test_util::ensure_v8();
     let mut isolate = v8::Isolate::new(Default::default());
