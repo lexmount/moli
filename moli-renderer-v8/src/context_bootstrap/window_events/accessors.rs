@@ -79,7 +79,7 @@ pub(in crate::context_bootstrap) fn window_event_handler_setter_function<'s>(
         && let Some(event_type) = property_name.strip_prefix("on")
         && let Some((host, target)) = window_event_target(scope, args.this())
     {
-        let handler = v8::Local::<v8::Function>::try_from(args.get(0)).ok();
+        let handler = v8::Local::<v8::Object>::try_from(args.get(0)).ok();
         unsafe { &mut *host }
             .set_registered_event_handler_property(scope, target, event_type, handler);
     }

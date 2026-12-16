@@ -234,12 +234,13 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, '_>,
         target: crate::document_runtime::EventTargetHandle,
         event_type: &str,
-        handler: Option<v8::Local<'s, v8::Function>>,
+        handler: Option<v8::Local<'s, v8::Object>>,
     ) {
         let resource_initiator =
             handler.map(|_| crate::resource_initiator::CallbackInitiator::capture(scope));
         let relevant_context = handler
-            .and_then(|handler| v8::Local::<v8::Object>::from(handler).get_creation_context(scope))
+            .filter(|handler| handler.is_callable())
+            .and_then(|handler| handler.get_creation_context(scope))
             .unwrap_or_else(|| scope.get_current_context());
         let incumbent_context = scope
             .get_incumbent_context()
@@ -267,7 +268,7 @@ impl PageScriptHost {
             scope,
             target,
             event_type,
-            handler,
+            handler.map(Into::into),
             target_context,
             target_context,
             None,
@@ -279,13 +280,13 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, '_>,
         target: crate::document_runtime::EventTargetHandle,
         event_type: &str,
-        handler: Option<v8::Local<'s, v8::Function>>,
+        handler: Option<v8::Local<'s, v8::Object>>,
         relevant_context: v8::Local<'s, v8::Context>,
         incumbent_context: v8::Local<'s, v8::Context>,
         resource_initiator: Option<crate::resource_initiator::CallbackInitiator>,
     ) {
         let callback_id = handler.map(|handler| {
-            self.register_event_callback(scope, handler.into(), relevant_context, incumbent_context)
+            self.register_event_callback(scope, handler, relevant_context, incumbent_context)
         });
         if let Some(id) = callback_id
             && let Some(record) = self.event_callbacks.records.get_mut(&id)
