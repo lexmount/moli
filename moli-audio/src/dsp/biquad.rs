@@ -170,11 +170,7 @@ impl Biquad {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct History {
-    input: [f64; 2],
-    output: [f64; 2],
-}
+type History = super::filter_channels::History<2>;
 
 #[derive(Clone, Copy)]
 struct Coefficients {
@@ -320,5 +316,24 @@ fn transfer(kind: BiquadFilterType, cutoff: f64, q: f64, gain: f64) -> Transfer 
     Transfer::Filter {
         numerator,
         denominator,
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn biquad_uses_both_delayed_samples_and_starts_new_channels_silent() {
+        let coefficients = Coefficients {
+            feedforward: [1.0, 0.5, 0.25],
+            feedback: [-0.5, 0.25],
+        };
+        let mut left = History::default();
+        let mut right = History::default();
+        for (input, expected) in [(1.0, 1.0), (0.0, 1.0), (0.0, 0.5), (0.0, 0.0)] {
+            assert_eq!(coefficients.tick(&mut left, input), expected);
+            assert_eq!(coefficients.tick(&mut right, 0.0), 0.0);
+        }
     }
 }
