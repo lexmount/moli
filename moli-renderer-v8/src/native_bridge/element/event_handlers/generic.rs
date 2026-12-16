@@ -11,7 +11,7 @@ use super::super::super::node::{
     node_is_document, node_is_element, node_runtime_and_handle_from_object_or_detached,
 };
 use super::super::forms::form_associated_form_owner;
-use super::super::{element_attribute, queue_text_track_load_if_needed};
+use super::super::queue_text_track_load_if_needed;
 use super::shared::compile_event_attribute_handler;
 
 // Keep the parser's reflected handler names and both interface bindings in
@@ -608,7 +608,9 @@ pub(crate) fn compile_inline_handler<'s>(
     event_type: &str,
 ) -> Option<v8::Local<'s, v8::Function>> {
     let name = event_handler_content_attribute_name(event_type)?;
-    let source = element_attribute(unsafe { &*host_ptr }, handle, &name)?;
+    let source = unsafe { &*host_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, &name)?;
     let (context, owner) = node_event_handler_target_context(scope, host_ptr, handle)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     let previous = owner.enter(scope);

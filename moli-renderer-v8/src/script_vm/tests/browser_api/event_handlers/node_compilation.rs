@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn inline_handler_source_ignores_foreign_onclick() {
+    let mut vm = new_parsed_test_vm(
+        "https://inline-handler-attribute.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const el = document.createElement('button');
+          document.body.append(el);
+          el.setAttributeNS('urn:other', 'onclick', 'this.dataset.hit = "foreign"');
+          el.click();
+          if (el.dataset.hit !== undefined) return false;
+          el.setAttributeNS(null, 'onclick', 'this.dataset.hit = "native"');
+          el.click();
+          if (el.dataset.hit !== 'native') return false;
+          el.removeAttributeNS(null, 'onclick');
+          el.dataset.hit = 'removed';
+          el.click();
+          return el.dataset.hit === 'removed' && el.onclick === null;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn handler_parse_errors_report_native_details_without_author_stack_hooks() {
     let mut vm = new_parsed_test_vm(
         "https://handler-compilation-stack.test/",
