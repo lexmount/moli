@@ -16,7 +16,7 @@ moli-leveldb-parser = { path = "../moli-leveldb-parser" }
 moli-sqlite = { path = "../moli-sqlite" }
 moli-web-storage = { path = "../moli-web-storage" }
 # Keep imports self-contained; .cargo/config.toml trims unused SQLite C extensions.
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 snap = "1.1.1"

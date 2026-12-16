@@ -116,7 +116,8 @@ fn cold_initialization_rebuilds_once_only_for_sqlite_corruption() {
                 .unwrap()
                 .sqlite_error()
                 .unwrap()
-                .extended_code,
+                .extended_code
+                .get(),
             code
         );
         db.close().unwrap();

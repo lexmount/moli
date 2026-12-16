@@ -78,7 +78,7 @@ fn schema_uses_eleven_strict_without_rowid_tables_and_explicit_ids() {
         )
         .unwrap();
     assert_eq!(forbidden, 0);
-    assert_eq!(rusqlite::version(), "3.53.2");
+    assert_eq!(rusqlite::version(), "3.55.0");
 }
 
 #[test]
