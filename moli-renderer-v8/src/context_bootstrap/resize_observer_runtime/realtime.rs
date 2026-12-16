@@ -7,38 +7,13 @@ pub(super) fn is_enabled(scope: &mut v8::PinScope<'_, '_>) -> bool {
         .is_some_and(|host| unsafe { &*host }.layout_policy().is_realtime())
 }
 
-pub(super) fn observe_if_realtime<'s>(
+pub(super) fn activate_if_realtime<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     observer: v8::Local<'s, v8::Object>,
-    targets: v8::Local<'s, v8::Array>,
-    target: v8::Local<'s, v8::Object>,
-    observed_box: ResizeObserverBoxOptions,
 ) -> bool {
     if !is_enabled(scope) {
         return false;
     }
-    if let Some(index) = observed_record_index(scope, targets, target.into()) {
-        let existing = targets
-            .get_index(scope, index)
-            .and_then(|record| v8::Local::<v8::Object>::try_from(record).ok());
-        if existing
-            .and_then(|record| observed_record_box(scope, record))
-            .is_some_and(|old| old == observed_box)
-        {
-            // Chromium keeps the original observation and its reported size.
-            // Re-observing from a callback must not create an idle loop.
-            return true;
-        }
-        let next = without_target(scope, targets, target.into());
-        set_resize_observer_targets(scope, observer, next);
-        if let Some(active) = resize_observer_pending_targets(scope, observer) {
-            let active = without_target(scope, active, target.into());
-            set_resize_observer_pending_targets(scope, observer, active);
-        }
-    }
-    let targets = resize_observer_targets(scope, observer).expect("RO targets");
-    let record = build_observed_record(scope, target, observed_box);
-    let _ = targets.set_index(scope, targets.length(), record.into());
     if let Some(id) = resize_observer_callback_id(scope, observer)
         && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
     {

@@ -39,6 +39,30 @@ fn observe_in_current_turn<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s
 }
 
 #[test]
+fn resize_observer_replaces_changed_boxes_at_the_end_and_ignores_duplicates() {
+    let mut vm = measurement_vm();
+    vm.eval(r#"
+        const first = document.getElementById('content');
+        const second = document.getElementById('border');
+        const observer = new ResizeObserver(entries => deliveries.push(entries.map(e => e.target.id)));
+        observer.observe(first);
+        observer.observe(second);
+        observer.observe(first, {box: 'border-box'});
+        observer.observe(second, {box: 'content-box'});
+    "#).unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(deliveries)").unwrap(),
+        r#"[["border","content"]]"#
+    );
+    vm.eval("observer.observe(first, {box: 'border-box'})")
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(deliveries)").unwrap(),
+        r#"[["border","content"]]"#
+    );
+}
+
+#[test]
 fn resize_observer_sampling_does_not_consume_pending_delivery() {
     let mut vm = measurement_vm();
     let builds = vm.layout_pass_observability_for_test().1;
