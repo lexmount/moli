@@ -1498,7 +1498,7 @@ wait_until = "load"
 timeout_ms = 5000
 suite = "smoke"
 tags = ["forms", "html", "submit", "navigation", "target"]
-notes = "Manual compat port for submitter target fallback: requestSubmit(submitter) treats missing and empty formtarget as no override for internal and external form-associated submitters, dispatches submit once, preserves SubmitEvent.submitter, and navigates the form-level named target."
+notes = "A missing formtarget uses the form target. An empty formtarget selects the source document. The test checks both destinations, submit event count and submitter identity for internal and external controls."
 
 [[test]]
 id = "form-self-target-basic"
