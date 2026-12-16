@@ -2848,6 +2848,9 @@ async fn viewport_clipboard_preserves_the_native_contenteditable_range() -> Resu
         "<img>abc<img>",
         "a<span><img></span>b",
         "a<canvas></canvas>b",
+        "a<object></object>b",
+        "a<input>b",
+        "a<svg><image></image></svg>b",
     ] {
         page.evaluate_runtime_expression_async(&format!(
             "box.innerHTML = '{html}'; events.length = 0"
