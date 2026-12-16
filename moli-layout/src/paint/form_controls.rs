@@ -118,8 +118,10 @@ pub(super) fn project_form_control_appearance<N>(
         });
     };
     let outer = if checked { accent } else { border };
+    // The box already includes CSS zoom. Only fixed native lengths need scaling.
+    let zoom = layout_box.style.effective_zoom();
     // At most two CSS pixels leave no room inside the one-pixel border.
-    if size <= 2.0 {
+    if size <= 2.0 * zoom {
         fill(PaintShape::Rect(LayoutRect::new(x, y, size, size)), outer);
         return;
     }
@@ -127,7 +129,7 @@ pub(super) fn project_form_control_appearance<N>(
     let radius = if radio {
         size / 2.0
     } else {
-        2.0_f32.min(size / 2.0)
+        (2.0 * zoom).min(size / 2.0)
     };
     let shape = |inset: f32| {
         let side = size - 2.0 * inset;
@@ -140,7 +142,7 @@ pub(super) fn project_form_control_appearance<N>(
     // Keep the entire border inside the control's content box.
     fill(shape(0.0), outer);
     if !checked || radio {
-        fill(shape(1.0), surface);
+        fill(shape(zoom), surface);
         if checked {
             fill(shape(size * 0.2), accent);
         }

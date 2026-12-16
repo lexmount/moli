@@ -14,6 +14,59 @@ fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
 }
 
 #[test]
+fn native_controls_scale_fixed_metrics_with_effective_css_zoom() {
+    use moli_layout::{PaintFragment, PaintShape, PaintViewport};
+
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+            body { margin: 0 }
+            input { display: block; appearance: auto; margin: 0; accent-color: red }
+        </style>
+        <input type=checkbox checked style="width:2px;height:2px;zoom:2">
+        <input type=checkbox checked style="width:13px;height:13px;zoom:2">
+        <input type=checkbox checked style="width:26px;height:26px">
+        <div style="zoom:2"><input type=radio checked style="width:10px;height:10px"></div>"#,
+    );
+    let snapshot = vm
+        .screenshot_layout_snapshot(PaintViewport::new(100, 100, 1.0))
+        .unwrap()
+        .unwrap();
+    let mut rounded = Vec::new();
+    let mut ticks = Vec::new();
+    for fragment in &snapshot.fragments {
+        match fragment {
+            PaintFragment::Fill {
+                shape: PaintShape::RoundedRect { rect, radii },
+                ..
+            } => rounded.push((rect.width, radii.top_left.x)),
+            PaintFragment::Stroke(stroke) => ticks.push(stroke.width),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        rounded,
+        [
+            // Same painted size, different CSS zoom and corner radii.
+            (26.0, 4.0),
+            (26.0, 2.0),
+            // Ancestor zoom gives the radio a 2px border and a proportional dot.
+            (20.0, 10.0),
+            (16.0, 8.0),
+            (12.0, 6.0),
+        ]
+    );
+    assert_eq!(ticks, [26.0 * 0.16; 2]);
+
+    // The 2px checkbox stays a solid square after zoom.
+    let image = moli_paint::raster_snapshot(&snapshot).unwrap();
+    for row in image.rgba.chunks_exact(image.width as usize * 4).take(4) {
+        let (pixels, _) = row.as_chunks::<4>();
+        assert_eq!(pixels[..4], [[255, 0, 0, 255]; 4]);
+    }
+}
+
+#[test]
 fn native_and_css_accents_follow_the_used_scheme_across_preference_changes() {
     let mut vm = realtime_vm(concat!(
         "<!doctype html><meta name=color-scheme content='light dark'>",
