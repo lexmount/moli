@@ -1,6 +1,7 @@
 //! Mapping of a shared span to its local track sizes and line names.
 
 use super::*;
+use crate::style::GridTrackList;
 use style::values::generics::grid::{GenericGridTemplateComponent, LineNameListValue, RepeatCount};
 
 fn line_names(axis: &AxisInfo, start: usize, end: usize) -> Vec<Vec<Atom>> {
@@ -49,7 +50,48 @@ fn merge_line_names(
     }
 }
 
-pub(super) fn resolved_tracks(axis: &AxisInfo) -> GridTracks {
+// A zero-sized track keeps its gutters. An empty auto-fit track does not.
+// Preserve the portion from the first to the last collapsed track as a
+// single auto-fit group, including any occupied tracks and internal names.
+fn freeze_template(
+    axis: &AxisInfo,
+    start: usize,
+    end: usize,
+    names: &mut Vec<Vec<Atom>>,
+) -> GridTrackList {
+    use taffy::style_helpers::{length, percent};
+    use taffy::{GridTemplateComponent as Track, GridTemplateRepetition, RepetitionCount};
+
+    let width = |i: usize| axis.positions[i].end - axis.positions[i].start;
+    let (Some(first), Some(last)) = (axis.collapsed_tracks.first(), axis.collapsed_tracks.last())
+    else {
+        return GridTrackList::Fixed((start..end).map(width).collect());
+    };
+    let single = |i| Track::Single(length(width(i)));
+    let mut template: Vec<_> = (start..first.start).map(single).collect();
+    let mut tracks: Vec<_> = (first.start..last.end).map(|i| length(width(i))).collect();
+    // Taffy counts repetitions before collapsing unoccupied slots. A full
+    // container breadth in the first such slot ensures exactly one copy,
+    // even if the remaining fixed tracks would fit many times. That slot
+    // collapses before sizing and never contributes to the used extent.
+    tracks[0] = percent(1.0);
+    let line_names = names
+        .splice(first.start - start..=last.end - start, [vec![], vec![]])
+        .collect();
+    template.push(Track::Repeat(GridTemplateRepetition {
+        count: RepetitionCount::AutoFit,
+        tracks,
+        line_names,
+    }));
+    template.extend((last.end..end).map(single));
+    GridTrackList::AutoFit(template)
+}
+
+pub(super) fn freeze_tracks(style: &mut NumericStyle, direction: AbsoluteAxis, axis: &AxisInfo) {
+    // A shared track list already carries its effective gap and stretch rules.
+    if style.view().inherited_axes().get_abs(direction) {
+        return;
+    }
     let start = usize::from(axis.negative_implicit_tracks);
     let end = start + usize::from(axis.explicit_tracks);
     // The auto track pattern runs forward after the explicit grid and
@@ -59,15 +101,16 @@ pub(super) fn resolved_tracks(axis: &AxisInfo) -> GridTracks {
         .chain(&axis.positions[..start])
         .map(|pos| taffy::style_helpers::length(pos.end - pos.start))
         .collect();
-    GridTracks {
-        sizes: axis.positions[start..end]
-            .iter()
-            .map(|pos| pos.end - pos.start)
-            .collect(),
-        names: line_names(axis, start, end),
-        implicit,
-        inherited_gap: None,
-    }
+    let mut names = line_names(axis, start, end);
+    let template = freeze_template(axis, start, end, &mut names);
+    style.set_grid_tracks(
+        direction,
+        GridTracks {
+            template,
+            names,
+            implicit,
+        },
+    );
 }
 
 /// One shared axis in root grid coordinates. The two outer adjustments
@@ -135,10 +178,12 @@ impl SharedAxis {
             sizes.reverse();
         }
         GridTracks {
-            sizes,
+            template: GridTrackList::Inherited {
+                sizes,
+                gap: self.gap,
+            },
             names: self.names.clone(),
-            inherited_gap: Some(self.gap),
-            ..Default::default()
+            implicit: Vec::new(),
         }
     }
 }

@@ -28,6 +28,10 @@ impl<'a, N: Copy + Debug + Eq + Hash> FullMeasurementTree<'a, N> {
         }
     }
 
+    fn source(&self, node: NodeId) -> NodeId {
+        self.grid.as_ref().map_or(node, |grid| grid.source(node))
+    }
+
     pub(super) fn for_grid(
         world: &'a mut LayoutWorld<N>,
         grid: &'a mut subgrid::GridProbe,
@@ -56,31 +60,47 @@ pub(super) fn measure_block_subtree<N: Copy + Debug + Eq + Hash>(
     sizes
 }
 
+pub(super) enum MeasurementChildren<'a> {
+    Boxes(ChildIter<'a>),
+    Grid(std::ops::Range<usize>),
+}
+
+impl Iterator for MeasurementChildren<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        match self {
+            Self::Boxes(children) => children.next(),
+            Self::Grid(indices) => indices.next().map(NodeId::from),
+        }
+    }
+}
+
 impl<N: Copy + Debug + Eq + Hash> TraversePartialTree for FullMeasurementTree<'_, N> {
     type ChildIter<'a>
-        = ChildIter<'a>
+        = MeasurementChildren<'a>
     where
         Self: 'a;
 
     fn child_ids(&self, node_id: NodeId) -> Self::ChildIter<'_> {
-        if let Some(grid) = &self.grid {
-            return ChildIter(grid.items.iter());
+        match &self.grid {
+            Some(grid) => MeasurementChildren::Grid(grid.children()),
+            None => MeasurementChildren::Boxes(self.world.child_ids(node_id)),
         }
-        self.world.child_ids(node_id)
     }
 
     fn child_count(&self, node_id: NodeId) -> usize {
-        if let Some(grid) = &self.grid {
-            return grid.items.len();
+        match &self.grid {
+            Some(grid) => grid.children().len(),
+            None => self.world.child_count(node_id),
         }
-        self.world.child_count(node_id)
     }
 
     fn get_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
-        if let Some(grid) = &self.grid {
-            return grid.items[index].to_taffy();
+        match &self.grid {
+            Some(grid) => NodeId::from(grid.children().start + index),
+            None => self.world.get_child_id(node_id, index),
         }
-        self.world.get_child_id(node_id, index)
     }
 }
 
@@ -92,24 +112,22 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
     type CustomIdent = Atom;
 
     fn get_core_container_style(&self, node_id: NodeId) -> Self::CoreContainerStyle<'_> {
-        if let Some(grid) = &self.grid
-            && let Some(style) = grid.styles.get(&LayoutBoxId::from_taffy(node_id))
-        {
-            return style.view();
+        match &self.grid {
+            Some(grid) => grid.style(node_id),
+            None => self.world.get_core_container_style(node_id),
         }
-        self.world.get_core_container_style(node_id)
     }
 
     fn get_writing_mode(&self, node_id: NodeId) -> taffy::WritingMode {
-        self.world.get_writing_mode(node_id)
+        self.world.get_writing_mode(self.source(node_id))
     }
 
     fn get_parent_writing_mode(&self, node: NodeId) -> taffy::WritingMode {
-        self.world.get_parent_writing_mode(node)
+        self.world.get_parent_writing_mode(self.source(node))
     }
 
     fn get_resolved_aspect_ratio(&self, node_id: NodeId) -> Option<taffy::ResolvedAspectRatio> {
-        self.world.get_resolved_aspect_ratio(node_id)
+        self.world.get_resolved_aspect_ratio(self.source(node_id))
     }
 
     fn resolve_calc_value(&self, value: *const (), basis: f32) -> f32 {
@@ -124,6 +142,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
     }
 
     fn compute_child_layout(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        let node_id = self.source(node_id);
         let mut inputs = inputs;
         if let Some(grid) = &mut self.grid
             && !grid.prepare(node_id, &mut inputs)
@@ -154,6 +173,7 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
         node_id: NodeId,
         inputs: LayoutInput,
     ) -> taffy::IntrinsicSizeResult {
+        let node_id = self.source(node_id);
         let mut inputs = inputs;
         if let Some(grid) = &mut self.grid
             && !grid.prepare(node_id, &mut inputs)

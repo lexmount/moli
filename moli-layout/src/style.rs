@@ -460,7 +460,7 @@ impl ResolvedLayoutTransform {
 }
 
 mod numeric;
-pub(crate) use numeric::{GridTracks, LayoutStyleView, NumericStyle};
+pub(crate) use numeric::{GridTrackList, GridTracks, LayoutStyleView, NumericStyle};
 
 /// Owned style input for one pass-local layout box.
 #[derive(Clone)]
