@@ -8,7 +8,7 @@ edition = "2024"
 test-support = []
 
 [dependencies]
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 tempfile = "3.27.0"
 
 [lints]

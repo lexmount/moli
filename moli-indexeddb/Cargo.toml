@@ -9,7 +9,7 @@ test-support = ["moli-sqlite/test-support"]
 
 [dependencies]
 moli-indexeddb-types = { path = "../moli-types/moli-indexeddb-types", features = ["sqlite-errors"] }
-parking_lot = "0.12.5"
+parking_lot = "0.13.0"
 moli-file-api = { path = "../moli-file-api" }
 moli-crypto = { path = "../moli-crypto" }
 moli-sqlite = { path = "../moli-sqlite" }

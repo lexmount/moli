@@ -7,7 +7,7 @@ edition = "2024"
 [dependencies]
 moli-cookie-jar = { path = "../moli-cookie-jar" }
 moli-sqlite = { path = "../moli-sqlite" }
-parking_lot = "0.12.5"
+parking_lot = "0.13.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 time = "0.3"
 tracing = "0.1.41"

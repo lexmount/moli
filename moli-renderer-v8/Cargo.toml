@@ -120,7 +120,7 @@ httpdate = "1.0.3"
 html5ever = "0.40"
 hashlink = "0.12.2"
 indexmap = "2.14.2"
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 fastrand = "2.3.0"
 markup5ever = "0.40"
 serde = { version = "1.0.228", features = ["derive"] }

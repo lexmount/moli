@@ -3156,7 +3156,7 @@ dependencies = [
  "num_cpus",
  "palette",
  "parking",
- "parking_lot",
+ "parking_lot 0.12.5",
  "phf 0.13.1",
  "pin-project",
  "pollster 0.4.0",
@@ -3212,7 +3212,7 @@ dependencies = [
  "metal",
  "objc2 0.6.5",
  "objc2-quartz-core 0.3.2",
- "parking_lot",
+ "parking_lot 0.12.5",
  "smallvec",
  "wgsl-rs",
 ]
@@ -3267,7 +3267,7 @@ dependencies = [
  "notify-rust",
  "oo7",
  "open",
- "parking_lot",
+ "parking_lot 0.12.5",
  "raw-window-handle",
  "smallvec",
  "smol",
@@ -3326,7 +3326,7 @@ dependencies = [
  "objc2-screen-capture-kit",
  "objc2-user-notifications",
  "palette",
- "parking_lot",
+ "parking_lot 0.12.5",
  "pathfinder_geometry",
  "raw-window-handle",
  "semver",
@@ -3371,7 +3371,7 @@ dependencies = [
  "anyhow",
  "fontique 0.12.0",
  "gpui-ce",
- "parking_lot",
+ "parking_lot 0.12.5",
  "parley 0.12.0",
  "skrifa",
  "unicode-segmentation",
@@ -3426,7 +3426,7 @@ dependencies = [
  "chrono",
  "flume",
  "futures",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.9.5",
  "web-time",
 ]
@@ -3478,7 +3478,7 @@ dependencies = [
  "http",
  "js-sys",
  "log",
- "parking_lot",
+ "parking_lot 0.12.5",
  "raw-window-handle",
  "uuid",
  "wasm-bindgen",
@@ -3505,7 +3505,7 @@ dependencies = [
  "metal",
  "objc2 0.6.5",
  "objc2-metal 0.3.2",
- "parking_lot",
+ "parking_lot 0.12.5",
  "pollster 0.4.0",
  "profiling",
  "raw-window-handle",
@@ -3538,7 +3538,7 @@ dependencies = [
  "image",
  "itertools 0.14.0",
  "log",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.9.5",
  "raw-window-handle",
  "smallvec",
@@ -4590,6 +4590,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lock_api"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
+dependencies = [
+ "scopeguard",
+]
+
+[[package]]
 name = "log"
 version = "0.4.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4903,7 +4912,7 @@ dependencies = [
  "moli-robots",
  "moli-system-locale",
  "moli-test-support",
- "parking_lot",
+ "parking_lot 0.13.0",
  "regex",
  "serde_json",
  "strip-ansi-escapes",
@@ -4931,7 +4940,7 @@ dependencies = [
  "anyhow",
  "coreaudio-rs",
  "objc2-core-audio",
- "parking_lot",
+ "parking_lot 0.13.0",
  "symphonia",
 ]
 
@@ -4962,7 +4971,7 @@ name = "moli-broadcast-channel"
 version = "0.1.0"
 dependencies = [
  "moli-storage-key",
- "parking_lot",
+ "parking_lot 0.13.0",
  "url",
 ]
 
@@ -5032,7 +5041,7 @@ version = "0.1.0"
 dependencies = [
  "moli-cookie-jar",
  "moli-sqlite",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rusqlite",
  "tempfile",
  "time",
@@ -5071,7 +5080,7 @@ dependencies = [
  "moli-header-field",
  "moli-site",
  "moli-storage-key",
- "parking_lot",
+ "parking_lot 0.13.0",
  "time",
  "tracing",
  "url",
@@ -5119,7 +5128,7 @@ dependencies = [
  "moli-web-mime",
  "moli-web-storage",
  "moli-wpt-compat",
- "parking_lot",
+ "parking_lot 0.13.0",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "sanitize-filename",
  "serde",
@@ -5183,7 +5192,7 @@ dependencies = [
  "moli-header-field",
  "openssl",
  "openssl-sys",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rcgen",
  "rustls",
  "smallvec",
@@ -5199,7 +5208,7 @@ dependencies = [
 name = "moli-disk-pool"
 version = "0.1.0"
 dependencies = [
- "parking_lot",
+ "parking_lot 0.13.0",
  "tempfile",
 ]
 
@@ -5210,7 +5219,7 @@ dependencies = [
  "anyhow",
  "crossbeam-channel",
  "hickory-proto",
- "parking_lot",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]
@@ -5226,7 +5235,7 @@ dependencies = [
  "moli-html-input-type",
  "moli-html2md",
  "moli-svg",
- "parking_lot",
+ "parking_lot 0.13.0",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "selectors",
  "serde",
@@ -5286,7 +5295,7 @@ dependencies = [
  "moli-web-mime",
  "openssl",
  "openssl-sys",
- "parking_lot",
+ "parking_lot 0.13.0",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "rcgen",
  "serde",
@@ -5321,7 +5330,7 @@ dependencies = [
  "moli-base64",
  "moli-disk-pool",
  "moli-web-mime",
- "parking_lot",
+ "parking_lot 0.13.0",
  "tokio",
  "uuid",
 ]
@@ -5394,7 +5403,7 @@ dependencies = [
  "anyhow",
  "httpdate",
  "moli-header-field",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rustc-hash 2.1.1",
  "serde",
  "serde_json",
@@ -5430,7 +5439,7 @@ dependencies = [
  "moli-file-api",
  "moli-indexeddb-types",
  "moli-sqlite",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5510,7 +5519,7 @@ dependencies = [
 name = "moli-message-port"
 version = "0.1.0"
 dependencies = [
- "parking_lot",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]
@@ -5548,7 +5557,7 @@ dependencies = [
  "moli-crypto",
  "moli-opfs",
  "moli-sqlite",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rusqlite",
  "serde",
  "thiserror 2.0.21",
@@ -5558,7 +5567,7 @@ dependencies = [
 name = "moli-owner-queue"
 version = "0.1.0"
 dependencies = [
- "parking_lot",
+ "parking_lot 0.13.0",
  "tokio",
 ]
 
@@ -5612,7 +5621,7 @@ name = "moli-parkable-image"
 version = "0.1.0"
 dependencies = [
  "moli-disk-pool",
- "parking_lot",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]
@@ -5686,7 +5695,7 @@ dependencies = [
  "moli-v8-platform",
  "moli-web-mime",
  "moli-web-storage",
- "parking_lot",
+ "parking_lot 0.13.0",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "rcgen",
  "serde",
@@ -5749,7 +5758,7 @@ dependencies = [
  "moli-protocol-webdriver-classic",
  "moli-test-support",
  "moli-trace",
- "parking_lot",
+ "parking_lot 0.13.0",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "png",
  "rand 0.9.5",
@@ -5887,7 +5896,7 @@ dependencies = [
  "moli-websocket",
  "moli-window-features",
  "moli-xpath",
- "parking_lot",
+ "parking_lot 0.13.0",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "png",
  "precomputed-hash",
@@ -5947,7 +5956,7 @@ dependencies = [
  "moli-css-parse",
  "moli-dom",
  "moli-svg",
- "parking_lot",
+ "parking_lot 0.13.0",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "precomputed-hash",
  "selectors",
@@ -5966,7 +5975,7 @@ name = "moli-shared-worker"
 version = "0.1.0"
 dependencies = [
  "moli-storage-key",
- "parking_lot",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]
@@ -5982,7 +5991,7 @@ dependencies = [
 name = "moli-sqlite"
 version = "0.1.0"
 dependencies = [
- "parking_lot",
+ "parking_lot 0.13.0",
  "rusqlite",
  "tempfile",
  "tokio",
@@ -6011,7 +6020,7 @@ dependencies = [
  "moli-opfs",
  "moli-sqlite",
  "moli-storage-key",
- "parking_lot",
+ "parking_lot 0.13.0",
  "postcard",
  "rusqlite",
  "serde",
@@ -6042,7 +6051,7 @@ dependencies = [
  "moli-page-types",
  "moli-time",
  "moli-web-mime",
- "parking_lot",
+ "parking_lot 0.13.0",
  "tokio",
  "url",
 ]
@@ -6071,7 +6080,7 @@ dependencies = [
  "moli-selector",
  "moli-svg",
  "moli-web-mime",
- "parking_lot",
+ "parking_lot 0.13.0",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "stylo",
  "thiserror 2.0.21",
@@ -6099,7 +6108,7 @@ dependencies = [
  "fontique 0.11.0",
  "objc2-core-foundation",
  "objc2-core-text",
- "parking_lot",
+ "parking_lot 0.13.0",
  "write-fonts",
  "yeslogic-fontconfig-sys",
 ]
@@ -6118,7 +6127,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "parking_lot",
+ "parking_lot 0.13.0",
  "serde_json",
  "tokio",
  "tokio-stream",
@@ -6163,7 +6172,7 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-utils",
  "moli-v8-init",
- "parking_lot",
+ "parking_lot 0.13.0",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -6201,7 +6210,7 @@ dependencies = [
  "moli-audio",
  "moli-image",
  "moli-web-mime",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rsmpeg",
 ]
 
@@ -6239,7 +6248,7 @@ dependencies = [
  "anyhow",
  "moli-sqlite",
  "moli-storage-key",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rusqlite",
  "tempfile",
  "tracing",
@@ -6277,7 +6286,7 @@ dependencies = [
  "moli-webidl",
  "moli-webidl-callback",
  "moli-websocket-types",
- "parking_lot",
+ "parking_lot 0.13.0",
  "serde_json",
  "strum 0.28.0",
  "url",
@@ -6373,7 +6382,7 @@ dependencies = [
  "moli-url",
  "moli-websocket-types",
  "openssl",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rcgen",
  "rustls",
  "tokio",
@@ -6407,7 +6416,7 @@ dependencies = [
  "axum",
  "futures-util",
  "html5ever",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rcgen",
  "serde",
  "serde_json",
@@ -6447,7 +6456,7 @@ dependencies = [
  "moli-protocol-server",
  "moli-svg-dom",
  "moli-web-mime",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rcgen",
  "serde",
  "serde_json",
@@ -6468,7 +6477,7 @@ dependencies = [
  "moli-core",
  "moli-fetch",
  "moli-v8-init",
- "parking_lot",
+ "parking_lot 0.13.0",
  "serde",
  "serde_json",
  "tempfile",
@@ -6485,7 +6494,7 @@ dependencies = [
  "moli-core",
  "moli-fetch",
  "moli-web-mime",
- "parking_lot",
+ "parking_lot 0.13.0",
  "serde",
  "serde_json",
  "tempfile",
@@ -7554,8 +7563,18 @@ version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
- "lock_api",
- "parking_lot_core",
+ "lock_api 0.4.14",
+ "parking_lot_core 0.9.12",
+]
+
+[[package]]
+name = "parking_lot"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
+dependencies = [
+ "lock_api 0.5.0",
+ "parking_lot_core 0.10.0",
 ]
 
 [[package]]
@@ -7566,7 +7585,19 @@ checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
 dependencies = [
  "cfg-if",
  "libc",
- "redox_syscall",
+ "redox_syscall 0.5.18",
+ "smallvec",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
+dependencies = [
+ "libc",
+ "redox_syscall 0.9.5",
  "smallvec",
  "windows-link 0.2.1",
 ]
@@ -7998,7 +8029,7 @@ dependencies = [
  "crossbeam-queue",
  "futures",
  "log",
- "parking_lot",
+ "parking_lot 0.12.5",
  "pin-project",
  "pollster 0.2.5",
  "static_assertions",
@@ -8429,6 +8460,15 @@ name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
+dependencies = [
+ "bitflags",
+]
+
+[[package]]
+name = "redox_syscall"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags",
 ]
@@ -9269,7 +9309,7 @@ version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
- "lock_api",
+ "lock_api 0.4.14",
 ]
 
 [[package]]
@@ -9278,7 +9318,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 dependencies = [
- "lock_api",
+ "lock_api 0.4.14",
 ]
 
 [[package]]
@@ -9353,7 +9393,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ffa8a5dbe8b3f0bbe29d4c3225daafaeead63afdc1b65fc4c01a1384166038e6"
 dependencies = [
  "new_debug_unreachable",
- "parking_lot",
+ "parking_lot 0.12.5",
  "phf_shared 0.14.0",
  "precomputed-hash",
  "serde",
@@ -9487,7 +9527,7 @@ dependencies = [
  "num-integer",
  "num-traits",
  "num_cpus",
- "parking_lot",
+ "parking_lot 0.12.5",
  "precomputed-hash",
  "rayon",
  "rayon-core",
@@ -9555,7 +9595,7 @@ dependencies = [
  "app_units",
  "cssparser",
  "euclid",
- "parking_lot",
+ "parking_lot 0.12.5",
  "selectors",
  "servo_arc",
  "smallbitvec",
@@ -11113,7 +11153,7 @@ dependencies = [
  "js-sys",
  "log",
  "naga 29.0.4",
- "parking_lot",
+ "parking_lot 0.12.5",
  "portable-atomic",
  "profiling",
  "raw-window-handle",
@@ -11145,7 +11185,7 @@ dependencies = [
  "log",
  "naga 29.0.4",
  "once_cell",
- "parking_lot",
+ "parking_lot 0.12.5",
  "portable-atomic",
  "profiling",
  "raw-window-handle",
@@ -11231,7 +11271,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "once_cell",
  "ordered-float",
- "parking_lot",
+ "parking_lot 0.12.5",
  "portable-atomic",
  "portable-atomic-util",
  "profiling",

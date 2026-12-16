@@ -11,7 +11,7 @@ fontique = "=0.11.0"
 fontique = { version = "=0.11.0", default-features = false, features = ["std"] }
 
 [target.'cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "freebsd"))'.dependencies]
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 yeslogic-fontconfig-sys = "=6.0.1"
 
 [target.aarch64-apple-ios.dependencies]
