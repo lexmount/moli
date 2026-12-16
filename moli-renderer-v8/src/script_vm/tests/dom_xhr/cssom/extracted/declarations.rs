@@ -3282,3 +3282,38 @@ fn borrowed_rule_style_getters_keep_the_parent_rule_realm() {
     "#).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn page_break_aliases_share_canonical_storage_and_validate_legacy_keywords() {
+    let mut vm = new_storage_html_test_vm("https://break-legacy-aliases.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const style = document.createElement('div').style;
+            for (const suffix of ['before', 'after', 'inside']) {
+                const canonical = 'break-' + suffix;
+                const alias = 'page-' + canonical;
+                const pairs = [['auto', 'auto'], ['avoid', 'avoid']];
+                if (suffix !== 'inside') pairs.push(['always', 'page'], ['left', 'left'], ['right', 'right']);
+                for (const [legacy, modern] of pairs) {
+                    style.setProperty(alias, legacy, 'important');
+                    if (style.getPropertyValue(canonical) !== modern ||
+                        style.getPropertyValue(alias) !== legacy ||
+                        style.getPropertyPriority(canonical) !== 'important' ||
+                        style.length !== 1) return 'forward ' + suffix + ' ' + legacy;
+                    style.setProperty(alias, 'avoid-column');
+                    if (style.getPropertyValue(canonical) !== modern ||
+                        style.getPropertyPriority(alias) !== 'important') return 'invalid write';
+                    style.removeProperty(canonical);
+                    if (style.length || style.getPropertyValue(alias)) return 'canonical removal';
+                    style.setProperty(canonical, modern);
+                    if (style.getPropertyValue(alias) !== legacy) return 'reverse ' + modern;
+                    style.removeProperty(alias);
+                    if (style.length || style.getPropertyValue(canonical)) return 'alias removal';
+                }
+            }
+            style.setProperty('page-break-inside', 'always');
+            return style.length ? 'invalid inside' : 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
