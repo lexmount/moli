@@ -3251,3 +3251,34 @@ fn inline_cssom_uses_the_null_namespace_style_attribute() {
         .expect("write inline CSS without changing a same-named attribute");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn borrowed_rule_style_getters_keep_the_parent_rule_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-rule-style-getters-keep-the-parent-rule-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          const get = (type, key, receiver) => Object.getOwnPropertyDescriptor(type.prototype, key).get.call(receiver);
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const sheet = new owner.CSSStyleSheet();
+            sheet.replaceSync('div { color: red } @font-face { font-family: Example; src: local(Example) } @page { margin: 2px }');
+            const cases = [
+              [caller.CSSStyleRule, 'color', 'green'],
+              [caller.CSSFontFaceRule, 'font-style', 'italic'],
+              [caller.CSSPageRule, 'margin-top', '8px']
+            ];
+            for (const [i, [type, name, value]] of cases.entries()) {
+              const rule = sheet.cssRules[i];
+              const declaration = get(type, 'style', rule);
+              if (!(declaration instanceof owner.CSSStyleDeclaration) || declaration !== rule.style) return false;
+              declaration.setProperty(name, value);
+              if (rule.style.getPropertyValue(name) !== value) return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}

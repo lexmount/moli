@@ -1071,6 +1071,10 @@ pub(crate) fn css_font_face_rule_style_object<'s>(
     if let Some(style) = get_private_object(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT) {
         return style;
     }
+    let context = rule
+        .get_creation_context(scope)
+        .expect("CSSFontFaceRule has a creation context");
+    let scope = &mut v8::ContextScope::new(scope, context);
     let style = build_lightweight_css_font_face_descriptors(scope);
     let style_text = css_font_face_rule_style_text_from_object(scope, rule).unwrap_or_default();
     set_style_object_css_text(scope, style, &style_text);
@@ -1091,6 +1095,10 @@ pub(crate) fn css_page_rule_style_object<'s>(
     if let Some(style) = get_private_object(scope, rule, CSS_AT_RULE_STYLE_OBJECT_SLOT) {
         return style;
     }
+    let context = rule
+        .get_creation_context(scope)
+        .expect("CSSPageRule has a creation context");
+    let scope = &mut v8::ContextScope::new(scope, context);
     let style = build_lightweight_css_page_descriptors(scope);
     let style_text = css_page_rule_read_from_object(scope, rule)
         .map(|read| read.declaration_text)
@@ -1127,6 +1135,10 @@ pub(crate) fn css_margin_rule_style_object<'s>(
     if let Some(style) = get_private_object(scope, rule, CSS_MARGIN_RULE_STYLE_OBJECT_SLOT) {
         return style;
     }
+    let context = rule
+        .get_creation_context(scope)
+        .expect("CSSMarginRule has a creation context");
+    let scope = &mut v8::ContextScope::new(scope, context);
     let style = build_lightweight_css_style_declaration(scope);
     let style_text = css_page_margin_rule_view_from_object(scope, rule)
         .map(|view| view.style_text)
@@ -1388,6 +1400,10 @@ pub(crate) fn css_style_rule_style_object<'s>(
     if let Some(style) = get_private_object(scope, rule, CSS_STYLE_RULE_STYLE_OBJECT_SLOT) {
         return style;
     }
+    let context = rule
+        .get_creation_context(scope)
+        .expect("CSSStyleRule has a creation context");
+    let scope = &mut v8::ContextScope::new(scope, context);
     let style = build_lightweight_css_rule_style_declaration(scope);
     crate::detached_css_style::bind_style_declaration_to_rule(scope, style, rule);
     set_private_value(scope, rule, CSS_STYLE_RULE_STYLE_OBJECT_SLOT, style.into());
@@ -1454,6 +1470,10 @@ pub(crate) fn css_nested_declarations_style_object<'s>(
     {
         return style;
     }
+    let context = rule
+        .get_creation_context(scope)
+        .expect("CSSNestedDeclarations has a creation context");
+    let scope = &mut v8::ContextScope::new(scope, context);
     let style = build_lightweight_css_rule_style_declaration(scope);
     crate::detached_css_style::bind_style_declaration_to_rule(scope, style, rule);
     set_private_value(
