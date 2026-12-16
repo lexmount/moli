@@ -1941,3 +1941,54 @@ fn element_internals_aria_references_use_web_idl_and_live_element_scope() {
         .expect("ElementInternals ARIA reference probe should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn element_internals_keeps_the_committed_aria_references_when_iteration_throws() {
+    let mut vm = new_storage_html_test_vm("https://aria-iterable-rollback.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            class ReferenceOwner extends HTMLElement {
+                constructor() {
+                    super();
+                    this.internals = this.attachInternals();
+                }
+            }
+            customElements.define('aria-reference-owner', ReferenceOwner);
+            const owner = document.body.appendChild(new ReferenceOwner());
+            const internals = owner.internals;
+            const first = owner.appendChild(document.createElement('span'));
+            const second = owner.appendChild(document.createElement('span'));
+            internals.ariaControlsElements = [first];
+            const previous = internals.ariaControlsElements;
+            const marker = new Error('iteration interrupted');
+            function* interrupted() {
+                yield second;
+                throw marker;
+            }
+            try {
+                internals.ariaControlsElements = interrupted();
+                return 'did not throw';
+            } catch (error) {
+                if (error !== marker) return 'exception identity';
+            }
+            if (internals.ariaControlsElements !== previous || previous.length !== 1 ||
+                previous[0] !== first) return 'partial update';
+            function* complete() {
+                yield second;
+                yield first;
+            }
+            internals.ariaControlsElements = complete();
+            const next = internals.ariaControlsElements;
+            if (!Object.isFrozen(next) || next.length !== 2 ||
+                next[0] !== second || next[1] !== first) return 'new snapshot';
+            if (previous.length !== 1 || previous[0] !== first) return 'old snapshot';
+            if (owner.hasAttribute('aria-controls')) return 'host attribute';
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
