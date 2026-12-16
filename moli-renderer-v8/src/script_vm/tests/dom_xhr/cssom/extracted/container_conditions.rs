@@ -151,3 +151,31 @@ fn css_container_rule_conditions_preserve_queries_realms_and_frozen_snapshots() 
     assert_eq!(result["checks"], 683, "{result}");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
 }
+
+#[test]
+fn media_lists_use_the_realm_of_the_sheet_or_rule_on_first_access() {
+    let mut vm = new_storage_html_test_vm(
+        "https://media-lists-use-the-realm-of-the-sheet-or-rule-on-first-access.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          const get = (type, key, receiver) => Object.getOwnPropertyDescriptor(type.prototype, key).get.call(receiver);
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const sheet = new owner.CSSStyleSheet();
+            sheet.replaceSync('@media screen { .box { color: red } }');
+            const rule = sheet.cssRules[0];
+            for (const [type, target] of [[caller.StyleSheet, sheet], [caller.CSSMediaRule, rule]]) {
+              const media = get(type, 'media', target);
+              if (!(media instanceof owner.MediaList) || media instanceof caller.MediaList) return false;
+              if (target.media !== media) return false;
+              media.mediaText = 'print';
+              if (target.media.mediaText !== 'print' || get(type, 'media', target) !== media) return false;
+            }
+            if (rule.conditionText !== 'print') return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
