@@ -171,7 +171,7 @@ fn nonced_codegen_preserves_function_source_eval_and_utf16() {
         let handle = pin!(v8::HandleScope::new(&mut isolate));
         let scope = &mut handle.init();
         let context = v8::Context::new(scope, Default::default());
-        // Compare modified code against V8's unmodified compilation path.
+        // Compare runs with and without V8's code generation callback.
         context.set_allow_generation_from_strings(nonce.is_none());
         let scope = &mut v8::ContextScope::new(scope, context);
         let result: serde_json::Value = serde_json::from_str(&run(scope, source, nonce)).unwrap();
