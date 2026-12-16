@@ -1220,7 +1220,9 @@ pub(in crate::native_bridge) fn button_command_for_element_getter_function<'s>(
     set_wrapped_button_element_or_null(scope, &mut rv, runtime_ptr, source, target);
 }
 
-fn normalized_button_command(value: Option<String>) -> String {
+pub(in crate::native_bridge::element) fn normalized_button_command(
+    value: Option<String>,
+) -> String {
     let Some(value) = value else {
         return String::new();
     };
@@ -1251,11 +1253,11 @@ pub(in crate::native_bridge) fn button_command_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let command = normalized_button_command(element_attribute(
-        unsafe { &*runtime_ptr },
-        handle,
-        "command",
-    ));
+    let command = normalized_button_command(
+        unsafe { &*runtime_ptr }
+            .dom_host()
+            .get_attribute_ns(handle, None, "command"),
+    );
     let Some(command) = v8_string(scope, &command) else {
         rv.set_empty_string();
         return;

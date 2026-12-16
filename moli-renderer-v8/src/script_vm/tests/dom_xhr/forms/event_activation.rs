@@ -174,6 +174,36 @@ origin.focus();"#
 }
 
 #[test]
+fn button_command_activation_dispatches_normalized_commands() {
+    let mut vm = new_parsed_test_vm("https://command-activation.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const button = document.createElement('button');
+          const target = document.createElement('div');
+          button.type = 'button';
+          target.id = 'receiver';
+          button.setAttribute('commandfor', target.id);
+          document.body.append(target, button);
+          const seen = [];
+          target.addEventListener('command', event => seen.push(event.command));
+          button.setAttributeNS('urn:other', 'command', '--foreign');
+          button.click();
+          const initial = button.command;
+          for (const name of ['bad', '--MiXeD', 'SHOW-MODAL', ' close ']) {
+            button.setAttributeNS(null, 'command', name);
+            button.click();
+          }
+          return initial === '' && seen.join('|') === '--MiXeD|show-modal';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn button_command_reflects_keywords_and_custom_values() {
     let mut vm = new_storage_test_vm("https://button-command.test/");
     let result = vm.eval(r#"

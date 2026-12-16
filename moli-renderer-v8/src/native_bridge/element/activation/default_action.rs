@@ -29,7 +29,8 @@ use moli_page_types::NavigationHistoryMutation;
 
 use super::super::super::PageScriptHost;
 use super::super::forms::{
-    FormAssociatedResetCallbackTiming, dispatch_form_reset_event, reset_form_default_action,
+    FormAssociatedResetCallbackTiming, dispatch_form_reset_event, normalized_button_command,
+    reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -1394,16 +1395,15 @@ fn dispatch_button_command_event_if_needed(
     if !runtime.dom_host().is_html_element_named(handle, "button") {
         return false;
     }
-    let Some(command) =
-        element_attribute(runtime, handle, "command").filter(|value| !value.is_empty())
-    else {
+    let command =
+        normalized_button_command(runtime.dom_host().get_attribute_ns(handle, None, "command"));
+    if command.is_empty() {
         return false;
     };
     let Some(target) = command_for_element_target(runtime_ptr, handle) else {
         return false;
     };
-    let normalized = command.to_ascii_lowercase();
-    let popover_action = match normalized.as_str() {
+    let popover_action = match command.as_str() {
         "show-popover" => Some("show"),
         "hide-popover" => Some("hide"),
         "toggle-popover" => Some("toggle"),
@@ -1417,12 +1417,7 @@ fn dispatch_button_command_event_if_needed(
     let Some(source) = node_wrapper_from_handle(scope, handle) else {
         return popover_action.is_some();
     };
-    let command = if popover_action.is_some() {
-        &normalized
-    } else {
-        &command
-    };
-    let Some(event) = construct_command_event(scope, command, source.into()) else {
+    let Some(event) = construct_command_event(scope, &command, source.into()) else {
         return popover_action.is_some();
     };
     if dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
