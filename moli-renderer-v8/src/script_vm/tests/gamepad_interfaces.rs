@@ -75,6 +75,27 @@ fn gamepad_events_preserve_native_payload_identity_and_registered_proxy_brands()
         const receiver = new EventTarget(); let observed;
         receiver.addEventListener('gamepadconnected', value => { observed = getter.call(value); });
         receiver.dispatchEvent(event); assert(observed === gamepad, 'cross-realm dispatch keeps payload');
+        const disconnected = new foreign.GamepadEvent('gamepaddisconnected', {gamepad, cancelable: true});
+        const payloads = [];
+        const record = function(value) {
+          payloads.push(this === window && value === disconnected && getter.call(value) === gamepad);
+        };
+        window.ongamepaddisconnected = function(value) {
+          record.call(this, value);
+          value.preventDefault();
+        };
+        window.addEventListener('gamepaddisconnected', record, {once: true});
+        try {
+          assert(!window.dispatchEvent(disconnected), 'Window handler cancels the first dispatch');
+          window.ongamepaddisconnected = record;
+          disconnected.initEvent('gamepaddisconnected', false, true);
+          assert(window.dispatchEvent(disconnected), 'reinitializing resets cancellation');
+          assert(payloads.length === 3 && payloads.every(Boolean), 'Window redispatch preserves payload and consumes once');
+          assert(reads === 0, 'Window dispatch does not inspect the device ID');
+        } finally {
+          window.ongamepaddisconnected = null;
+          window.removeEventListener('gamepaddisconnected', record);
+        }
         event.initEvent('reused', false, false); assert(getter.call(event) === gamepad, 'initEvent retains the subclass payload');
         let traps = 0; const trap = () => { traps++; throw Error('trap'); };
         for (const forged of [Object.create(gamepad), new Proxy(gamepad, {get: trap, getPrototypeOf: trap})]) {
