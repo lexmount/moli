@@ -589,3 +589,36 @@ fn reset_clears_the_bitmap_path_clip_and_saved_drawing_state() {
         &[255, 0, 0],
     );
 }
+
+#[test]
+fn canvas_clear_composite_operation_round_trips_as_drawing_state() {
+    let mut vm = new_storage_html_test_vm("https://clear-composite-state.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const canvases = [document.createElement('canvas'), new OffscreenCanvas(2, 2)];
+            const contexts = canvases.map(canvas => canvas.getContext('2d'));
+            for (const [i, ctx] of contexts.entries()) {
+                ctx.globalCompositeOperation = 'xor';
+                let conversions = 0;
+                ctx.globalCompositeOperation = { toString() { conversions++; return 'clear'; } };
+                if (conversions !== 1 || ctx.globalCompositeOperation !== 'clear') return 'clear';
+                for (const invalid of ['Clear', ' clear', 'clear ', 'unknown']) {
+                    ctx.globalCompositeOperation = invalid;
+                    if (ctx.globalCompositeOperation !== 'clear') return invalid;
+                }
+                if (contexts[1 - i].globalCompositeOperation !== 'source-over') return 'shared';
+                ctx.globalCompositeOperation = 'copy';
+                if (ctx.globalCompositeOperation !== 'copy') return 'replacement';
+                ctx.globalCompositeOperation = 'clear';
+                canvases[i].width++;
+                if (ctx.globalCompositeOperation !== 'source-over') return 'resize';
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

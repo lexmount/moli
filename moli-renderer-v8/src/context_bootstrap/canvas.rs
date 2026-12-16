@@ -18,12 +18,10 @@ pub(crate) use moli_webapi::canvas_context_values::{
     build_offscreen_canvas_object, offscreen_canvas_constructor_callback,
 };
 
-/// Composite operations recognised by the HTML Canvas 2D spec.
-///
-/// Setters that receive any other value (including legacy aliases such as
-/// `darker`, `clear`, `highlight`, capitalised variants, and unknown strings)
-/// must silently leave the current value unchanged per the spec.
+/// Composite operations accepted by the 2D context. Unrecognized or
+/// differently capitalized keywords leave the current value unchanged.
 pub(crate) const VALID_GLOBAL_COMPOSITE_OPERATIONS: &[&str] = &[
+    "clear",
     "source-over",
     "source-in",
     "source-out",
