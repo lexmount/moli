@@ -86,6 +86,19 @@ pub(crate) fn install_canvas_rect_bindings<'s>(
 }
 
 #[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasRenderingContext2D.createLinearGradient")]
+struct CanvasContextLinearGradientArgs {
+    #[webidl(required, converter = "double")]
+    _x0: f64,
+    #[webidl(required, converter = "double")]
+    _y0: f64,
+    #[webidl(required, converter = "double")]
+    _x1: f64,
+    #[webidl(required, converter = "double")]
+    _y1: f64,
+}
+
+#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasRenderingContext2D.fillText")]
 struct CanvasContextFillTextArgs {
     #[webidl(required)]
@@ -2010,25 +2023,7 @@ pub(crate) fn canvas_context_create_linear_gradient_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let prefix = "CanvasRenderingContext2D.createLinearGradient";
-    let Some(x0) = canvas_required_unrestricted_double_arg(scope, &args, 0, prefix) else {
-        return;
-    };
-    let Some(y0) = canvas_required_unrestricted_double_arg(scope, &args, 1, prefix) else {
-        return;
-    };
-    let Some(x1) = canvas_required_unrestricted_double_arg(scope, &args, 2, prefix) else {
-        return;
-    };
-    let Some(y1) = canvas_required_unrestricted_double_arg(scope, &args, 3, prefix) else {
-        return;
-    };
-    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
-        webidl::throw_dom_exception(
-            scope,
-            "NotSupportedError",
-            "Canvas gradient coordinates must be finite.",
-        );
+    if webidl::parse_args::<CanvasContextLinearGradientArgs>(scope, &args).is_none() {
         return;
     }
 

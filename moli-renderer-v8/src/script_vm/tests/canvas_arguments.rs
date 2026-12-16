@@ -220,3 +220,35 @@ fn clear_rect_generated_bindings_validate_native_receivers_before_all_conversion
         return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn linear_gradient_rejects_nonfinite_coordinates_in_order() {
+    let mut vm = new_storage_html_test_vm("https://linear-gradient-coordinates.test/");
+    let result = vm.eval(r#"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+                const ctx = canvas.getContext('2d');
+                for (const bad of [NaN, Infinity, -Infinity]) {
+                    for (let index = 0; index < 4; index++) {
+                        const visits = [];
+                        const args = [0, 1, 2, 3].map(i => ({
+                            valueOf() { visits.push(i); return i === index ? bad : i; }
+                        }));
+                        try {
+                            ctx.createLinearGradient(...args);
+                            return 'accepted ' + bad + ' at ' + index;
+                        } catch (e) {
+                            if (!(e instanceof TypeError)) return e.name + ' at ' + index;
+                        }
+                        if (visits.join() !== [0, 1, 2, 3].slice(0, index + 1).join()) {
+                            return 'converted ' + visits + ' at ' + index;
+                        }
+                    }
+                }
+                if (!(ctx.createLinearGradient(0, 0, 1, 1) instanceof CanvasGradient)) return 'valid';
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
