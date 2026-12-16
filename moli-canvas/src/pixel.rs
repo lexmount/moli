@@ -273,16 +273,19 @@ fn sample_rgba8_bilinear(
     let top_right = rgba8_pixel(source, source_width, x1, y0);
     let bottom_left = rgba8_pixel(source, source_width, x0, y1);
     let bottom_right = rgba8_pixel(source, source_width, x1, y1);
-    let mut out = [0; 4];
-    for channel in 0..4 {
-        let top = lerp(top_left[channel] as f64, top_right[channel] as f64, fx);
-        let bottom = lerp(
-            bottom_left[channel] as f64,
-            bottom_right[channel] as f64,
-            fx,
-        );
-        out[channel] = lerp(top, bottom, fy).round().clamp(0.0, 255.0) as u8;
+    let pixels = [top_left, top_right, bottom_left, bottom_right];
+    let interpolate = |[a, b, c, d]: [f64; 4]| lerp(lerp(a, b, fx), lerp(c, d, fx), fy);
+    let alpha = interpolate(pixels.map(|pixel| f64::from(pixel[3])));
+    if alpha == 0.0 {
+        return [0; 4];
     }
+    let mut out = [0; 4];
+    for (index, channel) in out[..3].iter_mut().enumerate() {
+        let weighted =
+            interpolate(pixels.map(|pixel| f64::from(pixel[index]) * f64::from(pixel[3])));
+        *channel = (weighted / alpha).round() as u8;
+    }
+    out[3] = alpha.round() as u8;
     out
 }
 
@@ -308,6 +311,26 @@ fn nearest_texel(coordinate: f64, length: u32) -> u32 {
 #[cfg(test)]
 mod resampling_tests {
     use super::*;
+
+    #[test]
+    fn bilinear_sampling_excludes_hidden_colors_and_weights_partial_alpha() {
+        let hidden = [255, 0, 0, 0, 0, 0, 255, 255];
+        assert_eq!(
+            sample_rgba8_bilinear(&hidden, 2, 1, 0.5, 0.0),
+            [0, 0, 255, 128]
+        );
+        assert_eq!(
+            sample_rgba8_bilinear(&hidden, 1, 2, 0.0, 0.5),
+            [0, 0, 255, 128]
+        );
+        let partial = [255, 0, 0, 64, 0, 0, 255, 192];
+        assert_eq!(
+            sample_rgba8_bilinear(&partial, 2, 1, 0.5, 0.0),
+            [64, 0, 191, 128]
+        );
+        let clear = [100, 200, 50, 0, 50, 100, 150, 0];
+        assert_eq!(sample_rgba8_bilinear(&clear, 2, 1, 0.5, 0.0), [0; 4]);
+    }
 
     fn grey(values: &[u8]) -> Vec<u8> {
         values
