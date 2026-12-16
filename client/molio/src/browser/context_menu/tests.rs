@@ -540,6 +540,50 @@ fn editor_menu_preserves_focus_for_paste_and_protects_passwords() -> Result<()> 
 }
 
 #[test]
+fn editor_menu_copy_validates_the_original_selection_before_dispatch() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <input id="field" value="abcdef" style="width:200px;height:60px">
+        <script>
+        let menus = 0, copies = 0;
+        field.oncontextmenu = () => {
+            field.focus(); field.select();
+            if (++menus === 1) setTimeout(() => {
+                field.setSelectionRange(0, 1); document.title = 'Changed';
+            }, 100);
+        };
+        field.oncopy = () => { ++copies; field.setSelectionRange(0, 3) };
+        onkeydown = e => { if (e.key === 'F2') document.title = 'Copies ' + copies };
+        </script>"#,
+    )?;
+    cx.write_to_clipboard(ClipboardItem::new_string("original".into()));
+    for (count, expected) in [(0, "original"), (1, "abc")] {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(20.), px(25.));
+        open_menu(&browser, &mut cx, position)?;
+        if count == 0 {
+            wait_for_browser(&browser, &mut cx, "selection did not change", |view| {
+                view.current().unwrap().title() == "Changed"
+            })?;
+        }
+        let copy = cx.debug_bounds("context-item-1").unwrap().center();
+        cx.simulate_click(copy, Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("f2");
+        wait_for_browser(&browser, &mut cx, "no copy count", |view| {
+            view.current().unwrap().title() == format!("Copies {count}")
+        })?;
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(expected)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn password_menu_pastes_after_an_unrelated_dom_change() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title>

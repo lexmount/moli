@@ -266,7 +266,7 @@ async fn page_frontend_inspects_the_displayed_document_and_releases_the_overlay(
     })?;
     let menu = tokio::time::timeout(Duration::from_secs(5), menu).await??;
     assert_eq!(
-        json!(menu.backend_node_id),
+        json!(menu.target.backend_node_id),
         details["node"]["backendNodeId"]
     );
     let config = json!({"contentColor":{"r":0,"g":255,"b":0,"a":1}});

@@ -8,20 +8,20 @@ use gpui::{
     point, prelude::*, px, rgb, size,
 };
 use moli_core::{
-    RendererDocumentLifecycleIdentity, RendererViewportContextMenu, RendererViewportCursorKind,
-    RendererViewportEditAction, RendererViewportEditor, RendererViewportPointerInput,
-    RendererViewportWheelInput, RendererViewportWheelPhase,
+    RendererDocumentLifecycleIdentity, RendererViewportCursorKind, RendererViewportEditAction,
+    RendererViewportEditor, RendererViewportPointerInput, RendererViewportWheelInput,
+    RendererViewportWheelPhase,
     page::{VIEWPORT_BAND_HEIGHT, ViewportFrameRef, ViewportOutput},
     protocol_types::{DocumentActivity, ViewportSurface},
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::host::{ClipboardAction, KeyInput, TabCommand};
+use crate::host::{ClipboardAction, KeyInput, MenuEditor, PageMenu, TabCommand};
 use crate::text_input::{EditCommand, MoliTextInputBridge};
 
 pub struct ContextMenuRequest {
     pub position: Point<Pixels>,
-    pub target: Box<RendererViewportContextMenu>,
+    pub menu: PageMenu,
 }
 
 impl gpui::EventEmitter<ContextMenuRequest> for MoliSurface {}
@@ -613,13 +613,13 @@ impl MoliSurface {
                 let position = event.position;
                 let (reply, result) = oneshot::channel();
                 self.pending_menu = Some(cx.spawn(async move |surface, cx| {
-                    if let Ok(target) = result.await {
+                    if let Ok(menu) = result.await {
                         let _ = surface.update(cx, |surface, cx| {
                             if surface.document == Some(document)
                                 && surface.revision == input.viewport_revision
                                 && surface.activity.is_some_and(|activity| activity.focused)
                             {
-                                cx.emit(ContextMenuRequest { position, target });
+                                cx.emit(ContextMenuRequest { position, menu });
                             }
                         });
                     }
@@ -783,25 +783,30 @@ impl MoliSurface {
     pub fn edit_command(
         &mut self,
         command: EditCommand,
+        editor: MenuEditor,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match command {
-            EditCommand::Copy => self.copy_selection(Default::default(), window, cx),
-            EditCommand::Cut => {
+        let action = match command {
+            EditCommand::Copy | EditCommand::Cut => {
                 let (reply, text) = oneshot::channel();
-                self.apply_text_edit(RendererViewportEditAction::Cut { reply });
                 Self::write_clipboard(text, window, cx);
-            }
-            EditCommand::Paste => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.apply_text_edit(RendererViewportEditAction::Paste { text });
+                if command == EditCommand::Copy {
+                    RendererViewportEditAction::Copy { reply }
+                } else {
+                    RendererViewportEditAction::Cut { reply }
                 }
             }
-            EditCommand::SelectAll => {
-                self.apply_text_edit(RendererViewportEditAction::SelectAll);
+            EditCommand::Paste => {
+                let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                    return;
+                };
+                RendererViewportEditAction::Paste { text }
             }
-        }
+            EditCommand::SelectAll => RendererViewportEditAction::SelectAll,
+        };
+        let edit = self.text_input.menu_edit(editor, action);
+        self.send(TabCommand::Edit(edit));
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

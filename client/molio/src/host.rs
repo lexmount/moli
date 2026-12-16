@@ -16,8 +16,9 @@ use anyhow::{Context as _, Result};
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask, RendererDocumentLifecycleIdentity,
     RendererOwnerAction, RendererViewportClipboard, RendererViewportClipboardResult,
-    RendererViewportClipboardShortcut, RendererViewportContextMenu, RendererViewportEdit, RendererViewportEditor,
-    RendererViewportNavigation, RendererViewportPointerInput, RendererViewportWheelInput,
+    RendererViewportClipboardShortcut, RendererViewportContextMenu, RendererViewportEdit,
+    RendererViewportEditor, RendererViewportNavigation, RendererViewportPointerInput,
+    RendererViewportWheelInput,
     page::{
         BufferedViewportFrames, CompletedPageCommand, Page, PageInputExt, RendererAuxiliaryWindow,
         RendererDraggedFile, RendererPageWindowIdentity, RendererPopupActivationParts,
@@ -91,6 +92,45 @@ pub enum TabError {
     Failed(String),
 }
 
+/// Bind the hit test to the editor read immediately after pointer dispatch.
+/// The editor watch can be delivered before or after this reply.
+pub struct PageMenu {
+    pub target: Box<RendererViewportContextMenu>,
+    pub editor: Option<MenuEditor>,
+}
+
+#[derive(Clone, Copy)]
+pub struct MenuEditor {
+    pub document: RendererDocumentLifecycleIdentity,
+    pub target: u32,
+    pub revision: u64,
+    pub can_copy: bool,
+}
+
+impl PageMenu {
+    fn capture(
+        document: RendererDocumentLifecycleIdentity,
+        target: Box<RendererViewportContextMenu>,
+        state: &TabState,
+    ) -> Option<Self> {
+        if state.document != Some(document) || state.error.is_some() {
+            return None;
+        }
+        let editor = if let Some(id) = target.editor_target {
+            let editor = state.editor.as_ref().filter(|editor| editor.target == id)?;
+            Some(MenuEditor {
+                document,
+                target: id,
+                revision: editor.revision,
+                can_copy: !editor.password && editor.has_selection,
+            })
+        } else {
+            None
+        };
+        Some(Self { target, editor })
+    }
+}
+
 pub enum TabCommand {
     Navigate(Option<String>),
     OpenResource(url::Url, moli_core::page::RendererNavigationInitiator),
@@ -111,7 +151,7 @@ pub enum TabCommand {
     DevToolsAppearance(gpui::WindowAppearance),
     Pointer {
         input: RendererViewportPointerInput,
-        context_menu: Option<oneshot::Sender<Box<RendererViewportContextMenu>>>,
+        context_menu: Option<oneshot::Sender<PageMenu>>,
     },
     PointerPosition {
         viewport_revision: u64,
@@ -866,7 +906,10 @@ async fn run_tab(
                                 }
                                 if refresh {
                                     let result = refresh_editor(&mut page, &mut capture, &tab.state).await;
-                                    if result.is_ok() && let (Some(reply), Some(menu)) = (context_menu, outcome.context_menu) {
+                                    if result.is_ok()
+                                        && let (Some(reply), Some(target)) = (context_menu, outcome.context_menu)
+                                        && let Some(menu) = PageMenu::capture(input.document, target, &tab.state.borrow())
+                                    {
                                         let _ = reply.send(menu);
                                     }
                                     result
