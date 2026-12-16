@@ -541,6 +541,12 @@ impl NativeDom {
                 // Removal ends the modal opening but leaves the open attribute intact.
                 // Remove its entry from the old Document before changing ownership.
                 self.set_dialog_modal(handle, false);
+                if let Some(element) = self
+                    .node_mut(handle)
+                    .and_then(|node| node.data_mut().as_element_mut())
+                {
+                    element.disconnect_image_presentation();
+                }
             }
             self.node_mut(handle)
                 .expect("node must exist")
