@@ -10,6 +10,7 @@ pub fn ensure_stylo_browser_compat_prefs() {
         stylo_static_prefs::set_pref!("layout.css.content.alt-text.enabled", true);
         stylo_static_prefs::set_pref!("layout.css.custom-media.enabled", true);
         stylo_static_prefs::set_pref!("layout.css.font-palette.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.grid-template-subgrid-value.enabled", true);
         stylo_static_prefs::set_pref!("layout.css.light-dark.images.enabled", true);
         stylo_static_prefs::set_pref!("layout.css.margin-rules.enabled", true);
         stylo_static_prefs::set_pref!("layout.css.progress-function.enabled", true);

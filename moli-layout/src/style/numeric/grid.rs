@@ -151,6 +151,7 @@ type ExplicitTracks<'a> = <ExplicitGrid as GridContainerStyle>::TemplateTrackLis
 pub enum TemplateTracks<'a> {
     Computed(ComputedTracks<'a>),
     Explicit(ExplicitTracks<'a>),
+    Resolved(std::slice::Iter<'a, f32>),
 }
 
 impl<'a> Iterator for TemplateTracks<'a> {
@@ -160,6 +161,9 @@ impl<'a> Iterator for TemplateTracks<'a> {
         match self {
             Self::Computed(tracks) => tracks.next().map(computed_track),
             Self::Explicit(tracks) => tracks.next().map(explicit_track),
+            Self::Resolved(tracks) => tracks
+                .next()
+                .map(|&px| GridTrack::Single(taffy::style_helpers::length(px))),
         }
     }
 
@@ -167,11 +171,18 @@ impl<'a> Iterator for TemplateTracks<'a> {
         match self {
             Self::Computed(tracks) => tracks.size_hint(),
             Self::Explicit(tracks) => tracks.size_hint(),
+            Self::Resolved(tracks) => tracks.size_hint(),
         }
     }
 }
 
 impl ExactSizeIterator for TemplateTracks<'_> {}
+
+impl GridTracks {
+    fn line_names(&self) -> <ExplicitGrid as GridContainerStyle>::TemplateLineNames<'_> {
+        self.names.iter().map(|names| names.iter())
+    }
+}
 
 impl GridContainerStyle for LayoutStyleView<'_> {
     type Repetition<'a>
@@ -206,6 +217,9 @@ impl GridContainerStyle for LayoutStyleView<'_> {
         Self: 'a;
 
     fn grid_template_rows(&self) -> Option<Self::TemplateTrackList<'_>> {
+        if let Some(rows) = self.grid_rows() {
+            return Some(TemplateTracks::Resolved(rows.sizes.iter()));
+        }
         if let Some(computed) = &self.computed {
             computed.grid_template_rows().map(TemplateTracks::Computed)
         } else {
@@ -216,6 +230,9 @@ impl GridContainerStyle for LayoutStyleView<'_> {
     }
 
     fn grid_template_columns(&self) -> Option<Self::TemplateTrackList<'_>> {
+        if let Some(columns) = self.grid_columns() {
+            return Some(TemplateTracks::Resolved(columns.sizes.iter()));
+        }
         if let Some(computed) = &self.computed {
             computed
                 .grid_template_columns()
@@ -228,6 +245,9 @@ impl GridContainerStyle for LayoutStyleView<'_> {
     }
 
     fn grid_auto_rows(&self) -> Self::AutoTrackList<'_> {
+        if let Some(rows) = self.grid_rows() {
+            return GridIter::Explicit(rows.implicit.iter().copied());
+        }
         if let Some(computed) = &self.computed {
             GridIter::Computed(computed.grid_auto_rows())
         } else {
@@ -239,6 +259,9 @@ impl GridContainerStyle for LayoutStyleView<'_> {
     }
 
     fn grid_auto_columns(&self) -> Self::AutoTrackList<'_> {
+        if let Some(columns) = self.grid_columns() {
+            return GridIter::Explicit(columns.implicit.iter().copied());
+        }
         if let Some(computed) = &self.computed {
             GridIter::Computed(computed.grid_auto_columns())
         } else {
@@ -280,7 +303,9 @@ impl GridContainerStyle for LayoutStyleView<'_> {
     }
 
     fn grid_template_column_names(&self) -> Option<Self::TemplateLineNames<'_>> {
-        let names = if let Some(computed) = &self.computed {
+        let names = if let Some(columns) = self.grid_columns() {
+            Some(GridIter::Explicit(columns.line_names()))
+        } else if let Some(computed) = &self.computed {
             computed
                 .grid_template_column_names()
                 .map(GridIter::Computed)
@@ -293,7 +318,9 @@ impl GridContainerStyle for LayoutStyleView<'_> {
     }
 
     fn grid_template_row_names(&self) -> Option<Self::TemplateLineNames<'_>> {
-        let names = if let Some(computed) = &self.computed {
+        let names = if let Some(rows) = self.grid_rows() {
+            Some(GridIter::Explicit(rows.line_names()))
+        } else if let Some(computed) = &self.computed {
             computed.grid_template_row_names().map(GridIter::Computed)
         } else {
             self.fallback
@@ -311,7 +338,17 @@ impl GridContainerStyle for LayoutStyleView<'_> {
     }
 
     fn gap(&self) -> Size<LengthPercentage> {
-        FlexboxContainerStyle::gap(self)
+        let gap = FlexboxContainerStyle::gap(self);
+        Size {
+            width: self
+                .grid_columns()
+                .and_then(|axis| axis.gap)
+                .map_or(gap.width, LengthPercentage::length),
+            height: self
+                .grid_rows()
+                .and_then(|axis| axis.gap)
+                .map_or(gap.height, LengthPercentage::length),
+        }
     }
     fn align_content(&self) -> AlignContent {
         self.align_content()

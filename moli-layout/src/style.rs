@@ -460,7 +460,7 @@ impl ResolvedLayoutTransform {
 }
 
 mod numeric;
-pub(crate) use numeric::{LayoutStyleView, NumericStyle};
+pub(crate) use numeric::{GridTracks, LayoutStyleView, NumericStyle};
 
 /// Owned style input for one pass-local layout box.
 #[derive(Clone)]
@@ -1480,6 +1480,25 @@ impl ResolvedLayoutStyle {
 
     pub(crate) fn has_deferred_grid_template_mode(&self) -> bool {
         self.grid_template_mode_deferred
+    }
+
+    pub(crate) fn subgrid_axes(&self) -> Option<Size<bool>> {
+        if !self.grid_template_mode_deferred
+            || !self.display().is_grid_container()
+            || !self.uses_horizontal_writing_mode()
+        {
+            return None;
+        }
+        let position = self.stylo_computed_values()?.get_position();
+        let width = matches!(
+            position.grid_template_columns,
+            GenericGridTemplateComponent::Subgrid(_)
+        );
+        let height = matches!(
+            position.grid_template_rows,
+            GenericGridTemplateComponent::Subgrid(_)
+        );
+        (width || height).then_some(Size { width, height })
     }
 
     pub(crate) fn has_auto_inset_axis(&self) -> bool {
