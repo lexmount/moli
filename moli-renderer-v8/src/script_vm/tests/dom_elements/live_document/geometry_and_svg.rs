@@ -742,6 +742,38 @@ fn transform_list_writes_preserve_functions_and_rotation_centers() {
 }
 
 #[test]
+fn borrowed_transform_list_methods_create_values_in_the_list_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-transform-list-methods-create-values-in-the-list-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const frame = document.createElement('iframe');
+          document.body.append(frame);
+          function check(owner, caller) {
+            const g = owner.document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            g.setAttribute('transform', 'translate(3 5) scale(2)');
+            const list = g.transform.baseVal;
+            const proto = caller.SVGTransformList.prototype;
+            const svg = caller.document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            const matrix = svg.createSVGMatrix();
+            matrix.e = 7;
+            const value = proto.createSVGTransformFromMatrix.call(list, matrix);
+            if (!(value instanceof owner.SVGTransform) || !(value.matrix instanceof owner.SVGMatrix) ||
+                value.matrix.e !== 7 || list.numberOfItems !== 2) return false;
+            const merged = proto.consolidate.call(list);
+            return merged instanceof owner.SVGTransform && merged.matrix instanceof owner.SVGMatrix &&
+              list.numberOfItems === 1 && list.getItem(0) instanceof owner.SVGTransform &&
+              list.getItem(0).matrix.e === 3 &&
+              merged.matrix.a === 2 && merged.matrix.e === 3 && merged.matrix.f === 5;
+          }
+          return check(window, frame.contentWindow) && check(frame.contentWindow, window);
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_transform_operations_update_the_same_matrix_object() {
     let mut vm = new_storage_html_test_vm(
         "https://svg-transform-operations-update-the-same-matrix-object.test/",
