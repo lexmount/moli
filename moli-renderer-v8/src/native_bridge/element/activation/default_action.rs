@@ -1651,9 +1651,11 @@ fn anchor_click_default_action(
     let resolved = parsed_hyperlink_url(unsafe { &*runtime_ptr }, handle)?.to_string();
     send_anchor_ping_requests(runtime_ptr, handle, &resolved);
     let runtime = unsafe { &*runtime_ptr };
-    if element_has_attribute(runtime, handle, "download") {
-        let suggested_filename =
-            element_attribute(runtime, handle, "download").filter(|value| !value.is_empty());
+    if let Some(download) = runtime
+        .dom_host()
+        .get_attribute_ns(handle, None, "download")
+    {
+        let suggested_filename = (!download.is_empty()).then_some(download);
         return anchor_download_activation(
             scope,
             runtime_ptr,
