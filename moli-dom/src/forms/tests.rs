@@ -673,3 +673,31 @@ fn input_step_up_down_rules_are_shared() {
     );
     assert_eq!(unsupported, Err(InputStepError::Unsupported));
 }
+
+#[test]
+fn textarea_line_breaks_preserve_non_scalar_code_units() {
+    use crate::native::DomStringValue;
+
+    let input = DomStringValue::from_utf16(&[0xd800, 13, 13, 10, 0xdc00, 0, 10, 13]);
+    let normalized = normalize_textarea_dom_string_value(&input);
+    assert_eq!(
+        normalized.utf16_units().as_ref(),
+        &[0xd800, 10, 10, 0xdc00, 0, 10, 10]
+    );
+    assert_eq!(normalize_textarea_dom_string_value(&normalized), normalized);
+}
+
+#[test]
+fn textarea_scalar_and_dom_string_normalization_agree() {
+    for (input, expected) in [
+        ("", ""),
+        ("a\r\r\nb\nc\r", "a\n\nb\nc\n"),
+        ("🌋\r\n\0🦀", "🌋\n\0🦀"),
+    ] {
+        assert_eq!(normalize_textarea_api_value(input), expected);
+        assert_eq!(
+            normalize_textarea_dom_string_value(&input.into()).as_str(),
+            Some(expected)
+        );
+    }
+}
