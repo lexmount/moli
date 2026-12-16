@@ -4,7 +4,7 @@ use super::super::{
     throw_dom_exception, validate_attribute_name,
 };
 use super::{
-    element_attribute, element_attribute_names, property_string_value,
+    element_attribute_names, property_string_value,
     remove_live_element_attribute_ns_appending_to_current_reaction_queue,
     set_live_element_attribute_ns_appending_to_current_reaction_queue,
 };
@@ -120,14 +120,19 @@ fn dataset_key_has_forbidden_dash_lowercase(key: &str) -> bool {
     false
 }
 
-fn dataset_attribute_name_for_key(
-    runtime: &PageScriptHost,
+// DOMStringMap enumerates qualified names. Use the same attribute for
+// the value so a second lookup cannot select a different namespace.
+fn dataset_attribute_for_key<'a>(
+    runtime: &'a PageScriptHost,
     handle: DomHandle,
     key: &str,
-) -> Option<String> {
-    element_attribute_names(runtime, handle)
-        .into_iter()
-        .find(|name| dataset_attribute_name_to_key(name).as_deref() == Some(key))
+) -> Option<&'a crate::dom::native::Attribute> {
+    runtime
+        .dom_host()
+        .element(handle)?
+        .attributes()
+        .iter()
+        .find(|attribute| dataset_attribute_name_to_key(&attribute.name()).as_deref() == Some(key))
 }
 
 fn dataset_property_names(runtime: &PageScriptHost, handle: DomHandle) -> Vec<String> {
@@ -294,13 +299,10 @@ fn dataset_named_getter(
     };
     let key = key.to_rust_string_lossy(scope);
     let runtime = unsafe { &*runtime_ptr };
-    let Some(attribute_name) = dataset_attribute_name_for_key(runtime, handle, &key) else {
+    let Some(attribute) = dataset_attribute_for_key(runtime, handle, &key) else {
         return v8::Intercepted::kNo;
     };
-    let Some(value) = element_attribute(runtime, handle, &attribute_name) else {
-        return v8::Intercepted::kNo;
-    };
-    let Some(value) = v8_string(scope, &value) else {
+    let Some(value) = v8_string(scope, attribute.value()) else {
         return v8::Intercepted::kNo;
     };
     rv.set(value.into());
@@ -321,7 +323,7 @@ fn dataset_named_query(
         return v8::Intercepted::kNo;
     };
     let key = key.to_rust_string_lossy(scope);
-    if dataset_attribute_name_for_key(unsafe { &*runtime_ptr }, handle, &key).is_none() {
+    if dataset_attribute_for_key(unsafe { &*runtime_ptr }, handle, &key).is_none() {
         return v8::Intercepted::kNo;
     }
     rv.set_int32(v8::PropertyAttribute::NONE.as_u32() as i32);
@@ -343,13 +345,10 @@ fn dataset_named_descriptor(
     };
     let key = key.to_rust_string_lossy(scope);
     let runtime = unsafe { &*runtime_ptr };
-    let Some(attribute_name) = dataset_attribute_name_for_key(runtime, handle, &key) else {
+    let Some(attribute) = dataset_attribute_for_key(runtime, handle, &key) else {
         return v8::Intercepted::kNo;
     };
-    let Some(value) = element_attribute(runtime, handle, &attribute_name) else {
-        return v8::Intercepted::kNo;
-    };
-    let Some(value) = v8_string(scope, &value) else {
+    let Some(value) = v8_string(scope, attribute.value()) else {
         return v8::Intercepted::kNo;
     };
     let Ok(descriptor) =

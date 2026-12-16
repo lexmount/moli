@@ -41,12 +41,12 @@ fn event_default_prevented(
 
 fn is_text_drop_target(element: &Element) -> bool {
     if element.is_html_textarea() {
-        return !element.has_attribute_ns("", "readonly");
+        return !element.has_attribute("readonly");
     }
     if !element.is_html_input() {
         return false;
     }
-    if element.has_attribute_ns("", "readonly") {
+    if element.has_attribute("readonly") {
         return false;
     }
     matches!(

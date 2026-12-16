@@ -222,7 +222,7 @@ pub(crate) fn select_control_data(
 /// preserves an explicitly empty attribute, while the displayed option falls
 /// back to its normalized text.
 pub(crate) fn listbox_item_label(host: &DomHost, node: DomHandle, element: &Element) -> String {
-    let label = element.attribute_ns("", "label").unwrap_or("");
+    let label = element.attribute("label").unwrap_or("");
     if element.is_html_option() {
         if label.is_empty() {
             element.option_text(host.dom(), node)

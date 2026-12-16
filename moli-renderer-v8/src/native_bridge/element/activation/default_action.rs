@@ -867,7 +867,7 @@ fn element_has_activation_behavior(runtime: &PageScriptHost, handle: DomHandle) 
         || element.is_html_label()
         || element.is_html_element("summary")
         || element_is_anchor_with_href(runtime, handle)
-        || (element.is_html_element("link") && element.has_attribute_ns("", "href"))
+        || (element.is_html_element("link") && element.has_attribute("href"))
 }
 
 pub(crate) fn dispatched_click_activation_target(
@@ -1345,9 +1345,7 @@ fn perform_option_click_default_action(
         .dom_host()
         .select_selected_option_elements(select_handle)
         .contains(&handle);
-    let is_multiple = runtime
-        .dom_host()
-        .has_attribute_ns(select_handle, None, "multiple");
+    let is_multiple = runtime.dom_host().has_attribute(select_handle, "multiple");
     let mut changed = false;
     {
         let runtime = unsafe { &mut *runtime_ptr };
@@ -1397,8 +1395,7 @@ fn dispatch_button_command_event_if_needed(
     if !runtime.dom_host().is_html_element_named(handle, "button") {
         return false;
     }
-    let command =
-        normalized_button_command(runtime.dom_host().get_attribute_ns(handle, None, "command"));
+    let command = normalized_button_command(runtime.dom_host().get_attribute(handle, "command"));
     if command.is_empty() {
         return false;
     };
@@ -1651,10 +1648,7 @@ fn anchor_click_default_action(
     let resolved = parsed_hyperlink_url(unsafe { &*runtime_ptr }, handle)?.to_string();
     send_anchor_ping_requests(runtime_ptr, handle, &resolved);
     let runtime = unsafe { &*runtime_ptr };
-    if let Some(download) = runtime
-        .dom_host()
-        .get_attribute_ns(handle, None, "download")
-    {
+    if let Some(download) = runtime.dom_host().get_attribute(handle, "download") {
         let suggested_filename = (!download.is_empty()).then_some(download);
         return anchor_download_activation(
             scope,

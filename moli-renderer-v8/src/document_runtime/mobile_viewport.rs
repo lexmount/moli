@@ -80,13 +80,11 @@ fn viewport_content(host: &DomHost) -> Option<&str> {
         .filter_map(|node| {
             let meta = host.node(node)?.as_element()?;
             if !meta.is_html_element("meta")
-                || !meta
-                    .attribute_ns("", "name")?
-                    .eq_ignore_ascii_case("viewport")
+                || !meta.attribute("name")?.eq_ignore_ascii_case("viewport")
             {
                 return None;
             }
-            meta.attribute_ns("", "content")
+            meta.attribute("content")
         })
         .last()
 }

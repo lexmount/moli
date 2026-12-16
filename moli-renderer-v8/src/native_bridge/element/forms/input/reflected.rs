@@ -68,7 +68,7 @@ fn input_boolean_attribute_getter<'s>(
     rv.set_bool(
         unsafe { &*runtime_ptr }
             .dom_host()
-            .has_attribute_ns(handle, None, attribute),
+            .has_attribute(handle, attribute),
     );
 }
 
@@ -109,7 +109,7 @@ fn input_src_getter_from_receiver<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let value = match runtime.dom_host().get_attribute_ns(handle, None, "src") {
+    let value = match runtime.dom_host().get_attribute(handle, "src") {
         None => String::new(),
         // `HTMLInputElement.src` is a reflected URL attribute, so present-but-empty resolves
         // against the document URL while a missing attribute stays the empty string.
@@ -247,7 +247,7 @@ fn input_form_action_getter_from_handle<'s>(
     let runtime = unsafe { &*runtime_ptr };
     let value = runtime
         .dom_host()
-        .get_attribute_ns(handle, None, "formaction")
+        .get_attribute(handle, "formaction")
         .filter(|value| !value.is_empty())
         .map(|_| resolve_url_like_attribute(runtime, handle, "formaction"))
         .unwrap_or_else(|| runtime.document_url().to_string());
@@ -294,7 +294,7 @@ fn input_form_enctype_getter_from_handle<'s>(
 ) {
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "formenctype")
+        .get_attribute(handle, "formenctype")
         .map(|value| normalized_form_enctype(&value))
         .unwrap_or("");
     if let Some(value) = v8_string(scope, value) {
@@ -340,7 +340,7 @@ fn input_form_method_getter_from_handle<'s>(
 ) {
     let method = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "formmethod")
+        .get_attribute(handle, "formmethod")
         .map(|value| {
             let normalized = normalized_form_method(&value);
             if normalized == "dialog" {
@@ -384,7 +384,7 @@ pub(in crate::native_bridge) fn input_form_target_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "formtarget")
+        .get_attribute(handle, "formtarget")
         .unwrap_or_default();
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
@@ -564,11 +564,11 @@ pub(in crate::native_bridge) fn input_form_no_validate_getter_function<'s>(
         rv.set_undefined();
         return;
     };
-    rv.set_bool(unsafe { &*runtime_ptr }.dom_host().has_attribute_ns(
-        handle,
-        None,
-        "formnovalidate",
-    ));
+    rv.set_bool(
+        unsafe { &*runtime_ptr }
+            .dom_host()
+            .has_attribute(handle, "formnovalidate"),
+    );
 }
 
 pub(in crate::native_bridge) fn input_form_no_validate_setter_function<'s>(

@@ -204,7 +204,7 @@ pub(crate) fn is_text_control_user_editable(runtime: &PageScriptHost, handle: Do
             .dom_host()
             .node(handle)
             .and_then(Node::as_element)
-            .is_none_or(|element| !element.has_attribute_ns("", "readonly"))
+            .is_none_or(|element| !element.has_attribute("readonly"))
 }
 
 fn replace_text_control_selection_with_events(

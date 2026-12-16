@@ -813,7 +813,7 @@ fn exec_command_insert_html_target(runtime: &PageScriptHost) -> Option<DomHandle
     let accepts_plain_text = element.is_html_textarea()
         || (element.is_html_input() && element.input_type().supports_text_length_validation());
     if !accepts_plain_text
-        || element.has_attribute_ns("", "readonly")
+        || element.has_attribute("readonly")
         || form_control_is_effectively_disabled(runtime, handle)
     {
         return None;

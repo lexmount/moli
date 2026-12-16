@@ -69,7 +69,7 @@ pub(crate) fn queue_parser_details_toggle_event(
 ) {
     let runtime = unsafe { &*runtime_ptr };
     if runtime.dom_host().is_html_element_named(handle, "details")
-        && runtime.dom_host().has_attribute_ns(handle, None, "open")
+        && runtime.dom_host().has_attribute(handle, "open")
     {
         queue_element_toggle_event(
             scope,
@@ -115,7 +115,7 @@ pub(super) fn closed_details_child_participates(
     child: DomHandle,
 ) -> bool {
     if !runtime.dom_host().is_html_element_named(details, "details")
-        || runtime.dom_host().has_attribute_ns(details, None, "open")
+        || runtime.dom_host().has_attribute(details, "open")
     {
         return true;
     }
@@ -144,7 +144,7 @@ pub(super) fn closed_details_ancestors_to_reveal(
     let mut branch = target;
     while let Some(parent) = details_reveal_flat_tree_parent(runtime, branch) {
         if runtime.dom_host().is_html_element_named(parent, "details")
-            && !runtime.dom_host().has_attribute_ns(parent, None, "open")
+            && !runtime.dom_host().has_attribute(parent, "open")
             && main_summary_child(runtime, parent) != Some(branch)
         {
             ancestors.push(parent);
@@ -213,7 +213,7 @@ pub(super) fn perform_summary_click_default_action(
     let Some(details) = main_summary_details_handle(runtime, handle) else {
         return true;
     };
-    let was_open = runtime.dom_host().has_attribute_ns(details, None, "open");
+    let was_open = runtime.dom_host().has_attribute(details, "open");
     unsafe { &mut *runtime_ptr }
         .set_reflected_boolean_attribute_appending_to_current_reaction_queue(
             scope,
@@ -245,7 +245,7 @@ fn dialog_boolean_attribute_getter<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .has_attribute_ns(handle, None, name),
+            .has_attribute(handle, name),
     );
 }
 
@@ -301,9 +301,7 @@ enum DialogClosedBy {
 
 impl DialogClosedBy {
     fn for_dialog(runtime: &PageScriptHost, handle: DomHandle) -> Self {
-        let value = runtime
-            .dom_host()
-            .get_attribute_ns(handle, None, "closedby");
+        let value = runtime.dom_host().get_attribute(handle, "closedby");
         match value.as_deref() {
             Some(value) if value.eq_ignore_ascii_case("any") => Self::Any,
             Some(value) if value.eq_ignore_ascii_case("closerequest") => Self::CloseRequest,
@@ -364,7 +362,7 @@ pub(super) fn details_open_getter_function<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .has_attribute_ns(handle, None, "open"),
+            .has_attribute(handle, "open"),
     );
 }
 
@@ -460,7 +458,7 @@ pub(super) fn dialog_show_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if runtime.dom_host().has_attribute_ns(handle, None, "open") {
+    if runtime.dom_host().has_attribute(handle, "open") {
         if dialog_is_modal(runtime, handle) {
             throw_dom_exception(
                 scope,
@@ -486,7 +484,7 @@ pub(super) fn dialog_show_modal_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if runtime.dom_host().has_attribute_ns(handle, None, "open") {
+    if runtime.dom_host().has_attribute(handle, "open") {
         if !dialog_is_modal(runtime, handle) {
             throw_dom_exception(
                 scope,
@@ -534,7 +532,7 @@ pub(in crate::native_bridge::element) fn close_dialog_element(
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     if !runtime.dom_host().is_html_element_named(handle, "dialog")
-        || !runtime.dom_host().has_attribute_ns(handle, None, "open")
+        || !runtime.dom_host().has_attribute(handle, "open")
     {
         return false;
     }

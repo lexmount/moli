@@ -134,7 +134,7 @@ impl Element {
         {
             return None;
         }
-        self.attribute_ns("", "href")
+        self.attribute("href")
             .or_else(|| self.attribute_ns(XLINK_NAMESPACE, "href"))
     }
 }

@@ -561,7 +561,7 @@ impl PageScriptHost {
         let Some(event_type) = inline_handler_event_type(element, name, target.is_window()) else {
             return;
         };
-        let present = element.has_attribute_ns("", name);
+        let present = element.has_attribute(name);
         self.ensure_inline_handlers(target);
         if let Some(previous) = self.events.set_handler(
             target,
@@ -610,7 +610,7 @@ pub(crate) fn compile_inline_handler<'s>(
     let name = event_handler_content_attribute_name(event_type)?;
     let source = unsafe { &*host_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, &name)?;
+        .get_attribute(handle, &name)?;
     let (context, owner) = node_event_handler_target_context(scope, host_ptr, handle)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     let previous = owner.enter(scope);

@@ -341,8 +341,7 @@ fn image_selected_source_candidate(
     let element = node.as_element()?;
     if element.is_svg_element("image") {
         return element
-            .attribute("href")
-            .or_else(|| element.attribute("xlink:href"))
+            .svg_href()
             .map(str::trim)
             .filter(|href| image_source_is_fetchable(href))
             .map(|href| SelectedImageSource {
@@ -357,14 +356,14 @@ fn image_selected_source_candidate(
         return Some(source);
     }
     let src = element
-        .attribute_ns("", "src")
+        .attribute("src")
         .map(str::trim)
         .filter(|src| image_source_is_fetchable(src));
-    if let Some(srcset) = element.attribute_ns("", "srcset")
+    if let Some(srcset) = element.attribute("srcset")
         && let Some(candidate) = selected_srcset_candidate(
             srcset,
             src,
-            element.attribute_ns("", "sizes"),
+            element.attribute("sizes"),
             image_auto_source_size(runtime, handle),
             image_allows_auto_sizes(runtime, handle),
             image_selection_viewport(runtime, handle),
@@ -399,19 +398,19 @@ fn image_selected_picture_source(
         if !source.is_html_element("source") {
             continue;
         }
-        if let Some(media) = source.attribute_ns("", "media")
+        if let Some(media) = source.attribute("media")
             && !media.trim().is_empty()
             && !runtime.media_query_matches_for_document(document, media)
         {
             continue;
         }
-        if let Some(srcset) = source.attribute_ns("", "srcset")
+        if let Some(srcset) = source.attribute("srcset")
             && let Some(candidate) = selected_srcset_candidate(
                 srcset,
                 None,
                 source
-                    .attribute_ns("", "sizes")
-                    .or_else(|| image_element.attribute_ns("", "sizes")),
+                    .attribute("sizes")
+                    .or_else(|| image_element.attribute("sizes")),
                 image_auto_source_size(runtime, handle),
                 image_allows_auto_sizes(runtime, handle),
                 image_selection_viewport(runtime, handle),
@@ -493,9 +492,9 @@ fn image_selected_resource(
         .node(handle)
         .and_then(Node::as_element)
         .is_some_and(|element| {
-            element.attribute_ns("", "srcset").is_none()
+            element.attribute("srcset").is_none()
                 && element
-                    .attribute_ns("", "src")
+                    .attribute("src")
                     .map(str::trim)
                     .is_some_and(|src| !src.is_empty() && src == source)
         })
@@ -800,8 +799,8 @@ fn connected_empty_src_without_srcset(runtime: &PageScriptHost, handle: DomHandl
         node.is_connected()
             && node.as_element().is_some_and(|element| {
                 element.is_html_element("img")
-                    && matches!(element.attribute_ns("", "src"), Some(""))
-                    && element.attribute_ns("", "srcset").is_none()
+                    && matches!(element.attribute("src"), Some(""))
+                    && element.attribute("srcset").is_none()
             })
     })
 }

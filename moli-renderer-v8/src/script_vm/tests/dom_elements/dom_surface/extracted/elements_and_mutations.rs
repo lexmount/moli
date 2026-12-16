@@ -264,6 +264,25 @@ fn live_elements_expose_named_node_map_attributes_surface() {
     );
 }
 #[test]
+fn dataset_reads_the_first_matching_qualified_name() {
+    let mut vm = new_storage_test_vm("https://dataset-lookup.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const el = document.createElement('div');
+          el.setAttributeNS('urn:other', 'data-key', 'first');
+          el.setAttributeNS(null, 'data-key', 'second');
+          const descriptor = Object.getOwnPropertyDescriptor(el.dataset, 'key');
+          return el.dataset.key === 'first' && descriptor.value === 'first';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn dataset_writes_and_deletes_only_null_namespace_attributes() {
     let mut vm = new_storage_test_vm("https://dataset-namespace.test/");
 

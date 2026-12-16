@@ -294,14 +294,14 @@ impl ScriptVm {
                     continue;
                 };
                 if !link.is_html_element("link")
-                    || !link.attribute_ns("", "rel").is_some_and(|rel| {
+                    || !link.attribute("rel").is_some_and(|rel| {
                         rel.split_ascii_whitespace()
                             .any(|token| token.eq_ignore_ascii_case("icon"))
                     })
                 {
                     continue;
                 }
-                let Some(href) = link.attribute_ns("", "href").map(str::trim_ascii) else {
+                let Some(href) = link.attribute("href").map(str::trim_ascii) else {
                     continue;
                 };
                 if !href.is_empty()

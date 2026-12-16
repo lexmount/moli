@@ -1,6 +1,5 @@
 use crate::custom_elements;
 use crate::document_runtime::DomHandle;
-use crate::dom::native::Node;
 use crate::webidl;
 
 use super::super::super::{
@@ -8,7 +7,7 @@ use super::super::super::{
     validate_qualified_name_and_namespace,
 };
 use super::super::{
-    element_has_attribute, remove_live_element_attribute_appending_to_current_reaction_queue,
+    remove_live_element_attribute_appending_to_current_reaction_queue,
     remove_live_element_attribute_ns_appending_to_current_reaction_queue,
     set_live_element_attribute_appending_to_current_reaction_queue,
     set_live_element_attribute_ns_appending_to_current_reaction_queue,
@@ -35,12 +34,10 @@ pub(super) fn attribute_target_for_remove_name(
     handle: DomHandle,
     name: &str,
 ) -> Option<(Option<String>, String)> {
-    let element = runtime.dom_host().node(handle).and_then(Node::as_element)?;
-    let normalized_name = runtime.dom_host().normalized_attribute_name(handle, name)?;
-    element
-        .attributes()
-        .iter()
-        .find(|attribute| attribute.name_matches(&normalized_name))
+    runtime
+        .dom_host()
+        .dom()
+        .find_attribute_by_qualified_name(handle, name)
         .map(|attribute| {
             (
                 (!attribute.namespace().is_empty()).then(|| attribute.namespace().to_owned()),
@@ -227,8 +224,14 @@ pub(in crate::native_bridge) fn node_toggle_attribute_callback<'s>(
         throw_invalid_attribute_name(scope);
         return;
     }
-    let has_attribute = element_has_attribute(unsafe { &*runtime_ptr }, handle, &parsed.name);
+    let has_attribute = unsafe { &*runtime_ptr }
+        .dom_host()
+        .has_attribute_by_qualified_name(handle, &parsed.name);
     let next_value = parsed.force.unwrap_or(!has_attribute);
+    if next_value == has_attribute {
+        rv.set_bool(next_value);
+        return;
+    }
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         let runtime = unsafe { &mut *runtime_ptr };
         let _ = runtime.set_boolean_attribute_appending_to_current_reaction_queue(

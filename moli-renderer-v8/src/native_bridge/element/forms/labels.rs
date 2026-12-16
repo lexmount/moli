@@ -26,9 +26,9 @@ fn is_label_interactive_content(element: &Element) -> bool {
     }
     match element.local_name() {
         "button" | "details" | "embed" | "iframe" | "select" | "textarea" => true,
-        "a" | "area" => element.has_attribute_ns("", "href"),
-        "audio" | "video" => element.has_attribute_ns("", "controls"),
-        "img" => element.has_attribute_ns("", "usemap"),
+        "a" | "area" => element.has_attribute("href"),
+        "audio" | "video" => element.has_attribute("controls"),
+        "img" => element.has_attribute("usemap"),
         "input" => element.input_type() != InputType::Hidden,
         "label" => true,
         _ => false,

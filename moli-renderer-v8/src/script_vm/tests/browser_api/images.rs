@@ -1184,6 +1184,49 @@ async fn image_decode_waits_for_in_flight_pixels_and_reuses_the_ready_resource()
     );
 }
 
+#[test]
+fn image_request_keys_use_content_attributes_and_svg_href_uses_xlink_namespace() {
+    use crate::native_bridge::element::{image_selected_request_key, image_selected_source};
+    use crate::types::{ImageRequestCorsMode, ImageRequestKey};
+
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/",
+        r#"<img id="photo"><svg><image id="icon"/></svg>"#,
+    );
+    vm.eval(
+        r#"
+        const photo = document.getElementById("photo");
+        photo.setAttributeNS("urn:other", "crossorigin", "anonymous");
+        photo.crossOrigin = "use-credentials";
+        photo.src = "photo.png";
+        const icon = document.getElementById("icon");
+        icon.setAttributeNS("urn:other", "href", "other.png");
+        icon.setAttributeNS("http://www.w3.org/1999/xlink", "alt:href", "legacy.png");
+    "#,
+    )
+    .unwrap();
+    let photo = vm.element_handle_by_id_for_test("photo").unwrap();
+    let icon = vm.element_handle_by_id_for_test("icon").unwrap();
+    assert_eq!(
+        image_selected_request_key(&vm._context_host.borrow(), photo),
+        Some(ImageRequestKey::with_density(
+            "https://example.test/photo.png".into(),
+            ImageRequestCorsMode::UseCredentials,
+            1.0
+        ))
+    );
+    assert_eq!(
+        image_selected_source(&vm._context_host.borrow(), icon).as_deref(),
+        Some("legacy.png")
+    );
+    vm.eval(r#"icon.setAttributeNS(null, "href", "local.png")"#)
+        .unwrap();
+    assert_eq!(
+        image_selected_source(&vm._context_host.borrow(), icon).as_deref(),
+        Some("local.png")
+    );
+}
+
 #[tokio::test]
 async fn changing_image_cross_origin_restarts_intercepted_request() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");

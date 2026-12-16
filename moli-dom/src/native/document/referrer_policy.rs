@@ -7,15 +7,12 @@ impl NativeDom {
         };
         if !element.is_html_element("meta")
             || !element
-                .attribute_ns("", "name")
+                .attribute("name")
                 .is_some_and(|name| name.eq_ignore_ascii_case("referrer"))
         {
             return;
         }
-        let Some(policy) = element
-            .attribute_ns("", "content")
-            .and_then(meta_referrer_policy)
-        else {
+        let Some(policy) = element.attribute("content").and_then(meta_referrer_policy) else {
             return;
         };
         let Some(document) = self.document_tree_owner(handle) else {

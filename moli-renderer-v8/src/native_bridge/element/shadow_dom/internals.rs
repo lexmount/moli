@@ -1466,9 +1466,7 @@ fn internals_will_validate(runtime: &PageScriptHost, handle: DomHandle) -> bool 
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
         return false;
     };
-    if form_control_is_effectively_disabled(runtime, handle)
-        || element.has_attribute_ns("", "readonly")
-    {
+    if form_control_is_effectively_disabled(runtime, handle) || element.has_attribute("readonly") {
         return false;
     }
     let mut current = runtime.dom_host().parent_node(handle);
@@ -1480,7 +1478,7 @@ fn internals_will_validate(runtime: &PageScriptHost, handle: DomHandle) -> bool 
         };
         if parent_element.is_html_element("datalist")
             || (parent_element.is_html_element("fieldset")
-                && parent_element.has_attribute_ns("", "disabled"))
+                && parent_element.has_attribute("disabled"))
         {
             return false;
         }

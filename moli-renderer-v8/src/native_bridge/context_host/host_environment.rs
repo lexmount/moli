@@ -2712,7 +2712,7 @@ impl PageScriptHost {
     ) -> Option<&crate::css_style::CssomStyleAttribute> {
         self.dom_host()
             .dom()
-            .find_attribute_ns(handle, None, "style")?
+            .find_attribute(handle, "style")?
             .cssom_style()
     }
 

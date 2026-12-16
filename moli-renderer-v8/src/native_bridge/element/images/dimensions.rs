@@ -65,7 +65,7 @@ fn image_dimension<'s>(
     }
     runtime
         .dom_host()
-        .get_attribute_ns(handle, None, attribute)
+        .get_attribute(handle, attribute)
         .map(|value| parse_non_negative_dimension(Some(value)))
         .filter(|value| *value > 0)
         .or_else(|| {

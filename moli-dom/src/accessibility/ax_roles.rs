@@ -102,7 +102,7 @@ fn native_ax_role(element: &Element) -> &'static str {
         "form" => "form",
         "textarea" => "textbox",
         "select" => {
-            if element.has_attribute_ns("", "multiple") || select_display_size(element) > 1 {
+            if element.has_attribute("multiple") || select_display_size(element) > 1 {
                 "listbox"
             } else {
                 "combobox"
@@ -162,7 +162,7 @@ fn explicit_aria_role(
     element: &Element,
 ) -> Option<&'static str> {
     let role = element
-        .attribute_ns("", "role")?
+        .attribute("role")?
         .split_ascii_whitespace()
         .find_map(aria_role_to_ax_role)?;
     // Blink resolves presentational-role conflicts before selecting the native
@@ -211,7 +211,7 @@ fn has_global_aria_property(element: &Element) -> bool {
         "aria-roledescription",
     ]
     .into_iter()
-    .any(|name| element.has_attribute_ns("", name))
+    .any(|name| element.has_attribute(name))
 }
 
 // Keep this mapping aligned with Blink's generated AriaRoleToInternalRole().

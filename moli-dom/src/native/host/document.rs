@@ -3366,15 +3366,11 @@ impl DomHost {
     }
 
     pub(super) fn slot_name_for_node(&self, handle: DomHandle) -> String {
-        self.dom
-            .get_attribute_ns(handle, None, "slot")
-            .unwrap_or_default()
+        self.dom.get_attribute(handle, "slot").unwrap_or_default()
     }
 
     fn slot_element_name(&self, handle: DomHandle) -> String {
-        self.dom
-            .get_attribute_ns(handle, None, "name")
-            .unwrap_or_default()
+        self.dom.get_attribute(handle, "name").unwrap_or_default()
     }
 
     pub fn create_processing_instruction(&mut self, target: &str, data: &str) -> DomHandle {

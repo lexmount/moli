@@ -334,16 +334,12 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         {
             return None;
         }
-        let alt = element.attribute_ns("", "alt");
+        let alt = element.attribute("alt");
         Some(LayoutImageFallback {
             // An explicitly empty alt suppresses the title fallback as well.
-            alt_text: alt
-                .or_else(|| element.attribute_ns("", "title"))
-                .map(Into::into),
+            alt_text: alt.or_else(|| element.attribute("title")).map(Into::into),
             has_nonempty_alt_attribute: alt.is_some_and(|alt| !alt.is_empty()),
-            has_source: element
-                .attribute_ns("", "src")
-                .is_some_and(|src| !src.is_empty()),
+            has_source: element.attribute("src").is_some_and(|src| !src.is_empty()),
             quirks_mode: self
                 .document
                 .and_then(|document| self.host().document_quirks_mode_for_handle(document))

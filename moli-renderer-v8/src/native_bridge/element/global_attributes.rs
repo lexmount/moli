@@ -211,7 +211,7 @@ pub(in crate::native_bridge) fn dom_string_reflection_getter_function<'s>(
     };
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, descriptor.attribute)
+        .get_attribute(handle, descriptor.attribute)
         .unwrap_or_default();
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
@@ -312,7 +312,7 @@ pub(in crate::native_bridge) fn html_as_getter_function<'s>(
     }
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "as");
+        .get_attribute(handle, "as");
     let Some(value) = v8_string(
         scope,
         crate::link_as::link_as_destination(value.as_deref()).reflected_value(),
@@ -586,7 +586,7 @@ pub(in crate::native_bridge) fn table_cell_scope_getter_function<'s>(
     }
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "scope")
+        .get_attribute(handle, "scope")
         .unwrap_or_default();
     let canonical = canonical_scope_value(&value);
     let Some(out) = v8_string(scope, canonical) else {
@@ -664,7 +664,7 @@ fn html_unsigned_long_attribute_getter_for_receiver<'s, F>(
     }
     let raw = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, content_attr)
+        .get_attribute(handle, content_attr)
         .unwrap_or_default();
     let parsed = parse_non_negative_integer(&raw)
         .filter(|value| *value <= i32::MAX as u32)
@@ -748,7 +748,7 @@ pub(in crate::native_bridge) fn html_ping_getter_function<'s>(
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .and_then(|element| element.attribute_ns("", "ping"))
+        .and_then(|element| element.attribute("ping"))
         .unwrap_or_default()
         .to_owned();
     let mut rv = rv;
@@ -1264,7 +1264,7 @@ fn html_boolean_attribute_getter<'s>(
     rv.set_bool(
         unsafe { &*runtime_ptr }
             .dom_host()
-            .get_attribute_ns(handle, None, attribute)
+            .get_attribute(handle, attribute)
             .is_some(),
     );
 }
@@ -1447,7 +1447,7 @@ pub(in crate::native_bridge) fn pre_width_getter_function<'s>(
     };
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, "width")
+        .get_attribute(handle, "width")
         .and_then(|value| parse_html_integer_prefix(&value))
         .unwrap_or(0);
     rv.set_int32(value);
@@ -1558,7 +1558,7 @@ fn html_target_getter_for_receiver<'s>(
     };
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, "target")
+        .get_attribute(handle, "target")
         .unwrap_or_default();
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
@@ -1716,7 +1716,7 @@ fn unsigned_long_attribute_getter_from_object_or_detached<'s, F>(
     }
     let raw = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, content_attr)
+        .get_attribute(handle, content_attr)
         .unwrap_or_default();
     let parsed = parse_non_negative_integer(&raw)
         .filter(|value| *value <= i32::MAX as u32)
@@ -1852,7 +1852,7 @@ pub(in crate::native_bridge) fn html_fetch_priority_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, descriptor.attribute)
+        .get_attribute(handle, descriptor.attribute)
         .unwrap_or_default();
     let Some(value) = v8_string(scope, canonical_fetch_priority_value(&value)) else {
         rv.set_empty_string();
@@ -1879,7 +1879,7 @@ pub(in crate::native_bridge) fn html_decoding_getter_function<'s>(
     }
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "decoding")
+        .get_attribute(handle, "decoding")
         .unwrap_or_default();
     let Some(out) = v8_string(scope, canonical_decoding_value(&value)) else {
         rv.set_empty_string();
@@ -2006,7 +2006,7 @@ pub(in crate::native_bridge) fn node_autocapitalize_getter_function<'s>(
         return;
     };
 
-    let own_value = element.attribute_ns("", "autocapitalize");
+    let own_value = element.attribute("autocapitalize");
     let raw = if own_value.is_some_and(|value| !value.is_empty())
         || !text_input_hint_inherits_from_form(element.local_name())
     {
@@ -2015,7 +2015,7 @@ pub(in crate::native_bridge) fn node_autocapitalize_getter_function<'s>(
         form_associated_form_owner(runtime, handle)
             .and_then(|form| runtime.dom_host().node(form))
             .and_then(Node::as_element)
-            .and_then(|form| form.attribute_ns("", "autocapitalize"))
+            .and_then(|form| form.attribute("autocapitalize"))
     };
     let Some(value) = v8_string(scope, canonical_autocapitalize_value(raw)) else {
         rv.set_empty_string();
@@ -2084,14 +2084,14 @@ pub(in crate::native_bridge) fn node_autocorrect_getter_function<'s>(
         rv.set_bool(false);
         return;
     }
-    let own_value = element.attribute_ns("", "autocorrect");
+    let own_value = element.attribute("autocorrect");
     let raw = if own_value.is_some() || !text_input_hint_inherits_from_form(element.local_name()) {
         own_value
     } else {
         form_associated_form_owner(runtime, handle)
             .and_then(|form| runtime.dom_host().node(form))
             .and_then(Node::as_element)
-            .and_then(|form| form.attribute_ns("", "autocorrect"))
+            .and_then(|form| form.attribute("autocorrect"))
     };
     rv.set_bool(!raw.is_some_and(|value| value.eq_ignore_ascii_case("off")));
 }
@@ -2147,10 +2147,7 @@ pub(in crate::native_bridge) fn node_translate_getter_function<'s>(
 fn element_translate_mode(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let mut current = Some(handle);
     while let Some(candidate) = current {
-        if let Some(value) = runtime
-            .dom_host()
-            .get_attribute_ns(candidate, None, "translate")
-        {
+        if let Some(value) = runtime.dom_host().get_attribute(candidate, "translate") {
             if value.eq_ignore_ascii_case("no") {
                 return false;
             }
@@ -2227,7 +2224,7 @@ pub(in crate::native_bridge) fn node_access_key_label_getter_function<'s>(
 
     let access_key = runtime
         .dom_host()
-        .get_attribute_ns(handle, None, "accesskey")
+        .get_attribute(handle, "accesskey")
         .unwrap_or_default();
     if access_key.is_empty() || access_key.encode_utf16().count() != 1 {
         rv.set_empty_string();
@@ -2299,7 +2296,7 @@ fn computed_spellcheck(runtime: &PageScriptHost, handle: DomHandle) -> bool {
         let Some(element) = node.as_element() else {
             break;
         };
-        if let Some(value) = element.attribute_ns("", "spellcheck") {
+        if let Some(value) = element.attribute("spellcheck") {
             if value.is_empty() || value.eq_ignore_ascii_case("true") {
                 return true;
             }
@@ -2354,7 +2351,7 @@ fn computed_writing_suggestions_value(runtime: &PageScriptHost, handle: DomHandl
             .dom_host()
             .node(candidate)
             .and_then(Node::as_element)
-            .and_then(|element| element.attribute_ns("", "writingsuggestions"))
+            .and_then(|element| element.attribute("writingsuggestions"))
         {
             return if value.eq_ignore_ascii_case("false") {
                 "false"
@@ -2467,7 +2464,7 @@ fn canonical_attribute_getter_from_object<'s>(
     }
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, name)
+        .get_attribute(handle, name)
         .unwrap_or_default();
     let Some(value) = v8_string(scope, canonical(&value)) else {
         rv.set_null();
@@ -2561,7 +2558,7 @@ pub(in crate::native_bridge) fn node_hidden_getter_function<'s>(
     };
     match (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "hidden")
+        .get_attribute(handle, "hidden")
     {
         Some(value) if value.eq_ignore_ascii_case("until-found") => {
             if let Some(value) = v8_string(scope, "until-found") {
@@ -2630,7 +2627,7 @@ pub(in crate::native_bridge) fn node_inert_getter_function<'s>(
         throw_incompatible_getter_receiver(scope, "HTMLElement", "inert");
         return;
     }
-    rv.set_bool(runtime.dom_host().has_attribute_ns(handle, None, "inert"));
+    rv.set_bool(runtime.dom_host().has_attribute(handle, "inert"));
 }
 
 pub(in crate::native_bridge) fn node_inert_setter_function<'s>(

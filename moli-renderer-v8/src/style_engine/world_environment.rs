@@ -277,10 +277,10 @@ fn document_uses_text_scale(host: &DomHost, document: DomHandle) -> bool {
         .into_iter()
         .filter_map(|handle| host.node(handle).and_then(Node::as_element))
         .find(|meta| {
-            meta.attribute_ns("", "name")
+            meta.attribute("name")
                 .is_some_and(|name| name.eq_ignore_ascii_case("text-scale"))
         })
-        .and_then(|meta| meta.attribute_ns("", "content"))
+        .and_then(|meta| meta.attribute("content"))
         .is_some_and(|content| content.eq_ignore_ascii_case("scale"))
 }
 

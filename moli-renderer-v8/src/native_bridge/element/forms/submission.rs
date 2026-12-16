@@ -305,13 +305,11 @@ fn form_submission_skips_constraint_validation(
     form_handle: DomHandle,
     submitter_handle: Option<DomHandle>,
 ) -> bool {
-    runtime
-        .dom_host()
-        .has_attribute_ns(form_handle, None, "novalidate")
+    runtime.dom_host().has_attribute(form_handle, "novalidate")
         || submitter_handle.is_some_and(|submitter| {
             runtime
                 .dom_host()
-                .has_attribute_ns(submitter, None, "formnovalidate")
+                .has_attribute(submitter, "formnovalidate")
         })
 }
 
@@ -573,16 +571,12 @@ pub(in crate::native_bridge) fn submit_form_default_action(
     let (target_name, action, source_document) = {
         let runtime = unsafe { &*runtime_ptr };
         let target_name = submitter
-            .and_then(|handle| {
-                runtime
-                    .dom_host()
-                    .get_attribute_ns(handle, None, "formtarget")
-            })
+            .and_then(|handle| runtime.dom_host().get_attribute(handle, "formtarget"))
             .filter(|value| !value.is_empty())
             .or_else(|| {
                 runtime
                     .dom_host()
-                    .get_attribute_ns(form_handle, None, "target")
+                    .get_attribute(form_handle, "target")
                     .filter(|value| !value.is_empty())
             });
         let source_document = runtime.dom_host().owner_document_handle(form_handle);
@@ -910,7 +904,7 @@ fn dialog_submission_result(
             .unwrap_or((0, 0));
         return Some(format!("{x},{y}"));
     }
-    element.attribute_ns("", "value").map(str::to_owned)
+    element.attribute("value").map(str::to_owned)
 }
 
 enum FormSubmissionMethod {
@@ -1287,7 +1281,7 @@ fn selected_form_submission_encoding(
     form_submission_encoding(
         runtime
             .dom_host()
-            .get_attribute_ns(form_handle, None, "accept-charset")
+            .get_attribute(form_handle, "accept-charset")
             .as_deref(),
         runtime.document_character_set(),
     )
@@ -1337,16 +1331,8 @@ fn resolve_form_submission_method(
     submitter: Option<DomHandle>,
 ) -> &'static str {
     submitter
-        .and_then(|handle| {
-            runtime
-                .dom_host()
-                .get_attribute_ns(handle, None, "formmethod")
-        })
-        .or_else(|| {
-            runtime
-                .dom_host()
-                .get_attribute_ns(form_handle, None, "method")
-        })
+        .and_then(|handle| runtime.dom_host().get_attribute(handle, "formmethod"))
+        .or_else(|| runtime.dom_host().get_attribute(form_handle, "method"))
         .as_deref()
         .map(normalized_form_method)
         .unwrap_or("get")
@@ -1358,16 +1344,8 @@ fn resolve_form_submission_enctype(
     submitter: Option<DomHandle>,
 ) -> &'static str {
     submitter
-        .and_then(|handle| {
-            runtime
-                .dom_host()
-                .get_attribute_ns(handle, None, "formenctype")
-        })
-        .or_else(|| {
-            runtime
-                .dom_host()
-                .get_attribute_ns(form_handle, None, "enctype")
-        })
+        .and_then(|handle| runtime.dom_host().get_attribute(handle, "formenctype"))
+        .or_else(|| runtime.dom_host().get_attribute(form_handle, "enctype"))
         .as_deref()
         .map(normalized_form_enctype)
         .unwrap_or("application/x-www-form-urlencoded")

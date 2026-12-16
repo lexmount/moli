@@ -52,7 +52,7 @@ fn textarea_boolean_attribute_getter<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .has_attribute_ns(handle, None, attribute),
+            .has_attribute(handle, attribute),
     );
 }
 
@@ -273,7 +273,7 @@ fn textarea_limited_unsigned_getter<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, attribute)
+        .get_attribute(handle, attribute)
         .and_then(|value| parse_positive_integer_prefix(&value))
         .filter(|value| *value <= i32::MAX as u32)
         .unwrap_or(default_value);

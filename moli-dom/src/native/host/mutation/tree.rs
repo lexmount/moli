@@ -639,7 +639,7 @@ impl DomHost {
                 || self
                     .node(select)
                     .and_then(Node::as_element)
-                    .is_some_and(|element| element.has_attribute_ns("", "multiple"))
+                    .is_some_and(|element| element.has_attribute("multiple"))
             {
                 continue;
             }

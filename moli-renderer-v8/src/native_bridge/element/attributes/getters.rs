@@ -9,7 +9,7 @@ use super::super::super::{
         throw_incompatible_method_receiver,
     },
 };
-use super::super::{element_attribute, element_attribute_names, element_has_attribute};
+use super::super::element_attribute_names;
 use super::{AttributeNameArgs, AttributeNamespaceNameArgs};
 
 pub(super) fn element_method_receiver<'s>(
@@ -48,11 +48,11 @@ pub(in crate::native_bridge) fn node_has_attribute_callback<'s>(
         rv.set_bool(false);
         return;
     };
-    rv.set_bool(element_has_attribute(
-        unsafe { &*runtime_ptr },
-        handle,
-        &parsed.name,
-    ));
+    rv.set_bool(
+        unsafe { &*runtime_ptr }
+            .dom_host()
+            .has_attribute_by_qualified_name(handle, &parsed.name),
+    );
 }
 
 pub(in crate::native_bridge) fn node_has_attribute_ns_callback<'s>(
@@ -137,11 +137,14 @@ pub(in crate::native_bridge) fn node_get_attribute_callback<'s>(
         rv.set_null();
         return;
     };
-    let Some(value) = element_attribute(unsafe { &*runtime_ptr }, handle, &parsed.name) else {
+    let Some(value) = unsafe { &*runtime_ptr }
+        .dom_host()
+        .attribute_by_qualified_name(handle, &parsed.name)
+    else {
         rv.set_null();
         return;
     };
-    let Some(value) = v8_string(scope, &value) else {
+    let Some(value) = v8_string(scope, value) else {
         rv.set_null();
         return;
     };

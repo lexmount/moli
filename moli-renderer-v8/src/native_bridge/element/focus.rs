@@ -293,7 +293,7 @@ fn first_delegates_focus_descendant(
             .dom_host()
             .node(handle)
             .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute_ns("", "autofocus"));
+            .is_some_and(|element| element.has_attribute("autofocus"));
         if (!autofocus_only || autofocus) && is_focusable(runtime, handle) {
             return Some(handle);
         }
@@ -337,15 +337,12 @@ pub(super) fn focus_dialog_autofocus_target(
     dialog: DomHandle,
 ) {
     let runtime = unsafe { &mut *runtime_ptr };
-    if !runtime.dom_host().is_connected(dialog)
-        || !runtime.dom_host().has_attribute_ns(dialog, None, "open")
+    if !runtime.dom_host().is_connected(dialog) || !runtime.dom_host().has_attribute(dialog, "open")
     {
         return;
     }
-    let dialog_autofocus = runtime
-        .dom_host()
-        .has_attribute_ns(dialog, None, "autofocus")
-        && is_focusable(runtime, dialog);
+    let dialog_autofocus =
+        runtime.dom_host().has_attribute(dialog, "autofocus") && is_focusable(runtime, dialog);
     let selected = if dialog_autofocus {
         Some(dialog)
     } else {
@@ -376,7 +373,7 @@ fn first_autofocus_candidate(runtime: &PageScriptHost) -> Option<DomHandle> {
             stack.extend(children);
             continue;
         };
-        if element.has_attribute_ns("", "autofocus") && is_focusable(runtime, handle) {
+        if element.has_attribute("autofocus") && is_focusable(runtime, handle) {
             return Some(handle);
         }
         let mut children = runtime.dom_host().child_handles(handle).collect::<Vec<_>>();
@@ -1403,7 +1400,7 @@ fn access_key_target(
         if runtime.dom_host().is_connected(handle)
             && runtime
                 .dom_host()
-                .get_attribute_ns(handle, None, "accesskey")
+                .get_attribute(handle, "accesskey")
                 .is_some_and(|value| access_key_attribute_matches(&value, &needle))
         {
             return Some(handle);
