@@ -15,7 +15,7 @@ use std::time::Instant;
 use super::RendererDevToolsPageReply;
 use super::{PageVm, RendererDocumentLifecycleIdentity};
 #[cfg(feature = "devtools")]
-use crate::raster_worker::RendererRasterStream;
+use crate::raster_worker::{RasterStreamState, RendererRasterStream};
 
 mod vision;
 
@@ -339,6 +339,9 @@ impl PageVm {
         if self.layout_configuration.policy == LayoutPolicy::Mock {
             return Ok(CaptureScreencastFrame(LayoutDisabled));
         }
+        if moli_trace::cpu_profile_enabled() {
+            tracing::info!(target: "moli_cpu_profile", stage = "screencast_owner_started");
+        }
         let surface = self.vm().viewport_surface().unwrap_or_default();
         let viewport = layout_viewport_for_surface(surface);
         let visual_state_before = self
@@ -385,6 +388,9 @@ impl PageVm {
         else {
             return Ok(CaptureScreencastFrame(NoDocument));
         };
+        if moli_trace::cpu_profile_enabled() {
+            tracing::info!(target: "moli_cpu_profile", stage = "screencast_input_ready");
+        }
         let visual_state_after = self
             .vm()
             .visual_state_token(
@@ -458,47 +464,61 @@ impl PageVm {
         };
         let layout_started = profile_enabled.then(Instant::now);
         #[cfg(feature = "devtools")]
-        let reusable = if paint_session.is_some()
-            || (reason == LayoutFlushReason::Screenshot
+        let input = {
+            let explicit_screen_capture = reason == LayoutFlushReason::Screenshot
                 && self.layout_configuration.policy.is_realtime()
-                && !self.vm().is_debugger_paused())
-        {
-            self.vm_mut().paint_current_screen_layout(
-                paint_session,
-                viewport,
-                paint_capture,
-                reason,
-            )?
-        } else {
-            None
+                && !self.vm().is_debugger_paused();
+            let retain_recording = paint_session.is_some()
+                && deficiency == VisionDeficiency::None
+                && !self.devtools.overlay.has_highlight();
+            if paint_session.is_some() || explicit_screen_capture {
+                self.vm_mut().prepare_screen_capture(
+                    paint_session,
+                    viewport,
+                    paint_capture,
+                    reason,
+                    retain_recording,
+                )?
+            } else {
+                None
+            }
         };
         #[cfg(not(feature = "devtools"))]
-        let reusable = None;
-        let snapshot = match reusable {
-            Some(snapshot) => Some(snapshot),
-            None => self.vm_mut().paint_layout_snapshot_with_capture(
-                viewport,
-                reason,
-                paint_capture,
-                publication,
-                environment_override,
-            )?,
-        };
-        let Some(snapshot) = snapshot else {
-            return Ok(None);
+        let input = None;
+        let input = match input {
+            Some(input) => input,
+            None => {
+                let Some(snapshot) = self.vm_mut().paint_layout_snapshot_with_capture(
+                    viewport,
+                    reason,
+                    paint_capture,
+                    publication,
+                    environment_override,
+                )?
+                else {
+                    return Ok(None);
+                };
+                ImageCaptureInput::Viewport(snapshot)
+            }
         };
         let layout_us = layout_started
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
         #[cfg(feature = "devtools")]
-        let snapshot = if is_print {
-            snapshot
-        } else {
-            self.paint_overlay_highlight(snapshot)
+        let input = match input {
+            ImageCaptureInput::Viewport(snapshot) if !is_print => {
+                ImageCaptureInput::Viewport(self.paint_overlay_highlight(snapshot))
+            }
+            input => input,
         };
 
-        if profile_enabled {
-            let profile = PaintFragmentProfile::from_snapshot(&snapshot);
+        let profile_input = match &input {
+            ImageCaptureInput::Viewport(snapshot) => Some(snapshot),
+            #[cfg(feature = "devtools")]
+            ImageCaptureInput::Document { .. } => None,
+        };
+        if profile_enabled && let Some(snapshot) = profile_input {
+            let profile = PaintFragmentProfile::from_snapshot(snapshot);
             tracing::info!(
                 target: "moli_cpu_profile",
                 stage = "paint_fragment_profile",
@@ -519,7 +539,7 @@ impl PageVm {
         }
 
         Ok(Some(PreparedImageCapture {
-            snapshot,
+            input,
             deficiency,
             reason,
             total_started,
@@ -528,9 +548,28 @@ impl PageVm {
     }
 }
 
-/// Owned pixels work. The snapshot contains no live layout or JavaScript state.
+#[cfg_attr(
+    feature = "devtools",
+    expect(
+        clippy::large_enum_variant,
+        reason = "keeps the ordinary viewport snapshot inline"
+    )
+)]
+pub(crate) enum ImageCaptureInput {
+    Viewport(moli_layout::PaintSnapshot),
+    #[cfg(feature = "devtools")]
+    Document {
+        working_bytes: usize,
+        recording: Arc<moli_layout::PaintSnapshot>,
+        viewport_overlay: Option<Arc<moli_layout::PaintSnapshot>>,
+        coverage: moli_paint::RasterRegion,
+        viewport: moli_paint::RasterRegion,
+    },
+}
+
+/// Owned pixel work without live layout or JavaScript state.
 struct PreparedImageCapture {
-    snapshot: moli_layout::PaintSnapshot,
+    input: ImageCaptureInput,
     deficiency: moli_page_types::VisionDeficiency,
     reason: moli_layout::LayoutFlushReason,
     total_started: Option<Instant>,
@@ -544,8 +583,24 @@ impl PreparedImageCapture {
         quality: u8,
         optimize_for_speed: bool,
     ) -> anyhow::Result<RendererCapturedScreenshot> {
+        self.encode_using(
+            format,
+            quality,
+            optimize_for_speed,
+            #[cfg(feature = "devtools")]
+            &mut RasterStreamState::default(),
+        )
+    }
+
+    fn encode_using(
+        self,
+        format: RendererScreenshotFormat,
+        quality: u8,
+        optimize_for_speed: bool,
+        #[cfg(feature = "devtools")] state: &mut RasterStreamState,
+    ) -> anyhow::Result<RendererCapturedScreenshot> {
         let Self {
-            snapshot,
+            input,
             deficiency,
             reason,
             total_started,
@@ -554,27 +609,48 @@ impl PreparedImageCapture {
         use moli_page_types::VisionDeficiency;
         let profile_enabled = total_started.is_some();
         let raster_started = profile_enabled.then(Instant::now);
-        let raster_scale = snapshot
-            .surface
-            .viewport_to_raster_scale(snapshot.viewport_to_surface)
-            as f32;
-        if deficiency == VisionDeficiency::BlurredVision {
-            let layout = moli_paint::raster_buffer_layout(
-                snapshot.surface.css_width,
-                snapshot.surface.css_height,
-                snapshot.surface.device_scale,
-            )?;
-            moli_image::validate_gaussian_blur(
-                layout.width,
-                layout.height,
-                vision::BLURRED_VISION_SIGMA_CSS_PX * raster_scale,
-            )?;
-        }
-        let mut raster = moli_paint::raster_snapshot(&snapshot)?;
-        vision::apply(&mut raster, deficiency, raster_scale)?;
-        if let Some(crop) = snapshot.raster_crop {
-            crop_capture(&mut raster, crop)?;
-        }
+        let mut raster = match input {
+            ImageCaptureInput::Viewport(snapshot) => {
+                #[cfg(feature = "devtools")]
+                state.clear_scene();
+                let raster_scale = snapshot
+                    .surface
+                    .viewport_to_raster_scale(snapshot.viewport_to_surface)
+                    as f32;
+                if deficiency == VisionDeficiency::BlurredVision {
+                    let layout = moli_paint::raster_buffer_layout(
+                        snapshot.surface.css_width,
+                        snapshot.surface.css_height,
+                        snapshot.surface.device_scale,
+                    )?;
+                    moli_image::validate_gaussian_blur(
+                        layout.width,
+                        layout.height,
+                        vision::BLURRED_VISION_SIGMA_CSS_PX * raster_scale,
+                    )?;
+                }
+                let mut raster = moli_paint::raster_snapshot(&snapshot)?;
+                vision::apply(&mut raster, deficiency, raster_scale)?;
+                if let Some(crop) = snapshot.raster_crop {
+                    crop_capture(&mut raster, crop)?;
+                }
+                raster
+            }
+            #[cfg(feature = "devtools")]
+            ImageCaptureInput::Document {
+                recording,
+                viewport_overlay,
+                coverage,
+                viewport,
+                ..
+            } => state.render_document_viewport(
+                recording,
+                viewport_overlay,
+                coverage,
+                viewport,
+                profile_enabled,
+            )?,
+        };
         let raster_us = raster_started
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
@@ -647,23 +723,36 @@ impl RendererScreencastFrameRasterJob {
     pub(super) async fn finish_on_worker(
         mut self,
     ) -> anyhow::Result<RendererCaptureScreencastFrameReply> {
+        let working_bytes = match &self.capture.input {
+            ImageCaptureInput::Document { working_bytes, .. } => *working_bytes,
+            ImageCaptureInput::Viewport(_) => 0,
+        };
         if let Some(stream) = self.stream.take() {
             let pending = stream
                 .upgrade()
                 .ok_or_else(|| anyhow::anyhow!("screencast subscription has closed"))?
-                .submit(move || self.finish())?;
+                .submit_with_state(working_bytes, move |state| self.finish_using(state))?;
             pending.await?
         } else {
             // Native callers can capture one frame without a CDP subscription.
             let stream = RendererRasterStream::default();
-            stream.submit(move || self.finish())?.await?
+            stream
+                .submit_with_state(working_bytes, move |state| self.finish_using(state))?
+                .await?
         }
     }
 
     pub(super) fn finish(self) -> anyhow::Result<RendererCaptureScreencastFrameReply> {
-        let image = self
-            .capture
-            .encode(self.format, self.quality, self.optimize_for_speed)?;
+        self.finish_using(&mut RasterStreamState::default())
+    }
+
+    fn finish_using(
+        self,
+        state: &mut RasterStreamState,
+    ) -> anyhow::Result<RendererCaptureScreencastFrameReply> {
+        let image =
+            self.capture
+                .encode_using(self.format, self.quality, self.optimize_for_speed, state)?;
         Ok(RendererCaptureScreencastFrameReply::Captured(
             RendererCapturedScreencastFrame {
                 viewport_size: self.viewport_size,

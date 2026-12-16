@@ -10,9 +10,13 @@
 //! Vello CPU pixel rendering, RGBA readback and bounded software-filter surfaces.
 
 mod filters;
+mod recording;
 mod shadows;
 mod svg_filter;
 mod svg_image;
+mod tiles;
+pub use recording::{RetainedPaintScene, validate_retained_snapshot};
+pub use tiles::{RasterRegion, TileRasterMetrics};
 #[cfg(test)]
 mod tests;
 
@@ -24,7 +28,7 @@ use crate::validation::validate_fragment_stream;
 use crate::{PaintError, RasterImage};
 use anyrender::ImageRenderer;
 use anyrender::PaintScene;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
+use anyrender_vello_cpu::{VelloCpuImageRenderer, VelloCpuScenePainter};
 use filters::{apply_software_color_filter, filter_input_bounds, is_software_color_filter};
 use moli_layout::{
     PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot, PaintSvgImage,
@@ -39,9 +43,11 @@ pub(crate) use shadows::box_shadow_bounds;
 pub(crate) use shadows::paint_box_shadow;
 #[cfg(feature = "molio")]
 use std::ops::Range;
-use std::sync::Arc;
+use std::{borrow::Borrow, sync::Arc};
 use svg_filter::{FilterArea, FilterImage, FilterPlan};
 use svg_image::SvgImageRasterCache;
+use vello_common::{geometry::RectU16, tile::Tile};
+use vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, Resources};
 
 /// Maximum estimated bytes simultaneously owned by the output, filters, and
 /// shadow masks in one raster call.
@@ -562,13 +568,37 @@ pub(crate) fn paint_fragment_stream(
     output: Rect,
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
+    paint_fragment_stream_in_region(
+        scene, snapshot, fragments, scale, output, None, None, resources,
+    )
+    .map(|_| ())
+}
+
+fn raster_scene(width: u32, height: u32) -> VelloCpuScenePainter {
+    VelloCpuScenePainter {
+        render_ctx: RenderContext::new(width as u16, height as u16),
+        resources: Resources::new(),
+    }
+}
+
+fn paint_fragment_stream_in_region<P: PaintScene, F: Borrow<PaintFragment>>(
+    scene: &mut P,
+    snapshot: &PaintSnapshot,
+    fragments: &[F],
+    scale: f64,
+    output: Rect,
+    interest: Option<RasterRegion>,
+    mut identify_filter: Option<&mut dyn FnMut(&mut P, usize)>,
+    resources: &mut RasterPaintResources,
+) -> Result<u64, PaintError> {
     // Keep the needed source region for each native filter. Unfiltered layers
     // and clips inherit it, and popping a filter restores its parent's region.
     let mut filter_inputs: Vec<(usize, Rect)> = Vec::new();
     let mut layer_depth = 0_usize;
     let mut index = 0usize;
+    let mut readback_pixels = 0;
     while index < fragments.len() {
-        let fragment = &fragments[index];
+        let fragment = fragments[index].borrow();
         let input = filter_inputs.last().map_or(output, |&(_, input)| input);
         let isolated_filter = match fragment {
             PaintFragment::PushLayer {
@@ -588,6 +618,9 @@ pub(crate) fn paint_fragment_stream(
                     let input =
                         filter_input_bounds(input, filter, device_transform(*transform, scale));
                     filter_inputs.push((layer_depth, input));
+                    if let Some(identify_filter) = &mut identify_filter {
+                        identify_filter(scene, index);
+                    }
                 }
                 PaintFragment::PushLayer { .. } | PaintFragment::PushClip { .. } => {
                     layer_depth += 1
@@ -632,7 +665,9 @@ pub(crate) fn paint_fragment_stream(
                 crate::geometry::to_backend_rect(graph.region()).map(|rect| (rect, transform));
             let source = plan
                 .source
-                .map(|area| raster_filter_source(snapshot, subtree, scale, area, clip, resources))
+                .map(|area| {
+                    raster_filter_source(snapshot, subtree, scale, area, clip, None, resources)
+                })
                 .transpose()?;
             svg_filter::evaluate(graph, plan, source, transform)
         } else {
@@ -643,7 +678,11 @@ pub(crate) fn paint_fragment_stream(
             let Some(area) = FilterArea::new(bounds)? else {
                 continue;
             };
-            let mut image = raster_filter_source(snapshot, subtree, scale, area, None, resources)?;
+            let region = filter_inputs.is_empty().then_some(interest).flatten();
+            let mut image =
+                raster_filter_source(snapshot, subtree, scale, area, None, region, resources)?;
+            readback_pixels +=
+                u64::from(image.area.layout.width) * u64::from(image.area.layout.height);
             apply_software_color_filter(Arc::make_mut(&mut image.rgba).as_mut_slice(), filter);
             Some(image)
         };
@@ -675,72 +714,142 @@ pub(crate) fn paint_fragment_stream(
         scene.draw_image(image.as_ref(), Affine::translate(filtered.area.origin()));
         scene.pop_layer();
     }
-    Ok(())
+    Ok(readback_pixels)
 }
 
-fn raster_filter_source(
+fn raster_filter_source<F: Borrow<PaintFragment>>(
     snapshot: &PaintSnapshot,
-    fragments: &[PaintFragment],
+    fragments: &[F],
     scale: f64,
     area: FilterArea,
     clip: Option<(Rect, Affine)>,
+    interest: Option<RasterRegion>,
     resources: &mut RasterPaintResources,
 ) -> Result<FilterImage, PaintError> {
+    let readback = interest
+        .map(|region| filter_readback_region(area, region))
+        .transpose()?
+        .flatten();
+    let image_area = readback.as_ref().map_or(area, |&(output, _)| output);
     let remaining_bytes = resources.remaining_bytes;
-    resources.reserve(area.layout.byte_len)?;
-    let translated;
-    let fragments = if area.origin() == peniko::kurbo::Vec2::ZERO {
-        fragments
-    } else {
+    resources.reserve(image_area.layout.byte_len)?;
+    let translated = (area.origin() != peniko::kurbo::Vec2::ZERO).then(|| {
         let translation = Affine::translate(-area.origin() / scale);
-        translated = fragments
+        fragments
             .iter()
-            .cloned()
-            .map(|mut fragment| {
+            .map(|fragment| {
+                let mut fragment = fragment.borrow().clone();
                 translate_fragment(&mut fragment, translation);
                 fragment
             })
-            .collect::<Vec<_>>();
-        &translated
-    };
+            .collect::<Vec<_>>()
+    });
     let mut rgba = Vec::new();
-    let mut result = Ok(());
-    VelloCpuImageRenderer::new(area.layout.width, area.layout.height).render_to_vec(
-        |scene| {
-            if let Some((clip, transform)) = clip {
-                scene.push_clip_layer(Affine::translate(-area.origin()) * transform, &clip);
-            }
-            result = paint_fragment_stream(
+    let mut paint_source = |scene: &mut VelloCpuScenePainter| {
+        if let Some((clip, transform)) = clip {
+            scene.push_clip_layer(Affine::translate(-area.origin()) * transform, &clip);
+        }
+        let result = if let Some(translated) = &translated {
+            paint_fragment_stream(
+                scene,
+                snapshot,
+                translated,
+                scale,
+                area.layout.bounds(),
+                resources,
+            )
+        } else {
+            paint_fragment_stream_in_region(
                 scene,
                 snapshot,
                 fragments,
                 scale,
                 area.layout.bounds(),
+                None,
+                None,
                 resources,
+            )
+            .map(|_| ())
+        };
+        if result.is_err() {
+            scene.reset();
+        } else if clip.is_some() {
+            scene.pop_layer();
+        }
+        result
+    };
+    let result = if let Some((_, source_region)) = readback {
+        let mut scene = raster_scene(area.layout.width, area.layout.height);
+        let result = paint_source(&mut scene);
+        if result.is_ok() {
+            rgba.resize(image_area.layout.byte_len, 0);
+            scene.render_ctx.flush();
+            let target = PixmapMut::new(
+                image_area.layout.width as u16,
+                image_area.layout.height as u16,
+                &mut rgba,
+            )
+            .expect("validated filter readback dimensions");
+            scene.render_ctx.render_with(
+                target,
+                &mut scene.resources,
+                RasterizerSettings {
+                    source_region: Some(source_region),
+                    ..RasterizerSettings::default()
+                },
             );
-            if result.is_err() {
-                scene.reset();
-            } else if clip.is_some() {
-                scene.pop_layer();
-            }
-        },
-        &mut rgba,
-    );
+        }
+        result
+    } else {
+        let mut result = Ok(());
+        VelloCpuImageRenderer::new(area.layout.width, area.layout.height)
+            .render_to_vec(|scene| result = paint_source(scene), &mut rgba);
+        result
+    };
     // The source renderer and its shadow commands are gone before evaluating
     // and recording the filter result in the parent scene.
     resources.remaining_bytes = remaining_bytes;
     result?;
     unpremultiply::<false>(&mut rgba);
     Ok(FilterImage {
-        area,
+        area: image_area,
         rgba: Arc::new(rgba),
     })
 }
 
-fn matching_layer_pop(fragments: &[PaintFragment], push_index: usize) -> usize {
+fn filter_readback_region(
+    area: FilterArea,
+    interest: RasterRegion,
+) -> Result<Option<(FilterArea, RectU16)>, PaintError> {
+    let bounds = area.bounds.intersect(Rect::new(
+        f64::from(interest.x),
+        f64::from(interest.y),
+        f64::from(interest.x + interest.width),
+        f64::from(interest.y + interest.height),
+    ));
+    if bounds.is_zero_area() || bounds == area.bounds {
+        return Ok(None);
+    }
+    // Keep the source's raster origin and read from a tile boundary in
+    // that original coordinate space.
+    let x = (bounds.x0 - area.bounds.x0) as u16 / Tile::WIDTH * Tile::WIDTH;
+    let y = (bounds.y0 - area.bounds.y0) as u16 / Tile::HEIGHT * Tile::HEIGHT;
+    let right = (bounds.x1 - area.bounds.x0) as u16;
+    let bottom = (bounds.y1 - area.bounds.y0) as u16;
+    let output = FilterArea::new(Rect::new(
+        area.bounds.x0 + f64::from(x),
+        area.bounds.y0 + f64::from(y),
+        bounds.x1,
+        bounds.y1,
+    ))?
+    .expect("the aligned region contains nonempty bounds");
+    Ok(Some((output, RectU16::new(x, y, right, bottom))))
+}
+
+fn matching_layer_pop(fragments: &[impl Borrow<PaintFragment>], push_index: usize) -> usize {
     let mut depth = 0usize;
     for (index, fragment) in fragments.iter().enumerate().skip(push_index) {
-        match fragment {
+        match fragment.borrow() {
             PaintFragment::PushLayer { .. } | PaintFragment::PushClip { .. } => depth += 1,
             PaintFragment::PopLayer => {
                 depth -= 1;

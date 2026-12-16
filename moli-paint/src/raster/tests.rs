@@ -1572,3 +1572,184 @@ fn raster_damage_repaints_changed_image_rows_with_exact_pixels() {
         .position(|(actual, expected)| actual != expected);
     assert_eq!(first_difference, None, "first mismatched BGRA pixel");
 }
+
+#[test]
+fn retained_tiles_match_viewport_text_shadow_after_deep_scroll() {
+    const SCROLL: u32 = 2048;
+    let make_snapshot = |origin: u32| {
+        let mut capture = snapshot(128, 96, 1.0);
+        capture.surface = PaintCaptureSurface::new(128.0, (origin + 96) as f32, 1.0);
+        let mut run = ahem_run(&mut capture, None, 0.0);
+        run.glyphs[0].y += origin as f32;
+        capture.push_fragment(PaintFragment::TextShadow(moli_layout::PaintTextShadow {
+            run,
+            color: RED,
+            offset: moli_layout::PaintPoint::new(52.0, 0.0),
+            blur_radius: 12.0,
+        }));
+        capture
+    };
+    let viewport = RasterRegion {
+        x: 0,
+        y: SCROLL,
+        width: 128,
+        height: 96,
+    };
+    let expected = raster_snapshot(&make_snapshot(0)).unwrap();
+    assert!(
+        expected
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[0] > pixel[1])
+    );
+
+    let mut scene = RetainedPaintScene::new(Arc::new(make_snapshot(SCROLL))).unwrap();
+    let mut pixels = vec![0; expected.rgba.len()];
+    assert!(
+        scene
+            .paint_with_overlay(viewport, &mut pixels, None, MAX_TRANSIENT_RASTER_BYTES)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        pixels == expected.rgba,
+        "retained shadow must match viewport pixels"
+    );
+}
+
+#[test]
+fn retained_tile_culls_color_layer_draws_without_cutting_blur_inputs() {
+    const SCROLL: u32 = 2048;
+    let top = SCROLL as f32;
+    let mut snapshot = snapshot(512, SCROLL + 256, 1.0);
+    snapshot.push_fragment(PaintFragment::PushLayer {
+        opacity: 1.0,
+        blend_mode: PaintBlendMode::Normal,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(PaintRect::new(0.0, top, 512.0, 256.0)),
+        transform: PaintTransform2D::IDENTITY,
+        filter: Some(PaintFilter::Invert(1.0)),
+    });
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(20.0, top + 10.0, 10.0, 30.0),
+        PaintColor::new(1.0, 0.0, 0.0, 1.0),
+    ));
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(280.0, top + 10.0, 10.0, 30.0),
+        PaintColor::new(0.0, 1.0, 0.0, 1.0),
+    ));
+    snapshot.push_fragment(PaintFragment::PushLayer {
+        opacity: 1.0,
+        blend_mode: PaintBlendMode::Normal,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(PaintRect::new(230.0, top, 80.0, 100.0)),
+        transform: PaintTransform2D::IDENTITY,
+        filter: Some(PaintFilter::Blur(6.0)),
+    });
+    snapshot.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(246.0, top + 56.0, 8.0, 24.0),
+        PaintColor::new(0.0, 0.0, 1.0, 1.0),
+    ));
+    snapshot.push_fragment(PaintFragment::PopLayer);
+    snapshot.push_fragment(PaintFragment::PopLayer);
+
+    let full = raster_snapshot(&snapshot).unwrap();
+    let all_commands = snapshot.fragments.len();
+    let mut scene = RetainedPaintScene::new(Arc::new(snapshot)).unwrap();
+    let viewport = RasterRegion {
+        x: 256,
+        y: SCROLL,
+        width: 256,
+        height: 256,
+    };
+    let mut pixels = vec![0; 256 * 256 * 4];
+    let metrics = scene
+        .paint_with_overlay(viewport, &mut pixels, None, MAX_TRANSIENT_RASTER_BYTES)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(metrics.recorded_commands, all_commands - 1);
+    assert_eq!(metrics.color_filter_pixels, 256 * 256);
+    assert_ne!(pixel(&full, 256, SCROLL + 68), [255, 255, 255, 255]);
+    for (full_row, tile_row) in full
+        .rgba
+        .as_chunks::<{ 512 * 4 }>()
+        .0
+        .iter()
+        .skip(SCROLL as usize)
+        .zip(pixels.as_chunks::<{ 256 * 4 }>().0)
+    {
+        assert_eq!(&full_row[256 * 4..], tile_row);
+    }
+}
+
+#[test]
+fn retained_tiles_composite_viewport_overlay_at_unaligned_scroll() {
+    let document = snapshot(512, 512, 1.0);
+    let viewport = RasterRegion {
+        x: 17,
+        y: 259,
+        width: 41,
+        height: 37,
+    };
+    let mut overlay = PaintSnapshot::new(
+        PaintViewport::new(viewport.width, viewport.height, 1.0),
+        PaintColor::TRANSPARENT,
+    );
+    let fill = PaintFragment::solid_rect(
+        PaintRect::new(3.5, 5.25, 29.0, 17.0),
+        PaintColor::new(1.0, 0.0, 0.5, 0.6),
+    );
+    overlay.push_fragment(fill.clone());
+    let mut fresh = snapshot(viewport.width, viewport.height, 1.0);
+    fresh.push_fragment(fill);
+    let expected = raster_snapshot(&fresh).unwrap();
+    let mut scene = RetainedPaintScene::new(Arc::new(document)).unwrap();
+    let mut pixels = vec![0; expected.rgba.len()];
+    let working = viewport
+        .retained_viewport_working_bytes((512, 512))
+        .unwrap();
+    scene
+        .paint_with_overlay(viewport, &mut pixels, Some(&overlay), working)
+        .unwrap()
+        .unwrap();
+    assert!(
+        pixels == expected.rgba,
+        "the local overlay must preserve full viewport pixels"
+    );
+}
+
+#[test]
+fn retained_tiles_fit_the_shared_budget_by_evicting_offscreen_pixels() {
+    let extent = (256, 512);
+    let top = RasterRegion {
+        x: 0,
+        y: 0,
+        width: 256,
+        height: 256,
+    };
+    let bottom = RasterRegion { y: 256, ..top };
+    let mut scene = RetainedPaintScene::new(Arc::new(snapshot(extent.0, extent.1, 1.0))).unwrap();
+    scene.set_paint_interest(Some(top.union(bottom)));
+    let mut pixels = vec![0; top.pixel_bytes()];
+    let working = top.retained_viewport_working_bytes(extent).unwrap();
+
+    for viewport in [top, bottom, top] {
+        let metrics = scene
+            .paint_with_overlay(viewport, &mut pixels, None, working)
+            .unwrap()
+            .unwrap();
+        assert_eq!(metrics.rasterized_pixels, 256 * 256);
+        assert_eq!(metrics.copied_retained_pixels, 0);
+        assert_eq!(scene.retained_pixel_bytes(), top.pixel_bytes());
+        assert!(pixels.iter().all(|&channel| channel == 255));
+    }
+    assert!(
+        scene
+            .paint_with_overlay(top, &mut pixels, None, working - 1)
+            .unwrap()
+            .is_none()
+    );
+}
