@@ -837,6 +837,23 @@ fn exec_command_delete_selection<'s>(
     else {
         return false;
     };
+    let Some(owner) = node_or_existing_detached_arg_handle(scope, runtime_ptr, document.into())
+    else {
+        return false;
+    };
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(range) = runtime.document_selection_snapshot(owner) else {
+        return false;
+    };
+    let dom = runtime.dom_host().dom();
+    let start = range.start.container;
+    let end = range.end.container;
+    if !dom.is_content_editable(start)
+        || !dom.is_content_editable(end)
+        || dom.contenteditable_editing_host(start) != dom.contenteditable_editing_host(end)
+    {
+        return false;
+    }
     if !selection
         .get(scope, v8str(scope, "isCollapsed").into())
         .is_some_and(|value| value.boolean_value(scope))

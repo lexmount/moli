@@ -149,6 +149,36 @@ fn set_range_text_preserve_mode_adjusts_selection_by_replacement_delta() {
     assert_eq!(result, "xy world:3:8|abZef:1:3");
 }
 #[test]
+fn delete_commands_preserve_non_editable_document_ranges() {
+    let mut vm = new_storage_html_test_vm(
+        "https://delete-commands-preserve-non-editable-document-ranges.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const box = document.createElement('div');
+          box.innerHTML = '<span>keep</span>';
+          document.body.append(box);
+          const selection = getSelection();
+          for (const command of ['delete', 'forwardDelete']) {
+            selection.selectAllChildren(box);
+            if (document.execCommand(command) || box.textContent !== 'keep') return false;
+            selection.collapse(box, 0);
+            if (document.execCommand(command) || box.textContent !== 'keep') return false;
+          }
+          box.contentEditable = 'true';
+          box.focus();
+          selection.selectAllChildren(box.firstChild);
+          return document.execCommand('delete') && !box.textContent;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn selection_collapses_to_removed_editing_host_position() {
     let mut vm = new_storage_test_vm("https://selection-editing-host-removal.test/");
 
