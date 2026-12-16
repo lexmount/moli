@@ -1148,6 +1148,7 @@ fn form_target_blank_reloads_rel_opener_policy_for_each_submission() {
   const form = document.createElement("form");
   form.action = "/submitted";
   form.target = "_BLANK";
+  form.setAttributeNS("urn:other", "rel", "opener");
   form.rel = {rel:?};
   body.appendChild(form);
   form.submit();
@@ -1207,6 +1208,7 @@ async fn hyperlink_target_blank_reloads_rel_opener_policy_for_each_activation() 
   const body = document.body || html.appendChild(document.createElement("body"));
   globalThis.__hyperlink = document.createElement("a");
   __hyperlink.target = "_blank";
+  __hyperlink.setAttributeNS("urn:other", "rel", "opener");
   __hyperlink.rel = "noopener";
   __hyperlink.href = __hyperlinkPopupUrl("anchor-noopener");
   body.appendChild(__hyperlink);
@@ -1247,6 +1249,7 @@ __hyperlink.click();
         r#"
 globalThis.__hyperlink = document.createElement("area");
 __hyperlink.target = "_blank";
+__hyperlink.setAttributeNS("urn:other", "rel", "noreferrer");
 __hyperlink.rel = "noreferrer";
 __hyperlink.href = __hyperlinkPopupUrl("area-noreferrer");
 document.body.appendChild(__hyperlink);
