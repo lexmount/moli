@@ -1682,6 +1682,7 @@ where
                 });
         let world = self.world;
         let mut split_inline_boxes = HashMap::<N, Vec<LayoutOutputBoxId>>::new();
+        let mut image_sources = Vec::new();
         let boxes = self
             .boxes
             .into_iter()
@@ -1697,6 +1698,13 @@ where
                 )| {
                     let id = world.boxes.id_at(geometry.id.index());
                     let layout_box = &world.boxes[id];
+                    if let Some(source) = principal_source
+                        && layout_box
+                            .element_semantics()
+                            .is_some_and(|element| element.is_html_element("img"))
+                    {
+                        image_sources.push(source);
+                    }
                     if layout_box.kind == crate::LayoutBoxKind::InlineContinuation
                         && let Some(owner) = geometry_source
                     {
@@ -1765,6 +1773,7 @@ where
             embedded_frames,
         );
         tree.split_inline_boxes = split_inline_boxes;
+        tree.image_sources = image_sources;
         tree.scrollbar_controls = self.scrollbar_controls;
         tree.scroll_projection = scroll_projection;
         tree

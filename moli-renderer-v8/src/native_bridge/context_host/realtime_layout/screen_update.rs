@@ -200,7 +200,8 @@ impl PageScriptHost {
         state
             .main_numeric_solves
             .set(state.main_numeric_solves.get() + 1);
-        self.accept_numeric_image_layout(document, &measured);
+        self.image_resources
+            .accept_numeric_layout(document, &measured);
         let mut feedback = feedback.commit();
         if let Some(coverage) = feedback.documents.get_mut(&document).and_then(Option::take) {
             self.style_engine.publish_screen_styles(document, coverage);

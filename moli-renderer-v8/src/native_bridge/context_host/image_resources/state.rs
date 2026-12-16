@@ -25,6 +25,9 @@ pub(in crate::native_bridge::context_host) struct ImageResourceStore {
     // Only accepted screen layout attaches an image. Detaching it leaves
     // the request and its consumers (decode(), canvas, etc.) untouched.
     bindings: RefCell<HashMap<DomHandle, ImageLayoutBinding>>,
+    // Removal ends a presentation immediately. A remove + reinsert before
+    // layout can still reuse the very same principal box.
+    removed_bindings: RefCell<HashMap<DomHandle, Vec<DomHandle>>>,
     ready_by_request: ReadyImageResourceIndex,
     pub(super) css: CssImageResourceStore,
     pub(super) scanned: ScannedImagePreloadStore,
@@ -226,6 +229,7 @@ impl ImageResourceStore {
         Self {
             slots: HashMap::new(),
             bindings: RefCell::default(),
+            removed_bindings: RefCell::default(),
             css: CssImageResourceStore::new(ready_by_request.clone(), visual_generation.clone()),
             scanned: ScannedImagePreloadStore::new(
                 ready_by_request.clone(),
@@ -625,12 +629,104 @@ impl ImageResourceStore {
             .flat_map(|change| change.removed_nodes())
             .flat_map(|&root| dom.shadow_including_subtree(root))
         {
-            bindings.remove(&node);
+            if let Some(binding) = bindings.remove(&node)
+                && binding.svg_root.is_none()
+            {
+                self.removed_bindings
+                    .borrow_mut()
+                    .entry(binding.document)
+                    .or_default()
+                    .push(node);
+            }
             if bindings.is_empty() {
                 break;
             }
         }
         if bindings.len() != before {
+            self.visual_generation.bump();
+        }
+    }
+
+    fn attach_binding(
+        &self,
+        bindings: &mut HashMap<DomHandle, ImageLayoutBinding>,
+        document: DomHandle,
+        element: DomHandle,
+        svg_root: Option<DomHandle>,
+        seen: bool,
+    ) {
+        let mut entry = bindings.entry(element);
+        if let std::collections::hash_map::Entry::Occupied(existing) = &mut entry
+            && existing.get().document == document
+        {
+            let binding = existing.get_mut();
+            binding.svg_root = svg_root;
+            binding.seen = seen;
+            return;
+        }
+        let displayed = self
+            .slots
+            .get(&element)
+            .filter(|slot| slot.identity.document_handle == document)
+            .and_then(ImageResourceSlot::layout_image);
+        entry.insert_entry(ImageLayoutBinding {
+            document,
+            svg_root,
+            seen,
+            displayed,
+        });
+    }
+
+    pub(in crate::native_bridge::context_host) fn accept_numeric_layout(
+        &self,
+        document: DomHandle,
+        measured: &moli_layout::MeasuredLayoutPass<DomHandle>,
+    ) {
+        let changes = measured.image_box_changes();
+        if changes.complete {
+            self.accept_layout(
+                document,
+                changes.attached.iter().map(|&element| (element, None)),
+                |root| measured.has_principal_box(root),
+            );
+            return;
+        }
+
+        let mut bindings = self.bindings.borrow_mut();
+        let mut removed_display = false;
+        for element in &changes.detached {
+            if bindings
+                .get(element)
+                .is_some_and(|binding| binding.document == document)
+                && let Some(binding) = bindings.remove(element)
+            {
+                removed_display |= binding.displayed.is_some();
+            }
+        }
+        let reinserted = self
+            .removed_bindings
+            .borrow_mut()
+            .remove(&document)
+            .into_iter()
+            .flatten()
+            .filter(|&element| measured.has_principal_box(element));
+        for element in changes.attached.iter().copied().chain(reinserted) {
+            self.attach_binding(&mut bindings, document, element, None, false);
+        }
+        if changes.removed_svg_viewport {
+            bindings.retain(|_, binding| {
+                if binding.document == document
+                    && binding
+                        .svg_root
+                        .is_some_and(|root| !measured.has_principal_box(root))
+                {
+                    removed_display |= binding.displayed.is_some();
+                    return false;
+                }
+                true
+            });
+        }
+        if removed_display {
             self.visual_generation.bump();
         }
     }
@@ -643,30 +739,10 @@ impl ImageResourceStore {
         sources: impl Iterator<Item = (DomHandle, Option<DomHandle>)>,
         deferred_svg: impl Fn(DomHandle) -> bool,
     ) {
+        self.removed_bindings.borrow_mut().remove(&document);
         let mut bindings = self.bindings.borrow_mut();
-        // Mark in place so repeated screen updates don't allocate and hash
-        // a second table of every image on the page.
         for (element, svg_root) in sources {
-            let mut entry = bindings.entry(element);
-            if let std::collections::hash_map::Entry::Occupied(existing) = &mut entry
-                && existing.get().document == document
-            {
-                let binding = existing.get_mut();
-                binding.svg_root = svg_root;
-                binding.seen = true;
-                continue;
-            }
-            let displayed = self
-                .slots
-                .get(&element)
-                .filter(|slot| slot.identity.document_handle == document)
-                .and_then(ImageResourceSlot::layout_image);
-            entry.insert_entry(ImageLayoutBinding {
-                document,
-                svg_root,
-                seen: true,
-                displayed,
-            });
+            self.attach_binding(&mut bindings, document, element, svg_root, true);
         }
         let mut removed_display = false;
         bindings.retain(|_, binding| {
@@ -685,6 +761,7 @@ impl ImageResourceStore {
     }
 
     pub(super) fn retire_document(&mut self, document: DomHandle) -> usize {
+        self.removed_bindings.get_mut().remove(&document);
         let before = self.slots.len();
         self.slots
             .retain(|_, slot| slot.identity.document_handle != document);

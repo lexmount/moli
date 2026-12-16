@@ -411,6 +411,8 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
         reusable_layout: bool,
         overflow: Option<OverflowProjection>,
     ) -> Self {
+        // The changes belong to the completed pass. Never replay them on reuse.
+        world.image_box_changes = ImageBoxChanges::new(false);
         world.native_grid_details = HashMap::new();
         if !reusable_layout
             || world
@@ -469,6 +471,29 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
     }
 }
 
+/// HTML image principals created or retired during box construction. A fresh
+/// world reports all its images. A retained world omits unchanged bindings,
+/// including those outside a scoped relayout. SVG has its own embedded CSS
+/// trees, so their bindings survive until the viewport leaves the outer tree.
+#[derive(Debug)]
+pub struct ImageBoxChanges<N> {
+    pub complete: bool,
+    pub attached: Vec<N>,
+    pub detached: Vec<N>,
+    pub removed_svg_viewport: bool,
+}
+
+impl<N> ImageBoxChanges<N> {
+    pub(crate) fn new(complete: bool) -> Self {
+        Self {
+            complete,
+            attached: Vec::new(),
+            detached: Vec::new(),
+            removed_svg_viewport: false,
+        }
+    }
+}
+
 /// Pass-local numeric layout, before embedded frames and paint are projected.
 pub struct MeasuredLayoutPass<N>
 where
@@ -520,9 +545,8 @@ where
         self.prepared.world.len()
     }
 
-    /// Includes retained boxes when numeric layout is accepted before projection.
-    pub fn principal_box_sources(&self) -> impl Iterator<Item = N> + '_ {
-        self.prepared.world.source_mapping.keys().copied()
+    pub fn image_box_changes(&self) -> &ImageBoxChanges<N> {
+        &self.prepared.world.image_box_changes
     }
 
     /// Numeric layout covers the outer CSS tree, including SVG viewport boxes.

@@ -230,6 +230,9 @@ where
         let root_box = world.root();
         if root_generates_principal_box {
             world.map_source(source_root, root_box);
+            if root_semantics.is_html_element("img") {
+                world.image_box_changes.attached.push(source_root);
+            }
         }
         self.seen_sources.insert(source_root, source_root);
 
@@ -653,6 +656,11 @@ where
         previous: Option<LayoutBoxId>,
         children: &mut ChildBoxes,
     ) -> Result<(), LayoutError> {
+        // Replacing an image leaf in place (e.g. after a decode) keeps
+        // its binding. A different structural parent may need a new one.
+        if previous.is_none() && semantics.is_html_element("img") {
+            world.image_box_changes.attached.push(node);
+        }
         let kind = principal_kind(&semantics, &style);
         let policy = semantics
             .category

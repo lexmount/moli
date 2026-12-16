@@ -575,6 +575,33 @@ async fn first_layout_during_replacement_does_not_show_an_undisplayed_decode() {
 }
 
 #[tokio::test]
+async fn retained_numeric_layout_reports_only_changed_image_boxes() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page =
+        new_storage_page_task_executor_test_vm_with_loader("https://image-fallback.test/", &loader);
+    page.set_layout_policy(LayoutPolicy::Realtime);
+    page.eval(r#"
+        document.body.innerHTML = '<div id="box"></div><div>' + '<img width=2 height=2>'.repeat(256) + '</div>';
+        globalThis.box = document.getElementById('box');
+        globalThis.image = document.querySelector('img');
+    "#).unwrap();
+    page.publish_layout_for_test().unwrap();
+    let publications = page.layout_pass_observability_for_test().1;
+    for (mutation, delta) in [
+        ("box.style.width = '101px'", (0, 0)),
+        ("image.style.display = 'none'", (0, 1)),
+        ("image.style.display = 'block'", (1, 0)),
+        ("box.style.width = '102px'", (0, 0)),
+    ] {
+        page.eval(mutation).unwrap();
+        let host = page._context_host.borrow();
+        host.accept_numeric_layout_for_test();
+        assert_eq!(host.numeric_image_delta_for_test(), delta, "{mutation}");
+    }
+    assert_eq!(page.layout_pass_observability_for_test().1, publications);
+}
+
+#[tokio::test]
 async fn numeric_layout_can_attach_and_detach_an_image_before_geometry_publication() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
@@ -596,6 +623,10 @@ async fn numeric_layout_can_attach_and_detach_an_image_before_geometry_publicati
     run_next_image_event_task(&mut page, &loader, "preloaded").await;
     let publications = page.layout_pass_observability_for_test().1;
     page.eval("document.body.append(image)").unwrap();
+    page._context_host.borrow().accept_numeric_layout_for_test();
+    // Removal breaks presentation even if construction can reuse the box.
+    page.eval("image.remove(); document.body.append(image)")
+        .unwrap();
     page._context_host.borrow().accept_numeric_layout_for_test();
     page.eval("image.src = 'second.gif'").unwrap();
     assert_eq!(budget.counters().2, 4);
@@ -686,8 +717,14 @@ async fn numeric_layout_preserves_foreign_object_image_until_embedded_layout_upd
         assert!(painted.rgba.as_chunks::<4>().0.contains(&green));
 
         page.eval("image.src = 'last.gif'").unwrap();
-        page.eval("image.style.display = 'none'").unwrap();
-        page.publish_layout_for_test().unwrap();
+        if first_layout == "paint" {
+            page.eval("document.querySelector('svg').style.display = 'none'")
+                .unwrap();
+            page._context_host.borrow().accept_numeric_layout_for_test();
+        } else {
+            page.eval("image.style.display = 'none'").unwrap();
+            page.publish_layout_for_test().unwrap();
+        }
         assert!(
             page._context_host
                 .borrow()

@@ -261,26 +261,10 @@ impl super::PageScriptHost {
         document: DomHandle,
         tree: &moli_layout::FrozenLayoutTree<DomHandle>,
     ) {
-        let images = tree
-            .principal_box_sources()
-            .filter(|&(element, _)| self.dom_host().is_html_element_named(element, "img"));
         self.image_resources
-            .accept_layout(document, images, |root| {
+            .accept_layout(document, tree.image_box_sources(), |root| {
                 tree.pending_svg_viewport(root).is_some() && tree.svg_layout_result(root).is_none()
             });
-    }
-
-    pub(super) fn accept_numeric_image_layout(
-        &self,
-        document: DomHandle,
-        measured: &moli_layout::MeasuredLayoutPass<DomHandle>,
-    ) {
-        let images = measured
-            .principal_box_sources()
-            .filter(|&element| self.dom_host().is_html_element_named(element, "img"))
-            .map(|element| (element, None));
-        self.image_resources
-            .accept_layout(document, images, |root| measured.has_principal_box(root));
     }
 
     pub(crate) fn discard_removed_image_displays(
