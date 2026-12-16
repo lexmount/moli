@@ -1,3 +1,5 @@
+use moli_page_types::ViewportSurface;
+
 use super::PageVm;
 
 /// A frame subscription follows the Page across document replacement.
@@ -8,6 +10,18 @@ pub(super) struct ViewportFrames {
 }
 
 impl ViewportFrames {
+    /// Explicit device metrics take priority over the live desktop viewport.
+    pub(super) fn resolve_surface(
+        &self,
+        surface: Option<ViewportSurface>,
+    ) -> Option<ViewportSurface> {
+        #[cfg(feature = "molio")]
+        if surface.is_none() {
+            return self.active.as_ref()?.subscribed_surface();
+        }
+        surface
+    }
+
     pub(super) fn is_subscribed(&self) -> bool {
         #[cfg(feature = "molio")]
         {

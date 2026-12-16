@@ -55,6 +55,31 @@ impl Client {
             .await?["result"]["value"]
             .clone())
     }
+
+    async fn reload_displayed_tab(
+        &mut self,
+        tab: &TabConnection,
+    ) -> Result<RendererDocumentLifecycleIdentity> {
+        let previous = tab
+            .viewport
+            .read(|frame| frame.document)
+            .context("missing displayed document")?;
+        let mut frames = tab.viewport.subscribe();
+        self.call("Page.reload", json!({})).await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some((document, true)) = tab
+                    .viewport
+                    .read(|frame| (frame.document, frame.pixels.is_some()))
+                    && document != previous
+                {
+                    return Ok(document);
+                }
+                frames.changed().await?;
+            }
+        })
+        .await?
+    }
 }
 
 fn endpoint(profile: &tempfile::TempDir) -> Result<(u16, String)> {
@@ -82,6 +107,82 @@ async fn wait_for_color(tab: &TabConnection, expected: [u8; 4]) -> Result<()> {
     })
     .await
     .with_context(|| format!("expected {expected:?}, saw {:?}", sample()))??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn devtools_reload_keeps_the_displayed_viewport_for_scripts_and_pointer_input() -> Result<()>
+{
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    navigate(
+        &tab,
+        r#"data:text/html,<title>Chart</title>
+        <style>html{background:red}body{margin:0}svg{display:block;width:50%;height:20px;margin-left:25%}</style>
+        <svg></svg><script>
+        window.initialSize = [innerWidth, innerHeight, devicePixelRatio];
+        const chart = document.querySelector('svg');
+        chart.onpointermove = event => {
+            const rect = chart.getBoundingClientRect();
+            window.fraction = (event.clientX - rect.left) / rect.width;
+            document.documentElement.style.background = 'blue';
+        };
+        </script>"#,
+    )?;
+    show_tab(&mut tab, "Chart", 1, [0, 0, 255, 255]).await?;
+    let target = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client =
+        Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+
+    let document = client.reload_displayed_tab(&tab).await?;
+    assert_eq!(client.eval("window.initialSize").await?, json!([40, 30, 2]));
+    tab.commands
+        .send(TabCommand::Pointer(RendererViewportPointerInput {
+            document,
+            viewport_revision: 1,
+            event: "mousemove",
+            position: (20., 10.),
+            button: -1,
+            buttons: 0,
+            click_count: 0,
+            modifiers: 0,
+        }))?;
+    wait_for_color(&tab, [255, 0, 0, 255]).await?;
+    assert_eq!(client.eval("window.fraction").await?, json!(0.5));
+
+    // Explicit device emulation takes precedence until the frontend clears it.
+    client
+        .call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": 90, "height": 60, "deviceScaleFactor": 1, "mobile": false
+            }),
+        )
+        .await?;
+    client.reload_displayed_tab(&tab).await?;
+    assert_eq!(client.eval("window.initialSize").await?, json!([90, 60, 1]));
+    client
+        .call("Emulation.clearDeviceMetricsOverride", json!({}))
+        .await?;
+    assert_eq!(
+        client
+            .eval("[innerWidth, innerHeight, devicePixelRatio]")
+            .await?,
+        json!([40, 30, 2])
+    );
     Ok(())
 }
 
