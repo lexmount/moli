@@ -278,6 +278,29 @@ impl LatestLayoutTreeCache {
         }
     }
 
+    /// Budget pressure can also reach pixels through a foreignObject's
+    /// embedded screen snapshot. Drop the working copy before the frozen
+    /// tree releases its paint, keeping published geometry available.
+    pub(super) fn discard_image_paint(&mut self) {
+        for slot in self.slots_mut() {
+            if slot
+                .published
+                .as_ref()
+                .is_some_and(|p| p.tree.has_svg_viewports())
+            {
+                slot.clear_work();
+                if let Some(published) = &mut slot.published {
+                    published.tree.discard_embedded_svg_paint();
+                    published.revisions = None;
+                }
+            } else if slot.has_pending_measurement() {
+                slot.clear_work();
+            } else {
+                slot.discard_retained_paint();
+            }
+        }
+    }
+
     pub(super) fn discard_full_paint(&mut self) {
         if self.slots_mut().any(|slot| {
             slot.retained_work()

@@ -112,7 +112,7 @@ pub(super) fn svg_image_node<S: SvgLayoutSource>(
         bounds,
         clips_overflow: true,
         clip: None,
-        snapshot: Arc::new(snapshot),
+        snapshot: Some(Arc::new(snapshot)),
         blend: crate::svg::svg_blend_mode(style),
         opacity: style.clone_opacity(),
     };

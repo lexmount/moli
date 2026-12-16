@@ -333,6 +333,25 @@ where
         self.published_svg_layouts.is_some()
     }
 
+    /// Release embedded paint from the geometry publication after its working
+    /// set is retired. A future paint must be projected from fresh inputs.
+    pub fn discard_embedded_svg_paint(&mut self) {
+        let Some(svg) = &mut self.published_svg_layouts else {
+            return;
+        };
+        for layout in &mut svg.layouts {
+            let Some(input) = layout.result.as_mut().and_then(Arc::get_mut) else {
+                continue;
+            };
+            input.scene.discard_embedded_paint();
+            for embedded in &mut input.embedded {
+                if let Some(tree) = Arc::get_mut(&mut embedded.tree) {
+                    tree.discard_embedded_svg_paint();
+                }
+            }
+        }
+    }
+
     pub fn svg_layout_result(&self, root: N) -> Option<&Arc<crate::SvgLayoutResult<N>>> {
         self.published_svg_layouts.as_ref()?.result(root)
     }
