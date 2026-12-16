@@ -16,6 +16,7 @@ mod paint_space;
 mod paint_view;
 mod scroll;
 mod sticky;
+mod visual;
 
 use coordinates::{BoxPlacement, resolve_coordinate_spaces};
 pub(crate) use paint_space::PaintSpace;
@@ -398,38 +399,66 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         &mut self,
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
     ) -> bool {
-        self.update_published_styles(styles, |_| Some(())).is_some()
+        self.update_published_styles(styles, true, |_, _| Some(()))
+            .is_some()
     }
 
     /// Refresh coordinates, overflow, clips, and paint order over the same
     /// numeric layout. Fall back when the box would change its layout role.
     pub fn project_screen_styles(
         &mut self,
-        old: &FrozenLayoutTree<N>,
+        tree: &mut FrozenLayoutTree<N>,
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
         scroll_offset: impl Fn(N) -> LayoutPoint,
-    ) -> Option<FrozenLayoutTree<N>> {
-        if old.viewport != self.viewport
-            || old.boxes.len() != self.world.boxes.len()
-            || old.embedded_frames().next().is_some()
+        preserves_fragment_style: impl Fn(
+            &style::properties::ComputedValues,
+            &style::properties::ComputedValues,
+        ) -> bool,
+    ) -> bool {
+        if tree.viewport != self.viewport
+            || tree.boxes.len() != self.world.boxes.len()
+            || (!tree.object_geometry.is_empty() && !tree.has_svg_viewports())
+            || tree.embedded_frames().next().is_some()
         {
-            return None;
+            return false;
         }
         let include_paint = self.paint.is_some();
         let viewport = self.viewport;
-        let (tree, diagnostics, metadata) = self.update_published_styles(styles, |world| {
+        let projected = self.update_published_styles(styles, false, |world, previous| {
             let overflow = OverflowProjection::new(world, viewport);
             let mut projection = OutputProjection::new(world, viewport);
             projection.build_local_box_geometry(&overflow);
             projection.build_scroll_extents(&overflow, scroll_offset);
             let scroll = projection.build_coordinate_spaces(false, true).ok()?;
-            projection.build_fragments();
-            projection.assign_clip_and_paint_order();
             let size = projection.document_content_size();
-            let metadata = include_paint.then(|| std::mem::take(&mut projection.paint_metadata));
-            let diagnostics = include_paint.then(|| projection.diagnostics.clone());
-            let mut tree = projection.into_frozen_tree(old.source_root(), size, Vec::new(), scroll);
-            let mut svg = old.published_svg_layouts.clone();
+            if projection.preserves_fragment_metadata(tree)
+                && visual::styles_preserve_fragments(
+                    world,
+                    previous,
+                    tree,
+                    scroll.as_deref(),
+                    preserves_fragment_style,
+                )
+            {
+                projection.update_frozen_coordinates(tree, size, scroll);
+                return Some(None);
+            }
+            projection.build_fragments();
+            // A geometry-only world can have released inline placements.
+            // Keep publishing the old fragments or rebuild the missing input.
+            if projection.fragments.len() != tree.fragments.len() {
+                return None;
+            }
+            projection.assign_clip_and_paint_order();
+            let paint = include_paint.then(|| {
+                (
+                    std::mem::take(&mut projection.paint_metadata),
+                    std::mem::take(&mut projection.diagnostics),
+                )
+            });
+            let mut next =
+                projection.into_frozen_tree(tree.source_root(), size, Vec::new(), scroll);
+            let mut svg = tree.published_svg_layouts.clone();
             for layout in svg.iter_mut().flat_map(|svg| &mut svg.layouts) {
                 let viewport = &mut layout.viewport;
                 viewport.geometry_projected = false;
@@ -437,30 +466,39 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     .style
                     .overflow_is_visible_along_both_axes();
             }
-            tree.install_svg_layouts(svg);
+            next.install_svg_layouts(svg);
             // These track sizes came from the numeric layout being reused.
-            for (current, previous) in tree.boxes.iter_mut().zip(&old.boxes) {
+            for (current, previous) in next.boxes.iter_mut().zip(&tree.boxes) {
                 current
                     .resolved_grid_tracks
                     .clone_from(&previous.resolved_grid_tracks);
             }
-            tree.validate_retention_budget().ok()?;
-            Some((tree, diagnostics, metadata))
-        })?;
-        if let Some(paint) = &mut self.paint {
-            paint.diagnostics = diagnostics.expect("existing paint diagnostics");
-            paint.paint_metadata = metadata.expect("existing paint metadata");
+            next.validate_retention_budget().ok()?;
+            *tree = next;
+            Some(paint)
+        });
+        let Some(metadata) = projected else {
+            return false;
+        };
+        if let (Some(paint), Some((metadata, diagnostics))) = (&mut self.paint, metadata) {
+            paint.diagnostics = diagnostics;
+            paint.paint_metadata = metadata;
         }
-        Some(tree)
+        true
     }
 
     fn update_published_styles<T>(
         &mut self,
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
-        project: impl FnOnce(&LayoutWorld<N>) -> Option<T>,
+        preserve_paint_order: bool,
+        project: impl FnOnce(
+            &LayoutWorld<N>,
+            &HashMap<LayoutBoxId, crate::ResolvedLayoutStyle>,
+        ) -> Option<T>,
     ) -> Option<T> {
         let world = &mut self.world;
         let mut replacements = HashMap::new();
+        let mut check_positioned_children = false;
         for (source, computed) in styles {
             let &id = world.source_mapping.get(&source)?;
             let old = &world.boxes[id];
@@ -487,7 +525,33 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 )
             };
             if containing_role(&old.style) != containing_role(&next) {
-                return None;
+                if preserve_paint_order
+                    || id == world.root
+                    || !matches!(
+                        old.kind,
+                        crate::LayoutBoxKind::PrincipalBlock
+                            | crate::LayoutBoxKind::PrincipalFlowRoot
+                            | crate::LayoutBoxKind::PrincipalFlex
+                            | crate::LayoutBoxKind::PrincipalGrid
+                            | crate::LayoutBoxKind::PrincipalInlineBlock
+                            | crate::LayoutBoxKind::PrincipalInlineFlex
+                            | crate::LayoutBoxKind::PrincipalInlineGrid
+                            | crate::LayoutBoxKind::Replaced
+                    )
+                {
+                    return None;
+                }
+                check_positioned_children = true;
+            }
+            if preserve_paint_order {
+                let is_root = id == world.root;
+                let is_item = crate::stacking::is_flex_or_grid_item(world, id);
+                let eligible = old.is_eligible_for_paint_or_layout_containment();
+                if old.creates_stacking_context(is_root, is_item)
+                    != next.creates_stacking_context(is_root, is_item, eligible)
+                {
+                    return None;
+                }
             }
             replacements.insert(id, next);
         }
@@ -561,7 +625,16 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         for (&id, replacement) in &mut replacements {
             std::mem::swap(&mut world.boxes[id].style, replacement);
         }
-        let Some(result) = project(world) else {
+        let containing_blocks_match = !check_positioned_children
+            || world.boxes.keyed().all(|(id, layout_box)| {
+                id == world.root
+                    || crate::taffy_tree::out_of_flow_containing_block(world, layout_box)
+                        == layout_box.positioned_containing_block
+            });
+        let Some(result) = containing_blocks_match
+            .then(|| project(world, &replacements))
+            .flatten()
+        else {
             for (id, original) in replacements {
                 world.boxes[id].style = original;
             }

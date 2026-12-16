@@ -28,6 +28,7 @@ mod cleanup;
 mod computed;
 #[cfg(test)]
 pub(crate) use computed::take_style_resolution_context_count_for_test;
+pub(crate) use computed::visual_style_preserves_fragments;
 mod document_world;
 mod drain;
 mod invalidation;
