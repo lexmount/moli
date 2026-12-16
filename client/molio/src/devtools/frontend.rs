@@ -13,7 +13,7 @@ use axum::{
     routing::get,
 };
 use clap::ValueEnum;
-use moli_core::runtime::{Browser, BrowserConfig};
+use moli_core::runtime::Browser;
 use moli_protocol_server::protocol_server::desktop::DesktopDevTools;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
@@ -32,12 +32,12 @@ impl FrontendPage {
         &self,
         tools: &mut DesktopDevTools,
         context: &mut Option<Browser>,
-        config: &BrowserConfig,
+        inspected: &Browser,
     ) -> anyhow::Result<(Browser, String)> {
         let addr = tools.listen(None).await?;
         let browser = match context {
             Some(browser) => browser,
-            None => context.insert(Browser::new(config.clone())?),
+            None => context.insert(inspected.new_inspector_browser()?),
         };
         let platform = if cfg!(target_os = "macos") {
             "mac"

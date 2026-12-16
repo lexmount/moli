@@ -343,9 +343,6 @@ impl BrowserHost {
                     if let Some(max_fps) = max_fps {
                         config.set_realtime_max_fps(max_fps);
                     }
-                    // A distinct, ephemeral browser context keeps the frontend
-                    // out of target discovery and independent of debugger pauses.
-                    let frontend_config = config.clone().with_debugger_enabled(false);
                     let mut inspector = None::<Browser>;
                     config.set_profile_dir(profile.clone());
                     let setup = async {
@@ -393,7 +390,7 @@ impl BrowserHost {
                             tab = requests.recv() => {
                                 let Some(tab) = tab else { break };
                                 let (context, url) = if let TabPage::DevTools(page, _) = &tab.page {
-                                    match page.prepare(&mut tools, &mut inspector, &frontend_config).await {
+                                    match page.prepare(&mut tools, &mut inspector, &browser).await {
                                         Ok((browser, url)) => (browser, Some(url)),
                                         Err(error) => {
                                             tab.state.send_modify(|s| s.error = Some(TabError::Failed(format!("{error:#}"))));
