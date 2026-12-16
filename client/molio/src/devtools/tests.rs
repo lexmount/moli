@@ -127,12 +127,15 @@ async fn open_undocked(
     .clone()
     .unwrap();
     let (pane, frontend) = host.open_devtools(target, DockSide::Undocked, appearance)?;
+    let size = super::UNDOCKED_SIZE.map(u32::from);
     for command in [
         TabCommand::Activity(DocumentActivity::new(true, true)),
         TabCommand::Viewport {
             surface: ViewportSurface {
-                inner_width: 1200,
-                inner_height: 800,
+                inner_width: size.width,
+                inner_height: size.height,
+                outer_width: size.width,
+                outer_height: size.height,
                 ..ViewportSurface::default()
             },
             revision: 1,

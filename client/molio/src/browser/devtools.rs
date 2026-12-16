@@ -4,7 +4,7 @@ use gpui::{
 };
 
 use super::{BrowserWindow, TabId};
-use crate::devtools::{Action, DockSide, Event, PageBounds, Pane};
+use crate::devtools::{Action, DockSide, Event, PageBounds, Pane, UNDOCKED_SIZE};
 
 pub(super) struct Tools {
     pane: Entity<Pane>,
@@ -39,7 +39,7 @@ impl Tools {
             return Ok(());
         }
         let pane = self.pane.clone();
-        let bounds = Bounds::centered(None, size(px(920.), px(660.)), cx);
+        let bounds = Bounds::centered(None, UNDOCKED_SIZE, cx);
         self.detached = Some(cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

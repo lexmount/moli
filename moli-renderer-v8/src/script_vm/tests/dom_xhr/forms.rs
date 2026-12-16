@@ -4033,6 +4033,42 @@ fn anchor_download_click_returns_pending_download_without_navigation() {
 }
 
 #[test]
+fn download_navigate_event_preserves_the_url_and_distinguishes_empty_fragments() {
+    let mut vm = new_parsed_test_vm(
+        "https://download.test/file%23name",
+        r#"<!doctype html><a download="file.bin">download</a>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+const link = document.querySelector('a');
+const seen = [];
+navigation.onnavigate = event => {
+  event.preventDefault();
+  seen.push([event.destination.url, event.destination.sameDocument, event.hashChange]);
+};
+for (const href of ['data:application/octet-stream;base64,QQ==', location.href, '#', '/other#part']) {
+  link.href = href;
+  link.click();
+}
+JSON.stringify(seen)
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!([
+            ["data:application/octet-stream;base64,QQ==", false, false],
+            ["https://download.test/file%23name", false, false],
+            ["https://download.test/file%23name#", true, true],
+            ["https://download.test/other#part", false, false],
+        ])
+        .to_string()
+    );
+    assert!(vm.take_pending_download_activations().is_empty());
+}
+
+#[test]
 fn anchor_download_activation_uses_only_the_html_attribute() {
     let mut vm = new_parsed_test_vm(
         "https://link-download.test/",

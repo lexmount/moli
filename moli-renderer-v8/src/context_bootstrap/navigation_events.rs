@@ -1,5 +1,5 @@
 use super::events::{construct_original_event, run_navigate_event_precommit_handlers};
-use super::location_runtime::{is_same_document_fragment_navigation, location_href_slot};
+use super::location_runtime::{location_href_slot, urls_refer_to_same_document};
 use super::media_queries::dispatch_simple_event_target_event;
 use super::navigation_callbacks::cancel_active_intercepted_same_document_navigation;
 use super::navigation_entry::{
@@ -940,15 +940,11 @@ fn dispatch_cross_document_navigation_navigate_event_for_window_with_type_form_d
     let current_href = window_location_for_holder(scope, owner)
         .and_then(|location| location_href_slot(scope, location))
         .unwrap_or_default();
-    let next_url = url::Url::parse(href).ok();
-    let current_url = url::Url::parse(&current_href).ok();
-    let same_document = if navigation_type == "reload" {
-        false
-    } else {
-        next_url
-            .as_ref()
-            .is_some_and(|next| is_same_document_fragment_navigation(current_url.as_ref(), next))
-    };
+    // Only a fragment navigation can stay in this document. Avoid reparsing
+    // a potentially large data URL when it has no fragment, even an empty one.
+    let same_document = navigation_type != "reload"
+        && href.contains('#')
+        && urls_refer_to_same_document(&current_href, href);
     let hash_change = same_document && should_dispatch_hash_change(&current_href, href);
     let destination = create_navigation_destination(scope, href, same_document, None);
     let Some(signal) = create_navigation_abort_signal(scope) else {
