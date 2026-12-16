@@ -357,14 +357,14 @@ fn image_selected_source_candidate(
         return Some(source);
     }
     let src = element
-        .attribute("src")
+        .attribute_ns("", "src")
         .map(str::trim)
         .filter(|src| image_source_is_fetchable(src));
-    if let Some(srcset) = element.attribute("srcset")
+    if let Some(srcset) = element.attribute_ns("", "srcset")
         && let Some(candidate) = selected_srcset_candidate(
             srcset,
             src,
-            element.attribute("sizes"),
+            element.attribute_ns("", "sizes"),
             image_auto_source_size(runtime, handle),
             image_allows_auto_sizes(runtime, handle),
             image_selection_viewport(runtime, handle),
@@ -399,19 +399,19 @@ fn image_selected_picture_source(
         if !source.is_html_element("source") {
             continue;
         }
-        if let Some(media) = source.attribute("media")
+        if let Some(media) = source.attribute_ns("", "media")
             && !media.trim().is_empty()
             && !runtime.media_query_matches_for_document(document, media)
         {
             continue;
         }
-        if let Some(srcset) = source.attribute("srcset")
+        if let Some(srcset) = source.attribute_ns("", "srcset")
             && let Some(candidate) = selected_srcset_candidate(
                 srcset,
                 None,
                 source
-                    .attribute("sizes")
-                    .or_else(|| image_element.attribute("sizes")),
+                    .attribute_ns("", "sizes")
+                    .or_else(|| image_element.attribute_ns("", "sizes")),
                 image_auto_source_size(runtime, handle),
                 image_allows_auto_sizes(runtime, handle),
                 image_selection_viewport(runtime, handle),
@@ -493,9 +493,9 @@ fn image_selected_resource(
         .node(handle)
         .and_then(Node::as_element)
         .is_some_and(|element| {
-            element.attribute("srcset").is_none()
+            element.attribute_ns("", "srcset").is_none()
                 && element
-                    .attribute("src")
+                    .attribute_ns("", "src")
                     .map(str::trim)
                     .is_some_and(|src| !src.is_empty() && src == source)
         })
@@ -800,8 +800,8 @@ fn connected_empty_src_without_srcset(runtime: &PageScriptHost, handle: DomHandl
         node.is_connected()
             && node.as_element().is_some_and(|element| {
                 element.is_html_element("img")
-                    && matches!(element.attribute("src"), Some(""))
-                    && element.attribute("srcset").is_none()
+                    && matches!(element.attribute_ns("", "src"), Some(""))
+                    && element.attribute_ns("", "srcset").is_none()
             })
     })
 }

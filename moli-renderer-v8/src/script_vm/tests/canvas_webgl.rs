@@ -3316,6 +3316,29 @@ async fn html_image_complete_tracks_pending_src_and_srcset_loads() {
 }
 
 #[test]
+fn image_complete_ignores_foreign_source_candidates() {
+    let mut vm = new_parsed_test_vm(
+        "https://image-source-attributes.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const name of ['src', 'srcset']) {
+            const image = document.createElement('img');
+            image.setAttributeNS('urn:other', name, 'ignored.png');
+            if (!image.complete || image.currentSrc !== '' || image.src !== '' || image.srcset !== '') return false;
+            image.setAttributeNS(null, name, 'pending.png');
+            if (image.complete) return false;
+            image.removeAttributeNS(null, name);
+            if (!image.complete) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn html_image_complete_uses_shared_data_url_image_mime_classification() {
     let mut vm = new_storage_test_vm("https://image-data-url-complete.test/");
 

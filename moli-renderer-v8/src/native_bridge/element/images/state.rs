@@ -32,8 +32,8 @@ fn image_complete_value_for_handle(
         return true;
     };
 
-    let src = element.attribute("src");
-    let srcset = element.attribute("srcset");
+    let src = element.attribute_ns("", "src");
+    let srcset = element.attribute_ns("", "srcset");
     match (src, srcset) {
         (None, None) => true,
         (Some(""), None) => true,
