@@ -361,7 +361,7 @@ where
         &self,
     ) -> impl Iterator<Item = (N, (LayoutSize, LayoutTransform2D))> + '_ {
         self.css_layout_trees()
-            .flat_map(|tree| tree.svg_viewports())
+            .flat_map(|(tree, _)| tree.svg_viewports())
             .filter_map(|(root, _)| Some((root, self.svg_viewport_coordinates(root)?)))
     }
 
@@ -383,25 +383,27 @@ where
         ))
     }
 
-    pub(super) fn css_layout_trees(&self) -> impl Iterator<Item = &Self> {
-        let mut first = Some(self);
+    pub(super) fn css_layout_trees(&self) -> impl Iterator<Item = (&Self, Option<N>)> {
+        let mut first = Some((self, None));
         let mut pending = Vec::new();
         std::iter::from_fn(move || {
-            let tree = first.take().or_else(|| pending.pop())?;
+            let (tree, owner) = first.take().or_else(|| pending.pop())?;
             if let Some(svg) = &tree.published_svg_layouts {
-                pending.extend(
-                    svg.layouts
-                        .iter()
-                        .filter_map(|layout| layout.result.as_ref())
-                        .flat_map(|input| {
+                for layout in &svg.layouts {
+                    if let Some(input) = &layout.result {
+                        // Only the outermost SVG has a box in the Document's
+                        // numeric pass, even across nested foreignObjects.
+                        let root = owner.or(Some(layout.root));
+                        pending.extend(
                             input
                                 .embedded
                                 .iter()
-                                .map(|embedding| embedding.tree.as_ref())
-                        }),
-                );
+                                .map(|embedded| (embedded.tree.as_ref(), root)),
+                        );
+                    }
+                }
             }
-            Some(tree)
+            Some((tree, owner))
         })
     }
 

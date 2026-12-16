@@ -304,7 +304,7 @@ impl PageScriptHost {
             }
             for (document, coverage) in feedback.documents {
                 if let Some(member) = layout.latest_layout.member(document) {
-                    self.accept_image_layout(document, member.tree.principal_box_sources());
+                    self.accept_image_layout(document, &member.tree);
                 }
                 if let Some(coverage) = coverage {
                     self.style_engine.publish_screen_styles(document, coverage);
@@ -397,12 +397,9 @@ impl PageScriptHost {
             Err(error) => return Err(error),
         };
         let geometry = paint_geometry.into_inner();
-        if !geometry.is_empty() {
-            let mut layout = self.document_layout_state.borrow_mut();
-            for (root, scenes) in geometry {
-                if let Some(document) = self.layout_document_for_source(root) {
-                    layout.append_svg_geometry(document, root, scenes)?;
-                }
+        for (root, scenes) in geometry {
+            if let Some(document) = self.layout_document_for_source(root) {
+                self.append_screen_svg_geometry(document, root, scenes)?;
             }
         }
         Ok(Some(snapshot))

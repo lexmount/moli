@@ -525,6 +525,11 @@ where
         self.prepared.world.source_mapping.keys().copied()
     }
 
+    /// Numeric layout covers the outer CSS tree, including SVG viewport boxes.
+    pub fn has_principal_box(&self, source: N) -> bool {
+        self.prepared.world.source_mapping.contains_key(&source)
+    }
+
     /// Commit the constraints against the source whose damage was just handled.
     pub fn accept_layout(&mut self, source: &impl LayoutSource<NodeId = N>) {
         let world = &mut self.prepared.world;
