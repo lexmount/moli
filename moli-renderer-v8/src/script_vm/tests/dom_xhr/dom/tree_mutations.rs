@@ -1510,3 +1510,31 @@ fn child_document_base_uri_tracks_connected_base_href_mutations() {
         r#"{"before":"https://child-base-uri.test/path/page.html","after":"https://child-base-uri.test/path/sub/","image":"https://child-base-uri.test/path/sub/asset.png","ownsBaseUri":false}"#
     );
 }
+
+#[test]
+fn document_type_dom_strings_survive_creation_clone_and_import() {
+    let mut vm = new_storage_html_test_vm(
+        "https://document-type-dom-strings-survive-creation-clone-and-import.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const frame = document.body.appendChild(document.createElement('iframe'));
+          const other = frame.contentWindow;
+          for (const doc of [document, other.document, document.implementation.createHTMLDocument('')]) {
+            const factory = other.DOMImplementation.prototype.createDocumentType;
+            const name = 'r\uD800', pub = 'p\uDC00', sys = 's\uD801';
+            const original = factory.call(doc.implementation, name, pub, sys);
+            const target = doc.implementation.createDocument(null, 'root');
+            const matches = t => t.name === name && t.nodeName === name &&
+                t.publicId === pub && t.systemId === sys;
+            if (!matches(original) || !matches(original.cloneNode(true))) return false;
+            const imported = target.importNode(original, false);
+            target.insertBefore(imported, target.documentElement);
+            if (!matches(target.doctype) || imported.ownerDocument !== target) return false;
+            if (imported.isEqualNode(factory.call(doc.implementation, 'r\uFFFD', pub, sys))) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
