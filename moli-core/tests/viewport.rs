@@ -1257,6 +1257,72 @@ async fn viewport_cancel_uses_the_press_window_and_respects_mouse_suppression() 
     Ok(())
 }
 
+fn bitmap_document_browser() -> Result<Browser> {
+    Browser::new(
+        BrowserConfig::default()
+            .with_layout_policy(LayoutPolicy::Realtime)
+            .with_image_fetch_enabled(true),
+    )
+}
+
+async fn bitmap_document_url(policy: &'static str) -> Result<String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/photo.png", listener.local_addr()?);
+    let png = moli_image::encode_png_rgba8(160, 80, &[255, 0, 0, 255].repeat(160 * 80))?.bytes;
+    let app = axum::Router::new().route(
+        "/photo.png",
+        axum::routing::get(async move || {
+            (
+                [
+                    ("content-type", "image/png"),
+                    ("content-security-policy", policy),
+                ],
+                png,
+            )
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Ok(url)
+}
+
+#[tokio::test]
+async fn viewport_bitmap_document_fits_under_a_restrictive_style_policy() -> Result<()> {
+    let browser = bitmap_document_browser()?;
+    let url = bitmap_document_url("style-src 'none'").await?;
+    let mut page = browser.fetch(&url).await?;
+    let surface = ViewportSurface {
+        inner_width: 80,
+        inner_height: 80,
+        ..ViewportSurface::default()
+    };
+    let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+    frame(&mut frames, |frame| frame.snapshot.is_some()).await?;
+    let layout = page
+        .evaluate_runtime_expression_async(
+            r#"
+            const image = document.images[0];
+            const rect = image.getBoundingClientRect();
+            [image.naturalWidth, rect.x, rect.y, rect.width, rect.height,
+             getComputedStyle(document.body).backgroundColor].join('|')
+            "#,
+        )
+        .await?;
+    assert_eq!(layout["value"], "160|0|20|80|40|rgb(34, 34, 34)");
+    let margin = page
+        .evaluate_runtime_expression_async(
+            r#"
+            document.body.setAttribute('style', 'margin: 17px');
+            getComputedStyle(document.body).marginLeft
+            "#,
+        )
+        .await?;
+    assert_eq!(
+        margin["value"], "0px",
+        "the response CSP still blocks author style"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn viewport_bitmap_documents_keep_the_url_and_ignore_response_markup() -> Result<()> {
     let browser =

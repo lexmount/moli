@@ -5077,6 +5077,7 @@ name = "moli-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "bytes",
  "http",
  "moli-browser-profile",
@@ -5087,6 +5088,7 @@ dependencies = [
  "moli-fetch",
  "moli-file-api",
  "moli-header-field",
+ "moli-image",
  "moli-indexeddb",
  "moli-page-types",
  "moli-paint",

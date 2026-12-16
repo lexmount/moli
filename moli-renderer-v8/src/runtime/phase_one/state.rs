@@ -1,12 +1,8 @@
 use super::*;
 use crate::document_script_scheduler::ParseTimeDocumentScriptEvent;
 
-pub(super) const IMAGE_DOCUMENT_SHELL: &str = concat!(
-    r#"<!doctype html><meta name=viewport content="width=device-width">"#,
-    r#"<body style="margin:0;background:#222;display:flex;align-items:center;"#,
-    r#"justify-content:center;height:100vh">"#,
-    r#"<img style="display:block;max-width:100%;max-height:100vh">"#,
-);
+pub(super) const IMAGE_DOCUMENT_SHELL: &str =
+    r#"<!doctype html><meta name=viewport content="width=device-width"><body><img>"#;
 
 pub(super) struct ImageDocument {
     pub(super) mime: String,

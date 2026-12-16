@@ -507,7 +507,6 @@ impl ScriptVm {
     /// machinery as a local image, without starting a second request.
     pub(crate) fn install_image_document(
         &mut self,
-        mime: String,
         bytes: Vec<u8>,
         manager: &moli_parkable_image::ParkableImageManager,
     ) -> Result<()> {
@@ -517,7 +516,6 @@ impl ScriptVm {
         let [image] = dom.elements_by_tag_name(document, "img", false)[..] else {
             return Err(anyhow!("image document has no image element"));
         };
-        dom.set_document_content_type_for_handle(document, mime);
         dom.set_attribute(image, "src", url.as_str());
         let response = moli_image::probe_raster_image(&bytes).ok().map(|metadata| {
             let encoded = manager.from_frozen_bytes(bytes);
