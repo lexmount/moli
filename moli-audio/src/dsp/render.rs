@@ -504,10 +504,14 @@ fn apply_gain(gain: &mut Param, start: usize, end: usize, output: &mut [Block]) 
     }
 }
 
-fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
+fn speaker_mix_routes(
+    speakers: bool,
+    source: usize,
+    target: usize,
+) -> Option<&'static [(usize, usize, f32)]> {
     const HALF_POWER: f32 = std::f32::consts::FRAC_1_SQRT_2;
     // (input channel, output channel, coefficient), per Web Audio speaker mixing.
-    let routes: &[(usize, usize, f32)] = match (speakers, source.len(), target.len()) {
+    let routes: &[(usize, usize, f32)] = match (speakers, source, target) {
         (true, 1, 2 | 4) => &[(0, 0, 1.0), (0, 1, 1.0)],
         (true, 1, 6) => &[(0, 2, 1.0)],
         (true, 2, 1) => &[(0, 0, 0.5), (1, 0, 0.5)],
@@ -537,15 +541,20 @@ fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
             (4, 2, 1.0),
             (5, 3, 1.0),
         ],
-        _ => {
-            for (input, output) in source.iter().zip(target) {
-                add(input, output, frames, 1.0);
-            }
-            return;
-        }
+        _ => return None,
     };
-    for &(input, output, gain) in routes {
-        add(&source[input], &mut target[output], frames, gain);
+    Some(routes)
+}
+
+fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
+    if let Some(routes) = speaker_mix_routes(speakers, source.len(), target.len()) {
+        for &(input, output, gain) in routes {
+            add(&source[input], &mut target[output], frames, gain);
+        }
+    } else {
+        for (input, output) in source.iter().zip(target) {
+            add(input, output, frames, 1.0);
+        }
     }
 }
 
@@ -656,5 +665,37 @@ mod tests {
         );
         assert_eq!(active, [true, true, false, false]);
         assert_eq!(nodes[0].inputs, [1]);
+    }
+}
+
+#[cfg(test)]
+mod speaker_mix_tests {
+    use super::{BLOCK, mix};
+
+    #[test]
+    fn surround_downmix_accumulates_center_and_surround_but_omits_lfe() {
+        let input = [1.0, 2.0, 3.0, 100.0, 5.0, 6.0].map(|sample| [sample; BLOCK]);
+        let mut stereo = [[1.0; BLOCK]; 2];
+        mix(&input, &mut stereo, 2, true);
+        let half_power = std::f32::consts::FRAC_1_SQRT_2;
+        for (channel, expected) in stereo
+            .iter()
+            .zip([2.0 + 8.0 * half_power, 3.0 + 9.0 * half_power])
+        {
+            assert!(channel[..2].iter().all(|v| (v - expected).abs() < 1e-6));
+            assert!(channel[2..].iter().all(|&v| v == 1.0));
+        }
+    }
+
+    #[test]
+    fn mono_upmix_uses_center_only_for_speaker_interpretation() {
+        for (speakers, active) in [(true, 2), (false, 0)] {
+            let mut output = [[0.0; BLOCK]; 6];
+            mix(&[[1.0; BLOCK]], &mut output, BLOCK, speakers);
+            for (index, channel) in output.iter().enumerate() {
+                let expected = if index == active { 1.0 } else { 0.0 };
+                assert_eq!(*channel, [expected; BLOCK]);
+            }
+        }
     }
 }
