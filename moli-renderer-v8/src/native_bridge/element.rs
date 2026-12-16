@@ -2136,7 +2136,11 @@ fn element_by_id_including_disconnected(
         .collect::<Vec<_>>();
     while let Some(candidate) = stack.pop() {
         if node_is_element(runtime, candidate)
-            && runtime.dom_host().get_attribute(candidate, "id").as_deref() == Some(id)
+            && runtime
+                .dom_host()
+                .get_attribute_ns(candidate, None, "id")
+                .as_deref()
+                == Some(id)
         {
             return Some(candidate);
         }
@@ -2156,7 +2160,9 @@ pub(in crate::native_bridge::element) fn reflected_element_attribute_handle(
     {
         Some(references) => references.into_iter().next()?,
         None => {
-            let id = runtime.dom_host().get_attribute(owner, attribute)?;
+            let id = runtime
+                .dom_host()
+                .get_attribute_ns(owner, None, attribute)?;
             element_by_id_including_disconnected(runtime, owner, &id)?
         }
     };
