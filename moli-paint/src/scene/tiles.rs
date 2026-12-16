@@ -134,7 +134,7 @@ pub(super) fn paint_tiles(
         let target = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
         let placement = svg_tile_transform(svg, viewport, source_transform(source, target));
         if let Some(image) =
-            resources.svg_pattern(svg, [pitch_x, pitch_y], [width, height], placement)
+            resources.svg_pattern(svg, [pitch_x, pitch_y], [width, height], placement)?
         {
             let brush = raster_brush(
                 &image,

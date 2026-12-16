@@ -43,8 +43,8 @@ use std::sync::Arc;
 use svg_filter::{FilterArea, FilterImage, FilterPlan};
 pub use svg_image::RasterCache;
 
-/// Maximum estimated bytes simultaneously owned by the output, filters, and
-/// shadow masks in one raster call.
+/// Maximum estimated bytes simultaneously owned by the output, filters,
+/// shadow masks and temporary SVG tiles in one raster call.
 pub const MAX_TRANSIENT_RASTER_BYTES: usize = 256 * 1024 * 1024;
 
 /// The device-pixel dimensions and storage size of a tightly packed 32-bit target.
@@ -504,6 +504,15 @@ pub(crate) struct RasterPaintResources<'a> {
     remaining_bytes: usize,
 }
 
+fn remaining_raster_bytes(remaining: usize, bytes: usize) -> Result<usize, PaintError> {
+    remaining
+        .checked_sub(bytes)
+        .ok_or_else(|| PaintError::TransientRasterBudgetExceeded {
+            required_bytes: (MAX_TRANSIENT_RASTER_BYTES - remaining).saturating_add(bytes),
+            max_bytes: MAX_TRANSIENT_RASTER_BYTES,
+        })
+}
+
 impl RasterPaintResources<'_> {
     fn new(surface_bytes: usize) -> Self {
         Self {
@@ -514,19 +523,11 @@ impl RasterPaintResources<'_> {
     }
 
     fn check_budget(&self, bytes: usize) -> Result<(), PaintError> {
-        if bytes > self.remaining_bytes {
-            return Err(PaintError::TransientRasterBudgetExceeded {
-                required_bytes: (MAX_TRANSIENT_RASTER_BYTES - self.remaining_bytes)
-                    .saturating_add(bytes),
-                max_bytes: MAX_TRANSIENT_RASTER_BYTES,
-            });
-        }
-        Ok(())
+        remaining_raster_bytes(self.remaining_bytes, bytes).map(|_| ())
     }
 
     fn reserve(&mut self, bytes: usize) -> Result<(), PaintError> {
-        self.check_budget(bytes)?;
-        self.remaining_bytes -= bytes;
+        self.remaining_bytes = remaining_raster_bytes(self.remaining_bytes, bytes)?;
         Ok(())
     }
 }

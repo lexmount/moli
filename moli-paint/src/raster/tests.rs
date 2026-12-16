@@ -796,7 +796,6 @@ fn svg_pattern_repeats_a_single_clipped_period_with_transparent_spacing() {
     }
 }
 
-#[cfg(feature = "molio")]
 fn filtered_svg_pattern() -> PaintSnapshot {
     use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
 
@@ -854,9 +853,7 @@ fn svg_pattern_filtered_band_matches_full_paint_with_a_cold_or_warm_cache() {
     assert!(warm.raster_snapshot(&frame).unwrap().rgba == small.rgba);
 }
 
-#[cfg(feature = "molio")]
-#[test]
-fn svg_pattern_band_matches_full_paint_when_earlier_images_fill_the_cache() {
+fn filtered_svg_pattern_with_full_cache() -> PaintSnapshot {
     let mut frame = filtered_svg_pattern();
     let pattern = frame.fragments.pop().unwrap();
     // These images occupy the cache during a full paint but are culled
@@ -874,7 +871,38 @@ fn svg_pattern_band_matches_full_paint_when_earlier_images_fill_the_cache() {
         }));
     }
     frame.push_fragment(pattern);
+    frame
+}
 
+#[test]
+fn svg_pattern_reports_exhausted_transient_budget_when_the_cache_is_full() {
+    let frame = filtered_svg_pattern_with_full_cache();
+    let (layout, _) = validated_snapshot_layout(&frame).unwrap();
+    let mut cache = RasterCache::default();
+    let mut resources = cache.resources(layout.byte_len);
+    // Leave one byte less than the chosen period without allocating a full
+    // frame's worth of temporary images in this test.
+    let period_bytes = 1536 * 512 * 4;
+    resources.remaining_bytes = period_bytes - 1;
+    assert_eq!(
+        paint_snapshot_contents(
+            &mut anyrender::Scene::new(),
+            &frame,
+            layout.bounds(),
+            &mut resources
+        ),
+        Err(PaintError::TransientRasterBudgetExceeded {
+            required_bytes: MAX_TRANSIENT_RASTER_BYTES + 1,
+            max_bytes: MAX_TRANSIENT_RASTER_BYTES,
+        })
+    );
+    assert_eq!(resources.remaining_bytes, period_bytes - 1);
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn svg_pattern_band_matches_full_paint_when_earlier_images_fill_the_cache() {
+    let frame = filtered_svg_pattern_with_full_cache();
     let mut cache = RasterCache::default();
     let full = cache.raster_snapshot(&frame).unwrap();
     assert_eq!(pixel(&full, 31, 100), [0, 0, 0, 255]);
