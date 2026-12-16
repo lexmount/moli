@@ -85,6 +85,7 @@ struct DocumentMetadata {
 // Document identity. Only a whole-arena snapshot may copy them unchanged.
 #[derive(Debug, Clone, Default)]
 struct DocumentArenaState {
+    paragraph_separator: ParagraphSeparator,
     source_response_status: Option<u16>,
     is_inert_template_document: bool,
     associated_inert_template_document: Option<NativeNodeId>,
@@ -98,6 +99,22 @@ struct DocumentArenaState {
 pub(super) struct SvgUseResourceDocument {
     pub(super) allocations_end: usize,
     pub(super) targets_by_id: HashMap<String, NativeNodeId>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub enum ParagraphSeparator {
+    #[default]
+    Div,
+    P,
+}
+
+impl ParagraphSeparator {
+    pub fn tag_name(self) -> &'static str {
+        match self {
+            Self::Div => "div",
+            Self::P => "p",
+        }
+    }
 }
 
 impl Document {
@@ -269,6 +286,14 @@ impl Document {
 
     pub(super) fn set_associated_inert_template_document(&mut self, document: NativeNodeId) {
         self.arena_state.associated_inert_template_document = Some(document);
+    }
+
+    pub fn paragraph_separator(&self) -> ParagraphSeparator {
+        self.arena_state.paragraph_separator
+    }
+
+    pub fn set_paragraph_separator(&mut self, separator: ParagraphSeparator) {
+        self.arena_state.paragraph_separator = separator;
     }
 
     pub fn design_mode_enabled(&self) -> bool {
