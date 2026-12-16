@@ -1431,6 +1431,8 @@ struct SvgSvgElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGClipPathElement, enumerable)]
 struct SvgClipPathElementPrototypeAccessorsDeclaration {
+    #[webapi(accessor_property = "transform", getter = svg_graphics_transform_getter)]
+    transform: (),
     #[webapi(
         accessor_property = "clipPathUnits",
         getter = svg_element_animated_enumeration_getter,
