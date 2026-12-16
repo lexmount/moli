@@ -1473,7 +1473,6 @@ css/css-typed-om/the-stylepropertymap/properties/tab-size.html
 css/css-typed-om/the-stylepropertymap/properties/text-combine-upright.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration-skip.html
 css/css-typed-om/the-stylepropertymap/properties/text-decoration.html
-css/css-typed-om/the-stylepropertymap/properties/text-indent.html
 css/css-typed-om/the-stylepropertymap/properties/text-overflow.html
 css/css-typed-om/the-stylepropertymap/properties/text-size-adjust.html
 css/css-typed-om/the-stylepropertymap/properties/transform-style.html
