@@ -402,7 +402,7 @@ impl PageScriptHost {
                         pending.seed.session_history.target_step
                     }
                 }?;
-                history.entries_at(step).map(|_| step)
+                history.contains_step(step).then_some(step)
             })
     }
 
