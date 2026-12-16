@@ -174,6 +174,9 @@ impl PageVm {
             Picker::AwaitRelease => {
                 if matches!(event, "mouseup" | "mousedown") {
                     self.devtools.overlay.picker = Picker::Idle;
+                    // A release at the picked point won't trigger a position update.
+                    #[cfg(feature = "molio")]
+                    self.wake_viewport_frames();
                 }
                 return Ok(event == "mouseup");
             }

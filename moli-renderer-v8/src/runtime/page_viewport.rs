@@ -624,7 +624,7 @@ impl PageVm {
             .with_overlay_generation(self.devtools.overlay.generation());
         let pixels_current = state.painted.as_ref() == Some(&before);
         let pointer_to_sample = state.pointer.filter(|_| {
-            !self.devtools.overlay.inspecting()
+            !self.devtools.overlay.captures_pointer()
                 && (!pixels_current || state.pointer != state.sampled_pointer)
         });
         let hover_changed = if let Some(position) = pointer_to_sample {

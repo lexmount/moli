@@ -2078,9 +2078,8 @@ async fn named_inspector_world_promotes_implicit_members_within_its_session() {
 #[test]
 fn renderer_output_settlement_records_contexts_without_materializing_ordinary_messages() {
     use crate::runtime::{
-        PendingRendererOutputRecord, RendererOutputItem, RendererOutputStreamIdentity,
-        RendererProtocolObservation, RendererRuntimeInspectorMessage,
-        RendererRuntimeInspectorMessageBatch, RendererTurnOutputJournal,
+        PendingRendererOutputRecord, RendererOutputItem, RendererProtocolObservation,
+        RendererRuntimeInspectorMessage, RendererRuntimeInspectorMessageBatch,
     };
     let mut vm = new_storage_test_vm("https://inspector-output.test/");
     vm.dispatch_inspector_protocol_message(r#"{"id":1,"method":"Runtime.enable"}"#)
@@ -2088,21 +2087,7 @@ fn renderer_output_settlement_records_contexts_without_materializing_ordinary_me
     let default_id = vm.default_execution_context_id().unwrap();
     let isolated_id = vm.create_isolated_world("output-probe", false).unwrap();
     vm.take_runtime_inspector_messages(None);
-    let journal =
-        RendererTurnOutputJournal::new(RendererOutputStreamIdentity::new_page_for_protocol_test(
-            crate::PageId::new_for_testing(12345),
-        ));
-    // Bind a real journal to this standalone VM to exercise settlement,
-    // independently of Page-owner admission and scheduler residence.
-    let window_identity = vm.page_window_identity();
-    vm.renderer_page_script_environment = Some(super::super::RendererPageScriptEnvironment::new(
-        12345,
-        vm.renderer_document_isolate.clone(),
-        vm.page_inspector.isolate_backend_handle(),
-        crate::page_task_queue::PageRuntimeTaskSource::new(None),
-        journal,
-        window_identity,
-    ));
+    vm.bind_page_command_output_for_test(crate::PageId::new_for_testing(12345));
     let raw = format!(
         r#"{{"method":"Debugger.scriptParsed","params":{{"sourceMapURL":"{}","text":"\ud800"}}}}"#,
         "x".repeat(1024 * 1024)
