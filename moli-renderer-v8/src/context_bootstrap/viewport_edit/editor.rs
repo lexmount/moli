@@ -104,11 +104,12 @@ impl Editor {
             if !is_embedded_content(element) {
                 return true;
             }
-            // Range.deleteContents removes the object only if both its boundaries
-            // are strictly inside the range. An endpoint inside it leaves it in place.
-            point_order_in_dom(dom, start, from, node, 0).is_some_and(|order| order.is_ge())
-                || point_order_in_dom(dom, end, to, node, dom.child_handles(node).count() as u32)
-                    .is_some_and(|order| order.is_le())
+            // Partial deletion can leave an SVG root in place but remove its
+            // shapes. Allow touching an edge (including (img, 0)), never
+            // crossing the object's contents or deleting the object itself.
+            let length = dom.child_handles(node).count() as u32;
+            point_order_in_dom(dom, start, from, node, length).is_some_and(|order| order.is_ge())
+                || point_order_in_dom(dom, end, to, node, 0).is_some_and(|order| order.is_le())
         })
     }
 
