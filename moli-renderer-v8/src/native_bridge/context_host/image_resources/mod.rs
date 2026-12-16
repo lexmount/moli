@@ -292,12 +292,6 @@ impl super::PageScriptHost {
             .admit(self.document_handle(), document_owner, request_key)
     }
 
-    pub(crate) fn has_scanned_image_preload_for_element(&self, element: DomHandle) -> bool {
-        self.image_resources
-            .identity(element)
-            .is_some_and(|identity| self.image_resources.scanned.contains(identity))
-    }
-
     pub(crate) fn claim_scanned_image_preload_for_element(
         &mut self,
         element: DomHandle,
@@ -647,7 +641,11 @@ impl super::PageScriptHost {
                     .request_client()
                     .optional_resource_fetch_enabled(crate::types::SubresourceResourceType::Image)
             });
-        if decode_enabled && self.image_resources.complete_shared_ready(identity) {
+        if decode_enabled
+            && self
+                .image_resources
+                .complete_claimed_preload(identity, &descriptor, &encoded)
+        {
             let Some(pending) = self.pending_image_load_event_mut(element) else {
                 return ImageResponseCompletion::Ignored;
             };

@@ -256,9 +256,7 @@ fn queue_image_load_event(
     // the same script job. Processing the promise before this registration
     // would reject it even though insertion has just started its exact request.
     let _ = runtime.process_image_decode_requests_for_element(scope, handle);
-    if runtime.image_resource_is_ready(handle)
-        && !runtime.has_scanned_image_preload_for_element(handle)
-    {
+    if runtime.image_resource_is_ready(handle) {
         let followup =
             runtime.complete_pending_image_load_reused_resource_if_matches(handle, pending.id());
         queue_image_load_terminal_followup_if_ready(runtime_ptr, handle, pending.id(), followup);

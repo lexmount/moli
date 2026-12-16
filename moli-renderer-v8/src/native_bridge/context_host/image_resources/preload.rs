@@ -84,6 +84,25 @@ impl ScannedImagePreloadOutcome {
     pub(crate) fn encoded(&self) -> Option<crate::resource::EncodedImage> {
         self.encoded.clone()
     }
+
+    pub(super) fn decoded_for(
+        &self,
+        descriptor: &super::ImageResponseDescriptor,
+        encoded: &crate::resource::EncodedImage,
+    ) -> Option<Arc<crate::resource::DecodedImage>> {
+        let resource = self.resource.as_ref()?;
+        if !self
+            .encoded
+            .as_ref()?
+            .payload
+            .shares_storage_with(&encoded.payload)
+            || resource.descriptor.decode_metadata != descriptor.decode_metadata
+            || resource.descriptor.svg_base_url != descriptor.svg_base_url
+        {
+            return None;
+        }
+        resource.decoded.clone()
+    }
 }
 
 struct ScannedImagePreloadBodyPermit {
@@ -612,10 +631,22 @@ mod tests {
         let claimed = resources
             .claim_scanned_preload(element)
             .expect("the exact element should claim the decoded preload");
+        let encoded = outcome.encoded().unwrap();
+        let mut descriptor = outcome.resource.as_ref().unwrap().descriptor.clone();
+        descriptor.readable_from_request_origin = false;
         drop(claimed);
         drop(outcome);
         drop(load);
-        assert!(resources.complete_shared_ready(&identity));
+        assert!(resources.complete_claimed_preload(&identity, &descriptor, &encoded));
+        assert!(
+            resources
+                .canvas_image_pixels(
+                    element,
+                    &moli_url::WebOrigin::from_serialized("https://example.test"),
+                    super::super::CanvasImageSize::NaturalPixels
+                )
+                .is_none()
+        );
         let ready = resources
             .ready_for_layout(element)
             .expect("the exact element should bind the decoded preload");
