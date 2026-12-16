@@ -191,6 +191,18 @@ impl PreparedSubresourceFetch {
             .expect("an absolute URL is a valid Fetch referrer");
     }
 
+    /// Adds a request header the browser itself sends (replacing one of the
+    /// same name); it is part of the request seen by interception and the wire.
+    pub(super) fn add_request_header(&mut self, name: &str, value: &str) {
+        self.dispatch
+            .request
+            .request_headers
+            .overlay(moli_fetch::RequestHeaders::from_utf8(vec![(
+                name.to_owned(),
+                value.to_owned(),
+            )]));
+    }
+
     pub(super) fn dispatch(self, host: &PageScriptHost, internal_id: u64) {
         let SubresourceFetchRegistration::Direct(cancel_handle) = self.registration else {
             return;
