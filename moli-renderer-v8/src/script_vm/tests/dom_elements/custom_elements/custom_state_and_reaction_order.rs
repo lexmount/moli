@@ -1298,6 +1298,45 @@ fn custom_element_attach_internals_exposes_element_internals_surface() {
 }
 
 #[test]
+fn custom_control_validation_ignores_foreign_readonly_and_disabled() {
+    let mut vm = new_parsed_test_vm(
+        "https://internals-validation-attributes.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          class TestControl extends HTMLElement {
+            static formAssociated = true;
+            constructor() {
+              super();
+              this.internals = this.attachInternals();
+            }
+          }
+          customElements.define('test-control', TestControl);
+          const fieldset = document.createElement('fieldset');
+          const control = document.createElement('test-control');
+          fieldset.append(control);
+          document.body.append(fieldset);
+          const state = control.internals;
+          if (!state.willValidate) return false;
+          fieldset.setAttributeNS('urn:other', 'disabled', '');
+          control.setAttributeNS('urn:other', 'readonly', '');
+          if (!state.willValidate) return false;
+          control.setAttributeNS(null, 'readonly', '');
+          if (state.willValidate) return false;
+          control.removeAttributeNS(null, 'readonly');
+          fieldset.setAttributeNS(null, 'disabled', '');
+          return !state.willValidate;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn element_internals_aria_strings_use_nullable_dom_string_conversion() {
     let mut vm = new_storage_test_vm("https://element-internals-aria-string.test/");
 
