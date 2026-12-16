@@ -2,6 +2,9 @@
 
 use std::cell::Cell;
 
+mod decode;
+pub use decode::Encoding;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
     pub sample_type: SampleType,
