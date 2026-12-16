@@ -1440,7 +1440,6 @@ css/css-typed-om/the-stylepropertymap/properties/font-presentation.html
 css/css-typed-om/the-stylepropertymap/properties/grid-area.html
 css/css-typed-om/the-stylepropertymap/properties/grid-gap.html
 css/css-typed-om/the-stylepropertymap/properties/grid-template.html
-css/css-typed-om/the-stylepropertymap/properties/grid.html
 css/css-typed-om/the-stylepropertymap/properties/image-rendering.html
 css/css-typed-om/the-stylepropertymap/properties/line-height.html
 css/css-typed-om/the-stylepropertymap/properties/logical.html
