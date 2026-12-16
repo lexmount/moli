@@ -153,3 +153,41 @@ fn simple_event_target_ancestors_resolve_listener_and_dispatch_identities_separa
         "true"
     );
 }
+
+#[test]
+fn object_local_listener_identity_uses_all_domstring_code_units() {
+    let mut vm = new_storage_html_test_vm("https://event-target-utf16.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const target = new EventTarget();
+            const [high, other, low, replacement] = ['\ud800', '\ud801', '\udc00', '\ufffd'];
+            const log = [];
+            const record = event => log.push(event.type.charCodeAt(0));
+            const controller = new AbortController();
+            target.addEventListener(high, record, {signal: controller.signal});
+            target.addEventListener(other, record);
+            target.addEventListener(low, record, {once: true});
+            target.addEventListener(replacement, record);
+            target.removeEventListener(other, record);
+            controller.abort();
+            for (const name of [high, other, low, low, replacement])
+                target.dispatchEvent(new Event(name));
+            if (log.join() !== '56320,65533') return log.join();
+            log.length = 0;
+            const nested = () => {
+                log.push('once');
+                target.dispatchEvent(new Event(high));
+                target.dispatchEvent(new Event(replacement));
+            };
+            target.addEventListener(high, nested, {once:true});
+            target.addEventListener(high, nested);
+            target.dispatchEvent(new Event(high));
+            return log.join() === 'once,65533' ? 'ok' : log.join();
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
