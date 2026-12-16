@@ -732,6 +732,12 @@ fn navigate_location_object_with_options<'s>(
         };
         let is_javascript_url = resolved.scheme() == "javascript";
         let host_ptr = context_host_ptr_for_navigation_owner(scope, owner);
+        // Check before publishing Location or changing the entry in the child Window.
+        if host_ptr.is_some_and(|host_ptr| {
+            !unsafe { &*host_ptr }.child_navigation_url_is_handled(&resolved)
+        }) {
+            return;
+        }
         let replaces_initial_empty_document = !is_javascript_url
             && matches!(kind, LocationNavigationKind::Assign)
             && host_ptr.is_some_and(|host_ptr| {

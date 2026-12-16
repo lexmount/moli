@@ -3928,3 +3928,99 @@ fn document_named_item_does_not_shadow_legacy_unforgeable_location() {
         r#"{"whileConnected":[true,true,true],"afterRemoval":true}"#
     );
 }
+
+#[tokio::test]
+async fn iframe_unhandled_initial_src_keeps_the_blank_document() {
+    let loader = static_http_loader([]);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://parent.test/", &loader);
+    vm.exec(
+        r#"
+const frame = document.createElement('iframe');
+frame.src = 'external-app:open';
+document.body.append(frame);
+const original = frame.contentDocument;
+"#,
+        None,
+    )
+    .unwrap();
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("[frame.contentDocument === original, frame.contentWindow.location.href, original.readyState].join('|')").unwrap(),
+        "true|about:blank|complete"
+    );
+}
+
+#[tokio::test]
+async fn iframe_unhandled_scheme_keeps_document_and_history_for_later_navigation() {
+    let server = StaticHttpServer::spawn_with_bodies(vec![
+        r#"<!doctype html><script>location.href = 'external-app:open';</script><p id=tail>parsed</p>"#.to_owned(),
+        "<!doctype html><p>next</p>".to_owned(),
+    ])
+    .await;
+    let loader = static_http_loader([]);
+    let parent = server.base_url().join("parent").unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(parent.as_str(), &loader);
+    vm.exec(
+        r#"
+globalThis.loads = 0;
+const frame = document.createElement('iframe');
+frame.onload = () => ++loads;
+frame.src = '/child#keep';
+document.body.append(frame);
+const child = frame.contentWindow;
+"#,
+        None,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(loads)",
+        "1",
+        "an unhandled navigation during parsing should let the child finish loading",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("child.document.getElementById('tail').textContent")
+            .unwrap(),
+        "parsed"
+    );
+
+    vm.exec(
+        r#"
+const original = child.document;
+const entry = child.navigation.currentEntry;
+const lengthBefore = child.history.length;
+child.location.href = 'external-app:open';
+"#,
+        None,
+    )
+    .unwrap();
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
+        .await
+        .unwrap();
+    assert!(!vm.has_pending_child_navigation_commit_for_test());
+    assert_eq!(
+        vm.eval(
+            r#"[loads, child.document === original, child.location.pathname + child.location.hash,
+                child.navigation.currentEntry === entry, child.history.length - lengthBefore].join('|')"#,
+        )
+        .unwrap(),
+        "1|true|/child#keep|true|0"
+    );
+
+    vm.exec("child.location.href = '/next'", None).unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(loads)",
+        "2",
+        "a later child navigation should load",
+    )
+    .await;
+    assert_eq!(vm.eval("child.location.pathname").unwrap(), "/next");
+    assert_eq!(server.finish_targets().await, vec!["/child", "/next"]);
+}
