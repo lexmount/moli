@@ -1477,3 +1477,64 @@ fn processing_instruction_validates_the_original_target_code_units() {
         r#"[["p","data","InvalidCharacterError"],["p","data","InvalidCharacterError"]]"#,
     );
 }
+
+#[test]
+fn select_show_picker_validates_the_receiver_and_effective_disabled_state() {
+    let mut vm = new_storage_html_test_vm("https://select-picker-activation.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const method = HTMLSelectElement.prototype.showPicker;
+            if (typeof method !== 'function' || method.length !== 0) return 'method';
+            const error = target => {
+                try { method.call(target); return 'no error'; } catch (e) { return e.name; }
+            };
+            const fieldset = document.createElement('fieldset');
+            const select = document.createElement('select');
+            fieldset.append(select);
+            document.body.append(fieldset);
+            if (error(document.body) !== 'TypeError') return 'receiver';
+            if (error(new Proxy(select, {})) !== 'TypeError') return 'proxy';
+            if (error(select) !== 'NotAllowedError') return 'activation';
+            fieldset.disabled = true;
+            if (error(select) !== 'InvalidStateError') return 'fieldset';
+            fieldset.disabled = false;
+            select.disabled = true;
+            if (error(select) !== 'InvalidStateError') return 'disabled';
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn select_show_picker_consumes_activation_only_after_rendering_checks() {
+    let mut vm = new_storage_html_test_vm("https://select-picker-activation.test/");
+    vm.eval(
+        r#"
+        const picker = document.createElement('select');
+        document.body.append(picker);
+        const show = () => {
+            try { picker.showPicker(); return 'ok'; } catch (error) { return error.name; }
+        };
+    "#,
+    )
+    .unwrap();
+    vm._context_host
+        .borrow_mut()
+        .notify_user_activation(crate::native_bridge::OwnerDispatchScope::Top);
+    let result = vm
+        .eval(
+            r#"
+        picker.style.display = 'none';
+        const hidden = show();
+        picker.style.display = '';
+        [hidden, show(), show()].join();
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "NotSupportedError,ok,NotAllowedError");
+}
