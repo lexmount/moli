@@ -283,6 +283,11 @@ impl GridContainerStyle for LayoutStyleView<'_> {
     }
 
     fn grid_template_area_row_count(&self) -> u16 {
+        // Area names still resolve on a shared axis, but the area template
+        // cannot extend the inherited explicit grid.
+        if self.inherited_axes().height {
+            return 0;
+        }
         self.computed.as_ref().map_or_else(
             || {
                 self.fallback
@@ -293,6 +298,9 @@ impl GridContainerStyle for LayoutStyleView<'_> {
     }
 
     fn grid_template_area_column_count(&self) -> u16 {
+        if self.inherited_axes().width {
+            return 0;
+        }
         self.computed.as_ref().map_or_else(
             || {
                 self.fallback
@@ -342,19 +350,27 @@ impl GridContainerStyle for LayoutStyleView<'_> {
         Size {
             width: self
                 .grid_columns()
-                .and_then(|axis| axis.gap)
+                .and_then(|axis| axis.inherited_gap)
                 .map_or(gap.width, LengthPercentage::length),
             height: self
                 .grid_rows()
-                .and_then(|axis| axis.gap)
+                .and_then(|axis| axis.inherited_gap)
                 .map_or(gap.height, LengthPercentage::length),
         }
     }
     fn align_content(&self) -> AlignContent {
-        self.align_content()
+        if self.inherited_axes().height {
+            AlignContent::START
+        } else {
+            self.align_content()
+        }
     }
     fn justify_content(&self) -> JustifyContent {
-        self.justify_content()
+        if self.inherited_axes().width {
+            JustifyContent::START
+        } else {
+            self.justify_content()
+        }
     }
     fn align_items(&self) -> AlignItems {
         self.align_items()

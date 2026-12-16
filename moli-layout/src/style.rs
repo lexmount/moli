@@ -2102,8 +2102,18 @@ impl ResolvedLayoutStyle {
         &self,
         natural_ratio: Option<f32>,
     ) -> Option<ResolvedAspectRatio> {
-        self.preferred_aspect_ratio
-            .resolve(natural_ratio, self.numeric().box_sizing())
+        let numeric = self.numeric();
+        let ratio = self
+            .preferred_aspect_ratio
+            .resolve(natural_ratio, numeric.box_sizing())?;
+        // Grid resolves columns before rows. A stretched column can supply
+        // the width for an auto height, but ratio transfer must never replace
+        // a shared track span with a size derived from the opposite axis.
+        let shared = numeric.inherited_axes();
+        if shared.height || (shared.width && !numeric.size().height.is_auto()) {
+            return None;
+        }
+        Some(ratio)
     }
 
     pub(crate) fn mark_intrinsic_form_control_container(&mut self) {

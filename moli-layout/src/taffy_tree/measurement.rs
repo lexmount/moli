@@ -124,7 +124,10 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
     }
 
     fn compute_child_layout(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
-        if self.grid.as_ref().is_some_and(|grid| grid.placement_only) {
+        let mut inputs = inputs;
+        if let Some(grid) = &mut self.grid
+            && !grid.prepare(node_id, &mut inputs)
+        {
             return LayoutOutput::DEFAULT;
         }
         if self.world.should_hide(node_id, inputs) {
@@ -151,7 +154,10 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
         node_id: NodeId,
         inputs: LayoutInput,
     ) -> taffy::IntrinsicSizeResult {
-        if self.grid.as_ref().is_some_and(|grid| grid.placement_only) {
+        let mut inputs = inputs;
+        if let Some(grid) = &mut self.grid
+            && !grid.prepare(node_id, &mut inputs)
+        {
             return LayoutOutput::DEFAULT.into_intrinsic_size_result();
         }
         self.world.compute_child_size(node_id, inputs)
