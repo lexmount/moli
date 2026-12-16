@@ -11,12 +11,17 @@ fn dispatch_boundaries(
     mut dispatch: impl FnMut(&str, DomHandle, Option<DomHandle>, InputEventCoordinates),
 ) {
     let BoundaryTransition { from, to: current } = transition;
-    let previous = from.target();
+    // Nodes in a retired frame can still be connected to their old Document.
+    // Do not dispatch into that realm or expose it as the new relatedTarget.
+    let previous = from
+        .target()
+        .filter(|&node| InputDocument::for_target(unsafe { &*runtime_ptr }, node).is_some());
     let coordinates_for = |target| position.for_target(unsafe { &*runtime_ptr }, target, sampled);
     let previous_coordinates = previous.map(coordinates_for).unwrap_or_default();
     let coordinates = current.map(coordinates_for).unwrap_or_default();
     let connected = |target| unsafe { &*runtime_ptr }.dom_host().is_connected(target);
-    if let BoundaryOrigin::Hit(previous) = from
+    if let Some(previous) = previous
+        && matches!(from, BoundaryOrigin::Hit(_))
         && connected(previous)
     {
         dispatch(out, previous, current, previous_coordinates);
