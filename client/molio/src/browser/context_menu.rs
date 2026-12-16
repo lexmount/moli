@@ -26,7 +26,7 @@ enum EditTarget {
 
 enum Command {
     History(i64),
-    Reload(TabId),
+    Reload,
     OpenBackground(url::Url, moli_core::page::RendererNavigationInitiator),
     Download(Box<RendererPendingDownloadActivation>),
     SavePage(RendererDocumentLifecycleIdentity, PageFormat),
@@ -37,7 +37,7 @@ enum Command {
     Inspect(u32),
     NewTab,
     Duplicate(url::Url),
-    Close(TabId),
+    Close,
     Reopen,
 }
 
@@ -188,7 +188,7 @@ impl ContextMenu {
             row.icon = Some(icon);
             row.shortcut = Some(key.into());
         }
-        let reload = self.item("Reload", Command::Reload(tab.id));
+        let reload = self.item("Reload", Command::Reload);
         reload.icon = Some(Icon::Reload);
         reload.shortcut = Some(shortcut("R"));
         self.separate();
@@ -278,7 +278,7 @@ impl BrowserWindow {
         menu.item("New tab", Command::NewTab).shortcut = Some(shortcut("T"));
         menu.separate();
         if tab.connection.is_some() {
-            menu.item("Reload", Command::Reload(id));
+            menu.item("Reload", Command::Reload);
             let duplicate = if tab.state.error.is_some() {
                 // The committed navigation still belongs to the previous page.
                 None
@@ -295,7 +295,7 @@ impl BrowserWindow {
             menu.item("Duplicate", duplicate);
             menu.separate();
         }
-        menu.item("Close tab", Command::Close(id));
+        menu.item("Close tab", Command::Close);
         menu.item(
             "Reopen closed tab",
             (!self.closed.is_empty()).then_some(Command::Reopen),
@@ -347,19 +347,25 @@ impl BrowserWindow {
         else {
             return;
         };
+        let owner = menu.tab;
         self.popup = None;
         cx.notify();
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == owner) else {
+            return;
+        };
         match command {
-            Command::History(step) => self.send(TabCommand::History(step)),
-            Command::Reload(id) => {
-                if let Some(tab) = self.tabs.iter().find(|tab| tab.id == id)
-                    && let Some(connection) = &tab.connection
-                {
-                    let _ = connection
-                        .commands
-                        .send(TabCommand::Navigate(tab.state.pending_url.clone()));
-                }
+            Command::History(step) => tab.send(TabCommand::History(step)),
+            Command::Reload => tab.send(TabCommand::Navigate(tab.state.pending_url.clone())),
+            Command::Download(activation) => tab.send(TabCommand::Download(activation)),
+            Command::SavePage(document, format) => {
+                tab.send(TabCommand::SavePage { document, format })
             }
+            Command::NewTab => self.add_tab(None, window, cx),
+            Command::Duplicate(url) => self.add_tab(Some(url), window, cx),
+            Command::Close => self.close_tab(owner, window, cx),
+            Command::Reopen => self.reopen(window, cx),
+            // The window's surface, address field and inspector belong to the active tab.
+            _ if owner != self.active => {}
             Command::OpenBackground(url, initiator) => match self.host.open_tab() {
                 Ok(connection) => {
                     let _ = connection
@@ -379,10 +385,6 @@ impl BrowserWindow {
             Command::CopySelection(target) => self
                 .surface
                 .update(cx, |surface, cx| surface.copy_selection(target, window, cx)),
-            Command::Download(activation) => self.send(TabCommand::Download(activation)),
-            Command::SavePage(document, format) => {
-                self.send(TabCommand::SavePage { document, format })
-            }
             Command::Search(text) => self.add_tab(Some(search_url(&text)), window, cx),
             Command::Edit(EditTarget::Page(editor), edit) => {
                 self.surface.update(cx, |surface, cx| {
@@ -394,10 +396,6 @@ impl BrowserWindow {
                     .update(cx, |address, cx| address.edit_command(edit, window, cx));
             }
             Command::Inspect(id) => self.devtools(Action::InspectNode(id), window, cx),
-            Command::NewTab => self.add_tab(None, window, cx),
-            Command::Duplicate(url) => self.add_tab(Some(url), window, cx),
-            Command::Close(id) => self.close_tab(id, window, cx),
-            Command::Reopen => self.reopen(window, cx),
         }
     }
 
