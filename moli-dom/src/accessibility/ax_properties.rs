@@ -195,6 +195,28 @@ fn ax_element_name(
         }
     }
 
+    let role = projection.role_for_name(node);
+    if traversal == AxNameTraversal::Contents && role == "combobox" {
+        let value = if element.is_html_input() {
+            element.input_value()
+        } else if element.is_html_select() {
+            document
+                .select_selected_option_elements(node_id)
+                .into_iter()
+                .filter_map(|option| {
+                    document
+                        .node(option)
+                        .and_then(Node::as_element)
+                        .map(|element| element.option_label(document.dom(), option))
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            ax_content_text(document, projection, node_id, traversal, visited)?
+        };
+        return Ok(AxName::alternative(value));
+    }
+
     if let Some(aria_label) = element.attribute("aria-label") {
         let aria_label = normalize_ax_whitespace(aria_label);
         if !aria_label.is_empty() {
@@ -210,7 +232,6 @@ fn ax_element_name(
 
     // Recursive descendants contribute text alternatives even when their own
     // role does not take a name from contents.
-    let role = projection.role_for_name(node);
     let content = if traversal.includes_contents()
         || ax_name_comes_from_contents(projection, node, element, role)
     {
