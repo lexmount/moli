@@ -36,16 +36,8 @@ pub(crate) fn is_text_control(runtime: &PageScriptHost, handle: DomHandle) -> bo
         .is_some_and(|element| {
             element.is_html_textarea()
                 || (element.is_html_input()
-                    && !matches!(
-                        element.input_type(),
-                        InputType::Hidden
-                            | InputType::Checkbox
-                            | InputType::Radio
-                            | InputType::Button
-                            | InputType::Submit
-                            | InputType::Reset
-                            | InputType::Image
-                    ))
+                    && (element.input_type().supports_text_length_validation()
+                        || element.input_type() == InputType::Number))
         })
 }
 
