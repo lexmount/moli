@@ -46,7 +46,7 @@ for file in "$dir"/*.so; do
         (( alignment >= 16384 )) || { echo "Unaligned segment in $file" >&2; exit 1; }
     done
 done
-# Linking the consumer against the distributed .so checks every ABI 1 symbol.
+# Link the smoke test against the distributed .so to check every C API symbol.
 "$tool/bin/$target$api-clang" -std=c11 -Wall -Wextra -Werror -I "$out/include" \
     moli-headless/examples/smoke.c -L "$dir" -Wl,-rpath-link,"$dir" -lmoli_headless \
     -o "$work/smoke/$abi/headless-smoke"
