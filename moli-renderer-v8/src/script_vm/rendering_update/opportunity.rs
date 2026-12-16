@@ -150,6 +150,12 @@ impl ScriptVm {
                 scope, host_ptr,
             );
         }
+        #[cfg(feature = "devtools")]
+        if unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root)
+            && unsafe { &*host_ptr }.realtime_opportunity_has_source_changes()
+        {
+            invoked |= Self::refresh_stationary_pointer(scope, host_ptr)?;
+        }
         Ok(invoked)
     }
 

@@ -14,6 +14,7 @@ mod boundary;
 mod cursor;
 mod drag_source;
 mod editing_host_selection;
+mod stationary;
 mod text_boundaries;
 mod text_control_selection;
 mod touch_tap;
@@ -57,7 +58,7 @@ use crate::native_bridge::element::{
     replace_text_control_selection, update_focus,
 };
 use crate::native_bridge::{
-    BoundaryOrigin, BoundaryTransition, CurrentInputEvent, CurrentInputEventScope,
+    BoundaryOrigin, BoundaryTransition, CurrentInputEvent, CurrentInputEventScope, HoverSample,
     MouseReleaseFollowUp, PageScriptHost, PublishedFrameGeometry, WindowDocumentTaskTarget,
 };
 use crate::runtime::{
@@ -1493,6 +1494,11 @@ impl ScriptVm {
         };
         let pointer_id = pointer.pointer_id;
         let releases_capture = event_name == "mouseup" && buttons == 0;
+        let tracks_hover = tracks_mouse_hover_for_event(event_name);
+        if tracks_hover {
+            // An outside move, native control or drag retires the DOM cursor.
+            self._context_host.borrow_mut().set_hover_sample(None);
+        }
 
         if self
             .active_drag_session
@@ -1545,7 +1551,6 @@ impl ScriptVm {
 
         let hit_handle = surface_hit.target;
         let pointer_event_name = pointer_event_name_for_mouse_event(event_name);
-        let tracks_hover = tracks_mouse_hover_for_event(event_name);
         let routed_target = self.mouse_routed_target(hit_handle, position, event_name, &prepared);
         if self.mouse_routed_frame.is_none()
             && let Some(control) = surface_hit.control
@@ -2268,6 +2273,28 @@ impl ScriptVm {
             .is_some_and(|session| session.source.is_some())
         {
             self.mouse_routed_frame = None;
+        } else if tracks_hover
+            && result.is_ok()
+            && self._context_host.borrow().layout_policy().is_realtime()
+        {
+            let mut host = self._context_host.borrow_mut();
+            host.set_hover_sample(Some(HoverSample {
+                position: (x, y),
+                pointer,
+                buttons,
+                modifiers,
+            }));
+            // A release or click can remove the hit. Settle the exposed
+            // target before another input can move away ahead of the frame.
+            if releases_capture
+                && (matches!(
+                    host.pointer_origin(pointer_id),
+                    BoundaryOrigin::RemovedChildOf(_)
+                ) || matches!(host.mouse_origin(), BoundaryOrigin::RemovedChildOf(_)))
+            {
+                drop(host);
+                self.with_default_context_scope(Self::refresh_stationary_pointer)?;
+            }
         }
         self.suppress_compat_mouse_events = suppress_compat_mouse_events;
         self.primary_mouse_gesture = gesture;
@@ -2973,6 +3000,9 @@ impl ScriptVm {
         }
         if matches!(event_name, "keydown" | "keyup") {
             self.suppress_next_keypress_after_canceled_raw_keydown = false;
+            self._context_host
+                .borrow_mut()
+                .update_hover_modifiers(modifiers);
         }
 
         let _current_input_event = CurrentInputEventScope::enter(

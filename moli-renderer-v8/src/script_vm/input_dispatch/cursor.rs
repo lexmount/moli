@@ -21,9 +21,9 @@ impl ScriptVm {
     }
 
     pub(crate) fn clear_viewport_hover(&self) {
-        self._context_host
-            .borrow_mut()
-            .set_hovered_element_for_input(None);
+        let mut host = self._context_host.borrow_mut();
+        host.set_hover_sample(None);
+        host.set_hovered_element_for_input(None);
     }
 
     fn cursor_for_viewport_hit(&self, hit: InputSurfaceHit) -> CursorKind {
