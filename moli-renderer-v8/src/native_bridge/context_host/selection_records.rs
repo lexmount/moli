@@ -34,6 +34,9 @@ pub(crate) struct SelectionBoundarySnapshot {
 pub(crate) struct DocumentSelectionSnapshot {
     pub(crate) start: SelectionBoundarySnapshot,
     pub(crate) end: SelectionBoundarySnapshot,
+    // Mouse defaults must distinguish an untouched range from one that
+    // script cleared or moved and then restored to the same endpoints.
+    revision: u64,
 }
 
 impl DocumentSelectionSnapshot {
@@ -88,6 +91,7 @@ pub(super) struct SelectionRecordRegistry {
 
 struct SelectionRecord {
     owner_document: Option<DomHandle>,
+    revision: u64,
     associated_range: Option<RangeRecordHandle>,
     anchor: Option<RangeBoundaryPoint>,
     focus: Option<RangeBoundaryPoint>,
@@ -184,7 +188,7 @@ impl SelectionRecordRegistry {
             if let Some(point) = ranges.boundary_point(link.range, link.side)
                 && let Some(record) = self.records.get_mut(&link.selection)
             {
-                *record.boundary_slot_mut(link.role) = Some(point);
+                record.set_boundary(dom, link.role, point);
             }
         }
         for record in self.records.values_mut() {
@@ -233,7 +237,11 @@ impl SelectionRecordRegistry {
     fn clear_record(&mut self, handle: SelectionRecordHandle) -> bool {
         let record = self.record_mut(handle);
         let had_selection = record.owner_document.is_some() && record.has_range();
-        *record = SelectionRecord::empty_with_owner(record.owner_document);
+        *record = SelectionRecord {
+            owner_document: record.owner_document,
+            revision: record.revision.wrapping_add(u64::from(had_selection)),
+            ..SelectionRecord::empty()
+        };
         had_selection
     }
 
@@ -276,11 +284,15 @@ impl SelectionRecordRegistry {
         };
         let record = self.record_mut(handle);
         record.associated_range = associated_range;
-        record.anchor = Some(anchor);
-        record.focus = Some(focus);
+        record.set_boundary(dom_host, SelectionBoundaryRole::Anchor, anchor);
+        record.set_boundary(dom_host, SelectionBoundaryRole::Focus, focus);
         record.direction = SelectionDirection::from_str(direction);
-        record.composed_start = Some(composed_start);
-        record.composed_end = Some(composed_end);
+        record.set_boundary(
+            dom_host,
+            SelectionBoundaryRole::ComposedStart,
+            composed_start,
+        );
+        record.set_boundary(dom_host, SelectionBoundaryRole::ComposedEnd, composed_end);
         true
     }
 
@@ -320,7 +332,7 @@ impl SelectionRecordRegistry {
         let Some(point) = RangeBoundaryPoint::new(dom_host, container, offset) else {
             return false;
         };
-        *self.record_mut(handle).boundary_slot_mut(role) = Some(point);
+        self.record_mut(handle).set_boundary(dom_host, role, point);
         true
     }
 
@@ -349,7 +361,7 @@ impl SelectionRecordRegistry {
             .filter(|(_, record)| record.owner_document == Some(document) && record.has_range())
             .min_by_key(|(handle, _)| handle.raw())?
             .1
-            .paint_snapshot(dom_host)
+            .snapshot(dom_host)
     }
 
     fn record_mut(&mut self, handle: SelectionRecordHandle) -> &mut SelectionRecord {
@@ -361,12 +373,9 @@ impl SelectionRecordRegistry {
 
 impl SelectionRecord {
     fn empty() -> Self {
-        Self::empty_with_owner(None)
-    }
-
-    fn empty_with_owner(owner_document: Option<DomHandle>) -> Self {
         Self {
-            owner_document,
+            owner_document: None,
+            revision: 0,
             associated_range: None,
             anchor: None,
             focus: None,
@@ -384,13 +393,14 @@ impl SelectionRecord {
             && self.composed_end.is_some()
     }
 
-    fn paint_snapshot(&self, dom: &DomHost) -> Option<DocumentSelectionSnapshot> {
+    fn snapshot(&self, dom: &DomHost) -> Option<DocumentSelectionSnapshot> {
         if self.owner_document.is_none() || !self.has_range() {
             return None;
         }
         let mut start = self.composed_start?;
         let mut end = self.composed_end?;
         Some(DocumentSelectionSnapshot {
+            revision: self.revision,
             start: SelectionBoundarySnapshot {
                 container: start.container(),
                 offset: start.offset(dom)?,
@@ -404,6 +414,20 @@ impl SelectionRecord {
 
     fn boundary_mut(&mut self, role: SelectionBoundaryRole) -> Option<&mut RangeBoundaryPoint> {
         self.boundary_slot_mut(role).as_mut()
+    }
+
+    fn set_boundary(
+        &mut self,
+        dom: &DomHost,
+        role: SelectionBoundaryRole,
+        point: RangeBoundaryPoint,
+    ) {
+        let slot = self.boundary_slot_mut(role);
+        let changed = slot.is_none_or(|old| !same_boundary_position(dom, old, point));
+        *slot = Some(point);
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
     }
 
     fn boundary_slot_mut(
@@ -484,11 +508,13 @@ impl PageScriptHost {
     fn selection_paint_snapshot(
         &self,
         handle: SelectionRecordHandle,
-    ) -> Option<DocumentSelectionSnapshot> {
-        self.selection_record_registry
+    ) -> Option<(SelectionBoundarySnapshot, SelectionBoundarySnapshot)> {
+        let selection = self
+            .selection_record_registry
             .records
             .get(&handle)?
-            .paint_snapshot(self.dom_host())
+            .snapshot(self.dom_host())?;
+        Some((selection.start, selection.end))
     }
 
     pub(crate) fn selection_record_has_range(&self, handle: SelectionRecordHandle) -> bool {
