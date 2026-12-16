@@ -2674,6 +2674,53 @@ pub(super) const HTML_NAME_REFLECTION_INTERFACES: &[ElementReflectionInterface] 
 ];
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
+pub(super) struct SvgAElementPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "download",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::SvgAnchorDownload
+    )]
+    download: (),
+    #[webapi(
+        accessor_property = "rel",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::SvgAnchorRel
+    )]
+    rel: (),
+    #[webapi(
+        accessor_property = "hreflang",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::SvgAnchorHreflang
+    )]
+    hreflang: (),
+    #[webapi(
+        accessor_property = "type",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::SvgAnchorType
+    )]
+    r#type: (),
+    #[webapi(
+        accessor_property = "referrerPolicy",
+        getter = html_referrer_policy_getter_function,
+        setter = dom_string_reflection_setter_function,
+        setter_data = DomStringReflection::SvgAnchorReferrerPolicy
+    )]
+    referrer_policy: (),
+    #[webapi(
+        accessor_property,
+        getter = html_ping_getter_function,
+        setter = html_ping_setter_function,
+        setter_data = UsvStringReflection::SvgAnchorPing
+    )]
+    ping: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGMarkerElement, enumerable)]
 pub(super) struct SvgMarkerElementPrototypeDeclaration {
     #[webapi(
