@@ -1645,8 +1645,8 @@ fn anchor_click_default_action(
     user_initiated: bool,
     pending_child_navigations_before_default: &[(DomHandle, ChildBrowsingContextBootstrap)],
 ) -> Option<RendererPendingDownloadActivation> {
-    let resolved = parsed_hyperlink_url(unsafe { &*runtime_ptr }, handle)?.to_string();
-    send_anchor_ping_requests(runtime_ptr, handle, &resolved);
+    let url = parsed_hyperlink_url(unsafe { &*runtime_ptr }, handle)?;
+    send_anchor_ping_requests(runtime_ptr, handle, url.as_str());
     let runtime = unsafe { &*runtime_ptr };
     if let Some(download) = runtime.dom_host().get_attribute(handle, "download") {
         let suggested_filename = (!download.is_empty()).then_some(download);
@@ -1654,7 +1654,7 @@ fn anchor_click_default_action(
             scope,
             runtime_ptr,
             handle,
-            resolved,
+            url,
             user_initiated,
             suggested_filename,
         );
@@ -1662,15 +1662,9 @@ fn anchor_click_default_action(
     let navigation_policy =
         hyperlink_navigation_policy(button, modifiers, runtime.current_input_event());
     if navigation_policy == HyperlinkNavigationPolicy::Download {
-        return anchor_download_activation(
-            scope,
-            runtime_ptr,
-            handle,
-            resolved,
-            user_initiated,
-            None,
-        );
+        return anchor_download_activation(scope, runtime_ptr, handle, url, user_initiated, None);
     }
+    let resolved = url.as_str();
     let declared_target_name =
         element_attribute(runtime, handle, "target").filter(|value| !value.is_empty());
     let (target_name, popup_disposition) = match navigation_policy {
@@ -1688,7 +1682,7 @@ fn anchor_click_default_action(
         .as_deref()
         .and_then(SpecialBrowsingContextTarget::parse);
     if (target_name.is_none() || special_target == Some(SpecialBrowsingContextTarget::Current))
-        && navigate_hyperlink_source_browsing_context(scope, runtime_ptr, handle, &resolved)
+        && navigate_hyperlink_source_browsing_context(scope, runtime_ptr, handle, resolved)
     {
         return None;
     }
@@ -1698,7 +1692,7 @@ fn anchor_click_default_action(
         runtime_ptr,
         handle,
         target_name.as_deref(),
-        &resolved,
+        resolved,
         pending_child_navigations_before_default,
     ) {
         return None;
@@ -1708,7 +1702,7 @@ fn anchor_click_default_action(
         runtime_ptr,
         handle,
         target_name.as_deref(),
-        &resolved,
+        resolved,
         source_element,
         user_initiated,
         popup_disposition,
@@ -1720,7 +1714,7 @@ fn anchor_download_activation(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    resolved: String,
+    url: url::Url,
     user_initiated: bool,
     suggested_filename: Option<String>,
 ) -> Option<RendererPendingDownloadActivation> {
@@ -1728,15 +1722,10 @@ fn anchor_download_activation(
     if !runtime.document_allows_downloads_for_handle(handle) {
         return None;
     }
-    let url = url::Url::parse(&resolved).ok();
     let desktop = runtime
         .browser_context_runtime()
         .has_desktop_download_receiver();
-    let navigation_initiator = if desktop
-        && url
-            .as_ref()
-            .is_some_and(|url| matches!(url.scheme(), "http" | "https"))
-    {
+    let navigation_initiator = if desktop && matches!(url.scheme(), "http" | "https") {
         super::targets::hyperlink_download_initiator(scope, runtime_ptr, handle)
     } else {
         None
@@ -1754,7 +1743,7 @@ fn anchor_download_activation(
             crate::context_bootstrap::dispatch_cross_document_navigation_navigate_event_for_window(
                 scope,
                 owner,
-                &resolved,
+                url.as_str(),
                 source_element,
                 user_initiated,
                 Some(download_request),
@@ -1763,11 +1752,11 @@ fn anchor_download_activation(
     if !proceed {
         return None;
     }
-    if desktop && url.as_ref().is_some_and(|url| url.scheme() == "data") {
+    if desktop && url.scheme() == "data" {
         // Keep the full URL in the navigation event and pass the decoded
         // bytes as retained backing to the download task.
         let source = "data:,";
-        let response = moli_web_mime::data_url_body_and_mime_type(&resolved).map(|(body, _)| {
+        let response = moli_web_mime::data_url_body_and_mime_type(url.as_str()).map(|(body, _)| {
             crate::runtime::RendererPendingDownloadResponse {
                 final_url: source.to_owned(),
                 status: 200,
@@ -1788,28 +1777,28 @@ fn anchor_download_activation(
     }
     // Retain the authorized backing at activation, before script can revoke
     // the URL. Reading it belongs to the asynchronous download task.
-    let response = url
-        .filter(|url| url.scheme() == "blob")
-        .and_then(|_| {
-            crate::blob::object_url_download_data(unsafe { &mut *runtime_ptr }, handle, &resolved)
-        })
-        .map(
-            |(data, mime_type)| crate::runtime::RendererPendingDownloadResponse {
-                final_url: resolved.clone(),
-                status: 200,
-                headers: vec![
-                    ("Content-Type".to_owned(), mime_type.into_bytes()),
-                    (
-                        "Content-Length".to_owned(),
-                        data.len().to_string().into_bytes(),
-                    ),
-                ],
-                body: crate::runtime::RendererDownloadBody::Blob(data),
-            },
-        );
+    let response = if url.scheme() == "blob" {
+        crate::blob::object_url_download_data(unsafe { &mut *runtime_ptr }, handle, url.as_str())
+            .map(
+                |(data, mime_type)| crate::runtime::RendererPendingDownloadResponse {
+                    final_url: url.to_string(),
+                    status: 200,
+                    headers: vec![
+                        ("Content-Type".to_owned(), mime_type.into_bytes()),
+                        (
+                            "Content-Length".to_owned(),
+                            data.len().to_string().into_bytes(),
+                        ),
+                    ],
+                    body: crate::runtime::RendererDownloadBody::Blob(data),
+                },
+            )
+    } else {
+        None
+    };
     Some(RendererPendingDownloadActivation {
         navigation_initiator,
-        ..RendererPendingDownloadActivation::new(resolved, frame_id, suggested_filename, response)
+        ..RendererPendingDownloadActivation::new(url.into(), frame_id, suggested_filename, response)
     })
 }
 

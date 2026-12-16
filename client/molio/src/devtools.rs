@@ -10,6 +10,9 @@ use anyhow::{Context, Result};
 pub use frontend::{Frontend, FrontendPage, Frontends};
 use moli_protocol_server::protocol_server::desktop::DesktopDevTools;
 
+pub(crate) const UNDOCKED_SIZE: gpui::Size<gpui::Pixels> =
+    gpui::size(gpui::px(920.), gpui::px(660.));
+
 /// DevTools owns theme selection. Its automatic mode reads prefers-color-scheme.
 pub fn media(
     appearance: gpui::WindowAppearance,
