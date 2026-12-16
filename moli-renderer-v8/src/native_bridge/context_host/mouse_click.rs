@@ -18,7 +18,12 @@ pub(crate) enum MouseReleaseFollowUp {
 }
 
 impl PageScriptHost {
-    pub(crate) fn mouse_press_handle(&self) -> Option<DomHandle> {
+    pub(crate) fn has_mouse_button_press(&self, button: i32) -> bool {
+        self.mouse_input.presses.contains_key(&button)
+    }
+
+    #[cfg(feature = "molio")]
+    pub(crate) fn any_mouse_press_handle(&self) -> Option<DomHandle> {
         self.mouse_input.presses.values().next().copied()
     }
 

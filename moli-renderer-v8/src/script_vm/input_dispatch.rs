@@ -1187,7 +1187,7 @@ impl ScriptVm {
                     runtime()
                         .pointer_origin(id)
                         .target()
-                        .or_else(|| runtime().mouse_press_handle())
+                        .or_else(|| runtime().any_mouse_press_handle())
                         .filter(|target| runtime().dom_host().is_connected(*target))
                 };
                 let mut cancel = PreparedPointerEvent {
@@ -1589,7 +1589,7 @@ impl ScriptVm {
             && buttons & 1 != 0
             && self.active_drag_session.is_none()
         {
-            if self._context_host.borrow().mouse_press_handle().is_none() {
+            if !self._context_host.borrow().has_mouse_button_press(0) {
                 self.pending_drag_gesture = None;
             }
             let gesture = self.pending_drag_gesture.filter(|gesture| {
