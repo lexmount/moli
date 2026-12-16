@@ -398,10 +398,15 @@ impl ImageResourceStore {
         Some((pixels, presentation_size, readable))
     }
 
+    pub(super) fn ready(&self, element: DomHandle) -> Option<&ReadyImageResource> {
+        match &self.slots.get(&element)?.state {
+            ImageResourceState::Ready(resource) => Some(resource),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_ready(&self, element: DomHandle) -> bool {
-        self.slots
-            .get(&element)
-            .is_some_and(|slot| matches!(slot.state, ImageResourceState::Ready(_)))
+        self.ready(element).is_some()
     }
 
     pub(super) fn potential_availability(&self, element: DomHandle) -> Option<bool> {

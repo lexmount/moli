@@ -198,8 +198,6 @@ impl RendererSyntheticResponseBody {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RendererPendingDownloadActivation {
-    #[cfg(feature = "molio")]
-    pub image_request: Option<crate::network_host::RendererImageDownload>,
     /// Captured document authority for a client that fetches the download.
     pub navigation_initiator: Option<RendererNavigationInitiator>,
     /// Error preparing the download for delivery to the client.
@@ -219,8 +217,6 @@ impl RendererPendingDownloadActivation {
         response: Option<RendererPendingDownloadResponse>,
     ) -> Self {
         Self {
-            #[cfg(feature = "molio")]
-            image_request: None,
             navigation_initiator: None,
             desktop_failure: None,
             frame_id,

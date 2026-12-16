@@ -251,9 +251,6 @@ impl Downloads {
         activation: &RendererPendingDownloadActivation,
         cancel: FetchCancelHandle,
     ) -> Result<moli_fetch::StreamingRawResponse> {
-        if let Some(image) = &activation.image_request {
-            return image.fetch(cancel).await;
-        }
         let initiator = activation.navigation_initiator.as_ref();
         let request = download_request(&activation.url, initiator.map(|source| source.url()))?;
         let request = match initiator {

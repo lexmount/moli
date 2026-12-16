@@ -1,6 +1,6 @@
 use super::{
     DomHandle, InputEventCoordinates, PageScriptHost, activation::hyperlink_download_initiator,
-    contenteditable_editing_host, images::image_selected_source_url, is_text_control,
+    contenteditable_editing_host, images::image_selected_request_key, is_text_control,
     is_text_control_user_editable, url_attributes::parsed_hyperlink_url,
 };
 use crate::runtime::{RendererViewportContextMenu, RendererViewportMenuResource};
@@ -21,26 +21,21 @@ pub(crate) fn viewport_context_menu(
     let mut menu = RendererViewportContextMenu {
         backend_node_id: runtime.renderer_backend_node_id_for_live_handle(target),
         allows_downloads,
-        image: url::Url::parse(&image_selected_source_url(runtime, target))
-            .ok()
-            .map(|url| {
-                let initiator = hyperlink_download_initiator(scope, runtime_ptr, target);
-                let image_request =
-                    initiator
-                        .as_ref()
-                        .filter(|_| allows_downloads)
-                        .and_then(|source| {
-                            crate::network_host::RendererImageDownload::capture(
-                                runtime, target, &url, source,
-                            )
-                        });
-                RendererViewportMenuResource {
-                    url,
-                    image_request,
-                    suggested_filename: None,
-                    initiator,
-                }
-            }),
+        image: image_selected_request_key(runtime, target).and_then(|key| {
+            let url = url::Url::parse(key.url()).ok()?;
+            let initiator = hyperlink_download_initiator(scope, runtime_ptr, target);
+            let image_response = if allows_downloads && initiator.is_some() {
+                runtime.ready_image_download(target, &key)
+            } else {
+                None
+            };
+            Some(RendererViewportMenuResource {
+                url,
+                image_response,
+                suggested_filename: None,
+                initiator,
+            })
+        }),
         ..Default::default()
     };
     let active = runtime.active_element_handle();
@@ -50,7 +45,7 @@ pub(crate) fn viewport_context_menu(
             && let Some(url) = parsed_hyperlink_url(runtime, node)
         {
             menu.link = Some(RendererViewportMenuResource {
-                image_request: None,
+                image_response: None,
                 url,
                 suggested_filename: super::element_attribute(runtime, node, "download")
                     .filter(|value| !value.is_empty()),

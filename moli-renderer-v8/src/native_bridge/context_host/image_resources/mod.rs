@@ -45,6 +45,8 @@ pub(crate) struct ImageResponseDescriptor {
     pub(super) decode_metadata: ImageDecodeMetadata,
     pub(super) readable_from_request_origin: bool,
     pub(super) svg_base_url: Option<std::sync::Arc<url::Url>>,
+    #[cfg(feature = "molio")]
+    pub(crate) download: Option<std::sync::Arc<crate::runtime::RendererPendingDownloadResponse>>,
 }
 
 impl ImageResponseDescriptor {
@@ -55,6 +57,8 @@ impl ImageResponseDescriptor {
             decode_metadata: ImageDecodeMetadata::Raster(metadata),
             readable_from_request_origin: false,
             svg_base_url: None,
+            #[cfg(feature = "molio")]
+            download: None,
         }
     }
 
@@ -66,6 +70,8 @@ impl ImageResponseDescriptor {
             decode_metadata: ImageDecodeMetadata::Svg(metadata),
             readable_from_request_origin: false,
             svg_base_url: None,
+            #[cfg(feature = "molio")]
+            download: None,
         })
     }
 
@@ -258,6 +264,24 @@ impl super::PageScriptHost {
         element: DomHandle,
     ) -> Option<SharedScannedImagePreloadLoad> {
         self.image_resources.claim_scanned_preload(element)
+    }
+
+    #[cfg(feature = "molio")]
+    pub(crate) fn ready_image_download(
+        &self,
+        element: DomHandle,
+        key: &ImageRequestKey,
+    ) -> Option<std::sync::Arc<crate::runtime::RendererPendingDownloadResponse>> {
+        let identity = self.image_resources.identity(element)?;
+        if &identity.request_key != key
+            || !self.document_task_owner_is_current(identity.document_owner)
+            || self.dom_host().owner_document_handle(element) != Some(identity.document_handle)
+        {
+            return None;
+        }
+        let resource = self.image_resources.ready(element)?;
+        resource.decoded.as_ref()?;
+        resource.descriptor.download.clone()
     }
 
     pub(crate) fn ready_image_for_layout(
