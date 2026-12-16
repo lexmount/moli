@@ -67,3 +67,39 @@ fn adopted_stylesheet_assignment_keeps_arrays_and_mutation_methods_in_receiver_r
       return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn adopted_arrays_forward_ordinary_properties_with_the_original_reflect_methods() {
+    let mut vm = new_storage_html_test_vm("https://adopted-array-intrinsics.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const { get, set, defineProperty } = Reflect;
+            const sheet = new CSSStyleSheet();
+            const shadow = document.body.attachShadow({mode: 'open'});
+            const unexpected = () => { throw new Error('consulted replacement Reflect method'); };
+            try {
+                Reflect.get = Reflect.set = Reflect.defineProperty = unexpected;
+                for (const owner of [document, shadow]) {
+                    const list = owner.adoptedStyleSheets;
+                    if (!defineProperty(list, 'test', {
+                        get() { return this.saved; },
+                        set(value) { this.saved = value; },
+                        configurable: true
+                    })) return 'define';
+                    if (!set(list, 'test', 42) || get(list, 'test') !== 42) return 'accessor';
+                    list.push(sheet);
+                    if (list.length !== 1 || list[0] !== sheet || list !== owner.adoptedStyleSheets)
+                        return 'insertion';
+                }
+            } finally {
+                Object.assign(Reflect, {get, set, defineProperty});
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

@@ -7,33 +7,14 @@ use crate::{
     native_bridge::node::node_backing_object,
     util::{
         call_script_visible_function, context_host_ptr_from_global_bridge, get_private_value,
-        private_key, set_private_value, throw_range_error, v8str,
+        set_private_value, throw_range_error, v8str,
     },
 };
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{
+    WebApiObject, web_api_reflect_define_property, web_api_reflect_get, web_api_reflect_set,
+};
 
 const PROXY_SLOT: &str = "__moliAdoptedStyleSheetsArrayProxy";
-const REFLECT_METHODS_SLOT: &str = "__moliAdoptedStyleSheetsReflectMethods";
-
-pub(crate) fn install_adopted_style_sheets_array_primordials(
-    scope: &mut v8::PinScope<'_, '_>,
-) -> Option<()> {
-    let global = scope.get_current_context().global(scope);
-    if get_private_value(scope, global, REFLECT_METHODS_SLOT).is_some() {
-        return Some(());
-    }
-
-    let reflect = global.get(scope, v8str(scope, "Reflect").into())?;
-    let reflect = v8::Local::<v8::Object>::try_from(reflect).ok()?;
-    let get = reflect.get(scope, v8str(scope, "get").into())?;
-    let set = reflect.get(scope, v8str(scope, "set").into())?;
-    let define_property = reflect.get(scope, v8str(scope, "defineProperty").into())?;
-    let methods = v8::Array::new_with_elements(scope, &[get, set, define_property]);
-    let key = private_key(scope, REFLECT_METHODS_SLOT)?;
-    global
-        .set_private(scope, key, methods.into())?
-        .then_some(())
-}
 
 #[derive(WebApiObject)]
 #[webapi(plain)]
@@ -71,13 +52,10 @@ pub(in crate::native_bridge) fn get_or_create_adopted_style_sheets_array<'s>(
 
     let context = holder.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
-    let global = context.global(scope);
-    let methods = get_private_value(scope, global, REFLECT_METHODS_SLOT)?;
-    let methods = v8::Local::<v8::Array>::try_from(methods).ok()?;
     let handler = ObservableArrayHandler::new(
-        v8::Local::<v8::Function>::try_from(methods.get_index(scope, 0)?).ok()?,
-        v8::Local::<v8::Function>::try_from(methods.get_index(scope, 1)?).ok()?,
-        v8::Local::<v8::Function>::try_from(methods.get_index(scope, 2)?).ok()?,
+        web_api_reflect_get(scope)?,
+        web_api_reflect_set(scope)?,
+        web_api_reflect_define_property(scope)?,
     )
     .bind(scope)
     .ok()?;
