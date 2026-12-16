@@ -304,10 +304,10 @@ fn inner_text_projects_closed_details_rendered_subtree() {
         </body></html>"#,
     );
 
-    let result = vm
-        .eval(
-            r#"
-(() => {
+    let result = eval_with_layout_publications(
+        &mut vm,
+        r#"
+(function* () {
   const target = document.getElementById('target');
   const hidden = document.getElementById('hidden-child');
   const values = {
@@ -320,6 +320,7 @@ fn inner_text_projects_closed_details_rendered_subtree() {
     nested: document.getElementById('nested').innerText
   };
   target.open = true;
+  yield; // The closed layout contains no fragments for the newly visible text.
   values.open = target.innerText;
   values.openHiddenChild = hidden.innerText;
   target.open = false;
@@ -327,8 +328,8 @@ fn inner_text_projects_closed_details_rendered_subtree() {
   return JSON.stringify(values);
 })()
 "#,
-        )
-        .expect("closed details rendered-subtree cases should evaluate");
+    )
+    .expect("closed details rendered-subtree cases should evaluate");
 
     assert_eq!(
         result,

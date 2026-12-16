@@ -15,6 +15,80 @@ fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
 }
 
 #[test]
+fn closed_details_remove_chart_boxes_and_hit_targets_when_switching_summaries() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+          body { margin: 0 }
+          summary { display: block; height: 20px }
+          picture, img { display: block; width: 100px; height: 80px }
+        </style>
+        <details name="chart" open>
+          <summary><strong>Live</strong></summary>
+          <picture><img id="live"></picture>
+        </details>
+        <details name="chart">
+          <summary>Saved</summary>
+          <picture><img id="saved"></picture>
+        </details>
+        <div id="after" style="height:100px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+          const [a, b] = document.querySelectorAll('summary');
+          const [live, saved] = document.querySelectorAll('img');
+          const read = () => [
+            live.getClientRects().length, saved.getClientRects().length,
+            b.getBoundingClientRect().top, document.getElementById('after').offsetTop,
+            document.elementFromPoint(10, 60).id
+          ].join('/');
+          const initial = read();
+          b.click();
+          const switched = read();
+          b.click();
+          const closed = read();
+          a.querySelector('strong').click();
+          return [initial, switched, closed, read()].join(',');
+        })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "1/0/100/120/live,0/1/20/120/saved,0/0/20/40/after,1/0/100/120/live"
+    );
+}
+
+#[test]
+fn closed_details_follow_the_first_direct_summary_after_mutations() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <details>text<div><summary>Nested</summary></div>
+          <summary><span>First</span></summary><summary>Second</summary>
+        </details>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+          const details = document.querySelector('details');
+          const [nested, first, second] = details.querySelectorAll('summary');
+          const read = () => [nested, first, first.firstElementChild, second]
+            .map(e => e.getClientRects().length > 0 ? 1 : 0).join('');
+          const initial = read();
+          details.insertBefore(second, first);
+          const moved = read();
+          details.open = true;
+          const openedText = nested.innerText;
+          const opened = read();
+          details.open = false;
+          return [initial, moved, openedText, opened, read()].join(',');
+        })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "0110,0001,Nested,1111,0001");
+}
+
+#[test]
 fn native_controls_scale_fixed_metrics_with_effective_css_zoom() {
     use moli_layout::{PaintFragment, PaintShape, PaintViewport};
 

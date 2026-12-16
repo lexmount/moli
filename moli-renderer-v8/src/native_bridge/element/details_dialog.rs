@@ -2,6 +2,7 @@ use dom::ElementState as StyloElementState;
 
 use crate::{
     document_runtime::DomHandle,
+    dom_presentation::is_hidden_details_child,
     page_task_queue::{
         RendererPageElementToggleEventKind, RendererPageElementToggleEventState,
         RendererPageUserInteractionEventKind,
@@ -109,26 +110,13 @@ pub(super) fn main_summary_child(
     runtime.dom_host().dom().main_summary_child(details)
 }
 
-pub(super) fn closed_details_child_participates(
-    runtime: &PageScriptHost,
-    details: DomHandle,
-    child: DomHandle,
-) -> bool {
-    if !runtime.dom_host().is_html_element_named(details, "details")
-        || runtime.dom_host().has_attribute(details, "open")
-    {
-        return true;
-    }
-    main_summary_child(runtime, details) == Some(child)
-}
-
 pub(super) fn node_is_hidden_by_closed_details(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> bool {
     let mut branch = handle;
     while let Some(parent) = runtime.dom_host().parent_node(branch) {
-        if !closed_details_child_participates(runtime, parent, branch) {
+        if is_hidden_details_child(runtime.dom_host(), parent, branch) {
             return true;
         }
         branch = parent;
@@ -143,10 +131,7 @@ pub(super) fn closed_details_ancestors_to_reveal(
     let mut ancestors = Vec::new();
     let mut branch = target;
     while let Some(parent) = details_reveal_flat_tree_parent(runtime, branch) {
-        if runtime.dom_host().is_html_element_named(parent, "details")
-            && !runtime.dom_host().has_attribute(parent, "open")
-            && main_summary_child(runtime, parent) != Some(branch)
-        {
+        if is_hidden_details_child(runtime.dom_host(), parent, branch) {
             ancestors.push(parent);
         }
         branch = parent;

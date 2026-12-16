@@ -254,7 +254,7 @@ pub(super) fn rendered_child_participates_in_flat_tree(
     child: DomHandle,
 ) -> bool {
     let runtime = scope.runtime();
-    if !super::details_dialog::closed_details_child_participates(runtime, parent, child) {
+    if crate::dom_presentation::is_hidden_details_child(runtime.dom_host(), parent, child) {
         return false;
     }
     runtime
