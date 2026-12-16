@@ -55,18 +55,19 @@
       for (const caller of realms) {
         const label = `create ${realms.indexOf(creation)} / owner ${realms.indexOf(owner)} / caller ${realms.indexOf(caller)}`;
         const {form, input, submit, reset} = makeForm(creation, owner.document);
+        // Lifecycle events follow the current document even when the form keeps its original wrapper.
         let payload;
-        observe(form, 'submit', creation, label, (event, checks) => {
+        observe(form, 'submit', owner, label, (event, checks) => {
           checks.submitter = event.submitter === submit;
           event.preventDefault(); checks.canceled = event.defaultPrevented;
         });
-        observe(form, 'reset', creation, label, (event, checks) => {
+        observe(form, 'reset', owner, label, (event, checks) => {
           event.preventDefault(); checks.canceled = event.defaultPrevented;
         });
-        observe(input, 'invalid', creation, label, (event, checks) => {
+        observe(input, 'invalid', owner, label, (event, checks) => {
           event.preventDefault(); checks.canceled = event.defaultPrevented;
         });
-        observe(form, 'formdata', creation, label, (event, checks) => {
+        observe(form, 'formdata', owner, label, (event, checks) => {
           payload = event.formData;
           checks.entries = payload.get('field') === 'value' && payload.get('submitter') === 'chosen';
           payload.append('fromEvent', 'updated');
@@ -160,10 +161,10 @@
   foreignInput.required = true;
   mixed.form.insertBefore(foreignInput, mixed.input);
   mixed.input.required = true; mixed.input.value = '';
-  observe(foreignInput, 'invalid', realms[1], 'foreign invalid target', () => {
+  observe(foreignInput, 'invalid', realms[0], 'foreign invalid target', () => {
     child.document.body.appendChild(mixed.form);
   });
-  observe(mixed.input, 'invalid', realms[0], 'invalid after form adoption');
+  observe(mixed.input, 'invalid', realms[1], 'invalid after form adoption');
   actions.push(() => realms[1].request.call(mixed.form, mixed.submit));
   function poison(object, name) {
     restores.push([object, name, NativeObject.getOwnPropertyDescriptor(object, name)]);
