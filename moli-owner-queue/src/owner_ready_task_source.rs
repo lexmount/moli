@@ -89,6 +89,18 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskRoute<T, S> {
             .map(|_| ())
     }
 
+    /// Append work behind the existing ready queue without starting a new wake.
+    /// A drained or closed source has no pending work to follow.
+    pub fn enqueue_after_pending(&self, task: T) -> bool {
+        let mut state = lock_state(&self.shared.state);
+        if !state.ready {
+            drop(state);
+            return false;
+        }
+        state.incoming.push_back(task);
+        true
+    }
+
     /// Enqueue one producer batch under the same readiness boundary.
     ///
     /// The returned count is zero for an empty iterator. A nonempty batch is
@@ -332,6 +344,38 @@ mod tests {
         route.send_and_signal_if_newly_ready(4).unwrap();
         assert_eq!(wakes.load(Ordering::Relaxed), 2);
         assert_eq!(source.pop_front(), Some(4));
+    }
+
+    #[test]
+    fn followups_preserve_fifo_and_never_start_a_wake_period() {
+        let (mut source, wakes) = counting_source();
+        let route = source.route();
+        assert!(!route.enqueue_after_pending(0));
+        route.send_and_signal_if_newly_ready(1).unwrap();
+        assert!(route.enqueue_after_pending(2));
+        assert_eq!(source.front(), Some(&1));
+        assert!(route.enqueue_after_pending(3));
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        for expected in [1, 2, 3] {
+            assert_eq!(source.pop_front(), Some(expected));
+        }
+        assert!(!route.enqueue_after_pending(4));
+        route.send_and_signal_if_newly_ready(5).unwrap();
+        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+        assert_eq!(source.pop_front(), Some(5));
+    }
+
+    #[test]
+    fn followups_can_join_owner_work_but_cannot_revive_a_closed_source() {
+        let (mut source, wakes) = counting_source();
+        let route = source.route();
+        source.enqueue_local("owner");
+        assert!(route.enqueue_after_pending("followup"));
+        assert_eq!(source.pop_front(), Some("owner"));
+        assert_eq!(source.front(), Some(&"followup"));
+        drop(source);
+        assert!(!route.enqueue_after_pending("closed"));
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
     }
 
     #[test]
