@@ -452,6 +452,45 @@ fn native_mouse_release_followups_use_target_document_intrinsics() {
 }
 
 #[test]
+fn mouse_which_tracks_the_held_button_during_editor_drags() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-which.test/",
+        "<!doctype html><div style='position:fixed;inset:0'></div>",
+    );
+    vm.eval(
+        r#"
+          const events = [];
+          for (const type of ['mousedown', 'mousemove', 'mouseup']) {
+            document.addEventListener(type, e => {
+              events.push([type, e.button, e.buttons, e.which].join('/'));
+            }, true);
+          }
+        "#,
+    )
+    .unwrap();
+
+    // molio reports no changed button on moves. Editors such as Ace end the
+    // drag as soon as a captured mousemove reports which == 0.
+    for (button, mask, which) in [(0, 1, 1), (1, 4, 2), (2, 2, 3)] {
+        for (x, event, changed, held) in [
+            (10.0, "mousemove", -1, 0),
+            (10.0, "mousedown", button, mask),
+            (30.0, "mousemove", -1, mask),
+            (50.0, "mouseup", button, 0),
+        ] {
+            vm.dispatch_mouse_event_at_point(x, 20.0, event, changed, Some(held), 0.0, 0.0)
+                .unwrap();
+        }
+        assert_eq!(
+            vm.eval("events.splice(0).join(',')").unwrap(),
+            format!(
+                "mousemove/0/0/0,mousedown/{button}/{mask}/{which},mousemove/0/{mask}/{which},mouseup/{button}/0/{which}"
+            )
+        );
+    }
+}
+
+#[test]
 fn mouse_button_events_report_click_count_in_detail() {
     let mut vm = new_storage_html_test_vm("https://mouse-detail.test/");
     vm.eval(

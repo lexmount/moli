@@ -146,6 +146,8 @@ struct LegacyMouseEventBaseInitDeclaration {
     page_x: f64,
     page_y: f64,
     button: i16,
+    #[webapi(constructor_default = super::ui::mouse_event_which(button))]
+    which: u32,
 }
 
 #[derive(WebApiObject)]

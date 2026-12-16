@@ -65,6 +65,19 @@ impl<'s> MouseEventInit<'s> {
         scope: &mut v8::PinScope<'s, '_>,
         event: v8::Local<'s, v8::Object>,
     ) {
+        self.initialize_with_which(
+            scope,
+            event,
+            crate::events::ui::mouse_event_which(self.button),
+        );
+    }
+
+    fn initialize_with_which(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        event: v8::Local<'s, v8::Object>,
+        which: u32,
+    ) {
         self.modifiers.initialize(scope, event);
         let (page_x, page_y) =
             crate::events::ui::mouse_event_page_point(scope, event, self.client_x, self.client_y);
@@ -79,6 +92,7 @@ impl<'s> MouseEventInit<'s> {
             page_y,
             self.button,
             self.buttons,
+            which,
             self.movement_x,
             self.movement_y,
         )
@@ -280,6 +294,7 @@ struct MouseEventBaseInitDeclaration {
     page_y: f64,
     button: i16,
     buttons: u16,
+    which: u32,
     movement_x: f64,
     movement_y: f64,
 }
@@ -546,6 +561,7 @@ fn is_pointer_event_sequence_item<'s>(
 
 pub(super) enum PointerEventInitPayload<'s> {
     Mouse(MouseEventInit<'s>),
+    MouseMotion(MouseEventInit<'s>),
     Wheel(WheelEventInit<'s>),
     Pointer(PointerEventInit<'s>),
     Drag(DragEventInit<'s>),
@@ -576,7 +592,7 @@ impl<'s> PointerEventInitPayload<'s> {
     }
     pub(super) fn event_flags(&self) -> (bool, bool, bool) {
         match self {
-            Self::Mouse(init) => init.event_flags(),
+            Self::Mouse(init) | Self::MouseMotion(init) => init.event_flags(),
             Self::Wheel(init) => init.event_flags(),
             Self::Pointer(init) => init.event_flags(),
             Self::Drag(init) => init.event_flags(),
@@ -589,6 +605,20 @@ impl<'s> PointerEventInitPayload<'s> {
     ) {
         match self {
             Self::Mouse(init) => init.initialize(scope, event),
+            Self::MouseMotion(mut init) => {
+                // Native moves and boundary events expose button == 0 even
+                // during a drag. Legacy which identifies the held button.
+                init.button = 0;
+                let which = match init.buttons {
+                    b if b & 1 != 0 => 1,
+                    b if b & 4 != 0 => 2,
+                    b if b & 2 != 0 => 3,
+                    b if b & 8 != 0 => 4,
+                    b if b & 16 != 0 => 5,
+                    _ => 0,
+                };
+                init.initialize_with_which(scope, event, which);
+            }
             Self::Wheel(init) => init.initialize(scope, event),
             Self::Pointer(init) => init.initialize(scope, event),
             Self::Drag(init) => init.initialize(scope, event),

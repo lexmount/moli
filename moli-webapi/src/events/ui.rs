@@ -87,6 +87,11 @@ pub(crate) fn is_window_receiver<'s>(
     (super::runtime(scope).is_window_receiver)(scope, receiver)
 }
 
+pub(super) fn mouse_event_which(button: i16) -> u32 {
+    // The legacy unsigned value is one-based. A button of -1 means none.
+    (i32::from(button) + 1) as u32
+}
+
 pub(super) fn mouse_event_page_point<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,

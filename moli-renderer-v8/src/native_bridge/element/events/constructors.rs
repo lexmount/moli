@@ -305,14 +305,6 @@ fn mouse_event_init<'s>(
     view: Option<v8::Local<'s, v8::Object>>,
 ) -> Option<MouseEventInit<'s>> {
     let is_boundary = matches!(event_type, "mouseenter" | "mouseleave");
-    let button = if matches!(
-        event_type,
-        "mousemove" | "mouseover" | "mouseout" | "mouseenter" | "mouseleave"
-    ) {
-        0
-    } else {
-        button
-    };
     MouseEventInit::from_native(
         scope,
         EventInit {
