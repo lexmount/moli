@@ -717,6 +717,44 @@ fn readonly_menu_copy_stays_with_the_original_input() -> Result<()> {
 }
 
 #[test]
+fn readonly_menu_copy_uses_the_selection_after_the_copy_event() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <input id="field" readonly value="abcdef" style="width:200px;height:60px">
+        <input id="other" value="second">
+        <script>
+        field.oncontextmenu = () => { field.focus(); field.select() };
+        let copies = 0;
+        field.oncopy = e => {
+            if (++copies === 1) field.setSelectionRange(0, 3);
+            else if (copies === 2) { other.focus(); other.select() }
+            else {
+                e.clipboardData.setData('text/plain', 'custom');
+                e.preventDefault();
+            }
+            document.title = 'Copy ' + copies;
+        };
+        </script>"#,
+    )?;
+    for (count, expected) in [(1, "abc"), (2, "second"), (3, "custom")] {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(20.), px(25.));
+        open_menu(&browser, &mut cx, position)?;
+        cx.simulate_keystrokes("down enter");
+        wait_for_browser(&browser, &mut cx, "copy did not run", |view| {
+            view.current().unwrap().title() == format!("Copy {count}")
+        })?;
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(expected)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn menu_copy_dispatches_in_the_frame_that_owns_the_selection() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<style>body{margin:0}iframe{display:block;border:0}</style>
