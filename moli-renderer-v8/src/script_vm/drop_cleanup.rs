@@ -18,7 +18,8 @@ impl Drop for ScriptVm {
                     let scope = &mut scope.init();
                     let context = v8::Local::new(scope, &runtime.context);
                     // V8 also clears per-context work for the entered realm.
-                    v8::ContextScope::new(scope, context).context_disposed_notification(false);
+                    v8::ContextScope::new(scope, context)
+                        .context_disposed_notification(v8::ContextDependants::NoDependants);
                 });
         }
 

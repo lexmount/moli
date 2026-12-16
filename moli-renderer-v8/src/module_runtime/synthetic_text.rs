@@ -81,9 +81,9 @@ mod tests {
     fn unused_evaluation_steps<'s>(
         context: v8::Local<'s, v8::Context>,
         _module: v8::Local<'s, v8::Module>,
-    ) -> Option<v8::Local<'s, v8::Value>> {
+    ) -> Option<v8::Local<'s, v8::Promise>> {
         v8::callback_scope!(unsafe scope, context);
-        Some(v8::undefined(scope).into())
+        crate::module_runtime::completed_synthetic_module_evaluation(scope)
     }
 
     #[test]

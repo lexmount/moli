@@ -204,7 +204,12 @@ fn object_template_lazy_property_materializes_once_per_instance() {
     let scope = &mut v8::ContextScope::new(scope, context);
     let template = v8::ObjectTemplate::new(scope);
     let name = v8str(scope, "lazy");
-    template.set_lazy_data_property(name.into(), counting_lazy_getter);
+    template.set_lazy_data_property(
+        name.into(),
+        counting_lazy_getter,
+        None,
+        v8::PropertyAttribute::NONE,
+    );
 
     let first = template.new_instance(scope).expect("first instance");
     assert_eq!(

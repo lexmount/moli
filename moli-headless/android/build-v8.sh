@@ -19,9 +19,9 @@ checkout_dependency() {
     fi
     git -C "$dir" checkout --detach "$commit"
 }
-checkout_dependency android_platform chromium/src/third_party/android_platform e3919359f2387399042d31401817db4a02d756ec
+checkout_dependency android_platform chromium/src/third_party/android_platform a2902d9644d9e26c519e5304f6a8a064efc3fa09
 # Only these GN inputs from Catapult are used by the static V8 build.
-catapult=https://chromium.googlesource.com/catapult/+/74513188f5cd39f9edb16236ea3a49ed5b3cb3c6
+catapult=https://chromium.googlesource.com/catapult/+/f44fbfda510b51755b644a7b76c71d0804aa653e
 while read -r sha name; do
     dest=third_party/catapult/$name
     if ! echo "$sha  $dest" | sha256sum --status -c - 2>/dev/null; then
@@ -31,8 +31,8 @@ while read -r sha name; do
     fi
 done <<'GN'
 abc894beb965d4ad1ebbbdb29a07589d5ca5f4df1422a66abe82b683c53b804c tracing/BUILD.gn
-85a95a4b6ff6a67ae9ec3bbbcd55853126d945c4b5b9dfeb90d794147522332f tracing/trace_viewer.gni
-c9041df38f9d8b2e7d4f67d2d502e1e00d93d2ff4265369279121c2bb8a5d78d third_party/vinn/BUILD.gn
+487370ad5af6f37b7e8ad00dcbf5795c20f9c9d824463bc71c5481bafbf065a9 tracing/trace_viewer.gni
+e131678bf68ea3cbb1285a5061dc03dd8b41fe9aec85faeba99b93bcf60e8bf0 third_party/vinn/BUILD.gn
 GN
 mkdir -p third_party/android_toolchain
 ln -sfn "$ANDROID_NDK_HOME" third_party/android_toolchain/ndk
@@ -47,11 +47,24 @@ done
 # Use the same Chromium compiler for V8 and Moli's C++ extensions.
 if [[ -z ${CLANG_BASE_PATH:-} ]]; then
     export CLANG_BASE_PATH="$work/clang-$v8_version"
-    if [[ ! -x "$CLANG_BASE_PATH/bin/clang" ]]; then
+    if [[ ! -f "$CLANG_BASE_PATH/.installed" ]]; then
         mkdir -p "$CLANG_BASE_PATH"
-        curl -fsSL --retry 3 https://storage.googleapis.com/chromium-browser-clang/Linux_x64/clang-llvmorg-23-init-19482-g53d18800-1.tar.xz -o "$work/clang.tar.xz"
-        echo "e22e06c05fe1657f48f988b15804b8226e691addb00abba5b984a5c99ac98c42  $work/clang.tar.xz" | sha256sum -c -
-        tar -xJf "$work/clang.tar.xz" -C "$CLANG_BASE_PATH"
+        # Chromium ships Android compiler builtins separately from host Clang.
+        for package in clang clang-android-runtime-library; do
+            read -r url sha < <(PYTHONPATH=tools python3 - "$package" <<'PY'
+import sys
+from v8_deps import deps
+dep = deps['third_party/llvm-build/Release+Asserts']
+prefix = f'Linux_x64/{sys.argv[1]}-llvmorg-'
+obj, = (o for o in dep['objects'] if o['object_name'].startswith(prefix))
+print(f"https://storage.googleapis.com/{dep['bucket']}/{obj['object_name']}", obj['sha256sum'])
+PY
+            )
+            curl -fsSL --retry 3 "$url" -o "$work/$package.tar.xz"
+            echo "$sha  $work/$package.tar.xz" | sha256sum -c -
+            tar -xJf "$work/$package.tar.xz" -C "$CLANG_BASE_PATH"
+        done
+        touch "$CLANG_BASE_PATH/.installed"
     fi
 fi
 export CARGO_TARGET_DIR="${MOLI_ANDROID_V8_TARGET_DIR:-$work/v8-target-$v8_version}" V8_FROM_SOURCE=1

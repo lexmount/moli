@@ -119,7 +119,7 @@ members = [
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-v8 = "=152.2.0"
+v8 = "=158.1.0"
 anyrender = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005" }
 anyrender_vello_cpu = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005", default-features = false, features = ["bitmap-glyphs", "filters"] }
 
@@ -141,8 +141,7 @@ v_htmlescape = { git = "https://github.com/lexmount/v_escape", rev = "d30e780f4d
 curl = { git = "https://github.com/lexmount/curl-rust", rev = "9001bf8ca19e78e7169af36d15a67d6321b40c57" }
 curl-sys = { git = "https://github.com/lexmount/curl-rust", rev = "9001bf8ca19e78e7169af36d15a67d6321b40c57" }
 cookie = { git = "https://github.com/ldm0/cookie-rs", branch = "priority" }
-v8 = { path = "vendor/v8-152.2.0" }
-deno_v8 = { path = "vendor/deno_v8-0.3.0" }
+v8 = { path = "vendor/v8-158.1.0" }
 selectors = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
 servo_arc = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
 stylo = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
