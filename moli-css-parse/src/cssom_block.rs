@@ -7,8 +7,9 @@ use style::{
     },
     parser::ParserContext,
     properties::{
-        PropertyDeclarationBlock, PropertyId, SourcePropertyDeclarationUpdate,
-        parse_cssom_declaration_list, parse_property_declaration_list,
+        PropertyDeclaration, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
+        SourcePropertyDeclarationUpdate, parse_cssom_declaration_list,
+        parse_property_declaration_list,
     },
     servo_arc::Arc,
     shared_lock::{Locked, SharedRwLock},
@@ -143,6 +144,42 @@ impl CssDeclarationBlock {
         self.with_declarations(|block| block.first_declaration_to_remove(&property).is_some())
     }
 
+    /// Check for pending variable substitution, including shorthand components.
+    pub fn property_has_unparsed_value(&self, name: &str) -> bool {
+        let Ok(property) = PropertyId::parse_enabled_for_all_content(name) else {
+            return false;
+        };
+        self.with_declarations(|block| {
+            let is_unparsed = |id| {
+                block.get(id).is_some_and(|(declaration, _)| {
+                    matches!(declaration, PropertyDeclaration::WithVariables(..))
+                })
+            };
+            match property.as_shorthand() {
+                Ok(shorthand) => shorthand
+                    .longhands()
+                    .map(PropertyDeclarationId::Longhand)
+                    .any(is_unparsed),
+                Err(id) => is_unparsed(id),
+            }
+        })
+    }
+
+    /// Copy declarations in the requested order, preserving native values.
+    /// A missing property or a shorthand makes the entire selection fail.
+    pub fn select_properties<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        self.with_declarations(|source| {
+            let mut selected = PropertyDeclarationBlock::new();
+            for name in names {
+                let property = PropertyId::parse_enabled_for_all_content(name).ok()?;
+                let id = property.as_shorthand().err()?;
+                let (declaration, importance) = source.get(id)?;
+                selected.push(declaration.clone(), importance);
+            }
+            Some(Self::new(selected))
+        })
+    }
+
     pub fn set_property(&mut self, name: &str, value: &str, priority: bool) -> CssSetResult {
         with_detached_style_context(|context| {
             self.set_property_in_context(name, value, priority, context)
@@ -218,6 +255,49 @@ pub fn parse_declaration_block(text: &str) -> CssDeclarationBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_declarations_preserve_priority_order_and_pending_substitution() {
+        let mut source = parse_declaration_block(
+            "color: red; margin: var(--gap) !important; --gap: 4px; display: block;",
+        );
+        let snapshot = source.publish();
+        let mut selected = source
+            .select_properties(["--gap", "margin-left", "color"])
+            .unwrap();
+        assert_eq!(selected.len(), 3);
+        assert_eq!(selected.item(0).as_deref(), Some("--gap"));
+        assert_eq!(selected.item(1).as_deref(), Some("margin-left"));
+        assert!(selected.property_priority("margin-left"));
+        assert!(selected.property_has_unparsed_value("margin-left"));
+        assert!(source.property_has_unparsed_value("margin"));
+        assert!(!selected.property_has_unparsed_value("color"));
+        assert!(!selected.property_is_declared("display"));
+        selected.set_property("color", "blue", false);
+        assert_eq!(source.property_value("color").as_deref(), Some("red"));
+        assert_eq!(selected.property_value("color").as_deref(), Some("blue"));
+        assert!(Arc::ptr_eq(&snapshot, &source.publish()));
+    }
+
+    #[test]
+    fn declaration_selection_requires_every_requested_longhand() {
+        let block = parse_declaration_block("margin: 1px; color: red;");
+        for invalid in ["margin", "font-size", "--missing", "unknown-name"] {
+            assert!(
+                block.select_properties(["color", invalid]).is_none(),
+                "{invalid}"
+            );
+        }
+        assert!(block.select_properties([]).unwrap().is_empty());
+        assert_eq!(
+            block
+                .select_properties(["margin-left"])
+                .unwrap()
+                .property_value("margin-left")
+                .as_deref(),
+            Some("1px")
+        );
+    }
 
     #[test]
     fn published_block_keeps_its_values_after_the_next_edit() {
