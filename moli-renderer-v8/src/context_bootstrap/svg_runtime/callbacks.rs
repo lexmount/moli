@@ -319,6 +319,14 @@ pub(super) fn svg_element_class_name_getter<'s>(
     svg_animated_string_attribute_getter(scope, args, rv, SVG_ELEMENT_CLASS_NAME_SLOT, "class");
 }
 
+pub(super) fn svg_a_target_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    svg_animated_string_attribute_getter(scope, args, rv, "__moliSvgAAnimatedTarget", "target");
+}
+
 pub(super) fn svg_uri_href_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
