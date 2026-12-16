@@ -54,3 +54,30 @@ fn svg_text_position_native_receivers_reject_forgery_before_conversion_in_the_ca
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn svg_text_position_lists_keep_the_element_realm_across_borrowed_getters() {
+    let mut vm = new_storage_html_test_vm("https://svg-text-list-realm.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const frame = document.createElement('iframe');
+            document.body.append(frame);
+            const child = frame.contentWindow;
+            const text = child.document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            for (const name of ['x', 'y', 'dx', 'dy', 'rotate']) {
+                text.setAttribute(name, '3 7');
+                const proto = SVGTextPositioningElement.prototype;
+                const list = Object.getOwnPropertyDescriptor(proto, name).get.call(text);
+                const type = name === 'rotate' ? 'NumberList' : 'LengthList';
+                if (list !== text[name]) return name + ' identity';
+                if (!(list instanceof child['SVGAnimated' + type])) return name + ' wrapper';
+                for (const value of [list.baseVal, list.animVal]) {
+                    if (!(value instanceof child['SVG' + type])) return name + ' prototype';
+                    if (value.numberOfItems !== 2 || value.getItem(1).value !== 7) return name + ' values';
+                }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
