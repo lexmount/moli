@@ -1683,7 +1683,6 @@ editing/run/delete.html?3001-4000
 editing/run/delete.html?4001-5000
 editing/run/delete.html?5001-6000
 editing/run/delete.html?6001-7000
-editing/run/delete.html?7001-last
 editing/run/fontname.html?1-1000
 editing/run/fontname.html?1001-2000
 editing/run/fontname.html?2001-last
