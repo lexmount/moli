@@ -157,7 +157,7 @@ fn value_setter<'s>(
 struct SetValueAtTimeArgs {
     #[webidl(required)]
     value: f32,
-    #[webidl(required)]
+    #[webidl(required, converter = "double")]
     start_time: f64,
 }
 
@@ -319,7 +319,7 @@ pub(super) fn set_spatial_values<'s, const N: usize>(
 struct LinearRampArgs {
     #[webidl(required)]
     value: f32,
-    #[webidl(required)]
+    #[webidl(required, converter = "double")]
     end_time: f64,
 }
 
