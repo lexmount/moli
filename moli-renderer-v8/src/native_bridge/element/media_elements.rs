@@ -15,6 +15,20 @@ pub(super) struct HtmlHtmlElementPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLMediaElement, enumerable)]
 pub(super) struct HtmlMediaElementPrototypeDeclaration {
+    #[webapi(
+        accessor_property,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onencrypted")
+    )]
+    onencrypted: (),
+    #[webapi(
+        accessor_property,
+        getter = node_event_handler_getter_function,
+        setter = node_event_handler_setter_function,
+        data = v8str(scope, "onwaitingforkey")
+    )]
+    onwaitingforkey: (),
     #[webapi(accessor_property, getter = media_buffered_getter_function)]
     buffered: (),
     #[webapi(accessor_property, getter = media_played_getter_function)]
