@@ -2043,11 +2043,19 @@ impl InlineStyleEdit<'_, '_, '_> {
         self.split_endpoint(false)?;
         for (node, declared) in sources {
             let source = self.dom().node(node)?.as_element()?;
-            let preserve_s = style == EditingInlineStyle::StrikeThrough
-                && source.is_html_element("s")
+            // When the selection crosses a strike boundary, keep the untouched
+            // end of that run in its original tag. Within a single <strike>,
+            // redistribute the line using the current styling mode as usual.
+            let preserve_struck_runs = style == EditingInlineStyle::StrikeThrough
                 && source.attributes().is_empty()
+                && (source.is_html_element("s")
+                    || (source.is_html_element("strike")
+                        && self
+                            .bounds()?
+                            .iter()
+                            .any(|point| !self.dom().dom().contains(node, point.container))))
                 && is_inline_node(self.runtime(), node);
-            let node = if preserve_s {
+            let node = if preserve_struck_runs {
                 self.isolate_struck_content(node)?
             } else {
                 node
@@ -2088,7 +2096,7 @@ impl InlineStyleEdit<'_, '_, '_> {
                 .as_ref()
                 .and_then(|declared| declared.retained_declaration(line))
                 .or_else(|| {
-                    (preserve_s && self.css && !outside.is_empty())
+                    (preserve_struck_runs && self.css && !outside.is_empty())
                         .then(|| format!("{TEXT_DECORATION_LINE}: {};", line.to_css_string()))
                 });
             for child in outside {
@@ -2103,7 +2111,7 @@ impl InlineStyleEdit<'_, '_, '_> {
         Some(true)
     }
 
-    // Keep an s element around each untouched run. If a boundary falls
+    // Keep the source tag around each untouched run. If a boundary falls
     // inside another inline element, leave that element intact and handle
     // its unselected descendants when redistributing the decoration.
     fn isolate_struck_content(&mut self, node: DomHandle) -> Option<DomHandle> {
