@@ -87,6 +87,52 @@ fn font_variant_caps_round_trips_through_typed_and_computed_styles() {
 }
 
 #[test]
+fn break_keywords_round_trip_without_extending_page_break_shorthands() {
+    let mut vm = new_parsed_test_vm("https://break.test/", "<!doctype html><div></div>");
+    let result = vm.eval(r#"
+            (() => {
+                const target = document.querySelector('div');
+                const avoids = ['avoid-page', 'avoid-column', 'avoid-region'];
+                const breaks = ['column', 'recto', 'verso', 'region'];
+                for (const suffix of ['before', 'after', 'inside']) {
+                    const prop = 'break-' + suffix;
+                    const legacy = 'page-' + prop;
+                    const inside = suffix === 'inside';
+                    for (const value of [...avoids, ...breaks]) {
+                        if (inside && breaks.includes(value)) {
+                            if (CSS.supports(prop, value)) return prop + ' accepted ' + value;
+                            continue;
+                        }
+                        const parsed = CSSStyleValue.parse(prop, value.toUpperCase());
+                        if (!(parsed instanceof CSSKeywordValue) || parsed.value !== value)
+                            return prop + ' parsed ' + parsed;
+                        target.attributeStyleMap.set(prop, new CSSKeywordValue(value));
+                        for (const map of [target.attributeStyleMap, target.computedStyleMap()]) {
+                            const keyword = map.get(prop);
+                            if (!(keyword instanceof CSSKeywordValue) || keyword.value !== value)
+                                return prop + ' read ' + keyword + ' for ' + value;
+                        }
+                        if (CSS.supports(legacy, value) || target.style.getPropertyValue(legacy) !== '')
+                            return legacy + ' exposed ' + value;
+                        target.style.setProperty(legacy, value);
+                        if (target.style.getPropertyValue(prop) !== value)
+                            return legacy + ' overwrote ' + value;
+                    }
+                    target.style.setProperty(legacy, 'always');
+                    if (inside) {
+                        if (CSS.supports(legacy, 'always')) return legacy + ' accepted always';
+                    } else if (target.style.getPropertyValue(prop) !== 'page' ||
+                               target.style.getPropertyValue(legacy) !== 'always') {
+                        return legacy + ' lost always';
+                    }
+                }
+                return 'ok';
+            })()
+            "#).expect("evaluate CSS break values");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn computed_vertical_align_preserves_zero_and_compound_values() {
     let mut vm = new_parsed_test_vm(
         "https://css-vertical-align.test/",
