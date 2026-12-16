@@ -2064,17 +2064,47 @@ mod tests {
 
     #[tokio::test]
     async fn canceled_paste_keydown_keeps_the_next_edit() -> Result<()> {
+        check_paste_followed_by_typing(
+            Some("X"),
+            "editor.addEventListener('keydown',e=>e.preventDefault(),{once:true});
+             editor.addEventListener('paste',()=>editor.value='unexpected');",
+            "A!C",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn empty_paste_listener_retargets_the_next_edit() -> Result<()> {
+        for text in [Some(""), None] {
+            check_paste_followed_by_typing(
+                text,
+                "editor.addEventListener('paste',e=>{
+                    e.preventDefault();
+                    editor.value='ABCD';
+                    editor.setSelectionRange(2,3);
+                });",
+                "AB!D",
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn check_paste_followed_by_typing(
+        text: Option<&str>,
+        handlers: &str,
+        expected: &str,
+    ) -> Result<()> {
+        use crate::text_input::MoliTextInputBridge;
         use moli_core::RendererViewportEditAction;
 
         let (host, _events) = BrowserHost::start(None, None, None)?;
         let mut tab = host.open_tab()?;
         navigate(
             &tab,
-            concat!(
-                "data:text/html,<title>Cancel Paste</title><input id=editor value=ABC><script>",
-                "editor.focus();editor.setSelectionRange(1,2);",
-                "editor.addEventListener('keydown',e=>e.preventDefault(),{once:true});",
-                "editor.addEventListener('paste',()=>editor.value='unexpected');</script>",
+            format!(
+                "data:text/html,<title>Cancel Paste</title><input id=editor value=ABC><script>
+                 editor.focus();editor.setSelectionRange(1,2);{handlers}</script>",
             ),
         )?;
         let document = show_tab(&mut tab, "Cancel Paste", 1, [255; 4]).await?;
@@ -2091,6 +2121,20 @@ mod tests {
         .editor
         .clone()
         .context("editor before paste shortcut")?;
+        let mut input = MoliTextInputBridge::default();
+        input.refresh(Some(document), Some(editor.clone()), None);
+        let sequence = input.paste(text).context("paste sequence")?;
+        if text.is_none_or(str::is_empty) {
+            assert_eq!(input.editor(), Some(&editor));
+        }
+        let edit = input
+            .edit(RendererViewportEditAction::Commit {
+                range: None,
+                text: "!".into(),
+            })
+            .context("editor before typing")?;
+        assert_eq!(edit.previous, Some(sequence));
+        let ack = edit.sequence;
         for command in [
             TabCommand::Clipboard {
                 document,
@@ -2103,21 +2147,11 @@ mod tests {
                     repeat: false,
                 },
                 action: ClipboardAction::Paste {
-                    text: Some("X".into()),
-                    sequence: Some(1),
+                    text: text.map(str::to_owned),
+                    sequence: Some(sequence),
                 },
             },
-            TabCommand::Edit(RendererViewportEdit {
-                document,
-                target: editor.target,
-                revision: editor.revision,
-                sequence: 2,
-                previous: Some(1),
-                action: RendererViewportEditAction::Commit {
-                    range: None,
-                    text: "!".into(),
-                },
-            }),
+            TabCommand::Edit(edit),
         ] {
             tab.commands
                 .send(command)
@@ -2125,12 +2159,13 @@ mod tests {
         }
         let state = tokio::time::timeout(
             Duration::from_secs(5),
-            tab.state.wait_for(|state| state.editor_ack == Some(2)),
+            tab.state.wait_for(|state| state.editor_ack == Some(ack)),
         )
         .await??;
         assert_eq!(
             state.editor.as_ref().context("editor after typing")?.text,
-            "A!C"
+            expected,
+            "clipboard text {text:?}"
         );
         Ok(())
     }
