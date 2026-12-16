@@ -5,12 +5,11 @@ mod selection;
 mod value;
 
 pub(crate) use events::{dispatch_text_control_event, queue_text_control_selection_change_event};
+pub(crate) use selection::is_text_control_user_editable;
 #[cfg(feature = "devtools")]
 pub(crate) use selection::replace_text_control_selection_after_beforeinput;
 #[cfg(feature = "devtools")]
-pub(crate) use selection::{
-    is_text_control_user_editable, text_control_set_selection_range_with_direction_internal,
-};
+pub(crate) use selection::text_control_set_selection_range_with_direction_internal;
 pub(crate) use selection::{
     replace_text_control_selection, replace_text_control_selection_for_insert_html,
     text_control_set_selection_range_internal,

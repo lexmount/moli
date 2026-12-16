@@ -496,7 +496,7 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             let Some(value) = editing_command_value(scope, &args) else {
                 return;
             };
-            let inserted = exec_command_insert_text(scope, runtime_ptr, &value);
+            let inserted = exec_command_insert_text(scope, runtime_ptr, document_handle, &value);
             rv.set(v8::Boolean::new(scope, inserted).into());
             return;
         }
@@ -504,23 +504,38 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             let Some(value) = editing_command_value(scope, &args) else {
                 return;
             };
-            let inserted = exec_command_insert_html(scope, runtime_ptr, &value);
+            let inserted = exec_command_insert_html(scope, runtime_ptr, document_handle, &value);
             rv.set(v8::Boolean::new(scope, inserted).into());
             return;
         }
         EditingCommand::Delete | EditingCommand::ForwardDelete => {}
     }
     let command_name: &'static str = command.into();
-    let removed = exec_command_delete_selection(scope, runtime_ptr, args.this(), command_name);
+    let removed = exec_command_delete_selection(
+        scope,
+        runtime_ptr,
+        args.this(),
+        document_handle,
+        command_name,
+    );
     rv.set(v8::Boolean::new(scope, removed).into());
+}
+
+fn active_editing_target(runtime: &PageScriptHost, document: DomHandle) -> Option<DomHandle> {
+    if !runtime.document_is_fully_active(document) {
+        return None;
+    }
+    let active = runtime.active_element_handle()?;
+    (runtime.dom_host().owner_document_handle(active) == Some(document)).then_some(active)
 }
 
 fn exec_command_insert_text(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document_handle: DomHandle,
     replacement: &str,
 ) -> bool {
-    let Some(active) = unsafe { &*runtime_ptr }.active_element_handle() else {
+    let Some(active) = active_editing_target(unsafe { &*runtime_ptr }, document_handle) else {
         return false;
     };
     if is_text_control(unsafe { &*runtime_ptr }, active) {
@@ -579,12 +594,19 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
     let enabled = match command.parse::<EditingCommand>() {
         Ok(EditingCommand::Delete | EditingCommand::ForwardDelete | EditingCommand::InsertText) => {
             runtime.document_design_mode_enabled(document_handle)
-                || runtime.active_element_handle().is_some_and(|active| {
-                    is_text_control(runtime, active)
-                        || contenteditable_editing_host(runtime, active).is_some()
+                || active_editing_target(runtime, document_handle).is_some_and(|active| {
+                    if is_text_control(runtime, active) {
+                        crate::native_bridge::element::is_text_control_user_editable(
+                            runtime, active,
+                        )
+                    } else {
+                        contenteditable_editing_host(runtime, active).is_some()
+                    }
                 })
         }
-        Ok(EditingCommand::InsertHtml) => exec_command_insert_html_target(runtime).is_some(),
+        Ok(EditingCommand::InsertHtml) => {
+            exec_command_insert_html_target(runtime, document_handle).is_some()
+        }
         Ok(EditingCommand::SelectAll) => {
             exec_command_select_all_target(runtime, document_handle).is_some()
         }
@@ -797,18 +819,22 @@ fn editing_command_value<'s>(
 fn exec_command_insert_html(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document_handle: DomHandle,
     value: &str,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    let Some(target) = exec_command_insert_html_target(runtime) else {
+    let Some(target) = exec_command_insert_html_target(runtime, document_handle) else {
         return false;
     };
     let insertion_text = super::insert_html::text_control_text_from_html(runtime, target, value);
     replace_text_control_selection_for_insert_html(scope, runtime_ptr, target, &insertion_text)
 }
 
-fn exec_command_insert_html_target(runtime: &PageScriptHost) -> Option<DomHandle> {
-    let handle = runtime.active_element_handle()?;
+fn exec_command_insert_html_target(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+) -> Option<DomHandle> {
+    let handle = active_editing_target(runtime, document)?;
     let element = runtime.dom_host().node(handle)?.as_element()?;
     let accepts_plain_text = element.is_html_textarea()
         || (element.is_html_input() && element.input_type().supports_text_length_validation());
@@ -825,9 +851,13 @@ fn exec_command_delete_selection<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: v8::Local<'s, v8::Object>,
+    document_handle: DomHandle,
     command: &str,
 ) -> bool {
-    if let Some(active) = unsafe { &*runtime_ptr }.active_element_handle()
+    if !unsafe { &*runtime_ptr }.document_is_fully_active(document_handle) {
+        return false;
+    }
+    if let Some(active) = active_editing_target(unsafe { &*runtime_ptr }, document_handle)
         && let Some(handled) = exec_command_delete_text_control(scope, runtime_ptr, active, command)
     {
         return handled;
@@ -884,6 +914,9 @@ fn exec_command_delete_text_control(
     let runtime = unsafe { &*runtime_ptr };
     if !is_text_control(runtime, handle) {
         return None;
+    }
+    if !crate::native_bridge::element::is_text_control_user_editable(runtime, handle) {
+        return Some(false);
     }
     let value = text_control_value(runtime, handle);
     let value_units = utf16_units(&value);
