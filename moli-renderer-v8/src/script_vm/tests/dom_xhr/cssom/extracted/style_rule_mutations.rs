@@ -1877,6 +1877,47 @@ fn css_counter_style_properties_edit_attached_and_detached_native_rules() {
 }
 
 #[test]
+fn css_counter_style_images_round_trip_through_descriptor_setters() {
+    let mut vm = new_parsed_test_vm(
+        "https://counter-style-images.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@counter-style marks { system: numeric; symbols: A url(two.svg); }');
+  const rule = sheet.cssRules[0];
+  const initial = rule.symbols;
+  rule.prefix = 'url(start.svg)';
+  rule.suffix = 'linear-gradient(yellow, blue)';
+  rule.pad = 'url(space.svg) 3';
+  rule.negative = 'url(minus.svg) ")"';
+  rule.symbols = 'url(one.svg) "two"';
+  const serialized = rule.cssText;
+  rule.symbols = 'linear-gradient(red, blue)';
+  rule.prefix = 'url(invalid.svg) trailing';
+  rule.suffix = 'linear-gradient(red, )';
+  const unchanged = rule.cssText === serialized;
+  sheet.replaceSync(serialized);
+  const copy = sheet.cssRules[0];
+  return [initial, copy.prefix, copy.suffix, copy.pad, copy.negative, copy.symbols,
+          unchanged, copy.cssText === serialized].join('|');
+})()
+"#,
+        )
+        .expect("counter images should survive CSSOM edits and reparsing");
+    assert_eq!(
+        result,
+        concat!(
+            r#"A url("two.svg")|url("start.svg")|linear-gradient(yellow, blue)|"#,
+            r#"3 url("space.svg")|url("minus.svg") ")"|url("one.svg") "two"|true|true"#
+        )
+    );
+}
+
+#[test]
 fn css_counter_style_rule_css_text_reset_preserves_live_stylesheet() {
     let mut vm = new_storage_test_vm("https://css-counter-style-css-text-live-reset.test/");
 
