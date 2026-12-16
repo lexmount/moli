@@ -41,9 +41,18 @@ pub(in crate::context_bootstrap) fn prepare_window_viewport_read<'s>(
     let Some(host_ptr) = window_host_ptr(scope, receiver) else {
         return true;
     };
-    let host = unsafe { &*host_ptr };
+    let Some(frame) = window_child_context_handle(scope, receiver) else {
+        return true;
+    };
+    prepare_child_viewport_read(scope, unsafe { &*host_ptr }, frame)
+}
+
+pub(in crate::context_bootstrap) fn prepare_child_viewport_read(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: &PageScriptHost,
+    frame: crate::document_runtime::DomHandle,
+) -> bool {
     if host.layout_policy().is_realtime()
-        && let Some(frame) = window_child_context_handle(scope, receiver)
         && host.child_browsing_context_host_is_active(frame)
         && let Some(parent) = host.layout_document_for_source(frame)
         && let Err(error) = host.ensure_observable_document_layout(parent)

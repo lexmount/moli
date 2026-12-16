@@ -41,13 +41,28 @@ fn realtime_frame_viewport_reads_refresh_ancestors_and_use_the_receiver_realm() 
 fn realtime_frame_viewport_reads_share_current_layout_and_propagate_failures() {
     for (read, expected) in [
         ("String(query.matches)", "true"),
+        ("String(rule.matches)", "true"),
+        ("String(constructedRule.matches)", "true"),
         ("String(child.matchMedia('(width:400px)').matches)", "true"),
         ("String(viewport.width)", "400"),
         ("String(viewport.height)", "120"),
     ] {
         let mut vm = frame_fixture(LayoutPolicy::Realtime, 320, 100);
-        vm.eval("globalThis.viewport=child.visualViewport;globalThis.query=child.matchMedia('(width:400px)');frame.offsetWidth")
-            .unwrap();
+        vm.eval(
+            r#"
+            globalThis.viewport = child.visualViewport;
+            globalThis.query = child.matchMedia('(width:400px)');
+            const style = document.createElement('style');
+            style.textContent = '@media (width:400px) {}';
+            child.document.head.append(style);
+            globalThis.rule = style.sheet.cssRules[0];
+            const sheet = new child.CSSStyleSheet();
+            sheet.replaceSync(style.textContent);
+            globalThis.constructedRule = sheet.cssRules[0];
+            frame.offsetWidth
+            "#,
+        )
+        .unwrap();
         let before = vm.layout_pass_observability_for_test().1;
         vm.eval("frame.style.width='400px';frame.style.height='120px'")
             .unwrap();

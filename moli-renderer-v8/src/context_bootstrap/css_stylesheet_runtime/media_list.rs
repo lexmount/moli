@@ -1,4 +1,6 @@
 use super::*;
+use crate::context_bootstrap::media_queries::read_window_media_query_matches;
+use crate::native_bridge::{OwnerDispatchScope, PageScriptHost};
 use crate::web_api_interfaces;
 
 pub(crate) fn ensure_media_list_object<'s>(
@@ -262,42 +264,42 @@ pub(crate) fn css_media_rule_matches_getter_callback<'s>(
         .filter(|view| view.rule_type == CssRuleType::Media)
         .map(|view| view.condition_text)
         .unwrap_or_default();
-    if let Some((host, document)) =
+    let matches = if let Some((host, owner)) =
         get_private_object(scope, args.this(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)
-            .and_then(|sheet| stylesheet_document(scope, sheet))
+            .and_then(|sheet| stylesheet_owner(scope, sheet))
     {
-        rv.set_bool(unsafe { &*host }.media_query_matches_for_document(document, &media_text));
-        return;
-    }
-
-    // Unowned rule wrappers can still be queried using their Window's media.
-    let context = args
-        .this()
-        .get_creation_context(scope)
-        .unwrap_or_else(|| scope.get_current_context());
-    let scope = &mut v8::ContextScope::new(scope, context);
-    let matches = if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-        let host = unsafe { &*host_ptr };
-        let global = context.global(scope);
-        crate::context_bootstrap::window_accessors::window_current_dispatch_scope(
-            scope, global, host,
-        )
-        .and_then(|dispatch| host.window_document_handle_for_dispatch_scope(dispatch))
-        .is_some_and(|document| host.media_query_matches_for_document(document, &media_text))
+        read_window_media_query_matches(scope, unsafe { &*host }, Some(owner), &media_text)
     } else {
-        crate::style_engine::media_list::evaluate_media_query_list(
-            &media_text,
-            Default::default(),
-            Default::default(),
-        )
+        // Unowned rule wrappers can still be queried using their Window's media.
+        let context = args
+            .this()
+            .get_creation_context(scope)
+            .unwrap_or_else(|| scope.get_current_context());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
+            let host = unsafe { &*host_ptr };
+            let global = context.global(scope);
+            let owner = crate::context_bootstrap::window_accessors::window_current_dispatch_scope(
+                scope, global, host,
+            );
+            read_window_media_query_matches(scope, host, owner, &media_text)
+        } else {
+            Some(crate::style_engine::media_list::evaluate_media_query_list(
+                &media_text,
+                Default::default(),
+                Default::default(),
+            ))
+        }
     };
-    rv.set_bool(matches);
+    if let Some(matches) = matches {
+        rv.set_bool(matches);
+    }
 }
 
-fn stylesheet_document<'s>(
+fn stylesheet_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     mut sheet: v8::Local<'s, v8::Object>,
-) -> Option<(*mut crate::native_bridge::PageScriptHost, DomHandle)> {
+) -> Option<(*mut PageScriptHost, OwnerDispatchScope)> {
     // Imported sheets inherit the association of their root stylesheet.
     while let Some(rule) = get_private_object(scope, sheet, CSS_STYLE_SHEET_OWNER_RULE_SLOT) {
         sheet = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)?;
@@ -319,8 +321,8 @@ fn stylesheet_document<'s>(
             .and_then(crate::util::context_host_ptr_from_context_slot)?;
         (host_ptr, document)
     };
-    unsafe { &*host_ptr }.owner_dispatch_scope_for_node(document)?;
-    Some((host_ptr, document))
+    let owner = unsafe { &*host_ptr }.owner_dispatch_scope_for_node(document)?;
+    Some((host_ptr, owner))
 }
 
 pub(crate) fn media_list_media_text_getter_callback<'s>(
