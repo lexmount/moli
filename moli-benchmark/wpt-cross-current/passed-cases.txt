@@ -5725,6 +5725,7 @@ editing/run/backcolor.html
 editing/run/createlink-with-selecting-img.html
 editing/run/delete-list-items-in-table-cell.html
 editing/run/formatblock.html?5001-last
+editing/run/forwarddelete.html?7001-last
 editing/run/insertorderedlist.html?1-1000
 editing/run/insertparagraph.html?1-1000
 editing/run/insertparagraph.html?7001-last
