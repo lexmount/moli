@@ -1,12 +1,12 @@
 use super::canvas::{
-    canvas_context_begin_path_callback, canvas_context_create_image_data_callback,
-    canvas_context_create_linear_gradient_callback, canvas_context_create_radial_gradient_callback,
-    canvas_context_draw_image_callback, canvas_context_fill_callback,
-    canvas_context_fill_style_getter_callback, canvas_context_fill_style_setter_callback,
-    canvas_context_fill_text_callback, canvas_context_font_getter_callback,
-    canvas_context_font_setter_callback, canvas_context_get_image_data_callback,
-    canvas_context_get_line_dash_callback, canvas_context_global_alpha_getter_callback,
-    canvas_context_global_alpha_setter_callback,
+    canvas_context_begin_path_callback, canvas_context_create_conic_gradient_callback,
+    canvas_context_create_image_data_callback, canvas_context_create_linear_gradient_callback,
+    canvas_context_create_radial_gradient_callback, canvas_context_draw_image_callback,
+    canvas_context_fill_callback, canvas_context_fill_style_getter_callback,
+    canvas_context_fill_style_setter_callback, canvas_context_fill_text_callback,
+    canvas_context_font_getter_callback, canvas_context_font_setter_callback,
+    canvas_context_get_image_data_callback, canvas_context_get_line_dash_callback,
+    canvas_context_global_alpha_getter_callback, canvas_context_global_alpha_setter_callback,
     canvas_context_global_composite_operation_getter_callback,
     canvas_context_global_composite_operation_setter_callback,
     canvas_context_image_smoothing_enabled_getter_callback,
@@ -321,6 +321,13 @@ struct CanvasRenderingContext2dTemplateDeclaration {
 
     #[webapi(method = "measureText", length = 1, callback = canvas_context_measure_text_callback)]
     measure_text: (),
+
+    #[webapi(
+        method = "createConicGradient",
+        length = 3,
+        callback = canvas_context_create_conic_gradient_callback
+    )]
+    create_conic_gradient: (),
 
     #[webapi(
         method = "createLinearGradient",

@@ -120,3 +120,35 @@ fn canvas_gradient_factories_use_the_context_realm_after_adoption() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn canvas_conic_gradients_convert_finite_arguments_in_order_and_use_the_owner_realm() {
+    let mut vm = new_storage_html_test_vm("https://canvas-conic-factory.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+            for (const canvas of [child.document.createElement('canvas'), new child.OffscreenCanvas(2, 2)]) {
+                const ctx = canvas.getContext('2d');
+                const proto = canvas instanceof child.OffscreenCanvas
+                    ? OffscreenCanvasRenderingContext2D.prototype
+                    : CanvasRenderingContext2D.prototype;
+                const create = proto.createConicGradient;
+                const log = [];
+                const number = value => ({valueOf() { log.push(value); return value; }});
+                const gradient = create.call(ctx, number(-1), number(2), number(3));
+                if (create.length !== 3 || log.join() !== '-1,2,3') return 'conversion';
+                if (Object.getPrototypeOf(gradient) !== child.CanvasGradient.prototype) return 'realm';
+                gradient.addColorStop(0.5, 'red');
+                if (gradient === ctx.createConicGradient(-1, 2, 3)) return 'identity';
+                for (const args of [[0, 0], [NaN, 0, 0], [0, Infinity, 0], [0, 0, -Infinity]]) {
+                    try { create.apply(ctx, args); return 'accepted bad arguments'; }
+                    catch (e) { if (!(e instanceof TypeError)) return 'wrong exception'; }
+                }
+                try { create.call({}, number(4), 0, 0); return 'receiver'; }
+                catch (e) { if (!(e instanceof TypeError) || log.length !== 3) return 'receiver order'; }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
