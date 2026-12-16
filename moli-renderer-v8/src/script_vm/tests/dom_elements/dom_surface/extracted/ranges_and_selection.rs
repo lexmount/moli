@@ -3082,6 +3082,97 @@ fn exec_command_delete_joins_text_items_inside_contents_wrappers() {
 }
 
 #[test]
+fn exec_command_forward_delete_keeps_the_line_after_an_empty_item_container() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-empty-item.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div"), sel = getSelection(), failures = [];
+  box.focus();
+  for (const display of ["flex", "inline-flex", "grid", "inline-grid"]) {
+    for (const tail of ["<div>abc</div>", "<p><b>abc</b></p>", "abc"]) {
+      box.innerHTML = '<div style="display:' + display + '"><span><br></span></div>' + tail;
+      const before = box.innerHTML, empty = box.firstChild, next = box.lastChild;
+      const text = box.querySelector("b")?.firstChild || next.firstChild || next;
+      const live = document.createRange();
+      live.setStart(text, 1);
+      live.setEnd(text, 3);
+      sel.collapse(empty.firstChild, 0);
+      if (!document.execCommand("forwardDelete") || box.innerHTML !== tail ||
+          box.firstChild !== next || empty.isConnected || live.startContainer !== text ||
+          live.toString() !== "bc" || !sel.isCollapsed || sel.anchorNode !== text ||
+          sel.anchorOffset !== 0 || !document.execCommand("undo") || box.innerHTML !== before ||
+          !document.execCommand("redo") || box.innerHTML !== tail ||
+          !document.execCommand("insertText", false, "X") ||
+          box.innerHTML !== tail.replace("abc", "Xabc"))
+        failures.push([display, tail, box.innerHTML, sel.anchorNode.nodeName, sel.anchorOffset]);
+    }
+  }
+  for (const [prefix, text] of [["<span>one</span>", ""], ["", "two"]]) {
+    box.innerHTML = '<div style="display:flex">' + prefix + '<span>' + text +
+      '<br></span></div><div>abc</div>';
+    const row = box.firstChild, item = row.lastChild;
+    sel.collapse(item, text ? 1 : 0);
+    if (!document.execCommand("forwardDelete") || box.firstChild !== row ||
+        item.parentNode !== row || row.innerHTML !== prefix + "<span>" + text + "abc</span>")
+      failures.push([prefix, text, box.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("keep the paragraph following an empty item container");
+    assert_eq!(result, "[]");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_forward_delete_can_cancel_removal_of_an_empty_item_container() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-empty-item.test/",
+        "<!doctype html><div contenteditable><div style='display:flex'><span><br></span></div><p>abc</p></div>",
+    );
+    vm.eval(r#"
+        const box = document.querySelector("div"), sel = getSelection();
+        const item = box.querySelector("span"), paragraph = box.lastChild, text = paragraph.firstChild;
+        const original = box.innerHTML, events = [];
+        box.focus();
+        sel.collapse(item, 0);
+        box.onbeforeinput = event => {
+          const [range] = event.getTargetRanges();
+          events.push(range.startContainer === item && range.startOffset === 0 &&
+                      paragraph.contains(range.endContainer) && range.endOffset === 0);
+          if (events.length === 1) event.preventDefault();
+        };
+        box.oninput = event => events.push(event.inputType);
+    "#).unwrap();
+    vm.dispatch_key_event("keydown", "Delete", "Delete", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("box.innerHTML === original && sel.anchorNode === item")
+            .unwrap(),
+        "true"
+    );
+    vm.dispatch_key_event("keydown", "Delete", "Delete", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+        box.firstChild === paragraph && box.innerHTML === "<p>abc</p>" &&
+        sel.isCollapsed && sel.anchorNode === text && sel.anchorOffset === 0 &&
+        events.join() === "true,true,deleteContentForward"
+    "#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn exec_command_delete_joins_a_list_item_to_a_trailing_empty_line() {
     let mut vm = new_parsed_test_vm(
         "https://list-empty-line.test/",
