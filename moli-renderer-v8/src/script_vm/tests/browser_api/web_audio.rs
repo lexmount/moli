@@ -1067,3 +1067,33 @@ globalThis.offlineCancelResult = "pending";
     .expect("offline cancellation should resolve");
     assert_eq!(vm.eval("offlineCancelResult").unwrap(), "true");
 }
+
+#[test]
+fn web_audio_channel_limits_agree_across_nodes_ports_and_buffers() {
+    let mut vm = new_storage_html_test_vm("https://audio-channel-limits.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const context = new OfflineAudioContext(1, 128, 48000);
+            const gain = context.createGain();
+            gain.channelCount = 32;
+            if (context.createBuffer(32, 1, 48000).numberOfChannels !== 32) return 'buffer';
+            if (context.createChannelSplitter(32).numberOfOutputs !== 32) return 'splitter';
+            if (context.createChannelMerger(32).numberOfInputs !== 32) return 'merger';
+            for (const [run, expected] of [
+                [() => context.createBuffer(33, 1, 48000), 'NotSupportedError'],
+                [() => context.createChannelSplitter(33), 'IndexSizeError'],
+                [() => context.createChannelMerger(33), 'IndexSizeError'],
+                [() => { gain.channelCount = 33; }, 'NotSupportedError']
+            ]) {
+                try { run(); return 'accepted oversized channel count'; }
+                catch (e) { if (e.name !== expected) return e.name; }
+            }
+            return gain.channelCount === 32 ? 'ok' : 'mutated after rejection';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
