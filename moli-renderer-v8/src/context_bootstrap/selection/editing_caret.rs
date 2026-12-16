@@ -133,22 +133,18 @@ pub(super) fn is_collapsible_space(unit: u16) -> bool {
 }
 
 pub(super) fn is_replaced_element(element: &Element) -> bool {
-    element.namespace() == XHTML_NS
-        && matches!(
-            element.local_name(),
-            "img"
-                | "input"
-                | "textarea"
-                | "select"
-                | "meter"
-                | "progress"
-                | "iframe"
-                | "object"
-                | "embed"
-                | "canvas"
-                | "audio"
-                | "video"
-        )
+    if element.namespace() != XHTML_NS {
+        return false;
+    }
+    match element.local_name() {
+        // With no resource to display, the object's fallback children are editable.
+        "object" => element
+            .attribute("data")
+            .is_some_and(|url| !url.trim().is_empty()),
+        "img" | "input" | "textarea" | "select" | "meter" | "progress" | "iframe" | "embed"
+        | "canvas" | "audio" | "video" => true,
+        _ => false,
+    }
 }
 
 fn is_inline_container(display: &str) -> bool {
