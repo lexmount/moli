@@ -13,9 +13,14 @@ the selected slice. For consumers that ignore module autolinking, pass the
 matching `device-linker-flags.txt` or `simulator-linker-flags.txt` contents
 to the final linker. Link only one copy of Moli and V8 into the process.
 
-Follow the [C API guide](../README.md) for cancellation, lifetime and header
-handling. Run the blocking call off the UI thread, supply a writable caches
-directory and configure a PEM trust bundle when needed.
+Generate bindings from the header in the XCFramework and check
+`moli_headless_abi_version()` against `MOLI_HEADLESS_ABI_VERSION` before use.
+Call `moli_headless_render` off the UI thread with the job, request pointer
+and byte size of `MoliHeadlessRequest`. Pass your app's writable Caches
+directory in `temporary_root`. The library creates a separate profile for
+each job and removes it when the browser closes. Configure a PEM trust
+bundle when needed. See the [C API guide](../README.md) for cancellation,
+lifetime and header handling.
 
 ## Build locally
 
