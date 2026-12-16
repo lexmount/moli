@@ -613,12 +613,29 @@ async fn losing_the_image_box_drops_only_the_old_display_during_replacement() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
     for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
-        for (detach, attach, publish_hidden) in [
-            ("image.remove()", "wrapper.append(image)", false),
-            ("wrapper.remove()", "document.body.append(wrapper)", false),
-            ("document.body.moveBefore(image, null)", "", false),
-            ("document.body.append(image)", "", false),
+        for (target, detach, attach, publish_hidden) in [
+            ("wrapper", "image.remove()", "wrapper.append(image)", false),
             (
+                "wrapper",
+                "wrapper.remove()",
+                "document.body.append(wrapper)",
+                false,
+            ),
+            (
+                "wrapper.attachShadow({mode:'closed'})",
+                "document.body.replaceChildren()",
+                "document.body.append(wrapper)",
+                false,
+            ),
+            (
+                "wrapper",
+                "document.body.moveBefore(image, null)",
+                "",
+                false,
+            ),
+            ("wrapper", "document.body.append(image)", "", false),
+            (
+                "wrapper",
                 "wrapper.style.display = 'none'",
                 "wrapper.style.display = 'block'",
                 true,
@@ -631,11 +648,11 @@ async fn losing_the_image_box_drops_only_the_old_display_during_replacement() {
             page.set_layout_policy(policy);
             page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
             let budget = page._context_host.borrow().image_decode_budget_for_test();
-            page.eval(
+            page.eval(&format!(
                 "globalThis.wrapper = document.createElement('div');
-                 globalThis.image = new Image(); document.body.append(wrapper);
-                 wrapper.append(image); image.src = 'first.gif'",
-            )
+                 globalThis.image = new Image(); document.body.append(document.createElement('div'), wrapper);
+                 {target}.append(image); image.src = 'first.gif'"
+            ))
             .unwrap();
             let first = page.take_pending_subresource_fetch_infos();
             page.fulfill_pending_subresource_fetch(
