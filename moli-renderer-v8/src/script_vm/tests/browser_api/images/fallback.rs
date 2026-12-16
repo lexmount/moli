@@ -61,6 +61,63 @@ async fn broken_image_fallback_lays_out_icon_alt_text_and_css_constraints() {
 }
 
 #[tokio::test]
+async fn broken_image_without_alt_reports_the_broken_icon_box() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for policy in [LayoutPolicy::Mock, LayoutPolicy::Lazy] {
+        for alt in [None, Some(""), Some("missing")] {
+            let (url, _, server) =
+                spawn_image_response_server("404 Not Found", "text/html", b"missing").await;
+            let mut page = new_storage_page_task_executor_test_vm_with_loader(&url, &loader);
+            page.set_layout_policy(policy);
+            page.eval("globalThis.image = new Image()").unwrap();
+            if let Some(text) = alt {
+                page.eval(&format!("image.alt = {text:?}")).unwrap();
+            }
+            page.eval(
+                r#"
+                document.body.append(image);
+                image.onerror = () => {
+                    globalThis.size = [image.width, image.height];
+                    globalThis.state = [image.naturalWidth, image.naturalHeight, image.complete];
+                    image.decode().catch(error => state.push(error.name));
+                };
+                image.src = "missing.png";
+                "#,
+            )
+            .unwrap();
+            wait_for_and_apply_image_completions(&mut page).await;
+            run_next_image_event_task(&mut page, &loader, "broken image error").await;
+            server.await.unwrap();
+
+            assert_eq!(
+                page.eval("state.join('|')").unwrap(),
+                "0|0|true|EncodingError"
+            );
+            let size: [u32; 2] =
+                serde_json::from_str(&page.eval("JSON.stringify(size)").unwrap()).unwrap();
+            match alt {
+                None => assert_eq!(size, [16, 16], "{policy:?}"),
+                Some("") => assert_eq!(size, [0, 0], "{policy:?}"),
+                Some(_) if policy.uses_real_layout() => assert!(size[0] > 16 && size[1] > 0),
+                Some(_) => assert_eq!(size, [0, 0], "{policy:?}"),
+            }
+
+            page.eval("image.removeAttribute('src'); image.removeAttribute('alt')")
+                .unwrap();
+            if policy.uses_real_layout() {
+                let _ = fallback_snapshot(&mut page);
+            }
+            assert_eq!(
+                page.eval("[image.width, image.height].join('|')").unwrap(),
+                "0|0",
+                "{policy:?} {alt:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn blocked_opaque_image_has_fallback_dimensions_in_error_handler() {
     for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
         let (url, _, server) =
