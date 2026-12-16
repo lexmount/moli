@@ -1643,10 +1643,12 @@ impl LiveStylesheet {
                         native_rule.sources.clone(),
                     )
                     .map(|resource| {
-                        resource.with_registration_slot(format!(
-                            "stylesheet-font-face:live:{}:{identity}",
-                            self.id.get()
-                        ))
+                        resource
+                            .with_registration_slot(format!(
+                                "stylesheet-font-face:live:{}:{identity}",
+                                self.id.get()
+                            ))
+                            .with_stylesheet_url(native_rule.stylesheet_url.clone())
                     }),
             });
             if native_projection

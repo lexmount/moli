@@ -59,6 +59,7 @@ pub(crate) fn start_font_face_fetch<'s>(
     face: v8::Local<'s, v8::Object>,
     request_context: Option<WindowExecutionContextIdentity>,
     source: &str,
+    stylesheet_url: Option<&url::Url>,
 ) -> Result<FontFaceFetchStart> {
     if crate::worker::get_worker_state(scope).is_some() {
         let url =
@@ -113,7 +114,9 @@ pub(crate) fn start_font_face_fetch<'s>(
         );
         return result;
     }
-    let prepared = PreparedSubresourceFetch::prepare(
+    let stylesheet_referrer =
+        super::stylesheet_subresource::stylesheet_font_referrer(stylesheet_url, &environment);
+    let mut prepared = PreparedSubresourceFetch::prepare(
         scope,
         host,
         owner,
@@ -122,6 +125,9 @@ pub(crate) fn start_font_face_fetch<'s>(
         request_url,
         SubresourceFetchOptions::FONT,
     );
+    if let Some(referrer) = stylesheet_referrer {
+        prepared.use_referrer(&referrer);
+    }
     let internal_id = host.record_font_face_fetch(
         v8::Global::new(scope, scope.get_current_context()),
         v8::Global::new(scope, face),

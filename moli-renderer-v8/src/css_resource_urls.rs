@@ -64,6 +64,16 @@ impl StylesheetLoadBlockingResource {
         self
     }
 
+    /// Records the stylesheet the `@font-face` rule was written in. It is not
+    /// part of the resource identity: the same font from two sheets is one
+    /// resource, and the first request's referrer wins (as with HTTP caching).
+    pub(crate) fn with_stylesheet_url(mut self, url: Url) -> Self {
+        if let Self::Font { font, .. } = &mut self {
+            font.stylesheet_url = StylesheetReferrer(Some(url));
+        }
+        self
+    }
+
     pub(crate) fn kind(&self) -> StylesheetLoadBlockingResourceKind {
         match self {
             Self::Image(_) => StylesheetLoadBlockingResourceKind::Image,
@@ -125,9 +135,26 @@ pub(crate) struct StylesheetWebFont {
     registration_slot: String,
     face: Arc<WebFontFace>,
     sources: Vec<moli_css_parse::CssFontSource>,
+    /// See [`StylesheetLoadBlockingResource::with_stylesheet_url`].
+    stylesheet_url: StylesheetReferrer,
+}
+
+/// Request metadata, not declaration identity: always compares equal so
+/// projection and resource equality are unchanged by where a rule was read.
+#[derive(Clone, Debug, Default)]
+struct StylesheetReferrer(Option<Url>);
+
+impl PartialEq for StylesheetReferrer {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl StylesheetWebFont {
+    pub(crate) fn stylesheet_url(&self) -> Option<&Url> {
+        self.stylesheet_url.0.as_ref()
+    }
+
     pub(crate) fn bind_request(self, request_id: u64) -> BoundStylesheetWebFont {
         BoundStylesheetWebFont {
             font: self,
@@ -247,6 +274,7 @@ pub(crate) fn stylesheet_web_font_resource(
         })
         .collect();
     stylesheet_web_font_resource_with_resolved_sources(css_text, sources)
+        .map(|resource| resource.with_stylesheet_url(base_url.clone()))
 }
 
 /// Projects a native Stylo `@font-face` rule using the URL already resolved
@@ -305,6 +333,7 @@ fn stylesheet_web_font_resource_with_descriptor(
             ),
             face: Arc::new(descriptor.into_face()),
             sources,
+            stylesheet_url: StylesheetReferrer::default(),
         },
     )
 }
