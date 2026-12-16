@@ -463,6 +463,11 @@ impl super::PageScriptHost {
         self.image_resources.is_ready(element)
     }
 
+    pub(in crate::native_bridge) fn image_resource_failed(&self, element: DomHandle) -> bool {
+        // A policy-skipped load has no resource slot, even after its load event.
+        self.image_resources.potential_availability(element) == Some(false)
+    }
+
     pub(crate) fn canvas_image_pixels(
         &self,
         element: DomHandle,
