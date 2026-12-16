@@ -87,6 +87,19 @@ pub enum MicrotasksPolicy {
   Auto = 2,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub enum AccessType {
+  Get,
+  Set,
+  Has,
+  Delete,
+  Keys,
+}
+
+pub type FailedAccessCheckCallback =
+  unsafe extern "C" fn(Local<Object>, AccessType, Local<Value>);
+
 /// Signal for dependants of contexts. Useful for
 /// [`Isolate::context_disposed_notification`] to implement different
 /// strategies.
@@ -706,6 +719,7 @@ unsafe extern "C" {
   fn v8__Global__Reset(data: *const Data);
   fn v8__Isolate__GetCurrent() -> *mut RealIsolate;
   fn v8__Isolate__MemoryPressureNotification(this: *mut RealIsolate, level: u8);
+
   fn v8__Isolate__ClearKeptObjects(isolate: *mut RealIsolate);
   fn v8__Isolate__LowMemoryNotification(isolate: *mut RealIsolate);
   fn v8__Isolate__ContextDisposedNotification(
@@ -841,6 +855,10 @@ unsafe extern "C" {
     isolate: *mut RealIsolate,
     callback: RawModifyCodeGenerationFromStringsCallback,
   );
+  fn v8__Isolate__SetFailedAccessCheckCallbackFunction(
+    isolate: *mut RealIsolate,
+    callback: FailedAccessCheckCallback,
+  );
   fn v8__Isolate__RequestInterrupt(
     isolate: *const RealIsolate,
     callback: InterruptCallback,
@@ -927,6 +945,21 @@ impl UnsafeRawIsolatePtr {
 pub struct RealIsolate(Opaque);
 
 impl Isolate {
+  /// Installs the callback invoked when an object access check fails and no
+  /// failed-access interceptor handles the operation.
+  #[inline(always)]
+  pub fn set_failed_access_check_callback_function(
+    &mut self,
+    callback: FailedAccessCheckCallback,
+  ) {
+    unsafe {
+      v8__Isolate__SetFailedAccessCheckCallbackFunction(
+        self.as_real_ptr(),
+        callback,
+      )
+    }
+  }
+
   pub(crate) fn as_real_ptr(&self) -> *mut RealIsolate {
     self.0.as_ptr()
   }
