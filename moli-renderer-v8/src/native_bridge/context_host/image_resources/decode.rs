@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use super::{
     ImageDecodeMetadata, ImageResourceRequestIdentity, ImageResponseDescriptor,
     css::{CssImageResourceRequestIdentity, CssImageResourceStore},
-    state::PreviousImage,
+    state::PreviousImageRelease,
 };
 use crate::{
     native_bridge::WindowDocumentTaskTarget,
@@ -82,7 +82,7 @@ impl ImageDecodeCoordinator {
         identity: ImageResourceRequestIdentity,
         target: WindowDocumentTaskTarget,
         (descriptor, encoded): (ImageResponseDescriptor, EncodedImage),
-        previous: Weak<PreviousImage>,
+        previous: Weak<PreviousImageRelease>,
     ) -> Result<(), ImageDecodeQueueError> {
         let coordinator = self.clone();
         let task_id = RendererPageImageLoadEventTaskId::new(identity.element, identity.sequence);
@@ -174,7 +174,7 @@ impl ImageDecodeCoordinator {
         runner: RendererResourceTaskRunner,
         descriptor: ImageResponseDescriptor,
         encoded: EncodedImage,
-        previous: Weak<PreviousImage>,
+        previous: Weak<PreviousImageRelease>,
         complete: impl FnOnce(ImageDecodeResult, ImageDecodeJobPermit) + Send + 'static,
     ) -> Result<(), ImageDecodeQueueError> {
         // A shared hit still occupies a completion slot. Only the consumer
@@ -213,7 +213,7 @@ impl ImageDecodeCoordinator {
         &self,
         descriptor: &ImageResponseDescriptor,
         encoded: moli_parkable_image::ParkableImage,
-        previous: Weak<PreviousImage>,
+        previous: Weak<PreviousImageRelease>,
     ) -> Result<Arc<DecodedImage>, String> {
         let encoded_permit = self
             .inner
@@ -272,7 +272,7 @@ impl ImageDecodeCoordinator {
             };
             let shared = previous
                 .upgrade()
-                .and_then(|image| image.decoded.replacement.get().cloned());
+                .and_then(|image| image.shared_replacement());
             match shared {
                 Some(shared) => shared.decode(&snapshot, metadata, base_url.as_deref(), decode),
                 None => decode(),
@@ -322,7 +322,7 @@ impl ImageDecodeCoordinator {
 // Shared hits never enter the decoder. On a miss, try the normal budget
 // first so a replacement keeps painting until the new pixels are ready.
 fn reserve_for_decode<T>(
-    previous: &Weak<PreviousImage>,
+    previous: &Weak<PreviousImageRelease>,
     mut reserve: impl FnMut() -> Result<T, ImageResourceBudgetError>,
 ) -> Result<T, ImageResourceBudgetError> {
     let result = reserve();
