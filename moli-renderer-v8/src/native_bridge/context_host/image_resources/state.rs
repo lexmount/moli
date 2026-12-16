@@ -590,18 +590,16 @@ impl ImageResourceStore {
             return;
         }
         let before = bindings.len();
-        for root in effects
+        for node in effects
             .style()
             .child_list_mutations()
             .iter()
             .flat_map(|change| change.removed_nodes())
+            .flat_map(|&root| dom.shadow_including_subtree(root))
         {
-            bindings.remove(root);
-            if dom.first_child(*root).is_some() || dom.shadow_root_handle(*root).is_some() {
-                bindings.retain(|&element, _| {
-                    !dom.dom()
-                        .is_host_including_inclusive_ancestor(*root, element)
-                });
+            bindings.remove(&node);
+            if bindings.is_empty() {
+                break;
             }
         }
         if bindings.len() != before {
