@@ -604,6 +604,8 @@ pub(crate) fn configure_easy<H: Handler>(
             request_url,
             request.allows_credentials_for_url(request_url),
         )?;
+    } else {
+        config.tls_config().configure_cleartext(easy)?;
     }
     // The Chrome profile sends User-Agent through the ordered header list;
     // libcurl would otherwise put its own User-Agent line first.

@@ -82,6 +82,8 @@ pub(super) fn configure(request: &CurlWebSocketRequest) -> Result<Easy2<Handshak
     if url.scheme() == "wss" {
         // The caller selects the client identity carried by this connection request.
         request.tls.configure_for_url(&mut easy, &url, true)?;
+    } else {
+        request.tls.configure_cleartext(&mut easy)?;
     }
     easy.proxy(request.proxy.as_deref().unwrap_or(""))?;
     if request.proxy.as_deref().is_some_and(proxy_uses_https_tls) {

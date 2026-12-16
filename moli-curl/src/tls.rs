@@ -96,6 +96,15 @@ impl CurlTlsConfig {
         self.configure(easy, include_client_identity)
     }
 
+    /// Install only the network profile on a handle for a cleartext (`http`,
+    /// `ws`) origin. No TLS runs there, but the patched libcurl recognises a
+    /// Chrome-profile handle by its SSL_CTX callback and orders HTTP/1 request
+    /// headers from it (vendor/curl-sys-0.4.91/moli_net_profile.c); an HTTPS
+    /// proxy handshake on the same handle also uses the profile.
+    pub fn configure_cleartext<H: Handler>(&self, easy: &mut Easy2<H>) -> Result<()> {
+        crate::net_profile::configure(easy, self.net_profile)
+    }
+
     /// Configure only the trust sources shared by origin TLS and DoH.
     pub(crate) fn configure_ca_sources<H: Handler>(&self, easy: &mut Easy2<H>) -> Result<()> {
         if let Some(ca_cert) = &self.ca_cert {
@@ -129,6 +138,8 @@ impl CurlTlsConfig {
             .context("failed to configure curl TLS peer verification")?;
         easy.ssl_verify_host(verify)
             .context("failed to configure curl TLS host verification")?;
+        // Fingerprint applies to every origin handshake, including pinned
+        // certificate-exception origins (configure_for_url).
         crate::net_profile::configure(easy, self.net_profile)?;
         if verify {
             self.configure_ca_sources(easy)?;
