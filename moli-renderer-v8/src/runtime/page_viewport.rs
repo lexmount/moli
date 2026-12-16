@@ -17,7 +17,7 @@ mod types;
 pub use self::types::{
     RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
     RendererViewportClipboardReply, RendererViewportClipboardResult,
-    RendererViewportClipboardShortcut, RendererViewportContextMenu, RendererViewportCopyTarget,
+    RendererViewportClipboardSource, RendererViewportContextMenu, RendererViewportCopyTarget,
     RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
     RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
     RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
@@ -382,17 +382,16 @@ impl PageVm {
         // clipboard target. A listener can redirect focus or cancel the action.
         let mut allowed = current(self);
         let mut pending_download = None;
-        if allowed && let Some(key) = input.shortcut {
-            let outcome = self.dispatch_key_event(
-                "keydown",
-                &key.key,
-                &key.code,
-                "",
-                key.modifiers,
-                key.repeat,
-                false,
-                0,
-            )?;
+        if allowed
+            && let RendererViewportClipboardSource::Shortcut {
+                key,
+                code,
+                modifiers,
+                repeat,
+            } = &input.source
+        {
+            let outcome =
+                self.dispatch_key_event("keydown", key, code, "", *modifiers, *repeat, false, 0)?;
             allowed = outcome.handled;
             pending_download = outcome.pending_download;
         }
@@ -412,6 +411,7 @@ impl PageVm {
             result = vm.dispatch_viewport_clipboard(
                 editing,
                 allowed.then_some(input.action),
+                input.source,
                 input.sequence,
             )?;
             self.wake_viewport_frames();

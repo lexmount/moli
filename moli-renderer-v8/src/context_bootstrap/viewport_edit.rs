@@ -12,8 +12,7 @@ use moli_webapi::events::subclasses::construct_native_composition_event;
 
 pub use self::clipboard::RendererViewportCopyTarget;
 pub(crate) use self::clipboard::{
-    clipboard_document, control_menu_selection, copy_or_cut_viewport_selection,
-    selected_viewport_text,
+    clipboard_document, control_menu_selection, selected_viewport_text,
 };
 use self::editor::{active_target, read_editor, replace_range, set_range, text_at};
 use crate::{
@@ -43,6 +42,16 @@ struct Composition {
     revision: u64,
 }
 
+fn read_active_editor(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: *mut PageScriptHost,
+) -> Option<editor::Editor> {
+    let target = active_target(unsafe { &*host })?;
+    let realm = node_owner_document_relevant_context(scope, host, target)?;
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    read_editor(scope, unsafe { &*host }, target)
+}
+
 impl ViewportEditing {
     fn revision(&self, editor: &editor::Editor) -> u64 {
         self.revisions.hash_one(editor.state())
@@ -66,13 +75,9 @@ impl ViewportEditing {
         document: DomHandle,
         sequence: u64,
     ) {
-        let runtime = unsafe { &*host };
-        if clipboard_document(runtime) == Some(document)
-            && let Some(target) = active_target(runtime)
-            && let Some(realm) = node_owner_document_relevant_context(scope, host, target)
-        {
-            let scope = &mut v8::ContextScope::new(scope, realm);
-            self.remember_edit(scope, unsafe { &*host }, target, sequence);
+        if clipboard_document(unsafe { &*host }) == Some(document) {
+            self.last_edit = read_active_editor(scope, host)
+                .map(|editor| (sequence, editor.target.index_u32(), self.revision(&editor)));
         }
     }
 
@@ -87,17 +92,13 @@ impl ViewportEditing {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
     ) -> Option<RendererViewportEditor> {
-        let host = unsafe { &*host_ptr };
-        let target = active_target(host)?;
-        let realm = node_owner_document_relevant_context(scope, host_ptr, target)?;
-        let scope = &mut v8::ContextScope::new(scope, realm);
-        let editor = read_editor(scope, unsafe { &*host_ptr }, target)?;
+        let editor = read_active_editor(scope, host_ptr)?;
         let host = unsafe { &*host_ptr };
         let revision = self.revision(&editor);
         let marked = self
             .composition
             .as_ref()
-            .filter(|state| state.target == target && state.revision == revision)
+            .filter(|state| state.target == editor.target && state.revision == revision)
             .map(|state| state.marked.clone());
         Some(editor.into_snapshot(host, revision, marked))
     }
@@ -215,21 +216,6 @@ impl ViewportEditing {
                     );
                 }
                 applied
-            }
-            RendererViewportEditAction::Copy { reply } => {
-                self.composition = existing;
-                if reply.is_closed() {
-                    return false;
-                }
-                let text = copy_or_cut_viewport_selection(
-                    scope,
-                    host_ptr,
-                    self,
-                    false,
-                    Default::default(),
-                );
-                let _ = reply.send(text);
-                true
             }
             RendererViewportEditAction::Cut { reply } => {
                 if existing.is_some() || reply.is_closed() {

@@ -3434,7 +3434,7 @@ async fn viewport_clipboard_events_own_cancelled_writes_and_leave_default_edits_
         document,
         action,
         sequence: Some(sequence),
-        shortcut: None,
+        source: Default::default(),
     };
     // A read-only selection query must not run a clipboard handler.
     assert_eq!(

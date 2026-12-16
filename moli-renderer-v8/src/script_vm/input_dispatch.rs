@@ -891,32 +891,15 @@ impl ScriptVm {
         &mut self,
         editing: &mut ViewportEditing,
         action: Option<crate::runtime::RendererViewportClipboardAction>,
+        source: crate::runtime::RendererViewportClipboardSource,
         sequence: Option<u64>,
     ) -> Result<crate::runtime::RendererViewportClipboardResult> {
-        use crate::runtime::{
-            RendererViewportClipboardAction as Action, RendererViewportClipboardResult as Outcome,
-        };
         let result = self.with_native_callback_scope(|scope, host| {
             let document =
                 sequence.and_then(|_| viewport_edit::clipboard_document(unsafe { &*host }));
-            let outcome = match action {
-                Some(action @ (Action::Copy | Action::CopyFrom(_) | Action::Cut)) => {
-                    Outcome::Write(viewport_edit::copy_or_cut_viewport_selection(
-                        scope,
-                        host,
-                        editing,
-                        matches!(action, Action::Cut),
-                        match action {
-                            Action::CopyFrom(target) => target,
-                            _ => Default::default(),
-                        },
-                    ))
-                }
-                Some(Action::Paste(text)) => {
-                    Outcome::Paste(editing.paste_from_clipboard(scope, host, text.as_deref()))
-                }
-                None => Outcome::Canceled,
-            };
+            let outcome = action
+                .and_then(|action| editing.clipboard_action(scope, host, source, action))
+                .unwrap_or(crate::runtime::RendererViewportClipboardResult::Canceled);
             Ok((outcome, document))
         });
         let (outcome, document) = self.finish_input_event_dispatch_turn(result)?;

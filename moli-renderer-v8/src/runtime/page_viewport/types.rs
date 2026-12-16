@@ -31,8 +31,7 @@ pub struct RendererViewportContextMenu {
     pub allows_downloads: bool,
     pub link: Option<RendererViewportMenuResource>,
     pub image: Option<RendererViewportMenuResource>,
-    pub selected_text: Option<String>,
-    pub copy_target: RendererViewportCopyTarget,
+    pub selection: Option<(RendererViewportCopyTarget, String)>,
     /// Match against the current editor before offering editing commands.
     pub editor_target: Option<u32>,
 }
@@ -83,22 +82,33 @@ pub struct RendererViewportEdit {
 pub struct RendererViewportClipboard {
     pub document: RendererDocumentLifecycleIdentity,
     pub action: RendererViewportClipboardAction,
-    pub shortcut: Option<RendererViewportClipboardShortcut>,
+    pub source: RendererViewportClipboardSource,
     pub sequence: Option<u64>,
 }
 
 pub enum RendererViewportClipboardAction {
     Copy,
-    CopyFrom(RendererViewportCopyTarget),
     Cut,
     Paste(Option<String>),
 }
 
-pub struct RendererViewportClipboardShortcut {
-    pub key: String,
-    pub code: String,
-    pub modifiers: u8,
-    pub repeat: bool,
+/// Shortcuts resolve focus after keydown. Menus validate their original
+/// selection or editor before dispatching the clipboard event.
+#[derive(Default)]
+pub enum RendererViewportClipboardSource {
+    #[default]
+    Direct,
+    Shortcut {
+        key: String,
+        code: String,
+        modifiers: u8,
+        repeat: bool,
+    },
+    Selection(RendererViewportCopyTarget),
+    Editor {
+        target: u32,
+        revision: u64,
+    },
 }
 
 pub enum RendererViewportClipboardResult {
@@ -124,12 +134,9 @@ pub enum RendererViewportEditAction {
         range: Option<Range<usize>>,
         text: String,
     },
-    Copy {
-        reply: tokio::sync::oneshot::Sender<Option<String>>,
-    },
     SelectAll,
     /// Versioned edit. Reject a changed selection after cut listeners and
-    /// return the default text only on successful deletion. System shortcuts
+    /// return the default text only on successful deletion. Shortcuts and menus
     /// use RendererViewportClipboard and follow the live selection instead.
     Cut {
         reply: tokio::sync::oneshot::Sender<Option<String>>,

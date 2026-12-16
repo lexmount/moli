@@ -56,12 +56,8 @@ pub(crate) fn viewport_context_menu(
             if is_text_control_user_editable(runtime, node) {
                 menu.editor_target = Some(node.index_u32());
             } else if is_text_control(runtime, node) {
-                if let Some((target, text)) =
-                    crate::context_bootstrap::viewport_edit::control_menu_selection(runtime, node)
-                {
-                    menu.copy_target = target;
-                    menu.selected_text = Some(text);
-                }
+                menu.selection =
+                    crate::context_bootstrap::viewport_edit::control_menu_selection(runtime, node);
             } else if let Some(editor) = contenteditable_editing_host(runtime, node) {
                 menu.editor_target = Some(editor.index_u32());
             }
@@ -70,7 +66,7 @@ pub(crate) fn viewport_context_menu(
     }
     // A selection elsewhere in the document does not belong to this click.
     if menu.editor_target.is_none()
-        && menu.selected_text.is_none()
+        && menu.selection.is_none()
         && let Some(selection) = crate::context_bootstrap::document_selection_drag_snapshot_at_point(
             scope,
             runtime_ptr,
@@ -80,8 +76,10 @@ pub(crate) fn viewport_context_menu(
         )
         && let Some(owner) = runtime.input_owner_for_document(selection.document)
     {
-        menu.copy_target = crate::runtime::RendererViewportCopyTarget::document(owner);
-        menu.selected_text = Some(selection.text);
+        menu.selection = Some((
+            crate::runtime::RendererViewportCopyTarget::document(owner),
+            selection.text,
+        ));
     }
     Some(Box::new(menu))
 }

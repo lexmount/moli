@@ -16,9 +16,9 @@ use anyhow::{Context as _, Result};
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask, RendererDocumentLifecycleIdentity,
     RendererOwnerAction, RendererViewportClipboard, RendererViewportClipboardResult,
-    RendererViewportClipboardShortcut, RendererViewportContextMenu, RendererViewportEdit,
-    RendererViewportEditor, RendererViewportNavigation, RendererViewportPointerInput,
-    RendererViewportWheelInput,
+    RendererViewportClipboardSource as ClipboardSource, RendererViewportContextMenu,
+    RendererViewportEdit, RendererViewportEditor, RendererViewportNavigation,
+    RendererViewportPointerInput, RendererViewportWheelInput,
     page::{
         BufferedViewportFrames, CompletedPageCommand, Page, PageInputExt, RendererAuxiliaryWindow,
         RendererDraggedFile, RendererPageWindowIdentity, RendererPopupActivationParts,
@@ -166,10 +166,7 @@ pub enum TabCommand {
     InsertText(String),
     Edit(RendererViewportEdit),
     Clipboard {
-        document: RendererDocumentLifecycleIdentity,
-        key: Option<KeyInput>,
-        action: ClipboardAction,
-        sequence: Option<u64>,
+        input: RendererViewportClipboard,
         reply: Option<oneshot::Sender<Option<String>>>,
     },
     DropFiles {
@@ -219,6 +216,17 @@ pub struct KeyInput {
     pub text: Option<String>,
     pub modifiers: u8,
     pub repeat: bool,
+}
+
+impl KeyInput {
+    pub fn clipboard_shortcut(self) -> ClipboardSource {
+        ClipboardSource::Shortcut {
+            key: self.key,
+            code: self.code,
+            modifiers: self.modifiers,
+            repeat: self.repeat,
+        }
+    }
 }
 
 struct OpenTab {
@@ -960,14 +968,9 @@ async fn run_tab(
                         });
                         publish_editor_ack(&tab.state, sequence, editor)
                     }
-                    TabCommand::Clipboard { document, key, action, sequence, reply }
-                        if activity.focused && tab.state.borrow().document == Some(document) => {
-                        let input = RendererViewportClipboard {
-                            document, action, sequence,
-                            shortcut: key.map(|key| RendererViewportClipboardShortcut {
-                                key: key.key, code: key.code, modifiers: key.modifiers, repeat: key.repeat,
-                            }),
-                        };
+                    TabCommand::Clipboard { input, reply }
+                        if activity.focused && tab.state.borrow().document == Some(input.document) => {
+                        let sequence = input.sequence;
                         match page.dispatch_viewport_clipboard(input).await {
                             Ok(result) => {
                                 if let Some(download) = result.pending_download {
@@ -1999,17 +2002,17 @@ mod tests {
             let (reply, result) = oneshot::channel();
             tab.commands
                 .send(TabCommand::Clipboard {
-                    document,
-                    key: Some(KeyInput {
-                        text: None,
-                        event: "keydown",
-                        key: "c".into(),
-                        code: "KeyC".into(),
-                        modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
-                        repeat: false,
-                    }),
-                    action: ClipboardAction::Copy,
-                    sequence: None,
+                    input: RendererViewportClipboard {
+                        document,
+                        source: ClipboardSource::Shortcut {
+                            key: "c".into(),
+                            code: "KeyC".into(),
+                            modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
+                            repeat: false,
+                        },
+                        action: ClipboardAction::Copy,
+                        sequence: None,
+                    },
                     reply: Some(reply),
                 })
                 .map_err(|_| anyhow::anyhow!("dispatch copy shortcut"))?;
@@ -2104,17 +2107,17 @@ mod tests {
             let (reply, clipboard) = oneshot::channel();
             for command in [
                 TabCommand::Clipboard {
+                    input: RendererViewportClipboard {
                     document,
-                    key: Some(KeyInput {
-                        text: None,
-                        event: "keydown",
+                    source: ClipboardSource::Shortcut {
                         key: "x".into(),
                         code: "KeyX".into(),
                         modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
                         repeat: false,
-                    }),
+                    },
                     action: ClipboardAction::Cut,
                     sequence: Some(cut_sequence),
+                    },
                     reply: Some(reply),
                 },
                 TabCommand::Edit(edit),
@@ -2226,7 +2229,7 @@ mod tests {
         let key = match &action {
             ClipboardAction::Copy => "c",
             ClipboardAction::Paste(_) => "v",
-            ClipboardAction::Cut | ClipboardAction::CopyFrom(_) => unreachable!(),
+            ClipboardAction::Cut => unreachable!(),
         };
         if !matches!(&action, ClipboardAction::Paste(Some(text)) if !text.is_empty()) {
             assert_eq!(input.editor(), Some(&editor));
@@ -2241,17 +2244,17 @@ mod tests {
         let ack = edit.sequence;
         for command in [
             TabCommand::Clipboard {
-                document,
-                key: Some(KeyInput {
-                    text: None,
-                    event: "keydown",
-                    key: key.into(),
-                    code: format!("Key{}", key.to_uppercase()),
-                    modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
-                    repeat: false,
-                }),
-                action,
-                sequence: Some(sequence),
+                input: RendererViewportClipboard {
+                    document,
+                    source: ClipboardSource::Shortcut {
+                        key: key.into(),
+                        code: format!("Key{}", key.to_uppercase()),
+                        modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
+                        repeat: false,
+                    },
+                    action,
+                    sequence: Some(sequence),
+                },
                 reply: None,
             },
             TabCommand::Edit(edit),

@@ -374,7 +374,7 @@ pub use runtime::{
 pub use runtime::{
     RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
     RendererViewportClipboardReply, RendererViewportClipboardResult,
-    RendererViewportClipboardShortcut, RendererViewportContextMenu, RendererViewportCopyTarget,
+    RendererViewportClipboardSource, RendererViewportContextMenu, RendererViewportCopyTarget,
     RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
     RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
     RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,

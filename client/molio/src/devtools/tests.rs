@@ -7,7 +7,7 @@ use std::{
 use anyhow::Context as _;
 use gpui::{Keystroke, TestAppContext, VisualTestContext, WindowAppearance, px, size};
 use moli_core::{
-    RendererViewportEditAction,
+    RendererViewportClipboard, RendererViewportEditAction,
     protocol_types::{DocumentActivity, ViewportSurface},
 };
 use tokio::sync::oneshot;
@@ -363,10 +363,13 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         let (reply, text) = oneshot::channel();
         let editor = send(
             TabCommand::Clipboard {
-                document,
-                key: Some(viewport_key_input("keydown", &stroke, false, None)),
-                action,
-                sequence: Some(sequence),
+                input: RendererViewportClipboard {
+                    document,
+                    source: viewport_key_input("keydown", &stroke, false, None)
+                        .clipboard_shortcut(),
+                    action,
+                    sequence: Some(sequence),
+                },
                 reply: Some(reply),
             },
             sequence,
