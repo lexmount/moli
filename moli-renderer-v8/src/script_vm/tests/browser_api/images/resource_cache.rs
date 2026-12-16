@@ -303,6 +303,55 @@ async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
 }
 
 #[tokio::test]
+async fn overlapping_no_store_fetches_for_one_url_keep_their_own_response_pixels() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader("https://image.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+    vm.eval(
+        "globalThis.samples = [];
+        for (let i=0; i<2; ++i) {
+            const img = new Image();
+            img.onload = () => {
+                const ctx = document.createElement('canvas').getContext('2d');
+                ctx.drawImage(img, 0, 0);
+                samples.push(Array.from(ctx.getImageData(0,0,1,1).data).join(','));
+            };
+            document.body.append(img);
+            img.src = '/same.png';
+        }",
+    )
+    .unwrap();
+    let pending = vm.take_pending_subresource_fetch_infos();
+    assert_eq!(pending.len(), 2);
+    // Finish the first decode before delivering the second response.
+    for (request, color) in pending
+        .into_iter()
+        .zip([[255, 0, 0, 255], [0, 255, 0, 255]])
+    {
+        let pixels = moli_image::RgbaImage::try_new(1, 1, color.to_vec()).unwrap();
+        vm.fulfill_pending_subresource_fetch(
+            request.internal_id,
+            200,
+            vec![
+                ("Content-Type".into(), b"image/png".to_vec()),
+                ("Cache-Control".into(), b"no-store".to_vec()),
+            ],
+            crate::runtime::RendererSyntheticResponseBody::from_bytes(
+                moli_image::encode_png(&pixels).unwrap().bytes,
+            ),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "independent response").await;
+    }
+    assert_eq!(
+        vm.eval("samples.join('|')").unwrap(),
+        "255,0,0,255|0,255,0,255"
+    );
+}
+
+#[tokio::test]
 async fn frame_reuses_only_the_decoded_content_of_a_fresh_image_response() {
     check_frame_image("max-age=600", true).await;
 }

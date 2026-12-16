@@ -238,6 +238,9 @@ impl ImageResourceStore {
         let state = self
             .ready_by_request
             .get(identity.document_handle, &identity.request_key)
+            // A scanned response still needs an exact claim and the
+            // element's own response and canvas checks.
+            .filter(|_| !self.scanned.contains(&identity))
             .map(ImageResourceState::Ready)
             .unwrap_or(ImageResourceState::Pending);
         let element = identity.element;
@@ -386,35 +389,25 @@ impl ImageResourceStore {
         self.complete_ready(identity, descriptor, Some(ready))
     }
 
-    pub(super) fn complete_shared_ready(
+    /// Once Fetch has returned bytes, a URL hit may belong to a different
+    /// response. Only the element's own claimed preload can bypass decoding.
+    pub(super) fn complete_claimed_preload(
         &mut self,
         identity: &ImageResourceRequestIdentity,
+        descriptor: &ImageResponseDescriptor,
+        encoded: &crate::resource::EncodedImage,
     ) -> bool {
-        let Some(resource) = self
-            .ready_by_request
-            .get(identity.document_handle, &identity.request_key)
+        let Some(decoded) = self
+            .slots
+            .get(&identity.element)
+            .filter(|slot| slot.identity == *identity)
+            .and_then(|slot| slot.scanned_preload.as_ref())
+            .and_then(|load| load.try_outcome())
+            .and_then(|outcome| outcome.decoded_for(descriptor, encoded))
         else {
             return false;
         };
-        let Some(slot) = self.slots.get_mut(&identity.element) else {
-            return false;
-        };
-        if slot.identity != *identity {
-            return false;
-        }
-        match slot.state {
-            ImageResourceState::Ready(_) => {
-                slot.scanned_preload = None;
-                true
-            }
-            ImageResourceState::Pending => {
-                slot.state = ImageResourceState::Ready(resource);
-                slot.scanned_preload = None;
-                self.update_binding(identity.element);
-                true
-            }
-            ImageResourceState::DecodeQueued(..) | ImageResourceState::Failed => false,
-        }
+        self.complete_ready(identity, descriptor.clone(), Some(decoded))
     }
 
     fn complete_ready(
@@ -912,7 +905,7 @@ mod tests {
         );
         assert!(!store.has_ready_request(frame_image.document_handle, &frame_image.request_key));
         assert!(
-            !store.complete_shared_ready(&frame_image),
+            store.claim_scanned_preload(frame_image.element).is_none(),
             "a scanned-preload hand-off cannot bind another Document's resource"
         );
 
