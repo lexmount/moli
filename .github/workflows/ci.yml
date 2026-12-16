@@ -554,6 +554,7 @@ jobs:
           uv sync --project moli-cdp-smoke --locked
           npm ci --prefix moli-cdp-smoke
       - name: Verify profile storage and response offload
+        timeout-minutes: 3
         run: |
           export MOLI_BIN="$PWD/target/ci-bin/moli-release-head/moli"
           uv run --project moli-cdp-smoke --no-sync python -m moli_cdp_smoke.profile_storage
