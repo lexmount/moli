@@ -31,17 +31,33 @@ pub fn unix_epoch_millis() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn monotonic_epoch_duration() -> Duration {
+fn monotonic_epoch_anchor() -> &'static (Instant, Duration) {
     static START: OnceLock<(Instant, Duration)> = OnceLock::new();
-    let (start, epoch_base) = START.get_or_init(|| {
+    START.get_or_init(|| {
         (
             Instant::now(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default(),
         )
-    });
+    })
+}
+
+fn monotonic_epoch_duration() -> Duration {
+    let (start, epoch_base) = monotonic_epoch_anchor();
     epoch_base.saturating_add(start.elapsed())
+}
+
+/// Project a previously captured navigation start onto the same timeline
+/// as performance.now(), even when it predates the first clock sample.
+pub fn monotonic_epoch_millis_at(instant: Instant) -> f64 {
+    let &(start, epoch_base) = monotonic_epoch_anchor();
+    let epoch = if instant >= start {
+        epoch_base.saturating_add(instant.duration_since(start))
+    } else {
+        epoch_base.saturating_sub(start.duration_since(instant))
+    };
+    epoch.as_secs_f64() * 1000.0
 }
 
 pub fn monotonic_timestamp_seconds() -> f64 {
@@ -218,6 +234,30 @@ mod tests {
         let isolated = HighResolutionClock::new(0.0, true);
         assert_eq!(isolated.remaining_millis(1.31, 1.299), 0.015);
         assert_eq!(isolated.remaining_millis(1.3, 1.4), 0.0);
+    }
+
+    #[test]
+    fn navigation_start_uses_the_same_epoch_on_either_side_of_the_clock_anchor() {
+        let &(anchor, epoch) = monotonic_epoch_anchor();
+        let delta = Duration::from_millis(250);
+        for (start, expected) in [
+            (anchor - delta, epoch - delta),
+            (anchor + delta, epoch + delta),
+        ] {
+            assert_eq!(
+                monotonic_epoch_millis_at(start),
+                expected.as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    #[test]
+    fn captured_instants_retain_their_elapsed_interval_across_the_epoch_anchor() {
+        let &(anchor, _) = monotonic_epoch_anchor();
+        let start = anchor - Duration::from_millis(32);
+        let end = anchor + Duration::from_millis(68);
+        let elapsed = monotonic_epoch_millis_at(end) - monotonic_epoch_millis_at(start);
+        assert!((elapsed - 100.0).abs() < 0.001);
     }
 
     #[test]
