@@ -54,7 +54,9 @@ impl PreparedPdfOutput {
             }
         };
         Ok(Self {
-            pool: conn.body_disk_pool(scope.target_id()),
+            pool: conn
+                .browser_context_by_id(scope.browser_context_id())
+                .and_then(|context| context.disk_pool()),
             owner: scope,
             bytes,
             transfer_mode,

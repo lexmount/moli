@@ -22,7 +22,6 @@ const ERR_FAILED: i32 = -2;
 const ERR_HTTP_RESPONSE_CODE_FAILURE: i32 = -379;
 
 pub(super) struct ResourcePreparation<T> {
-    pool: Option<moli_disk_pool::DiskPool>,
     scope: RuntimePageScope,
     command: T,
 }
@@ -32,7 +31,6 @@ impl ResourcePreparation<moli_core::page::PendingPageCommand> {
         self,
     ) -> ResourcePreparation<Result<moli_core::page::CompletedPageCommand>> {
         ResourcePreparation {
-            pool: self.pool,
             scope: self.scope,
             command: self.command.wait().await,
         }
@@ -109,7 +107,6 @@ pub(super) fn start_load_network_resource_command(
             owner_scope,
             kind: PendingNetworkCommandKind::LoadNetworkResource,
             pending: PendingNetworkCommandWork::Resource(Box::new(ResourcePreparation {
-                pool: conn.body_disk_pool(scope.target_id()),
                 scope,
                 command: pending,
             })),
@@ -159,7 +156,6 @@ pub(super) async fn complete_using(
         return Ok(invalid_completion_plan());
     };
     let ResourcePreparation {
-        pool,
         scope,
         command: completed,
     } = *preparation;
@@ -180,6 +176,7 @@ pub(super) async fn complete_using(
         Ok(pending) => pending,
         Err(plan) => return Ok(plan),
     };
+    let pool = pending.disk_pool();
     match pending.execute().await {
         moli_core::page::RendererNetworkResourceLoadOutcome::FailedBeforeResponse(_) => Ok(
             failed_resource_result(ERR_FAILED, "net::ERR_FAILED", None, None),

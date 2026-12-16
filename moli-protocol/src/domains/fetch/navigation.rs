@@ -181,7 +181,9 @@ pub(super) fn pause_streaming_response_stage_navigation_into_buffer(
     // publish Fetch.requestPaused. Continue/fulfill owns document replacement.
     let (response, network_observation_journal) = response.into_parts_with_observation_journal();
     let body = DocumentBodySource::StreamingRaw {
-        disk_pool: conn.body_disk_pool(Some(pending.navigation.target_owner.target_id())),
+        disk_pool: conn
+            .browser_context_by_id(pending.navigation.target_owner.browser_context_id())
+            .and_then(|context| context.disk_pool()),
         requested_url: pending.navigation.requested_url.clone(),
         request_method: pending.navigation.request_method.clone(),
         request_headers: pending.navigation.request_headers.clone(),

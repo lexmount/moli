@@ -64,15 +64,8 @@ enum CapturedBodyInner {
 }
 
 impl super::CdpConnection {
-    /// Browser-wide outputs use the connection partition. Page captures use
-    /// the target's partition, even if another context is currently active.
-    pub(crate) fn body_disk_pool(&self, target_id: Option<&str>) -> Option<DiskPool> {
-        if let Some(target_id) = target_id {
-            return self
-                .browser_contexts()
-                .find(|context| context.page_target(target_id).is_some())?
-                .disk_pool();
-        }
+    /// Only browser-wide outputs use the connection's initial partition.
+    pub(crate) fn browser_disk_pool(&self) -> Option<DiskPool> {
         self.initial_storage_partition.handles.owner().disk_pool()
     }
 }

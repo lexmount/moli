@@ -174,7 +174,7 @@ fn end_command(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> TracingCommandTaskSte
             "Tracing is not started",
         ));
     };
-    let pool = conn.body_disk_pool(None);
+    let pool = conn.browser_disk_pool();
     let pending = match finish {
         TraceFinish::Complete(completed) => {
             PreparedTraceOutput::prepare(completed, pool).boxed_local()
