@@ -3,12 +3,13 @@ use super::inline_style::{
     block_decoration_for_join, create_block_style_wrapper, write_editing_style,
 };
 use super::line_break::{allows_inline_editing_content, create_break, table};
-use super::{is_paragraph_or_heading, is_prohibited_paragraph_child, move_editing_nodes};
+use super::{is_paragraph_or_heading, is_prohibited_paragraph_child, is_text, move_editing_nodes};
 use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{DomHost, Node};
 use crate::native_bridge::element::{
-    ComputedStyleRead, StyleMode, raw_inline_style_property_value, style_property_value,
+    ComputedStyleRead, StyleMode, StyleObservation, raw_inline_style_property_value,
+    style_property_value,
 };
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
 
@@ -349,6 +350,40 @@ fn wrap_block_style(
     Some(())
 }
 
+// Text under display:contents can form an anonymous flex or grid item.
+// Join at its DOM wrapper so the text stays in that item. A wrapper with
+// child elements can span several items and cannot be moved as a single run.
+fn text_item_wrapper(
+    runtime: &PageScriptHost,
+    block: DomHandle,
+    endpoint: DomHandle,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    let wrapper = if is_text(runtime, endpoint) {
+        dom.parent_node(endpoint)?
+    } else {
+        endpoint
+    };
+    let node = dom.node(wrapper)?;
+    if wrapper == block
+        || !node.has_child_nodes()
+        || !(node.is_html_element_named("span") || node.is_html_element_named("div"))
+    {
+        return None;
+    }
+    let mut styles = StyleObservation::new(runtime);
+    let mut ancestor = wrapper;
+    let mut display = styles.read(ancestor).computed_values()?.clone_display();
+    while ancestor != block && display.is_contents() {
+        ancestor = dom.parent_node(ancestor)?;
+        display = styles.read(ancestor).computed_values()?.clone_display();
+    }
+    (ancestor != wrapper
+        && display.is_item_container()
+        && node.first_element_child(dom.dom()).is_none())
+    .then_some(wrapper)
+}
+
 pub(super) fn blocks_to_join(
     runtime: &PageScriptHost,
     host: DomHandle,
@@ -360,8 +395,17 @@ pub(super) fn blocks_to_join(
     }
     let left = editing_block(runtime, host, start.container);
     let right = editing_block(runtime, host, end.container);
-    (left != right && [left, right].into_iter().all(|block| can_join(dom, block)))
-        .then_some([left, right])
+    if left == right {
+        return None;
+    }
+    let blocks = [
+        text_item_wrapper(runtime, left, start.container).unwrap_or(left),
+        text_item_wrapper(runtime, right, end.container).unwrap_or(right),
+    ];
+    blocks
+        .into_iter()
+        .all(|block| can_join(dom, block))
+        .then_some(blocks)
 }
 
 pub(super) fn join_blocks(
