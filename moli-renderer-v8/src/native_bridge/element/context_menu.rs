@@ -17,15 +17,29 @@ pub(crate) fn viewport_context_menu(
         return None;
     }
 
+    let allows_downloads = runtime.document_allows_downloads_for_handle(target);
     let mut menu = RendererViewportContextMenu {
         backend_node_id: runtime.renderer_backend_node_id_for_live_handle(target),
-        allows_downloads: runtime.document_allows_downloads_for_handle(target),
+        allows_downloads,
         image: url::Url::parse(&image_selected_source_url(runtime, target))
             .ok()
-            .map(|url| RendererViewportMenuResource {
-                url,
-                suggested_filename: None,
-                initiator: hyperlink_download_initiator(scope, runtime_ptr, target),
+            .map(|url| {
+                let initiator = hyperlink_download_initiator(scope, runtime_ptr, target);
+                let image_request =
+                    initiator
+                        .as_ref()
+                        .filter(|_| allows_downloads)
+                        .and_then(|source| {
+                            crate::network_host::RendererImageDownload::capture(
+                                runtime, target, &url, source,
+                            )
+                        });
+                RendererViewportMenuResource {
+                    url,
+                    image_request,
+                    suggested_filename: None,
+                    initiator,
+                }
             }),
         ..Default::default()
     };
@@ -36,6 +50,7 @@ pub(crate) fn viewport_context_menu(
             && let Some(url) = parsed_hyperlink_url(runtime, node)
         {
             menu.link = Some(RendererViewportMenuResource {
+                image_request: None,
                 url,
                 suggested_filename: super::element_attribute(runtime, node, "download")
                     .filter(|value| !value.is_empty()),

@@ -162,6 +162,7 @@ impl ContextMenu {
         };
         self.item(copy, Command::CopyAddress(url.to_string()));
         if allows_downloads
+            && (!image || resource.image_request.is_some())
             && matches!(url.scheme(), "http" | "https")
             && let Some(source) = &resource.initiator
         {
@@ -172,6 +173,7 @@ impl ContextMenu {
                 None,
             );
             download.navigation_initiator = Some(source.clone());
+            download.image_request = resource.image_request.clone();
             self.item(
                 if image { "Save image" } else { "Save link" },
                 Command::Download(Box::new(download)),

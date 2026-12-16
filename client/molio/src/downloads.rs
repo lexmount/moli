@@ -246,6 +246,29 @@ impl Downloads {
         self.persist();
     }
 
+    async fn fetch_resource(
+        &self,
+        activation: &RendererPendingDownloadActivation,
+        cancel: FetchCancelHandle,
+    ) -> Result<moli_fetch::StreamingRawResponse> {
+        if let Some(image) = &activation.image_request {
+            return image.fetch(cancel).await;
+        }
+        let initiator = activation.navigation_initiator.as_ref();
+        let request = download_request(&activation.url, initiator.map(|source| source.url()))?;
+        let request = match initiator {
+            Some(source) => request
+                .with_request_origin(source.origin())
+                .with_subresource_request_metadata(source.request_metadata()),
+            None => request,
+        };
+        ensure!(
+            matches!(request.url.scheme(), "http" | "https"),
+            "Download source is unavailable"
+        );
+        NavigationInterception::fetch_download(&self.loader, request, cancel).await
+    }
+
     async fn prepare_resource(
         &self,
         id: u64,
@@ -263,18 +286,6 @@ impl Downloads {
                 response.body.into(),
             )
         } else {
-            let initiator = activation.navigation_initiator.as_ref();
-            let request = download_request(&activation.url, initiator.map(|source| source.url()))?;
-            let request = match initiator {
-                Some(source) => request
-                    .with_request_origin(source.origin())
-                    .with_subresource_request_metadata(source.request_metadata()),
-                None => request,
-            };
-            ensure!(
-                matches!(request.url.scheme(), "http" | "https"),
-                "Download source is unavailable"
-            );
             let transport_cancel = FetchCancelHandle::new();
             let stream = tokio::select! {
                 biased;
@@ -282,7 +293,7 @@ impl Downloads {
                     transport_cancel.cancel();
                     anyhow::bail!("Download canceled");
                 }
-                response = NavigationInterception::fetch_download(&self.loader, request, transport_cancel.clone()) => response?,
+                response = self.fetch_resource(&activation, transport_cancel.clone()) => response?,
             };
             (
                 stream.final_url.clone(),
