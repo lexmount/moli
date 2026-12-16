@@ -16,7 +16,6 @@ on:
       - moli-crypto/**
       - moli-renderer-v8/**
       - moli-v8-*/**
-      - vendor/deno_v8-*/**
       - vendor/v8-*/**
   push:
     branches: [main]
