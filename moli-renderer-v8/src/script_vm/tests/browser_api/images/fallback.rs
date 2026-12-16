@@ -447,6 +447,39 @@ async fn unsourced_image_keeps_its_presentation_when_fallback_text_changes() {
 }
 
 #[tokio::test]
+async fn unsourced_image_can_enter_fallback_on_reinsertion() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut page = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-fallback.test/",
+            &loader,
+        );
+        page.set_layout_policy(policy);
+        for attr in ["alt", "title"] {
+            page.eval("globalThis.image = new Image(88, 53); document.body.replaceChildren(image)")
+                .unwrap();
+            assert!(fallback_snapshot(&mut page).images.is_empty());
+            page.eval(&format!(
+                "image.remove(); image.{attr} = 'caption'; document.body.append(image)"
+            ))
+            .unwrap();
+            let paint = fallback_snapshot(&mut page);
+            assert!(broken_image_icon(&paint).is_some(), "{policy:?} {attr}");
+            assert!(
+                paint
+                    .fragments
+                    .iter()
+                    .any(|fragment| matches!(fragment, moli_layout::PaintFragment::GlyphRun(_)))
+            );
+            page.eval(&format!("image.removeAttribute('{attr}')"))
+                .unwrap();
+            assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
+        }
+    }
+}
+
+#[tokio::test]
 async fn srcset_only_failure_does_not_add_intrinsic_icon_dimensions() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);

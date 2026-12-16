@@ -1201,8 +1201,8 @@ impl Element {
         }
     }
 
-    /// An unsourced image chooses its initial presentation on insertion.
-    /// Later alt/title changes update text without switching presentation.
+    /// An unsourced image chooses its presentation on insertion. While
+    /// connected, alt/title changes only update existing fallback content.
     pub fn note_initial_image_presentation(&mut self) {
         if self.is_html_element("img")
             && !self.image_source_selection_started()
@@ -1210,6 +1210,14 @@ impl Element {
         {
             let fallback = self.initial_image_fallback();
             self.control_state_mut().initial_image_fallback = Some(fallback);
+        }
+    }
+
+    pub(in crate::native) fn disconnect_image_presentation(&mut self) {
+        // A placeholder can enter fallback on the next insertion. Once
+        // fallback has been selected, clearing the text keeps it active.
+        if self.control_state().initial_image_fallback == Some(false) {
+            self.control_state_mut().initial_image_fallback = None;
         }
     }
 
