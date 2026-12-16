@@ -49,6 +49,8 @@ struct ImageLayoutBinding {
     document: DomHandle,
     // Embedded CSS is laid out separately from the outer SVG viewport.
     svg_root: Option<DomHandle>,
+    // Temporary mark consumed by the same layout pass's retain call.
+    seen: bool,
     // A binding owns display content, never the request (which would keep
     // its URL in the Document's list of available images).
     displayed: Option<LayoutImage>,
@@ -641,18 +643,37 @@ impl ImageResourceStore {
         sources: impl Iterator<Item = (DomHandle, Option<DomHandle>)>,
         deferred_svg: impl Fn(DomHandle) -> bool,
     ) {
-        let mut current: HashMap<_, _> = sources.collect();
         let mut bindings = self.bindings.borrow_mut();
+        // Mark in place so repeated screen updates don't allocate and hash
+        // a second table of every image on the page.
+        for (element, svg_root) in sources {
+            let mut entry = bindings.entry(element);
+            if let std::collections::hash_map::Entry::Occupied(existing) = &mut entry
+                && existing.get().document == document
+            {
+                let binding = existing.get_mut();
+                binding.svg_root = svg_root;
+                binding.seen = true;
+                continue;
+            }
+            let displayed = self
+                .slots
+                .get(&element)
+                .filter(|slot| slot.identity.document_handle == document)
+                .and_then(ImageResourceSlot::layout_image);
+            entry.insert_entry(ImageLayoutBinding {
+                document,
+                svg_root,
+                seen: true,
+                displayed,
+            });
+        }
         let mut removed_display = false;
-        bindings.retain(|element, binding| {
-            if binding.document != document {
-                return true;
-            }
-            if let Some(root) = current.remove(element) {
-                binding.svg_root = root;
-                return true;
-            }
-            if binding.svg_root.is_some_and(&deferred_svg) {
+        bindings.retain(|_, binding| {
+            if binding.document != document
+                || std::mem::take(&mut binding.seen)
+                || binding.svg_root.is_some_and(&deferred_svg)
+            {
                 return true;
             }
             removed_display |= binding.displayed.is_some();
@@ -660,21 +681,6 @@ impl ImageResourceStore {
         });
         if removed_display {
             self.visual_generation.bump();
-        }
-        for (element, svg_root) in current {
-            let displayed = self
-                .slots
-                .get(&element)
-                .filter(|slot| slot.identity.document_handle == document)
-                .and_then(ImageResourceSlot::layout_image);
-            bindings.insert(
-                element,
-                ImageLayoutBinding {
-                    document,
-                    svg_root,
-                    displayed,
-                },
-            );
         }
     }
 
