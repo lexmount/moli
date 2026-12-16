@@ -14,12 +14,6 @@ use crate::{BlobData, BlobReadCompletion, BlobSource};
 
 pub const DEFAULT_BODY_MEMORY_LIMIT: usize = 1024 * 1024;
 
-/// Body captures without a partition disk pool share one anonymous file.
-pub fn shared_body_disk_pool() -> Option<DiskPool> {
-    static POOL: OnceLock<Option<DiskPool>> = OnceLock::new();
-    POOL.get_or_init(|| DiskPool::new(None).ok()).clone()
-}
-
 #[derive(Clone, Debug)]
 pub struct BodyData(Arc<BodyStorage>);
 

@@ -58,6 +58,7 @@ moli-crypto = { path = "../moli-crypto" }
 http = "1"
 
 [dev-dependencies]
+moli-core = { path = "../moli-core", features = ["test-support"] }
 moli-web-storage = { path = "../moli-web-storage", features = ["test-support"] }
 moli-indexeddb = { path = "../moli-indexeddb" }
 moli-paint = { path = "../moli-paint" }

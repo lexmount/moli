@@ -157,10 +157,11 @@ struct BrowserResourceRuntimeInner {
 }
 
 impl BrowserResourceRuntimeOwner {
-    // The registration deliberately returns the request handle together with
-    // its unique owner so callers cannot construct an unowned runtime.
+    // Only standalone fixtures can opt into a system temporary file. Browser
+    // runtimes always receive their partition's pool, including on replacement.
+    #[cfg(any(test, feature = "test-support"))]
     #[allow(clippy::new_ret_no_self)]
-    pub fn new(
+    pub(crate) fn new(
         config: &FetchConfig,
         cookie_store: SharedBrowserCookieStore,
     ) -> BrowserResourceRuntimeOwnerRegistration {

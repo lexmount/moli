@@ -316,6 +316,7 @@ impl RendererBrowserContextRuntime {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new_with_service_worker_resource_store(
         service_worker_storage: RendererServiceWorkerStorage,
         debugger_enabled: bool,

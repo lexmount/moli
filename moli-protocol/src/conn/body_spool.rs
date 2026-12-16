@@ -101,7 +101,7 @@ impl CapturedBody {
 
     #[cfg(test)]
     pub(crate) fn from_bytes_spooled(body: Vec<u8>) -> Self {
-        Self::from_bytes_spooled_in(body, moli_file_api::body_data::shared_body_disk_pool())
+        Self::from_bytes_spooled_in(body, Some(DiskPool::new(None).expect("test disk pool")))
     }
 
     pub(crate) fn from_bytes_spooled_in(body: Vec<u8>, pool: Option<DiskPool>) -> Self {
@@ -281,7 +281,7 @@ impl CapturedBodyWriter {
     pub(crate) fn new(memory_limit: usize) -> Self {
         Self(BodyDataWriter::new(
             memory_limit,
-            moli_file_api::body_data::shared_body_disk_pool(),
+            Some(DiskPool::new(None).expect("test disk pool")),
         ))
     }
 
