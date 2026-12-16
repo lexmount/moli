@@ -163,11 +163,17 @@ pub fn construct_native_mouse_event<'s>(
     event_type: &str,
     init: MouseEventInit<'s>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let payload = match event_type {
+        "mousemove" | "mouseover" | "mouseout" | "mouseenter" | "mouseleave" => {
+            PointerEventInitPayload::MouseMotion(init)
+        }
+        _ => PointerEventInitPayload::Mouse(init),
+    };
     construct_trusted_subclass(
         scope,
         EventSubclassKind::MouseEvent,
         event_type,
-        SubclassInit::Pointing(PointerEventInitPayload::Mouse(init)),
+        SubclassInit::Pointing(payload),
     )
 }
 

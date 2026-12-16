@@ -95,6 +95,18 @@
   check('non-mouse UI event classes default which to zero', () =>
     ['UIEvent', 'FocusEvent', 'InputEvent', 'KeyboardEvent', 'CompositionEvent', 'TextEvent']
       .every(name => defaultWhich[name] === 0));
+  check('mouse which uses the initialized button, independent of buttons and own shadows', () => {
+    const event = new MouseEvent('mousemove', {button: 2, buttons: 1});
+    Object.defineProperty(event, 'button', {value: 0});
+    return defaultWhich.MouseEvent === 1 && event.which === 3 &&
+      new PointerEvent('pointermove', {button: -1, buttons: 1}).which === 0;
+  });
+  check('initMouseEvent updates which', () => {
+    const event = document.createEvent('MouseEvents');
+    event.initMouseEvent('mouseup', true, true, null, 0, 0, 0, 0, 0,
+      false, false, false, false, 1, null);
+    return event.which === 2;
+  });
   for (const [suffix, value] of [['STANDARD', 0], ['LEFT', 1], ['RIGHT', 2], ['NUMPAD', 3]]) {
     const name = `DOM_KEY_LOCATION_${suffix}`;
     for (const object of [KeyboardEvent, KeyboardEvent.prototype]) {
