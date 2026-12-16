@@ -323,6 +323,7 @@ fn menu_forwards_releases_for_keys_pressed_on_the_page() -> Result<()> {
     open_menu(&browser, &mut cx, position)?;
     // An auto-repeat while the menu is open must not transfer ownership of A.
     cx.simulate_event(gpui::KeyDownEvent {
+        physical_key: None,
         keystroke: gpui::Keystroke::parse("a").unwrap(),
         is_held: true,
         prefer_character_input: false,
@@ -330,6 +331,7 @@ fn menu_forwards_releases_for_keys_pressed_on_the_page() -> Result<()> {
     cx.simulate_keystrokes("y");
     for key in ["w", "a", "y"] {
         cx.simulate_event(gpui::KeyUpEvent {
+            physical_key: None,
             keystroke: gpui::Keystroke::parse(key).unwrap(),
         });
     }
@@ -345,6 +347,45 @@ fn menu_forwards_releases_for_keys_pressed_on_the_page() -> Result<()> {
             view.current().unwrap().title(),
             "Events down-w down-a up-w up-a"
         );
+    })?;
+    Ok(())
+}
+
+#[test]
+fn menu_key_release_uses_the_physical_key_after_shift_changes() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title><body style="height:300px">
+        <script>
+        const releases = [];
+        onkeyup = e => releases.push(e.key);
+        onkeydown = e => { if (e.key === 'b') document.title = 'Releases ' + releases.join(',') };
+        </script>"#,
+    )?;
+    let position = cx.debug_bounds("moli-surface").unwrap().origin + point(px(34.), px(32.));
+    open_menu(&browser, &mut cx, position)?;
+    let press = |key| gpui::KeyDownEvent {
+        physical_key: Some(18),
+        keystroke: gpui::Keystroke::parse(key).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    let release = gpui::KeyUpEvent {
+        physical_key: Some(18),
+        keystroke: gpui::Keystroke::parse("1").unwrap(),
+    };
+    // GPUI reports shifted punctuation as the character itself on macOS.
+    cx.simulate_event(press("!"));
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_event(release.clone());
+    cx.simulate_event(press("1"));
+    cx.simulate_event(release);
+    cx.simulate_keystrokes("b");
+    wait_for_browser(&browser, &mut cx, "no key report", |view| {
+        view.current().unwrap().title().starts_with("Releases ")
+    })?;
+    browser.update(&mut cx, |view, _, _| {
+        assert_eq!(view.current().unwrap().title(), "Releases 1");
     })?;
     Ok(())
 }
@@ -366,6 +407,7 @@ fn menu_key_releases_do_not_reach_the_focused_page_button() -> Result<()> {
     browser.update(&mut cx, |view, _, _| assert!(view.popup.is_none()))?;
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let release = gpui::KeyUpEvent {
+        physical_key: None,
         keystroke: gpui::Keystroke::parse("space").unwrap(),
     };
     cx.simulate_event(release.clone());
@@ -373,6 +415,7 @@ fn menu_key_releases_do_not_reach_the_focused_page_button() -> Result<()> {
     cx.simulate_keystrokes("escape");
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.simulate_event(gpui::KeyUpEvent {
+        physical_key: None,
         keystroke: gpui::Keystroke::parse("escape").unwrap(),
     });
     cx.simulate_keystrokes("b");

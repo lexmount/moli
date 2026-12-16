@@ -49,6 +49,18 @@ struct Item {
     divider: bool,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+pub(super) enum MenuKey {
+    Physical(u32),
+    Synthetic(String),
+}
+
+impl MenuKey {
+    fn new(code: Option<u32>, key: &str) -> Self {
+        code.map_or_else(|| Self::Synthetic(key.to_owned()), Self::Physical)
+    }
+}
+
 pub(super) struct ContextMenu {
     tab: TabId,
     position: Point<Pixels>,
@@ -406,7 +418,8 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         // A command can close the menu or switch tabs before the key is released.
-        if self.menu_keys.remove(&event.keystroke.key) {
+        let key = MenuKey::new(event.physical_key, &event.keystroke.key);
+        if self.menu_keys.remove(&key) {
             window.prevent_default();
             cx.stop_propagation();
         }
@@ -418,12 +431,12 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = &event.keystroke.key;
+        let key = MenuKey::new(event.physical_key, &event.keystroke.key);
         let Some(Popup::Context(menu)) = &mut self.popup else {
             if !event.is_held {
                 // A release can be lost when the window loses focus.
-                self.menu_keys.remove(key);
-            } else if self.menu_keys.contains(key) {
+                self.menu_keys.remove(&key);
+            } else if self.menu_keys.contains(&key) {
                 window.prevent_default();
                 cx.stop_propagation();
             }
@@ -433,8 +446,8 @@ impl BrowserWindow {
         cx.stop_propagation();
         // Ignore repeats of keys already held by the page. It still owns the release.
         if !event.is_held {
-            self.menu_keys.insert(key.clone());
-        } else if !self.menu_keys.contains(key) {
+            self.menu_keys.insert(key);
+        } else if !self.menu_keys.contains(&key) {
             return;
         }
         let modifiers = event.keystroke.modifiers;

@@ -147,7 +147,7 @@ pub struct BrowserWindow {
     next_id: TabId,
     closed: Vec<Option<url::Url>>,
     popup: Option<Popup>,
-    menu_keys: HashSet<String>,
+    menu_keys: HashSet<context_menu::MenuKey>,
     displayed_address: String,
     tab_scroll: ScrollHandle,
     _address_events: Subscription,
