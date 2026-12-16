@@ -180,6 +180,17 @@ impl PreparedSubresourceFetch {
         }
     }
 
+    /// Replaces the client (document) referrer with `referrer`; origin and
+    /// cookie initiator stay the document's. Policy still applies on send.
+    pub(super) fn use_referrer(&mut self, referrer: &url::Url) {
+        self.dispatch.request = self
+            .dispatch
+            .request
+            .clone()
+            .with_fetch_referrer(referrer.as_str())
+            .expect("an absolute URL is a valid Fetch referrer");
+    }
+
     pub(super) fn dispatch(self, host: &PageScriptHost, internal_id: u64) {
         let SubresourceFetchRegistration::Direct(cancel_handle) = self.registration else {
             return;
