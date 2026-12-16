@@ -1458,7 +1458,6 @@ css/css-typed-om/the-stylepropertymap/properties/overflow-wrap.html
 css/css-typed-om/the-stylepropertymap/properties/perspective-origin.html
 css/css-typed-om/the-stylepropertymap/properties/pointer-events.html
 css/css-typed-om/the-stylepropertymap/properties/scroll-snap-align.html
-css/css-typed-om/the-stylepropertymap/properties/scroll-snap-type.html
 css/css-typed-om/the-stylepropertymap/properties/shape-image-threshold.html
 css/css-typed-om/the-stylepropertymap/properties/speak.html
 css/css-typed-om/the-stylepropertymap/properties/stop-opacity.html
