@@ -3106,6 +3106,58 @@ fn exec_command_delete_joins_nested_editable_blocks() {
 }
 
 #[test]
+fn exec_command_delete_joins_text_items_inside_contents_wrappers() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-delete-text-item.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("div");
+  host.focus();
+  const selection = getSelection();
+  const failures = [];
+  for (const display of ["flex", "grid", "inline-flex", "inline-grid"]) {
+    for (const command of ["delete", "forwardDelete"]) {
+      for (const side of [0, 1]) {
+        host.innerHTML = '<div><span>abc</span><span>def</span><span>tail</span></div>';
+        const row = host.firstChild;
+        row.style.display = display;
+        row.children[side].style.display = "contents";
+        const [left, right, tail] = row.children;
+        const prefix = left.firstChild, suffix = right.firstChild;
+        const before = host.innerHTML;
+        if (command === "delete") selection.collapse(suffix, 0);
+        else selection.collapse(prefix, 3);
+        const changed = document.execCommand(command);
+        const after = host.innerHTML;
+        if (!changed || row.parentNode !== host || row.firstChild !== left ||
+            left.nextSibling !== tail || right.parentNode || left.lastChild !== suffix ||
+            left.textContent !== "abcdef" || !selection.isCollapsed ||
+            selection.anchorNode !== prefix || selection.anchorOffset !== 3 ||
+            !document.execCommand("undo") || host.innerHTML !== before ||
+            !document.execCommand("redo") || host.innerHTML !== after) {
+          failures.push([display, command, side, after, host.innerHTML]);
+        }
+      }
+    }
+  }
+  host.innerHTML = '<div><span>abc</span><span style="display:contents">def</span></div>';
+  const row = host.firstChild, inline = row.lastChild;
+  selection.collapse(row.firstChild.firstChild, 3);
+  if (!document.execCommand("forwardDelete") || inline.parentNode !== row ||
+      inline.textContent !== "ef") failures.push(["inline", host.innerHTML]);
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("join the text of adjacent editable items");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_delete_joins_a_list_item_to_a_trailing_empty_line() {
     let mut vm = new_parsed_test_vm(
         "https://list-empty-line.test/",
