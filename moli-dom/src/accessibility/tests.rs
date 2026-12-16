@@ -661,3 +661,35 @@ fn ax_child_document_root_uses_its_own_title_url_and_focus() {
     );
     assert_eq!(property(&properties, "focused"), None);
 }
+
+#[test]
+fn ax_embedded_combobox_contributes_its_value_without_replacing_its_own_name() {
+    let (mut document, host) = document_with_host();
+    assert!(document.set_attribute(host, "role", "button"));
+    append_text(&mut document, host, "Move");
+    let input = append_element(&mut document, host, "input");
+    assert!(document.set_attribute(input, "role", "combobox"));
+    assert!(document.set_attribute(input, "aria-label", "Origin"));
+    assert!(document.set_attribute(input, "value", "Paris"));
+    append_text(&mut document, host, "to");
+    let select = append_element(&mut document, host, "select");
+    assert!(document.set_attribute(select, "aria-label", "Destination"));
+    let first = append_element(&mut document, select, "option");
+    append_text(&mut document, first, "London");
+    let second = append_element(&mut document, select, "option");
+    assert!(document.set_attribute(second, "label", "Berlin"));
+    append_text(&mut document, second, "BER");
+
+    let nodes = tree(&document);
+    assert_eq!(
+        node_by_id(&nodes, host)["name"]["value"],
+        "Move Paris to London"
+    );
+    assert_eq!(node_by_id(&nodes, input)["name"]["value"], "Origin");
+    assert_eq!(node_by_id(&nodes, select)["name"]["value"], "Destination");
+    assert!(document.set_attribute(second, "selected", ""));
+    assert_eq!(
+        node_by_id(&tree(&document), host)["name"]["value"],
+        "Move Paris to Berlin"
+    );
+}
