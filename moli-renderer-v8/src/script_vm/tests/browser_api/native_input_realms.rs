@@ -374,6 +374,34 @@ fn native_mouse_boundary_and_wheel_events_use_target_document_intrinsics() {
 }
 
 #[test]
+fn contextmenu_does_not_follow_a_right_press_into_another_document() {
+    let mut vm = new_storage_html_test_vm("https://context-menu-target.test/");
+    vm.eval(
+        r#"
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;left:100px;top:0;width:150px;height:80px;border:0';
+        document.body.appendChild(frame);
+        window.events = [];
+        for (const [doc, name] of [[document, 'parent'], [frame.contentDocument, 'child']]) {
+            for (const type of ['mousedown', 'mouseup', 'contextmenu']) {
+                doc.addEventListener(type, () => events.push(name + ' ' + type));
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    publish_layout_for_test(&mut vm);
+    vm.dispatch_mouse_event_at_point(20.0, 20.0, "mousedown", 2, Some(2), 0.0, 0.0)
+        .unwrap();
+    vm.dispatch_mouse_event_at_point(120.0, 20.0, "mouseup", 2, Some(0), 0.0, 0.0)
+        .unwrap();
+    assert_eq!(
+        vm.eval("events.join(',')").unwrap(),
+        "parent mousedown,child mouseup"
+    );
+}
+
+#[test]
 fn native_mouse_release_followups_use_target_document_intrinsics() {
     for poison in ["ordinary", "deleted", "replaced", "getter"] {
         for (button, buttons, followup, click_count) in [
