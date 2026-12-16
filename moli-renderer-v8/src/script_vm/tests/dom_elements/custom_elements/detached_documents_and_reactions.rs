@@ -490,6 +490,35 @@ fn element_internals_declared_form_methods_preserve_descriptors_and_validity() {
 }
 
 #[test]
+fn reflected_form_id_changes_notify_associated_elements_with_a_foreign_id() {
+    let mut vm = new_parsed_test_vm("https://form-id.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const events = [];
+          customElements.define("x-control", class extends HTMLElement {
+            static formAssociated = true;
+            formAssociatedCallback(owner) { events.push(owner); }
+          });
+          const control = document.createElement("x-control");
+          control.setAttribute("form", "target");
+          const form = document.createElement("form");
+          form.setAttributeNS("urn:other", "id", "foreign");
+          document.body.append(form, control);
+          form.id = "target";
+          form.id = "target";
+          form.id = "other";
+          return events.length === 2 && events[0] === form && events[1] === null &&
+            form.getAttribute("id") === "foreign" && form.id === "other";
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn form_associated_custom_element_refreshes_later_form_owner() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
