@@ -187,8 +187,22 @@ pub fn clear_transformed_rect(
     height: u32,
     corners: [(f64, f64); 4],
 ) {
+    if !surface_matches_len(pixels, width, height) {
+        return;
+    }
+    transformed_rect_spans(width, height, corners, |span| {
+        pixels[span.start * 4..span.end * 4].fill(0);
+    });
+}
+
+pub(crate) fn transformed_rect_spans(
+    width: u32,
+    height: u32,
+    corners: [(f64, f64); 4],
+    mut visit: impl FnMut(std::ops::Range<usize>),
+) {
     if width == 0
-        || !surface_matches_len(pixels, width, height)
+        || height == 0
         || corners
             .iter()
             .any(|(x, y)| !x.is_finite() || !y.is_finite())
@@ -218,7 +232,7 @@ pub fn clear_transformed_rect(
         }
         if left < right {
             let start = row as usize * width as usize;
-            pixels[(start + left as usize) * 4..(start + right as usize) * 4].fill(0);
+            visit(start + left as usize..start + right as usize);
         }
     }
 }
@@ -246,5 +260,42 @@ pub fn paint_rect(
             let index = ((y * canvas_width + x) * 4) as usize;
             pixels[index..index + 4].copy_from_slice(&rgba);
         }
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn clipped_spans_are_independent_of_winding_and_pixel_format() {
+        let corners = [(-1., 0.), (2., 0.), (4., 2.), (1., 2.)];
+        let mut reversed = corners;
+        reversed.reverse();
+        for points in [corners, reversed] {
+            let mut spans = Vec::new();
+            transformed_rect_spans(3, 3, points, |range| spans.push(range));
+            assert_eq!(spans, [0..3, 4..6]);
+            let mut pixels = [255; 36];
+            clear_transformed_rect(&mut pixels, 3, 3, points);
+            for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                let clear = spans.iter().any(|range| range.contains(&index));
+                assert_eq!(*pixel, if clear { [0; 4] } else { [255; 4] });
+            }
+        }
+    }
+
+    #[test]
+    fn empty_or_nonfinite_rectangles_emit_no_spans() {
+        let corners = [(0., 0.), (3., 0.), (3., 3.), (0., 3.)];
+        for (width, height) in [(0, 3), (3, 0)] {
+            transformed_rect_spans(width, height, corners, |_| panic!("empty surface"));
+        }
+        let mut bad = corners;
+        bad[2].1 = f64::NAN;
+        transformed_rect_spans(3, 3, bad, |_| panic!("invalid geometry"));
+        let mut short = [7; 16];
+        clear_transformed_rect(&mut short, 3, 3, corners);
+        assert_eq!(short, [7; 16]);
     }
 }
