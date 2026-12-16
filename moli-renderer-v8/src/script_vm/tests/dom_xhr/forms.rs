@@ -936,6 +936,36 @@ fn option_click_ignores_foreign_multiple_when_deciding_to_toggle() {
 }
 
 #[test]
+fn bulk_replacement_preserves_only_the_previously_selected_option() {
+    let mut vm = new_storage_html_test_vm(
+        "https://bulk-replacement-preserves-only-the-previously-selected-option.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const property of ['innerHTML', 'textContent']) {
+            for (const grouped of [false, true]) {
+              for (const index of [0, 1, -1]) {
+                const select = document.createElement('select');
+                const parent = grouped ? select.appendChild(document.createElement('optgroup')) : select;
+                parent.innerHTML = '<option>A</option><option>B</option><option>C</option>';
+                const options = Array.from(select.options);
+                if (index !== 0) select.selectedIndex = index;
+                const observer = new MutationObserver(() => {});
+                observer.observe(select, {childList:true});
+                select[property] = '';
+                const records = observer.takeRecords();
+                if (records.length !== 1 || records[0].removedNodes.length !== (grouped ? 1 : 3) ||
+                    options.some((option, i) => option.selected !== (i === index))) return false;
+              }
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn option_click_default_action_updates_select_selectedness_and_events() {
     let mut vm = new_storage_test_vm("https://option-click-default-action.test/");
 

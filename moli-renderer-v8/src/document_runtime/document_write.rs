@@ -888,10 +888,12 @@ impl DocumentRuntime {
         let added_children = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
         let records_enabled = self.dom_host().mutation_records_enabled();
         let removes_existing_children = !existing_children.is_empty();
+        let selected = self.implicit_selection_before_child_replacement(target);
         for &child in &existing_children {
             let _ = self
                 .remove_child_appending_to_current_reaction_queue(scope, host_ptr, target, child);
         }
+        self.retain_removed_implicit_selection(scope, host_ptr, selected);
         let changed = self.append_html_fragment_child_appending_to_current_reaction_queue(
             scope, host_ptr, target, fragment,
         ) || removes_existing_children;
