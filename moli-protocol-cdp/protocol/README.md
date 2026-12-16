@@ -1,9 +1,9 @@
 These are the complete browser and JavaScript CDP schemas from
-[ChromeDevTools/devtools-protocol, revision 3bd8f01934b5cb08d4f2dd765a295c2b1a303f30](https://github.com/ChromeDevTools/devtools-protocol/tree/3bd8f01934b5cb08d4f2dd765a295c2b1a303f30/json)
-(Chromium revision 1663043, Chrome 152.0.7954.0).
+[ChromeDevTools/devtools-protocol, revision 7245ec551bc9d450170193456ab3965bb7e716cb](https://github.com/ChromeDevTools/devtools-protocol/tree/7245ec551bc9d450170193456ab3965bb7e716cb/json)
+(Chromium revision 1724436, the last protocol roll before the Chrome 158 branch).
 
-The JS schema matches `vendor/v8-152.2.0/v8/include/js_protocol.pdl`
-(V8 15.2.124.1), converted with upstream `pdl.py` and
+The JS schema matches `vendor/v8-158.1.0/v8/include/js_protocol.pdl`
+(V8 15.8.62.23), converted with upstream `pdl.py` and
 `map_binary_to_string=True`. The vendored `js_protocol-1.3.json` is the older
 stable snapshot and does not describe all current Runtime commands and types.
 
