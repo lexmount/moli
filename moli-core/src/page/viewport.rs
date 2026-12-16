@@ -1,9 +1,10 @@
 use anyhow::Result;
 use moli_page_types::ViewportSurface;
 use moli_renderer_v8::{
-    RendererDevToolsPageReply, RendererPageNavigationState, RendererViewportCursor,
-    RendererViewportFrame, RendererViewportPointerInput, RendererViewportSubscription,
-    RendererViewportWheelInput,
+    RendererDevToolsPageReply, RendererPageNavigationState, RendererViewportClipboard,
+    RendererViewportClipboardAction, RendererViewportClipboardReply,
+    RendererViewportClipboardResult, RendererViewportCursor, RendererViewportFrame,
+    RendererViewportPointerInput, RendererViewportSubscription, RendererViewportWheelInput,
 };
 use std::sync::Arc;
 use tokio::sync::{Notify, watch};
@@ -97,16 +98,28 @@ impl Page {
         }
     }
 
-    /// Dispatch the user's copy command and return the text to write to the system clipboard.
+    /// Complete the shortcut, clipboard action and editor checkpoint on the page owner.
+    pub async fn dispatch_viewport_clipboard(
+        &mut self,
+        input: RendererViewportClipboard,
+    ) -> Result<RendererViewportClipboardReply> {
+        match self
+            .dispatch_page_command_async(RendererPageCommand::DispatchViewportClipboard(input))
+            .await?
+        {
+            RendererPageReply::ViewportClipboard(reply) => Ok(*reply),
+            _ => anyhow::bail!("unexpected viewport clipboard reply"),
+        }
+    }
+
     pub async fn copy_viewport_selection(
         &mut self,
         document: crate::RendererDocumentLifecycleIdentity,
     ) -> Result<Option<String>> {
-        self.write_viewport_clipboard(RendererPageCommand::CopyViewportSelection(document))
+        self.write_viewport_clipboard(document, RendererViewportClipboardAction::Copy, None)
             .await
     }
 
-    /// Dispatches a native cut action and returns the clipboard's plain text.
     pub async fn cut_viewport_selection(
         &mut self,
         document: crate::RendererDocumentLifecycleIdentity,
@@ -115,31 +128,35 @@ impl Page {
             .await
     }
 
-    /// Dispatches a native cut and completes the optional platform editor sequence.
     pub async fn cut_viewport_selection_with_sequence(
         &mut self,
         document: crate::RendererDocumentLifecycleIdentity,
         sequence: Option<u64>,
     ) -> Result<Option<String>> {
-        self.write_viewport_clipboard(RendererPageCommand::CutViewportSelection {
-            document,
-            sequence,
-        })
-        .await
+        self.write_viewport_clipboard(document, RendererViewportClipboardAction::Cut, sequence)
+            .await
     }
 
     async fn write_viewport_clipboard(
         &mut self,
-        command: RendererPageCommand,
+        document: crate::RendererDocumentLifecycleIdentity,
+        action: RendererViewportClipboardAction,
+        sequence: Option<u64>,
     ) -> Result<Option<String>> {
-        match self.dispatch_page_command_async(command).await? {
-            RendererPageReply::OptionalString(text) => Ok(text),
-            _ => anyhow::bail!("unexpected viewport clipboard reply"),
-        }
+        let reply = self
+            .dispatch_viewport_clipboard(RendererViewportClipboard {
+                document,
+                action,
+                sequence,
+                shortcut: None,
+            })
+            .await?;
+        Ok(match reply.result {
+            RendererViewportClipboardResult::Write(text) => text,
+            _ => None,
+        })
     }
 
-    /// Dispatches a native paste action with the plain text supplied by the browser.
-    /// The optional sequence acknowledges the platform editor's predicted edit.
     pub async fn paste_viewport_text(
         &mut self,
         document: crate::RendererDocumentLifecycleIdentity,
@@ -147,26 +164,17 @@ impl Page {
         sequence: Option<u64>,
     ) -> Result<bool> {
         let reply = self
-            .dispatch_page_command_async(RendererPageCommand::PasteViewportText {
+            .dispatch_viewport_clipboard(RendererViewportClipboard {
                 document,
-                text,
+                action: RendererViewportClipboardAction::Paste(text),
                 sequence,
+                shortcut: None,
             })
             .await?;
-        Self::decode_bool_page_reply(reply, "paste viewport text")
-    }
-
-    /// Completes the editor sequence when keydown cancels a clipboard shortcut.
-    pub async fn acknowledge_canceled_viewport_clipboard_edit(
-        &mut self,
-        document: crate::RendererDocumentLifecycleIdentity,
-        sequence: u64,
-    ) -> Result<()> {
-        self.dispatch_unit_page_command_async(
-            RendererPageCommand::CompleteCanceledClipboardEdit { document, sequence },
-            "complete canceled clipboard edit",
-        )
-        .await
+        Ok(matches!(
+            reply.result,
+            RendererViewportClipboardResult::Paste(true)
+        ))
     }
 
     pub async fn drop_viewport_files(

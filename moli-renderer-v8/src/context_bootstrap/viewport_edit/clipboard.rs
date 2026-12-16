@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 
 use super::{
     ControlHistory, ViewportEditing, composition_event,
-    editor::{active_target, is_password_control, read_editor, replace_range, text_at},
+    editor::{Editor, active_target, is_password_control, read_editor, replace_range, text_at},
 };
 use crate::{
     context_bootstrap::{
@@ -121,7 +121,7 @@ impl ClipboardTarget {
     }
 }
 
-pub(super) enum ClipboardEvent<'a> {
+enum ClipboardEvent<'a> {
     Copy,
     Cut,
     Paste(Option<&'a str>),
@@ -129,7 +129,7 @@ pub(super) enum ClipboardEvent<'a> {
 
 /// A cancelled event owns both the clipboard write and (for cut) the deletion.
 /// A paste exposes only the supplied read-only text. All views expire on return.
-pub(super) fn dispatch_clipboard_event(
+fn dispatch_clipboard_event(
     scope: &mut v8::PinScope<'_, '_>,
     host: *mut PageScriptHost,
     target: DomHandle,
@@ -215,22 +215,59 @@ pub(crate) fn copy_or_cut_viewport_selection(
     // Use the current selection, including changes made by the cut listener.
     let target = active_target(runtime)?;
     let editor = read_editor(scope, runtime, target)?;
+    // Native cut writes the selection even when beforeinput vetoes deletion.
+    cut_selection(scope, host, &editor, editor.revision(runtime)).map(|(text, _)| text)
+}
+
+/// A versioned edit cannot follow a selection changed by a cut listener.
+/// Its caller receives the default text only if deletion succeeded.
+pub(super) fn cut_versioned_selection(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: *mut PageScriptHost,
+    editor: &Editor,
+    revision: u64,
+    reply: tokio::sync::oneshot::Sender<Option<String>>,
+) -> bool {
+    if let ControlFlow::Break(text) =
+        dispatch_clipboard_event(scope, host, editor.target, ClipboardEvent::Cut)
+    {
+        let _ = reply.send(text);
+        return true;
+    }
+    let runtime = unsafe { &*host };
+    if active_target(runtime) != Some(editor.target)
+        || read_editor(scope, runtime, editor.target)
+            .is_none_or(|live| live.revision(runtime) != revision)
+    {
+        return false;
+    }
+    let text = cut_selection(scope, host, editor, revision)
+        .and_then(|(text, deleted)| deleted.then_some(text));
+    let applied = text.is_some();
+    let _ = reply.send(text);
+    applied
+}
+
+fn cut_selection(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: *mut PageScriptHost,
+    editor: &Editor,
+    revision: u64,
+) -> Option<(String, bool)> {
     if editor.password || editor.selection.is_empty() {
         return None;
     }
     let text = text_at(&editor.text, &editor.selection);
-    // The default cut copies the selection even if beforeinput vetoes the
-    // deletion. Selection, focus, and value are revalidated before editing.
-    replace_range(
+    let deleted = replace_range(
         scope,
         host,
-        &editor,
-        editor.revision(runtime),
+        editor,
+        revision,
         &editor.selection,
         "",
         TextEditInputType::DeleteByCut,
     );
-    Some(text)
+    Some((text, deleted))
 }
 
 impl ViewportEditing {

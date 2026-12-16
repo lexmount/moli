@@ -7,7 +7,7 @@ use std::{
 use anyhow::Context as _;
 use gpui::{Keystroke, TestAppContext, VisualTestContext, WindowAppearance, px, size};
 use moli_core::{
-    RendererViewportEdit, RendererViewportEditAction,
+    RendererViewportEditAction,
     protocol_types::{DocumentActivity, ViewportSurface},
 };
 use tokio::sync::oneshot;
@@ -17,6 +17,7 @@ use crate::{
     browser::{self, BrowserWindow},
     host::{BrowserHost, ClipboardAction, KeyInput, TabCommand, TabConnection},
     surface::{dom_key, modifiers, viewport_key_input},
+    text_input::MoliTextInputBridge,
 };
 
 fn wait_for(
@@ -290,22 +291,9 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     // serialize the logical document, including blank lines and whitespace.
     let document = pane.state.borrow().document.context("frontend document")?;
     let mut updates = pane.state.clone();
-    let mut edit = async |sequence, action| -> Result<_> {
-        let editor = pane
-            .state
-            .borrow()
-            .editor
-            .clone()
-            .context("Console editor")?;
+    let mut send = async |command, sequence| -> Result<_> {
         pane.commands
-            .send(TabCommand::Edit(RendererViewportEdit {
-                document,
-                target: editor.target,
-                revision: editor.revision,
-                sequence,
-                previous: None,
-                action,
-            }))
+            .send(command)
             .map_err(|_| anyhow::anyhow!("lost inspector"))?;
         let state = tokio::time::timeout(
             Duration::from_secs(5),
@@ -314,16 +302,22 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         .await??;
         state.editor.clone().context("editor after edit")
     };
+    let mut input = MoliTextInputBridge::default();
+    let refresh = |input: &mut MoliTextInputBridge| {
+        let state = pane.state.borrow();
+        input.refresh(state.document, state.editor.clone(), state.editor_ack);
+    };
     let suffix = "\n\n\"two  spaces\"\n'😀'";
     let expected = format!("{command}{suffix}");
-    edit(
-        1,
-        RendererViewportEditAction::Commit {
+    refresh(&mut input);
+    let edit = input
+        .edit(RendererViewportEditAction::Commit {
             range: None,
             text: suffix.into(),
-        },
-    )
-    .await?;
+        })
+        .context("Console editor")?;
+    let sequence = edit.sequence;
+    send(TabCommand::Edit(edit), sequence).await?;
     press(if cfg!(target_os = "macos") {
         "cmd-a"
     } else {
@@ -335,29 +329,37 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         selection.wait_for(|s| s.editor.as_ref().is_some_and(|e| !e.selection.is_empty())),
     )
     .await??;
-    let (reply, text) = oneshot::channel();
-    let copy = Keystroke::parse(if cfg!(target_os = "macos") {
-        "cmd-c"
-    } else {
-        "ctrl-c"
-    })?;
-    pane.commands
-        .send(TabCommand::Clipboard {
-            document,
-            key: viewport_key_input("keydown", &copy, false, None),
-            action: ClipboardAction::Copy(reply),
-        })
-        .map_err(|_| anyhow::anyhow!("lost inspector"))?;
-    let copied = tokio::time::timeout(Duration::from_secs(5), text).await??;
+    let mut clipboard = async |key: &str, action| -> Result<_> {
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let stroke = Keystroke::parse(&format!("{modifier}-{key}"))?;
+        refresh(&mut input);
+        let sequence = input.clipboard(&action).context("clipboard sequence")?;
+        let (reply, text) = oneshot::channel();
+        let editor = send(
+            TabCommand::Clipboard {
+                document,
+                key: viewport_key_input("keydown", &stroke, false, None),
+                action,
+                sequence: Some(sequence),
+                reply: Some(reply),
+            },
+            sequence,
+        )
+        .await?;
+        Ok((editor, text.await.ok().flatten()))
+    };
+    let (_, copied) = clipboard("c", ClipboardAction::Copy).await?;
     assert_eq!(copied.as_ref(), Some(&expected));
-    let (reply, text) = oneshot::channel();
-    let empty = edit(2, RendererViewportEditAction::Cut { reply }).await?;
-    let cut = text.await?.context("cut text")?;
-    assert_eq!(cut, expected);
+    let (empty, cut) = clipboard("x", ClipboardAction::Cut).await?;
+    assert_eq!(cut.as_ref(), Some(&expected));
     assert!(empty.text.is_empty());
     // In a fresh profile DevTools cancels the first paste to display its
     // warning. The browser must respect that cancellation in an empty editor.
-    let after = edit(3, RendererViewportEditAction::Paste { text: cut }).await?;
+    let (after, _) = clipboard("v", ClipboardAction::Paste(cut)).await?;
     assert!(after.text.is_empty());
     Ok(())
 }

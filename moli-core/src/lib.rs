@@ -50,7 +50,9 @@ pub use moli_renderer_v8::{
 pub use moli_renderer_v8::{RendererPageAccessError, RendererPageCommand, RendererPageReply};
 #[cfg(feature = "molio")]
 pub use moli_renderer_v8::{
-    RendererPageNavigationState, RendererViewportCursor, RendererViewportCursorKind,
+    RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
+    RendererViewportClipboardReply, RendererViewportClipboardResult,
+    RendererViewportClipboardShortcut, RendererViewportCursor, RendererViewportCursorKind,
     RendererViewportEdit, RendererViewportEditAction, RendererViewportEditReply,
     RendererViewportEditor, RendererViewportFrame, RendererViewportNavigation,
     RendererViewportPointerInput, RendererViewportWheelInput, RendererViewportWheelPhase,

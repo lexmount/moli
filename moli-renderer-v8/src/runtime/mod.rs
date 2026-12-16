@@ -453,7 +453,9 @@ pub(crate) use self::page_surface::{
 };
 #[cfg(feature = "molio")]
 pub use self::page_viewport::{
-    RendererPageNavigationState, RendererViewportCursor, RendererViewportCursorKind,
+    RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
+    RendererViewportClipboardReply, RendererViewportClipboardResult,
+    RendererViewportClipboardShortcut, RendererViewportCursor, RendererViewportCursorKind,
     RendererViewportEdit, RendererViewportEditAction, RendererViewportEditReply,
     RendererViewportEditor, RendererViewportFrame, RendererViewportNavigation,
     RendererViewportPointerInput, RendererViewportState, RendererViewportSubscription,

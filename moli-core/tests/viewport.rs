@@ -2,7 +2,9 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use moli_core::{
-    LayoutPolicy, RendererPageNavigationState, RendererViewportCursor,
+    LayoutPolicy, RendererPageNavigationState, RendererViewportClipboard,
+    RendererViewportClipboardAction as Clipboard,
+    RendererViewportClipboardResult as ClipboardResult, RendererViewportCursor,
     RendererViewportCursorKind as Cursor, RendererViewportFrame, RendererViewportPointerInput,
     RendererViewportWheelInput, RendererViewportWheelPhase,
     page::{PageInputExt, ViewportBuffers, ViewportFrames, ViewportOutput},
@@ -2876,7 +2878,6 @@ async fn viewport_cut_preserves_active_composition() -> Result<()> {
 
 #[tokio::test]
 async fn viewport_cut_undo_and_redo_respect_selection_and_cancelled_edits() -> Result<()> {
-    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
     let browser =
         Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
     let mut page = browser
@@ -2890,21 +2891,11 @@ async fn viewport_cut_undo_and_redo_respect_selection_and_cancelled_edits() -> R
         .document;
     page.evaluate_runtime_expression_async("field.focus(); field.setSelectionRange(1,4)")
         .await?;
-    let original = page.viewport_editor().await?.context("search field")?;
-    let (reply, text) = tokio::sync::oneshot::channel();
-    let result = page
-        .edit_viewport(RendererViewportEdit {
-            document,
-            target: original.target,
-            revision: original.revision,
-            sequence: 1,
-            previous: None,
-            action: RendererViewportEditAction::Cut { reply },
-        })
-        .await?;
-    assert!(result.applied);
-    assert_eq!(text.await?.as_deref(), Some("😀中"));
-    assert_eq!(result.editor.unwrap().text, "AB");
+    assert_eq!(
+        page.cut_viewport_selection(document).await?.as_deref(),
+        Some("😀中")
+    );
+    assert_eq!(page.viewport_editor().await?.unwrap().text, "AB");
     page.evaluate_runtime_expression_async(
         "field.addEventListener('beforeinput', e => e.preventDefault(), {once:true})",
     )
@@ -2927,9 +2918,53 @@ async fn viewport_cut_undo_and_redo_respect_selection_and_cancelled_edits() -> R
 }
 
 #[tokio::test]
+async fn viewport_versioned_cut_requires_the_original_selection_and_successful_deletion()
+-> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<input id=field value=ABC>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    for (handler, applied, expected) in [
+        ("field.oncut=()=>field.setSelectionRange(2,3)", false, "ABC"),
+        ("field.onbeforeinput=e=>e.preventDefault()", false, "ABC"),
+        ("", true, "AC"),
+    ] {
+        page.evaluate_runtime_expression_async(&format!(
+            "field.focus();field.setSelectionRange(1,2);field.oncut=null;field.onbeforeinput=null;{handler}"
+        )).await?;
+        let editor = page
+            .viewport_editor()
+            .await?
+            .context("editor before versioned cut")?;
+        let (reply, text) = tokio::sync::oneshot::channel();
+        let result = page
+            .edit_viewport(RendererViewportEdit {
+                document,
+                target: editor.target,
+                revision: editor.revision,
+                sequence: 1,
+                previous: None,
+                action: RendererViewportEditAction::Cut { reply },
+            })
+            .await?;
+        assert_eq!(result.applied, applied);
+        assert_eq!(result.editor.unwrap().text, expected);
+        assert_eq!(text.await.ok().flatten().as_deref(), applied.then_some("B"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_clipboard_events_own_cancelled_writes_and_leave_default_edits_alone() -> Result<()>
 {
-    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
     let browser =
         Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
     let mut page = browser
@@ -2968,14 +3003,11 @@ async fn viewport_clipboard_events_own_cancelled_writes_and_leave_default_edits_
     let state = page.viewport_editor_state().await?;
     assert_eq!(state.document, document);
     assert!(state.sequence >= first.sequence);
-    let editor = state.editor.context("focused input")?;
-    let edit = |sequence, action| RendererViewportEdit {
+    let request = |sequence, action| RendererViewportClipboard {
         document,
-        target: editor.target,
-        revision: editor.revision,
-        sequence,
-        previous: None,
         action,
+        sequence: Some(sequence),
+        shortcut: None,
     };
     // A read-only selection query must not run a clipboard handler.
     assert_eq!(
@@ -2987,13 +3019,14 @@ async fn viewport_clipboard_events_own_cancelled_writes_and_leave_default_edits_
         page.copy_viewport_selection(document).await?.as_deref(),
         expected
     );
-    let (reply, text) = tokio::sync::oneshot::channel();
     let result = page
-        .edit_viewport(edit(1, RendererViewportEditAction::Cut { reply }))
+        .dispatch_viewport_clipboard(request(1, Clipboard::Cut))
         .await?;
-    assert!(result.last_frame_sequence >= state.sequence);
-    assert_eq!(text.await?.as_deref(), expected);
-    assert_eq!(result.editor.unwrap().text, "native");
+    assert_eq!(result.sequence, Some(1));
+    assert_eq!(result.state.document, document);
+    assert!(result.state.sequence >= state.sequence);
+    assert!(matches!(result.result, ClipboardResult::Write(text) if text.as_deref() == expected));
+    assert_eq!(result.state.editor.unwrap().text, "native");
     assert_eq!(
         page.evaluate_runtime_expression_async(
             "DataTransfer.prototype.getData.call(saved, 'text/plain')"
@@ -3003,25 +3036,24 @@ async fn viewport_clipboard_events_own_cancelled_writes_and_leave_default_edits_
     );
 
     let result = page
-        .edit_viewport(edit(
-            2,
-            RendererViewportEditAction::Paste {
-                text: "read-only".into(),
-            },
-        ))
+        .dispatch_viewport_clipboard(request(2, Clipboard::Paste(Some("read-only".into()))))
         .await?;
-    assert_eq!(result.editor.unwrap().text, "native");
+    assert_eq!(result.sequence, Some(2));
+    assert!(matches!(result.result, ClipboardResult::Paste(false)));
+    assert_eq!(result.state.editor.unwrap().text, "native");
     // setData without preventDefault must not override the browser selection.
     assert_eq!(
         page.copy_viewport_selection(document).await?.as_deref(),
         Some("native")
     );
-    let (reply, text) = tokio::sync::oneshot::channel();
     let result = page
-        .edit_viewport(edit(3, RendererViewportEditAction::Cut { reply }))
+        .dispatch_viewport_clipboard(request(3, Clipboard::Cut))
         .await?;
-    assert_eq!(text.await?.as_deref(), Some("native"));
-    assert_eq!(result.editor.unwrap().text, "");
+    assert_eq!(result.sequence, Some(3));
+    assert!(
+        matches!(result.result, ClipboardResult::Write(text) if text.as_deref() == Some("native"))
+    );
+    assert_eq!(result.state.editor.unwrap().text, "");
     assert_eq!(
         page.evaluate_runtime_expression_async("events.join(',')")
             .await?["value"],
@@ -3105,7 +3137,10 @@ async fn viewport_ime_undo_groups_preedit_and_preserves_redo_on_cancel() -> Resu
     step(&mut page, 4, "A😀B").await?;
     step(&mut page, 12, "AかなB").await?;
     edit(&mut page, compose("x")).await?;
-    edit(&mut page, Action::Paste { text: "!".into() }).await?;
+    assert!(
+        page.paste_viewport_text(document, Some("!".into()), None)
+            .await?
+    );
     step(&mut page, 2, "AかなB").await?;
     step(&mut page, 10, "Aかな!B").await?;
     Ok(())
