@@ -41,6 +41,8 @@ struct AudioParamPrototypeDeclaration {
     automation_rate: (),
     #[webapi(method, length = 2, callback = linear_ramp_to_value_at_time)]
     linear_ramp_to_value_at_time: (),
+    #[webapi(method, length = 2, callback = exponential_ramp_to_value_at_time)]
+    exponential_ramp_to_value_at_time: (),
     #[webapi(method, length = 1, callback = cancel_scheduled_values)]
     cancel_scheduled_values: (),
     #[webapi(method, length = 1, callback = cancel_and_hold_at_time)]
@@ -219,6 +221,9 @@ fn read_events<'s>(
                 1 => AutomationKind::LinearRamp {
                     initial_value: read_event_number(scope, event, 3),
                 },
+                2 => AutomationKind::ExponentialRamp {
+                    initial_value: read_event_number(scope, event, 3),
+                },
                 _ => unreachable!("AudioParam automation event kind"),
             };
             events.push(AutomationEvent {
@@ -345,6 +350,45 @@ fn linear_ramp_to_value_at_time<'s>(
 }
 
 #[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioParam.exponentialRampToValueAtTime")]
+struct ExponentialRampArgs {
+    #[webidl(required, converter = "float")]
+    value: f32,
+    #[webidl(required, converter = "double")]
+    end_time: f64,
+}
+
+fn exponential_ramp_to_value_at_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some(parsed) = webidl::parse_args::<ExponentialRampArgs>(scope, &args) else {
+        return;
+    };
+    if parsed.end_time < 0.0 {
+        throw_range_error(scope, "AudioParam end time must not be negative.");
+        return;
+    }
+    if parsed.value == 0.0 {
+        throw_range_error(scope, "An exponential ramp must end at a nonzero value.");
+        return;
+    }
+    let param = args.this();
+    let initial_value = web_audio_number_slot(scope, param, VALUE).expect("AudioParam value");
+    schedule_event(
+        scope,
+        param,
+        AutomationEvent {
+            time: parsed.end_time,
+            value: parsed.value,
+            kind: AutomationKind::ExponentialRamp { initial_value },
+        },
+    );
+    rv.set(param.into());
+}
+
+#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "AudioParam")]
 struct CancelTimeArgs {
     #[webidl(required, converter = "double")]
@@ -439,6 +483,7 @@ fn store_event<'s>(
     let (kind, detail) = match event.kind {
         AutomationKind::SetValue => (0, 0.0),
         AutomationKind::LinearRamp { initial_value } => (1, initial_value),
+        AutomationKind::ExponentialRamp { initial_value } => (2, initial_value),
     };
     v8::Array::new_with_elements(
         scope,

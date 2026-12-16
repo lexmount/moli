@@ -10,12 +10,14 @@ pub struct AutomationEvent {
 pub enum AutomationKind {
     SetValue,
     LinearRamp { initial_value: f64 },
+    ExponentialRamp { initial_value: f64 },
 }
 
 #[derive(Clone, Copy)]
 enum Curve {
     Constant(f64),
     Linear { from: f64, to: f64, end: f64 },
+    Exponential { from: f64, to: f64, end: f64 },
 }
 
 #[derive(Clone, Copy)]
@@ -28,6 +30,13 @@ impl Segment {
     fn value_at(self, frame: f64) -> f64 {
         let elapsed = frame - self.start;
         match self.curve {
+            Curve::Exponential { from, to, end } => {
+                if from == 0.0 || from.is_sign_negative() != to.is_sign_negative() {
+                    from
+                } else {
+                    from * (to / from).powf(elapsed / (end - self.start))
+                }
+            }
             Curve::Constant(value) => value,
             Curve::Linear { from, to, end } => from + (to - from) * (elapsed / (end - self.start)),
         }
@@ -57,7 +66,9 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
         let frame = event.time * rate;
         let value = f64::from(event.value);
         if frame > current.start {
-            if let AutomationKind::LinearRamp { initial_value } = event.kind {
+            if let AutomationKind::LinearRamp { initial_value }
+            | AutomationKind::ExponentialRamp { initial_value } = event.kind
+            {
                 // A ramp without a predecessor starts with the value at
                 // scheduling time. Each offline timeline begins at time zero.
                 let from = if index == 0 {
@@ -65,10 +76,18 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
                 } else {
                     current.value_at(current.start)
                 };
-                current.curve = Curve::Linear {
-                    from,
-                    to: value,
-                    end: frame,
+                current.curve = if matches!(event.kind, AutomationKind::ExponentialRamp { .. }) {
+                    Curve::Exponential {
+                        from,
+                        to: value,
+                        end: frame,
+                    }
+                } else {
+                    Curve::Linear {
+                        from,
+                        to: value,
+                        end: frame,
+                    }
                 };
             }
             segments.push(current);
@@ -87,7 +106,7 @@ pub fn cancel_and_hold(value: f32, events: &mut Vec<AutomationEvent>, time: f64)
     let keep = events.partition_point(|event| event.time <= time);
     let hold = events.get(keep).and_then(|next| match next.kind {
         AutomationKind::SetValue => None,
-        kind @ AutomationKind::LinearRamp { .. } => {
+        kind @ (AutomationKind::LinearRamp { .. } | AutomationKind::ExponentialRamp { .. }) => {
             let original = automation_segments(value, events, 1.0);
             let held_value = original
                 .iter()
@@ -189,6 +208,51 @@ impl Param {
 
     pub(super) fn current_value(&self) -> f32 {
         self.current_value
+    }
+}
+
+#[cfg(test)]
+mod exponential_tests {
+    use super::*;
+
+    fn ramp(initial_value: f64, value: f32) -> AutomationEvent {
+        AutomationEvent {
+            time: 4.0,
+            value,
+            kind: AutomationKind::ExponentialRamp { initial_value },
+        }
+    }
+
+    #[test]
+    fn exponential_ramps_sample_geometrically_unless_zero_or_crossing_signs() {
+        for (start, end, samples) in [
+            (1., 16., [1., 2., 4., 8., 16.]),
+            (-1., -16., [-1., -2., -4., -8., -16.]),
+            (0., 4., [0., 0., 0., 0., 4.]),
+            (-1., 4., [-1., -1., -1., -1., 4.]),
+        ] {
+            let mut parameter =
+                Param::with_automation(0., vec![ramp(start, end)], 1., -100.0..=100.0, false);
+            assert_eq!(std::array::from_fn(|i| parameter.at(i)), samples);
+        }
+    }
+
+    #[test]
+    fn holding_an_exponential_ramp_keeps_the_original_prefix() {
+        let mut events = vec![
+            AutomationEvent {
+                time: 0.,
+                value: 1.,
+                kind: AutomationKind::SetValue,
+            },
+            ramp(3., 16.),
+        ];
+        cancel_and_hold(3., &mut events, 2.);
+        let mut parameter = Param::with_automation(3., events, 1., -100.0..=100.0, false);
+        assert_eq!(
+            std::array::from_fn(|i| parameter.at(i)),
+            [1., 2., 4., 4., 4.]
+        );
     }
 }
 
