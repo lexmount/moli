@@ -23,7 +23,6 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiTemplateValue};
 #[cfg(feature = "ace-protocol")]
 pub(crate) mod ace_page_task;
 mod activation;
-#[cfg(feature = "molio")]
 pub(crate) use activation::replace_contenteditable_selection_after_beforeinput;
 mod anchors;
 mod animations;
@@ -115,7 +114,9 @@ pub(crate) use forms::{
     control_has_datalist_ancestor, form_associated_form_owner, form_control_elements,
     form_data_control_elements, is_valid_submit_button, submit_form_with_submit_event,
 };
-pub(in crate::native_bridge) use forms::{form_named_control_matches, form_named_image_matches};
+pub(in crate::native_bridge) use forms::{
+    form_named_control_matches, form_named_image_matches, insert_text_by_command,
+};
 #[cfg(test)]
 pub(crate) use styles::iframe_width_attribute_viewport_width;
 #[cfg(feature = "devtools")]

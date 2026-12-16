@@ -112,6 +112,32 @@ fn set_range_text_validates_range_before_clamping_offsets() {
     assert_eq!(result, "[]");
 }
 #[test]
+fn scripted_insert_text_sends_input_without_beforeinput() {
+    let mut vm = new_storage_html_test_vm(
+        "https://scripted-insert-text-sends-input-without-beforeinput.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const tag of ['input', 'textarea', 'div']) {
+            const field = document.createElement(tag);
+            if (tag === 'div') field.contentEditable = 'true';
+            document.body.append(field);
+            const events = [];
+            field.addEventListener('beforeinput', event => { events.push('beforeinput'); event.preventDefault(); });
+            field.addEventListener('input', event => events.push(event.inputType + ':' + event.data));
+            field.focus();
+            if (tag === 'div') getSelection().collapse(field, 0);
+            if (!document.execCommand('insertText', false, 'x')) return false;
+            if ((tag === 'div' ? field.textContent : field.value) !== 'x' || events.join() !== 'insertText:x') return false;
+            field.remove();
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn set_range_text_preserve_mode_adjusts_selection_by_replacement_delta() {
     let mut vm = new_storage_test_vm("https://forms-selection-set-range-text.test/");
 

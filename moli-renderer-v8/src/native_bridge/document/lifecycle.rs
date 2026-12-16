@@ -9,9 +9,8 @@ use super::{
 use crate::native_bridge::element::{
     TextEditInputType, construct_input_event, contenteditable_editing_host, dispatch_public_event,
     form_control_is_effectively_disabled, is_text_control,
-    queue_text_control_selection_change_event, replace_contenteditable_selection,
-    replace_text_control_selection, replace_text_control_selection_for_insert_html,
-    text_control_value,
+    queue_text_control_selection_change_event, replace_contenteditable_selection_after_beforeinput,
+    replace_text_control_selection_for_insert_html, text_control_value,
 };
 use crate::{
     custom_elements,
@@ -524,18 +523,25 @@ fn exec_command_insert_text(
         return false;
     };
     if is_text_control(unsafe { &*runtime_ptr }, active) {
-        return replace_text_control_selection(
+        return crate::native_bridge::element::insert_text_by_command(
             scope,
             runtime_ptr,
             active,
             replacement,
-            TextEditInputType::InsertText,
         );
     }
     let Some(editing_host) = contenteditable_editing_host(unsafe { &*runtime_ptr }, active) else {
         return false;
     };
-    replace_contenteditable_selection(
+    let Some(context) = crate::native_bridge::node_owner_document_relevant_context(
+        scope,
+        runtime_ptr,
+        editing_host,
+    ) else {
+        return false;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    replace_contenteditable_selection_after_beforeinput(
         scope,
         runtime_ptr,
         editing_host,

@@ -26,3 +26,5 @@ pub(crate) use value::{is_text_control, text_control_value};
 pub(in crate::native_bridge) use value::{
     textarea_value_getter_function, textarea_value_setter_function,
 };
+
+pub(in crate::native_bridge) use selection::insert_text_by_command;

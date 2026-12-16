@@ -50,6 +50,8 @@ pub(in crate::native_bridge::element) use submission::dispatch_form_reset_event;
 mod text_control;
 mod validation;
 
+pub(in crate::native_bridge) use text_control::insert_text_by_command;
+
 pub(in crate::native_bridge::element) fn form_dom_string_property_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,

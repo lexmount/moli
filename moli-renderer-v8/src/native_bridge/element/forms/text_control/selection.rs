@@ -165,7 +165,22 @@ pub(crate) fn replace_text_control_selection_for_insert_html(
     )
 }
 
-#[cfg(feature = "devtools")]
+pub(in crate::native_bridge) fn insert_text_by_command(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    replacement: &str,
+) -> bool {
+    replace_text_control_selection_after_beforeinput(
+        scope,
+        runtime_ptr,
+        handle,
+        replacement,
+        TextEditInputType::InsertText,
+        None,
+    )
+}
+
 pub(crate) fn replace_text_control_selection_after_beforeinput(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
