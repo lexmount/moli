@@ -82,6 +82,8 @@ impl PageScriptHost {
         }
         let position = history.position();
         self.rebase_pending_history_traversals(&removed);
+        // Only lightweight popups share this host with their opener. A CDP
+        // popup Page has its own host and publishes through its main history.
         if binding.popup.is_none() {
             // Pruning only changes the joint timeline. No surviving root URL
             // needs to be rewritten, even when the current step is removed.
@@ -181,7 +183,7 @@ impl PageScriptHost {
         self.retire_image_state_for_document(document_handle);
         self.cancel_pending_media_loads_for_document(document_handle);
         self.cancel_pending_text_track_loads_for_document(document_handle);
-        self.drop_child_browsing_context_subtree(document_handle);
+        self.detach_child_contexts_for_retired_document(document_handle);
         self.cancel_child_document_script_work_for_owner(handle, retired_owner);
         self.retire_child_frame_realm_materialization_request(handle, retired_owner);
         self.note_style_subtree_context_change(document_handle);
@@ -217,7 +219,7 @@ impl PageScriptHost {
         self.retire_image_state_for_document(document_handle);
         self.cancel_pending_media_loads_for_document(document_handle);
         self.cancel_pending_text_track_loads_for_document(document_handle);
-        self.drop_child_browsing_context_subtree(document_handle);
+        self.detach_child_contexts_for_retired_document(document_handle);
         self.cancel_child_classic_document_script_work(handle);
         self.note_style_subtree_context_change(document_handle);
         self.dom_host_mut()
@@ -239,12 +241,12 @@ impl PageScriptHost {
     ) -> Option<FrameDocumentClassicScriptSchedulerWork> {
         // Reinsertion from an abort/navigateerror handler creates a new Window.
         // Finish only the retiring context before installing its successor.
-        if self
+        if let Some(history) = self
             .child_browsing_contexts
             .get(&handle)
-            .is_some_and(|entry| entry.retirement.is_some())
+            .and_then(|entry| entry.retirement)
         {
-            self.drop_child_browsing_context_handles(vec![handle]);
+            self.drop_child_browsing_context_handles(&[handle], history);
         }
         match self.child_browsing_context_bootstrap_for_handle(handle) {
             Some(attribute_bootstrap) => {
@@ -751,10 +753,12 @@ impl PageScriptHost {
         had_handles
     }
 
-    pub(crate) fn drop_child_browsing_context_subtree(&mut self, root: DomHandle) {
+    fn detach_child_contexts_for_retired_document(&mut self, document: DomHandle) {
         let mut handles = Vec::new();
-        self.collect_child_browsing_context_host_handles(root, &mut handles);
-        self.drop_child_browsing_context_handles(handles);
+        self.collect_child_browsing_context_host_handles(document, &mut handles);
+        // Navigation preserves these steps. On DOM removal the parent already
+        // owns pruning the entire subtree, including detached descendants.
+        self.drop_child_browsing_context_handles(&handles, ChildHistoryRetirement::Preserve);
     }
 
     /// Removing a frame owner from the DOM destroys its nested history.
@@ -810,7 +814,7 @@ impl PageScriptHost {
                     if history == ChildHistoryRetirement::Discard {
                         entry.retirement = Some(history);
                     }
-                    host.drop_child_browsing_context_handles(vec![handle]);
+                    host.drop_child_browsing_context_handles(&[handle], history);
                     continue;
                 }
                 entry.retirement = Some(history);
@@ -852,7 +856,7 @@ impl PageScriptHost {
             }
             let host = unsafe { &mut *host_ptr };
             if host.child_window_retirement_is_current(&retirement) {
-                host.drop_child_browsing_context_handles(vec![retirement.handle]);
+                host.drop_child_browsing_context_handles(&[retirement.handle], history);
             }
         }
     }
@@ -879,8 +883,15 @@ impl PageScriptHost {
         self.unregister_service_worker_child_client(handle);
     }
 
-    fn drop_child_browsing_context_handles(&mut self, handles: Vec<DomHandle>) {
-        for handle in handles {
+    /// Callers must specify how to retire unmarked frames. Use `Discard` for
+    /// DOM removal and `Preserve` for descendants of a retiring Document.
+    /// A mark recorded before author callbacks takes precedence on reentry.
+    fn drop_child_browsing_context_handles(
+        &mut self,
+        handles: &[DomHandle],
+        history: ChildHistoryRetirement,
+    ) {
+        for &handle in handles {
             let document_handle_before_drop = self.child_browsing_context_document_handle(handle);
             let frame_id = self
                 .child_browsing_contexts
@@ -893,10 +904,8 @@ impl PageScriptHost {
             }
             self.prepare_child_window_retirement(handle);
             self.clear_child_parser_classic_runner_for_current_document(handle);
-            // Unmarked descendants here are retiring with their Document.
-            // An explicit DOM removal already prunes the entire history subtree.
             let removed = self
-                .remove_child_browsing_context_entry(handle, ChildHistoryRetirement::Preserve)
+                .remove_child_browsing_context_entry(handle, history)
                 .is_some();
             // Publish the parent removal before retiring its document can
             // recursively remove nested Frames. The core can then revoke and
