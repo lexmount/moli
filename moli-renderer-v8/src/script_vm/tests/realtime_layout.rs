@@ -15,7 +15,7 @@ fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
 }
 
 #[test]
-fn closed_details_remove_chart_boxes_and_hit_targets_when_switching_summaries() {
+fn closed_details_keep_charts_measurable_but_hide_them_when_switching_summaries() {
     let mut vm = realtime_vm(
         r#"<!doctype html>
         <style>
@@ -40,6 +40,7 @@ fn closed_details_remove_chart_boxes_and_hit_targets_when_switching_summaries() 
           const [live, saved] = document.querySelectorAll('img');
           const read = () => [
             live.getClientRects().length, saved.getClientRects().length,
+            +live.checkVisibility(), +saved.checkVisibility(),
             b.getBoundingClientRect().top, document.getElementById('after').offsetTop,
             document.elementFromPoint(10, 60).id
           ].join('/');
@@ -55,7 +56,7 @@ fn closed_details_remove_chart_boxes_and_hit_targets_when_switching_summaries() 
         .unwrap();
     assert_eq!(
         result,
-        "1/0/100/120/live,0/1/20/120/saved,0/0/20/40/after,1/0/100/120/live"
+        "1/1/1/0/100/120/live,1/1/0/1/20/120/saved,1/1/0/0/20/40/after,1/1/1/0/100/120/live"
     );
 }
 
@@ -73,7 +74,7 @@ fn closed_details_follow_the_first_direct_summary_after_mutations() {
           const details = document.querySelector('details');
           const [nested, first, second] = details.querySelectorAll('summary');
           const read = () => [nested, first, first.firstElementChild, second]
-            .map(e => e.getClientRects().length > 0 ? 1 : 0).join('');
+            .map(e => e.checkVisibility() ? 1 : 0).join('');
           const initial = read();
           details.insertBefore(second, first);
           const moved = read();

@@ -105,12 +105,12 @@ pub use snapshot::{
 };
 pub use source::{
     ChildBoxPolicy, InlineSvgConsumers, InlineSvgEmbeddedLayout, InlineSvgImageLookup,
-    InlineSvgReuse, InlineSvgSolveOptions, LayoutCssImageState, LayoutElementCategory,
-    LayoutElementMetadata, LayoutElementSemantics, LayoutElementStyleUpdate, LayoutFormControlData,
-    LayoutFormControlKind, LayoutHyperlink, LayoutImageContent, LayoutImageFallback,
-    LayoutImageResource, LayoutInputControlKind, LayoutListData, LayoutListRole,
-    LayoutListboxScope, LayoutNamespace, LayoutPseudo, LayoutReplacedKind, LayoutSource,
-    LayoutSourceKind, LayoutSourceUpdate, LayoutSourceUpdates, LayoutStyleResolver,
+    InlineSvgReuse, InlineSvgSolveOptions, LayoutCssImageState, LayoutDetailsSlots,
+    LayoutElementCategory, LayoutElementMetadata, LayoutElementSemantics, LayoutElementStyleUpdate,
+    LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink, LayoutImageContent,
+    LayoutImageFallback, LayoutImageResource, LayoutInputControlKind, LayoutListData,
+    LayoutListRole, LayoutListboxScope, LayoutNamespace, LayoutPseudo, LayoutReplacedKind,
+    LayoutSource, LayoutSourceKind, LayoutSourceUpdate, LayoutSourceUpdates, LayoutStyleResolver,
     LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
     ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, SvgDomMetrics, SvgIdLookup,
     SvgLayoutLookup, SvgLayoutResult, SvgLayoutUpdate, SvgReferenceDependencies,

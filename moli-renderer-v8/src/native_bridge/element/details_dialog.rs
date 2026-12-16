@@ -2,7 +2,7 @@ use dom::ElementState as StyloElementState;
 
 use crate::{
     document_runtime::DomHandle,
-    dom_presentation::is_hidden_details_child,
+    dom_presentation::is_details_content_child,
     page_task_queue::{
         RendererPageElementToggleEventKind, RendererPageElementToggleEventState,
         RendererPageUserInteractionEventKind,
@@ -110,13 +110,31 @@ pub(super) fn main_summary_child(
     runtime.dom_host().dom().main_summary_child(details)
 }
 
-pub(super) fn node_is_hidden_by_closed_details(
-    runtime: &PageScriptHost,
+pub(super) fn details_child_participates(
+    scope: &mut super::StyleObservation<'_>,
+    details: DomHandle,
+    child: DomHandle,
+) -> bool {
+    let host = scope.runtime().dom_host();
+    if !is_details_content_child(host, details, child) {
+        return true;
+    }
+    let Some(content) = scope
+        .read(details)
+        .pseudo_computed_values("details-content")
+    else {
+        return host.has_attribute(details, "open");
+    };
+    !content.clone_display().is_none() && !crate::style_engine::hides_contents(&content)
+}
+
+pub(super) fn node_is_hidden_by_details(
+    scope: &mut super::StyleObservation<'_>,
     handle: DomHandle,
 ) -> bool {
     let mut branch = handle;
-    while let Some(parent) = runtime.dom_host().parent_node(branch) {
-        if is_hidden_details_child(runtime.dom_host(), parent, branch) {
+    while let Some(parent) = scope.runtime().dom_host().parent_node(branch) {
+        if !details_child_participates(scope, parent, branch) {
             return true;
         }
         branch = parent;
@@ -131,7 +149,9 @@ pub(super) fn closed_details_ancestors_to_reveal(
     let mut ancestors = Vec::new();
     let mut branch = target;
     while let Some(parent) = details_reveal_flat_tree_parent(runtime, branch) {
-        if is_hidden_details_child(runtime.dom_host(), parent, branch) {
+        if is_details_content_child(runtime.dom_host(), parent, branch)
+            && !runtime.dom_host().has_attribute(parent, "open")
+        {
             ancestors.push(parent);
         }
         branch = parent;

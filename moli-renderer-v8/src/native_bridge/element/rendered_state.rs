@@ -167,7 +167,7 @@ impl ElementRenderedState {
             has_content_visibility_lock: false,
             has_zero_opacity: false,
         };
-        if super::details_dialog::node_is_hidden_by_closed_details(runtime, handle) {
+        if super::details_dialog::node_is_hidden_by_details(scope, handle) {
             state.box_state = ElementBoxState::NoBox;
             state.has_content_visibility_lock = true;
             return state;
@@ -254,7 +254,7 @@ pub(super) fn rendered_child_participates_in_flat_tree(
     child: DomHandle,
 ) -> bool {
     let runtime = scope.runtime();
-    if crate::dom_presentation::is_hidden_details_child(runtime.dom_host(), parent, child) {
+    if !super::details_dialog::details_child_participates(scope, parent, child) {
         return false;
     }
     runtime
