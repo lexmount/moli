@@ -14,6 +14,84 @@ fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
 }
 
 #[test]
+fn subgrid_shares_content_rows_and_the_remaining_space_across_columns() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+            body { margin: 0 }
+            main { display: grid; width: 360px; height: 240px; row-gap: 5px;
+                   grid-template: auto auto minmax(0, 1fr) / repeat(3, 1fr) }
+            section { display: grid; grid-row: 1 / 4; grid-template-rows: subgrid }
+            b { align-self: end; height: 40px }
+        </style>
+        <main>
+          <section><i style="height:12px"></i><b></b><div style="min-height:60px"></div></section>
+          <section><i style="height:20px"></i><b style="height:50px"></b><div></div></section>
+          <section><i></i><b></b><div style="min-height:90px"></div></section>
+        </main>"#,
+    );
+    let measure = r#"JSON.stringify([
+        getComputedStyle(document.querySelector('main')).gridTemplateRows,
+        ...Array.from(document.querySelectorAll('section'), column => {
+            const value = column.children[1].getBoundingClientRect();
+            const chart = column.children[2].getBoundingClientRect();
+            return [value.top, value.bottom, chart.top, chart.height];
+        })
+    ])"#;
+    assert_eq!(
+        vm.eval(measure).unwrap(),
+        r#"["20px 50px 160px",[35,75,80,160],[25,75,80,160],[35,75,80,160]]"#
+    );
+    // The total height is unchanged, but every column needs the new row boundaries.
+    vm.eval("document.querySelector('i').style.height = '30px'")
+        .unwrap();
+    assert_eq!(
+        vm.eval(measure).unwrap(),
+        r#"["30px 50px 150px",[45,85,90,150],[35,85,90,150],[45,85,90,150]]"#
+    );
+    vm.eval("document.querySelector('main').style.height = '300px'")
+        .unwrap();
+    assert_eq!(
+        vm.eval(measure).unwrap(),
+        r#"["30px 50px 210px",[45,85,90,210],[35,85,90,210],[45,85,90,210]]"#
+    );
+}
+
+#[test]
+fn subgrid_keeps_implicit_row_sizes_and_local_column_edges() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+            body { margin: 0 }
+            main { display: grid; width: 300px; grid-template-columns: repeat(3, 1fr);
+                   gap: 5px 12px }
+            section { display: grid; grid-row: span 2; grid-template-rows: subgrid }
+            aside { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid }
+        </style>
+        <main>
+          <section><i style="height:35px"></i><b></b></section>
+          <section><i></i><b style="height:25px"></b></section>
+          <aside style="column-gap:0"><i></i><i></i><i></i></aside>
+          <aside style="padding:6px;border:2px solid"><i></i><i></i><i></i></aside>
+        </main>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+            const grid = getComputedStyle(document.querySelector('main'));
+            return JSON.stringify([grid.gridTemplateColumns, grid.gridTemplateRows,
+                ...Array.from(document.querySelectorAll('aside > i'), item => {
+                    const rect = item.getBoundingClientRect();
+                    return [rect.left, rect.width];
+                })]);
+        })()"#
+        )
+        .unwrap(),
+        r#"["92px 92px 92px","35px 25px 0px 16px",[0,98],[98,104],[202,98],[8,84],[104,92],[208,84]]"#
+    );
+}
+
+#[test]
 fn native_controls_scale_fixed_metrics_with_effective_css_zoom() {
     use moli_layout::{PaintFragment, PaintShape, PaintViewport};
 
