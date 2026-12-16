@@ -6997,6 +6997,49 @@ fn exec_command_strikethrough_keeps_unselected_semantic_runs() {
 }
 
 #[test]
+fn exec_command_strikethrough_keeps_both_tags_across_runs() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-strike-runs.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  for (const css of ["true", "false"]) {
+    document.execCommand("styleWithCSS", false, css);
+    for (const [left, right] of [["strike", "s"], ["s", "strike"], ["strike", "strike"]]) {
+      for (const backward of [false, true]) {
+        const original = `<${left}>foo</${left}><${right}>bar</${right}>`;
+        const expected = `<${left}>fo</${left}>ob<${right}>ar</${right}>`;
+        box.innerHTML = original;
+        const first = box.firstChild;
+        const start = first.firstChild, end = box.lastChild.firstChild;
+        if (backward) selection.setBaseAndExtent(end, 1, start, 2);
+        else selection.setBaseAndExtent(start, 2, end, 1);
+        const range = selection.getRangeAt(0);
+        if (!document.execCommand("strikeThrough") || box.innerHTML !== expected ||
+            box.firstChild !== first || selection.getRangeAt(0) !== range ||
+            selection.direction !== (backward ? "backward" : "forward") ||
+            selection.toString() !== "ob" || document.queryCommandState("strikeThrough"))
+          return [css, original, "remove", box.innerHTML, selection.toString()].join("|");
+        if (!document.execCommand("undo") || box.innerHTML !== original ||
+            !document.execCommand("redo") || box.innerHTML !== expected || selection.toString() !== "ob")
+          return [css, original, "history", box.innerHTML, selection.toString()].join("|");
+      }
+    }
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("strikeThrough should only clear the selected parts of adjacent runs");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_inline_values_notify_selected_content_without_mutations() {
     let mut vm = new_parsed_test_vm(
         "https://inline-value-input.test/",
