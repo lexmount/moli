@@ -296,10 +296,7 @@ pub(crate) fn copy_or_cut_viewport_selection(
                     .then(|| selected_viewport_text(scope, host))
                     .flatten();
             }
-            CopySource::Document(frame) => {
-                runtime.input_document_for_owner(frame)?;
-                return document_selection_text(scope);
-            }
+            CopySource::Document(frame) => (frame, None),
             CopySource::Control(frame, control) => (frame, Some(control)),
         };
         let document = runtime.input_document_for_owner(frame)?;
