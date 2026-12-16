@@ -1389,7 +1389,7 @@ fn wpt_fixture_content_type(path: &StdPath, fixture_path: &str) -> Option<&'stat
         Some("css") => Some("text/css; charset=utf-8"),
         Some("htm") => Some("text/html; charset=utf-8"),
         Some("html") => Some("text/html; charset=utf-8"),
-        Some("js") => Some("application/javascript"),
+        Some("js" | "mjs") => Some("application/javascript"),
         Some("json") => Some("application/json"),
         Some("txt") => Some("text/plain; charset=utf-8"),
         Some("xml") => Some("application/xml"),
@@ -3620,6 +3620,11 @@ mod tests {
 
     #[test]
     fn wpt_fixture_content_type_accepts_text_fixture_types() {
+        let module = "upstream/navigation-api/ordering-and-transition/resources/helpers.mjs";
+        assert_eq!(
+            wpt_fixture_content_type(StdPath::new(module), module),
+            Some("application/javascript")
+        );
         assert_eq!(
             wpt_fixture_content_type(
                 StdPath::new("upstream/url/basic.window.js"),
