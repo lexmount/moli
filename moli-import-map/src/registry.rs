@@ -18,6 +18,24 @@ impl ImportMapRegistryState {
         Ok(())
     }
 
+    /// Merge a single freshly allocated URL using the same rules as an import
+    /// map. The caller can release the URL when an earlier mapping wins.
+    pub fn register_inline_module(&mut self, specifier: &str, url: &str, base_url: &Url) -> bool {
+        let source = serde_json::json!({"imports": { (specifier): url }});
+        if self
+            .register_import_map(&source.to_string(), base_url)
+            .is_err()
+        {
+            return false;
+        }
+        // Resolving here would incorrectly add the declaration to the set of
+        // already resolved modules, preventing later scoped mappings.
+        let (key, _) = normalize_module_specifier(specifier, base_url);
+        self.import_map.inner.imports().entries().any(|entry| {
+            entry.key == key && entry.value.is_some_and(|target| target.as_str() == url)
+        })
+    }
+
     pub fn resolve_module_specifier(
         &mut self,
         specifier: &str,
@@ -50,5 +68,53 @@ impl ImportMapRegistryState {
         if self.resolved_module_keys.insert(record.clone()) {
             self.resolved_module_set.push(record);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_registration_respects_normalized_keys_and_earlier_mappings() {
+        let mut registry = ImportMapRegistryState::default();
+        let base = Url::parse("https://example.test/dir/page.html").unwrap();
+        let first = "blob:https://example.test/first";
+        let second = "blob:https://example.test/second";
+        assert!(registry.register_inline_module("./style", first, &base));
+        assert!(!registry.register_inline_module("/dir/style", second, &base));
+        assert_eq!(
+            registry
+                .resolve_module_specifier("./style", &base)
+                .unwrap()
+                .as_str(),
+            first
+        );
+        registry.reset();
+        assert!(registry.register_inline_module("./style", second, &base));
+    }
+
+    #[test]
+    fn registering_an_inline_module_does_not_freeze_later_scopes() {
+        let mut registry = ImportMapRegistryState::default();
+        let base = Url::parse("https://example.test/dir/page.html").unwrap();
+        let url = "blob:https://example.test/inline";
+        assert!(registry.register_inline_module("theme", url, &base));
+        assert!(registry.resolved_module_set.is_empty());
+        registry
+            .register_import_map(r#"{"scopes":{"./":{"theme":"./scoped.css"}}}"#, &base)
+            .unwrap();
+        assert_eq!(
+            registry.resolve_module_specifier("theme", &base).unwrap(),
+            base.join("scoped.css").unwrap()
+        );
+        let outside = base.join("/outside.html").unwrap();
+        assert_eq!(
+            registry
+                .resolve_module_specifier("theme", &outside)
+                .unwrap()
+                .as_str(),
+            url
+        );
     }
 }
