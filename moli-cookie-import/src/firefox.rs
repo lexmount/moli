@@ -8,12 +8,12 @@ use time::OffsetDateTime;
 
 use crate::{sqlite::SqliteSnapshot, storage::LocalStorage};
 
-pub(crate) fn import_cookies(profile: &Path) -> Result<Vec<StoredCookie>> {
+pub(crate) fn import_cookies(profile: &Path, destination: &Path) -> Result<Vec<StoredCookie>> {
     let source = profile.join("cookies.sqlite");
     if !source.is_file() {
         return Ok(Vec::new());
     }
-    let snapshot = SqliteSnapshot::open(&source, "Firefox cookies")?;
+    let snapshot = SqliteSnapshot::open(&source, destination, "Firefox cookies")?;
     let creation_column =
         if snapshot
             .connection
@@ -97,7 +97,7 @@ pub(crate) fn import_cookies(profile: &Path) -> Result<Vec<StoredCookie>> {
     Ok(cookies)
 }
 
-pub(crate) fn read_local_storage(profile: &Path) -> Result<LocalStorage> {
+pub(crate) fn read_local_storage(profile: &Path, destination: &Path) -> Result<LocalStorage> {
     let root = profile.join("storage/default");
     if !root.is_dir() {
         return Ok(LocalStorage::new());
@@ -107,7 +107,7 @@ pub(crate) fn read_local_storage(profile: &Path) -> Result<LocalStorage> {
     databases.sort();
     let mut origins = LocalStorage::new();
     for source in databases {
-        let snapshot = SqliteSnapshot::open(&source, "Firefox localStorage")?;
+        let snapshot = SqliteSnapshot::open(&source, destination, "Firefox localStorage")?;
         let connection = &snapshot.connection;
         let origin: String = connection
             .query_row("SELECT origin FROM database LIMIT 1", [], |row| row.get(0))
@@ -290,13 +290,13 @@ mod tests {
             assert!(storage_dir.join("data.sqlite-wal").is_file());
         }
 
-        let cookies = import_cookies(&profile)?;
+        let cookies = import_cookies(&profile, temp.path())?;
         assert_eq!(cookies.len(), 1);
         assert_eq!(cookies[0].name, "session");
         assert_eq!(cookies[0].value, "value");
         assert_eq!(cookies[0].same_site, StoredCookieSameSite::Lax);
         assert_eq!(cookies[0].creation_time, None);
-        let mut origins = read_local_storage(&profile)?;
+        let mut origins = read_local_storage(&profile, temp.path())?;
         assert_eq!(origins["https://example.com"].len(), 1);
         assert_eq!(
             origins

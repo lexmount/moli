@@ -630,13 +630,14 @@ impl CdpConnection {
             }
         };
 
+        let pool = self.body_disk_pool(None);
         Ok(tokio::task::spawn_blocking(move || {
             let bytes =
                 fs::read(&artifact_path).map_err(|source| DownloadCommandError::ReadArtifact {
                     path: artifact_path,
                     source,
                 })?;
-            Ok(CapturedBody::from_bytes_spooled(bytes))
+            Ok(CapturedBody::from_bytes_spooled_in(bytes, pool))
         }))
     }
 

@@ -7,6 +7,10 @@ use crate::network_host::controlled_resource::ControlledXhrContext;
 use super::*;
 
 impl WorkerGlobalState {
+    pub(crate) fn disk_pool(&self) -> Option<moli_disk_pool::DiskPool> {
+        self.loader.request_client().disk_pool()
+    }
+
     pub(crate) fn cross_origin_isolated(&self) -> bool {
         self.secure_context && self.policy_context.cross_origin_isolated
     }

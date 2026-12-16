@@ -119,6 +119,19 @@ impl fmt::Display for ImportSummary {
     }
 }
 
+fn snapshot_directory(destination: &Path) -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("moli-import-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder
+        .tempdir_in(destination)
+        .context("failed to create profile import directory")
+}
+
 pub fn import_session_state(request: &ImportRequest<'_>) -> Result<ImportSummary> {
     validate_request(request)?;
     let profile = BrowserProfile::open(request.profile_dir).with_context(|| {
@@ -135,22 +148,29 @@ pub fn import_session_state(request: &ImportRequest<'_>) -> Result<ImportSummary
         if request.includes.contains(ImportIncludes::COOKIES) {
             imported_cookies.extend(chrome::import_cookies(
                 source,
+                request.profile_dir,
                 request
                     .chrome_crypto_key
                     .unwrap_or(&ChromeCryptoKey::System),
             )?);
         }
         if request.includes.contains(ImportIncludes::STORAGE) {
-            storage::merge(&mut imported_storage, chrome::read_local_storage(source)?);
+            storage::merge(
+                &mut imported_storage,
+                chrome::read_local_storage(source, request.profile_dir)?,
+            );
         }
     }
 
     if let Some(source) = request.firefox_profile_dir {
         if request.includes.contains(ImportIncludes::COOKIES) {
-            imported_cookies.extend(firefox::import_cookies(source)?);
+            imported_cookies.extend(firefox::import_cookies(source, request.profile_dir)?);
         }
         if request.includes.contains(ImportIncludes::STORAGE) {
-            storage::merge(&mut imported_storage, firefox::read_local_storage(source)?);
+            storage::merge(
+                &mut imported_storage,
+                firefox::read_local_storage(source, request.profile_dir)?,
+            );
         }
     }
 

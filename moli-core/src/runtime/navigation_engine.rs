@@ -661,12 +661,22 @@ impl NavigationEngine {
     }
 
     pub fn new_with_runtime_config(config: NavigationRuntimeConfig) -> Self {
-        let partition = Arc::new(
-            StoragePartitionState::open(None)
-                .expect("initialize temporary navigation storage partition"),
+        let partition = StoragePartitionState::open(None)
+            .expect("initialize temporary navigation storage partition");
+        Self::new_with_owned_partition(config, partition)
+    }
+
+    /// The standalone engine owns and shuts down its partition.
+    pub fn new_with_owned_partition(
+        config: NavigationRuntimeConfig,
+        partition: StoragePartitionState,
+    ) -> Self {
+        let partition = Arc::new(partition);
+        let resource_runtime = BrowserResourceRuntimeOwner::with_disk_pool(
+            config.fetch_config(),
+            partition.cookie_store(),
+            partition.disk_pool(),
         );
-        let resource_runtime =
-            BrowserResourceRuntimeOwner::new(config.fetch_config(), partition.cookie_store());
         let browser_context_owner =
             RendererBrowserContextRuntime::new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
                 partition.renderer_service_worker_storage(),
@@ -1001,39 +1011,38 @@ impl NavigationEngine {
         &mut self,
         cookie_store: SharedBrowserCookieStore,
     ) -> Result<BrowserResourceRuntime> {
-        let current_runtime = self
+        // A different engine may have replaced our cached binding. Always use
+        // the context's current runtime, including its partition-owned pool.
+        let current = self
             .browser_context_access
             .current_browser_resource_runtime()
             .context("browser context resource owner unavailable")?;
-        if self
-            .resource_runtime
-            .as_ref()
-            .is_none_or(|cached| !cached.shares_state_with(&current_runtime))
+        if !Arc::ptr_eq(&current.cookie_store(), &cookie_store)
+            || !current.matches_fetch_config(&self.fetch_config)
         {
-            // An ambient NavigationEngine cache is not a Document lease. Once
-            // another wrapper replaces the context binding, its next request
-            // must converge on that current runtime instead of reviving a
-            // retired backend merely because the cookie-store Arc matches.
-            self.resource_runtime = Some(current_runtime);
+            return self.replace_resource_runtime(cookie_store, current);
         }
-        let should_rebuild = self.resource_runtime.as_ref().is_none_or(|runtime| {
-            !Arc::ptr_eq(&runtime.cookie_store(), &cookie_store)
-                || !runtime.matches_fetch_config(&self.fetch_config)
-        });
-        if should_rebuild {
-            let registration = BrowserResourceRuntimeOwner::new(&self.fetch_config, cookie_store);
-            let resource_runtime = self
-                .browser_context_access
-                .replace_owned(registration)
-                .context("browser context resource owner unavailable")?;
-            self.resource_runtime = Some(resource_runtime);
-            self.browser_context_access.reap_retired_resource_runtimes();
-        }
-        Ok(self
-            .resource_runtime
-            .as_ref()
-            .expect("resource runtime must exist after ensure")
-            .clone())
+        self.resource_runtime = Some(current.clone());
+        Ok(current)
+    }
+
+    fn replace_resource_runtime(
+        &mut self,
+        cookie_store: SharedBrowserCookieStore,
+        current: BrowserResourceRuntime,
+    ) -> Result<BrowserResourceRuntime> {
+        let pool = current.disk_pool();
+        // Release the lookup handle before reaping retired transports.
+        drop(current);
+        let registration =
+            BrowserResourceRuntimeOwner::with_disk_pool(&self.fetch_config, cookie_store, pool);
+        let runtime = self
+            .browser_context_access
+            .replace_owned(registration)
+            .context("browser context resource owner unavailable")?;
+        self.resource_runtime = Some(runtime.clone());
+        self.browser_context_access.reap_retired_resource_runtimes();
+        Ok(runtime)
     }
 
     fn ensure_resource_request_client(
@@ -1143,15 +1152,11 @@ impl NavigationEngine {
         // CDP updates only user agent, proxy, TLS, or another FetchConfig
         // field, so consulting the current binding here would incorrectly
         // preserve the old backend.
-        let resource_runtime = self
+        let current = self
             .browser_context_access
-            .replace_owned(BrowserResourceRuntimeOwner::new(
-                &self.fetch_config,
-                cookie_store,
-            ))
+            .current_browser_resource_runtime()
             .context("browser context resource owner unavailable")?;
-        self.resource_runtime = Some(resource_runtime.clone());
-        self.browser_context_access.reap_retired_resource_runtimes();
+        let resource_runtime = self.replace_resource_runtime(cookie_store, current)?;
         Ok(
             ResourceRequestClient::from_browser_resource_runtime_with_page_network_policy(
                 resource_runtime,
@@ -2500,6 +2505,15 @@ mod tests {
             .expect("config rebuild should replace the runtime");
 
         assert!(!old_client.shares_resource_runtime_with(&replacement));
+        let pool = old_client.disk_pool().unwrap();
+        let before = pool.diagnostics().disk_footprint_bytes;
+        let _bytes = replacement
+            .disk_pool()
+            .unwrap()
+            .store(b"profile")
+            .unwrap()
+            .unwrap();
+        assert_eq!(pool.diagnostics().disk_footprint_bytes, before + 7);
         assert_eq!(
             replacement.browser_identity().user_agent(),
             "Moli/Rebuilt-Config"

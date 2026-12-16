@@ -117,15 +117,27 @@ struct NetworkBodySourceState {
 }
 
 impl NetworkBodySourceState {
-    fn new(bytes: Vec<u8>) -> Self {
-        use moli_file_api::body_data::{BodyDataWriter, shared_body_disk_pool};
+    fn new(scope: &mut v8::PinScope<'_, '_>, bytes: Vec<u8>) -> Self {
+        use moli_file_api::body_data::BodyDataWriter;
         let body = if bytes.len() <= NETWORK_BODY_SOURCE_MEMORY_LIMIT {
             bytes.into()
         } else {
-            let mut writer =
-                BodyDataWriter::new(NETWORK_BODY_SOURCE_MEMORY_LIMIT, shared_body_disk_pool());
-            // The input is already materialized. Keep it as-is if the shared
-            // pool cannot accept the complete body.
+            let pool = if let Some(worker) = get_worker_state(scope) {
+                worker.borrow().disk_pool()
+            } else {
+                context_host_mut(scope)
+                    .and_then(|host| host.current_main_document_resource_loader())
+                    .and_then(|loader| loader.request_client().disk_pool())
+            };
+            let Some(pool) = pool else {
+                return Self {
+                    body: bytes.into(),
+                    offset: 0,
+                };
+            };
+            let mut writer = BodyDataWriter::new(NETWORK_BODY_SOURCE_MEMORY_LIMIT, Some(pool));
+            // The input is already materialized. Keep it as-is if the
+            // partition pool cannot accept the complete body.
             match writer.try_append(&bytes) {
                 Ok(()) => writer.finish(),
                 Err(_) => bytes.into(),
@@ -710,7 +722,7 @@ pub(in crate::network_host) fn network_body_source_object_from_bytes<'s>(
     owner: Option<v8::Local<'s, v8::Object>>,
     bytes: Vec<u8>,
 ) -> v8::Local<'s, v8::Object> {
-    let id = register_network_body_bytes(bytes);
+    let id = register_network_body_bytes(NetworkBodySourceState::new(scope, bytes));
     let source = RegisteredNetworkBodySourceDeclaration::new(
         BODY_SOURCE_KIND_REGISTRY_BYTES,
         v8::BigInt::new_from_u64(scope, id),
@@ -1819,12 +1831,12 @@ fn inspect_pending_body_source_for_materialization<'s>(
     }
 }
 
-fn register_network_body_bytes(bytes: Vec<u8>) -> NetworkBodySourceId {
+fn register_network_body_bytes(state: NetworkBodySourceState) -> NetworkBodySourceId {
     let id = new_network_body_source_id();
     NETWORK_BODY_SOURCES
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
-        .insert(id, NetworkBodySourceState::new(bytes));
+        .insert(id, state);
     id
 }
 

@@ -5082,6 +5082,7 @@ dependencies = [
  "moli-browser-profile",
  "moli-cookie-db",
  "moli-cookie-jar",
+ "moli-disk-pool",
  "moli-dom",
  "moli-fetch",
  "moli-file-api",
