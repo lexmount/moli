@@ -20,6 +20,8 @@ use crate::IsolateHandle;
 use crate::Local;
 use crate::PinScope;
 use crate::StackTrace;
+use crate::String;
+use crate::UnboundScript;
 use crate::Value;
 use crate::crdtp::CppVecU8;
 use crate::isolate::RealIsolate;
@@ -81,6 +83,15 @@ unsafe extern "C" {
   );
 
   fn v8_inspector__V8InspectorSession__DELETE(this: *mut RawV8InspectorSession);
+  fn v8_inspector__V8InspectorSession__stop(session: *mut RawV8InspectorSession);
+  fn v8_inspector__V8InspectorSession__resume(
+    session: *mut RawV8InspectorSession,
+    terminate_on_resume: bool,
+  );
+  fn v8_inspector__V8InspectorSession__setSkipAllPauses(
+    session: *mut RawV8InspectorSession,
+    skip: bool,
+  );
   fn v8_inspector__V8InspectorSession__dispatchProtocolMessage(
     session: *mut RawV8InspectorSession,
     message: StringView,
@@ -116,6 +127,18 @@ unsafe extern "C" {
   fn v8_inspector__V8InspectorSession__cancelPauseOnNextStatement(
     session: *mut RawV8InspectorSession,
   );
+  fn v8_inspector__V8InspectorSession__breakProgram(
+    session: *mut RawV8InspectorSession,
+    break_reason: StringView,
+    break_details: StringView,
+  );
+  fn v8_inspector__V8InspectorSession__state(
+    session: *mut RawV8InspectorSession,
+  ) -> *mut CppVecU8;
+  fn v8_inspector__CompileInspectorScript(
+    isolate: *mut RealIsolate,
+    source: *const String,
+  ) -> *const UnboundScript;
   fn v8_inspector__V8InspectorSession__canDispatchMethod(
     method: StringView,
   ) -> bool;
@@ -148,12 +171,24 @@ unsafe extern "C" {
     state: StringView,
     client_trust_level: V8InspectorClientTrustLevel,
   ) -> *mut RawV8InspectorSession;
-  fn v8_inspector__V8Inspector__contextCreated(
+  fn v8_inspector__V8Inspector__contextCreatedWithOrigin(
     this: *mut RawV8Inspector,
     context: *const Context,
     contextGroupId: int,
     humanReadableName: StringView,
+    origin: StringView,
     auxData: StringView,
+  );
+  fn v8_inspector__V8ContextInfo__executionContextId(
+    context: *const Context,
+  ) -> int;
+  fn v8_inspector__V8Inspector__contextById(
+    this: *mut RawV8Inspector,
+    context_id: int,
+  ) -> *const Context;
+  fn v8_inspector__V8Inspector__resetContextGroup(
+    this: *mut RawV8Inspector,
+    contextGroupId: int,
   );
   fn v8_inspector__V8Inspector__contextDestroyed(
     this: *mut RawV8Inspector,
@@ -814,6 +849,14 @@ impl V8InspectorSession {
     }
   }
 
+  pub fn state(&self) -> Vec<u8> {
+    unsafe {
+      CppVecU8::take_from_raw(v8_inspector__V8InspectorSession__state(
+        self.raw.as_ptr(),
+      ))
+    }
+  }
+
   pub fn release_object_group(&self, object_group: StringView) {
     unsafe {
       v8_inspector__V8InspectorSession__releaseObjectGroup(
@@ -923,12 +966,48 @@ impl V8InspectorSession {
     }
   }
 
+  /// Stops this session's debugger agent without resuming other sessions that
+  /// still accept a pause. Inspector objects are released on session drop.
+  pub fn stop(&self) {
+    unsafe { v8_inspector__V8InspectorSession__stop(self.raw.as_ptr()) };
+  }
+
+  /// Resumes paused execution, optionally terminating it as it unwinds.
+  pub fn resume(&self, terminate_on_resume: bool) {
+    unsafe {
+      v8_inspector__V8InspectorSession__resume(
+        self.raw.as_ptr(),
+        terminate_on_resume,
+      );
+    }
+  }
+
+  /// Sets the session's pause policy, including before Debugger is enabled.
+  ///
+  /// This is the native equivalent of `Debugger.setSkipAllPauses`. Subsequent
+  /// protocol commands and session state restoration remain under V8's control.
+  pub fn set_skip_all_pauses(&self, skip: bool) {
+    unsafe {
+      v8_inspector__V8InspectorSession__setSkipAllPauses(self.raw.as_ptr(), skip);
+    }
+  }
+
   /// Cancel a pause previously scheduled by
   /// [`Self::schedule_pause_on_next_statement`] if it hasn't fired yet.
   pub fn cancel_pause_on_next_statement(&self) {
     unsafe {
       v8_inspector__V8InspectorSession__cancelPauseOnNextStatement(
         self.raw.as_ptr(),
+      );
+    }
+  }
+
+  pub fn break_program(&self, reason: StringView, detail: StringView) {
+    unsafe {
+      v8_inspector__V8InspectorSession__breakProgram(
+        self.raw.as_ptr(),
+        reason,
+        detail,
       );
     }
   }
@@ -940,6 +1019,20 @@ impl V8InspectorSession {
         inspectable.raw.into_raw(),
       );
     }
+  }
+}
+
+pub fn compile_inspector_script<'s>(
+  scope: &PinScope<'s, '_>,
+  source: Local<'s, String>,
+) -> Option<Local<'s, UnboundScript>> {
+  unsafe {
+    scope.cast_local(|scope_data| {
+      v8_inspector__CompileInspectorScript(
+        scope_data.get_isolate_ptr(),
+        &*source,
+      )
+    })
   }
 }
 
@@ -1304,18 +1397,51 @@ impl V8Inspector {
     context: Local<Context>,
     context_group_id: i32,
     human_readable_name: StringView,
+    origin: StringView,
     aux_data: StringView,
   ) {
     crate::handle::assert_locals_in_isolate_of(&self.isolate);
     unsafe {
-      v8_inspector__V8Inspector__contextCreated(
+      v8_inspector__V8Inspector__contextCreatedWithOrigin(
         self.raw(),
         &*context,
         context_group_id,
         human_readable_name,
+        origin,
         aux_data,
       );
     }
+  }
+
+  /// Find a context currently reported to this Inspector.
+  ///
+  /// # Safety
+  ///
+  /// The active scope must belong to the isolate that owns this Inspector.
+  pub unsafe fn context_by_id<'s>(
+    &self,
+    _scope: &mut PinScope<'s, '_>,
+    context_id: i32,
+  ) -> Option<Local<'s, Context>> {
+    unsafe {
+      Local::from_raw(v8_inspector__V8Inspector__contextById(
+        self.raw(),
+        context_id,
+      ))
+    }
+  }
+
+  pub fn reset_context_group(&self, context_group_id: i32) {
+    unsafe {
+      v8_inspector__V8Inspector__resetContextGroup(
+        self.raw(),
+        context_group_id,
+      )
+    }
+  }
+
+  pub fn execution_context_id(context: Local<Context>) -> i32 {
+    unsafe { v8_inspector__V8ContextInfo__executionContextId(&*context) }
   }
 
   pub fn context_destroyed(&self, context: Local<Context>) {
