@@ -1414,7 +1414,7 @@ fn break_before_cell(
                 return None;
             }
             let edge = block_edge_boundary(runtime, previous, false, is_editable)?;
-            return trailing_break(dom, edge.container);
+            return trailing_break(dom, edge.container, None);
         }
         if !is_table_row_container(dom.node(parent)?) && !dom.is_html_element_named(parent, "table")
         {
@@ -1484,7 +1484,7 @@ fn empty_line_after_list(
     {
         return None;
     }
-    let start = if let Some(br) = trailing_break(dom, item)
+    let start = if let Some(br) = trailing_break(dom, item, None)
         && is_editable(runtime, br)
         && inert_ancestor(dom, br).is_none()
         && !super::line_break::starts_line(runtime, item, br)
@@ -1926,21 +1926,28 @@ pub(super) fn terminal_break(
         })
 }
 
-fn trailing_break(dom: &DomHost, mut node: DomHandle) -> Option<DomHandle> {
+pub(super) fn trailing_break(
+    dom: &DomHost,
+    block: DomHandle,
+    before: Option<DomHandle>,
+) -> Option<DomHandle> {
+    let last = match before {
+        Some(reference) => dom.previous_sibling(reference),
+        None => dom.dom().last_child(block),
+    };
+    trailing_inline_content(dom, last).filter(|&node| dom.is_html_element_named(node, "br"))
+}
+
+// A separator and the text left at the join can both be inside formatting.
+// Comments and empty text nodes do not separate the caret from either one.
+fn trailing_inline_content(dom: &DomHost, mut last: Option<DomHandle>) -> Option<DomHandle> {
     loop {
-        if dom.is_html_element_named(node, "br") {
+        let node = std::iter::successors(last, |&node| dom.previous_sibling(node))
+            .find(|&node| !is_empty_or_comment(dom, node))?;
+        if !dom.node(node).is_some_and(is_inline_formatting) {
             return Some(node);
         }
-        let child = dom
-            .child_handles(node)
-            .filter(|&child| !is_empty_or_comment(dom, child))
-            .last()?;
-        if !dom.is_html_element_named(child, "br")
-            && !dom.node(child).is_some_and(is_inline_formatting)
-        {
-            return None;
-        }
-        node = child;
+        last = dom.dom().last_child(node);
     }
 }
 
@@ -2220,7 +2227,7 @@ fn join_sibling_blocks(
     let dom = runtime.dom_host();
     if dom.parent_node(left) == Some(parent)
         && dom.next_sibling(left) == Some(right)
-        && let Some(line_break) = trailing_break(dom, left)
+        && let Some(line_break) = trailing_break(dom, left, None)
         && (right_padding.is_none() || !super::line_break::starts_line(runtime, left, line_break))
     {
         remove_joining_break(scope, runtime_ptr, left, line_break, is_editable);
@@ -2248,12 +2255,19 @@ fn remove_joining_break(
 
 fn canonical_caret(runtime: &PageScriptHost, host: DomHandle, caret: Boundary) -> Boundary {
     let dom = runtime.dom_host();
-    let caret = adjacent_child(dom, caret, false)
-        .filter(|&node| {
-            dom.is_html_element_named(node, "br")
-                || dom.node(node).is_some_and(is_inline_formatting)
-        })
-        .and_then(|node| trailing_break(dom, node))
+    let previous = trailing_inline_content(dom, adjacent_child(dom, caret, false));
+    if let Some(container) = previous.filter(|&node| is_text(runtime, node))
+        && let Some(text) = dom
+            .node(container)
+            .and_then(|node| node.character_data_value())
+    {
+        return Boundary {
+            container,
+            offset: text.utf16_units().len() as u32,
+        };
+    }
+    let caret = previous
+        .filter(|&node| dom.is_html_element_named(node, "br"))
         .filter(|&line_break| terminal_break(runtime, host, line_break))
         .and_then(|line_break| boundary_of_node(dom, line_break, false))
         .unwrap_or(caret);

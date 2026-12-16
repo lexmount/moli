@@ -1,4 +1,6 @@
-use super::deletion::{editing_block, is_editing_block_display};
+use super::deletion::{
+    editing_block, is_editing_block_display, prune_empty_boundary, trailing_break,
+};
 use super::inline_style::{
     block_decoration_for_join, create_block_style_wrapper, write_editing_style,
 };
@@ -444,27 +446,25 @@ pub(super) fn join_blocks(
         }
         children.push(child);
     }
-    let previous = if let Some(reference) = reference {
-        dom.dom().previous_sibling(reference)
-    } else {
-        dom.dom().last_child(left)
-    };
-    let trailing_break =
-        previous.filter(|&node| !children.is_empty() && dom.is_html_element_named(node, "br"));
 
     with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        let runtime = unsafe { &mut *runtime_ptr };
-        if let Some(trailing_break) = trailing_break {
-            runtime
-                .remove_child_appending_to_current_reaction_queue(
-                    scope,
-                    runtime_ptr,
-                    left,
-                    trailing_break,
-                )
-                .then_some(())?;
-        }
         if !children.is_empty() {
+            let runtime = unsafe { &mut *runtime_ptr };
+            if let Some(line_break) = trailing_break(runtime.dom_host(), left, reference) {
+                let parent = runtime.dom_host().parent_node(line_break)?;
+                if !is_editable(runtime, parent) {
+                    return None;
+                }
+                runtime
+                    .remove_child_appending_to_current_reaction_queue(
+                        scope,
+                        runtime_ptr,
+                        parent,
+                        line_break,
+                    )
+                    .then_some(())?;
+                prune_empty_boundary(scope, runtime_ptr, left, parent, is_editable);
+            }
             if source_branch.is_some()
                 && matches!(join, BlockJoin::All(BlockStylePolicy::MoveToContent))
             {

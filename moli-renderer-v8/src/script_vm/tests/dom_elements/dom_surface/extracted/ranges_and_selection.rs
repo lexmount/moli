@@ -3633,6 +3633,50 @@ fn exec_command_delete_keeps_live_ranges_and_styles_when_merging_blocks() {
 }
 
 #[test]
+fn exec_command_delete_joins_inline_content_after_a_wrapped_break() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-wrapped-break.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  box.focus();
+  const selection = getSelection();
+  const failures = [];
+  function check(before, after, atStart = false) {
+    box.innerHTML = '<p><span style="color:blue">' + before + '</span></p><span style="color:red">bar</span>';
+    const original = box.innerHTML;
+    const paragraph = box.firstChild, left = paragraph.firstChild, right = box.lastChild;
+    const text = document.createTreeWalker(left, NodeFilter.SHOW_TEXT).nextNode();
+    const kept = new Range();
+    kept.setStart(text, 1);
+    kept.setEnd(text, 3);
+    const expected = '<p><span style="color:blue">' + after + '</span>' + right.outerHTML + '</p>';
+    const incoming = right.firstChild;
+    selection.collapse(incoming, 0);
+    if (!document.execCommand("delete") || box.innerHTML !== expected ||
+        paragraph.firstChild !== left || paragraph.lastChild !== right ||
+        kept.startContainer !== text || kept.toString() !== "oo" ||
+        !selection.isCollapsed || selection.anchorNode !== (atStart ? incoming : text) ||
+        selection.anchorOffset !== (atStart ? 0 : 3) ||
+        document.queryCommandValue("foreColor") !== (atStart ? "rgb(255, 0, 0)" : "rgb(0, 0, 255)") ||
+        !document.execCommand("undo") || box.innerHTML !== original ||
+        !document.execCommand("redo") || box.innerHTML !== expected)
+      failures.push([before, box.innerHTML, selection.anchorOffset]);
+  }
+  check("foo<br>", "foo");
+  check("<b><em>foo<br></em></b>", "<b><em>foo</em></b>");
+  check("foo<b><i><br></i></b>", "foo");
+  check("foo<br><!--keep-->", "foo<!--keep-->");
+  check("foo<br><br>", "foo<br>", true);
+  return JSON.stringify(failures);
+})()
+"#).expect("joining a paragraph with inline text after a wrapped line break");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_delete_limits_block_styles_to_the_original_text_when_joining_inline_content() {
     let mut vm = new_parsed_test_vm(
         "https://delete-inline-suffix.test/",
