@@ -1711,6 +1711,16 @@ impl ResolvedLayoutStyle {
         self.overflow_clips
     }
 
+    /// Keep a collapsed details subtree measurable without letting it
+    /// contribute to the block size, paint or hit testing of the disclosure.
+    pub fn collapse_details_content(&mut self) {
+        let mode = self.writing_mode();
+        let mut size = mode.to_logical(self.numeric().size());
+        size.block_size = taffy::Dimension::length(0.0);
+        self.numeric.set_size(mode.to_physical(size));
+        self.prepare_element_overflow([LayoutOverflowMode::Clip; 2]);
+    }
+
     /// The native listbox scrolls along its block axis by default.
     pub(crate) fn set_listbox_scrollport(&mut self) {
         self.overflow_clips = true;

@@ -519,6 +519,7 @@ pub enum LayoutPseudo {
     Marker,
     Before,
     After,
+    DetailsContent,
 }
 
 impl LayoutPseudo {
@@ -527,6 +528,7 @@ impl LayoutPseudo {
             Self::Marker => "::marker",
             Self::Before => "::before",
             Self::After => "::after",
+            Self::DetailsContent => "::details-content",
         }
     }
 }
@@ -1049,6 +1051,13 @@ pub enum LayoutSourceUpdate {
 /// a clean node. Callers must include ancestors and both sides of tree splices.
 pub type LayoutSourceUpdates<'a, N> = dyn Fn(N) -> Option<LayoutSourceUpdate> + 'a;
 
+/// The two UA slots of an HTML details element. The summary is outside
+/// the ::details-content subtree, regardless of its position in the DOM.
+pub struct LayoutDetailsSlots<N> {
+    pub summary: Option<N>,
+    pub content: ResolvedLayoutPseudoStyle,
+}
+
 /// Renderer-owned access to element, lazy marker, and anonymous styles.
 pub trait LayoutStyleResolver<N>
 where
@@ -1097,6 +1106,10 @@ where
         _node: N,
     ) -> Result<Option<ResolvedLayoutPseudoStyle>, LayoutError> {
         Ok(None)
+    }
+
+    fn details_slots(&mut self, _node: N) -> Option<LayoutDetailsSlots<N>> {
+        None
     }
 
     fn anonymous_style(

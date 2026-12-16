@@ -200,8 +200,7 @@ impl StyloComputedStyleSnapshot {
     }
 
     pub(crate) fn hides_contents(&self) -> bool {
-        content_visibility_applies(self.primary.clone_display())
-            && self.primary.clone_content_visibility() == ContentVisibility::Hidden
+        hides_contents(&self.primary)
     }
 
     pub(crate) fn rendered_style_facts(&self) -> ComputedRenderedStyleFacts {
@@ -322,6 +321,11 @@ impl StyloComputedStyleSnapshot {
     pub(crate) fn custom_property_names(&self) -> Vec<String> {
         computed_custom_property_names_for_style(&self.primary)
     }
+}
+
+pub(crate) fn hides_contents(style: &ComputedValues) -> bool {
+    content_visibility_applies(style.clone_display())
+        && style.clone_content_visibility() == ContentVisibility::Hidden
 }
 
 fn content_visibility_applies(display: Display) -> bool {
