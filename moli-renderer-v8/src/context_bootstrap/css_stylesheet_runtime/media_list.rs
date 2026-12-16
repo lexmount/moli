@@ -24,6 +24,10 @@ pub(crate) fn build_media_list_object<'s>(
     media_text: &str,
     owner_kind: &'static str,
 ) -> v8::Local<'s, v8::Object> {
+    let context = owner
+        .get_creation_context(scope)
+        .expect("MediaList owner has a creation context");
+    let scope = &mut v8::ContextScope::new(scope, context);
     let list = MediaListDeclaration { owner, owner_kind }
         .bind(scope)
         .expect("MediaList declaration should bind");
