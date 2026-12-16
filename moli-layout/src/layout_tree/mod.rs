@@ -6,6 +6,7 @@
 
 mod hit_test;
 mod model;
+mod numeric;
 mod pass_result;
 mod query;
 mod scroll_query;
@@ -15,6 +16,7 @@ mod tree;
 
 pub use hit_test::*;
 pub use model::*;
+pub(crate) use numeric::NumericLayoutResult;
 pub use pass_result::*;
 pub use query::*;
 pub use source_view::LayoutSourceView;
