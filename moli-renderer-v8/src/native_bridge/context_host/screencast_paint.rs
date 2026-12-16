@@ -39,6 +39,11 @@ impl RendererScreencastPaintSession {
     pub(crate) fn raster_stream(&self) -> Weak<RendererRasterStream> {
         Arc::downgrade(self.0.raster.get_or_init(Arc::default))
     }
+
+    #[cfg(test)]
+    pub(crate) fn has_raster_stream_for_test(&self) -> bool {
+        self.0.raster.get().is_some()
+    }
 }
 
 impl PartialEq for RendererScreencastPaintSession {
