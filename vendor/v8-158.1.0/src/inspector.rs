@@ -18,6 +18,7 @@ use crate::Context;
 use crate::Isolate;
 use crate::IsolateHandle;
 use crate::Local;
+use crate::Object;
 use crate::PinScope;
 use crate::StackTrace;
 use crate::String;
@@ -53,7 +54,7 @@ unsafe extern "C" {
     this: *mut RawChannel,
   );
 
-  fn v8_inspector__V8InspectorClient__BASE__CONSTRUCT(
+  fn moli_v8_inspector_client_construct(
     buf: *mut MaybeUninit<RawV8InspectorClient>,
   );
 
@@ -342,6 +343,49 @@ unsafe extern "C" fn v8_inspector__V8InspectorClient__BASE__consoleAPIMessage(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn moli_v8_inspector_install_command_line_api(
+  this: *mut RawV8InspectorClient,
+  context: Local<Context>,
+  api: Local<Object>,
+) {
+  let scope = pin!(unsafe { CallbackScope::new(context) });
+  let mut scope = scope.init();
+  let client = unsafe { V8InspectorClientHeap::from_raw(this) };
+  client.imp.install_additional_command_line_api(&mut scope, api);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn moli_v8_inspector_deep_serialize(
+  this: *mut RawV8InspectorClient,
+  context: Local<Context>,
+  value: Local<Value>,
+  max_depth: int,
+  parameters: *const Object,
+  payload: &mut *const Value,
+  success: &mut bool,
+) -> *mut StringBuffer {
+  // V8 owns the enclosing handle scope through consumption of the result.
+  let scope = pin!(unsafe { CallbackScope::new(context) });
+  let mut scope = scope.init();
+  let parameters = unsafe { Local::from_raw(parameters) };
+  let client = unsafe { V8InspectorClientHeap::from_raw(this) };
+  let result = client.imp.deep_serialize(&mut scope, value, max_depth, parameters);
+  let buffer = match result {
+    Some(DeepSerializationResult::Value { kind, value }) => {
+      *payload = value.map_or(std::ptr::null(), |value| &*value);
+      *success = true;
+      kind
+    }
+    Some(DeepSerializationResult::Error(message)) => {
+      *success = false;
+      message
+    }
+    None => return std::ptr::null_mut(),
+  };
+  buffer.into_raw()
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn v8_inspector__V8InspectorClient__BASE__valueSubtype(
   this: *mut RawV8InspectorClient,
   context: Local<Context>,
@@ -615,6 +659,15 @@ impl V8InspectorClient {
   }
 }
 
+/// An embedder-defined Inspector deep serialization result.
+pub enum DeepSerializationResult<'s> {
+  Value {
+    kind: UniqueRef<StringBuffer>,
+    value: Option<Local<'s, Value>>,
+  },
+  Error(UniqueRef<StringBuffer>),
+}
+
 #[allow(unused_variables)]
 pub trait V8InspectorClientImpl {
   fn run_message_loop_on_pause(&self, context_group_id: i32) {}
@@ -636,6 +689,28 @@ pub trait V8InspectorClientImpl {
     column_number: u32,
     stack_trace: &mut V8StackTrace,
   ) {
+  }
+
+  /// Adds embedder helpers to the Inspector's command line API object.
+  /// V8 scopes these bindings to evaluations that request the API.
+  fn install_additional_command_line_api<'s>(
+    &self,
+    scope: &mut PinScope<'s, '_>,
+    api: Local<'s, Object>,
+  ) {
+  }
+
+  /// Serializes an embedder object. Return `None` to use V8's built-in
+  /// serializer. The Inspector binds requested handles to the original value.
+  /// Use a [`crate::TryCatch`] when operations can leave a pending exception.
+  fn deep_serialize<'s>(
+    &self,
+    scope: &mut PinScope<'s, '_>,
+    value: Local<'s, Value>,
+    max_depth: i32,
+    parameters: Option<Local<'s, Object>>,
+  ) -> Option<DeepSerializationResult<'s>> {
+    None
   }
 
   /// Returns a custom Chrome DevTools Protocol `Runtime.RemoteObject` subtype
@@ -718,7 +793,7 @@ impl V8InspectorClient {
       let heap =
         Box::into_raw(Box::new(MaybeUninit::<V8InspectorClientHeap>::uninit()));
       let raw = &raw mut (*heap.cast::<V8InspectorClientHeap>()).raw;
-      v8_inspector__V8InspectorClient__BASE__CONSTRUCT(
+      moli_v8_inspector_client_construct(
         raw.cast::<MaybeUninit<RawV8InspectorClient>>(),
       );
       let imp_ptr = &raw mut (*heap.cast::<V8InspectorClientHeap>()).imp;
