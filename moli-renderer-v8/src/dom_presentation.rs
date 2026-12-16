@@ -249,7 +249,20 @@ pub(crate) fn optional_positive_u16_attribute(
         .map(|value| value.clamp(u32::from(minimum), u32::from(maximum)) as u16)
 }
 
+fn is_closed_details(host: &DomHost, node: DomHandle) -> bool {
+    host.is_html_element_named(node, "details") && !host.has_attribute(node, "open")
+}
+
+pub(crate) fn is_hidden_details_child(host: &DomHost, parent: DomHandle, child: DomHandle) -> bool {
+    is_closed_details(host, parent) && host.dom().main_summary_child(parent) != Some(child)
+}
+
 pub(crate) fn flat_children(host: &DomHost, root: DomHandle, node: DomHandle) -> Vec<DomHandle> {
+    // The UA's ::details-content slot has no node in this projection. Skip
+    // its whole branch without collecting or walking the hidden children.
+    if is_closed_details(host, node) {
+        return host.dom().main_summary_child(node).into_iter().collect();
+    }
     let candidates = if let Some(shadow_root) = host.shadow_root_handle(node) {
         host.child_handles(shadow_root).collect::<Vec<_>>()
     } else if host.is_html_element_named(node, "slot") {
@@ -275,4 +288,5 @@ pub(crate) fn flat_parent(host: &DomHost, root: DomHandle, node: DomHandle) -> O
         return None;
     }
     host.flat_tree_parent(node)
+        .filter(|&parent| !is_hidden_details_child(host, parent, node))
 }
