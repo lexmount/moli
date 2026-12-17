@@ -20,6 +20,9 @@ pub(in crate::native_bridge) use attributes::{
     media_plays_inline_setter_function, media_preload_getter_function,
     media_preload_setter_function, media_src_getter_function, media_src_setter_function,
 };
+pub(in crate::native_bridge::element) use attributes::{
+    media_disable_remote_playback_getter, media_disable_remote_playback_setter,
+};
 pub(in crate::native_bridge) use methods::{
     media_can_play_type_callback, media_load_callback, media_pause_callback, media_play_callback,
 };

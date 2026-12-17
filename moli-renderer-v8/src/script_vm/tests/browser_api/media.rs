@@ -4511,3 +4511,32 @@ fn audio_param_set_value_at_time_is_shared_and_checks_receivers_before_conversio
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn remote_playback_opt_out_is_a_live_media_boolean_attribute() {
+    let mut vm = new_storage_html_test_vm("https://media-playback-opt-out.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const d = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'disableRemotePlayback');
+            if (!d || !d.enumerable || !d.configurable) return 'descriptor';
+            for (const tag of ['audio','video']) {
+              const x = document.createElement(tag);
+              if (x.disableRemotePlayback !== false) return tag;
+              x.disableRemotePlayback = 'false';
+              if (x.getAttribute('disableremoteplayback') !== '' || Object.hasOwn(x,'disableRemotePlayback')) return 'reflection';
+              x.removeAttribute('disableremoteplayback');
+              if (x.disableRemotePlayback) return 'remove';
+              x.setAttribute('disableremoteplayback','false');
+              if (!x.disableRemotePlayback) return 'presence';
+              x.disableRemotePlayback = 0;
+              if (x.hasAttribute('disableremoteplayback')) return 'clear';
+            }
+            for (const fn of [d.get, d.set]) {
+              try {fn.call(document.body, true); return 'receiver';}
+              catch (e) {if (!(e instanceof TypeError)) return e.name;}
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
