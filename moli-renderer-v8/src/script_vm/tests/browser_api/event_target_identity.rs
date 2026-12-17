@@ -74,6 +74,46 @@ fn native_event_target_aliases_keep_dom_and_window_handle_identity() {
 }
 
 #[test]
+fn nested_dispatch_resolves_handle_event_and_skips_replaced_listener_entries() {
+    let mut vm = new_storage_html_test_vm("https://nested-listener-mutation.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const target of [new EventTarget(), document.createElement('span'), new FileReader()]) {
+                const log = [];
+                let depth = 0;
+                const tail = () => log.push('tail' + depth);
+                const listener = {
+                    get handleEvent() {
+                        const id = depth;
+                        log.push('get' + id);
+                        return function(event) {
+                            if (this !== listener || event.currentTarget !== target) log.push('wrong');
+                            log.push('call' + id);
+                            if (depth) return;
+                            target.removeEventListener('tick', tail);
+                            target.addEventListener('tick', tail);
+                            depth++;
+                            target.dispatchEvent(new Event('tick'));
+                            depth--;
+                        };
+                    }
+                };
+                target.addEventListener('tick', listener);
+                target.addEventListener('tick', tail);
+                if (log.length) return 'eager lookup';
+                target.dispatchEvent(new Event('tick'));
+                if (log.join() !== 'get0,call0,get1,call1,tail1') return target.constructor.name + log;
+                target.removeEventListener('tick', listener);
+                target.dispatchEvent(new Event('tick'));
+                if (log.join() !== 'get0,call0,get1,call1,tail1,tail0') return 'removed listener invoked';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn simple_event_target_ancestors_resolve_listener_and_dispatch_identities_separately() {
     let mut vm = new_storage_html_test_vm("https://event-target-ancestor-identity.test/");
     vm.eval(

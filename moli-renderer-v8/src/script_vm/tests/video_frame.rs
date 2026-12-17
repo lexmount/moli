@@ -55,6 +55,39 @@ fn video_frame_registered_native_proxy_receivers_preserve_identity() {
 }
 
 #[test]
+fn video_frame_i420_odd_crop_respects_reordered_destination_planes() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://i420-copy-layout.test/");
+    vm.eval(
+        r##"
+        globalThis.result = "pending";
+        (async () => {
+            const width = 6, height = 4;
+            const y = Array.from({length: 24}, (_,i) => i + 1);
+            const u = [41, 42, 43, 44, 45, 46], v = [71, 72, 73, 74, 75, 76];
+            const frame = new VideoFrame(new Uint8Array([...y, ...u, ...v]),
+                {format:'I420', codedWidth:width, codedHeight:height, timestamp:0});
+            const rect = {x:2, y:0, width:3, height:3};
+            const layout = [{offset:4,stride:5}, {offset:26,stride:4}, {offset:20,stride:3}];
+            const options = {rect,layout};
+            const size=frame.allocationSize(options);
+            const dest = new Uint8Array(size+4).fill(200);
+            const planes = await frame.copyTo(new DataView(dest.buffer, 2, size), options);
+            frame.close();
+            const expected = new Uint8Array(dest.length).fill(200);
+            for (const [offset,samples] of [[4,[3,4,5]], [9,[9,10,11]], [14,[15,16,17]],
+                [26,[42,43]], [30,[45,46]], [20,[72,73]], [23,[75,76]]])
+                expected.set(samples,2+offset);
+            if (planes.length!==3 || planes.some((p,i) => p.stride !== layout[i].stride ||
+                p.offset !== layout[i].offset)) return 'returned layout';
+            return dest.every((x,i) => x===expected[i]) ? 'ok' : dest.join();
+        })().then(value => result = value, error => result = String(error));
+    "##,
+    )
+    .unwrap();
+    assert_eq!(vm.eval_after_selected_page_tasks("result").unwrap(), "ok");
+}
+
+#[test]
 fn video_frame_storage_rejection_keeps_transactions_and_message_ports_usable() {
     let mut vm = new_storage_page_task_executor_test_vm("https://video-frame-storage.test/");
     vm.eval("document.body.innerHTML='<iframe id=child></iframe>'")
