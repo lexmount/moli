@@ -683,6 +683,34 @@ fn parser_script_network_results_populate_buffered_resource_timing_snapshots() {
 }
 
 #[test]
+fn performance_json_keeps_native_timing_and_navigation_references() {
+    let mut vm = new_storage_html_test_vm("https://performance-json-identities.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const p = window.performance;
+            const first = p.toJSON();
+            if (first.timing !== p.timing || first.navigation !== p.navigation) return 'identity';
+            const origin = p.timeOrigin;
+            let reads = 0;
+            for (const name of ['timeOrigin', 'timing', 'navigation']) {
+              Object.defineProperty(p, name, {configurable:true, get() { reads++; return null; }});
+            }
+            try {
+              const second = p.toJSON();
+              if (reads || first === second || second.timeOrigin !== origin) return 'native';
+              if (second.timing !== first.timing || second.navigation !== first.navigation) return 'reuse';
+              const json = JSON.parse(JSON.stringify(second));
+              return json.navigation.type === first.navigation.type &&
+                     json.timing.navigationStart === first.timing.navigationStart ? 'ok' : 'nested';
+            } finally {
+              for (const name of ['timeOrigin', 'timing', 'navigation']) delete p[name];
+            }
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn performance_root_slots_ignore_reflection_and_spoofing() {
     let mut vm = new_storage_test_vm("https://performance-root-slots.test/");
 
@@ -974,7 +1002,7 @@ fn performance_to_json_returns_declared_snapshot_objects() {
                   Object.prototype.hasOwnProperty.call(object, name)
                 ].join(":");
               };
-              const json = performance.toJSON();
+              const json = JSON.parse(JSON.stringify(performance.toJSON()));
               const timeOriginDescriptor = Object.getOwnPropertyDescriptor(json, "timeOrigin");
               const timingDescriptor = Object.getOwnPropertyDescriptor(json, "timing");
               const navigationDescriptor = Object.getOwnPropertyDescriptor(json, "navigation");
