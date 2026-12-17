@@ -41,6 +41,43 @@ macro_rules! filter_primitive {
 filter_primitive!(ComponentTransferDeclaration, SVGFEComponentTransferElement, {
     (in1, "in1", animated_string_getter, 1),
 });
+filter_primitive!(BlendDeclaration, SVGFEBlendElement, {
+    (in1, "in1", animated_string_getter, 1),
+    (in2, "in2", animated_string_getter, 3),
+});
+filter_primitive!(ColorMatrixDeclaration, SVGFEColorMatrixElement, {
+    (in1, "in1", animated_string_getter, 1),
+});
+filter_primitive!(CompositeDeclaration, SVGFECompositeElement, {
+    (in1, "in1", animated_string_getter, 1),
+    (in2, "in2", animated_string_getter, 3),
+});
+filter_primitive!(ConvolveMatrixDeclaration, SVGFEConvolveMatrixElement, {
+    (in1, "in1", animated_string_getter, 1),
+});
+filter_primitive!(DiffuseLightingDeclaration, SVGFEDiffuseLightingElement, {
+    (in1, "in1", animated_string_getter, 1),
+});
+filter_primitive!(DisplacementMapDeclaration, SVGFEDisplacementMapElement, {
+    (in1, "in1", animated_string_getter, 1),
+    (in2, "in2", animated_string_getter, 3),
+});
+filter_primitive!(DropShadowDeclaration, SVGFEDropShadowElement, {
+    (in1, "in1", animated_string_getter, 1),
+});
+filter_primitive!(GaussianBlurDeclaration, SVGFEGaussianBlurElement, {
+    (in1, "in1", animated_string_getter, 1),
+});
+filter_primitive!(MorphologyDeclaration, SVGFEMorphologyElement, {
+    (in1, "in1", animated_string_getter, 1),
+});
+filter_primitive!(OffsetDeclaration, SVGFEOffsetElement, {
+    (in1, "in1", animated_string_getter, 1),
+});
+filter_primitive!(SpecularLightingDeclaration, SVGFESpecularLightingElement, {
+    (in1, "in1", animated_string_getter, 1),
+});
+filter_primitive!(TurbulenceDeclaration, SVGFETurbulenceElement, {});
 filter_primitive!(FloodDeclaration, SVGFEFloodElement, {});
 filter_primitive!(ImageDeclaration, SVGFEImageElement, {
     (href, "href", animated_string_getter, 2),
@@ -108,14 +145,32 @@ pub(super) fn install_bindings<'s>(
 ) {
     let prototype = template.prototype_template(scope);
     match name {
+        "SVGFEBlendElement" => BlendDeclaration::initialize_prototype_template(scope, prototype),
+        "SVGFEColorMatrixElement" => {
+            ColorMatrixDeclaration::initialize_prototype_template(scope, prototype)
+        }
         "SVGFEComponentTransferElement" => {
             ComponentTransferDeclaration::initialize_prototype_template(scope, prototype)
         }
-        "SVGFEFloodElement" => FloodDeclaration::initialize_prototype_template(scope, prototype),
+        "SVGFECompositeElement" => {
+            CompositeDeclaration::initialize_prototype_template(scope, prototype)
+        }
+        "SVGFEConvolveMatrixElement" => {
+            ConvolveMatrixDeclaration::initialize_prototype_template(scope, prototype)
+        }
+        "SVGFEDiffuseLightingElement" => {
+            DiffuseLightingDeclaration::initialize_prototype_template(scope, prototype)
+        }
+        "SVGFEDisplacementMapElement" => {
+            DisplacementMapDeclaration::initialize_prototype_template(scope, prototype)
+        }
         "SVGFEDropShadowElement" => {
+            DropShadowDeclaration::initialize_prototype_template(scope, prototype);
             DropShadowMethodsDeclaration::initialize_prototype_template(scope, prototype);
         }
+        "SVGFEFloodElement" => FloodDeclaration::initialize_prototype_template(scope, prototype),
         "SVGFEGaussianBlurElement" => {
+            GaussianBlurDeclaration::initialize_prototype_template(scope, prototype);
             GaussianBlurMethodsDeclaration::initialize_prototype_template(scope, prototype);
         }
         "SVGFEImageElement" => ImageDeclaration::initialize_prototype_template(scope, prototype),
@@ -123,7 +178,17 @@ pub(super) fn install_bindings<'s>(
         "SVGFEMergeNodeElement" => {
             MergeNodeDeclaration::initialize_prototype_template(scope, prototype)
         }
+        "SVGFEMorphologyElement" => {
+            MorphologyDeclaration::initialize_prototype_template(scope, prototype)
+        }
+        "SVGFEOffsetElement" => OffsetDeclaration::initialize_prototype_template(scope, prototype),
+        "SVGFESpecularLightingElement" => {
+            SpecularLightingDeclaration::initialize_prototype_template(scope, prototype)
+        }
         "SVGFETileElement" => TileDeclaration::initialize_prototype_template(scope, prototype),
+        "SVGFETurbulenceElement" => {
+            TurbulenceDeclaration::initialize_prototype_template(scope, prototype)
+        }
         _ => {}
     }
 }
@@ -154,6 +219,7 @@ fn animated_string_getter<'s>(
             ("__moliSvgFilterResult", "result"),
             ("__moliSvgFilterInput", "in"),
             (SVG_URI_HREF_SLOT, "href"),
+            ("__moliSvgFilterInput2", "in2"),
         ],
         "SVG filter string attributes",
     ) else {

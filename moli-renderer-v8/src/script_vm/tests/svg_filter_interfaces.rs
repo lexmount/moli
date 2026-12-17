@@ -301,3 +301,33 @@ fn svg_filter_set_std_deviation_updates_retained_isolated_world_numbers() {
         "true"
     );
 }
+
+#[test]
+fn svg_filter_io_strings_are_live_and_specific_to_the_primitive() {
+    let mut vm = new_storage_html_test_vm("https://filter-io-attributes.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const double = ['Blend','Composite','DisplacementMap'];
+            const single = ['ColorMatrix','ConvolveMatrix','DiffuseLighting','DropShadow','GaussianBlur','Morphology','Offset','SpecularLighting'];
+            for (const kind of [...double,...single,'Turbulence']) {
+              const node = document.createElementNS('http://www.w3.org/2000/svg', 'fe'+kind);
+              for (const [member,attr] of [['result','result'],['in1','in'],['in2','in2']]) {
+                const expected = member === 'result' || (member === 'in1' ? kind !== 'Turbulence' : double.includes(kind));
+                const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node),member);
+                if (!!desc !== expected) return kind + member;
+                if (!expected) continue;
+                const value = node[member];
+                if (!(value instanceof SVGAnimatedString) || value.baseVal !== '') return 'initial';
+                value.baseVal = member;
+                if (node.getAttribute(attr) !== member) return attr;
+                node.setAttribute(attr,'updated');
+                if (node[member] !== value || value.animVal !== 'updated') return 'live';
+                try { desc.get.call(document.body); return 'receiver'; }
+                catch (e) { if (!(e instanceof TypeError)) return e.name; }
+              }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
