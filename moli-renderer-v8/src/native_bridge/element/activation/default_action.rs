@@ -29,8 +29,8 @@ use moli_page_types::NavigationHistoryMutation;
 
 use super::super::super::PageScriptHost;
 use super::super::forms::{
-    FormAssociatedResetCallbackTiming, dispatch_form_reset_event, normalized_button_command,
-    popover_command_action, reset_form_default_action,
+    FormAssociatedResetCallbackTiming, dispatch_form_reset_event, is_dialog_command,
+    normalized_button_command, popover_command_action, reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -1404,6 +1404,9 @@ fn dispatch_button_command_event_if_needed(
     let Some(target) = command_for_element_target(runtime_ptr, handle) else {
         return false;
     };
+    if is_dialog_command(&command) && !runtime.dom_host().is_html_element_named(target, "dialog") {
+        return true;
+    }
     let popover_action = popover_command_action(&command);
     if popover_action.is_some()
         && super::super::popover::effective_popover_state(runtime, target).is_none()
