@@ -179,3 +179,66 @@ fn media_lists_use_the_realm_of_the_sheet_or_rule_on_first_access() {
     "#).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn css_container_rule_scroll_state_conditions_serialize_known_features() {
+    let mut vm = new_storage_html_test_vm("https://container-conditions.test/page.html");
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  const cases = [
+    ['SCROLL-state( Stuck : inline-START )', 'scroll-state(stuck: inline-start)'],
+    ['Scroll-State(SNAPPED)', 'scroll-state(snapped)'],
+    ['scroll-state( (Scrolled:x) OR (ScrollAble: BLOCK-end) )',
+     'scroll-state((scrolled: x) or (scrollable: block-end))'],
+    ['scroll-state(NOT ((Stuck: Top) AND (SNAPPED: Both)))',
+     'scroll-state(not ((stuck: top) and (snapped: both)))'],
+    ['style(--test: ok) and SCROLL-STATE( SCROLLED : y )',
+     'style(--test: ok) and scroll-state(scrolled: y)'],
+    ['scroll-STate(snapped:    )', 'scroll-STate(snapped:    )'],
+    ['SCROLL-STATE(stuck: X)', 'SCROLL-STATE(stuck: X)'],
+    ['SCROLL-STATE(scrollable: Both)', 'SCROLL-STATE(scrollable: Both)'],
+  ];
+  for (const [source, expected] of cases) {
+    const index = sheet.insertRule('@container panel ' + source + ' {}', sheet.cssRules.length);
+    const rule = sheet.cssRules[index];
+    if (rule.conditionText !== 'panel ' + expected || rule.containerQuery !== expected ||
+        rule.conditions[0].name !== 'panel' || rule.conditions[0].query !== expected) {
+      throw new Error(source + ' serialized as ' + rule.cssText);
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn css_container_rule_style_queries_reject_unknown_bare_operands() {
+    let mut vm = new_storage_html_test_vm("https://container-conditions.test/page.html");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.body.appendChild(document.createElement('section'));
+  parent.style.setProperty('--mode', 'wide');
+  const target = parent.appendChild(document.createElement('span'));
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = `
+    @container style((--mode: narrow) or (--mode: wide)) { span { --valid: yes; } }
+    @container style((unknown) or (--mode: wide)) { span { --leading: yes; } }
+    @container style((--mode: wide) or (unknown)) { span { --trailing: yes; } }
+  `;
+  const computed = getComputedStyle(target);
+  return ['--valid', '--leading', '--trailing'].map(name => computed.getPropertyValue(name)).join('|');
+})()
+"#,
+        )
+        .expect("evaluate style queries in a live sheet");
+    assert_eq!(result, "yes||");
+}
