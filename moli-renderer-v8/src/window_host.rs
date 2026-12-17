@@ -17,11 +17,12 @@ use super::{
         element::{
             ComputedStyleTargetContext, STYLE_DECLARATION_FORCED_EMPTY_COMPUTED_SLOT,
             STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT, STYLE_DECLARATION_READ_DOCUMENT_SLOT,
-            cache_computed_style_target, computed_style_target_context,
+            cache_computed_style_target, clamp_scroll_position, computed_style_target_context,
             dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
             observable_event_relative_position, perform_click_default_action_for_dispatched_event,
             prepare_legacy_activation_for_dispatched_click,
             queue_animation_start_for_listener_target, queue_scroll_observable_effects,
+            throw_scroll_layout_error,
         },
         enter_active_child_window_scope, enter_top_level_lightweight_popup_scope,
         node_runtime_and_handle_from_object, node_runtime_and_handle_from_object_or_detached,
@@ -999,18 +1000,7 @@ pub(super) fn window_scroll_to_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(coordinates) = crate::scroll_options::coordinates(scope, &args) else {
-        return;
-    };
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        rv.set_undefined();
-        return;
-    };
-    let global = scope.get_current_context().global(scope);
-    let current_x = scroll_x(scope, global);
-    let current_y = scroll_y(scope, global);
-    let (x, y) = coordinates.resolve(current_x, current_y, false);
-    scroll_window_to(scope, host_ptr, x.max(0.0), y.max(0.0));
+    scroll_window_from_script(scope, &args, false);
     rv.set_undefined();
 }
 
@@ -1019,19 +1009,61 @@ pub(super) fn window_scroll_by_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(coordinates) = crate::scroll_options::coordinates(scope, &args) else {
+    scroll_window_from_script(scope, &args, true);
+    rv.set_undefined();
+}
+
+fn scroll_window_from_script<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    relative: bool,
+) {
+    let Some(coordinates) = crate::scroll_options::coordinates(scope, args) else {
         return;
     };
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        rv.set_undefined();
         return;
     };
     let global = scope.get_current_context().global(scope);
-    let current_x = scroll_x(scope, global);
-    let current_y = scroll_y(scope, global);
-    let (x, y) = coordinates.resolve(current_x, current_y, true);
-    scroll_window_to(scope, host_ptr, x.max(0.0), y.max(0.0));
-    rv.set_undefined();
+    let (x, y) = coordinates.resolve(scroll_x(scope, global), scroll_y(scope, global), relative);
+    let runtime = unsafe { &*host_ptr };
+    let (document, root) = window_scroll_target(scope, runtime);
+    // Compare and publish the applied position so a request past an edge
+    // can't schedule another scroll event at the same offset.
+    let (x, y) = if runtime.layout_policy().uses_real_layout() {
+        let Some(root) = root else { return };
+        match clamp_scroll_position(runtime, root, x, y) {
+            Ok(Some(position)) => position,
+            Ok(None) => return,
+            Err(error) => {
+                let operation = if relative { "scrollBy" } else { "scrollTo" };
+                throw_scroll_layout_error(scope, operation, error);
+                return;
+            }
+        }
+    } else {
+        // Mock has no measured scroll range and stores synthetic offsets.
+        (x.max(0.0), y.max(0.0))
+    };
+    apply_window_scroll(scope, host_ptr, document, root, x, y);
+}
+
+fn window_scroll_target(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &PageScriptHost,
+) -> (Option<DomHandle>, Option<DomHandle>) {
+    let document = runtime
+        .current_window_document_task_target(scope)
+        .and_then(|target| {
+            runtime.window_document_handle_for_dispatch_scope(target.dispatch_scope())
+        });
+    let root = document.and_then(|document| {
+        runtime
+            .dom_host()
+            .dom()
+            .document_element_handle_for_document(document)
+    });
+    (document, root)
 }
 
 pub(crate) fn scroll_window_to(
@@ -1040,27 +1072,18 @@ pub(crate) fn scroll_window_to(
     x: f64,
     y: f64,
 ) {
-    let (document, scrolling_element) = {
-        let runtime = unsafe { &*host_ptr };
-        let document = runtime
-            .current_window_document_task_target(scope)
-            .and_then(|target| match target.dispatch_scope() {
-                crate::native_bridge::OwnerDispatchScope::Top => Some(runtime.document_handle()),
-                crate::native_bridge::OwnerDispatchScope::Child(handle) => {
-                    runtime.child_browsing_context_document_handle(handle)
-                }
-                crate::native_bridge::OwnerDispatchScope::LightweightPopup(popup_id) => {
-                    runtime.lightweight_popup_document_handle(popup_id)
-                }
-            });
-        let scrolling_element = document.and_then(|document| {
-            runtime
-                .dom_host()
-                .dom()
-                .document_element_handle_for_document(document)
-        });
-        (document, scrolling_element)
-    };
+    let (document, root) = window_scroll_target(scope, unsafe { &*host_ptr });
+    apply_window_scroll(scope, host_ptr, document, root, x, y);
+}
+
+fn apply_window_scroll(
+    scope: &mut v8::PinScope<'_, '_>,
+    host_ptr: *mut PageScriptHost,
+    document: Option<DomHandle>,
+    scrolling_element: Option<DomHandle>,
+    x: f64,
+    y: f64,
+) {
     let scrolling_element_changed = scrolling_element.is_some_and(|handle| {
         unsafe { &mut *host_ptr }
             .dom_host_mut()

@@ -19,6 +19,31 @@ fn frame_fixture(policy: LayoutPolicy, width: u32, height: u32) -> StandaloneScr
 }
 
 #[test]
+fn child_window_scrolling_stops_at_the_child_scrollport_edges() {
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut vm = frame_fixture(policy, 200, 200);
+        assert_eq!(
+            vm.eval(
+                r#"
+                child.document.documentElement.style.overflow = "auto";
+                child.document.body.innerHTML = '<div style="width:1000px;height:1200px"></div>';
+                const root = child.document.documentElement;
+                child.scrollTo({left: root.scrollWidth, top: root.scrollHeight});
+                const atEdge = [child.scrollX, child.scrollY];
+                child.scrollBy(10, 10);
+                const pastEdge = [child.scrollX, child.scrollY];
+                child.scrollTo(-10, -10);
+                JSON.stringify([atEdge, pastEdge, [child.scrollX, child.scrollY]])
+            "#
+            )
+            .unwrap(),
+            "[[800,1000],[800,1000],[0,0]]",
+            "{policy:?}"
+        );
+    }
+}
+
+#[test]
 fn realtime_frame_viewport_reads_refresh_ancestors_and_use_the_receiver_realm() {
     let mut vm = new_parsed_test_vm("https://realtime-frame.test/", "<!doctype html><body>");
     vm.set_layout_policy(LayoutPolicy::Realtime);

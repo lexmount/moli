@@ -144,9 +144,22 @@ fn scroll_node_to<'s>(
     }
     let (current_left, current_top) = node_scroll_position(unsafe { &*runtime_ptr }, handle);
     let (left, top) = coordinates.resolve(current_left, current_top, relative);
-    let metrics = read_element_metrics(unsafe { &*runtime_ptr }, handle)?;
-    let Some(metrics) = metrics else {
+    let Some((left, top)) = clamp_scroll_position(unsafe { &*runtime_ptr }, handle, left, top)?
+    else {
         return Ok(());
+    };
+    set_observable_node_scroll_position(scope, runtime_ptr, handle, left, top);
+    Ok(())
+}
+
+pub(crate) fn clamp_scroll_position(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    left: f64,
+    top: f64,
+) -> Result<Option<(f64, f64)>, moli_layout::LayoutError> {
+    let Some(metrics) = read_element_metrics(runtime, handle)? else {
+        return Ok(None);
     };
     let left = left.clamp(
         f64::from(metrics.minimum_scroll_offset.x),
@@ -156,8 +169,7 @@ fn scroll_node_to<'s>(
         f64::from(metrics.minimum_scroll_offset.y),
         f64::from(metrics.maximum_scroll_offset.y),
     );
-    set_observable_node_scroll_position(scope, runtime_ptr, handle, left, top);
-    Ok(())
+    Ok(Some((left, top)))
 }
 
 fn node_box_metric_from_object<'s>(
@@ -512,7 +524,7 @@ pub(in crate::native_bridge) fn node_scroll_into_view_callback<'s>(
     rv.set_undefined();
 }
 
-fn throw_scroll_layout_error(
+pub(crate) fn throw_scroll_layout_error(
     scope: &mut v8::PinScope<'_, '_>,
     operation: &str,
     error: moli_layout::LayoutError,
