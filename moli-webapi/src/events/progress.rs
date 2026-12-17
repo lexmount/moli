@@ -31,9 +31,10 @@ struct ProgressEventInitArgs {
 struct ProgressEventConstructorArgs {
     #[webidl(
         required,
+        converter = "raw",
         missing_message = "Failed to construct 'ProgressEvent': 1 argument required, but only 0 present."
     )]
-    event_type: String,
+    event_type: webidl::DomString16,
     #[webidl(dictionary)]
     init: ProgressEventInitArgs,
 }
@@ -79,10 +80,14 @@ pub fn progress_event_constructor_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ProgressEventConstructorArgs>(scope, &args) else {
         return;
     };
-    initialize_event_object(
+    let Some(event_type) = moli_v8_util::v8_string_from_utf16_units(scope, &parsed.event_type.0)
+    else {
+        return;
+    };
+    super::initialize_event_object_with_type(
         scope,
         obj,
-        &parsed.event_type,
+        event_type,
         parsed.init.base.bubbles,
         parsed.init.base.cancelable,
     );
