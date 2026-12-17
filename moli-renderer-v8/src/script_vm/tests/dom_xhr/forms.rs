@@ -8,6 +8,29 @@ mod select_state_styles;
 mod wrappers;
 
 #[test]
+fn disabled_fieldset_clicks_follow_the_first_legend_after_reordering() {
+    let mut vm = new_storage_html_test_vm("https://disabled-fieldset-legend.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const f = document.createElement('fieldset');
+            f.innerHTML = '<legend><button id=a></button></legend><legend><button id=b></button></legend><button id=c></button>';
+            document.body.appendChild(f);
+            f.disabled=true;
+            let calls=[];
+            f.addEventListener('click', e=>calls.push(e.target.id));
+            const [a,b,c]=f.querySelectorAll('button');
+            a.click(); b.click(); c.click();
+            f.prepend(b.parentNode);
+            a.click(); b.click(); c.click();
+            c.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+            f.remove();
+            return calls.join()==='a,b,c' ? 'ok' : calls.join();
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_submission_target_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-form-submission-target-reflection.test/");
     let result = vm

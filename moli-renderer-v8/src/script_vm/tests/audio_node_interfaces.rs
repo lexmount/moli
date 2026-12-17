@@ -29,3 +29,30 @@ fn offline_destination_channels_come_from_native_context_state() {
       return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn offline_gain_fan_out_reconnects_without_duplicate_edges() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://audio-gain-reconnect.test/");
+    vm.eval(
+        r##"
+        globalThis.result = "pending";
+        (async () => {
+            const ctx = new OfflineAudioContext(1, 256, 8000);
+            const source = ctx.createBufferSource();
+            source.buffer = ctx.createBuffer(1, 256, 8000);
+            source.buffer.getChannelData(0).fill(0.5);
+            const a = ctx.createGain(), b = ctx.createGain();
+            a.gain.value=0.25;
+            b.gain.value=-0.5;
+            source.connect(a); source.connect(a); source.connect(b);
+            a.connect(ctx.destination); b.connect(ctx.destination);
+            source.disconnect(a); source.connect(a);
+            source.start();
+            const out=(await ctx.startRendering()).getChannelData(0);
+            return out.every(x=>x===-0.125) ? 'ok' : out[0];
+        })().then(value => result = value, error => result = String(error));
+    "##,
+    )
+    .unwrap();
+    assert_eq!(vm.eval_after_selected_page_tasks("result").unwrap(), "ok");
+}

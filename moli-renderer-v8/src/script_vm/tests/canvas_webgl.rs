@@ -5059,6 +5059,34 @@ fn image_bitmap_copies_the_native_image_data_pixels() {
 }
 
 #[test]
+fn draw_image_self_copy_uses_the_pre_draw_pixels_in_both_directions() {
+    let mut vm = new_storage_html_test_vm("https://canvas-self-copy.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for(const canvas of [document.createElement('canvas'), new OffscreenCanvas(6,1)]) {
+                canvas.width=6; canvas.height=1;
+                const c=canvas.getContext('2d');
+                for(const dir of [1,-1]) {
+                    const original=c.createImageData(6,1);
+                    for(let i=0;i<6;i++) original.data.set([10+i,0,0,255],4*i);
+                    c.putImageData(original,0,0);
+                    c.drawImage(canvas,dir>0?0:1,0,5,1,dir>0?1:0,0,5,1);
+                    const row=c.getImageData(0,0,6,1).data;
+                    const values=[0,4,8,12,16,20].map(i=>row[i]).join();
+                    if(values !== (dir>0?'10,10,11,12,13,14':'11,12,13,14,15,15')) return values;
+                }
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_gradient_add_color_stop_distinguishes_conversion_range_and_syntax_errors() {
     let mut vm = new_storage_html_test_vm("https://gradient-stop-validation.test/");
     let result = vm
