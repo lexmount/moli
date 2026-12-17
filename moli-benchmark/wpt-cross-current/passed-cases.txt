@@ -1003,6 +1003,7 @@ css/css-conditional/container-queries/container-type-parsing.html
 css/css-conditional/container-queries/custom-property-style-queries.html
 css/css-conditional/container-queries/custom-property-style-query-change.html
 css/css-conditional/container-queries/display-contents-dynamic-style-queries.html
+css/css-conditional/container-queries/idlharness.html
 css/css-conditional/container-queries/multiple-style-containers-comma-separated-queries.html
 css/css-conditional/container-queries/nested-size-style-container-invalidation.html
 css/css-conditional/container-queries/nested-style-size-container.html

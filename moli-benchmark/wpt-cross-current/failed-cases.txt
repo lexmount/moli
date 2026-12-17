@@ -47,7 +47,6 @@ css/css-color/parsing/color-computed-hsl.html
 css/css-color/parsing/color-invalid-color-mix-function.html
 css/css-color/parsing/color-valid-contrast-color-function.html
 css/css-conditional/container-queries/container-computed.html
-css/css-conditional/container-queries/idlharness.html
 css/css-conditional/container-queries/scroll-state/at-container-scrollable-parsing.html
 css/css-conditional/container-queries/scroll-state/at-container-scrollable-serialization.html
 css/css-conditional/container-queries/scroll-state/at-container-scrolled-parsing.html
