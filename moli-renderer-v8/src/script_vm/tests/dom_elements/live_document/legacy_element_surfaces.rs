@@ -1709,3 +1709,28 @@ fn ordered_list_numbering_uses_only_html_attributes_in_live_and_windowless_docum
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn table_cell_span_writes_preserve_values_outside_the_getter_limits() {
+    let mut vm = new_storage_html_test_vm("https://table-cell-span-writes.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const tag of ['td', 'th']) {
+              const cell = document.createElement(tag);
+              for (const [name, max, min] of [['colSpan', 1000, 1], ['rowSpan', 65534, 0]]) {
+                for (const [input, raw, read] of [
+                  [90000, '90000', max], [0, '0', min], [-1, '1', 1], [2 ** 32 + 3, '3', 3]
+                ]) {
+                  cell[name] = input;
+                  if (cell.getAttribute(name) !== raw || cell[name] !== read) return name + ':' + input;
+                }
+                const error = new Error('convert');
+                try { cell[name] = {valueOf() { throw error; }}; return 'accepted'; }
+                catch (e) { if (e !== error || cell.getAttribute(name) !== '3') return 'mutation'; }
+              }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

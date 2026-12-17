@@ -309,7 +309,7 @@ pub(in crate::native_bridge::element) fn table_cell_col_span_setter_function<'s>
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    table_cell_i32_attribute_setter(scope, args.this(), "colspan", args.get(0), 1, "colSpan", rv);
+    set_table_cell_span(scope, args.this(), "colspan", args.get(0), "colSpan", rv);
 }
 
 pub(in crate::native_bridge::element) fn table_cell_row_span_getter_function<'s>(
@@ -331,7 +331,7 @@ pub(in crate::native_bridge::element) fn table_cell_row_span_setter_function<'s>
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    table_cell_i32_attribute_setter(scope, args.this(), "rowspan", args.get(0), 1, "rowSpan", rv);
+    set_table_cell_span(scope, args.this(), "rowspan", args.get(0), "rowSpan", rv);
 }
 
 pub(in crate::native_bridge::element) fn table_caption_getter_function<'s>(
@@ -906,12 +906,11 @@ enum TableSlotPlacement {
     LastChild,
 }
 
-fn table_cell_i32_attribute_setter<'s>(
+fn set_table_cell_span<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     attribute: &str,
     value: v8::Local<'s, v8::Value>,
-    default: i32,
     member: &'static str,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -919,11 +918,18 @@ fn table_cell_i32_attribute_setter<'s>(
         rv.set_undefined();
         return;
     };
-    let number = match attribute {
-        "colspan" => clamp_col_span(value.int32_value(scope).unwrap_or(default)),
-        "rowspan" => clamp_row_span(value.int32_value(scope).unwrap_or(default)),
-        _ => value.int32_value(scope).unwrap_or(default),
+    let number = match webidl::convert::<webidl::UnsignedLong>(
+        scope,
+        value,
+        webidl::Context::member("HTMLTableCellElement", member),
+    ) {
+        Ok(value) => value.0,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
     };
+    let number = if number <= i32::MAX as u32 { number } else { 1 };
     set_reflected_attribute(scope, runtime_ptr, handle, attribute, &number.to_string());
     rv.set_undefined();
 }
