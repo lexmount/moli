@@ -1872,3 +1872,31 @@ fn computed_style_for_unstyled_pseudos_tracks_inherited_attribute_changes() {
         "15px 15px 15px 15px|30px 30px 30px 30px|60px 60px 60px 60px|15px 15px 15px 15px"
     );
 }
+
+#[test]
+fn filter_lists_recompute_units_colors_and_bounded_percentages() {
+    let mut vm = new_storage_html_test_vm("https://computed-filter-lists.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const parent = document.body.appendChild(document.createElement('div'));
+            const el = parent.appendChild(document.createElement('div'));
+            const specified = 'drop-shadow(currentcolor 1em 4px 2px) blur(0.5em) grayscale(100%) saturate(200%)';
+            const live = getComputedStyle(el);
+            for (const name of ['filter','backdrop-filter']) {
+                parent.style.cssText = 'color: red; font-size: 20px';
+                el.style.setProperty(name, 'drop-shadow(1em 4px 2px currentcolor) blur(.5em) grayscale(200%) saturate(200%)');
+                if (el.style.getPropertyValue(name) !== specified) return name + ' ' + el.style.cssText;
+                const value = () => live.getPropertyValue(name);
+                if (value() !== 'drop-shadow(rgb(255, 0, 0) 20px 4px 2px) blur(10px) grayscale(1) saturate(2)')
+                    return name + ' initial ' + value();
+                el.style.setProperty(name, 'contrast(20%) blur(-1px)');
+                parent.style.cssText = 'color: blue; font-size: 12px';
+                if (value() !== 'drop-shadow(rgb(0, 0, 255) 12px 4px 2px) blur(6px) grayscale(1) saturate(2)')
+                    return name + ' changed ' + value();
+                if (el.style.removeProperty(name) !== specified || value() !== 'none') return name + ' reset';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
