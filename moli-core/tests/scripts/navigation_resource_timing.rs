@@ -133,6 +133,9 @@ impl NavigationTimingServer {
                             </script>"#.to_owned()),
                         "/with-nested" => ("text/html", "<!doctype html><body><iframe src='/empty'></iframe>".to_owned()),
                         "/unload-cases" => ("text/html", unload_navigation_cases_source()),
+                        "/unload-top" => ("text/html", r#"<!doctype html><script>
+                            addEventListener('load', () => location.replace('/slow'));
+                        </script>"#.to_owned()),
                         "/unload-opaque-host" => ("text/html", opaque_unload_navigation_source().to_owned()),
                         path if path.starts_with("/unload-previous?") => ("text/html", r#"<!doctype html><body><iframe src='/unload-child'></iframe><script>
                             function busy(ms) {const end=performance.now()+ms;while(performance.now()<end){}}
@@ -475,11 +478,18 @@ fn unload_navigation_cases_source() -> String {
                     document.body.appendChild(frame);win=frame.contentWindow;
                 } else win=window.open(old);
                 await ready;
+                const events = {};
+                if (mode === 'same') {
+                    win.addEventListener('pagehide', () => {
+                        events.pagehide = performance.timeOrigin + performance.now();
+                    });
+                    win.addEventListener('unload', () => { events.unloaded = true; });
+                }
                 globalThis.unloadStage=token+':navigate';
                 const destination=location.origin+'/unload-report?token='+token;
                 const target=mode==='redirect'?location.origin+'/redirect?to='+remote.origin+'/redirect?to='+destination:destination;
                 win.location=target;
-                const row={kind,mode,...await report};
+                const row={kind,mode,events,...await report};
                 observations.push(row);globalThis.unloadRows=observations;
                 if(frame) frame.remove();else win.close();
             }
@@ -565,9 +575,35 @@ async fn check_previous_document_unload_timing(privacy: bool) -> Result<()> {
     let rows = result["observations"].as_array().unwrap();
     assert_eq!(rows.len(), if privacy { 5 } else { 2 }, "{result}");
     for row in rows {
-        assert_unload_event_timing_is_absent(row);
+        if privacy {
+            assert_unload_event_timing_is_absent(row);
+        } else {
+            assert_unload_timing_without_dispatch(row);
+            let pagehide = row["events"]["pagehide"].as_f64().unwrap();
+            let unload = row["timeOrigin"].as_f64().unwrap()
+                + row["nav"]["unloadEventStart"].as_f64().unwrap();
+            assert!(unload >= pagehide - 1.0, "{row}");
+            assert!(row["events"].get("unloaded").is_none(), "{row}");
+        }
     }
     Ok(())
+}
+
+fn assert_unload_timing_without_dispatch(row: &serde_json::Value) {
+    let nav = &row["nav"];
+    let legacy = &row["legacy"];
+    let start = nav["unloadEventStart"].as_f64().unwrap();
+    assert!(start > 0.0, "{row}");
+    assert_eq!(nav["unloadEventEnd"], nav["unloadEventStart"], "{row}");
+    assert_eq!(
+        legacy["unloadEventEnd"], legacy["unloadEventStart"],
+        "{row}"
+    );
+    let absolute = row["timeOrigin"].as_f64().unwrap() + start;
+    assert!(
+        (legacy["unloadEventStart"].as_f64().unwrap() - absolute).abs() < 2.0,
+        "{row}"
+    );
 }
 
 fn assert_unload_event_timing_is_absent(row: &serde_json::Value) {
@@ -575,6 +611,31 @@ fn assert_unload_event_timing_is_absent(row: &serde_json::Value) {
         assert_eq!(timing["unloadEventStart"], 0, "{row}");
         assert_eq!(timing["unloadEventEnd"], 0, "{row}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn previous_document_unload_timing_follows_main_location_replacement() -> Result<()> {
+    let server = NavigationTimingServer::spawn().await;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser
+        .fetch(&format!("{}/unload-top", server.origin))
+        .await?;
+    let row = read_json(
+        &mut page,
+        &format!("(() => {{ {STATE_WAITER}; return JSON.stringify({{...snapshot(window), legacy: performance.timing.toJSON(), responseSent}}); }})()"),
+    ).await?;
+    assert_eq!(
+        row["nav"]["name"],
+        format!("{}/slow", server.origin),
+        "{row}"
+    );
+    assert_eq!(row["nav"]["responseStatus"], 200, "{row}");
+    assert!(
+        row["timeOrigin"].as_f64().unwrap() < row["responseSent"].as_f64().unwrap(),
+        "{row}"
+    );
+    assert_unload_timing_without_dispatch(&row);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -601,7 +662,7 @@ async fn previous_document_unload_timing_preserves_inherited_opaque_origins() ->
         row["parentAccess"], true,
         "new srcdoc must inherit the same opaque origin: {row}"
     );
-    assert_unload_event_timing_is_absent(row);
+    assert_unload_timing_without_dispatch(row);
     Ok(())
 }
 

@@ -1,28 +1,21 @@
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 
 use crate::context_bootstrap::RuntimeMessageSourceSecurity;
 
-/// One retiring Document's own unload event, with its immutable native origin.
-/// Descendant events and lifecycle authority are deliberately not retained.
+/// The retiring Document's unload boundary, after pagehide and visibilitychange.
 #[derive(Clone, Debug)]
 pub(crate) struct DocumentUnloadTiming {
     origin: RuntimeMessageSourceSecurity,
-    start: f64,
-    end: f64,
+    timestamp: f64,
 }
 
 impl DocumentUnloadTiming {
-    pub(crate) fn finish(
-        origin: RuntimeMessageSourceSecurity,
-        started: Instant,
-        start: f64,
-    ) -> Self {
+    pub(crate) fn now(origin: RuntimeMessageSourceSecurity) -> Self {
         Self {
             origin,
-            start,
-            end: start + started.elapsed().as_secs_f64() * 1000.0,
+            timestamp: moli_time::unix_epoch_millis(),
         }
     }
 
@@ -35,7 +28,8 @@ impl DocumentUnloadTiming {
             (Some(left), Some(right)) => left == right,
             _ => false,
         };
-        same_origin.then_some((self.start, self.end))
+        // Moli skips unload dispatch, so the two Navigation Timing marks coincide.
+        same_origin.then_some((self.timestamp, self.timestamp))
     }
 }
 

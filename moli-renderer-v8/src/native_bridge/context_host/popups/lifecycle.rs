@@ -101,6 +101,9 @@ impl PageScriptHost {
             self.dispatch_lightweight_popup_document_event(scope, popup_id, "visibilitychange");
         }
         if self.lightweight_popup_document_owner_is_current(owner) {
+            self.record_document_unload_timing(
+                crate::native_bridge::WindowDocumentOwner::LightweightPopup(owner),
+            );
             Self::dispatch_child_documents_unload_without_beforeunload(
                 scope,
                 self,
