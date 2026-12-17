@@ -4043,6 +4043,7 @@ css/css-typed-om/the-stylepropertymap/properties/grid-template-columns-rows.html
 css/css-typed-om/the-stylepropertymap/properties/grid.html
 css/css-typed-om/the-stylepropertymap/properties/height.html
 css/css-typed-om/the-stylepropertymap/properties/hyphens.html
+css/css-typed-om/the-stylepropertymap/properties/image-rendering.html
 css/css-typed-om/the-stylepropertymap/properties/inline-size.html
 css/css-typed-om/the-stylepropertymap/properties/isolation.html
 css/css-typed-om/the-stylepropertymap/properties/left.html
