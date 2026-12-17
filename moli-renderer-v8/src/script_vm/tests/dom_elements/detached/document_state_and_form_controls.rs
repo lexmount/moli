@@ -1895,3 +1895,40 @@ fn import_node_checks_its_required_node_before_inspecting_options() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn option_owner_changes_restore_explicitly_empty_single_row_selects() {
+    let mut vm = new_storage_html_test_vm("https://select-option-membership.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+              const make = () => {
+                const s = doc.createElement('select');
+                s.innerHTML = '<option disabled>skip</option><option>a</option><optgroup><option>b</option></optgroup>';
+                s.selectedIndex = -1;
+                return s;
+              };
+              const s = make();
+              const group = s.lastChild;
+              const unrelated = s.appendChild(doc.createElement('div'));
+              unrelated.remove();
+              if (s.selectedIndex !== -1) return 'unrelated';
+              group.remove();
+              if (s.value !== 'a') return 'removed group';
+              s.selectedIndex = -1;
+              s.appendChild(group);
+              if (s.value !== 'a') return 'inserted group';
+              const destination = make();
+              s.selectedIndex = -1;
+              destination.appendChild(group.firstChild);
+              if (s.value !== 'a' || destination.value !== 'a') return 'moved option';
+              destination.multiple = true;
+              destination.selectedIndex = -1;
+              destination.appendChild(doc.createElement('option'));
+              if (destination.selectedIndex !== -1) return 'multiple';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
