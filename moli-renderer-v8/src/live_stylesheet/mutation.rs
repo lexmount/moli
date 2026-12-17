@@ -1086,7 +1086,12 @@ impl LiveStylesheet {
             CssRuleInsertError::HierarchyRequest
                 if css_text_starts_with_at_keyword(rule_text, "namespace")
                     && contents.rules.read_with(&guard).0.iter().any(|rule| {
-                        !matches!(rule, CssRule::Import(_) | CssRule::Namespace(_))
+                        !matches!(
+                            rule,
+                            CssRule::Import(_)
+                                | CssRule::Namespace(_)
+                                | CssRule::SupportsCondition(_)
+                        )
                     }) =>
             {
                 CssRuleInsertError::InvalidState

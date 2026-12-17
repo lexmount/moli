@@ -1,15 +1,6 @@
+#[cfg(test)]
 pub(crate) fn css_supports_condition_text(condition: &str) -> bool {
-    let trimmed = condition.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if super::stylo_supports_condition_text(trimmed).is_some_and(|supported| supported) {
-        return true;
-    }
-    if let Some(result) = css_supports_at_rule_condition(trimmed) {
-        return result;
-    }
-    false
+    super::css_supports_condition_text_in_document(condition, || None)
 }
 
 pub(super) fn css_supports_at_rule_condition(condition: &str) -> Option<bool> {
@@ -53,6 +44,7 @@ fn supports_at_rule_keyword(keyword: &str) -> bool {
             | "property"
             | "starting-style"
             | "supports"
+            | "supports-condition"
             | "swash"
     )
 }

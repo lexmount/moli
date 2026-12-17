@@ -302,8 +302,17 @@ pub(crate) fn css_media_rule_matches_getter_callback<'s>(
 
 fn stylesheet_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    mut sheet: v8::Local<'s, v8::Object>,
+    sheet: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, OwnerDispatchScope)> {
+    let (host_ptr, document) = stylesheet_document(scope, sheet)?;
+    let owner = unsafe { &*host_ptr }.owner_dispatch_scope_for_node(document)?;
+    Some((host_ptr, owner))
+}
+
+pub(super) fn stylesheet_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    mut sheet: v8::Local<'s, v8::Object>,
+) -> Option<(*mut PageScriptHost, crate::document_runtime::DomHandle)> {
     // Imported sheets inherit the association of their root stylesheet.
     while let Some(rule) = get_private_object(scope, sheet, CSS_STYLE_SHEET_OWNER_RULE_SLOT) {
         sheet = get_private_object(scope, rule, CSS_RULE_PARENT_STYLE_SHEET_SLOT)?;
@@ -325,8 +334,7 @@ fn stylesheet_owner<'s>(
             .and_then(crate::util::context_host_ptr_from_context_slot)?;
         (host_ptr, document)
     };
-    let owner = unsafe { &*host_ptr }.owner_dispatch_scope_for_node(document)?;
-    Some((host_ptr, owner))
+    Some((host_ptr, document))
 }
 
 pub(crate) fn media_list_media_text_getter_callback<'s>(

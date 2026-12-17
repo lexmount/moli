@@ -12,7 +12,7 @@ mod typed_om;
 pub(super) use install::install_css_runtime_state;
 pub(crate) use install::install_css_runtime_state_for_document;
 pub(super) use promise::resolved_promise;
-pub(crate) use supports::css_supports_condition_text;
+pub(crate) use supports::css_supports_condition_text_in_document;
 pub(in crate::context_bootstrap) use typed_om::{
     build_css_color_constructor_template, css_keyword_value_constructor_callback,
     css_math_clamp_constructor_callback, css_math_invert_constructor_callback,

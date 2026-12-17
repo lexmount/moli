@@ -192,6 +192,16 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         self.context.world.document
     }
 
+    pub(crate) fn named_supports_condition(&self, name: &style::values::DashedIdent) -> bool {
+        self.context
+            .shared
+            .stylist
+            .cascade_data()
+            .borrow_for_origin(style::stylesheets::Origin::Author)
+            .custom_media_map()
+            .supports(name)
+    }
+
     pub(crate) fn print_page_style(
         &mut self,
         margins: [f32; 4],

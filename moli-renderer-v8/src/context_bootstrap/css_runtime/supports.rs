@@ -2,7 +2,11 @@ mod condition;
 mod properties;
 mod values;
 
+#[cfg(test)]
 pub(crate) use condition::css_supports_condition_text;
+
+use crate::document_runtime::DomHandle;
+use crate::native_bridge::{PageScriptHost, element::StyleObservation};
 
 use crate::webidl;
 use cssparser::Parser;
@@ -44,7 +48,11 @@ pub(super) fn css_supports_callback<'s>(
         let Some(parsed) = webidl::parse_args::<CssSupportsConditionArgs>(scope, &args) else {
             return;
         };
-        condition::css_supports_condition_text(&parsed.condition_text)
+        css_supports_condition_text_in_document(&parsed.condition_text, || {
+            let host = super::context_host_ptr_from_global_bridge(scope)?;
+            let document = super::registered_properties::css_document_handle(scope, args.this())?;
+            Some((host, document))
+        })
     } else {
         let Some(parsed) = webidl::parse_args::<CssSupportsPropertyValueArgs>(scope, &args) else {
             return;
@@ -59,27 +67,55 @@ fn stylo_supports_property_value(property: &str, value: &str) -> bool {
     moli_css_parse::parse_cssom_property_without_document(property, value, false).is_some()
 }
 
-fn stylo_supports_condition_text(condition: &str) -> Option<bool> {
-    let input = condition;
-    let mut parser = Parser::new(input);
-    let condition = parser
-        .parse_entirely(|input| parse_condition_or_declaration(input))
-        .ok()?;
-    with_stylo_supports_context(|context| eval_stylo_supports_condition(&condition, context))
+pub(crate) fn css_supports_condition_text_in_document(
+    condition: &str,
+    owner: impl FnOnce() -> Option<(*mut PageScriptHost, DomHandle)>,
+) -> bool {
+    let text = condition.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let mut parser = Parser::new(text);
+    if let Ok(condition) = parser.parse_entirely(|input| parse_condition_or_declaration(input)) {
+        let supported = with_stylo_supports_context(|context| {
+            // Ordinary feature queries need no document or style update.
+            if condition.references_name()
+                && let Some((host, document)) = owner()
+            {
+                let mut styles = StyleObservation::new(unsafe { &*host });
+                return styles.with_resolution_pass(document, |pass| {
+                    eval_stylo_supports_condition(&condition, context, &|name| {
+                        pass.named_supports_condition(name)
+                    })
+                });
+            }
+            eval_stylo_supports_condition(&condition, context, &|_| false)
+        });
+        if supported == Some(true) {
+            return true;
+        }
+    }
+    condition::css_supports_at_rule_condition(text).unwrap_or(false)
 }
 
-fn eval_stylo_supports_condition(condition: &SupportsCondition, context: &ParserContext) -> bool {
+fn eval_stylo_supports_condition(
+    condition: &SupportsCondition,
+    context: &ParserContext,
+    lookup: &impl Fn(&style::values::DashedIdent) -> bool,
+) -> bool {
     match condition {
-        SupportsCondition::Not(condition) => !eval_stylo_supports_condition(condition, context),
+        SupportsCondition::Not(condition) => {
+            !eval_stylo_supports_condition(condition, context, lookup)
+        }
         SupportsCondition::Parenthesized(condition) => {
-            eval_stylo_supports_condition(condition, context)
+            eval_stylo_supports_condition(condition, context, lookup)
         }
         SupportsCondition::And(conditions) => conditions
             .iter()
-            .all(|condition| eval_stylo_supports_condition(condition, context)),
+            .all(|condition| eval_stylo_supports_condition(condition, context, lookup)),
         SupportsCondition::Or(conditions) => conditions
             .iter()
-            .any(|condition| eval_stylo_supports_condition(condition, context)),
+            .any(|condition| eval_stylo_supports_condition(condition, context, lookup)),
         SupportsCondition::Declaration(declaration) => declaration.eval(context),
         SupportsCondition::Selector(selector) => selector.eval(context),
         SupportsCondition::AtRule(_) => {
@@ -87,6 +123,7 @@ fn eval_stylo_supports_condition(condition: &SupportsCondition, context: &Parser
             condition::css_supports_at_rule_condition(&css)
                 .unwrap_or_else(|| condition.eval(context))
         }
+        SupportsCondition::Named(name) => lookup(name),
         SupportsCondition::NamedFeature(_)
         | SupportsCondition::FontFormat(_)
         | SupportsCondition::FontTech(_) => condition.eval(context),

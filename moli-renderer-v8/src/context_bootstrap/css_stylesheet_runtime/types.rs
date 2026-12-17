@@ -121,6 +121,7 @@ pub enum CssAtRuleKind {
     Namespace,
     CounterStyle,
     Supports,
+    SupportsCondition,
     Container,
     StartingStyle,
     Property,
@@ -298,6 +299,13 @@ pub struct CssMediaRulePrototypeDeclaration {
 pub struct CssSupportsRulePrototypeDeclaration {
     #[webapi(accessor_property, getter = css_supports_rule_matches_getter_callback)]
     pub matches: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CSSSupportsConditionRule, enumerable)]
+pub struct CssSupportsConditionRulePrototypeDeclaration {
+    #[webapi(accessor_property, getter = css_supports_condition_rule_name_getter_callback)]
+    pub name: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

@@ -1,6 +1,108 @@
 use super::*;
 
 #[test]
+fn named_supports_condition_rule_is_a_live_grouping_rule() {
+    let mut vm = new_storage_html_test_vm("https://supports-condition-rule.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`
+    @supports-condition invalid-name {}
+    @supports-condition --Bad extra {}
+    @supports-condition --Feature { color: red; & { width: 10px } display: block }
+    @supports (display: block) {}
+  `);
+  const [rule, conditional] = sheet.cssRules;
+  const proto = CSSSupportsConditionRule.prototype;
+  const name = Object.getOwnPropertyDescriptor(proto, "name");
+  const check = (condition, label) => { if (!condition) throw new Error(label); };
+  check(CSS.supports("at-rule(@supports-condition)"), "at-rule support");
+  check(sheet.cssRules.length === 2, "invalid preludes");
+  check(rule.constructor === CSSSupportsConditionRule && Object.getPrototypeOf(rule) === proto,
+        "native rule");
+  check(rule instanceof CSSGroupingRule && !(rule instanceof CSSConditionRule), "inheritance");
+  check(rule.name === "--Feature" && rule.type === 0 && !name.set, "name and type");
+  check(rule.cssText.startsWith("@supports-condition --Feature {"), rule.cssText);
+  try { name.get.call(conditional); return "accepted CSSSupportsRule"; }
+  catch (error) { check(error instanceof TypeError, "name receiver"); }
+  try { new CSSSupportsConditionRule(); return "constructible"; }
+  catch (error) { check(error instanceof TypeError, "constructor"); }
+  const children = rule.cssRules;
+  check(children === rule.cssRules && children.length === 3, "ordered declarations");
+  const nested = children[1];
+  check(nested instanceof CSSStyleRule && nested.parentRule === rule, "parentRule");
+  check(nested.parentStyleSheet === sheet && nested.style.width === "10px", "nested style");
+  check(rule.insertRule("height: 5px;", 1) === 1, "declaration insertion");
+  check(children[2] === nested && children[1].style.height === "5px", "live children");
+  rule.deleteRule(1);
+  check(children[1] === nested && !rule.cssText.includes("height"), "delete");
+  sheet.deleteRule(0);
+  check(rule.parentStyleSheet === null && rule.name === "--Feature", "detached name");
+  rule.insertRule("& .item { color: green }", 0);
+  check(children[0].parentRule === rule && nested.parentRule === rule, "detached insert");
+  return "ok";
+})()
+"#,
+        )
+        .expect("named supports CSSOM access and edits");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn named_supports_conditions_gate_styles_without_applying_their_contents() {
+    let mut vm = new_storage_html_test_vm("https://named-supports.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = `
+    @supports-condition --feature {
+      color: red;
+      #probe { --leaked: yes }
+    }
+    @supports-condition --broken { color: red; not-a-property: invalid }
+    @supports-condition --same { display: unknown-value }
+    @supports-condition --same { & {} }
+  `;
+  const target = document.body.appendChild(document.createElement("div"));
+  target.id = "probe";
+  const queries = document.head.appendChild(document.createElement("style"));
+  queries.textContent = `
+    @supports (--feature) and (display: block) { #probe { --good: yes } }
+    @supports (--Feature) or (--missing) { #probe { --case: no } }
+    @supports (--broken) { #probe { --invalid: no } }
+    @supports not (--broken) { #probe { --negative: yes } }
+    @supports (--same) { #probe { --latest: yes } }
+  `;
+  const computed = getComputedStyle(target);
+  const read = () => ["good", "case", "invalid", "negative", "latest", "leaked"]
+    .map(name => computed.getPropertyValue("--" + name).trim()).join(",");
+  const checkMatches = (feature, latest) => {
+    const [good, wrongCase, invalid, negative, same] = queries.sheet.cssRules;
+    if (CSS.supports("(--feature) and (display: block)") !== feature ||
+        CSS.supports("(--same)") !== latest || CSS.supports("(--broken)") ||
+        good.matches !== feature || wrongCase.matches || invalid.matches ||
+        !negative.matches || same.matches !== latest) throw new Error("named condition matches");
+  };
+  checkMatches(true, true);
+  const initial = read();
+  style.sheet.deleteRule(3);
+  checkMatches(true, false);
+  const changed = read();
+  style.remove();
+  checkMatches(false, false);
+  return [initial, changed, read()].join("|");
+})()
+"#,
+        )
+        .expect("named support queries");
+    assert_eq!(result, "yes,,,yes,yes,|yes,,,yes,,|,,,yes,,");
+}
+
+#[test]
 fn css_container_rule_getters_require_native_receivers_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://css-container-rule-receivers.test/");
     let result = vm.eval(r#"

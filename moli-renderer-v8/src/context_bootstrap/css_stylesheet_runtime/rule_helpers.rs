@@ -47,6 +47,9 @@ pub(crate) fn stylo_containing_rule_type_bits_for_parent_rule<'s>(
     while let Some(rule) = current {
         let rule_type = stylo_rule_type_for_css_rule_object(scope, rule)?;
         bits |= rule_type.bit();
+        if rule_type == CssRuleType::SupportsCondition {
+            bits |= CssRuleType::Style.bit();
+        }
         current = get_private_value(scope, rule, CSS_RULE_PARENT_RULE_SLOT)
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
     }
@@ -96,6 +99,7 @@ pub(crate) fn css_stylo_rule_type_is_insertable(rule_type: CssRuleType) -> Optio
         | CssRuleType::LayerStatement
         | CssRuleType::Media
         | CssRuleType::Supports
+        | CssRuleType::SupportsCondition
         | CssRuleType::Container
         | CssRuleType::Scope
         | CssRuleType::StartingStyle
@@ -221,6 +225,18 @@ pub(crate) fn keyframes_name_candidate_matches(name: &str, serialized_name: &str
         .is_some_and(|parsed_name| parsed_name == name)
 }
 
+pub(crate) fn css_supports_condition_rule_name_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    if let Some(Some(name)) = with_css_rule_native_binding(scope, args.this(), |binding| {
+        binding.supports_condition_name()
+    }) {
+        rv.set(v8_dynamic_string_value(scope, &name));
+    }
+}
+
 pub(crate) fn css_supports_rule_matches_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -231,7 +247,13 @@ pub(crate) fn css_supports_rule_matches_getter_callback<'s>(
     }
     let matches = css_condition_rule_read_from_object(scope, args.this())
         .filter(|view| view.rule_type == CssRuleType::Supports)
-        .is_some_and(|view| css_supports_condition_text(&view.condition_text));
+        .is_some_and(|view| {
+            css_supports_condition_text_in_document(&view.condition_text, || {
+                let sheet =
+                    get_private_object(scope, args.this(), CSS_RULE_PARENT_STYLE_SHEET_SLOT)?;
+                media_list::stylesheet_document(scope, sheet)
+            })
+        });
     rv.set_bool(matches);
 }
 

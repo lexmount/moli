@@ -143,7 +143,9 @@ pub(crate) fn css_style_rule_selector_context_for_parent_rule<'s>(
     let mut current = parent_rule;
     while let Some(rule) = current {
         match css_rule_current_stylo_rule_type_from_object(scope, rule) {
-            Some(CssRuleType::Style) => return StyleRuleSelectorContext::Nested,
+            Some(CssRuleType::Style | CssRuleType::SupportsCondition) => {
+                return StyleRuleSelectorContext::Nested;
+            }
             Some(CssRuleType::Scope) => return StyleRuleSelectorContext::Scope,
             _ => {}
         }
@@ -176,8 +178,10 @@ pub(crate) fn canonical_css_at_rule_text(css_text: &str, kind: CssAtRuleKind) ->
         CssAtRuleKind::Keyframes => {
             canonical_keyframes_rule_text(css_text).unwrap_or_else(|| css_text.trim().to_owned())
         }
-        CssAtRuleKind::Supports => canonical_grouping_rule_text_with_stylo(css_text, kind)
-            .unwrap_or_else(|| css_text.trim().to_owned()),
+        CssAtRuleKind::Supports | CssAtRuleKind::SupportsCondition => {
+            canonical_grouping_rule_text_with_stylo(css_text, kind)
+                .unwrap_or_else(|| css_text.trim().to_owned())
+        }
         CssAtRuleKind::Container => {
             canonical_container_rule_text(css_text).unwrap_or_else(|| css_text.trim().to_owned())
         }

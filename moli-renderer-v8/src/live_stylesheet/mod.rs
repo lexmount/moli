@@ -480,6 +480,7 @@ fn css_rules_ptr_eq(left: &CssRule, right: &CssRule) -> bool {
         || same_variant!(Keyframes)
         || same_variant!(Margin)
         || same_variant!(Supports)
+        || same_variant!(SupportsCondition)
         || same_variant!(Page)
         || same_variant!(Property)
         || same_variant!(Document)
@@ -682,6 +683,13 @@ impl StylesheetRuleWrapperBinding {
 
     pub(crate) fn condition_rule_read(&self) -> Option<LiveStylesheetConditionRuleRead> {
         self.rule.condition_rule_read(&self.shared_lock)
+    }
+
+    pub(crate) fn supports_condition_name(&self) -> Option<String> {
+        let NativeStylesheetRule::Css(CssRule::SupportsCondition(rule)) = &self.rule else {
+            return None;
+        };
+        Some(rule.name.0.to_string())
     }
 
     pub(crate) fn custom_media_rule_view(&self) -> Option<moli_css_parse::CssCustomMediaRuleView> {

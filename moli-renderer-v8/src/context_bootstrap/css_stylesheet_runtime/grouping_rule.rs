@@ -369,10 +369,10 @@ pub(crate) fn nested_grouping_rule_child_selector_context(
     kind: CssAtRuleKind,
     style_rule_context: StyleRuleSelectorContext,
 ) -> StyleRuleSelectorContext {
-    if kind == CssAtRuleKind::Scope {
-        StyleRuleSelectorContext::Scope
-    } else {
-        style_rule_context
+    match kind {
+        CssAtRuleKind::Scope => StyleRuleSelectorContext::Scope,
+        CssAtRuleKind::SupportsCondition => StyleRuleSelectorContext::Nested,
+        _ => style_rule_context,
     }
 }
 

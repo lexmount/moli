@@ -109,6 +109,11 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
         "CSSSupportsRule" => {
             CssSupportsRulePrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
+        "CSSSupportsConditionRule" => {
+            CssSupportsConditionRulePrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
         "CSSContainerRule" => {
             CssContainerRulePrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }

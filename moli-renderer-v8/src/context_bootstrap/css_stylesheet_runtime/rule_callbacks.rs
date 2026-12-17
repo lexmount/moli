@@ -36,6 +36,7 @@ pub(crate) fn css_at_rule_stylo_rule_type(kind: CssAtRuleKind) -> CssRuleType {
         CssAtRuleKind::Namespace => CssRuleType::Namespace,
         CssAtRuleKind::CounterStyle => CssRuleType::CounterStyle,
         CssAtRuleKind::Supports => CssRuleType::Supports,
+        CssAtRuleKind::SupportsCondition => CssRuleType::SupportsCondition,
         CssAtRuleKind::Layer => CssRuleType::LayerBlock,
         CssAtRuleKind::Container => CssRuleType::Container,
         CssAtRuleKind::Scope => CssRuleType::Scope,
@@ -61,6 +62,7 @@ pub(crate) fn css_at_rule_kind_for_stylo_rule_type(
         CssRuleType::Namespace => Some(CssAtRuleKind::Namespace),
         CssRuleType::CounterStyle => Some(CssAtRuleKind::CounterStyle),
         CssRuleType::Supports => Some(CssAtRuleKind::Supports),
+        CssRuleType::SupportsCondition => Some(CssAtRuleKind::SupportsCondition),
         CssRuleType::LayerBlock | CssRuleType::LayerStatement => Some(CssAtRuleKind::Layer),
         CssRuleType::Container => Some(CssAtRuleKind::Container),
         CssRuleType::Scope => Some(CssAtRuleKind::Scope),
@@ -79,6 +81,7 @@ pub(crate) fn css_rule_nested_rules_slot_for_stylo_rule_type(
         CssRuleType::Style => Some(CSS_STYLE_RULE_NESTED_RULES_SLOT),
         CssRuleType::Media
         | CssRuleType::Supports
+        | CssRuleType::SupportsCondition
         | CssRuleType::Container
         | CssRuleType::Scope
         | CssRuleType::LayerBlock
@@ -332,6 +335,7 @@ pub(crate) fn css_at_rule_prototype_name_for_stylo_rule_type(
         CssRuleType::Namespace => "CSSNamespaceRule",
         CssRuleType::CounterStyle => "CSSCounterStyleRule",
         CssRuleType::Supports => "CSSSupportsRule",
+        CssRuleType::SupportsCondition => "CSSSupportsConditionRule",
         CssRuleType::LayerBlock => "CSSLayerBlockRule",
         CssRuleType::LayerStatement => "CSSLayerStatementRule",
         CssRuleType::Container => "CSSContainerRule",
@@ -359,6 +363,7 @@ pub(crate) fn css_at_rule_keyword(kind: CssAtRuleKind) -> &'static str {
         CssAtRuleKind::Namespace => "namespace",
         CssAtRuleKind::CounterStyle => "counter-style",
         CssAtRuleKind::Supports => "supports",
+        CssAtRuleKind::SupportsCondition => "supports-condition",
         CssAtRuleKind::Container => "container",
         CssAtRuleKind::StartingStyle => "starting-style",
         CssAtRuleKind::Property => "property",

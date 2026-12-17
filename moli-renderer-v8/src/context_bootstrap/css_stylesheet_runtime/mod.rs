@@ -42,7 +42,7 @@ pub(crate) use style_sheet::*;
 pub use types::*;
 
 // Imports from external crates - available to all submodules via `use super::*`
-use super::css_runtime::{css_supports_condition_text, resolved_promise};
+use super::css_runtime::{css_supports_condition_text_in_document, resolved_promise};
 use super::*;
 use crate::detached_css_style::{
     build_lightweight_css_font_face_descriptors, build_lightweight_css_keyframe_style_declaration,

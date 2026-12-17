@@ -47,7 +47,7 @@ pub(super) fn css_register_property_callback<'s>(
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    let Some(document_handle) = css_register_property_document_handle(scope, args.this()) else {
+    let Some(document_handle) = css_document_handle(scope, args.this()) else {
         return;
     };
     let host = unsafe { &mut *host_ptr };
@@ -66,7 +66,7 @@ pub(super) fn set_css_owner_document_handle(
     set_private_value(scope, css, CSS_OWNER_DOCUMENT_HANDLE_SLOT, value.into());
 }
 
-fn css_register_property_document_handle<'s>(
+pub(super) fn css_document_handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<DomHandle> {

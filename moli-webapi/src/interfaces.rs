@@ -225,6 +225,7 @@ interfaces! {
     CSSStyleSheet: StyleSheet;
     CSSStyleValue;
     CSSSupportsRule: CSSConditionRule;
+    CSSSupportsConditionRule: CSSGroupingRule;
     CSSUnitValue: CSSNumericValue;
     CSSTransformComponent;
     CSSTransformValue: CSSStyleValue;
