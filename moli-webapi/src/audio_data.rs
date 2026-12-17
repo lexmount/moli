@@ -1,5 +1,7 @@
 //! Immutable PCM resources exposed through WebCodecs AudioData.
 
+mod pcm;
+pub use pcm::{PcmDecodeError, PcmDecoder};
 mod samples;
 
 use crate::interfaces as web_api_interfaces;
