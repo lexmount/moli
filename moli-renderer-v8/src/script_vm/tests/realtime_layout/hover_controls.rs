@@ -220,6 +220,7 @@ async fn realtime_hover_controls_repeated_popover_geometry_and_paint_match_fresh
                         metrics.retained_numeric_layout_hits > 0,
                         "{step} {edit} {metrics:?}"
                     );
+                    assert!(metrics.reused_overflow_projection, "{step} {edit} {metrics:?}");
                     if width == 0 {
                         assert_eq!(metrics.box_count, initial);
                     }
@@ -351,6 +352,43 @@ async fn realtime_hover_controls_reposition_generated_content_without_rebuilding
                     let snapshot = paint(&mut vm, &session);
                     check_fresh_paint(&vm, &snapshot, edit);
                 }
+            }
+        }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_retire_furthest_overflow_and_static_probes() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0 }
+                    #scroller { width:180px; height:90px; overflow:auto }
+                    #owner { position:relative }
+                    #tip { position:absolute; margin:0; left:340px; top:10px;
+                        width:60px; height:24px; padding:0; border:0 }
+                    #probe { position:absolute; width:12px; height:12px; background:blue }
+                </style><div id=scroller><div id=owner><span>Action</span><span id=tip popover>Hint</span></div></div>
+                <div><div>stable</div><div id=probe></div></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (edit, expected) in [
+                ("tip.showPopover()", "400,0"),
+                ("scroller.scrollLeft=220", "400,-220"),
+                ("tip.hidePopover()", "180,0"),
+                ("scroller.scrollLeft=220", "180,0"),
+                ("tip.showPopover()", "400,0"),
+            ] {
+                // Inspect the applied offset in the published geometry. The
+                // live DOM scroll property stores the last requested value.
+                let script = format!("{edit}; [scroller.scrollWidth,owner.getBoundingClientRect().left].join(',')");
+                assert_eq!(vm.eval(&script).unwrap(), expected, "{edit}");
+                let snapshot = paint(&mut vm, &session);
+                // A local scroll can widen the next edit to a document pass.
+                // Both paths must agree on clipping and static positioning.
+                assert_eq!(vm.eval("probe.getBoundingClientRect().top").unwrap(), "109");
+                check_fresh_paint(&vm, &snapshot, edit);
             }
         }).await;
 }

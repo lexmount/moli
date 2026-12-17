@@ -227,6 +227,7 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
         mut previous_contents: HashMap<N, Vec<LayoutBoxId>>,
         seen_sources: &HashMap<N, N>,
         replaced_sources: Option<&HashSet<N>>,
+        overflow: &mut Option<crate::overflow::InlineOverflow>,
     ) -> Result<Option<(usize, usize, bool)>, LayoutError> {
         let mut sources = std::mem::take(&mut world.source_mapping);
         let rebuilt_sources = sources.len();
@@ -319,7 +320,27 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
             let live = world
                 .boxes_in_tree_order()
                 .map(|(id, _, _)| (id, ()))
-                .collect();
+                .collect::<slotmap::SecondaryMap<_, _>>();
+            if let Some(previous) = overflow {
+                // Allocation only appends. Dense retention cannot move any
+                // survivor if all retired original boxes form a suffix.
+                let added = world
+                    .boxes
+                    .keys()
+                    .skip(self.original_count)
+                    .filter(|&id| live.contains_key(id))
+                    .count();
+                previous.prefix = live_count - added;
+                if world
+                    .boxes
+                    .keys()
+                    .take(self.original_count)
+                    .skip(previous.prefix)
+                    .any(|id| live.contains_key(id))
+                {
+                    *overflow = None;
+                }
+            }
             world.retain_reachable(&live);
         }
         Ok(Some((retained_count, pruned_sources, !has_floats)))
@@ -488,6 +509,7 @@ where
 pub(crate) struct InlineScope {
     pub(crate) root: LayoutBoxId,
     pub(crate) members: HashSet<LayoutBoxId>,
+    pub(crate) overflow: Option<crate::overflow::InlineOverflow>,
 }
 
 /// A float in another flow root cannot affect the line widths in this
@@ -597,7 +619,11 @@ where
     {
         return None;
     }
-    Some(InlineScope { root, members })
+    Some(InlineScope {
+        root,
+        members,
+        overflow: None,
+    })
 }
 
 pub(crate) enum BoxScope<'a, N> {
@@ -657,6 +683,18 @@ where
                 .flatten()
         })
         .collect();
+    let mut overflow = match &mut world.numeric_tree {
+        Some(tree) if matches!(scope, BoxScope::Inline(_)) => {
+            tree.overflow
+                .take()
+                .map(|projection| crate::overflow::InlineOverflow {
+                    prefix: projection.len(),
+                    dirty: std::mem::take(&mut tree.overflow_dirty),
+                    projection,
+                })
+        }
+        _ => None,
+    };
     let retained = RetainedBoxes::take(world, split_inline_sources, None);
     let previous_contents = std::mem::take(&mut world.display_contents_mapping);
     builder.retained = Some(retained);
@@ -709,6 +747,7 @@ where
         previous_contents,
         &builder.seen_sources,
         Some(&previous_sources),
+        &mut overflow,
     )?
     else {
         RelayoutRejection::IncompatibleStructure.trace("refresh", None);
@@ -716,7 +755,17 @@ where
     };
     match scope {
         BoxScope::Boundary(s) => s.members = members,
-        BoxScope::Inline(s) => s.members = members,
+        BoxScope::Inline(s) => {
+            s.members = members;
+            if let Some(tree) = &mut world.numeric_tree {
+                if let Some(previous) = overflow {
+                    tree.overflow = Some(previous.projection);
+                    tree.overflow_dirty.extend(previous.dirty);
+                }
+            } else {
+                s.overflow = overflow;
+            }
+        }
     }
     Ok(Some((count, pruned)))
 }
@@ -821,6 +870,7 @@ where
         previous_contents,
         &builder.seen_sources,
         None,
+        &mut None,
     )?
     else {
         return Ok(None);
