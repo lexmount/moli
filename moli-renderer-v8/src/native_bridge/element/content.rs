@@ -1108,6 +1108,28 @@ pub(in crate::native_bridge) fn node_inner_text_getter_function<'s>(
     rv.set(value.into());
 }
 
+fn rendered_text_setter_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+    member: &'static str,
+) -> Option<Vec<u16>> {
+    let options = crate::webidl::StringOptions {
+        treat_null_as_empty_string: true,
+    };
+    match crate::webidl::convert_with_options::<crate::webidl::DomString16>(
+        scope,
+        value,
+        crate::webidl::Context::member("HTMLElement", member),
+        &options,
+    ) {
+        Ok(value) => Some(value.0),
+        Err(error) => {
+            crate::webidl::throw_error(scope, &error);
+            None
+        }
+    }
+}
+
 pub(in crate::native_bridge) fn node_inner_text_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1118,10 +1140,11 @@ pub(in crate::native_bridge) fn node_inner_text_setter_function<'s>(
     else {
         return;
     };
-    let Some(value) = property_string_value(scope, args.get(0)) else {
+    let Some(value) = rendered_text_setter_value(scope, args.get(0), "innerText") else {
         return;
     };
-    let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, &value);
+    let text = moli_dom::native::DomStringValue::from_utf16(&value);
+    let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, text);
     rv.set_undefined();
 }
 
@@ -1184,7 +1207,7 @@ pub(in crate::native_bridge) fn node_outer_text_setter_function<'s>(
     else {
         return;
     };
-    let Some(value) = property_string_value(scope, args.get(0)) else {
+    let Some(value) = rendered_text_setter_value(scope, args.get(0), "outerText") else {
         return;
     };
     let Some(parent) = unsafe { &*runtime_ptr }
@@ -1202,19 +1225,8 @@ pub(in crate::native_bridge) fn node_outer_text_setter_function<'s>(
     };
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         let runtime = unsafe { &mut *runtime_ptr };
-        if value.is_empty() {
-            let _ = runtime.remove_child_appending_to_current_reaction_queue(
-                scope,
-                runtime_ptr,
-                parent,
-                handle,
-            );
-            return;
-        }
-        let text = match runtime.dom_host().owner_document_handle(parent) {
-            Some(document_handle) => runtime.create_text_node_for_document(document_handle, &value),
-            None => runtime.create_text_node(&value),
-        };
+        let document = runtime.dom_host().owner_document_handle(parent);
+        let text = runtime.create_text_node_with_utf16(document, value);
         let _ = runtime.replace_child_appending_to_current_reaction_queue(
             scope,
             runtime_ptr,
