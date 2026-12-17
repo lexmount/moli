@@ -15,6 +15,8 @@ use super::{
 pub enum LayoutCssImagePurpose {
     Background,
     Border,
+    Cursor,
+    ListStyle,
     Mask,
 }
 
