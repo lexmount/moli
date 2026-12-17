@@ -632,3 +632,30 @@ fn navigator_media_capabilities_resolves_normalized_headless_results() {
         r#"{"decoding":["boolean",false,false,null,false,"file",24],"encoding":["boolean",false,false,false,"record","audio/webm; codecs=\"opus\""]}"#
     );
 }
+
+#[test]
+fn pdf_collection_lookup_ignores_properties_outside_the_native_list() {
+    let mut vm = new_storage_html_test_vm("https://plugin-lookup-lists.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const [collection,name] of [[navigator.plugins,'PDF Viewer'],[navigator.mimeTypes,'application/pdf'],[navigator.plugins[0],'application/pdf']]) {
+              const first = collection.item(0);
+              const named = collection.namedItem(name);
+              if (!first || !named || (named.name || named.type) !== name) return 'named';
+              const unexpected = () => {throw new Error('expando getter');};
+              Object.defineProperty(collection, 'expando', {get:unexpected});
+              Object.defineProperty(Object.getPrototypeOf(collection), '29', {get:unexpected, configurable:true});
+              for (const key of [0,'1','length','item','namedItem','expando','toString']) {
+                if (collection.namedItem(key) !== null) return 'named ' + key;
+              }
+              if (collection.item(29) !== null || (collection.item(2**32).name || collection.item(2**32).type) !== name) return 'index';
+              delete Object.getPrototypeOf(collection)[29];
+              let converted = false;
+              try { collection.namedItem.call({}, {toString(){converted = true;}}); return 'receiver'; }
+              catch(e) {if (!(e instanceof TypeError) || converted) return 'order';}
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

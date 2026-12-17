@@ -1,6 +1,7 @@
 //! Native PDF plugin and MIME collections.
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{get_private_value, throw_type_error, v8_string, v8str};
+use moli_v8_util::{get_private_object, v8_string, v8str};
+use moli_webapi_declare::web_api_object_target;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
@@ -31,7 +32,8 @@ const PDF_MIME_TYPES: &[(&str, &str, &str)] = &[
     ("text/pdf", "pdf", "Portable Document Format"),
 ];
 
-const COLLECTION_LENGTH_SLOT: &str = "__moliNavigatorCollectionLength";
+const COLLECTION_VALUES_SLOT: &str = "__moliNavigatorCollectionValues";
+const COLLECTION_NAMES_SLOT: &str = "__moliNavigatorCollectionNames";
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::MimeType)]
@@ -51,24 +53,15 @@ struct MimeTypeObjectDeclaration<'scope> {
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::MimeTypeArray)]
-struct MimeTypeArrayObjectDeclaration {
-    #[webapi(slot = COLLECTION_LENGTH_SLOT)]
-    length: u32,
-}
+struct MimeTypeArrayObjectDeclaration {}
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::PluginArray)]
-struct PluginArrayObjectDeclaration {
-    #[webapi(slot = COLLECTION_LENGTH_SLOT)]
-    length: u32,
-}
+struct PluginArrayObjectDeclaration {}
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Plugin)]
 struct PluginObjectDeclaration<'scope> {
-    #[webapi(slot = COLLECTION_LENGTH_SLOT)]
-    length: u32,
-
     #[webapi(data_property)]
     name: v8::Local<'scope, v8::String>,
 
@@ -79,16 +72,25 @@ struct PluginObjectDeclaration<'scope> {
     description: v8::Local<'scope, v8::String>,
 }
 
+#[derive(WebApiObject)]
+#[webapi(fragment)]
+struct CollectionState<'s> {
+    #[webapi(slot = COLLECTION_VALUES_SLOT)]
+    values: v8::Local<'s, v8::Array>,
+    #[webapi(slot = COLLECTION_NAMES_SLOT)]
+    names: v8::Local<'s, v8::Array>,
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MimeTypeArray, enumerable)]
 struct MimeTypeArrayPrototypeDeclaration {
-    #[webapi(accessor_property, getter = mime_type_array_length_getter)]
+    #[webapi(accessor_property, getter = collection_length_getter)]
     length: (),
 
-    #[webapi(method, callback = mime_type_array_item_callback, length = 1)]
+    #[webapi(method, callback = collection_item_callback, length = 1)]
     item: (),
 
-    #[webapi(method, callback = mime_type_array_named_item_callback, length = 1)]
+    #[webapi(method, callback = collection_named_item_callback, length = 1)]
     named_item: (),
 
     #[webapi(
@@ -101,13 +103,13 @@ struct MimeTypeArrayPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::PluginArray, enumerable)]
 struct PluginArrayPrototypeDeclaration {
-    #[webapi(accessor_property, getter = plugin_array_length_getter)]
+    #[webapi(accessor_property, getter = collection_length_getter)]
     length: (),
 
-    #[webapi(method, callback = plugin_array_item_callback, length = 1)]
+    #[webapi(method, callback = collection_item_callback, length = 1)]
     item: (),
 
-    #[webapi(method, callback = plugin_array_named_item_callback, length = 1)]
+    #[webapi(method, callback = collection_named_item_callback, length = 1)]
     named_item: (),
 
     #[webapi(method, callback = plugin_array_refresh_callback, length = 0)]
@@ -123,13 +125,13 @@ struct PluginArrayPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Plugin, enumerable)]
 struct PluginPrototypeDeclaration {
-    #[webapi(accessor_property, getter = plugin_length_getter)]
+    #[webapi(accessor_property, getter = collection_length_getter)]
     length: (),
 
-    #[webapi(method, callback = plugin_item_callback, length = 1)]
+    #[webapi(method, callback = collection_item_callback, length = 1)]
     item: (),
 
-    #[webapi(method, callback = plugin_named_item_callback, length = 1)]
+    #[webapi(method, callback = collection_named_item_callback, length = 1)]
     named_item: (),
 
     #[webapi(
@@ -157,158 +159,98 @@ pub fn install_navigator_collection_template_bindings<'s>(
     }
 }
 
-fn plugin_array_length_getter<'s>(
+fn target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    collection_length_getter_for(scope, args, rv, "PluginArray");
+    receiver: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    web_api_object_target(scope, receiver).expect("validated native plugin receiver")
 }
 
-fn mime_type_array_length_getter<'s>(
+fn values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    collection_length_getter_for(scope, args, rv, "MimeTypeArray");
+    object: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Array> {
+    let object = target(scope, object);
+    get_private_object(scope, object, COLLECTION_VALUES_SLOT)
+        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+        .expect("plugin collection has a native item list")
 }
 
-fn plugin_length_getter<'s>(
+fn names<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    collection_length_getter_for(scope, args, rv, "Plugin");
+    object: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Array> {
+    let object = target(scope, object);
+    get_private_object(scope, object, COLLECTION_NAMES_SLOT)
+        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+        .expect("plugin collection has a native name list")
 }
 
-fn collection_length_getter_for<'s>(
+fn item<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-    interface: &'static str,
-) {
-    if !web_api_interfaces::descriptor(interface)
-        .is_some_and(|interface| interface.is_instance(scope, args.this()))
-    {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    if let Some(length) = get_private_value(scope, args.this(), COLLECTION_LENGTH_SLOT) {
-        rv.set(length);
-    }
+    object: v8::Local<'s, v8::Object>,
+    index: u32,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let values = values(scope, object);
+    (index < values.length())
+        .then(|| values.get_index(scope, index))
+        .flatten()
 }
 
-fn plugin_array_item_callback<'s>(
+fn named_index<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    collection_item_callback_for(scope, args, rv, "PluginArray");
+    object: v8::Local<'s, v8::Object>,
+    name: v8::Local<'s, v8::Name>,
+) -> Option<u32> {
+    let names = names(scope, object);
+    (0..names.length()).find(|index| {
+        names
+            .get_index(scope, *index)
+            .is_some_and(|value| value.strict_equals(name.into()))
+    })
 }
 
-fn plugin_array_named_item_callback<'s>(
+fn collection_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    collection_named_item_callback_for(scope, args, rv, "PluginArray");
+    rv.set_uint32(values(scope, args.this()).length());
 }
 
-fn mime_type_array_item_callback<'s>(
+fn collection_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    collection_item_callback_for(scope, args, rv, "MimeTypeArray");
-}
-
-fn mime_type_array_named_item_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    collection_named_item_callback_for(scope, args, rv, "MimeTypeArray");
-}
-
-fn plugin_item_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    collection_item_callback_for(scope, args, rv, "Plugin");
-}
-
-fn plugin_named_item_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    collection_named_item_callback_for(scope, args, rv, "Plugin");
-}
-
-fn collection_item_callback_for<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-    interface: &'static str,
-) {
-    let Some(this_obj) = args.this().to_object(scope) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    if !web_api_interfaces::descriptor(interface)
-        .is_some_and(|interface| interface.is_instance(scope, this_obj))
-    {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<NavigatorPluginCollectionItemArgs>(scope, &args) else {
         return;
     };
-    match this_obj.get_index(scope, parsed.index) {
-        Some(value) if !value.is_undefined() => rv.set(value),
-        _ => rv.set(v8::null(scope).into()),
-    }
+    rv.set(item(scope, args.this(), parsed.index).unwrap_or_else(|| v8::null(scope).into()));
 }
 
-fn collection_named_item_callback_for<'s>(
+fn collection_named_item_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-    interface: &'static str,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this_obj) = args.this().to_object(scope) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    if !web_api_interfaces::descriptor(interface)
-        .is_some_and(|interface| interface.is_instance(scope, this_obj))
-    {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<NavigatorPluginCollectionNamedItemArgs>(scope, &args)
     else {
         return;
     };
-    let Some(key) = v8_string(scope, &parsed.name) else {
-        rv.set(v8::null(scope).into());
+    let Some(name) = v8_string(scope, &parsed.name) else {
         return;
     };
-    match this_obj.get(scope, key.into()) {
-        Some(value) if !value.is_undefined() => rv.set(value),
-        _ => rv.set(v8::null(scope).into()),
-    }
+    let value = named_index(scope, args.this(), name.into())
+        .and_then(|index| item(scope, args.this(), index));
+    rv.set(value.unwrap_or_else(|| v8::null(scope).into()));
 }
 
 fn plugin_array_refresh_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'s, v8::Value>,
+    _scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::PluginArray::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-    }
 }
 
 fn build_mime_type<'s>(
@@ -336,7 +278,6 @@ fn build_plugin<'s>(
     name: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let plugin = PluginObjectDeclaration::new(
-        PDF_MIME_TYPES.len() as u32,
         v8_string(scope, name)?,
         v8_string(scope, "internal-pdf-viewer")?,
         v8_string(scope, "Portable Document Format")?,
@@ -347,9 +288,9 @@ fn build_plugin<'s>(
     let mut mime_types = Vec::with_capacity(PDF_MIME_TYPES.len());
     for (type_name, suffixes, description) in PDF_MIME_TYPES {
         let mime_type = build_mime_type(scope, type_name, suffixes, description, Some(plugin))?;
-        mime_types.push((type_name, mime_type));
+        mime_types.push((*type_name, mime_type));
     }
-    define_collection_indices(scope, plugin, mime_types.iter().map(|(_, item)| *item))?;
+    define_collection_indices(scope, plugin, &mime_types)?;
     for (type_name, mime_type) in mime_types {
         plugin
             .define_own_property(
@@ -368,9 +309,7 @@ fn build_mime_type_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     enabled_plugin: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let array = MimeTypeArrayObjectDeclaration::new(PDF_MIME_TYPES.len() as u32)
-        .bind(scope)
-        .ok()?;
+    let array = MimeTypeArrayObjectDeclaration::new().bind(scope).ok()?;
     let mut mime_types = Vec::with_capacity(PDF_MIME_TYPES.len());
     for (type_name, suffixes, description) in PDF_MIME_TYPES {
         let mime_type = build_mime_type(
@@ -380,9 +319,9 @@ fn build_mime_type_array<'s>(
             description,
             Some(enabled_plugin),
         )?;
-        mime_types.push((type_name, mime_type));
+        mime_types.push((*type_name, mime_type));
     }
-    define_collection_indices(scope, array, mime_types.iter().map(|(_, item)| *item))?;
+    define_collection_indices(scope, array, &mime_types)?;
     for (type_name, mime_type) in mime_types {
         array
             .define_own_property(
@@ -397,15 +336,13 @@ fn build_mime_type_array<'s>(
 }
 
 fn build_plugin_array<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
-    let array = PluginArrayObjectDeclaration::new(PDF_PLUGIN_NAMES.len() as u32)
-        .bind(scope)
-        .ok()?;
+    let array = PluginArrayObjectDeclaration::new().bind(scope).ok()?;
     let mut plugins = Vec::with_capacity(PDF_PLUGIN_NAMES.len());
     for name in PDF_PLUGIN_NAMES {
         let plugin = build_plugin(scope, name)?;
-        plugins.push((name, plugin));
+        plugins.push((*name, plugin));
     }
-    define_collection_indices(scope, array, plugins.iter().map(|(_, item)| *item))?;
+    define_collection_indices(scope, array, &plugins)?;
     for (name, plugin) in plugins {
         array
             .define_own_property(
@@ -422,9 +359,23 @@ fn build_plugin_array<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<
 fn define_collection_indices<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     collection: v8::Local<'s, v8::Object>,
-    items: impl IntoIterator<Item = v8::Local<'s, v8::Object>>,
+    items: &[(&'static str, v8::Local<'s, v8::Object>)],
 ) -> Option<()> {
-    for (index, item) in items.into_iter().enumerate() {
+    let values = items
+        .iter()
+        .map(|(_, value)| (*value).into())
+        .collect::<Vec<_>>();
+    let names = items
+        .iter()
+        .map(|(name, _)| v8str(scope, name).into())
+        .collect::<Vec<_>>();
+    CollectionState::new(
+        v8::Array::new_with_elements(scope, &values),
+        v8::Array::new_with_elements(scope, &names),
+    )
+    .initialize(scope, collection)
+    .ok()?;
+    for (index, &(_, item)) in items.iter().enumerate() {
         let key = v8_string(scope, &index.to_string())?;
         if collection.create_data_property(scope, key.into(), item.into()) != Some(true) {
             return None;
