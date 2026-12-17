@@ -35,3 +35,27 @@ fn domrect_native_receiver_checks_preserve_interface_and_callee_realm() {
  return 'ok';
 })()"#).expect("native binding regression"), "ok");
 }
+
+#[test]
+fn cloned_rectangles_keep_axis_bounds_aliasing_and_mutability() {
+    let mut vm = new_storage_html_test_vm("https://domrect-clone-bounds.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const C of [DOMRectReadOnly, DOMRect]) {
+                const rect = C.fromRect({x: 9, y: 8, width: -4, height: -6});
+                const empty = C.fromRect({x: NaN, y: -3, width: 5, height: 7});
+                const copy = structuredClone([rect, rect, empty]);
+                if (copy[0] === rect || copy[0] !== copy[1] ||
+                    Object.getPrototypeOf(copy[0]) !== C.prototype) return 'clone identity';
+                const {left, top, right, bottom} = copy[0].toJSON();
+                if (left !== 5 || right !== 9 || top !== 2 || bottom !== 8) return 'negative extent';
+                if (!Number.isNaN(copy[2].left) || !Number.isNaN(copy[2].right) ||
+                    copy[2].top !== -3 || copy[2].bottom !== 4) return 'independent axes';
+                if (Reflect.set(copy[0], 'width', 7) !== (C === DOMRect)) return 'mutability';
+                if (rect.left !== 5 || copy[1].right !== (C === DOMRect ? 16 : 9)) return 'lifetime';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
