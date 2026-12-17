@@ -15,12 +15,10 @@ pub(super) fn value_to_inserted_handle(
     {
         return Some(handle);
     }
-    let text = value.to_string(scope)?.to_rust_string_lossy(scope);
+    let string = value.to_string(scope)?;
+    let text = crate::util::v8_string_to_u16_string(scope, string);
     let runtime = unsafe { &mut *runtime_ptr };
-    Some(match document_handle {
-        Some(document_handle) => runtime.create_text_node_for_document(document_handle, &text),
-        None => runtime.create_text_node(&text),
-    })
+    Some(runtime.create_text_node_with_utf16(document_handle, text.into_vec()))
 }
 
 pub(super) fn build_insertion_fragment_from_handles(

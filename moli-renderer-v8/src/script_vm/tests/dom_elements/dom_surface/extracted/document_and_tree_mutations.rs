@@ -615,3 +615,38 @@ fn document_fragment_script_start_revalidates_after_an_earlier_script_mutates_th
 
     assert_eq!(result, "first");
 }
+
+#[test]
+fn string_tree_mutations_keep_code_units_and_document_ownership() {
+    let mut vm = new_storage_html_test_vm("https://inserted-text-units.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+                const parent = doc.createElement('div');
+                const marker = doc.createElement('i');
+                const high = 'a\ud800', low = '\udfffz';
+                let reads = 0;
+                parent.append({toString() { ++reads; return high; }}, marker, low);
+                if (reads !== 1 || parent.firstChild.data !== high || parent.lastChild.data !== low)
+                    return 'append';
+                marker.before(low);
+                marker.after(high);
+                if (marker.previousSibling.data !== low || marker.nextSibling.data !== high)
+                    return 'siblings';
+                marker.replaceWith(high, low);
+                parent.prepend(low);
+                if (parent.firstChild.data !== low || parent.childNodes[3].data !== high ||
+                    parent.childNodes[4].data !== low) return 'replacement';
+                for (const n of parent.childNodes) {
+                    if (n.ownerDocument !== doc || n.nodeType !== 3) return 'owner';
+                }
+                const sentinel = {};
+                try { parent.replaceChildren(high, {toString() { throw sentinel; }}); return 'no error'; }
+                catch (e) { if (e !== sentinel) return 'conversion exception'; }
+                if (parent.childNodes.length !== 7) return 'failed conversion';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
