@@ -229,3 +229,41 @@ async fn realtime_hover_controls_diff_decoration_and_timing_together() {
             }
         }).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_reuse_settled_popover_styles_after_scrolling() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0; height:2000px }
+                    #tip { position:absolute; inset:50px auto auto 0; margin:0;
+                           width:90px; height:20px; padding:0; border:0 }
+                    #peer { width:30px }
+                    #tip:popover-open + #peer { width:60px }
+                </style><span id=tip popover=manual>Hint</span><div id=peer></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            vm.eval("tip.showPopover()").unwrap();
+            paint(&mut vm, &session);
+            let builds = vm.layout_pass_observability_for_test().1;
+            let read =
+                "String([tip.getBoundingClientRect().top,peer.getBoundingClientRect().width])";
+            let edit = "scrollTo(0,12); tip.hidePopover(); tip.showPopover()";
+            assert_eq!(vm.eval(&format!("{edit}; {read}")).unwrap(), "38,60");
+            let snapshot = paint(&mut vm, &session);
+            assert_eq!(vm.layout_pass_observability_for_test().1, builds);
+            check_fresh_paint(&vm, &snapshot, edit);
+
+            // An intervening geometry read must observe the intermediate state.
+            let both = format!(
+                "tip.hidePopover(); let hidden={read}; tip.showPopover(); hidden+','+{read}"
+            );
+            assert_eq!(vm.eval(&both).unwrap(), "0,30,38,60");
+            let edit = "tip.hidePopover(); tip.textContent='Other'; tip.showPopover()";
+            vm.eval(edit).unwrap();
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, edit);
+        })
+        .await;
+}
