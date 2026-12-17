@@ -404,7 +404,7 @@ pub(crate) use self::rendering_update::{
 #[cfg(test)]
 pub(crate) use self::resource_completions::RendererResourceCompletionTestHarness;
 pub(super) use self::resource_completions::{
-    RendererOwnerWake, RendererOwnerWakeSender, RendererOwnerWakeSource,
+    LocationNavigationKey, RendererOwnerWake, RendererOwnerWakeSender, RendererOwnerWakeSource,
     RendererResourceCompletionSender, RendererTopLevelNavigationHandoff,
 };
 pub(crate) use self::senders::PageRuntimeWakeSignal;

@@ -1,17 +1,21 @@
 use crate::runtime::{page_vm::PageVmSourceDocumentCommit, viewport_frames::ViewportFrames};
 
-use super::navigation_follow::{
-    BackgroundLocationNavigation, CommittedNavigationBootstrapCompletion,
-};
+use super::navigation_follow::CommittedNavigationBootstrapCompletion;
 use super::*;
+use crate::runtime::page_vm::InFlightLocationNavigation;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum RendererNavigationFollowState {
     #[default]
     Idle,
-    Following {
+    /// The request is still in the ScriptVm slot and can be superseded
+    /// before the queued turn gets a chance to take it.
+    Queued {
         handoff: crate::page_task_queue::RendererTopLevelNavigationHandoff,
     },
+    /// A turn has taken the request. Its lifecycle continuation owns any
+    /// subsequent handoffs until it settles or queues the next step.
+    Following,
     FailedWithPendingNavigation {
         handoff: crate::page_task_queue::RendererTopLevelNavigationHandoff,
     },
@@ -33,7 +37,8 @@ impl RendererNavigationFollowState {
     ) -> bool {
         if matches!(
             *self,
-            Self::FailedWithPendingNavigation { handoff } if Some(handoff) != current
+            Self::Queued { handoff } | Self::FailedWithPendingNavigation { handoff }
+                if Some(handoff) != current
         ) {
             *self = Self::Idle;
         }
@@ -46,7 +51,7 @@ impl RendererNavigationFollowState {
         if !matches!(*self, Self::Idle) {
             return false;
         }
-        *self = Self::Following { handoff: current };
+        *self = Self::Queued { handoff: current };
         true
     }
 
@@ -56,10 +61,10 @@ impl RendererNavigationFollowState {
         succeeded: bool,
     ) {
         *self = match *self {
-            Self::Following { .. } if !succeeded => current
+            Self::Following | Self::Queued { .. } if !succeeded => current
                 .map(|handoff| Self::FailedWithPendingNavigation { handoff })
                 .unwrap_or(Self::Idle),
-            Self::Following { .. } => Self::Idle,
+            Self::Following | Self::Queued { .. } => Self::Idle,
             Self::FailedWithPendingNavigation { handoff } if Some(handoff) != current => Self::Idle,
             state => state,
         };
@@ -70,7 +75,7 @@ pub(in crate::runtime) struct LivePageEntry {
     pub(in crate::runtime) slot: RendererPageSlotHandle,
     pub(super) top_level_navigation_dispatch: RendererTopLevelNavigationDispatch,
     pub(super) renderer_navigation_follow: RendererNavigationFollowState,
-    pub(super) background_location_navigation: Option<Box<BackgroundLocationNavigation>>,
+    pub(super) location_navigation: Option<Box<InFlightLocationNavigation>>,
     // Keep executable continuation state before `vm`: Rust drops fields in
     // declaration order, so an exceptional entry drop still releases any
     // ScriptVm-bound task before releasing the PageVm itself.
@@ -124,7 +129,7 @@ impl CommittedNavigationEntry {
     /// A panic during detachment, lifecycle termination or source retirement
     /// must return this type to the owner instead of restoring a live Page.
     pub(super) fn commit_source(&mut self, commit: PageVmSourceDocumentCommit) {
-        self.entry.cancel_background_location_navigation();
+        self.entry.cancel_location_navigation();
         let reused_initial_window = match commit {
             PageVmSourceDocumentCommit::ReplaceWindow(commit) => {
                 commit.detach();
@@ -320,7 +325,7 @@ impl LivePageEntry {
             top_level_navigation_dispatch:
                 RendererTopLevelNavigationDispatch::FollowInStandaloneAdapter,
             renderer_navigation_follow: RendererNavigationFollowState::Idle,
-            background_location_navigation: None,
+            location_navigation: None,
             pending_document_lifecycle_turn: None,
             post_response_document_lifecycle: None,
             vm: Some(vm),
@@ -345,7 +350,7 @@ impl LivePageEntry {
             top_level_navigation_dispatch:
                 RendererTopLevelNavigationDispatch::FollowInStandaloneAdapter,
             renderer_navigation_follow: RendererNavigationFollowState::Idle,
-            background_location_navigation: None,
+            location_navigation: None,
             pending_document_lifecycle_turn: None,
             post_response_document_lifecycle: None,
             vm: None,
@@ -424,17 +429,57 @@ impl LivePageEntry {
         if let Some(current) = current
             && requested.is_none_or(|requested| requested == current)
             && self
-                .background_location_navigation
+                .location_navigation
                 .as_ref()
-                .is_some_and(|navigation| navigation.handoff() != current)
+                .is_some_and(|navigation| navigation.key.handoff != current)
         {
-            self.cancel_background_location_navigation();
+            self.cancel_location_navigation();
         }
         self.renderer_navigation_follow.claim(current, requested)
     }
 
-    pub(in crate::runtime) fn cancel_background_location_navigation(&mut self) {
-        if self.background_location_navigation.take().is_some() {
+    pub(in crate::runtime) fn queue_navigation_follow_step(
+        &mut self,
+    ) -> Option<crate::page_task_queue::LocationNavigationKey> {
+        let key = self.pending_location_navigation_key()?;
+        self.cancel_location_navigation();
+        self.renderer_navigation_follow = RendererNavigationFollowState::Queued {
+            handoff: key.handoff,
+        };
+        Some(key)
+    }
+
+    pub(in crate::runtime) fn start_navigation_follow_step(&mut self) {
+        self.renderer_navigation_follow = RendererNavigationFollowState::Following;
+    }
+
+    pub(in crate::runtime) fn pending_location_navigation_key(
+        &self,
+    ) -> Option<crate::page_task_queue::LocationNavigationKey> {
+        let vm = self.active_page_vm()?;
+        Some(crate::page_task_queue::LocationNavigationKey {
+            document: vm.document_lifecycle.identity(),
+            handoff: vm.vm().pending_location_navigation_handoff()?,
+        })
+    }
+
+    pub(in crate::runtime) fn has_in_flight_location_navigation(&self) -> bool {
+        self.location_navigation.is_some()
+    }
+
+    pub(super) fn retire_stale_location_navigation(&mut self) {
+        if let Some(load) = &self.location_navigation
+            && let Some(vm) = self.active_page_vm()
+            && (vm.document_lifecycle.identity() != load.key.document
+                || vm.vm().has_pending_location_navigation())
+        {
+            self.cancel_location_navigation();
+        }
+    }
+
+    pub(in crate::runtime) fn cancel_location_navigation(&mut self) {
+        if let Some(load) = self.location_navigation.take() {
+            load.cancel(self.page_vm_mut());
             self.renderer_navigation_follow = RendererNavigationFollowState::Idle;
         }
     }
@@ -712,6 +757,12 @@ impl LivePageEntry {
             };
         }
 
+        // An independent navigation turn may already have taken the
+        // ScriptVm request. Its source can be either reached or interrupted.
+        // Wait for that turn to publish the replacement or failure.
+        if self.has_in_flight_location_navigation() {
+            return DocumentLifecycleObserverOutcome::Pending;
+        }
         match page_vm.document_lifecycle_wait_outcome(
             renderer_document_lifecycle_milestone_for_stage(target_stage),
         ) {
@@ -854,6 +905,7 @@ impl LivePageEntry {
     }
 
     pub(super) fn close_for_context_teardown(&mut self) {
+        self.cancel_location_navigation();
         self.retire_document_lifecycle_turn();
         self.reject_pending_phase_one_navigation_in_place(
             "Location navigation was cancelled because its page was retired.",
