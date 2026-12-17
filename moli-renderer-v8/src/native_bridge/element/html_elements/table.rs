@@ -25,8 +25,8 @@ use super::{DomHandle, PageScriptHost, parse_i32_attribute_or};
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLTableElement.insertRow")]
 struct TableInsertRowArgs {
-    #[webidl(with = optional_index_arg)]
-    index: Option<i32>,
+    #[webidl(default = -1)]
+    index: i32,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -39,8 +39,8 @@ struct TableDeleteRowArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLTableSectionElement.insertRow")]
 struct TableSectionInsertRowArgs {
-    #[webidl(with = optional_index_arg)]
-    index: Option<i32>,
+    #[webidl(default = -1)]
+    index: i32,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -53,8 +53,8 @@ struct TableSectionDeleteRowArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLTableRowElement.insertCell")]
 struct TableRowInsertCellArgs {
-    #[webidl(with = optional_index_arg)]
-    index: Option<i32>,
+    #[webidl(default = -1)]
+    index: i32,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -62,23 +62,6 @@ struct TableRowInsertCellArgs {
 struct TableRowDeleteCellArgs {
     #[webidl(required)]
     index: i32,
-}
-
-fn optional_index_arg<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    index: i32,
-) -> Result<Option<i32>, webidl::WebIdlError> {
-    if args.length() <= index {
-        return Ok(None);
-    }
-    webidl::argument::<webidl::Long>(
-        scope,
-        args,
-        index,
-        webidl::Context::argument("table mutation", (index + 1) as usize),
-    )
-    .map(|value| Some(value.0))
 }
 
 #[derive(Clone, Copy)]
@@ -621,7 +604,7 @@ pub(in crate::native_bridge::element) fn table_insert_row_callback<'s>(
     let Some(parsed) = webidl::parse_args::<TableInsertRowArgs>(scope, &args) else {
         return;
     };
-    let index = parsed.index.unwrap_or(-1);
+    let index = parsed.index;
     let rows = unsafe { &*runtime_ptr }
         .dom_host()
         .table_row_elements(table);
@@ -746,7 +729,7 @@ pub(in crate::native_bridge::element) fn table_section_insert_row_callback<'s>(
     let Some(parsed) = webidl::parse_args::<TableSectionInsertRowArgs>(scope, &args) else {
         return;
     };
-    let index = parsed.index.unwrap_or(-1);
+    let index = parsed.index;
     let rows = unsafe { &*runtime_ptr }
         .dom_host()
         .table_section_row_elements(section);
@@ -805,7 +788,7 @@ pub(in crate::native_bridge::element) fn table_row_insert_cell_callback<'s>(
     let Some(parsed) = webidl::parse_args::<TableRowInsertCellArgs>(scope, &args) else {
         return;
     };
-    let index = parsed.index.unwrap_or(-1);
+    let index = parsed.index;
     let cells = unsafe { &*runtime_ptr }
         .dom_host()
         .table_row_cell_elements(row);

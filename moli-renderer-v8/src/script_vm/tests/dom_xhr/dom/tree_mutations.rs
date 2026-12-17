@@ -1538,3 +1538,31 @@ fn fragments_and_shadow_roots_share_enumerable_query_methods() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn table_insertion_uses_default_index_for_undefined_and_converts_null() {
+    let mut vm = new_storage_html_test_vm("https://table-index-default.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const table = document.createElement('table');
+            const section = table.createTBody();
+            const row = section.insertRow();
+            for (const [owner, method, items] of [
+              [row, 'insertCell', row.cells], [section, 'insertRow', section.rows], [table, 'insertRow', table.rows]
+            ]) {
+              const first = owner[method]();
+              const last = owner[method](undefined);
+              if (items[items.length - 1] !== last || items[items.length - 2] !== first) return method + ' append';
+              const zero = owner[method](null);
+              if (items[0] !== zero) return method + ' zero';
+              const count = items.length;
+              for (const [idx, name] of [[-2, 'IndexSizeError'], [Symbol(), 'TypeError']]) {
+                try { owner[method](idx); return 'accepted'; }
+                catch (e) { if (e.name !== name || items.length !== count) return 'partial'; }
+              }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
