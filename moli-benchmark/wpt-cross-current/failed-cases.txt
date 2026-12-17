@@ -2289,7 +2289,6 @@ navigation-timing/nav2-test-redirect-server.html
 navigation-timing/test-timing-server-redirect.html
 netinfo/netinfo-basics.html
 old-tests/submission/Microsoft/foreigncontent/foreign_content_015.html
-old-tests/submission/Microsoft/selection/insertNodeIntoSelection.htm
 old-tests/submission/Microsoft/selection/select.htm
 old-tests/submission/Microsoft/selection/selectionStartEnd.htm
 old-tests/submission/Microsoft/selection/setSelectionRange.htm

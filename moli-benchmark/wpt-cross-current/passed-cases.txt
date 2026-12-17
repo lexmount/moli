@@ -9542,6 +9542,7 @@ old-tests/submission/Microsoft/selection/collapseToEnd.htm
 old-tests/submission/Microsoft/selection/collapseToStart.htm
 old-tests/submission/Microsoft/selection/deleteFromDocument.htm
 old-tests/submission/Microsoft/selection/getRangeAt.htm
+old-tests/submission/Microsoft/selection/insertNodeIntoSelection.htm
 old-tests/submission/Microsoft/selection/removeAllRanges.htm
 old-tests/submission/Microsoft/selection/removeRange.htm
 old-tests/submission/Microsoft/selection/selectAllChildren.htm
