@@ -1747,3 +1747,32 @@ fn document_title_normalizes_direct_text_without_losing_utf16() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn script_async_reflection_preserves_same_named_foreign_attributes() {
+    let mut vm = new_storage_html_test_vm("https://script-async-namespace.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const ns = 'urn:other';
+            for (const doc of [document, document.implementation.createHTMLDocument()]) {
+                const script = doc.createElement('script');
+                script.async = false;
+                script.setAttributeNS(ns, 'async', 'keep');
+                if (script.async) return 'foreign attribute';
+                const observer = new MutationObserver(() => {});
+                observer.observe(script, {attributes: true});
+                script.async = true;
+                if (!script.async || script.getAttributeNS(null, 'async') !== '') return 'set';
+                script.async = false;
+                if (script.async || script.hasAttributeNS(null, 'async')) return 'clear';
+                if (script.getAttributeNS(ns, 'async') !== 'keep') return 'foreign mutation';
+                const records = observer.takeRecords();
+                observer.disconnect();
+                if (records.length !== 2 || records.some(record =>
+                    record.attributeNamespace !== null || record.attributeName !== 'async')) return 'records';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
