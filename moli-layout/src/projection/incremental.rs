@@ -8,11 +8,48 @@ use crate::{LayoutCssImageReference, LayoutTreeRetentionMetrics};
 pub(crate) struct InlineOutput {
     order: crate::stacking::OrderEdit,
     paint: Box<RetainedPaintData>,
-    prefix: usize,
+    pub(super) prefix: usize,
     pub(crate) affected: Vec<LayoutOutputBoxId>,
 }
 
+/// A matched publication can lend local geometry for the stable prefix.
+/// Clear a bit if the box needs rebuilding, even when its size is unchanged.
+pub(super) struct PriorBoxes<'a, N> {
+    pub(super) tree: &'a FrozenLayoutTree<N>,
+    pub(super) scroll: &'a ScrollProjection<N>,
+    pub(super) reused: Vec<bool>,
+}
+
 impl InlineOutput {
+    pub(super) fn previous<'a, N: Copy + Debug + Eq + Hash>(
+        &self,
+        tree: &'a FrozenLayoutTree<N>,
+        count: usize,
+    ) -> Option<PriorBoxes<'a, N>> {
+        let old = &self.paint.paint_metadata;
+        let scroll = tree.scroll_projection.as_deref()?;
+        if !Arc::ptr_eq(
+            scroll.publication.as_ref()?,
+            &old.index.as_ref()?.publication,
+        ) || tree.embedded_frames().next().is_some()
+            || tree.boxes.len() != old.boxes.len()
+            || self.prefix > old.boxes.len().min(count)
+        {
+            return None;
+        }
+        let mut reused = vec![true; self.prefix];
+        for id in &self.affected {
+            if let Some(bit) = reused.get_mut(id.index()) {
+                *bit = false;
+            }
+        }
+        Some(PriorBoxes {
+            tree,
+            scroll,
+            reused,
+        })
+    }
+
     pub(super) fn previous_order(
         &self,
     ) -> Option<(
@@ -99,11 +136,7 @@ impl<N: Copy + Debug + Eq + Hash> OutputProjection<'_, N> {
         let old = &mut output.paint.paint_metadata;
         let prefix = output.prefix;
         let prior = publication(previous)?;
-        if !Arc::ptr_eq(prior, &old.index.as_ref()?.publication)
-            || previous.embedded_frames().next().is_some()
-            || old.boxes.len() != previous.boxes.len()
-            || prefix > previous.boxes.len().min(self.boxes.len())
-            || self.paint_metadata.index.is_none()
+        if self.paint_metadata.index.is_none()
             || self.clip_chain != previous.clip_chain
             || self.scrollbar_controls.len() != previous.scrollbar_controls.len()
             || self

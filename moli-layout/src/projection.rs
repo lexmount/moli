@@ -21,6 +21,7 @@ mod scroll;
 mod sticky;
 
 use coordinates::{BoxPlacement, resolve_coordinate_spaces};
+use incremental::PriorBoxes;
 pub(crate) use paint_space::PaintSpace;
 pub(crate) use paint_view::PaintProjection;
 use paint_view::{BoxPaintMetadata, InlineSvgPaint, PaintMetadata};
@@ -51,6 +52,11 @@ use crate::{
     LayoutWorld, PaintCaptureRequest, PaintDiagnostic, PaintDiagnosticSeverity, PaintPixelGrid,
     PaintSnapshot, RetainedLayoutWorld,
 };
+
+type PreparedOutput<N> = (
+    Option<Box<ScrollProjection<N>>>,
+    Option<incremental::FragmentPatch>,
+);
 
 pub(crate) struct LayoutPassPhaseMetrics {
     pub(crate) box_tree_elapsed: std::time::Duration,
@@ -103,23 +109,38 @@ where
     // Reuse the overflow geometry refreshed by a retained numeric pass.
     let overflow = overflow_projection.unwrap_or_else(|| OverflowProjection::new(&world, viewport));
     let mut projection = OutputProjection::new(&world, viewport);
-    projection.build_boxes(&overflow, |node| source.scroll_offset(node));
-    let mut scroll_projection =
-        projection.build_coordinate_spaces(paint_capture.is_some(), retain_scroll_projection)?;
-    if retain_screen_paint && let Some(scroll) = &mut scroll_projection {
-        projection.index_screen_paint(scroll);
-    }
-    projection.build_clips_and_events(inline_output.as_deref());
-    let mut pending = None;
+    let mut prepared = None;
     if paint_capture.is_none()
         && retain_screen_paint
         && embedded_viewports.is_empty()
         && let Some(mut output) = inline_output
     {
         with_previous(&mut |previous| {
-            pending = projection.reuse_fragments(previous, &mut output);
+            if prepared.is_none()
+                && let Some(prior) = output.previous(previous, world.len())
+            {
+                prepared = Some(projection.prepare_output(
+                    &overflow,
+                    |node| source.scroll_offset(node),
+                    false,
+                    retain_scroll_projection,
+                    true,
+                    Some((prior, &mut output)),
+                ));
+            }
         });
     }
+    let (scroll_projection, pending) = match prepared {
+        Some(result) => result?,
+        None => projection.prepare_output(
+            &overflow,
+            |node| source.scroll_offset(node),
+            paint_capture.is_some(),
+            retain_scroll_projection,
+            retain_screen_paint,
+            None,
+        )?,
+    };
     if pending.is_none() {
         projection.build_fragments();
         projection.assign_orders(0..projection.paint_metadata.events.len());
@@ -451,8 +472,8 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let project = |world: &LayoutWorld<N>| {
             let overflow = OverflowProjection::new(world, viewport);
             let mut projection = OutputProjection::new(world, viewport);
-            projection.build_boxes(&overflow, scroll_offset);
-            let mut scroll = projection.build_coordinate_spaces(false, true).ok()?;
+            projection.build_boxes(&overflow, scroll_offset, None);
+            let mut scroll = projection.build_coordinate_spaces(false, true, None).ok()?;
             if include_paint && let Some(scroll) = &mut scroll {
                 projection.index_screen_paint(scroll);
             }
@@ -695,7 +716,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let coordinates = resolve_coordinate_spaces(
             world.output_id(world.root),
             tree.viewport_scroll,
-            tree.boxes.len(),
+            0..tree.boxes.len(),
             Some(PaintPixelGrid::new(tree.viewport.device_pixel_ratio)),
             |index| Ok(scroll.placement(index)),
             |id| {
@@ -892,12 +913,34 @@ where
         }
     }
 
+    fn prepare_output(
+        &mut self,
+        overflow: &OverflowProjection,
+        scroll_offset: impl Fn(N) -> LayoutPoint,
+        paint: bool,
+        retain_scroll: bool,
+        retain_paint: bool,
+        mut prior: Option<(PriorBoxes<'_, N>, &mut InlineOutput)>,
+    ) -> Result<PreparedOutput<N>, LayoutError> {
+        let mut reusable = prior.as_mut().map(|(records, _)| records);
+        self.build_boxes(overflow, scroll_offset, reusable.as_deref_mut());
+        let mut scroll = self.build_coordinate_spaces(paint, retain_scroll, reusable.as_deref())?;
+        if retain_paint && let Some(scroll) = &mut scroll {
+            self.index_screen_paint(scroll);
+        }
+        self.build_clips_and_events(prior.as_ref().map(|(_, output)| &**output));
+        let pending =
+            prior.and_then(|(previous, output)| self.reuse_fragments(previous.tree, output));
+        Ok((scroll, pending))
+    }
+
     // Build the published records directly. Fragments, clips and paint then
     // use exactly the same geometry and scroll data as screen queries.
     fn build_boxes(
         &mut self,
         overflow: &OverflowProjection,
         scroll_offset: impl Fn(N) -> LayoutPoint,
+        mut previous: Option<&mut PriorBoxes<'_, N>>,
     ) {
         let world = self.world;
         assert_eq!(overflow.len(), self.world.boxes.len());
@@ -927,6 +970,47 @@ where
                     ),
                     PaintDiagnosticSeverity::Warning,
                 ));
+            }
+            // The retained prefix has stable handles. Only copy records outside
+            // the numeric and overflow change set. Source indexes, scroll inputs
+            // and grid data still use the ordinary builder where applicable.
+            if let Some(prior) = previous.as_deref_mut()
+                && let Some(reuse) = prior.reused.get_mut(index)
+                && std::mem::take(reuse)
+                && let old = &prior.tree.boxes[index]
+                && !old.scroll_extent.is_scroll_container
+                && old.scroll_extent.scrollbar_controls_index().is_none()
+                && old.resolved_grid_tracks.is_none()
+                && old.position != crate::LayoutPosition::Sticky
+                && prior.scroll.location(index)
+                    == LayoutPoint::new(
+                        layout_box.final_layout.location.x,
+                        layout_box.final_layout.location.y,
+                    )
+                && layout_box.kind != crate::LayoutBoxKind::InlineContinuation
+                && !layout_box
+                    .element_semantics()
+                    .is_some_and(|s| s.is_html_element("img"))
+                && box_id != world.root
+                && old.layout_parent == layout_box.layout_parent.map(|id| world.output_id(id))
+                && old.parent == layout_box.parent.map(|id| world.output_id(id))
+                && old.structural_parent
+                    == layout_box.structural_parent.map(|id| world.output_id(id))
+            {
+                *reuse = true;
+                self.boxes.push(FrozenLayoutBox {
+                    geometry: LayoutBoxGeometry {
+                        fragments: Vec::new(),
+                        clip_chain: None,
+                        layout_origin_in_document: layout_origins[index],
+                        ..old.geometry
+                    },
+                    scroll_extent: old.scroll_extent.clone(),
+                    resolved_grid_tracks: None,
+                    svg_layout: None,
+                    ..*old
+                });
+                continue;
             }
             let geometry_source = match layout_box.anonymous_reason {
                 Some(LayoutAnonymousReason::InlineSplitContinuation) => layout_box.owner,
@@ -1190,6 +1274,7 @@ where
         &mut self,
         paint: bool,
         retain: bool,
+        previous: Option<&PriorBoxes<'_, N>>,
     ) -> Result<Option<Box<ScrollProjection<N>>>, LayoutError> {
         let world = self.world;
         let boxes = &self.boxes;
@@ -1223,17 +1308,21 @@ where
                 sticky::prepare_constraints(index, world, boxes, parent_origin)?,
             ))
         };
-        let mut retained = retain
-            .then(|| ScrollProjection::new(world, boxes, placements))
-            .transpose()?;
         let paint_grid = paint.then(|| PaintPixelGrid::new(self.viewport.device_pixel_ratio));
+        let (mut retained, start) = if retain {
+            let (projection, start) =
+                ScrollProjection::new(world, boxes, placements, previous, self.viewport_scroll)?;
+            (Some(projection), start)
+        } else {
+            (None, 0)
+        };
         let resolved = if let Some(retained) = &mut retained {
-            retained.resolve_initial(world, self.viewport_scroll, boxes, paint_grid)?
+            retained.resolve_initial(world, self.viewport_scroll, boxes, paint_grid, start)?
         } else {
             resolve_coordinate_spaces(
                 world.output_id(world.root),
                 self.viewport_scroll,
-                world.boxes.len(),
+                0..world.boxes.len(),
                 paint_grid,
                 placements,
                 |id| {
@@ -1243,11 +1332,26 @@ where
                 |_, _| {},
             )?
         };
+        if let Some(prior) = previous
+            && start > 0
+        {
+            let sticky = prior.scroll.has_sticky();
+            for (i, &copy) in prior.reused.iter().enumerate() {
+                if !copy {
+                    self.boxes[i].coordinate_space = prior.tree.boxes[i].coordinate_space;
+                }
+                if sticky {
+                    self.boxes[i].geometry.layout_origin_in_document =
+                        prior.tree.boxes[i].geometry.layout_origin_in_document;
+                }
+            }
+        }
         for ((item, offset), space) in self
             .boxes
             .iter_mut()
             .zip(resolved.position_adjustments)
             .zip(resolved.spaces)
+            .skip(start)
         {
             item.geometry.layout_origin_in_document.x += offset.x;
             item.geometry.layout_origin_in_document.y += offset.y;
@@ -2041,7 +2145,7 @@ mod dependency_tests {
         world.boxes[2].final_layout.location.y = 40.0;
         let mut projection = OutputProjection::new(&world, LayoutViewport::new(100, 100, 1.0));
         let overflow = OverflowProjection::new(&world, projection.viewport);
-        projection.build_boxes(&overflow, |_| LayoutPoint::ZERO);
+        projection.build_boxes(&overflow, |_| LayoutPoint::ZERO, None);
         for (index, item) in projection.boxes.iter_mut().enumerate() {
             item.scroll_extent = LayoutScrollExtent {
                 scrollport: LayoutRect::new(0.0, 0.0, 100.0, 100.0),
@@ -2058,7 +2162,9 @@ mod dependency_tests {
                 scrollbar_controls: None,
             };
         }
-        projection.build_coordinate_spaces(false, false).unwrap();
+        projection
+            .build_coordinate_spaces(false, false, None)
+            .unwrap();
         let sticky = projection.boxes[1].coordinate_space;
         assert_eq!(
             sticky.local_to_viewport.map_point(LayoutPoint::ZERO).y,

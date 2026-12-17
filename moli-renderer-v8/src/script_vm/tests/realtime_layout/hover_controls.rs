@@ -488,3 +488,38 @@ async fn realtime_hover_controls_rejected_patch_leaves_published_fragments_intac
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_preserve_sticky_and_fixed_coordinates_across_edits() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0; height:2000px }
+                    header { position:sticky; top:0; height:40px; background:green }
+                    aside { position:fixed; top:100px; height:20px; background:purple }
+                    #wrapper { transform:translateX(10px) } nav { display:flex } a { display:inline-flex; height:30px }
+                    #tip { position:absolute; margin:0; padding:0; border:0;
+                        left:20px; top:60px; width:90px; height:20px }
+                </style><header id=bar>sticky</header><aside id=side>fixed</aside>
+                <nav><div><a><span>Action</span></a><span id=tip popover>Hint</span></div></nav><div id=wrapper>Translated</div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            let initial = host.borrow().fragment_updates_for_test();
+            for delta in [80, 0, 40] {
+                vm.eval(&format!("scrollTo(0,{delta}); bar.offsetHeight")).unwrap();
+                for edit in ["tip.showPopover()", "tip.hidePopover()"] {
+                    let rects = vm.eval(&format!(
+                        "{edit}; [bar.getBoundingClientRect().top, side.getBoundingClientRect().top, wrapper.getBoundingClientRect().left].join(',')"
+                    )).unwrap();
+                    assert_eq!(rects, "0,100,10", "{delta} {edit}");
+                    let snapshot = paint(&mut vm, &session);
+                    check_fresh_paint(&vm, &snapshot, edit);
+                }
+            }
+            assert!(host.borrow().fragment_updates_for_test() > initial);
+        })
+        .await;
+}
