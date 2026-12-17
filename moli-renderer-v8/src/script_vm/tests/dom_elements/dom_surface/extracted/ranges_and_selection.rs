@@ -951,6 +951,39 @@ fn cdata_split_text_preserves_cdata_node_type_and_updates_ranges() {
 }
 
 #[test]
+fn partial_ranges_preserve_isolated_code_units_and_live_endpoints() {
+    let mut vm = new_storage_html_test_vm("https://range-code-unit-slices.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const factory of ['createTextNode', 'createComment']) {
+                for (const op of ['cloneContents', 'extractContents', 'deleteContents']) {
+                    const node = document[factory]('a\ud83c\udf31b');
+                    document.createElement('span').appendChild(node);
+                    const range = document.createRange();
+                    range.setStart(node, 2);
+                    range.setEnd(node, 3);
+                    const observer = document.createRange();
+                    observer.setStart(node, 1);
+                    observer.setEnd(node, 4);
+                    const part = range[op]();
+                    if (op !== 'deleteContents' && (part.childNodes.length !== 1 ||
+                        part.firstChild.data !== '\udf31' || part.firstChild.nodeType !== node.nodeType))
+                        return factory + ' fragment ' + op;
+                    const clone = op === 'cloneContents';
+                    if (node.data !== (clone ? 'a\ud83c\udf31b' : 'a\ud83cb') ||
+                        range.startContainer !== node || range.startOffset !== 2 ||
+                        range.endOffset !== (clone ? 3 : 2) ||
+                        observer.startOffset !== 1 || observer.endOffset !== (clone ? 4 : 3))
+                        return factory + ' mutation ' + op;
+                }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn text_split_preserves_dom_string_utf16() {
     let mut vm = new_storage_html_test_vm("https://text-split-utf16.test/");
     let result = vm
