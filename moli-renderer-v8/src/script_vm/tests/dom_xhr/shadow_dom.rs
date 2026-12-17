@@ -6594,3 +6594,27 @@ fn shadow_and_slot_operations_have_enumerable_webidl_descriptors() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn set_html_unsafe_checks_the_required_argument_before_mutating_children() {
+    let mut vm = new_storage_html_test_vm("https://html-setter-required-input.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const root of [document.createElement('div'), document.createElement('div').attachShadow({mode:'open'})]) {
+              const child = document.createElement('b');
+              root.appendChild(child);
+              try { root.setHTMLUnsafe(); return 'accepted'; }
+              catch (e) { if (!(e instanceof TypeError) || root.firstChild !== child) return 'missing'; }
+              const error = {};
+              try { root.setHTMLUnsafe({toString(){throw error;}}); return 'error'; }
+              catch (e) { if (e !== error || root.firstChild !== child) return 'mutation'; }
+              root.setHTMLUnsafe(undefined);
+              if (root.textContent !== 'undefined') return 'undefined';
+              root.setHTMLUnsafe(null);
+              if (root.textContent !== 'null') return 'null';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

@@ -987,6 +987,10 @@ pub(in crate::native_bridge) fn node_set_html_unsafe_callback<'s>(
         );
         return;
     }
+    if args.length() == 0 {
+        crate::webidl::throw_type_error(scope, "setHTMLUnsafe requires a markup argument.");
+        return;
+    }
     let sink = if runtime.dom_host().is_shadow_root(handle) {
         TrustedHtmlSink::ShadowRootSetHtmlUnsafe
     } else {
