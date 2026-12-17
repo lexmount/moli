@@ -379,3 +379,45 @@ fn stroke_rect_validates_the_whole_rectangle_before_painting() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn put_image_data_checks_overload_and_image_before_coordinate_conversions() {
+    let mut vm = new_storage_html_test_vm("https://put-image-data-arguments.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+              const ctx = canvas.getContext('2d');
+              for (const length of [4, 5, 6]) {
+                const source = new ImageData(1, 1);
+                const dx = {valueOf() { throw new Error('converted'); }};
+                try {
+                  ctx.putImageData(source, dx, ...Array(length - 2).fill(0));
+                  return 'arity';
+                } catch (e) {
+                  if (!(e instanceof TypeError)) return 'early conversion';
+                }
+              }
+              for (const tail of [[], [0, 0, 1, 1]]) {
+                let calls = 0;
+                const dx = {valueOf() { calls++; return 0; }};
+                const fake = Object.create(ImageData.prototype);
+                try {
+                  ctx.putImageData(fake, dx, 0, ...tail);
+                  return 'accepted';
+                } catch (e) {
+                  if (!(e instanceof TypeError) || calls) return 'conversion';
+                }
+                const source = new ImageData(new Uint8ClampedArray([3, 5, 7, 255]), 1, 1);
+                ctx.putImageData(source, dx, 0, ...tail);
+                if (calls !== 1 || ctx.getImageData(0, 0, 1, 1).data[0] !== 3) return 'pixel';
+              }
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

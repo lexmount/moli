@@ -156,7 +156,7 @@ struct CanvasContextGetImageDataArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasRenderingContext2D.putImageData")]
 struct CanvasContextPutImageDataArgs<'s> {
-    #[webidl(required)]
+    #[webidl(required, interface = web_api_interfaces::ImageData)]
     image_data: v8::Local<'s, v8::Object>,
     #[webidl(required, converter = "enforce_range_long")]
     dx: i32,
@@ -167,7 +167,7 @@ struct CanvasContextPutImageDataArgs<'s> {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasRenderingContext2D.putImageData")]
 struct CanvasContextPutImageDataDirtyArgs<'s> {
-    #[webidl(required)]
+    #[webidl(required, interface = web_api_interfaces::ImageData)]
     image_data: v8::Local<'s, v8::Object>,
     #[webidl(required, converter = "enforce_range_long")]
     dx: i32,
@@ -2340,18 +2340,17 @@ pub(crate) fn canvas_context_put_image_data_callback<'s>(
             parsed.dirty_height,
         );
         (parsed.image_data, parsed.dx, parsed.dy, Some(dirty_rect))
-    } else {
+    } else if args.length() == 3 {
         let Some(parsed) = webidl::parse_args::<CanvasContextPutImageDataArgs>(scope, &args) else {
             return;
         };
         (parsed.image_data, parsed.dx, parsed.dy, None)
+    } else {
+        throw_type_error(scope, "No matching putImageData overload.");
+        return;
     };
     let Some((source_width, source_height)) = image_data_dimensions_from_object(scope, image_data)
     else {
-        throw_type_error(
-            scope,
-            "CanvasRenderingContext2D.putImageData: argument 1 is not an ImageData object.",
-        );
         return;
     };
     let Some(bytes) = image_data_bytes_from_object(scope, image_data) else {
