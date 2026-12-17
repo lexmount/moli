@@ -826,7 +826,7 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
         brush: PaintBrush::Solid(context_paint_color(scope, context, CanvasColorStyle::Fill)),
         transform,
     };
-    rasterize_canvas_fragment(scope, canvas, fragment);
+    rasterize_canvas_fragment(scope, context, canvas, fragment);
 }
 
 fn canvas_context_clear_rect_callback<'s>(
@@ -1234,7 +1234,7 @@ pub(crate) fn canvas_context_fill_callback<'s>(
         )),
         transform,
     };
-    rasterize_canvas_fragment(scope, canvas, fragment);
+    rasterize_canvas_fragment(scope, args.this(), canvas, fragment);
 }
 
 pub(crate) fn canvas_context_stroke_callback<'s>(
@@ -1275,7 +1275,7 @@ pub(crate) fn canvas_context_stroke_callback<'s>(
         (path, current.transform())
     };
     let stroke = context_stroke(scope, args.this(), path, transform);
-    rasterize_canvas_fragment(scope, canvas, PaintFragment::Stroke(stroke));
+    rasterize_canvas_fragment(scope, args.this(), canvas, PaintFragment::Stroke(stroke));
 }
 
 pub(crate) fn canvas_context_stroke_rect_callback<'s>(
@@ -1318,7 +1318,7 @@ pub(crate) fn canvas_context_stroke_rect_callback<'s>(
         return;
     };
     let stroke = context_stroke(scope, args.this(), path, transform);
-    rasterize_canvas_fragment(scope, canvas, PaintFragment::Stroke(stroke));
+    rasterize_canvas_fragment(scope, args.this(), canvas, PaintFragment::Stroke(stroke));
     rv.set_undefined();
 }
 
@@ -1614,9 +1614,19 @@ fn context_line_dash<'s>(
 
 fn rasterize_canvas_fragment<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
     canvas: v8::Local<'s, v8::Object>,
     mut fragment: PaintFragment,
 ) {
+    let operation = context_string_slot(
+        scope,
+        context,
+        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
+    )
+    .as_deref()
+    .and_then(moli_canvas::CompositeOperation::parse)
+    .unwrap_or_default();
+    let unbounded = operation.affects_transparent_source();
     let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
         let (bounds, transform) = match &mut fragment {
             PaintFragment::Fill {
@@ -1645,6 +1655,9 @@ fn rasterize_canvas_fragment<'s>(
         let region_width = region.width() as u32;
         let region_height = region.height() as u32;
         if region_width == 0 || region_height == 0 {
+            if unbounded {
+                pixels.fill(0);
+            }
             return;
         }
         let offset = PaintTransform2D::new([1.0, 0.0, 0.0, 1.0, -region.x0, -region.y0]);
@@ -1659,12 +1672,35 @@ fn rasterize_canvas_fragment<'s>(
             && raster.height == region_height
         {
             let offset = region.x0 as usize * 4;
+            // The cropped raster represents a transparent source everywhere
+            // else. These operators clear those pixels even for an opaque path.
+            if unbounded {
+                let stride = width as usize * 4;
+                pixels[..region.y0 as usize * stride].fill(0);
+                pixels[region.y1 as usize * stride..].fill(0);
+            }
             let canvas_rows = pixels
                 .chunks_exact_mut(width as usize * 4)
                 .skip(region.y0 as usize);
             let raster_rows = raster.rgba.chunks_exact(region_width as usize * 4);
             for (destination, source) in canvas_rows.zip(raster_rows) {
-                composite_rgba8_over(&mut destination[offset..offset + source.len()], source);
+                if unbounded {
+                    destination[..offset].fill(0);
+                    destination[offset + source.len()..].fill(0);
+                }
+                let destination = &mut destination[offset..offset + source.len()];
+                if operation == moli_canvas::CompositeOperation::SourceOver {
+                    composite_rgba8_over(destination, source);
+                } else {
+                    for (dst, src) in destination
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(source.as_chunks::<4>().0)
+                    {
+                        *dst = operation.apply_rgba8(*dst, *src);
+                    }
+                }
             }
         }
     });
