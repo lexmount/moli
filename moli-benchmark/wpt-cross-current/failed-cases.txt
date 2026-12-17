@@ -1853,16 +1853,8 @@ editing/run/underline.html?1-1000
 editing/run/underline.html?1001-2000
 editing/run/underline.html?2001-last
 encrypted-media/missing-sinf.html
-eventsource/dedicated-worker/eventsource-close.htm
-eventsource/dedicated-worker/eventsource-close2.htm
 eventsource/dedicated-worker/eventsource-constructor-non-same-origin.htm
-eventsource/dedicated-worker/eventsource-onopen.htm
-eventsource/dedicated-worker/eventsource-prototype.htm
-eventsource/shared-worker/eventsource-close.htm
 eventsource/shared-worker/eventsource-constructor-non-same-origin.htm
-eventsource/shared-worker/eventsource-eventtarget.htm
-eventsource/shared-worker/eventsource-onopen.htm
-eventsource/shared-worker/eventsource-prototype.htm
 fetch/security/dangling-markup/option.html
 fetch/security/dangling-markup/textarea.html
 focus/activeelement-after-focusing-different-site-iframe-contentwindow.html

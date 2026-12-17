@@ -6851,8 +6851,16 @@ encoding/streams/stringification-crash.html
 encoding/utf-32-from-win1252.html
 encoding/utf-32.html
 event-timing/supported-types-consistent-with-self.html
+eventsource/dedicated-worker/eventsource-close.htm
+eventsource/dedicated-worker/eventsource-close2.htm
 eventsource/dedicated-worker/eventsource-onmessage.htm
+eventsource/dedicated-worker/eventsource-onopen.htm
+eventsource/dedicated-worker/eventsource-prototype.htm
+eventsource/shared-worker/eventsource-close.htm
+eventsource/shared-worker/eventsource-eventtarget.htm
 eventsource/shared-worker/eventsource-onmessage.htm
+eventsource/shared-worker/eventsource-onopen.htm
+eventsource/shared-worker/eventsource-prototype.htm
 fetch/api/abort/destroyed-context.html
 fetch/api/basic/request-referrer-redirected-worker.html
 fetch/api/cors/data-url-iframe.html
