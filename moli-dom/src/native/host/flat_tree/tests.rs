@@ -184,6 +184,7 @@ fn removing_only_open_attribute_does_not_run_dialog_removing_steps() {
     host.set_attribute(dialog, "open", "");
     host.set_dialog_modal(dialog, true);
     host.remove_attribute(dialog, "open");
+    assert_eq!(host.last_open_dialog(document), None);
     assert_eq!(
         host.active_modal_dialog_for_document(document),
         Some(dialog)
