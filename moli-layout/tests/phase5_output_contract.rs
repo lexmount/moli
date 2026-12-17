@@ -2908,9 +2908,10 @@ fn split_inline_continuations_remain_mapped_to_the_originating_element() {
     let output = build(&source, &mut styles);
     assert_fragment_batches_match_direct_queries(&output, 0..7);
     let rects = output.client_rects_for_source(1);
-    assert_eq!(rects.len(), 2, "{rects:?}");
+    assert_eq!(rects.len(), 3, "{rects:?}");
     let first = rects[0].bounding_rect();
-    let second = rects[1].bounding_rect();
+    assert_eq!(rects[1], output.client_rects_for_source(3)[0]);
+    let second = rects[2].bounding_rect();
     assert!(first.width > 0.0 && second.width > 0.0);
     assert!(second.y > first.y, "{rects:?}");
     let union = output
@@ -4667,6 +4668,56 @@ fn nested_sticky_projection_roundtrips_clamps_and_preserves_frozen_queries() {
         if requested == 0.0 {
             assert_eq!(output.client_rects_for_source(3), initial_parent);
             assert_eq!(output.client_rects_for_source(4), initial_child);
+        }
+    }
+}
+
+#[test]
+fn split_inline_link_exposes_promoted_children_without_absorbing_descendants() {
+    let source = Source(vec![
+        Node::element("root", vec![1, 6]),
+        Node::element("link", vec![2]),
+        Node::element("wrapper", vec![3, 4]),
+        Node::element("flex", vec![5]),
+        Node::element("block", Vec::new()),
+        Node::element("overflowing-child", Vec::new()),
+        Node::element("sibling", Vec::new()),
+    ]);
+    let mut styles = Styles::default();
+    styles
+        .0
+        .insert(0, fixed_size(LayoutDisplay::Block, 300.0, 200.0));
+    for id in [1, 2] {
+        styles
+            .0
+            .insert(id, resolved(LayoutDisplay::Inline, Style::default()));
+    }
+    styles
+        .0
+        .insert(3, fixed_size(LayoutDisplay::Flex, 120.0, 20.0));
+    styles
+        .0
+        .insert(4, fixed_size(LayoutDisplay::Block, 90.0, 30.0));
+    styles
+        .0
+        .insert(5, fixed_size(LayoutDisplay::Block, 180.0, 40.0));
+    styles
+        .0
+        .insert(6, fixed_size(LayoutDisplay::Block, 240.0, 50.0));
+    let tree = build(&source, &mut styles);
+    assert_fragment_batches_match_direct_queries(&tree, 0..7);
+    for id in [1, 2] {
+        for quads in [
+            tree.client_rects_for_source(id),
+            tree.content_quads_for_source(id),
+        ] {
+            let sizes = quads
+                .iter()
+                .map(|q| q.bounding_rect())
+                .filter(|r| r.width > 0.0)
+                .map(|r| (r.width, r.height))
+                .collect::<Vec<_>>();
+            assert_eq!(sizes, [(120.0, 20.0), (90.0, 30.0)]);
         }
     }
 }
