@@ -109,7 +109,7 @@ where
     if retain_screen_paint && let Some(scroll) = &mut scroll_projection {
         projection.index_screen_paint(scroll);
     }
-    projection.build_clips_and_events();
+    projection.build_clips_and_events(inline_output.as_deref());
     let mut pending = None;
     if paint_capture.is_none()
         && retain_screen_paint
@@ -1410,11 +1410,11 @@ where
     }
 
     fn assign_clip_and_paint_order(&mut self) {
-        self.build_clips_and_events();
+        self.build_clips_and_events(None);
         self.assign_orders(0..self.paint_metadata.events.len());
     }
 
-    fn build_clips_and_events(&mut self) {
+    fn build_clips_and_events(&mut self, previous: Option<&InlineOutput>) {
         let viewport_space = LayoutCoordinateSpaceId::from_index(0);
         let viewport_clip = self.push_clip(
             None,
@@ -1430,7 +1430,14 @@ where
             viewport_clip,
             &mut Vec::new(),
         );
-        self.paint_metadata.events = build_paint_order(self.world);
+        if let Some(index) = &mut self.paint_metadata.index {
+            (index.mixed, self.paint_metadata.events) = crate::stacking::retained_order(
+                self.world,
+                previous.and_then(InlineOutput::previous_order),
+            );
+        } else {
+            self.paint_metadata.events = build_paint_order(self.world);
+        }
         self.place_scrollbar_events();
     }
 
