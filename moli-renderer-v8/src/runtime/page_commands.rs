@@ -373,10 +373,9 @@ impl PageVm {
                 .dispatch_viewport_pinch(document, viewport_revision, pinch)
                 .map(|()| RendererPageReply::Unit),
             #[cfg(feature = "molio")]
-            RendererPageCommand::SetViewportPointerPosition { viewport_revision, position } => {
-                self.set_viewport_pointer_position(viewport_revision, position);
-                Ok(RendererPageReply::Unit)
-            }
+            RendererPageCommand::SetViewportPointerPosition { viewport_revision, position } => self
+                .set_viewport_pointer_position(viewport_revision, position)
+                .map(|()| RendererPageReply::Unit),
             #[cfg(feature = "molio")]
             RendererPageCommand::NavigateViewport(target) => self
                 .vm_mut()

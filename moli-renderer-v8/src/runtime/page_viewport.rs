@@ -10,7 +10,7 @@ use super::{
     RendererScreencastPaintSession, RendererVisualStateToken,
 };
 use crate::layout_renderer::layout_viewport_for_surface;
-use crate::native_bridge::{LayoutPublicationRequest, element::WheelScrollTarget};
+use crate::native_bridge::{HoverSample, LayoutPublicationRequest, element::WheelScrollTarget};
 use crate::script_vm::WheelDispatchOptions;
 use crate::wheel_input::{WheelInput, WheelPhase, WheelSource};
 
@@ -137,13 +137,13 @@ impl ViewportFrameState {
 }
 
 impl PageVm {
-    /// Synchronizes pointer position within an existing viewport revision.
-    /// These updates do not dispatch a DOM mouse event.
+    /// Synchronize the shell cursor without synthesizing mousemove. Leaving
+    /// the page ends the last DOM hover even when no new target was hit.
     pub(super) fn set_viewport_pointer_position(
         &mut self,
         viewport_revision: u64,
         position: Option<(f64, f64)>,
-    ) {
+    ) -> anyhow::Result<()> {
         if self
             .viewport_frames
             .active
@@ -151,14 +151,23 @@ impl PageVm {
             .is_some_and(|state| state.subscription.viewport_revision == viewport_revision)
         {
             let zoom = self.vm().pinch_zoom();
-            self.update_viewport_pointer_position(position.map(|point| zoom.layout_point(point)));
+            let position = position.map(|point| zoom.layout_point(point));
+            if let Some(sample) = self.update_viewport_pointer_position(position)
+                && !self.devtools.overlay.captures_pointer()
+            {
+                self.vm_mut().dispatch_viewport_leave(sample)?;
+            }
         }
+        Ok(())
     }
 
-    pub(super) fn update_viewport_pointer_position(&mut self, position: Option<(f64, f64)>) {
-        let Some(state) = self.viewport_frames.active.as_mut() else {
-            return;
-        };
+    /// Only an explicit exit from the shell dispatches the returned sample.
+    /// Visibility changes and already-dispatched input just reset the cursor.
+    pub(super) fn update_viewport_pointer_position(
+        &mut self,
+        position: Option<(f64, f64)>,
+    ) -> Option<HoverSample> {
+        let state = self.viewport_frames.active.as_mut()?;
         let position = visible_pointer_position(
             state.subscription.surface,
             self.document_settings.document_activity.visible,
@@ -168,15 +177,16 @@ impl PageVm {
             state.pointer = position;
             if self.devtools.overlay.inspecting() && position.is_none() {
                 self.clear_inspection_highlight();
-                return;
+                return None;
             }
             if position.is_some() {
                 self.wake_viewport_frames();
             } else {
                 state.clear_cursor();
-                self.vm().clear_viewport_hover();
+                return self.vm().clear_viewport_hover();
             }
         }
+        None
     }
 
     fn viewport_pressed_buttons(&self) -> i32 {
