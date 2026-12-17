@@ -1137,3 +1137,30 @@ fn offline_biquad_keeps_a_channel_local_tail_after_the_source_ends() {
     .unwrap();
     assert_eq!(vm.eval("biquadTail").unwrap(), "ok");
 }
+
+#[test]
+fn audio_context_rate_option_sets_independent_native_frequency_bounds() {
+    let mut vm = new_storage_html_test_vm("https://audio-context-rate-option.test/");
+    let result = vm.eval(r##"
+        (() => {
+            let reads = 0;
+            const ctx = new AudioContext({ get sampleRate() { reads++; return '24000'; } });
+            try {
+              if (reads !== 1 || ctx.sampleRate !== 24000) return 'option';
+              Object.defineProperty(ctx, 'sampleRate', {value: 8000});
+              if (ctx.createOscillator().frequency.maxValue !== 12000) return 'oscillator';
+              if (ctx.createBiquadFilter().frequency.maxValue !== 12000) return 'biquad';
+              const offline = new OfflineAudioContext(1, 16, 32000);
+              if (offline.createOscillator().frequency.maxValue !== 16000) return 'independence';
+              for (const [sampleRate, name] of [[NaN, 'TypeError'], [Infinity, 'TypeError'], [1, 'NotSupportedError']]) {
+                try { new AudioContext({sampleRate}).close(); return 'accepted'; }
+                catch (e) { if (e.name !== name) return e.name; }
+              }
+              return 'ok';
+            } finally {
+              ctx.close();
+            }
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
