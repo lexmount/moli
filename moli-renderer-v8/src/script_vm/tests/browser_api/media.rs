@@ -3469,7 +3469,7 @@ fn web_audio_methods_preserve_own_and_shared_prototype_descriptors() {
         !Object.hasOwn(node, name) && node[name] === AudioNode.prototype[name])),
     oscStart: describe(AudioScheduledSourceNode.prototype, "start"),
     sharedStart: !Object.hasOwn(osc, "start") && osc.start === AudioScheduledSourceNode.prototype.start,
-    param: describe(osc.frequency, "setValueAtTime")
+    param: describe(AudioParam.prototype, "setValueAtTime")
   });
 })()
 "#,
@@ -3478,7 +3478,7 @@ fn web_audio_methods_preserve_own_and_shared_prototype_descriptors() {
 
     assert_eq!(
         result,
-        r#"{"ctxKeys":"","inheritedEvents":true,"oscKeys":"","compKeys":"","analyserKeys":"","paramKeys":"","ctx":["addEventListener:true:true:true:function:addEventListener:2","removeEventListener:true:true:true:function:removeEventListener:2","dispatchEvent:true:true:true:function:dispatchEvent:1"],"graph":["connect:true:true:true:function:connect:1","disconnect:true:true:true:function:disconnect:0"],"shared":true,"oscStart":"start:true:true:true:function:start:0","sharedStart":true,"param":"setValueAtTime:false:true:true:function:setValueAtTime:2"}"#
+        r#"{"ctxKeys":"","inheritedEvents":true,"oscKeys":"","compKeys":"","analyserKeys":"","paramKeys":"","ctx":["addEventListener:true:true:true:function:addEventListener:2","removeEventListener:true:true:true:function:removeEventListener:2","dispatchEvent:true:true:true:function:dispatchEvent:1"],"graph":["connect:true:true:true:function:connect:1","disconnect:true:true:true:function:disconnect:0"],"shared":true,"oscStart":"start:true:true:true:function:start:0","sharedStart":true,"param":"setValueAtTime:true:true:true:function:setValueAtTime:2"}"#
     );
 }
 
@@ -4478,4 +4478,36 @@ fn get_user_media_rejects_like_chrome_without_capture_devices() {
         result,
         r#"{"outcomes":["DOMException:NotFoundError","DOMException:NotFoundError","TypeError:TypeError","TypeError:TypeError","true:NotFoundError","true:NotFoundError"],"missingCallbacks":"TypeError","lengths":[3,3],"own":false}"#
     );
+}
+
+#[test]
+fn audio_param_set_value_at_time_is_shared_and_checks_receivers_before_conversion() {
+    let mut vm = new_storage_html_test_vm("https://audioparam-prototype.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const ctx = new OfflineAudioContext(1, 16, 8000);
+            const first = ctx.createGain().gain;
+            const second = ctx.createOscillator().frequency;
+            const method = AudioParam.prototype.setValueAtTime;
+            if (typeof method !== 'function' || first.setValueAtTime !== method ||
+                second.setValueAtTime !== method || Object.hasOwn(first, 'setValueAtTime'))
+                return 'prototype';
+            let reads = 0;
+            const value = {valueOf() { ++reads; return 128; }};
+            try {
+                method.call(Object.create(AudioParam.prototype), value, 0);
+                return 'invalid receiver accepted';
+            } catch (e) {
+                if (!(e instanceof TypeError) || reads) return 'conversion before brand';
+            }
+            if (method.call(second, value, 0) !== second || reads !== 1 ||
+                first.value !== 1) return 'borrowed method';
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }
