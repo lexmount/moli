@@ -38,10 +38,11 @@ pub(crate) fn attach_canvas_like_context_object<'s>(
         let dimensions = canvas_like_dimensions(scope, canvas);
         super::webgl::initialize_viewport(scope, dimensions, context);
     }
-    let _ = CanvasContextOwnerDeclaration::new(canvas).initialize(scope, context);
     set_private_value(scope, context, CANVAS_OWNER_SLOT, canvas.into());
     if super::context2d::is_canvas_context_receiver(scope, context) {
         set_private_value(scope, canvas, CANVAS_2D_CONTEXT_SLOT, context.into());
+    } else {
+        let _ = CanvasContextOwnerDeclaration::new(canvas).initialize(scope, context);
     }
     set_private_value(
         scope,
@@ -192,6 +193,18 @@ pub(crate) fn canvas_like_to_blob<'s>(
         blob.map(Into::into)
             .unwrap_or_else(|| v8::null(scope).into()),
     )
+}
+
+pub(crate) fn canvas_context_owner_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let owner = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .and_then(|context| canvas_owner_from_context(scope, context));
+    if let Some(canvas) = owner {
+        rv.set(canvas.into());
+    }
 }
 
 pub(super) fn canvas_owner_from_context<'s>(

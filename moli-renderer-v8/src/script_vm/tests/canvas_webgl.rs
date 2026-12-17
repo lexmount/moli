@@ -1961,7 +1961,7 @@ fn canvas_owner_and_backing_store_use_private_slots_for_reflection_and_spoofing(
 
   const initialContextSlots = internalNames(ctx);
   const initialCanvasSlots = internalNames(canvas);
-  const canvasDescriptor = Object.getOwnPropertyDescriptor(ctx, 'canvas');
+  const canvasDescriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx), 'canvas');
 
   CanvasRenderingContext2D.prototype.__moliCanvasOwner = other;
   HTMLCanvasElement.prototype.__moliCanvasBackingStore =
@@ -2004,7 +2004,7 @@ fn canvas_owner_and_backing_store_use_private_slots_for_reflection_and_spoofing(
 
     assert_eq!(
         result,
-        r#"{"initialContextSlots":"","initialCanvasSlots":"","canvasProperty":"true:false","afterPrototypeSpoof":"255,0,0,255|0,0,0,0||","afterOwnSpoof":"255,0,0,255,0,255,0,255|0,0,0,0,0,0,0,0|__moliCanvasOwner|__moliCanvasBackingStore"}"#
+        r#"{"initialContextSlots":"","initialCanvasSlots":"","canvasProperty":"true:true","afterPrototypeSpoof":"255,0,0,255|0,0,0,0||","afterOwnSpoof":"255,0,0,255,0,255,0,255|0,0,0,0,0,0,0,0|__moliCanvasOwner|__moliCanvasBackingStore"}"#
     );
 }
 
@@ -5165,5 +5165,30 @@ fn draw_image_composites_the_entire_source_with_global_alpha() {
     "##,
         )
         .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn canvas_context_owner_accessors_follow_native_2d_context_identity() {
+    let mut vm = new_storage_html_test_vm("https://canvas-2d-owner-property.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+                const ctx = canvas.getContext('2d');
+                const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx), 'canvas');
+                if (!d || d.set || !d.enumerable || !d.configurable || Object.hasOwn(ctx, 'canvas')) {
+                    return 'descriptor';
+                }
+                if (Reflect.set(ctx, 'canvas', null) || ctx.canvas !== canvas) return 'writable';
+                try { d.get.call({}); return 'brand'; }
+                catch (e) { if (!(e instanceof TypeError)) return e.name; }
+                Object.defineProperty(ctx, 'canvas', {value: null, configurable: true});
+                if (d.get.call(ctx) !== canvas || canvas.getContext('2d') !== ctx) return 'identity';
+                delete ctx.canvas;
+                if (ctx.canvas !== canvas) return 'owner';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
     assert_eq!(result, "ok");
 }
