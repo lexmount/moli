@@ -184,3 +184,48 @@ async fn realtime_hover_controls_repeated_popover_geometry_and_paint_match_fresh
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_diff_decoration_and_timing_together() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0 }
+                    a { display:block; width:160px; height:40px; font:16px/40px monospace;
+                        transition:color 80ms, background-color 80ms }
+                    a:hover { transition-duration:80ms; text-decoration:underline; color:blue }
+                    #move { transform:translateX(0) }
+                    #move:hover { transform:translateX(40px) }
+                    #resize:hover { width:210px }
+                    #remove:hover { display:none }
+                </style><a id=plain>Plain</a><a id=move>Move</a>
+                <a id=resize>Resize</a><a id=remove>Remove</a>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (y, id, rect, relayout) in [
+                (20., "plain", "0,160", false),
+                (60., "move", "40,160", false),
+                (20., "plain", "0,160", false),
+                (100., "resize", "0,210", true),
+                (140., "remove", "0,0", true),
+            ] {
+                let builds = vm.layout_pass_observability_for_test().1;
+                let hit = vm.mouse_input_surface_hit(10., y, "mousemove").unwrap();
+                assert!(host.borrow_mut().set_hovered_element_for_input(hit.target));
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(
+                    vm.layout_pass_observability_for_test().1,
+                    builds + u64::from(relayout),
+                    "{id}"
+                );
+                assert_eq!(
+                    vm.eval(&format!("(()=>{{const a=document.getElementById('{id}'),r=a.getBoundingClientRect(),s=getComputedStyle(a);return [r.x,r.width,s.transitionDuration,s.textDecorationLine].join(',')}})()")).unwrap(),
+                    format!("{rect},0.08s,underline")
+                );
+                check_fresh_paint(&vm, &snapshot, id);
+            }
+        }).await;
+}

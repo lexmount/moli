@@ -876,32 +876,8 @@ fn record_screen_restyle<E: TElement>(
             {
                 return None;
             }
-            // Transition timing is not a layout input. Diff the remaining
-            // properties so a simultaneous size or transform change still wins.
-            let mut damage = data.damage;
-            if damage == ServoRestyleDamage::RELAYOUT
-                && previous.pseudos.is_empty()
-                && data.styles.pseudos.is_empty()
-                && let Some((old, new)) = old_primary.zip(new_primary)
-                && !old.transition_duration_equals(new)
-            {
-                let mut baseline = (**old).clone();
-                baseline
-                    .mutate_ui()
-                    .copy_transition_duration_from(new.get_ui());
-                damage = ServoRestyleDamage::compute_style_difference::<E>(&baseline, new).damage;
-            }
+            let mut damage = screen_primary_damage::<E>(previous, data, changed_flags)?;
             damage |= layout_damage_for_style_change(old_primary, new_primary);
-            if !changed_flags.is_empty() {
-                if changed_flags != ComputedValueFlags::HAS_TEXT_DECORATION_LINES
-                    || damage != ServoRestyleDamage::RECALCULATE_OVERFLOW
-                    || !previous.pseudos.is_empty()
-                    || !data.styles.pseudos.is_empty()
-                {
-                    return None;
-                }
-                damage = leaf_underline_damage::<E>(old_primary?, new_primary?)?;
-            }
             for (old, new) in previous
                 .pseudos
                 .as_array()
@@ -914,23 +890,53 @@ fn record_screen_restyle<E: TElement>(
         })
 }
 
-/// An underline only changes ink. Ask Stylo about
-/// everything else so a simultaneous transform still refreshes geometry.
-/// The retained brush separately checks ink bounds and selection.
-fn leaf_underline_damage<E: TElement>(
-    old: &ComputedValues,
-    new: &ComputedValues,
+/// Compare the remaining properties once. Repeating the diff against the
+/// original style for each exception would put the other change back.
+fn screen_primary_damage<E: TElement>(
+    previous: &ElementStyles,
+    data: &ElementData,
+    changed_flags: ComputedValueFlags,
 ) -> Option<ServoRestyleDamage> {
     use style::values::computed::TextDecorationLine;
 
-    let line = new.clone_text_decoration_line();
-    if (old.clone_text_decoration_line() ^ line) != TextDecorationLine::UNDERLINE {
-        return None;
+    let underline = !changed_flags.is_empty();
+    if !underline && data.damage != ServoRestyleDamage::RELAYOUT {
+        return Some(data.damage);
     }
-    let mut baseline = old.clone();
-    baseline.mutate_text().set_text_decoration_line(line);
-    let other = ServoRestyleDamage::compute_style_difference::<E>(&baseline, new);
-    Some(other.damage | ServoRestyleDamage::REPAINT)
+    let Some((old, new)) = previous
+        .get_primary()
+        .zip(data.styles.get_primary())
+        .filter(|_| previous.pseudos.is_empty() && data.styles.pseudos.is_empty())
+    else {
+        return (!underline).then_some(data.damage);
+    };
+    let timing =
+        data.damage == ServoRestyleDamage::RELAYOUT && !old.transition_duration_equals(new);
+    if !timing && !underline {
+        return Some(data.damage);
+    }
+    let mut baseline = (**old).clone();
+    if timing {
+        baseline
+            .mutate_ui()
+            .copy_transition_duration_from(new.get_ui());
+    }
+    if underline {
+        let line = new.clone_text_decoration_line();
+        if changed_flags != ComputedValueFlags::HAS_TEXT_DECORATION_LINES
+            || (!timing && data.damage != ServoRestyleDamage::RECALCULATE_OVERFLOW)
+            || (old.clone_text_decoration_line() ^ line) != TextDecorationLine::UNDERLINE
+        {
+            return None;
+        }
+        baseline.mutate_text().set_text_decoration_line(line);
+    }
+    let mut damage = ServoRestyleDamage::compute_style_difference::<E>(&baseline, new).damage;
+    if underline {
+        // The retained brush separately checks ink bounds and selection.
+        damage |= ServoRestyleDamage::REPAINT;
+    }
+    Some(damage)
 }
 
 fn with_lazily_resolved_pseudo_style<R>(
