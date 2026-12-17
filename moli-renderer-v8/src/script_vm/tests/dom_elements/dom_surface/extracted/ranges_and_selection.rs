@@ -592,6 +592,34 @@ fn selection_contains_node_tracks_slot_assignment_without_changing_dom_ranges() 
 }
 
 #[test]
+fn selection_methods_validate_node_arguments_before_inspecting_ranges() {
+    let mut vm = new_storage_html_test_vm("https://selection-boundary-nodes.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const s = getSelection();
+            const text = document.createTextNode('abc');
+            document.body.append(text);
+            let reads = 0;
+            const offset = {valueOf() { reads++; return 0; }};
+            for (const node of [{}, Object.create(Node.prototype)]) {
+              for (const [name,args] of [['collapse',[node,offset]], ['setPosition',[node,offset]], ['selectAllChildren',[node]], ['setBaseAndExtent',[text,0,node,offset]], ['extend',[node,offset]]]) {
+                s.removeAllRanges();
+                try { s[name](...args); return name; }
+                catch (e) { if (!(e instanceof TypeError) || reads || s.rangeCount) return name + ' order'; }
+              }
+            }
+            try { s.extend(text); return 'empty'; }
+            catch (e) { if (e.name !== 'InvalidStateError') return e.name; }
+            s.extend(text,{valueOf() {s.collapse(text, 0);return 2;}});
+            if (s.toString() !== 'ab') return 'anchor';
+            s.setPosition(null);
+            return s.rangeCount === 0 ? 'ok' : 'clear';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_contains_node_uses_native_node_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://selection-node.test/",
