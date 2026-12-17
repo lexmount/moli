@@ -1,5 +1,5 @@
 use super::*;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode, header::CONTENT_RANGE};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -14,6 +14,12 @@ async fn media_elements_request_an_open_byte_range_and_accept_206_or_200() {
     use moli_core::{LayoutPolicy, OptionalResourceFetchMask, runtime::NavigationRuntimeConfig};
     use moli_fetch::FetchConfig;
 
+    // With media decoding enabled, a header-only response fails before canplay.
+    const VIDEO: &[u8] =
+        include_bytes!("../../../../../multi-media/moli-video/tests/fixtures/primary-colors.mp4");
+    const AUDIO: &[u8] =
+        include_bytes!("../../../../../multi-media/moli-video/tests/fixtures/aac-fragmented.mp4");
+
     let seen: Seen = Arc::default();
     let media = |seen: Seen, path: &'static str, partial: bool| {
         move |headers: HeaderMap| {
@@ -26,25 +32,17 @@ async fn media_elements_request_an_open_byte_range_and_accept_206_or_200() {
                 };
                 seen.lock()
                     .push((path.to_owned(), field("range"), field("accept-encoding")));
-                let body: &'static [u8] = b"\0\0\0\x08ftyp";
                 if partial {
+                    let size = VIDEO.len();
                     (
-                        axum::http::StatusCode::PARTIAL_CONTENT,
-                        [
-                            (CONTENT_TYPE.as_str(), "video/mp4"),
-                            ("content-range", "bytes 0-7/8"),
-                        ],
-                        body,
+                        StatusCode::PARTIAL_CONTENT,
+                        [(CONTENT_TYPE, "video/mp4")],
+                        [(CONTENT_RANGE, format!("bytes 0-{}/{size}", size - 1))],
+                        VIDEO,
                     )
+                        .into_response()
                 } else {
-                    (
-                        axum::http::StatusCode::OK,
-                        [
-                            (CONTENT_TYPE.as_str(), "audio/mpeg"),
-                            ("x-range", "ignored"),
-                        ],
-                        body,
-                    )
+                    (StatusCode::OK, [(CONTENT_TYPE, "audio/mp4")], AUDIO).into_response()
                 }
             }
         }
@@ -58,12 +56,12 @@ async fn media_elements_request_an_open_byte_range_and_accept_206_or_200() {
                 (
                     [(CONTENT_TYPE.as_str(), "text/html")],
                     "<!doctype html><video id=v src=/video.mp4 preload=auto muted></video>\
-                     <audio id=a src=/audio.mp3 preload=auto></audio>",
+                     <audio id=a src=/audio.m4a preload=auto></audio>",
                 )
             }),
         )
         .route("/video.mp4", get(media(seen.clone(), "/video.mp4", true)))
-        .route("/audio.mp3", get(media(seen.clone(), "/audio.mp3", false)));
+        .route("/audio.m4a", get(media(seen.clone(), "/audio.m4a", false)));
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let runtime_config = NavigationRuntimeConfig::new(
         FetchConfig::default(),
@@ -109,16 +107,13 @@ async fn media_elements_request_an_open_byte_range_and_accept_206_or_200() {
     assert_eq!(
         requests,
         [
-            ("/audio.mp3".to_owned(), range().0, range().1),
+            ("/audio.m4a".to_owned(), range().0, range().1),
             ("/video.mp4".to_owned(), range().0, range().1),
         ]
     );
     assert_eq!(
-        states[2], false,
-        "206 is a successful media response: {states}"
-    );
-    assert_eq!(
-        states[3], false,
-        "200 is a successful media response: {states}"
+        states,
+        json!([1, 1, false, false]),
+        "both the 206 video and the 200 audio should reach NETWORK_IDLE without errors"
     );
 }
