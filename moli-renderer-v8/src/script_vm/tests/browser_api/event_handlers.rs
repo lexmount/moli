@@ -515,3 +515,33 @@ fn gamepad_handler_replacement_retains_position_until_removed() {
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn native_dom_and_window_listeners_keep_non_scalar_event_names_distinct() {
+    let mut vm = new_storage_html_test_vm("https://native-listener-type-keys.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const types = ['\ud800', '\udfff', '\ufffd', 'x\0y'];
+            for (const target of [window, document, document.createElement('span'), document.createDocumentFragment()]) {
+              const calls = [];
+              const handlers = types.map((type, i) => () => calls.push(i));
+              for (const [i, type] of types.entries()) target.addEventListener(type, handlers[i]);
+              target.dispatchEvent(new Event(types[0]));
+              if (calls.join() !== '0') return 'alias';
+              target.removeEventListener(types[1], handlers[0]);
+              target.dispatchEvent(new Event(types[0]));
+              for (const [i, type] of types.entries()) target.removeEventListener(type, handlers[i]);
+              if (calls.join() !== '0,0') return 'removal';
+              const c = new AbortController();
+              const listener = () => calls.push(4);
+              target.addEventListener(types[1], listener, {signal:c.signal});
+              target.addEventListener(types[2], listener, {once:true});
+              c.abort();
+              for (const type of [types[1], types[2], types[2]]) target.dispatchEvent(new Event(type));
+              if (calls.join() !== '0,0,4') return 'abort';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

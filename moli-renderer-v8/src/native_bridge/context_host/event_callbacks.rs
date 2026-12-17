@@ -153,7 +153,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         target: crate::document_runtime::EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         callback: v8::Local<'s, v8::Object>,
         relevant_context: v8::Local<'s, v8::Context>,
         incumbent_context: v8::Local<'s, v8::Context>,
@@ -194,7 +194,7 @@ impl PageScriptHost {
             tracing::info!(
                 target: "moli_cdp_nav_timing",
                 stage = "event_listener_registered",
-                id, event_type, ?target, capture, passive,
+                id, event_type = event_type.label(), ?target, capture, passive,
                 function_name = function_name.as_str(), script_id,
                 script_url = script_url.as_deref().unwrap_or(""),
                 line_number = line_number.map(u64::from),
@@ -208,7 +208,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         target: crate::document_runtime::EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         callback: v8::Local<'s, v8::Object>,
         capture: bool,
     ) -> bool {

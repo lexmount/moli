@@ -274,7 +274,7 @@ impl ListenerDispatch {
         scope: &mut v8::PinScope<'s, '_>,
         target: EventTargetHandle,
         in_shadow_tree: bool,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         event: v8::Local<'s, v8::Object>,
     ) -> DispatchStatus {
         let phases: &[ListenerFilter] = if target.is_window() {
@@ -308,7 +308,7 @@ fn invoke_listener_phase<'s>(
     dispatch: &ListenerDispatch,
     path_target: EventTargetHandle,
     invocation_target_in_shadow_tree: bool,
-    event_type: &str,
+    event_key: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
     filter: ListenerFilter,
     at_target: bool,
@@ -320,7 +320,8 @@ fn invoke_listener_phase<'s>(
     if filter != ListenerFilter::Capturing {
         unsafe { &mut *host_ptr }.ensure_inline_handlers(target);
     }
-    let entries = unsafe { &*host_ptr }.events.entries(target, event_type);
+    let event_type = event_key.label();
+    let entries = unsafe { &*host_ptr }.events.entries(target, event_key);
     if entries.is_empty() {
         return DispatchStatus::Continue;
     }
@@ -357,7 +358,7 @@ fn invoke_listener_phase<'s>(
             let Some(entry) =
                 unsafe { &*host_ptr }
                     .events
-                    .registration(target, event_type, listener_id)
+                    .registration(target, event_key, listener_id)
             else {
                 continue;
             };
@@ -374,7 +375,7 @@ fn invoke_listener_phase<'s>(
                     (host_ptr, target) = dispatch.location(path_target);
                     let Some(registered) = unsafe { &*host_ptr }
                         .events
-                        .registration(target, event_type, listener_id)
+                        .registration(target, event_key, listener_id)
                         .and_then(|registration| registration.callback_id())
                     else {
                         continue;
@@ -395,7 +396,7 @@ fn invoke_listener_phase<'s>(
             if entry.once {
                 let host = unsafe { &mut *host_ptr };
                 host.events
-                    .remove_registration(target, event_type, listener_id);
+                    .remove_registration(target, event_key, listener_id);
                 host.unregister_abort_target_listener(callback_id);
                 host.release_event_callback(callback_id);
             }
@@ -721,7 +722,8 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
     }
     let dispatch = ListenerDispatch::new(scope, host_ptr);
     let target_object = event_target_object(scope, host_ptr, dispatch_target)?;
-    let event_type = normalize_public_event_record(scope, event, target_object.into())?;
+    let event_key = normalize_public_event_record(scope, event, target_object.into())?;
+    let event_type = event_key.as_str_lossy();
     // Keyboard input belongs to its dispatch document even if a listener adopts
     // the target into another document before the default action runs.
     let keyboard_dispatch_document = if event_type == "keydown" {
@@ -823,7 +825,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
                 &dispatch,
                 *ancestor,
                 invocation_targets_in_shadow_tree.contains(ancestor),
-                &event_type,
+                &event_key,
                 event,
                 ListenerFilter::Capturing,
                 false,
@@ -871,7 +873,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
             scope,
             dispatch_target,
             invocation_targets_in_shadow_tree.contains(&dispatch_target),
-            &event_type,
+            &event_key,
             event,
         ) != DispatchStatus::Continue;
     }
@@ -894,7 +896,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
                     host_ptr,
                     original_target,
                     *ancestor,
-                    &event_type,
+                    event_type,
                 )
             {
                 break;
@@ -936,7 +938,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
                 &dispatch,
                 *ancestor,
                 invocation_targets_in_shadow_tree.contains(ancestor),
-                &event_type,
+                &event_key,
                 event,
                 ListenerFilter::Bubbling,
                 phase == 2,
@@ -1156,7 +1158,7 @@ fn normalize_public_event_record<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: v8::Local<'s, v8::Object>,
     default_target: v8::Local<'s, v8::Value>,
-) -> std::result::Result<String, String> {
+) -> std::result::Result<crate::event_listener_args::EventType, String> {
     let type_key = v8str(scope, "type");
     let target_key = v8str(scope, "target");
     let current_target_key = v8str(scope, "currentTarget");
@@ -1169,7 +1171,7 @@ fn normalize_public_event_record<'s>(
     }
     let event_type = event_type_value
         .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
+        .map(|value| crate::event_listener_args::EventType::from_v8(scope, value))
         .unwrap_or_default();
 
     let target_value =

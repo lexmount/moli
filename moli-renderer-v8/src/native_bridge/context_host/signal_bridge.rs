@@ -31,7 +31,7 @@ impl PageScriptHost {
         signal: v8::Local<'s, v8::Object>,
         wrapper: v8::Local<'s, v8::Object>,
         target: crate::document_runtime::EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         callback_id: EventCallbackId,
         capture: bool,
     ) {
@@ -85,7 +85,7 @@ impl PageScriptHost {
     pub(crate) fn remove_registered_event_listener_by_id(
         &mut self,
         target: crate::document_runtime::EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         callback_id: EventCallbackId,
         capture: bool,
     ) {
