@@ -152,3 +152,43 @@ fn canvas_conic_gradients_convert_finite_arguments_in_order_and_use_the_owner_re
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn canvas_context_attributes_snapshot_the_first_successful_acquisition() {
+    let mut vm = new_storage_html_test_vm("https://canvas-context-options.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+                const marker = {};
+                try {
+                    canvas.getContext('2d', {get willReadFrequently() { throw marker; }});
+                    return 'did not convert';
+                } catch (error) {
+                    if (error !== marker) return 'conversion exception';
+                }
+                const ctx = canvas.getContext('2d', {willReadFrequently: true});
+                const attrs = ctx.getContextAttributes();
+                if (!attrs.alpha || attrs.colorSpace !== 'srgb' || attrs.desynchronized ||
+                    !attrs.willReadFrequently) return 'acquired attributes';
+                attrs.willReadFrequently = false;
+                canvas.width = 3;
+                if (canvas.getContext('2d', {willReadFrequently: false}) !== ctx)
+                    return 'context identity';
+                const again = ctx.getContextAttributes();
+                if (again === attrs || !again.willReadFrequently) return 'private hint';
+                try {
+                    ctx.getContextAttributes.call({});
+                    return 'receiver';
+                } catch (error) {
+                    if (!(error instanceof TypeError)) return 'receiver exception';
+                }
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

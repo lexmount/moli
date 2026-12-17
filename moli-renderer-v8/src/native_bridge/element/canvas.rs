@@ -208,6 +208,17 @@ pub(crate) fn canvas_get_context_callback<'s>(
         rv.set_null();
         return;
     };
+    let settings = if kind == CanvasContextKind::TwoD {
+        let Some(settings) = moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(
+            scope,
+            args.get(1),
+        ) else {
+            return;
+        };
+        Some(settings)
+    } else {
+        None
+    };
     let canvas = args.this();
     if let Some(existing_kind) =
         object_own_static_string_property(scope, canvas, CANVAS_CONTEXT_KIND_SLOT)
@@ -253,6 +264,9 @@ pub(crate) fn canvas_get_context_callback<'s>(
         CanvasContextKind::TwoD | CanvasContextKind::WebGl | CanvasContextKind::WebGl2
     ) && let Ok(context) = v8::Local::<v8::Object>::try_from(value)
     {
+        if let Some(settings) = settings {
+            settings.initialize(target_scope, context);
+        }
         attach_canvas_like_context_object(target_scope, canvas, context);
     }
     rv.set(value);
