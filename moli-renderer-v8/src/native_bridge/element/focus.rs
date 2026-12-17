@@ -1496,29 +1496,20 @@ pub(crate) fn perform_mouse_focus_default_action(
 ) {
     let mut candidate = Some(hit);
     while let Some(handle) = candidate {
-        let (should_focus, parent) = {
-            let runtime = unsafe { &*runtime_ptr };
-            let delegates_focus =
-                runtime
-                    .dom_host()
-                    .shadow_root_handle(handle)
-                    .is_some_and(|root| {
-                        runtime.dom_host().shadow_root_delegates_focus(root) == Some(true)
-                            && delegated_focus_target(runtime, handle).is_some()
-                    });
-            let should_focus = is_focusable(runtime, handle) || delegates_focus;
-            let parent = if should_focus {
-                None
-            } else {
-                runtime.dom_host().flat_tree_parent(handle)
-            };
-            (should_focus, parent)
-        };
-        if should_focus {
-            focus_element(scope, runtime_ptr, handle);
+        let runtime = unsafe { &*runtime_ptr };
+        let delegates_focus = delegated_focus_target(runtime, handle).is_some();
+        if delegates_focus || is_focusable(runtime, handle) {
+            // Mouse focus keeps the hit point under the pointer, even when a
+            // focusable ancestor is taller than the viewport. A shadow host
+            // can delegate focus to a different, offscreen control.
+            if let Err(error) =
+                focus_element_with_options(scope, runtime_ptr, handle, !delegates_focus)
+            {
+                tracing::warn!(?handle, %error, "failed to scroll delegated focus into view");
+            }
             return;
         }
-        candidate = parent;
+        candidate = runtime.dom_host().flat_tree_parent(handle);
     }
     update_focus(scope, runtime_ptr, None);
 }
