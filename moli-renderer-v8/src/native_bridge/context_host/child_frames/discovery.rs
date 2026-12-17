@@ -470,6 +470,7 @@ impl PageScriptHost {
             || moli_web_mime::is_text_mime(&mime)
             || moli_web_mime::is_json_mime(&mime)
             || moli_web_mime::is_javascript_mime(&mime)
+            || crate::navigation_document::media_document_element(&mime).is_some()
     }
 
     pub(super) fn embedded_content_mime_hint(

@@ -11,6 +11,26 @@ pub(crate) fn is_image_document_mime(mime: &str) -> bool {
     moli_web_mime::is_image_mime(mime) && !moli_web_mime::is_xml_document_mime(mime)
 }
 
+pub(crate) fn media_document_element(mime: &str) -> Option<&'static str> {
+    if moli_web_mime::media_mime_support(mime) == moli_web_mime::MediaMimeSupport::Unsupported {
+        return None;
+    }
+    if moli_web_mime::is_video_mime(mime) {
+        Some("video")
+    } else if moli_web_mime::is_audio_mime(mime) {
+        Some("audio")
+    } else {
+        None
+    }
+}
+
+fn escaped_media_src(url: &Url) -> String {
+    url.as_str()
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+}
+
 /// Uses the same MIME decision for complete child responses and main streams.
 /// The URL scheme controls sniffing; a path extension does not select a parser.
 pub(crate) fn navigation_response_content_type(
@@ -27,6 +47,7 @@ pub(crate) fn navigation_response_content_type(
 pub(crate) enum NavigationDocumentContent {
     Text(String),
     Image(NavigationImageDocument),
+    Media(String),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -72,20 +93,20 @@ impl NavigationDocumentContent {
     pub(crate) fn into_text(self) -> Option<String> {
         match self {
             Self::Text(source) => Some(source),
-            Self::Image(_) => None,
+            Self::Image(_) | Self::Media(_) => None,
         }
     }
 
     pub(crate) fn parser_source(&self) -> &str {
         match self {
-            Self::Text(source) => source,
+            Self::Text(source) | Self::Media(source) => source,
             Self::Image(_) => IMAGE_DOCUMENT_SHELL,
         }
     }
 
     pub(crate) fn image(&self) -> Option<&NavigationImageDocument> {
         match self {
-            Self::Text(_) => None,
+            Self::Text(_) | Self::Media(_) => None,
             Self::Image(image) => Some(image),
         }
     }
@@ -94,13 +115,9 @@ impl NavigationDocumentContent {
     /// navigation instead binds the exact native host to its accepted response.
     pub(crate) fn snapshot_markup(&self, document_url: &Url) -> Cow<'_, str> {
         match self {
-            Self::Text(source) => Cow::Borrowed(source),
+            Self::Text(source) | Self::Media(source) => Cow::Borrowed(source),
             Self::Image(_) => {
-                let source = document_url
-                    .as_str()
-                    .replace('&', "&amp;")
-                    .replace('"', "&quot;")
-                    .replace('<', "&lt;");
+                let source = escaped_media_src(document_url);
                 Cow::Owned(format!(
                     "<!DOCTYPE html><html><head></head><body><img src=\"{source}\"></body></html>"
                 ))
@@ -124,6 +141,15 @@ pub(crate) fn decode_navigation_document_response(
 ) -> (NavigationDocumentContent, &'static str) {
     if let Some(image) = NavigationImageDocument::from_response(bytes, headers, content_type) {
         return (NavigationDocumentContent::Image(image), "UTF-8");
+    }
+    if let Some(tag) = content_type.and_then(media_document_element) {
+        // Let the native media element select the final response URL. Only the
+        // browser-created document is parsed, even for an invalid media body.
+        let src = escaped_media_src(final_url);
+        let markup = format!(
+            "<!DOCTYPE html><html><head></head><body><{tag} controls src=\"{src}\"></{tag}></body></html>"
+        );
+        return (NavigationDocumentContent::Media(markup), "UTF-8");
     }
     let (source, encoding) = crate::document_response_decoder::decode_document_response(
         bytes,
@@ -207,6 +233,29 @@ mod tests {
             assert!(!content.snapshot_markup(&url).contains("<script>"));
             assert!(content.snapshot_markup(&url).contains("one=1&amp;two=2"));
         }
+    }
+
+    #[test]
+    fn media_documents_use_the_response_type_and_final_url() {
+        let url = Url::parse("https://example.test/clip.mp4?x=1&y=2").unwrap();
+        for (mime, tag) in [("Audio/Ogg; codecs=opus", "audio"), ("video/webm", "video")] {
+            let (content, encoding) = decode_navigation_document_response(
+                b"not markup",
+                &[],
+                Some(mime),
+                &url,
+                Some("GBK"),
+            );
+            assert_eq!(encoding, "UTF-8");
+            let markup = content.parser_source();
+            assert!(markup.contains(&format!(
+                "<{tag} controls src=\"https://example.test/clip.mp4?x=1&amp;y=2\"></{tag}>"
+            )));
+            assert!(!markup.contains("not markup"));
+            assert_eq!(markup, content.snapshot_markup(&url));
+            assert!(content.image().is_none());
+        }
+        assert_eq!(media_document_element("video/unsupported"), None);
     }
 
     #[test]
