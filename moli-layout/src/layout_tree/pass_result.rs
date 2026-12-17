@@ -29,6 +29,8 @@ pub struct LayoutCssImageReference<N> {
     pub purpose: LayoutCssImagePurpose,
     pub source: N,
     pub resolved_url: String,
+    /// The parser base of the selected declaration, shared with its computed URL.
+    pub base_url: Option<style::stylesheets::UrlExtraData>,
 }
 
 /// Why a full, synchronous layout pass was forced.
