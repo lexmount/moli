@@ -257,18 +257,19 @@ impl PageScriptHost {
                     document_credentialless,
                     credentialless_storage_nonce,
                 );
-                entry.set_performance_navigation_start(navigation_start);
             }
             let snapshot =
                 self.cache_child_snapshot_with_current_document_policy(handle, snapshot)?;
             let loader_id = self.allocate_child_document_loader_id();
-            let window_commit = self.plan_child_document_window_commit(
-                handle,
-                &snapshot,
-                window_commit_preflight,
-                creation_kind,
-                Some(loader_id),
-            );
+            let window_commit = self
+                .plan_child_document_window_commit(
+                    handle,
+                    &snapshot,
+                    window_commit_preflight,
+                    creation_kind,
+                    Some(loader_id),
+                )
+                .with_navigation_start(navigation_start);
             let install = self.install_child_browsing_context_current_document_from_snapshot(
                 scope,
                 handle,
@@ -322,20 +323,21 @@ impl PageScriptHost {
                 document_credentialless,
                 credentialless_storage_nonce,
             );
-            entry.set_performance_navigation_start(navigation_start);
         }
 
         let result = if let Some(snapshot) = cached_snapshot {
             let snapshot =
                 self.cache_child_snapshot_with_current_document_policy(handle, snapshot)?;
             let loader_id = self.allocate_child_document_loader_id();
-            let window_commit = self.plan_child_document_window_commit(
-                handle,
-                &snapshot,
-                window_commit_preflight,
-                creation_kind,
-                Some(loader_id),
-            );
+            let window_commit = self
+                .plan_child_document_window_commit(
+                    handle,
+                    &snapshot,
+                    window_commit_preflight,
+                    creation_kind,
+                    Some(loader_id),
+                )
+                .with_navigation_start(navigation_start);
             let install = self.install_child_browsing_context_current_document_from_snapshot(
                 scope,
                 handle,
