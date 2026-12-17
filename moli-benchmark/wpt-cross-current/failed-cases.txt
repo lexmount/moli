@@ -1640,7 +1640,6 @@ domparsing/XMLSerializer-serializeToString.html
 domparsing/tentative/all-stream-methods-with-trusted-types-no-policy.html
 domparsing/tentative/positional-methods-with-trusted-types.html
 domparsing/tentative/positional-methods.html
-domparsing/tentative/stream-html-defer-async-script.html
 domparsing/tentative/stream-html-sanitizer-safe.html
 domparsing/tentative/stream-html-sanitizer.html
 domparsing/tentative/stream-html-with-trusted-types-error-in-policy.html

@@ -5515,6 +5515,7 @@ domparsing/style_attribute_html.html
 domparsing/tentative/stream-append-html-unsafe.html
 domparsing/tentative/stream-append-html.html
 domparsing/tentative/stream-html-custom-element.html
+domparsing/tentative/stream-html-defer-async-script.html
 domparsing/tentative/stream-html-run-scripts-option.html
 domparsing/tentative/stream-html-unsafe.html
 domparsing/tentative/stream-html-with-declarative-shadow-root.html
