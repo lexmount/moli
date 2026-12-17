@@ -10,7 +10,7 @@ use std::{fmt::Debug, hash::Hash};
 use taffy::MaybeResolve;
 
 use crate::{
-    LayoutError, LayoutPoint, LayoutRect, LayoutScrollExtent, LayoutSize, LayoutTransform2D,
+    FrozenLayoutBox, LayoutError, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform2D,
     LayoutWorld,
 };
 
@@ -70,7 +70,7 @@ struct ContainingBlockConstraint {
 pub(super) fn prepare_constraints<N>(
     index: usize,
     world: &LayoutWorld<N>,
-    scroll_extents: &[LayoutScrollExtent],
+    boxes: &[FrozenLayoutBox<N>],
 ) -> Result<Option<StickyConstraints>, LayoutError>
 where
     N: Copy + Debug + Eq + Hash,
@@ -94,14 +94,18 @@ where
         }
         remaining -= 1;
         if candidate == world.root
-            || scroll_extents[world.boxes.index_of(candidate)].is_scroll_container
+            || boxes[world.boxes.index_of(candidate)]
+                .scroll_extent
+                .is_scroll_container
         {
             scroll_container = candidate;
             break;
         }
         ancestor = candidate_box.parent;
     }
-    let scrollport = scroll_extents[world.boxes.index_of(scroll_container)].scrollport;
+    let scrollport = boxes[world.boxes.index_of(scroll_container)]
+        .scroll_extent
+        .scrollport;
     let layout = layout_box.final_layout;
     let inset = layout_box.style.sticky_inset();
     let resolve = crate::style::resolve_stylo_calc_value;
@@ -109,9 +113,12 @@ where
         let containing = world.boxes[parent].final_layout;
         let mut right = containing.size.width - containing.border.right;
         let mut bottom = containing.size.height - containing.border.bottom;
-        if parent != world.root && scroll_extents[world.boxes.index_of(parent)].is_scroll_container
+        if parent != world.root
+            && boxes[world.boxes.index_of(parent)]
+                .scroll_extent
+                .is_scroll_container
         {
-            let extent = &scroll_extents[world.boxes.index_of(parent)];
+            let extent = &boxes[world.boxes.index_of(parent)].scroll_extent;
             right = right.max(extent.scrollport.x + extent.scroll_size.width);
             bottom = bottom.max(extent.scrollport.y + extent.scroll_size.height);
         }
