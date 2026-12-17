@@ -8366,9 +8366,11 @@ html/semantics/scripting-1/the-script-element/module/currentScript-null.html
 html/semantics/scripting-1/the-script-element/module/custom-element-exception.html
 html/semantics/scripting-1/the-script-element/module/duplicated-imports-1.html
 html/semantics/scripting-1/the-script-element/module/duplicated-imports-2.html
+html/semantics/scripting-1/the-script-element/module/dynamic-import/alpha/base-url-worker-importScripts.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/code-cache-base-url.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/code-cache-nonce.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/delay-load-event.html
+html/semantics/scripting-1/the-script-element/module/dynamic-import/dynamic-imports-script-error.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/dynamic-imports.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/inline-event-handler.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/propagate-nonce-external-classic.html
@@ -8384,6 +8386,7 @@ html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compi
 html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-nonce-classic.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-nonce-module.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-of-promise-result.html
+html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-other-document.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/v8-code-cache.html
 html/semantics/scripting-1/the-script-element/module/error-and-slow-dependency.html
 html/semantics/scripting-1/the-script-element/module/error-type-1.html
