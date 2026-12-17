@@ -802,3 +802,32 @@ d.body.innerHTML = '<p class="UPPER">child</p>';
         );
     }
 }
+
+#[test]
+fn document_write_switches_cdata_mode_across_namespace_boundaries() {
+    let mut vm = new_storage_html_test_vm("https://streamed-cdata-boundaries.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const d = document.body.appendChild(document.createElement('iframe')).contentDocument;
+            d.open();
+            for (const part of [
+                '<!doctype html><body><svg><g>start<![CDA',
+                'TA[<tag>]', ']><foreignObject><div><![CDATA[html]]></div></foreignObject><![CD',
+                'ATA[after]]></g></svg><math><mrow>m<![',
+                'CDATA[<math>]]', '></mrow></math><p><![CDATA[tail]]></p>'
+            ]) d.write(part);
+            d.close();
+            const group = d.querySelector('g');
+            const div = d.querySelector('div');
+            const row = d.querySelector('mrow');
+            const tail = d.querySelector('p');
+            const result = [group?.firstChild?.data,group?.lastChild?.data,
+                div?.namespaceURI, div?.firstChild?.nodeType,div?.firstChild?.data,
+                row?.textContent,row?.childNodes?.length,tail?.firstChild?.nodeType,tail?.firstChild?.data];
+            const expected = ['start<tag>','after','http://www.w3.org/1999/xhtml',8,
+                '[CDATA[html]]','m<math>',1,8,'[CDATA[tail]]'];
+            return JSON.stringify(result) === JSON.stringify(expected) ? 'ok' : JSON.stringify(result);
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
