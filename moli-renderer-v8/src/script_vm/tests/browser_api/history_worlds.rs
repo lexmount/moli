@@ -31,7 +31,7 @@ fn event_field_getters_are_shared_within_a_realm_without_capturing_instances() {
   const nullError = new ErrorEvent('null', { error: null });
   const withError = new ErrorEvent('with', { error: first });
   const toggle = new ToggleEvent('toggle');
-  const source = own(toggle, 'source');
+  const source = own(ToggleEvent.prototype, 'source');
   return JSON.stringify({
     getterCount: getters.size,
     fieldCount: Object.keys(first).length,
@@ -45,7 +45,8 @@ fn event_field_getters_are_shared_within_a_realm_without_capturing_instances() {
     optional: withoutError.error === undefined && nullError.error === null && withError.error === first &&
       [withoutError, nullError, withError].every(event => !Object.hasOwn(event, 'error')) &&
       own(ErrorEvent.prototype, 'error').get.call(withError) === first,
-    toggle: !source.enumerable && !source.configurable,
+    toggle: !own(toggle, 'source') && source.enumerable && source.configurable &&
+      source.set === undefined && source.get.call(toggle) === null,
     original: derived === derived.original && derived instanceof DerivedEvent,
     illegal
   });
