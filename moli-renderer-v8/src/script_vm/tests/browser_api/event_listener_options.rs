@@ -252,3 +252,41 @@ async fn message_port_options_errors_preserve_actual_message_listeners() {
         .unwrap();
     assert_option_rows(&serde_json::from_str(&value).unwrap(), 30);
 }
+
+#[test]
+fn wrapper_local_event_keys_preserve_utf16_during_nested_once_and_abort() {
+    let mut vm = new_storage_html_test_vm("https://listener-type-abort.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const target of [new EventTarget(), new AbortController().signal, new FileReader()]) {
+                const type = 'load\ud800\0end';
+                const similar = 'load\ufffd\0end';
+                const calls = [];
+                const fire = name => target.dispatchEvent(new Event(name));
+                const controller = new AbortController();
+                const record = e => calls.push(e.type);
+                function once(e) {
+                    calls.push('once');
+                    if (calls.length > 1) return;
+                    target.addEventListener(type, once, {once: true});
+                    controller.abort();
+                    fire(type);
+                    fire(similar);
+                }
+                target.addEventListener(type, once, {once: true});
+                target.addEventListener(type, record, {signal: controller.signal});
+                target.addEventListener(similar, record);
+                target.removeEventListener('load\ufffd\0other', record);
+                fire(type);
+                fire(type);
+                fire(similar);
+                if (calls.length !== 4 || calls[0] !== 'once' || calls[1] !== 'once' ||
+                    calls[2] !== similar || calls[3] !== similar)
+                    return 'nested delivery: ' + target + ': ' + JSON.stringify(calls);
+                target.removeEventListener(similar, record);
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
