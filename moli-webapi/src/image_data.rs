@@ -115,6 +115,30 @@ fn color_space_snapshot<'s>(
     v8_string(scope, value.label()).map(Into::into)
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "ImageData")]
+struct ImageDataSizeArgs {
+    #[webidl(required, converter = "unsigned_long")]
+    width: u32,
+    #[webidl(required, converter = "unsigned_long")]
+    height: u32,
+    #[webidl(dictionary)]
+    settings: ImageDataSettingsMembers,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "ImageData")]
+struct ImageDataSourceArgs<'s> {
+    #[webidl(required)]
+    data: v8::Local<'s, v8::Object>,
+    #[webidl(required, converter = "unsigned_long")]
+    width: u32,
+    #[webidl(converter = "unsigned_long")]
+    height: Option<u32>,
+    #[webidl(dictionary)]
+    settings: ImageDataSettingsMembers,
+}
+
 pub fn image_data_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -178,75 +202,51 @@ fn image_data_constructor_parts<'s>(
     u32,
     ImageDataSettingsMembers,
 )> {
-    if let Ok(data) = v8::Local::<v8::Uint8ClampedArray>::try_from(args.get(0)) {
-        let width = image_data_dimension_arg(scope, args.get(1))?;
-        let height = if args.length() > 2 && !args.get(2).is_undefined() {
-            image_data_dimension_arg(scope, args.get(2))?
-        } else {
-            let pixels = data.byte_length() / 4;
-            if width == 0 || pixels % width as usize != 0 {
-                throw_image_data_index_size_error(scope);
-                return None;
-            }
-            (pixels / width as usize) as u32
-        };
-        let expected_len = image_data_expected_len(scope, width, height)?;
-        if data.byte_length() != expected_len {
-            throw_image_data_index_size_error(scope);
-            return None;
-        }
-        let color_space = image_data_color_space_arg(scope, args.get(3))?;
-        return Some((data, width, height, color_space));
-    }
-
-    let width = image_data_dimension_arg(scope, args.get(0))?;
-    let height = image_data_dimension_arg(scope, args.get(1))?;
-    let color_space = image_data_color_space_arg(scope, args.get(2))?;
-    let len = image_data_expected_len(scope, width, height)?;
-    let data = new_uint8_clamped_array_from_bytes(scope, vec![0; len])?;
-    Some((data, width, height, color_space))
-}
-
-fn image_data_dimension_arg(
-    scope: &mut v8::PinScope<'_, '_>,
-    value: v8::Local<'_, v8::Value>,
-) -> Option<u32> {
-    let number = value.number_value(scope)?;
-    if !number.is_finite() || number <= 0.0 || number > i32::MAX as f64 {
-        throw_image_data_index_size_error(scope);
-        return None;
-    }
-    Some(number as u32)
-}
-
-fn image_data_color_space_arg<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-) -> Option<ImageDataSettingsMembers> {
-    if webidl::is_nullish(value) {
-        return Some(ImageDataSettingsMembers {
-            color_space: ImageDataColorSpace::Srgb,
-        });
-    }
-    let object = match v8::Local::<v8::Object>::try_from(value) {
-        Ok(object) => object,
-        Err(_) => {
+    // Four arguments select the data overload before any numeric conversion.
+    let has_data = args.get(0).is_uint8_clamped_array();
+    if args.length() >= 4 || has_data {
+        if !has_data {
             throw_type_error(
                 scope,
-                "Failed to construct 'ImageData': settings must be an object",
+                "ImageData requires a Uint8ClampedArray data argument.",
             );
             return None;
         }
-    };
-    let color_space =
-        match webidl::parse_dictionary_object::<ImageDataSettingsMembers>(scope, object) {
-            Ok(value) => value,
-            Err(error) => {
-                throw_type_error(scope, &error.to_string());
-                return None;
-            }
+        let parsed = webidl::parse_args::<ImageDataSourceArgs>(scope, args)?;
+        let data = v8::Local::<v8::Uint8ClampedArray>::try_from(parsed.data).ok()?;
+        let length = data.byte_length();
+        if parsed.width == 0 || parsed.height == Some(0) {
+            throw_image_data_index_size_error(scope);
+            return None;
+        }
+        if length == 0 || !length.is_multiple_of(4) {
+            embedding::throw_dom_exception_value(
+                scope,
+                "The data must contain whole RGBA pixels.",
+                "InvalidStateError",
+            );
+            return None;
+        }
+        let pixels = length / 4;
+        let width = parsed.width as usize;
+        let Ok(height) = u32::try_from(pixels / width) else {
+            throw_image_data_index_size_error(scope);
+            return None;
         };
-    Some(color_space)
+        if !pixels.is_multiple_of(width) || parsed.height.is_some_and(|h| h != height) {
+            throw_image_data_index_size_error(scope);
+            return None;
+        }
+        return Some((data, parsed.width, height, parsed.settings));
+    }
+    let parsed = webidl::parse_args::<ImageDataSizeArgs>(scope, args)?;
+    if parsed.width == 0 || parsed.height == 0 {
+        throw_image_data_index_size_error(scope);
+        return None;
+    }
+    let len = image_data_expected_len(scope, parsed.width, parsed.height)?;
+    let data = new_uint8_clamped_array_from_bytes(scope, vec![0; len])?;
+    Some((data, parsed.width, parsed.height, parsed.settings))
 }
 
 const IMAGE_DATA_ATTRIBUTE_SLOTS: &[&str] = &[
@@ -403,7 +403,7 @@ pub fn image_data_bytes_from_object<'s>(
 fn throw_image_data_index_size_error(scope: &mut v8::PinScope<'_, '_>) {
     embedding::throw_dom_exception_value(
         scope,
-        "The source width is zero or not a finite integer.",
+        "The dimensions are invalid or do not match the pixel data.",
         "IndexSizeError",
     );
 }

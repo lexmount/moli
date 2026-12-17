@@ -2556,6 +2556,33 @@ fn html_canvas_put_and_get_image_data_round_trip_pixels() {
 }
 
 #[test]
+fn image_data_constructor_converts_settings_before_validating_dimensions() {
+    let mut vm = new_storage_html_test_vm("https://image-data-size-conversion.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const data = new Uint8ClampedArray(8);
+            for (const [error, args] of [
+              ['TypeError', []], ['TypeError', [1]], ['TypeError', [data]], ['TypeError', [1,1,{},{}]],
+              ['TypeError', [0, Symbol()]], ['TypeError', [0, 1, {colorSpace:'bogus'}]],
+              ['IndexSizeError', [0.5, 1]], ['IndexSizeError', [data, 1, 3]],
+              ['InvalidStateError', [new Uint8ClampedArray(0), 1]],
+              ['InvalidStateError', [new Uint8ClampedArray(3), 1]]
+            ]) {
+              try { new ImageData(...args); return 'accepted ' + error; }
+              catch (e) { if (e.name !== error) return e.name; }
+            }
+            const marker = {};
+            try { new ImageData(data, 3, 1, {get colorSpace() {throw marker;}}); return 'settings'; }
+            catch (e) { if (e !== marker) return 'order'; }
+            const size = new ImageData(2**32+1, 1);
+            const view = new ImageData(data, 1, 2, {colorSpace:'display-p3'});
+            return size.width === 1 && view.data === data && view.height === 2 && view.colorSpace === 'display-p3' ? 'ok' : 'storage';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_image_data_private_slots_ignore_reflection_and_spoofing() {
     let mut vm = new_storage_test_vm("https://canvas-image-data-declared-slots.test/");
 
