@@ -71,3 +71,37 @@ fn video_frame_storage_rejection_keeps_transactions_and_message_ports_usable() {
         "[]"
     );
 }
+
+#[test]
+fn planar_identity_video_frames_keep_component_order_levels_and_alpha() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://frame-planar.test/");
+    vm.eval(
+        r#"
+        globalThis.pixels = '';
+        (async () => {
+            const out = [];
+            for (const [format, bytes, fullRange] of [
+                ['I444', [0,255,0,0,255,0], true],
+                ['I444', [16,235,16,16,235,16], false],
+                ['I444A', [20,21,30,31,40,41,160,40], true]
+            ]) {
+                const frame = new VideoFrame(new Uint8Array(bytes), {
+                    format, codedWidth: 2, codedHeight: 1, timestamp: 0,
+                    colorSpace: {matrix: 'rgb', primaries: 'bt709',
+                                 transfer: 'iec61966-2-1', fullRange}
+                });
+                const buffer = new Uint8Array(8);
+                await frame.copyTo(buffer, {format: 'RGBA'});
+                out.push(buffer.join());
+                frame.close();
+            }
+            return out.join('|');
+        })().then(value => pixels = value, error => pixels = String(error));
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("pixels").unwrap(),
+        "255,0,0,255,0,255,0,255|255,0,0,255,0,255,0,255|40,20,30,160,41,21,31,40"
+    );
+}
