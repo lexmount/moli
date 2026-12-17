@@ -23,9 +23,9 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
-    DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline, blit_draw_image_filtered,
-    blit_image_data, byte_len, clear_transformed_rect, composite_rgba8_over,
-    decode_raster_data_url, draw_text_with_baseline, extract_image_data,
+    CompositeOperation, DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline,
+    blit_draw_image_composited, blit_image_data, byte_len, clear_transformed_rect,
+    composite_rgba8_over, decode_raster_data_url, draw_text_with_baseline, extract_image_data,
     measure_text_vertical_bounds, measure_text_width,
 };
 use moli_layout::{
@@ -1877,13 +1877,23 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         ScaleFilter::Nearest
     };
+    let operation = context_string_slot(
+        scope,
+        args.this(),
+        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
+    )
+    .as_deref()
+    .and_then(CompositeOperation::parse)
+    .unwrap_or_default();
+    let alpha =
+        context_number_slot(scope, args.this(), CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT).unwrap_or(1.0);
     let _ = with_canvas_like_pixels_mut(scope, canvas, origin_clean, |pixels, width, height| {
         // No V8 code runs while the source and destination slices are live.
         let canvas_source = canvas_pixels
             .as_ref()
             .map(|source| unsafe { source.draw_source(pixels) });
         let source_pixels = canvas_source.as_deref().unwrap_or(source_pixels);
-        blit_draw_image_filtered(
+        blit_draw_image_composited(
             pixels,
             width,
             height,
@@ -1892,6 +1902,8 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
             source_height,
             blit,
             filter,
+            operation,
+            alpha,
         );
     });
 }
