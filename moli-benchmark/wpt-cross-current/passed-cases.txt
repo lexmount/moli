@@ -8475,6 +8475,7 @@ html/semantics/scripting-1/the-script-element/json-module/charset-2.html
 html/semantics/scripting-1/the-script-element/json-module/charset.html
 html/semantics/scripting-1/the-script-element/json-module/cors-crossorigin-requests.html
 html/semantics/scripting-1/the-script-element/json-module/integrity.html
+html/semantics/scripting-1/the-script-element/json-module/json-module-service-worker-test.https.html
 html/semantics/scripting-1/the-script-element/json-module/module.html
 html/semantics/scripting-1/the-script-element/json-module/parse-error.html
 html/semantics/scripting-1/the-script-element/json-module/script-element-json-src.html
@@ -8602,6 +8603,7 @@ html/semantics/scripting-1/the-script-element/text-module/cors-crossorigin-reque
 html/semantics/scripting-1/the-script-element/text-module/integrity.html
 html/semantics/scripting-1/the-script-element/text-module/module.html
 html/semantics/scripting-1/the-script-element/text-module/script-element-json-src.html
+html/semantics/scripting-1/the-script-element/text-module/service-worker-test.https.html
 html/semantics/scripting-1/the-template-element/additions-to-parsing-xhtml-documents/node-document.html
 html/semantics/scripting-1/the-template-element/additions-to-parsing-xhtml-documents/template-child-nodes.html
 html/semantics/scripting-1/the-template-element/additions-to-serializing-xhtml-documents/outerhtml.html
