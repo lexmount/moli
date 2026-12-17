@@ -151,3 +151,33 @@ fn audio_data_native_clone_and_transfer_keep_samples() {
         .expect("native AudioData should serialize and transfer");
     assert_eq!(observed, "|-40|-40|19|51");
 }
+
+#[test]
+fn encoded_audio_chunk_transfers_a_subview_atomically_and_clones_shared_identity() {
+    let mut vm = new_storage_html_test_vm("https://encoded-audio-subviews.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const bytes = new Uint8Array([0, 7, 8, 9, 0]);
+            const make = transfer => new EncodedAudioChunk({
+                type: 'delta', timestamp: -42, duration: 123,
+                data: new DataView(bytes.buffer, 1, 3), transfer
+            });
+            try {
+                make([bytes.buffer, bytes.buffer]);
+                return 'duplicate transfer';
+            } catch (error) {
+                if (error.name !== 'DataCloneError' || bytes.byteLength !== 5) return 'transfer rollback';
+            }
+            const chunk = make([bytes.buffer]);
+            if (bytes.byteLength || chunk.byteLength !== 3) return 'ownership';
+            const [a, b] = structuredClone([chunk, chunk]);
+            if (a === chunk || a !== b || a.type !== 'delta' ||
+                a.timestamp !== -42 || a.duration !== 123) return 'clone';
+            const output = new Uint8Array(5).fill(12);
+            a.copyTo(new DataView(output.buffer, 1, 3));
+            if (output.join() !== '12,7,8,9,12') return 'view range';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
