@@ -228,3 +228,34 @@ fn canvas_context_attributes_snapshot_the_first_successful_acquisition() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn canvas_context_id_conversion_distinguishes_dom_strings_and_enums() {
+    let mut vm = new_storage_html_test_vm("https://canvas-context-identifiers.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+              const offscreen = canvas instanceof OffscreenCanvas;
+              for (const args of [[], [Symbol()], ['unrecognized'], [undefined], [null]]) {
+                const shouldThrow = offscreen || !args.length || typeof args[0] === 'symbol';
+                try {
+                  if (canvas.getContext(...args) !== null || shouldThrow) return 'accepted';
+                } catch (e) { if (!shouldThrow || !(e instanceof TypeError)) return 'error'; }
+              }
+              const sentinel = {};
+              try {
+                canvas.getContext({toString() { throw sentinel; }}, {get alpha() {throw 1;}});
+                return 'swallowed';
+              } catch (e) { if (e !== sentinel) return 'order'; }
+              const ctx = canvas.getContext({toString() {return '2d';}});
+              if (!ctx || ctx !== canvas.getContext('2d')) return 'state';
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
