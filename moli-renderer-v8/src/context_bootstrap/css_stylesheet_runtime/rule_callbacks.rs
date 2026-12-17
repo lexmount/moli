@@ -33,6 +33,7 @@ pub(crate) fn css_rule_nested_rules_slot_for_stylo_rule_type(
         CssRuleType::Style => Some(CSS_STYLE_RULE_NESTED_RULES_SLOT),
         CssRuleType::Media
         | CssRuleType::Supports
+        | CssRuleType::SupportsCondition
         | CssRuleType::Container
         | CssRuleType::Scope
         | CssRuleType::LayerBlock
@@ -226,6 +227,7 @@ pub(crate) fn css_at_rule_prototype_name_for_stylo_rule_type(
         CssRuleType::Namespace => "CSSNamespaceRule",
         CssRuleType::CounterStyle => "CSSCounterStyleRule",
         CssRuleType::Supports => "CSSSupportsRule",
+        CssRuleType::SupportsCondition => "CSSSupportsConditionRule",
         CssRuleType::LayerBlock => "CSSLayerBlockRule",
         CssRuleType::LayerStatement => "CSSLayerStatementRule",
         CssRuleType::Container => "CSSContainerRule",

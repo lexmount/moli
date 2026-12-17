@@ -275,6 +275,13 @@ pub struct CssSupportsRulePrototypeDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CSSSupportsConditionRule, enumerable)]
+pub struct CssSupportsConditionRulePrototypeDeclaration {
+    #[webapi(accessor_property, resolved_getter = css_supports_condition_rule_name_getter_callback)]
+    pub name: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CSSContainerRule, enumerable)]
 pub struct CssContainerRulePrototypeDeclaration {
     #[webapi(accessor_property, resolved_getter = css_container_rule_conditions_getter_callback)]

@@ -18,6 +18,7 @@ impl NativeStylesheetRule {
             Self::Css(CssRule::Media(rule)) => Some(rule.rules.clone()),
             Self::Css(CssRule::Container(rule)) => Some(rule.rules.clone()),
             Self::Css(CssRule::Supports(rule)) => Some(rule.rules.clone()),
+            Self::Css(CssRule::SupportsCondition(rule)) => Some(rule.rules.clone()),
             Self::Css(CssRule::Page(rule)) => Some(rule.read_with(guard).rules.clone()),
             Self::Css(CssRule::Document(rule)) => Some(rule.rules.clone()),
             Self::Css(CssRule::LayerBlock(rule)) => Some(rule.rules.clone()),
