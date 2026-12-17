@@ -6818,3 +6818,34 @@ fn select_option_peer_attribute_preserves_dirty_selectedness_until_reset() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn renaming_or_default_checking_a_radio_reconciles_only_its_group() {
+    let mut vm = new_storage_html_test_vm("https://radio-attribute-peers.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const connected of [true,false]) {
+              const box = document.createElement('div');
+              if (connected) document.body.append(box);
+              box.innerHTML = '<form><input type=radio name=g checked><input type=radio name=h checked></form><form><input type=radio name=g checked></form>';
+              const [a,b,other] = box.querySelectorAll('input');
+              b.setAttributeNS('urn:test', 't:name','g');
+              if (!a.checked || !b.checked) return 'namespace';
+              b.name = 'g';
+              if (a.checked || !b.checked || !other.checked || a.matches(':checked')) return 'rename';
+              const c = a.form.appendChild(document.createElement('input'));
+              c.type = 'radio';
+              c.name = 'g';
+              c.defaultChecked = true;
+              if (!c.checked || b.checked || !other.checked) return 'default';
+              b.checked = false;
+              b.removeAttribute('checked');
+              b.setAttribute('checked','');
+              if (b.checked || !c.checked) return 'dirty';
+              box.remove();
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

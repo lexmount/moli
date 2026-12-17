@@ -479,6 +479,12 @@ impl DomHost {
                 value,
                 records_enabled,
             );
+            if content_name == Some("name")
+                || (content_name == Some("checked") && prior_value.is_none() && value.is_some())
+            {
+                effects
+                    .extend_radio_checkedness_changes(self.reconcile_checked_radio_peers(handle));
+            }
             if content_name == Some("slot") {
                 self.record_host_child_slot_changes_from_snapshots(
                     &mut effects,

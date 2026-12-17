@@ -839,6 +839,17 @@ impl DomHost {
             })
     }
 
+    pub(super) fn reconcile_checked_radio_peers(&mut self, radio: DomHandle) -> Vec<DomHandle> {
+        if !self.is_checked_radio(radio) {
+            return Vec::new();
+        }
+        let peers = self.uncheck_checked_radio_peers(radio, true, None);
+        if !peers.is_empty() {
+            self.record_mutation(MutationScope::LocalState, peers.iter().copied());
+        }
+        peers
+    }
+
     pub(super) fn checked_radio_form_owner_snapshot(
         &self,
         handle: DomHandle,
