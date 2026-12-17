@@ -25,3 +25,35 @@ fn wave_shaper_renders_curve_processing_and_dc_output() {
     );
     assert_eq!(vm.eval("__waveShaperBackendDone").unwrap(), "true");
 }
+
+#[test]
+fn wave_shaper_samples_the_assigned_curve_across_a_quantum_boundary() {
+    let mut vm = new_storage_test_vm("https://wave-shaper-edges.test/");
+    vm.exec(
+        r#"
+        globalThis.renderResult = 'pending';
+        (async () => {
+            const ctx = new OfflineAudioContext(1, 256, 8192);
+            const src = ctx.createBufferSource();
+            src.buffer = ctx.createBuffer(1, 256, ctx.sampleRate);
+            const input = [-2, -1, -0.5, 0, 0.5, 1, 2];
+            src.buffer.getChannelData(0).set(input, 125);
+            const curve = new Float32Array([-1, 0, 0.5]);
+            const shaper = ctx.createWaveShaper();
+            shaper.curve = curve;
+            curve.fill(0);
+            src.connect(shaper).connect(ctx.destination);
+            src.start();
+            const data = (await ctx.startRendering()).getChannelData(0);
+            const expected = [0, -1, -1, -0.5, 0, 0.25, 0.5, 0.5, 0];
+            const actual = data.slice(124, 133);
+            if (!expected.every((sample, i) => Math.abs(actual[i] - sample) < 1e-6))
+                return 'waveform: ' + actual;
+            return 'ok';
+        })().then(value => renderResult = value, error => renderResult = String(error));
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("renderResult").unwrap(), "ok");
+}
