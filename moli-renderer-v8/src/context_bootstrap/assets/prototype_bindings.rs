@@ -225,7 +225,7 @@ struct DataTransferTemplateMethodsDeclaration {
 
     #[webapi(
         method = "clearData",
-        length = 1,
+        length = 0,
         callback = super::super::file_api::data_transfer_clear_data_callback
     )]
     clear_data: (),
@@ -267,7 +267,7 @@ struct DataTransferItemListTemplateMethodsDeclaration {
 
     #[webapi(
         method = "add",
-        length = 2,
+        length = 1,
         callback = super::super::file_api::data_transfer_item_list_add_callback
     )]
     add: (),
