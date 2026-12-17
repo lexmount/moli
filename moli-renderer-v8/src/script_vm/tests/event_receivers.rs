@@ -152,3 +152,32 @@ fn css_event_animation_members_preserve_native_identity_and_reject_forged_brands
         return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn progress_and_version_change_constructors_keep_distinct_dom_string_types() {
+    let mut vm = new_storage_html_test_vm("https://event-type-code-units.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const type = 'a\ud800b\udc00';
+            for (const Ctor of [ProgressEvent, IDBVersionChangeEvent]) {
+                const order = [];
+                const event = new Ctor({toString() { order.push('type'); return type; }}, {
+                    get loaded() { order.push('init'); return 7; },
+                    get oldVersion() { order.push('init'); return 5; }, newVersion: 9
+                });
+                if (event.type !== type || order.join() !== 'type,init') return Ctor.name + ' type';
+                if (Ctor === ProgressEvent && event.loaded !== 7) return 'loaded';
+                if (Ctor === IDBVersionChangeEvent && (event.oldVersion !== 5 || event.newVersion !== 9))
+                    return 'versions';
+                const target = new EventTarget();
+                const seen = [];
+                target.addEventListener(type, e => seen.push(e.type));
+                target.addEventListener('a\ufffdb\ufffd', () => seen.push('replacement'));
+                target.dispatchEvent(event);
+                if (seen.length !== 1 || seen[0] !== type) return 'listener match';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
