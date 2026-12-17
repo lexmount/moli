@@ -2211,7 +2211,6 @@ resource-timing/document-domain-no-impact-opener.html
 resource-timing/iframe-sequence-of-events.html
 resource-timing/initiator-type/input.html
 resource-timing/initiator-type/link.html
-resource-timing/initiator-type/style.html
 resource-timing/initiator-type/workers.html
 resource-timing/load-from-mem-cache-transfer-size.html
 resource-timing/nested-nav-fallback-timing.html

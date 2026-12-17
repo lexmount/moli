@@ -9797,6 +9797,7 @@ resource-timing/initiator-type/img-srcset.html
 resource-timing/initiator-type/img.html
 resource-timing/initiator-type/picture.html
 resource-timing/initiator-type/script.html
+resource-timing/initiator-type/style.html
 resource-timing/initiator-type/svg.html
 resource-timing/internal-resources-not-counted.html
 resource-timing/link-sequence-of-events.html
