@@ -319,6 +319,44 @@ fn linear_gradient_rejects_nonfinite_coordinates_in_order() {
 }
 
 #[test]
+fn draw_image_reads_resized_source_after_all_coordinate_conversions() {
+    let mut vm = new_storage_html_test_vm("https://draw-image-resize.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+              const ctx = canvas.getContext('2d');
+              const source = document.createElement('canvas');
+              source.width = source.height = 1;
+              const s = source.getContext('2d');
+              let calls = 0;
+              const x = {valueOf() { calls++; source.width = 2; s.fillStyle = 'blue'; s.fillRect(0, 0, 2, 1); return 0; }};
+              for (const tail of [[0], [0, 2, 1], [0, 2, 1, 0, 0, 2, 1]]) {
+                source.width = 1;
+                s.fillStyle = 'red';
+                s.fillRect(0, 0, 1, 1);
+                ctx.clearRect(0, 0, 2, 1);
+                ctx.drawImage(source, x, ...tail);
+                const bytes = ctx.getImageData(0, 0, 2, 1).data;
+                if (bytes[2] !== 255 || bytes[6] !== 255) return 'stale pixels';
+              }
+              if (calls !== 3) return 'count';
+              for (const n of [1, 2, 4, 6, 7, 8]) {
+                try { ctx.drawImage(source, ...Array(n - 1).fill(x)); return 'arity'; }
+                catch (e) { if (!(e instanceof TypeError) || calls !== 3) return 'converted'; }
+              }
+              try { ctx.drawImage({}, x, 0); return 'source'; }
+              catch (e) { if (!(e instanceof TypeError) || calls !== 3) return 'brand'; }
+              const sentinel = {};
+              try { ctx.drawImage(source, {valueOf() {throw sentinel;}}, x); return 'swallowed'; }
+              catch (e) { if (e !== sentinel || calls !== 3) return 'error'; }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn draw_image_negative_extents_preserve_corner_order() {
     let mut vm = new_storage_html_test_vm("https://draw-image-negative-extents.test/");
     let result = vm.eval(r##"
