@@ -51,6 +51,10 @@ Moli extensions:
   profiler used by Moli diagnostics.
 
 Version-specific corrections:
+- The iOS and OHOS source builds apply `patches/arm64-drumbrake-flags.patch`
+  to the pinned V8 submodule. Drop this ARM64 backport of
+  [V8 d1204af11b95](https://github.com/v8/v8/commit/d1204af11b954751db6279725b5db526cd3ccb04)
+  when the interpreter uses `SharedFunctionInfo::Flags` for the JS receiver check.
 - `src/module.rs` requires a `Promise` from synthetic module evaluation steps
   on both callback ABIs. This matches `v8-script.h` and catches invalid return
   types before V8's runtime check aborts the process.
