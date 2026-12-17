@@ -1741,9 +1741,27 @@ fn draw_canvas_context_text<'s>(
     let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     let baseline = canvas_text_baseline(scope, context);
-    let color = canvas_srgb_components(canvas_color(scope, context, style)).map(clamp_unit_f32);
+    let mut color = canvas_srgb_components(canvas_color(scope, context, style));
+    let alpha = context_number_slot(scope, context, CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT)
+        .unwrap_or(DEFAULT_GLOBAL_ALPHA);
+    color[3] *= alpha as f32;
+    let color = color.map(clamp_unit_f32);
+    let operation = context_string_slot(
+        scope,
+        context,
+        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
+    )
+    .as_deref()
+    .and_then(moli_canvas::CompositeOperation::parse)
+    .unwrap_or_default();
     let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
-        draw_text_with_baseline(pixels, width, height, text, x, y, &font, baseline, color);
+        if operation == moli_canvas::CompositeOperation::SourceOver {
+            draw_text_with_baseline(pixels, width, height, text, x, y, &font, baseline, color);
+        } else {
+            moli_canvas::draw_text_composited(
+                pixels, width, height, text, x, y, &font, baseline, color, operation,
+            );
+        }
     });
 }
 
