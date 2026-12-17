@@ -1,6 +1,6 @@
 use font8x8::{BASIC_FONTS, UnicodeFonts};
 
-use crate::rect::paint_rect;
+use crate::CompositeOperation;
 use crate::types::surface_matches_len;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,16 +113,57 @@ pub fn draw_text_with_baseline(
     baseline: TextBaseline,
     rgba: [u8; 4],
 ) {
-    if !surface_matches_len(pixels, canvas_width, canvas_height) {
+    draw_text_composited(
+        pixels,
+        canvas_width,
+        canvas_height,
+        text,
+        x,
+        y,
+        font,
+        baseline,
+        rgba,
+        CompositeOperation::SourceOver,
+    );
+}
+
+pub fn draw_text_composited(
+    pixels: &mut [u8],
+    canvas_width: u32,
+    canvas_height: u32,
+    text: &str,
+    x: f64,
+    y: f64,
+    font: &str,
+    baseline: TextBaseline,
+    rgba: [u8; 4],
+    operation: CompositeOperation,
+) {
+    if !surface_matches_len(pixels, canvas_width, canvas_height)
+        || text.is_empty()
+        || !x.is_finite()
+        || !y.is_finite()
+    {
         return;
     }
+    // A copy or destination-in operation must see transparent pixels between
+    // and around glyphs. Apply the operator once to the complete text run.
+    let mut layer = operation
+        .affects_transparent_source()
+        .then(|| vec![0; pixels.len()]);
+    let paint = if layer.is_some() {
+        CompositeOperation::SourceOver
+    } else {
+        operation
+    };
+    let target = layer.as_deref_mut().unwrap_or(pixels);
     let scale = text_scale(font);
-    let mut cursor_x = x.round() as i32;
-    let top = (y.round() + baseline.top_offset(scale)) as i32;
+    let mut cursor_x = x.round() as i64;
+    let top = (y.round() + baseline.top_offset(scale)) as i64;
     for ch in text.chars() {
         if let Some(glyph) = BASIC_FONTS.get(ch) {
             draw_glyph(
-                pixels,
+                target,
                 canvas_width,
                 canvas_height,
                 glyph,
@@ -130,9 +171,20 @@ pub fn draw_text_with_baseline(
                 top,
                 scale,
                 rgba,
+                paint,
             );
         }
-        cursor_x += (8 * scale + scale) as i32;
+        cursor_x = cursor_x.saturating_add(i64::from(scale) * 9);
+    }
+    if let Some(layer) = layer {
+        for (dst, src) in pixels
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(layer.as_chunks::<4>().0)
+        {
+            *dst = operation.apply_rgba8(*dst, *src);
+        }
     }
 }
 
@@ -153,30 +205,36 @@ fn draw_glyph(
     canvas_width: u32,
     canvas_height: u32,
     glyph: [u8; 8],
-    origin_x: i32,
-    origin_y: i32,
+    origin_x: i64,
+    origin_y: i64,
     scale: u32,
     rgba: [u8; 4],
+    operation: CompositeOperation,
 ) {
     for (row, bits) in glyph.into_iter().enumerate() {
         for col in 0..8 {
             if (bits & (1 << col)) == 0 {
                 continue;
             }
-            let pixel_x = origin_x + (col * scale) as i32;
-            let pixel_y = origin_y + (row as u32 * scale) as i32;
-            paint_rect(
-                pixels,
-                canvas_width,
-                canvas_height,
-                (
-                    pixel_x,
-                    pixel_y,
-                    pixel_x + scale as i32,
-                    pixel_y + scale as i32,
-                ),
-                rgba,
-            );
+            let left = origin_x.saturating_add(i64::from(col) * i64::from(scale));
+            let top = origin_y.saturating_add(row as i64 * i64::from(scale));
+            let right = left
+                .saturating_add(i64::from(scale))
+                .min(i64::from(canvas_width));
+            let bottom = top
+                .saturating_add(i64::from(scale))
+                .min(i64::from(canvas_height));
+            for y in top.max(0)..bottom {
+                for x in left.max(0)..right {
+                    let i = y as usize * canvas_width as usize + x as usize;
+                    let pixel = &mut pixels.as_chunks_mut::<4>().0[i];
+                    *pixel = if operation == CompositeOperation::SourceOver && rgba[3] == 255 {
+                        rgba
+                    } else {
+                        operation.apply_rgba8(*pixel, rgba)
+                    };
+                }
+            }
         }
     }
 }

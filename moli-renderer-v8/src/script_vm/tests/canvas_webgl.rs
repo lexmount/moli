@@ -2024,6 +2024,54 @@ fn canvas_context_string_setters_parse_webidl_domstring() {
 }
 
 #[test]
+fn canvas_bitmap_text_honors_global_opacity_and_destination_out() {
+    let mut vm = new_storage_html_test_vm("https://canvas-text-compositing.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for(const canvas of [document.createElement('canvas'), new OffscreenCanvas(120,50)]) {
+                canvas.width = 120;
+                canvas.height = 50;
+                const c = canvas.getContext("2d");
+                c.font = '22px sans-serif';
+                for (const op of ['fillText', 'strokeText']) {
+                    const peak = alpha => {
+                        c.clearRect(0, 0, 120, 50);
+                        c.globalAlpha = alpha;
+                        c[op]('MMM', 5, 28);
+                        const bytes = c.getImageData(0, 0, 120, 50).data;
+                        let peak = 0;
+                        for (let i = 3; i < bytes.length; i += 4) peak = Math.max(peak,bytes[i]);
+                        return peak;
+                    };
+                    const full = peak(1), half = peak(0.5), none = peak(0);
+                    if (!full || Math.abs(full / 2 - half) > 2 || none !== 0) return op + ' alpha';
+                    c.globalAlpha = 1;
+                    c.fillStyle = 'blue';
+                    c.fillRect(0, 0, canvas.width, canvas.height);
+                    c.globalCompositeOperation = 'destination-out';
+                    c[op]('MMM', 5, 28);
+                    const pixels = c.getImageData(0, 0, canvas.width, canvas.height).data;
+                    if (pixels[3] !== 255 || !pixels.some((v, i) => i % 4 === 3 && v < 255))
+                        return op + ' destination-out';
+                    c.globalCompositeOperation = 'copy';
+                    c[op]('MMM', 5, 28);
+                    const copy = c.getImageData(0, 0, canvas.width, canvas.height).data;
+                    if (copy[3] !== 0 || !copy.some((v, i) => i % 4 === 3 && v))
+                        return op + ' copy';
+                    c.globalCompositeOperation = 'source-over';
+                }
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_context_text_methods_parse_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://canvas-context-text-methods-webidl.test/");
 
