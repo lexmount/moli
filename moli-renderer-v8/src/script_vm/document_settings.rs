@@ -3,6 +3,7 @@ use moli_page_types::{
     DocumentActivity, DocumentSettings, EmulatedIdleOverride, EmulatedMediaOverrides,
     LayoutConfiguration, NavigatorOverrides, ViewportSurface,
 };
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DocumentSettingsApplication {
@@ -50,6 +51,25 @@ impl DocumentSetting<'_> {
 }
 
 impl ScriptVm {
+    /// Resolve the native preference only when applying settings. The retained
+    /// snapshot must keep the original overrides so clearing emulation or
+    /// navigating picks up the current window appearance.
+    pub(crate) fn effective_media<'a>(
+        &self,
+        overrides: &'a EmulatedMediaOverrides,
+    ) -> Cow<'a, EmulatedMediaOverrides> {
+        #[cfg(feature = "molio")]
+        {
+            let context = self._context_host.borrow().browser_context_runtime();
+            if overrides.color_scheme.is_none() && *context.viewport_prefers_dark().borrow() {
+                let mut media = overrides.clone();
+                media.color_scheme = Some("dark".to_owned());
+                return Cow::Owned(media);
+            }
+        }
+        Cow::Borrowed(overrides)
+    }
+
     /// Installs every setting before document-start scripts. Keep this
     /// destructure exhaustive so a new snapshot field must gain native setup.
     pub(crate) fn initialize_document_settings(
@@ -104,10 +124,11 @@ impl ScriptVm {
                 self.set_bypass_content_security_policy(value)
             }
             DocumentSetting::EmulatedMedia(value) => {
+                let media = self.effective_media(value);
                 if live {
-                    self.set_emulated_media(value);
+                    self.set_emulated_media(&media);
                 } else {
-                    self.set_emulated_media_for_bootstrap(value);
+                    self.set_emulated_media_for_bootstrap(&media);
                 }
             }
             DocumentSetting::IdleOverride(value) => {

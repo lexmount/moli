@@ -43,6 +43,15 @@ impl Page {
         Self::from_attached_handle(self.handle.viewport_handle(), self.page_state.snapshot())
     }
 
+    /// Re-evaluate the window preference without replacing DevTools overrides.
+    pub async fn refresh_viewport_color_scheme(&mut self) -> Result<()> {
+        self.dispatch_unit_page_command_async(
+            RendererPageCommand::RefreshViewportColorScheme,
+            "refresh viewport color scheme",
+        )
+        .await
+    }
+
     /// Dispatches pointer input for the displayed viewport when its geometry is available.
     pub async fn dispatch_viewport_pointer(
         &mut self,

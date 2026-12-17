@@ -250,6 +250,8 @@ struct RendererBrowserContextRuntimeInner {
     javascript_dialog_handler_enabled: AtomicBool,
     auxiliary_navigation_owner: OnceLock<AuxiliaryNavigationOwner>,
     interactive_viewport_navigation: AtomicBool,
+    #[cfg(feature = "molio")]
+    viewport_prefers_dark: OnceLock<tokio::sync::watch::Sender<bool>>,
     default_viewport_surface: Mutex<Option<moli_page_types::ViewportSurface>>,
     renderer_output_transport_tx: RendererOutputTransportSenderSlot,
 }
@@ -542,6 +544,8 @@ impl RendererBrowserContextRuntime {
                 javascript_dialog_handler_enabled: AtomicBool::new(false),
                 auxiliary_navigation_owner: OnceLock::new(),
                 interactive_viewport_navigation: AtomicBool::new(false),
+                #[cfg(feature = "molio")]
+                viewport_prefers_dark: OnceLock::new(),
                 default_viewport_surface: Mutex::new(None),
                 renderer_output_transport_tx,
             }),
@@ -629,6 +633,24 @@ impl RendererBrowserContextRuntime {
 
     pub(crate) fn auxiliary_navigation_owner(&self) -> Option<AuxiliaryNavigationOwner> {
         self.inner.auxiliary_navigation_owner.get().copied()
+    }
+
+    /// The desktop window supplies the default for new Documents. Existing
+    /// viewports subscribe so a change can also invalidate their live styles.
+    #[cfg(feature = "molio")]
+    pub fn viewport_prefers_dark(&self) -> &tokio::sync::watch::Sender<bool> {
+        self.inner
+            .viewport_prefers_dark
+            .get_or_init(|| tokio::sync::watch::Sender::new(false))
+    }
+
+    /// CDP browser contexts shown in the same window share its appearance.
+    #[cfg(feature = "molio")]
+    pub fn inherit_viewport_appearance(&self, parent: &Self) {
+        self.inner
+            .viewport_prefers_dark
+            .set(parent.viewport_prefers_dark().clone())
+            .expect("install window appearance before creating pages");
     }
 
     /// Publishes the context's defaults for Windows exposed before target adoption.

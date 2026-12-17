@@ -340,6 +340,15 @@ impl PageVm {
                 self.set_emulated_media(&overrides)?;
                 Ok(RendererPageReply::Unit)
             }
+            #[cfg(feature = "molio")]
+            RendererPageCommand::RefreshViewportColorScheme => {
+                let overrides = &self.document_settings.emulated_media;
+                if overrides.color_scheme.is_none() {
+                    let media = self.vm().effective_media(overrides).into_owned();
+                    self.vm_mut().set_emulated_media(&media);
+                }
+                Ok(RendererPageReply::Unit)
+            }
             RendererPageCommand::SetViewportSurface(viewport_surface) => {
                 self.set_viewport_surface(viewport_surface)?;
                 Ok(RendererPageReply::Unit)

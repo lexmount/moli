@@ -3208,11 +3208,17 @@ impl CdpConnection {
     }
 
     fn initialize_browser_context_state(&self, browser_context: &mut BrowserContext) {
-        browser_context
-            .renderer_runtime()
-            .set_javascript_dialog_handler_enabled(
-                self.automation_javascript_dialog_wait_enabled(),
-            );
+        let runtime = browser_context.renderer_runtime();
+        runtime.set_javascript_dialog_handler_enabled(
+            self.automation_javascript_dialog_wait_enabled(),
+        );
+        #[cfg(feature = "molio")]
+        if self.desktop.is_some()
+            && browser_context.id != self.default_browser_context_id()
+            && let Some(primary) = self.browser_context_by_id(self.default_browser_context_id())
+        {
+            runtime.inherit_viewport_appearance(&primary.renderer_runtime());
+        }
         browser_context.startup_document_start_scripts =
             self.startup_document_start_scripts.clone();
         browser_context.global_cache_disabled = self.global_cache_disabled;
