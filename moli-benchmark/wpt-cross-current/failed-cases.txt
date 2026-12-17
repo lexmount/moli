@@ -2127,9 +2127,7 @@ magnetometer/Magnetometer-supported-by-permissions-policy.html
 mediacapture-insertable-streams/legacy/MediaStreamTrackGenerator-in-service-worker.https.html
 navigation-api/navigate-event/dangling-navigate-event-after-bfcache-restore.html
 navigation-api/navigate-event/defer/tentative/restore-after-bfcache.html
-navigation-api/navigate-event/intercept-detach-multiple.html
 navigation-api/navigate-event/navigate-history-back-bfcache.html
-navigation-api/navigate-event/navigation-back-cross-document-preventDefault.html
 navigation-api/navigation-activation/activation-after-bfcache-cross-origin.html
 navigation-api/navigation-activation/activation-after-bfcache.html
 navigation-api/navigation-activation/activation-traverse-not-in-entries.html
@@ -2143,8 +2141,6 @@ navigation-api/navigation-methods/traverseTo-detach-between-navigate-and-navigat
 navigation-api/ordering-and-transition/back-cross-document-event-order.html
 navigation-api/ordering-and-transition/navigate-cross-document-event-order.html
 navigation-api/per-entry-events/dispose-after-bfcache.html
-navigation-api/precommit-handler/precommitHandler-push.html
-navigation-api/precommit-handler/precommitHandler-replace.html
 navigation-api/scroll-behavior/after-transition-reload.html
 navigation-api/scroll-behavior/manual-scroll-reload.html
 navigation-timing/dom-interactive-image-document.html
