@@ -101,6 +101,7 @@ pub(crate) use backing_store::{
     attach_canvas_like_context_object, canvas_like_to_blob, canvas_like_to_data_url,
     reset_html_canvas_backing_store_for_dimension_assignment,
 };
+pub(crate) use context2d::canvas_context_clip_callback;
 pub(crate) use context2d::{
     canvas_context_begin_path_callback, canvas_context_create_conic_gradient_callback,
     canvas_context_create_image_data_callback, canvas_context_create_linear_gradient_callback,

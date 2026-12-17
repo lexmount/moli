@@ -1,3 +1,4 @@
+use super::canvas::canvas_context_clip_callback;
 use super::canvas::{
     canvas_context_begin_path_callback, canvas_context_create_conic_gradient_callback,
     canvas_context_create_image_data_callback, canvas_context_create_linear_gradient_callback,
@@ -303,7 +304,7 @@ struct CanvasRenderingContext2dTemplateDeclaration {
     #[webapi(method = "stroke", length = 0, callback = canvas_context_stroke_callback)]
     stroke: (),
 
-    #[webapi(method = "clip", length = 0, callback = canvas_context_noop_callback)]
+    #[webapi(method = "clip", length = 0, callback = canvas_context_clip_callback)]
     clip: (),
 
     #[webapi(method = "rect", length = 4, callback = canvas_path_rect_callback)]
