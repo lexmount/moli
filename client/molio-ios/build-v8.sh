@@ -19,7 +19,7 @@ git submodule update --init --recursive --depth 1 --jobs 8
 [[ $(git -C v8 rev-parse HEAD) == "$v8_commit" ]]
 apply_v8_patch build "$ios/xcode27-host-linker.patch"
 apply_v8_patch v8 "$ios/ios-cage-reservation.patch"
-apply_v8_patch v8 "$repo/vendor/v8-$v8_version/patches/arm64-drumbrake-flags.patch"
+apply_arm64_drumbrake_patches "$repo" v8
 git submodule status --recursive > "$work/submodules.txt"
 # Upstream explicitly skips the Windows-only tools/win submodule.
 if grep -E '^[-+U]' "$work/submodules.txt" | grep -v ' tools/win$'; then

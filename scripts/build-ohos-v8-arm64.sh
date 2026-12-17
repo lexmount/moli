@@ -23,7 +23,7 @@ cd "$source"
 [[ "$(git rev-parse HEAD)" == "$rusty_commit" ]]
 git submodule update --init --recursive --depth 1 --jobs 8
 [[ "$(git -C v8 rev-parse HEAD)" == "$v8_commit" ]]
-apply_v8_patch v8 "$repo_root/vendor/v8-$v8_version/patches/arm64-drumbrake-flags.patch"
+apply_arm64_drumbrake_patches "$repo_root" v8
 
 for name in binding.cc binding.hpp; do
     vendored="$repo_root/vendor/v8-$v8_version/src/$name"

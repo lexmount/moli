@@ -12,6 +12,12 @@ apply_v8_patch() {
     fi
 }
 
+apply_arm64_drumbrake_patches() {
+    local patches="$1/vendor/v8-$v8_version/patches" tree="$2"
+    apply_v8_patch "$tree" "$patches/arm64-drumbrake-flags.patch"
+    apply_v8_patch "$tree" "$patches/drumbrake-managed-handles.patch"
+}
+
 # V8's metagen runs its own gn desc without --script-executable. GN then
 # resolves "python" on PATH, even on hosts that ship only python3.
 prepare_v8_python() {
