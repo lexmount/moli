@@ -54,7 +54,8 @@ pub(super) fn start_devtools_close_target_command(
         .primary_page_target_id_for_tab_target_id(command.target_id.as_str())
         .unwrap_or(command.target_id.as_str());
     if conn.page_target_is_closing(page_target_id) {
-        return super::target_command_error(-32000, "Target is closing");
+        let error = DevToolsError::new(DevToolsErrorKind::NoSuchTarget, "Target is closing");
+        return TargetCommandTaskStep::Complete(CommandOutputPlan::from_devtools_error(error));
     }
     let access = conn.protocol_state_access();
     if let Some(closing) =
