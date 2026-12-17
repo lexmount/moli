@@ -282,6 +282,28 @@ fn canvas_styles_round_trip_hsl_and_hwb_with_non_finite_components() {
 }
 
 #[test]
+fn webgl_contexts_expose_their_canvas_as_a_read_only_prototype_attribute() {
+    let mut vm = new_storage_html_test_vm("https://webgl-canvas-owner.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const [kind, Ctor] of [['webgl', WebGLRenderingContext], ['webgl2', WebGL2RenderingContext]]) {
+              const d = Object.getOwnPropertyDescriptor(Ctor.prototype, 'canvas');
+              if (!d || typeof d.get !== 'function' || d.set || !d.enumerable || !d.configurable) return 'descriptor';
+              try { d.get.call({}); return 'brand'; } catch (e) { if (!(e instanceof TypeError)) return 'error'; }
+              for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+                const gl = canvas.getContext(kind);
+                if (!gl) continue;
+                if (Object.hasOwn(gl, 'canvas') || gl.canvas !== canvas || d.get.call(gl) !== canvas) return kind;
+                if (Reflect.set(gl, 'canvas', {}) || gl.canvas !== canvas) return 'write';
+              }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn webgl_viewport_state_matches_chromium_on_html_and_offscreen_contexts() {
     let mut vm = new_storage_test_vm("https://webgl-viewport.test/");
     let result = vm
@@ -718,7 +740,7 @@ fn webgl_fingerprint_pipeline_methods_are_available() {
     descriptor: [desc.value, desc.enumerable, desc.writable, desc.configurable],
     ownerCanvas: {
       same: gl.canvas === canvas,
-      ownEnumerable: Object.getOwnPropertyDescriptor(gl, 'canvas').enumerable,
+      own: Object.hasOwn(gl, 'canvas'),
       dataUrl: typeof ownerDataUrl,
       hashTail: ownerDataUrl.substr(ownerDataUrl.length - 6, 6)
     },
@@ -747,7 +769,7 @@ fn webgl_fingerprint_pipeline_methods_are_available() {
 
     assert_eq!(
         result,
-        r#"{"methods":["function","function","function","function","function"],"handles":["object","object","object","object"],"attrib":0,"constants":[34962,35044,35633,35632,5],"descriptor":[34962,true,false,false],"ownerCanvas":{"same":true,"ownEnumerable":false,"dataUrl":"string","hashTail":"SuQmCC"},"parameters":{"line":[1,1],"viewport":[8192,8192],"redBits":8,"vendor":"","version":"WebGL 1.0","missing":null},"precision":{"precision":23,"rangeMin":127,"rangeMax":127},"shaderStatus":true,"programStatus":true,"shaderLog":"","error":0}"#
+        r#"{"methods":["function","function","function","function","function"],"handles":["object","object","object","object"],"attrib":0,"constants":[34962,35044,35633,35632,5],"descriptor":[34962,true,false,false],"ownerCanvas":{"same":true,"own":false,"dataUrl":"string","hashTail":"SuQmCC"},"parameters":{"line":[1,1],"viewport":[8192,8192],"redBits":8,"vendor":"","version":"WebGL 1.0","missing":null},"precision":{"precision":23,"rangeMin":127,"rangeMax":127},"shaderStatus":true,"programStatus":true,"shaderLog":"","error":0}"#
     );
 }
 
