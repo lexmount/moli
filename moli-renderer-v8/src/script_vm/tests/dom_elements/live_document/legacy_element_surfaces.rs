@@ -340,6 +340,34 @@ fn frame_legacy_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn link_image_srcset_reflects_candidates_as_a_usv_string() {
+    let mut vm = new_storage_html_test_vm("https://link-image-srcset.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const link = document.createElement('link');
+            const proto = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, 'imageSrcset');
+            if (!proto || !proto.get || !proto.set || link.imageSrcset !== '') return 'initial';
+            link.setAttribute('imagesrcset', 'a.png 1x, ../b.png 2x');
+            if (link.imageSrcset !== 'a.png 1x, ../b.png 2x') return 'content attribute';
+            link.imageSrcset = 'sm.png 320w, \ud800.png 640w';
+            const expected = 'sm.png 320w, \ufffd.png 640w';
+            if (link.getAttribute('imagesrcset') !== expected || Object.hasOwn(link, 'imageSrcset')) {
+                return 'property';
+            }
+            try {
+                link.imageSrcset = Symbol();
+                return 'accepted symbol';
+            } catch (error) {
+                if (!(error instanceof TypeError) || link.imageSrcset !== expected) return 'conversion';
+            }
+            link.removeAttribute('imagesrcset');
+            return link.imageSrcset === '' ? 'ok' : 'removed';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn resource_legacy_accessors_live_on_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/base/page.html",
