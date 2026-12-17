@@ -147,6 +147,20 @@ pub(crate) use path2d::path_2d_constructor_callback;
 pub(crate) use pattern::canvas_context_create_pattern_callback;
 pub(crate) use webgl::{build_webgl_context_object, build_webgl2_context_object};
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::WebGLRenderingContext, enumerable)]
+struct WebGlCanvasDeclaration {
+    #[webapi(accessor_property, getter = canvas_context_owner_getter)]
+    canvas: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::WebGL2RenderingContext, enumerable)]
+struct WebGl2CanvasDeclaration {
+    #[webapi(accessor_property, getter = canvas_context_owner_getter)]
+    canvas: (),
+}
+
 pub(super) fn install_canvas_template_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
@@ -155,6 +169,14 @@ pub(super) fn install_canvas_template_bindings<'s>(
     webgl::install_template_bindings(scope, template, interface_name);
     match interface_name {
         "CanvasPattern" => pattern::install(scope, template),
+        "WebGLRenderingContext" => {
+            let prototype = template.prototype_template(scope);
+            WebGlCanvasDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "WebGL2RenderingContext" => {
+            let prototype = template.prototype_template(scope);
+            WebGl2CanvasDeclaration::initialize_prototype_template(scope, prototype);
+        }
         "CanvasGradient" => moli_webapi::canvas_gradient::install(scope, template),
         "HTMLCanvasElement" => {
             let prototype = template.prototype_template(scope);

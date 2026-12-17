@@ -11,20 +11,12 @@ use crate::{
 use moli_canvas::{
     byte_len as canvas_byte_len, encode_data_url, encode_jpeg_data_url, encode_jpeg_rgba8,
 };
-use moli_webapi_declare::WebApiObject;
 
 use moli_webapi::canvas_context_values::CANVAS_BACKING_STORE_SLOT;
 const CANVAS_ORIGIN_CLEAN_SLOT: &str = "__moliCanvasOriginClean";
 const CANVAS_OWNER_SLOT: &str = "__moliCanvasOwner";
 const CANVAS_HAS_CONTEXT_SLOT: &str = "__moliCanvasHasContext";
 const CANVAS_2D_CONTEXT_SLOT: &str = "__moliCanvas2DContext";
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct CanvasContextOwnerDeclaration<'scope> {
-    #[webapi(data_property)]
-    canvas: v8::Local<'scope, v8::Object>,
-}
 
 pub(crate) fn attach_canvas_like_context_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -41,8 +33,6 @@ pub(crate) fn attach_canvas_like_context_object<'s>(
     set_private_value(scope, context, CANVAS_OWNER_SLOT, canvas.into());
     if super::context2d::is_canvas_context_receiver(scope, context) {
         set_private_value(scope, canvas, CANVAS_2D_CONTEXT_SLOT, context.into());
-    } else {
-        let _ = CanvasContextOwnerDeclaration::new(canvas).initialize(scope, context);
     }
     set_private_value(
         scope,
