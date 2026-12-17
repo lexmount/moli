@@ -108,7 +108,7 @@ struct CanvasContextFillTextArgs {
     #[webidl(required)]
     y: f64,
     #[webidl(name = "maxWidth")]
-    _max_width: Option<f64>,
+    max_width: Option<f64>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -121,7 +121,7 @@ struct CanvasContextStrokeTextArgs {
     #[webidl(required)]
     y: f64,
     #[webidl(name = "maxWidth")]
-    _max_width: Option<f64>,
+    max_width: Option<f64>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -1721,6 +1721,10 @@ pub(crate) fn canvas_context_is_point_in_path_callback(
     rv.set(v8::Boolean::new(scope, false).into());
 }
 
+fn text_position_is_valid(x: f64, y: f64, max_width: Option<f64>) -> bool {
+    x.is_finite() && y.is_finite() && max_width.is_none_or(|width| width.is_finite() && width > 0.0)
+}
+
 pub(crate) fn canvas_context_fill_text_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1732,6 +1736,9 @@ pub(crate) fn canvas_context_fill_text_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CanvasContextFillTextArgs>(scope, &args) else {
         return;
     };
+    if !text_position_is_valid(parsed.x, parsed.y, parsed.max_width) {
+        return;
+    }
     draw_canvas_context_text(
         scope,
         args.this(),
@@ -1754,6 +1761,9 @@ pub(crate) fn canvas_context_stroke_text_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CanvasContextStrokeTextArgs>(scope, &args) else {
         return;
     };
+    if !text_position_is_valid(parsed.x, parsed.y, parsed.max_width) {
+        return;
+    }
     draw_canvas_context_text(
         scope,
         args.this(),

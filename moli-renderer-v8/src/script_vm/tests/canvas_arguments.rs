@@ -222,6 +222,43 @@ fn clear_rect_generated_bindings_validate_native_receivers_before_all_conversion
 }
 
 #[test]
+fn canvas_text_validates_width_after_converting_every_argument() {
+    let mut vm = new_storage_html_test_vm("https://canvas-text-width.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 32)]) {
+                const ctx = canvas.getContext('2d');
+                for (const op of ['fillText', 'strokeText']) {
+                    for (const maxWidth of [0, -1, NaN, Infinity, -Infinity]) {
+                        ctx[op]('M', 2, 20, maxWidth);
+                    }
+                    ctx[op]('M', NaN, 20);
+                    ctx[op]('M', 2, NaN);
+                    const pixels = () => ctx.getImageData(0, 0, 48, 32).data.some(value => value);
+                    if (pixels()) return op + ' invalid dimension';
+                    const marker = {};
+                    try {
+                        ctx[op]('M', NaN, 20, {valueOf() { throw marker; }});
+                        return 'skipped conversion';
+                    } catch (e) {
+                        if (e !== marker) return 'conversion identity';
+                    }
+                    ctx[op]('M', 2, 20);
+                    if (!pixels()) return op + ' default width';
+                    ctx.clearRect(0, 0, 48, 32);
+                }
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn linear_gradient_rejects_nonfinite_coordinates_in_order() {
     let mut vm = new_storage_html_test_vm("https://linear-gradient-coordinates.test/");
     let result = vm.eval(r#"
