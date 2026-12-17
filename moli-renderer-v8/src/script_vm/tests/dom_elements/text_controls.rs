@@ -1989,6 +1989,38 @@ fn input_numeric_setters_parse_webidl_values() {
         "7.5:1|:true|throw:TypeError|throw:TypeError|throw:RangeError|throw:InvalidStateError|throw:TypeError|throw:TypeError|4:1|throw:TypeError|throw:IndexSizeError|0|8:1|throw:IndexSizeError|20|throw:TypeError"
     );
 }
+
+#[test]
+fn value_as_date_converts_nullable_dates_before_type_checks() {
+    let mut vm = new_storage_html_test_vm("https://date-input-nullable-date.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const input = document.createElement('input');
+            for (const type of ['text', 'date', 'month', 'week', 'time']) {
+              input.type = type;
+              for (const invalid of [{}, Object.create(Date.prototype), 0, '']) {
+                const before = input.value;
+                try { input.valueAsDate = invalid; return type; }
+                catch (e) { if (!(e instanceof TypeError) || input.value !== before) return type + e.name; }
+              }
+              for (const empty of [undefined, null, new Date(NaN)]) {
+                if (type === 'text') {
+                  try { input.valueAsDate = empty; return 'supported'; }
+                  catch (e) { if (e.name !== 'InvalidStateError') return e.name; }
+                } else {
+                  input.valueAsDate = new Date(0);
+                  if (!input.value) return 'valid date';
+                  input.valueAsDate = empty;
+                  if (input.value || input.valueAsDate !== null) return 'clear ' + type;
+                }
+              }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
 #[test]
 fn input_value_as_date_matches_supported_temporal_types() {
     let mut vm = new_storage_test_vm("https://forms-value-as-date.test/");
