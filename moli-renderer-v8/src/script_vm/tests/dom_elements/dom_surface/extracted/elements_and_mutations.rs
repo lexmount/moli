@@ -1236,6 +1236,95 @@ fn contextual_fragment_scripts_run_when_inserted() {
         "true|false|before append|fragment script|after append"
     );
 }
+
+#[tokio::test]
+async fn html_stream_writes_settle_before_blocking_scripts_but_close_waits() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = new_storage_page_task_executor_test_vm_with_loader(
+        "https://fragment-stream.test/",
+        &loader,
+    );
+    page.eval(
+        r#"
+        const target = document.createElement('div');
+        document.body.append(target);
+        const writer = target.streamAppendHTMLUnsafe({runScripts: true}).getWriter();
+        const steps = [];
+        window.recordStep = () => steps.push('script:' + target.textContent);
+        const script = '<script src="data:text/javascript,recordStep()"></script>';
+        (async () => {
+            await writer.write(script + '<span>a</span>' + script + '<b>b</b>');
+            steps.push('write:' + target.textContent);
+            await writer.write('<i>c</i>');
+            steps.push('next:' + target.textContent);
+            await writer.close();
+            steps.push('close:' + target.textContent);
+        })().catch(error => steps.push(String(error)));
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        page.eval("target.querySelector('span') === null").unwrap(),
+        "true"
+    );
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "steps.at(-1)?.split(':')[0]",
+        "close",
+        "HTML fragment stream writes",
+    )
+    .await;
+    assert_eq!(
+        page.eval("steps.join()").unwrap(),
+        "write:,next:,script:,script:a,close:abc"
+    );
+}
+
+#[tokio::test]
+async fn html_stream_abort_after_a_blocking_script_stops_the_resumed_parser() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut page = new_storage_page_task_executor_test_vm_with_loader(
+        "https://fragment-stream.test/",
+        &loader,
+    );
+    page.eval(
+        r#"
+        const target = document.createElement('div');
+        document.body.append(target);
+        const writer = target.streamHTMLUnsafe({runScripts: true}).getWriter();
+        const steps = [];
+        window.loaded = () => steps.push('loaded');
+        window.stopWriting = () => {
+            steps.push('stop');
+            writer.abort('stop requested');
+        };
+        writer.closed.catch(reason => steps.push(reason));
+        writer.write(
+            '<script src="data:text/javascript,loaded()"></script>' +
+            '<script>stopWriting()</script><span>late</span>'
+        ).then(() => steps.push('write'));
+    "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut page,
+        &loader,
+        "steps.at(-1)",
+        "stop requested",
+        "abort while resuming a fragment parser",
+    )
+    .await;
+    assert_eq!(
+        page.eval("steps.join()").unwrap(),
+        "write,loaded,stop,stop requested"
+    );
+    assert_eq!(
+        page.eval("target.querySelector('span') === null").unwrap(),
+        "true"
+    );
+}
+
 #[test]
 fn document_fragment_insert_runs_nested_scripts_in_tree_order() {
     let mut vm = new_storage_html_test_vm("https://document-fragment-script-order.test/");
