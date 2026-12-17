@@ -47,6 +47,8 @@ pub(in crate::context_bootstrap) use media_element_source::constructor as media_
 
 use moli_webapi::web_audio::*;
 
+const AUDIO_CONTEXT_STATE_SLOT: &str = "__moliAudioContextState";
+const AUDIO_CONTEXT_TIME_SLOT: &str = "__moliAudioContextTime";
 const AUDIO_CONTEXT_MODULES_SLOT: &str = "__moliAudioContextModules";
 const AUDIO_CONTEXT_MODULE_LIST_SLOT: &str = "__moliAudioContextModuleList";
 const AUDIO_CONTEXT_PROCESSORS_SLOT: &str = "__moliAudioContextProcessors";
@@ -68,11 +70,9 @@ const OFFLINE_AUDIO_RENDERED_SLOT: &str = "__moliOfflineAudioRendered";
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::AudioContext)]
 struct AudioContextObjectDeclaration<'scope> {
-    #[webapi(data_property = "currentTime")]
-    current_time: f64,
     #[webapi(data_property = "sampleRate")]
     sample_rate: f64,
-    #[webapi(data_property)]
+    #[webapi(slot = AUDIO_CONTEXT_STATE_SLOT)]
     state: &'static str,
     #[webapi(data_property)]
     destination: v8::Local<'scope, v8::Object>,
@@ -150,8 +150,6 @@ struct AudioWorkletProcessorConstructMessageDeclaration<'scope> {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::OfflineAudioContext)]
 struct OfflineAudioContextObjectDeclaration<'scope> {
-    #[webapi(data_property = "currentTime")]
-    current_time: f64,
     #[webapi(data_property)]
     length: f64,
     #[webapi(data_property = "sampleRate")]
@@ -220,6 +218,10 @@ struct AudioWorkletNodeTemplateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
 struct BaseAudioContextPrototypeDeclaration {
+    #[webapi(accessor_property = "currentTime", getter = audio_context_current_time_getter)]
+    current_time: (),
+    #[webapi(accessor_property, getter = audio_context_state_getter)]
+    state: (),
     #[webapi(accessor_property, getter = listener::get, enumerable)]
     listener: (),
 
@@ -262,9 +264,6 @@ struct BaseAudioContextPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::OfflineAudioContext, enumerable)]
 struct OfflineAudioContextPrototypeDeclaration {
-    #[webapi(accessor_property, getter = offline_context::state_getter, enumerable)]
-    state: (),
-
     #[webapi(
         accessor_property = "oncomplete",
         getter = simple_event_target_handler_getter_callback,
@@ -336,7 +335,6 @@ fn audio_context_constructor_callback<'s>(
     let processors = new_web_audio_map_object(scope);
 
     AudioContextObjectDeclaration::new(
-        0.0,
         44_100.0,
         "running",
         destination,
@@ -354,6 +352,31 @@ pub(in crate::context_bootstrap) fn is_audio_context_object<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> bool {
     web_api_interfaces::AudioContext::is_instance(scope, object)
+}
+
+fn audio_context_current_time_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated audio context");
+    rv.set_double(web_audio_number_slot(scope, context, AUDIO_CONTEXT_TIME_SLOT).unwrap_or(0.0));
+}
+
+fn audio_context_state_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated audio context");
+    if let Some(state) = get_private_value(scope, context, AUDIO_CONTEXT_STATE_SLOT) {
+        rv.set(state);
+    } else {
+        let state = offline_context::state(scope, context);
+        rv.set(v8str(scope, state).into());
+    }
 }
 
 fn audio_context_close_callback<'s>(
@@ -411,7 +434,8 @@ fn audio_context_close_callback<'s>(
         AUDIO_CONTEXT_PROCESSORS_SLOT,
         processors.into(),
     );
-    define_non_enumerable_string_property(scope, context, "state", "closed");
+    let closed = v8str(scope, "closed");
+    set_private_value(scope, context, AUDIO_CONTEXT_STATE_SLOT, closed.into());
 
     if let Some(promise) = resolved_undefined_promise(scope) {
         rv.set(promise.into());
@@ -1067,6 +1091,14 @@ fn offline_audio_context_start_rendering_callback<'s>(
         return;
     };
     let rendered_buffer = rendered.buffer;
+    // The returned buffer is trimmed but rendering completes the entire last quantum.
+    let length =
+        web_audio_number_slot(scope, context, OFFLINE_AUDIO_LENGTH_SLOT).expect("offline length");
+    let rate = web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT)
+        .expect("offline sample rate");
+    let quantum = quantum as f64;
+    let time = (length / quantum).ceil() * quantum / rate;
+    set_web_audio_number_slot(scope, context, AUDIO_CONTEXT_TIME_SLOT, time);
     set_private_value(
         scope,
         context,

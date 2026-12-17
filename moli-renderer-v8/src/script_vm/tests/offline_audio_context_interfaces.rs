@@ -52,3 +52,41 @@ globalThis.offlineRetirementResult = 'pending';
         r#"["closed","closed","InvalidStateError",0,true,128]"#,
     );
 }
+
+#[test]
+fn base_audio_context_getters_report_the_whole_last_render_quantum() {
+    let mut vm = new_storage_test_vm("https://audio-context-clock.test/");
+    vm.exec(
+        r#"
+        globalThis.renderResult = 'pending';
+        (async () => {
+            const proto = BaseAudioContext.prototype;
+            const time = Object.getOwnPropertyDescriptor(proto, 'currentTime');
+            const state = Object.getOwnPropertyDescriptor(proto, 'state');
+            if (!time || !state || time.set || state.set) return 'prototype';
+            const ctx = new OfflineAudioContext(1, 270, 8192);
+            if (state.get.call(ctx) !== 'suspended' || time.get.call(ctx) !== 0) return 'initial';
+            if (Object.hasOwn(ctx, 'currentTime') || Object.hasOwn(ctx, 'state')) return 'own';
+            for (const getter of [time.get, state.get]) {
+                try {
+                    getter.call({});
+                    return 'receiver';
+                } catch (error) {
+                    if (!(error instanceof TypeError)) return 'error';
+                }
+            }
+            const buffer = await ctx.startRendering();
+            if (buffer.length !== 270 || ctx.currentTime !== 384 / 8192 || ctx.state !== 'closed')
+                return 'final quantum';
+            const real = new AudioContext();
+            await real.close();
+            if (state.get.call(real) !== 'closed' || typeof time.get.call(real) !== 'number')
+                return 'realtime close';
+            return 'ok';
+        })().then(value => renderResult = value, error => renderResult = String(error));
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("renderResult").unwrap(), "ok");
+}
