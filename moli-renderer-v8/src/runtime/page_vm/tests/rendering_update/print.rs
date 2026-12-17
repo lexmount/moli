@@ -123,7 +123,7 @@ async fn native_pdf_requests_only_css_images_used_by_the_capture() {
                 };
                 let css = format!(
                     "@media screen {{ p {{ background-image: url('/screen.png') }} }} \
-                     @media print {{ p {{ background-image: url('{image}'); {mask} }} }}"
+                     @media print {{ p {{ background-image: url('{image}'); cursor: url('/cursor.png'), auto; {mask} }} }}"
                 );
                 page.vm_mut().eval(&format!(
                     "document.head.innerHTML='<style></style>';\
