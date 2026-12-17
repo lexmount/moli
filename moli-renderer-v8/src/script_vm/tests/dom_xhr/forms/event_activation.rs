@@ -181,7 +181,7 @@ fn button_command_activation_dispatches_normalized_commands() {
             r#"
         (() => {
           const button = document.createElement('button');
-          const target = document.createElement('div');
+          const target = document.createElement('dialog');
           button.type = 'button';
           target.id = 'receiver';
           button.setAttribute('commandfor', target.id);
@@ -201,6 +201,41 @@ fn button_command_activation_dispatches_normalized_commands() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn dialog_commands_require_a_dialog_before_dispatch() {
+    let mut vm = new_parsed_test_vm(
+        "https://command-target.test/",
+        r#"<!doctype html><button type="button"></button><div id="panel" popover></div><dialog id="dialog"></dialog>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const button = document.querySelector("button");
+          const log = [];
+          for (const id of ["panel", "dialog"]) {
+            const target = document.getElementById(id);
+            target.addEventListener("command", event => {
+              log.push(id + ":" + event.command);
+              event.preventDefault();
+            });
+            button.setAttribute("commandfor", id);
+            for (const command of ["SHOW-MODAL", "close", "request-close", "--Custom"]) {
+              button.command = command;
+              button.click();
+            }
+          }
+          return log.join(",");
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "panel:--Custom,dialog:show-modal,dialog:close,dialog:request-close,dialog:--Custom"
+    );
 }
 
 #[test]
