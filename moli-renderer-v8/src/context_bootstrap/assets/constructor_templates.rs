@@ -49,15 +49,9 @@ use super::super::{
     touch_runtime::touch_constructor_callback,
     url_form::build_url_constructor_template,
     url_search_params_runtime::build_url_search_params_constructor_template,
-    video_color_space::video_color_space_constructor_callback,
     web_audio_runtime::{
-        audio_buffer_constructor, audio_buffer_source_constructor_callback, biquad_constructor,
         build_audio_context_constructor_template, build_audio_worklet_node_constructor_template,
-        channel_merger_constructor, channel_splitter_constructor,
-        constant_source_constructor_callback, convolver_constructor, delay_constructor,
-        gain_node_constructor_callback, iir_constructor, media_element_source_constructor_callback,
-        offline_audio_context_constructor_callback, oscillator_constructor,
-        periodic_wave_constructor, stereo_panner_constructor, wave_shaper_constructor,
+        offline_audio_context_constructor_callback,
     },
     websocket::{
         websocket_constructor_callback, websocket_error_constructor_callback,
@@ -78,6 +72,7 @@ use moli_webapi::rtc::{
     rtc_peer_connection_ice_event_constructor_callback,
     rtc_session_description_constructor_callback,
 };
+use moli_webapi::web_audio;
 
 pub(in crate::context_bootstrap) fn build_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
@@ -480,7 +475,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::VideoFrame => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::VideoFrame,
-                super::super::video_frame::constructor
+                moli_webapi::video_frame::constructor
             ))
             .length(1)
             .build(scope)
@@ -496,7 +491,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::VideoColorSpace => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::VideoColorSpace,
-                video_color_space_constructor_callback
+                moli_webapi::video_frame::color_space::constructor
             ))
             .length(0)
             .build(scope)
@@ -995,7 +990,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::GainNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::GainNode,
-                gain_node_constructor_callback
+                web_audio::gain::constructor
             ))
             .length(1)
             .build(scope)
@@ -1003,7 +998,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::MediaElementAudioSourceNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::MediaElementAudioSourceNode,
-                media_element_source_constructor_callback
+                web_audio::media_element_source::constructor
             ))
             .length(2)
             .build(scope)
@@ -1011,7 +1006,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::AudioBufferSourceNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::AudioBufferSourceNode,
-                audio_buffer_source_constructor_callback
+                web_audio::source::audio_buffer_source_constructor_callback
             ))
             .length(1)
             .build(scope)
@@ -1019,7 +1014,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::ConstantSourceNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::ConstantSourceNode,
-                constant_source_constructor_callback
+                web_audio::source::constant_source_constructor_callback
             ))
             .length(1)
             .build(scope)
@@ -1027,7 +1022,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::ConvolverNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::ConvolverNode,
-                convolver_constructor
+                web_audio::convolver::constructor
             ))
             .length(1)
             .build(scope)
@@ -1035,7 +1030,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::BiquadFilterNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::BiquadFilterNode,
-                biquad_constructor
+                web_audio::biquad::constructor
             ))
             .length(1)
             .build(scope)
@@ -1043,7 +1038,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::IIRFilterNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::IIRFilterNode,
-                iir_constructor
+                web_audio::iir::constructor
             ))
             .length(2)
             .build(scope)
@@ -1051,7 +1046,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::AnalyserNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::AnalyserNode,
-                moli_webapi::web_audio::analyser::constructor
+                web_audio::analyser::constructor
             ))
             .length(1)
             .build(scope)
@@ -1059,7 +1054,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::PeriodicWave => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::PeriodicWave,
-                periodic_wave_constructor
+                web_audio::periodic_wave::constructor
             ))
             .length(1)
             .build(scope)
@@ -1067,7 +1062,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::OscillatorNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::OscillatorNode,
-                oscillator_constructor
+                web_audio::oscillator::constructor
             ))
             .length(1)
             .build(scope)
@@ -1075,7 +1070,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::WaveShaperNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::WaveShaperNode,
-                wave_shaper_constructor
+                web_audio::wave_shaper::constructor
             ))
             .length(1)
             .build(scope)
@@ -1083,7 +1078,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::ChannelMergerNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::ChannelMergerNode,
-                channel_merger_constructor
+                web_audio::channel_nodes::channel_merger_constructor
             ))
             .length(1)
             .build(scope)
@@ -1091,7 +1086,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::DynamicsCompressorNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::DynamicsCompressorNode,
-                moli_webapi::web_audio::compressor::constructor
+                web_audio::compressor::constructor
             ))
             .length(1)
             .build(scope)
@@ -1099,7 +1094,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::ChannelSplitterNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::ChannelSplitterNode,
-                channel_splitter_constructor
+                web_audio::channel_nodes::channel_splitter_constructor
             ))
             .length(1)
             .build(scope)
@@ -1107,7 +1102,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::DelayNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::DelayNode,
-                delay_constructor
+                web_audio::param_nodes::delay_constructor
             ))
             .length(1)
             .build(scope)
@@ -1115,7 +1110,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::StereoPannerNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::StereoPannerNode,
-                stereo_panner_constructor
+                web_audio::param_nodes::stereo_panner_constructor
             ))
             .length(1)
             .build(scope)
@@ -1123,7 +1118,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::PannerNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::PannerNode,
-                moli_webapi::web_audio::panner::constructor
+                web_audio::panner::constructor
             ))
             .length(1)
             .build(scope)
@@ -1139,7 +1134,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::AudioBuffer => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::AudioBuffer,
-                audio_buffer_constructor
+                web_audio::buffer::constructor
             ))
             .length(1)
             .build(scope)

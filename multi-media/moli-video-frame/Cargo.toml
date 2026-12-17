@@ -1,0 +1,12 @@
+[package]
+license.workspace = true
+name = "moli-video-frame"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+strum = { version = "0.28", features = ["derive"] }
+
+[lints]
+workspace = true

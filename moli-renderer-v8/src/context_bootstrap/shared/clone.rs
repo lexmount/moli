@@ -451,7 +451,7 @@ fn parse_transfer_values<'s>(
         if let Ok(object) = v8::Local::<v8::Object>::try_from(candidate) {
             match moli_webapi_declare::web_api_object_type(scope, object).map(|kind| kind.name()) {
                 Some("VideoFrame") => {
-                    if crate::context_bootstrap::video_frame::is_closed(scope, object) {
+                    if moli_webapi::video_frame::is_closed(scope, object) {
                         operation.throw_data_clone_error(
                             scope,
                             "transfer list contains a closed VideoFrame.",

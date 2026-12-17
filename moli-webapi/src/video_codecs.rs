@@ -1,4 +1,5 @@
 use crate::interfaces as web_api_interfaces;
+use crate::video_frame::{AlphaOption, color_space::VideoColorSpaceInit};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 use webidl::{SnapshotPrototype, WebIdlDictionarySerialize};
@@ -12,14 +13,6 @@ enum HardwareAcceleration {
     PreferHardware,
     #[webidl(token = "prefer-software")]
     PreferSoftware,
-}
-#[derive(Clone, Copy, webidl::WebIdlEnum)]
-#[webidl(name = "AlphaOption")]
-enum AlphaOption {
-    #[webidl(token = "discard")]
-    Discard,
-    #[webidl(token = "keep")]
-    Keep,
 }
 #[derive(Clone, Copy, webidl::WebIdlEnum)]
 #[webidl(name = "LatencyMode")]
@@ -38,66 +31,6 @@ enum VideoEncoderBitrateMode {
     Constant,
     #[webidl(token = "quantizer")]
     Quantizer,
-}
-#[derive(Clone, Copy, webidl::WebIdlEnum)]
-#[webidl(name = "VideoColorPrimaries")]
-enum VideoColorPrimaries {
-    #[webidl(token = "bt709")]
-    Bt709,
-    #[webidl(token = "bt470bg")]
-    Bt470bg,
-    #[webidl(token = "smpte170m")]
-    Smpte170m,
-    #[webidl(token = "bt2020")]
-    Bt2020,
-    #[webidl(token = "smpte432")]
-    Smpte432,
-}
-#[derive(Clone, Copy, webidl::WebIdlEnum)]
-#[webidl(name = "VideoTransferCharacteristics")]
-enum VideoTransferCharacteristics {
-    #[webidl(token = "bt709")]
-    Bt709,
-    #[webidl(token = "smpte170m")]
-    Smpte170m,
-    #[webidl(token = "iec61966-2-1")]
-    Srgb,
-    #[webidl(token = "linear")]
-    Linear,
-    #[webidl(token = "pq")]
-    Pq,
-    #[webidl(token = "hlg")]
-    Hlg,
-}
-#[derive(Clone, Copy, webidl::WebIdlEnum)]
-#[webidl(name = "VideoMatrixCoefficients")]
-enum VideoMatrixCoefficients {
-    #[webidl(token = "rgb")]
-    Rgb,
-    #[webidl(token = "bt709")]
-    Bt709,
-    #[webidl(token = "bt470bg")]
-    Bt470bg,
-    #[webidl(token = "smpte170m")]
-    Smpte170m,
-    #[webidl(token = "bt2020-ncl")]
-    Bt2020Ncl,
-}
-#[derive(webidl::WebIdlDictionary)]
-#[webidl(prefix = "VideoColorSpaceInit", snapshot)]
-struct VideoColorSpaceInit {
-    #[webidl(nullable)]
-    #[webidl(snapshot_order = 3)]
-    full_range: Option<bool>,
-    #[webidl(nullable, converter = "enum")]
-    #[webidl(snapshot_order = 2)]
-    matrix: Option<VideoMatrixCoefficients>,
-    #[webidl(nullable, converter = "enum")]
-    #[webidl(snapshot_order = 0)]
-    primaries: Option<VideoColorPrimaries>,
-    #[webidl(nullable, converter = "enum")]
-    #[webidl(snapshot_order = 1)]
-    transfer: Option<VideoTransferCharacteristics>,
 }
 
 struct Description<'s>(v8::Local<'s, v8::Value>);

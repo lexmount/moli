@@ -15,6 +15,7 @@ pub mod biquad;
 pub mod buffer;
 pub mod channel_nodes;
 pub mod compressor;
+pub mod context;
 pub mod convolver;
 mod filter_response;
 pub mod format;
@@ -33,13 +34,38 @@ pub mod source;
 pub mod wave_shaper;
 
 use audio_param::{audio_param, detune_param};
-pub const OFFLINE_AUDIO_LENGTH_SLOT: &str = "__moliOfflineAudioLength";
-pub const OFFLINE_AUDIO_SAMPLE_RATE_SLOT: &str = "__moliOfflineAudioSampleRate";
-pub const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCount";
+const OFFLINE_AUDIO_LENGTH_SLOT: &str = "__moliOfflineAudioLength";
+const OFFLINE_AUDIO_SAMPLE_RATE_SLOT: &str = "__moliOfflineAudioSampleRate";
+const OFFLINE_AUDIO_CHANNEL_COUNT_SLOT: &str = "__moliOfflineAudioChannelCount";
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
 struct BaseAudioContextNodeFactoryDeclaration {
+    #[webapi(accessor_property, getter = context::render_quantum_size_getter)]
+    render_quantum_size: (),
+    #[webapi(method, length = 3, callback = buffer::create)]
+    create_buffer: (),
+    #[webapi(method, length = 0, callback = wave_shaper::create)]
+    create_wave_shaper: (),
+    #[webapi(method, length = 0, callback = convolver::create)]
+    create_convolver: (),
+    #[webapi(method = "createIIRFilter", length = 2, callback = iir::create)]
+    create_iir_filter: (),
+    #[webapi(method, length = 2, callback = periodic_wave::create)]
+    create_periodic_wave: (),
+    #[webapi(method, length = 0, callback = channel_nodes::create_channel_merger)]
+    create_channel_merger: (),
+    #[webapi(method, length = 0, callback = channel_nodes::create_channel_splitter)]
+    create_channel_splitter: (),
+    #[webapi(method, length = 0, callback = param_nodes::create_delay)]
+    create_delay: (),
+    #[webapi(method, length = 0, callback = param_nodes::create_stereo_panner)]
+    create_stereo_panner: (),
+    #[webapi(method, length = 0, callback = source::create_buffer_source)]
+    create_buffer_source: (),
+    #[webapi(method, length = 0, callback = source::create_constant_source)]
+    create_constant_source: (),
+
     #[webapi(method = "createBiquadFilter", length = 0, callback = biquad::create_biquad_filter)]
     create_biquad_filter: (),
 
@@ -107,7 +133,8 @@ fn audio_context_sample_rate<'s>(
 ) -> f64 {
     // Realtime contexts currently have a fixed 44.1 kHz sample rate. Do not
     // consult an overridable JS property when constructing native parameters.
-    web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT).unwrap_or(44_100.0)
+    web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT)
+        .unwrap_or(context::REALTIME_SAMPLE_RATE)
 }
 
 pub fn web_audio_number_slot<'s>(
@@ -146,7 +173,7 @@ pub fn set_web_audio_number_slot(
     set_private_value(scope, object, slot, value.into());
 }
 
-pub fn audio_destination_node<'s>(
+fn audio_destination_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {

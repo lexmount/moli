@@ -6,6 +6,7 @@ mod buffer_source;
 mod compressor;
 mod fft;
 mod filter_channels;
+pub mod format;
 mod iir;
 mod oscillator;
 mod panner;

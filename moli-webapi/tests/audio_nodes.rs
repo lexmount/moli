@@ -3,10 +3,26 @@ mod support;
 mod targets;
 
 use moli_v8_test_util::ensure_v8;
-use moli_v8_util::{global_constructor_prototype, set_private_value, v8str};
+use moli_v8_util::{set_private_value, v8str};
 use moli_webapi::{interfaces, web_audio as audio};
 use std::pin::pin;
 use support::{eval, finish_template, illegal_constructor, install_errors, publish};
+
+fn realtime_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _: v8::ReturnValue<'s>,
+) {
+    let _ = audio::context::initialize_realtime(scope, &args);
+}
+
+fn offline_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _: v8::ReturnValue<'s>,
+) {
+    let _ = audio::context::initialize_offline(scope, &args);
+}
 
 fn install<'s>(scope: &mut v8::PinScope<'s, '_>) {
     install_errors(scope);
@@ -25,10 +41,10 @@ fn install<'s>(scope: &mut v8::PinScope<'s, '_>) {
     );
     audio::install_base_audio_context_node_factories(scope, prototype);
     finish_template(scope, interfaces::BaseAudioContext::DESCRIPTOR, context);
-    let realtime = v8::FunctionTemplate::new(scope, illegal_constructor);
+    let realtime = v8::FunctionTemplate::new(scope, realtime_context);
     realtime.inherit(context);
     finish_template(scope, interfaces::AudioContext::DESCRIPTOR, realtime);
-    let offline = v8::FunctionTemplate::new(scope, illegal_constructor);
+    let offline = v8::FunctionTemplate::new(scope, offline_context);
     offline.inherit(context);
     finish_template(scope, interfaces::OfflineAudioContext::DESCRIPTOR, offline);
 
@@ -155,36 +171,12 @@ fn install<'s>(scope: &mut v8::PinScope<'s, '_>) {
         audio::install(scope, template, interface.name());
         finish_template(scope, interface, template);
     }
-    for (name, interface, rate) in [
-        ("context", "AudioContext", None),
-        ("otherContext", "AudioContext", None),
-        ("offline", "OfflineAudioContext", Some(48_000.0)),
-    ] {
-        let object = v8::Object::new(scope);
-        let prototype = global_constructor_prototype(scope, interface).unwrap();
-        object.set_prototype(scope, prototype.into()).unwrap();
-        interfaces::initialize(scope, object, interface).unwrap();
-        if let Some(rate) = rate {
-            audio::set_web_audio_number_slot(
-                scope,
-                object,
-                audio::OFFLINE_AUDIO_SAMPLE_RATE_SLOT,
-                rate,
-            );
-        }
-        let destination = audio::audio_destination_node(scope, object);
-        object
-            .set(
-                scope,
-                v8str(scope, "destination").into(),
-                destination.into(),
-            )
-            .unwrap();
-        publish(scope, name, object);
-    }
     eval(
         scope,
         r#"
+        globalThis.context = new AudioContext();
+        globalThis.otherContext = new AudioContext();
+        globalThis.offline = new OfflineAudioContext(1, 270, 48000);
         function check(ok, label) { if (!ok) throw Error(label); }
         function throws(name, run) {
           try { run(); } catch (e) { check(e.name === name, name + ': ' + e); return e; }
@@ -203,6 +195,24 @@ fn run(source: &str) {
     let scope = &mut v8::ContextScope::new(scope, context);
     install(scope);
     eval(scope, source);
+}
+
+#[test]
+fn shared_audio_context_factories_use_native_configuration() {
+    run(r#"
+      check(context.sampleRate === 44100 && offline.sampleRate === 48000, 'rates');
+      check(context.renderQuantumSize === 128, 'realtime default');
+      const custom = new OfflineAudioContext({
+        length: 270, sampleRate: 8192, renderSizeHint: 96
+      });
+      check(custom.renderQuantumSize === 96 && custom.length === 270, 'offline configuration');
+      for (const ctx of [context, custom]) {
+        check(ctx.createBuffer(1, 12, 8192).length === 12, 'buffer');
+        check(ctx.createBufferSource().context === ctx, 'buffer source owner');
+        check(ctx.createStereoPanner().context === ctx, 'panner owner');
+        check(ctx.createChannelMerger(3).numberOfInputs === 3, 'merger inputs');
+      }
+    "#);
 }
 
 #[test]

@@ -1,33 +1,10 @@
-//! Shared CanvasImageSource identity and native pixel snapshots.
+//! Native CanvasImageSource pixel snapshots.
 use super::backing_store::{canvas_like_origin_clean, canvas_like_pixels_copy};
 use crate::{
     context_bootstrap::throw_dom_exception_value, native_bridge::CanvasImageSize,
     web_api_interfaces,
 };
 use moli_webapi::image_bitmap::image_bitmap_pixels_copy;
-
-pub(in crate::context_bootstrap) struct CanvasImageSource;
-
-impl CanvasImageSource {
-    pub(in crate::context_bootstrap) const NAME: &'static str = "CanvasImageSource";
-
-    pub(in crate::context_bootstrap) fn is_instance<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-        source: v8::Local<'s, v8::Object>,
-    ) -> bool {
-        [
-            web_api_interfaces::HTMLImageElement::DESCRIPTOR,
-            web_api_interfaces::SVGImageElement::DESCRIPTOR,
-            web_api_interfaces::HTMLVideoElement::DESCRIPTOR,
-            web_api_interfaces::HTMLCanvasElement::DESCRIPTOR,
-            web_api_interfaces::OffscreenCanvas::DESCRIPTOR,
-            web_api_interfaces::ImageBitmap::DESCRIPTOR,
-            web_api_interfaces::VideoFrame::DESCRIPTOR,
-        ]
-        .iter()
-        .any(|interface| interface.is_instance(scope, source))
-    }
-}
 
 pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -52,7 +29,7 @@ fn image_source_snapshot<'s>(
     size: CanvasImageSize,
 ) -> Option<(Vec<u8>, u32, u32, bool)> {
     if web_api_interfaces::VideoFrame::is_instance(scope, source) {
-        return super::super::video_frame::rendered_pixels(scope, source)
+        return moli_webapi::video_frame::rendered_pixels(scope, source)
             .map(|(bytes, width, height)| (bytes, width, height, true));
     }
     if web_api_interfaces::ImageBitmap::is_instance(scope, source) {

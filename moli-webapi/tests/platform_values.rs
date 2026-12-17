@@ -4,7 +4,7 @@ use moli_v8_test_util::ensure_v8;
 use moli_v8_util::v8_string;
 use moli_webapi::{
     audio_data, css_values, dom_exception, dom_string_list, geolocation, interfaces,
-    queuing_strategy, rtc,
+    queuing_strategy, rtc, video_frame,
 };
 use std::pin::pin;
 use support::{eval, finish_template, illegal_constructor, install_errors, publish};
@@ -19,6 +19,21 @@ fn install_values(scope: &mut v8::PinScope<'_, '_>) {
     .build(scope);
     audio_data::install_template(scope, pcm);
     finish_template(scope, interfaces::AudioData::DESCRIPTOR, pcm);
+    let color_space = v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+        interfaces::VideoColorSpace,
+        video_frame::color_space::constructor
+    ))
+    .build(scope);
+    video_frame::color_space::install_template(scope, color_space);
+    finish_template(scope, interfaces::VideoColorSpace::DESCRIPTOR, color_space);
+    let frame = v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+        interfaces::VideoFrame,
+        video_frame::constructor
+    ))
+    .length(1)
+    .build(scope);
+    video_frame::install_template(scope, frame);
+    finish_template(scope, interfaces::VideoFrame::DESCRIPTOR, frame);
     let target = v8::FunctionTemplate::new(scope, illegal_constructor);
     finish_template(scope, interfaces::EventTarget::DESCRIPTOR, target);
     for (interface, template) in [
@@ -682,6 +697,37 @@ fn audio_data_copies_native_ranges_after_conversion_and_detaches_only_valid_tran
             }));
             check(out.join() === '123,-0.25,-0.875,123');
             "#,
+        );
+    });
+}
+
+#[test]
+fn raw_video_frame_conversion_and_clone_without_a_renderer() {
+    with_values(|scope| {
+        let frame = eval(
+            scope,
+            r#"
+          const frame = new VideoFrame(new Uint8Array([20, 30, 40, 50]), {
+            format: 'I444A', codedWidth: 1, codedHeight: 1, timestamp: 9,
+            colorSpace: {matrix: 'rgb', fullRange: true, transfer: 'iec61966-2-1'}
+          });
+          frame
+        "#,
+        );
+        let object = v8::Local::<v8::Object>::try_from(frame).unwrap();
+        let payload = video_frame::clone_payload_from_object(scope, object).unwrap();
+        video_frame::close_object(scope, object);
+        let clone = video_frame::build_from_clone_payload(scope, payload).unwrap();
+        publish(scope, "cloned", clone);
+        eval(
+            scope,
+            r#"
+          check(frame.format === null && cloned.format === 'I444A', 'independent lifetime');
+          check(cloned.colorSpace.matrix === 'rgb' && cloned.colorSpace.primaries === null, 'color metadata');
+          const output = new Uint8Array(4);
+          cloned.copyTo(output, {format: 'RGBA'});
+          check(output.join() === '40,20,30,50', 'identity color and alpha');
+        "#,
         );
     });
 }

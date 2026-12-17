@@ -1,75 +1,36 @@
-//! Immutable color metadata, independent of video decoding and rendering.
+//! VideoColorSpace and the color dictionary shared by frames and codec configurations.
 
-use crate::{
-    util::{get_private_value, throw_type_error, v8str},
-    web_api_interfaces,
-    webidl::{self, WebIdlDictionarySerialize},
-};
+use crate::interfaces as web_api_interfaces;
+use moli_v8_util::{get_private_value, throw_type_error, v8str};
+use moli_video_frame::{ColorSpace, Matrix, Primaries, Transfer};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webidl::{self as webidl, WebIdlDictionarySerialize};
 
 const PRIMARIES_SLOT: &str = "__moliVideoColorSpacePrimaries";
 const TRANSFER_SLOT: &str = "__moliVideoColorSpaceTransfer";
 const MATRIX_SLOT: &str = "__moliVideoColorSpaceMatrix";
 const FULL_RANGE_SLOT: &str = "__moliVideoColorSpaceFullRange";
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, webidl::WebIdlEnum)]
-pub(super) enum VideoColorPrimaries {
-    #[webidl(token = "bt709")]
-    Bt709,
-    #[webidl(token = "bt470bg")]
-    Bt470Bg,
-    #[webidl(token = "smpte170m")]
-    Smpte170M,
-    #[webidl(token = "bt2020")]
-    Bt2020,
-    #[webidl(token = "smpte432")]
-    Smpte432,
-}
-
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, webidl::WebIdlEnum)]
-pub(super) enum VideoTransferCharacteristics {
-    #[webidl(token = "bt709")]
-    Bt709,
-    #[webidl(token = "smpte170m")]
-    Smpte170M,
-    #[webidl(token = "iec61966-2-1")]
-    Iec61966_2_1,
-    Linear,
-    Pq,
-    Hlg,
-}
-
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, webidl::WebIdlEnum)]
-pub(super) enum VideoMatrixCoefficients {
-    Rgb,
-    #[webidl(token = "bt709")]
-    Bt709,
-    #[webidl(token = "bt470bg")]
-    Bt470Bg,
-    #[webidl(token = "smpte170m")]
-    Smpte170M,
-    #[webidl(token = "bt2020-ncl")]
-    Bt2020Ncl,
-}
+video_enum!(VideoColorPrimaries, Primaries);
+video_enum!(VideoTransferCharacteristics, Transfer);
+video_enum!(VideoMatrixCoefficients, Matrix);
 
 // WebIDL reads dictionary members in lexicographic order.
-#[derive(
-    Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, webidl::WebIdlDictionary,
-)]
+#[derive(Clone, Copy, Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "VideoColorSpaceInit", snapshot)]
-pub(super) struct VideoColorSpaceInit {
+pub(crate) struct VideoColorSpaceInit {
     #[webidl(nullable, converter = "boolean")]
     #[webidl(snapshot_order = 3, snapshot_slot = FULL_RANGE_SLOT)]
-    pub(super) full_range: Option<bool>,
+    full_range: Option<bool>,
     #[webidl(nullable, converter = "enum")]
     #[webidl(snapshot_order = 2, snapshot_slot = MATRIX_SLOT)]
-    pub(super) matrix: Option<VideoMatrixCoefficients>,
+    matrix: Option<VideoMatrixCoefficients>,
     #[webidl(nullable, converter = "enum")]
     #[webidl(snapshot_order = 0, snapshot_slot = PRIMARIES_SLOT)]
-    pub(super) primaries: Option<VideoColorPrimaries>,
+    primaries: Option<VideoColorPrimaries>,
     #[webidl(nullable, converter = "enum")]
     #[webidl(snapshot_order = 1, snapshot_slot = TRANSFER_SLOT)]
-    pub(super) transfer: Option<VideoTransferCharacteristics>,
+    transfer: Option<VideoTransferCharacteristics>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -108,7 +69,7 @@ struct VideoColorSpacePrototypeDeclaration {
     to_json: (),
 }
 
-pub(in crate::context_bootstrap) fn install_video_color_space_template_bindings<'s>(
+pub fn install_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
@@ -116,7 +77,7 @@ pub(in crate::context_bootstrap) fn install_video_color_space_template_bindings<
     VideoColorSpacePrototypeDeclaration::initialize_prototype_template(scope, prototype);
 }
 
-pub(in crate::context_bootstrap) fn video_color_space_constructor_callback<'s>(
+pub fn constructor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
@@ -144,6 +105,28 @@ pub(in crate::context_bootstrap) fn video_color_space_constructor_callback<'s>(
     rv.set(args.this().into());
 }
 
+impl From<VideoColorSpaceInit> for ColorSpace {
+    fn from(init: VideoColorSpaceInit) -> Self {
+        Self {
+            full_range: init.full_range,
+            matrix: init.matrix.map(|v| v.0),
+            primaries: init.primaries.map(|v| v.0),
+            transfer: init.transfer.map(|v| v.0),
+        }
+    }
+}
+
+impl From<ColorSpace> for VideoColorSpaceInit {
+    fn from(color: ColorSpace) -> Self {
+        Self {
+            full_range: color.full_range,
+            matrix: color.matrix.map(VideoMatrixCoefficients),
+            primaries: color.primaries.map(VideoColorPrimaries),
+            transfer: color.transfer.map(VideoTransferCharacteristics),
+        }
+    }
+}
+
 impl VideoColorSpaceInit {
     pub(super) fn from_native_object<'s>(
         scope: &mut v8::PinScope<'s, '_>,
@@ -168,24 +151,6 @@ impl VideoColorSpaceInit {
             transfer: token(scope, object, TRANSFER_SLOT),
         }
     }
-    pub(super) fn default_rgb() -> Self {
-        Self {
-            full_range: Some(true),
-            matrix: Some(VideoMatrixCoefficients::Rgb),
-            primaries: Some(VideoColorPrimaries::Bt709),
-            transfer: Some(VideoTransferCharacteristics::Iec61966_2_1),
-        }
-    }
-
-    pub(super) fn default_yuv() -> Self {
-        Self {
-            full_range: Some(false),
-            matrix: Some(VideoMatrixCoefficients::Bt709),
-            primaries: Some(VideoColorPrimaries::Bt709),
-            transfer: Some(VideoTransferCharacteristics::Bt709),
-        }
-    }
-
     pub(super) fn build<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
         let object = VideoColorSpaceObjectDeclaration::new()
             .bind(scope)
@@ -227,6 +192,3 @@ fn to_json_callback<'s>(
     };
     rv.set(json.into());
 }
-
-// Configuration snapshots share the same dictionary conversion as the public
-// VideoColorSpace constructor, including nullable defaults and enum validation.

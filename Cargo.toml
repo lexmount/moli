@@ -113,6 +113,7 @@ members = [
     "multi-media/moli-image",
     "multi-media/moli-parkable-image",
     "multi-media/moli-video",
+    "multi-media/moli-video-frame",
 ]
 
 [workspace.package]
