@@ -65,8 +65,6 @@ css/css-conditional/container-queries/scroll-state/at-container-snapped-parsing.
 css/css-conditional/container-queries/scroll-state/at-container-snapped-serialization.html
 css/css-conditional/container-queries/scroll-state/at-container-stuck-parsing.html
 css/css-conditional/container-queries/scroll-state/at-container-stuck-serialization.html
-css/css-conditional/container-queries/scroll-state/container-type-scroll-state-computed.html
-css/css-conditional/container-queries/scroll-state/container-type-scroll-state-parsing.html
 css/css-conditional/container-queries/style-container-for-shadow-dom.html
 css/css-counter-styles/counter-style-at-rule/prefix-suffix-syntax.html
 css/css-counter-styles/counter-style-at-rule/symbols-syntax.html
