@@ -24,7 +24,7 @@ pub use iir::{
 };
 pub use oscillator::{Oscillator, PeriodicWave, Waveform};
 pub use panner::{DistanceModel, Panner, PannerSettings};
-pub use param::{AutomationEvent, AutomationKind, Param, cancel_and_hold};
+pub use param::{AutomationEvent, AutomationKind, Param, cancel_and_hold, cancel_scheduled_values};
 pub use render::{
     ChannelMode, Channels, Node, Observation, Processor, RenderError, RenderFrames, Rendered,
     render,
