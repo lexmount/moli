@@ -116,3 +116,36 @@ oscillator.__moliOscillatorPeriodicWave = null;
     })
     .unwrap();
 }
+
+#[test]
+fn custom_periodic_wave_keeps_start_relative_phase_and_harmonic_signs() {
+    let mut vm = new_storage_test_vm("https://periodic-phase-window.test/");
+    vm.exec(
+        r#"
+        globalThis.renderResult = 'pending';
+        (async () => {
+            const ctx = new OfflineAudioContext(1, 300, 8192);
+            const real = new Float32Array([0, 0.25, 0]);
+            const imag = new Float32Array([0, 0, -0.5]);
+            const wave = ctx.createPeriodicWave(real, imag, {disableNormalization: true});
+            real.fill(0);
+            imag.fill(0);
+            const src = ctx.createOscillator();
+            src.frequency.value = 128;
+            src.setPeriodicWave(wave);
+            src.connect(ctx.destination);
+            src.start(5 / ctx.sampleRate);
+            src.stop(290 / ctx.sampleRate);
+            const data = (await ctx.startRendering()).getChannelData(0);
+            for (let i = 0; i < data.length; i++) {
+                const phase = (i - 5) * 2 * Math.PI / 64;
+                const expected = i < 5 || i >= 290 ? 0 : 0.25 * Math.cos(phase) - 0.5 * Math.sin(2 * phase);
+                if (Math.abs(data[i] - expected) > 1e-5) return [i, data[i], expected];
+            }
+            return 'ok';
+        })().then(value => renderResult = value, error => renderResult = String(error));
+        "#,
+        None,
+    ).unwrap();
+    assert_eq!(vm.eval("renderResult").unwrap(), "ok");
+}
