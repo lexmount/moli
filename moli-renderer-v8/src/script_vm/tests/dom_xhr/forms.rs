@@ -6588,6 +6588,43 @@ fn input_length_checked_reflection() {
 }
 
 #[test]
+fn required_select_recomputes_wrapped_placeholder_after_group_moves() {
+    let mut vm = new_storage_html_test_vm("https://select-placeholder-group.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const select = document.createElement('select');
+            select.required = true;
+            select.innerHTML = '<div><option value="" selected>Choose</option><option>Ready</option></div>';
+            document.body.append(select);
+            const [placeholder, ready] = select.options;
+            const wrapper = placeholder.parentElement;
+            if (!select.validity.valueMissing) return 'wrapped placeholder';
+            ready.selected = true;
+            if (!select.checkValidity()) return 'nonempty option';
+            placeholder.selected = true;
+            const group = document.createElement('optgroup');
+            select.prepend(group);
+            group.append(wrapper);
+            if (!placeholder.selected || !select.checkValidity()) return 'grouped option';
+            select.prepend(wrapper);
+            if (!select.validity.valueMissing) return 'restored placeholder';
+            select.size = 2;
+            if (!select.checkValidity()) return 'listbox';
+            select.size = 1;
+            wrapper.prepend(ready);
+            if (!placeholder.selected || !select.checkValidity()) return 'second empty option';
+            wrapper.prepend(placeholder);
+            if (!select.validity.valueMissing) return 'restored order';
+            select.multiple = true;
+            select.removeAttribute('size');
+            if (!select.checkValidity()) return 'multiple';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn required_select_uses_the_first_empty_option_outside_an_optgroup() {
     let mut vm = new_storage_html_test_vm("https://wrapped-select-placeholder.test/");
     let result = vm
