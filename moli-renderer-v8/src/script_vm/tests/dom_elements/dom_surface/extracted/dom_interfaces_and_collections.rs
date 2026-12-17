@@ -2326,17 +2326,20 @@ fn svg_list_matrix_and_transform_declared_methods_keep_descriptors() {
                 ].join(",");
               }
               return JSON.stringify({
-                lengthGetItem: methodDescriptor(lengthList, "getItem"),
-                lengthAppendItem: methodDescriptor(lengthList, "appendItem"),
-                numberInsertItemBefore: methodDescriptor(numberList, "insertItemBefore"),
-                transformListCreate: methodDescriptor(transformList, "createSVGTransformFromMatrix"),
-                transformListConsolidate: methodDescriptor(transformList, "consolidate"),
-                transformSetMatrix: methodDescriptor(transform, "setMatrix"),
-                transformSetRotate: methodDescriptor(transform, "setRotate"),
-                transformSetSkewX: methodDescriptor(transform, "setSkewX"),
-                matrixScaleNonUniform: methodDescriptor(matrix, "scaleNonUniform"),
-                matrixRotateFromVector: methodDescriptor(matrix, "rotateFromVector"),
-                matrixFlipX: methodDescriptor(matrix, "flipX"),
+                lengthGetItem: methodDescriptor(Object.getPrototypeOf(lengthList), "getItem"),
+                lengthAppendItem: methodDescriptor(Object.getPrototypeOf(lengthList), "appendItem"),
+                numberInsertItemBefore: methodDescriptor(Object.getPrototypeOf(numberList), "insertItemBefore"),
+                transformListCreate: methodDescriptor(Object.getPrototypeOf(transformList), "createSVGTransformFromMatrix"),
+                transformListConsolidate: methodDescriptor(Object.getPrototypeOf(transformList), "consolidate"),
+                transformSetMatrix: methodDescriptor(Object.getPrototypeOf(transform), "setMatrix"),
+                transformSetRotate: methodDescriptor(Object.getPrototypeOf(transform), "setRotate"),
+                transformSetSkewX: methodDescriptor(Object.getPrototypeOf(transform), "setSkewX"),
+                matrixScaleNonUniform: methodDescriptor(Object.getPrototypeOf(matrix), "scaleNonUniform"),
+                matrixRotateFromVector: methodDescriptor(Object.getPrototypeOf(matrix), "rotateFromVector"),
+                matrixFlipX: methodDescriptor(Object.getPrototypeOf(matrix), "flipX"),
+                transformListOwnMethods: Object.getOwnPropertyNames(transformList)
+                  .filter(name => ["clear", "initialize", "getItem", "insertItemBefore", "replaceItem", "removeItem", "appendItem", "createSVGTransformFromMatrix", "consolidate"].includes(name))
+                  .sort(),
                 transformOwnMethods: Object.getOwnPropertyNames(transform)
                   .filter(name => ["setMatrix", "setRotate", "setScale", "setSkewX", "setSkewY", "setTranslate"].includes(name))
                   .sort(),
@@ -2351,7 +2354,7 @@ fn svg_list_matrix_and_transform_declared_methods_keep_descriptors() {
 
     assert_eq!(
         result,
-        r#"{"lengthGetItem":"false,true,true,getItem,1","lengthAppendItem":"false,true,true,appendItem,1","numberInsertItemBefore":"false,true,true,insertItemBefore,2","transformListCreate":"false,true,true,createSVGTransformFromMatrix,0","transformListConsolidate":"false,true,true,consolidate,0","transformSetMatrix":"false,true,true,setMatrix,0","transformSetRotate":"false,true,true,setRotate,3","transformSetSkewX":"false,true,true,setSkewX,1","matrixScaleNonUniform":"false,true,true,scaleNonUniform,2","matrixRotateFromVector":"false,true,true,rotateFromVector,2","matrixFlipX":"false,true,true,flipX,0","transformOwnMethods":["setMatrix","setRotate","setScale","setSkewX","setSkewY","setTranslate"],"matrixOwnMethods":["flipX","flipY","inverse","multiply","rotate","rotateFromVector","scale","scaleNonUniform","skewX","skewY","translate"]}"#
+        r#"{"lengthGetItem":"true,true,true,getItem,1","lengthAppendItem":"true,true,true,appendItem,1","numberInsertItemBefore":"true,true,true,insertItemBefore,2","transformListCreate":"true,true,true,createSVGTransformFromMatrix,0","transformListConsolidate":"true,true,true,consolidate,0","transformSetMatrix":"true,true,true,setMatrix,0","transformSetRotate":"true,true,true,setRotate,3","transformSetSkewX":"true,true,true,setSkewX,1","matrixScaleNonUniform":"true,true,true,scaleNonUniform,2","matrixRotateFromVector":"true,true,true,rotateFromVector,2","matrixFlipX":"true,true,true,flipX,0","transformListOwnMethods":[],"transformOwnMethods":[],"matrixOwnMethods":[]}"#
     );
 }
 #[test]
@@ -3261,4 +3264,33 @@ fn reflected_writes_leave_foreign_attributes_and_report_local_mutations() {
         })()
     "#).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn svg_list_and_transform_methods_are_shared_across_elements() {
+    let mut vm = new_storage_html_test_vm("https://svg-shared-methods.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const svg = name => document.createElementNS('http://www.w3.org/2000/svg', name);
+            const root = svg('svg');
+            const lists = () => {
+                const text = svg('text');
+                return [text.x.baseVal, text.rotate.baseVal, svg('polyline').points,
+                    svg('g').transform.baseVal, root.createSVGTransform(), root.createSVGTransform().matrix];
+            };
+            const a = lists(), b = lists();
+            for (const [i, name] of ['getItem', 'initialize', 'appendItem', 'consolidate', 'setRotate', 'flipX'].entries()) {
+                const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(a[i]), name);
+                if (!d || !d.enumerable || !d.configurable || !d.writable ||
+                    Object.hasOwn(a[i], name) || d.value !== a[i][name] || d.value !== b[i][name])
+                    return name;
+            }
+            const point = root.createSVGPoint();
+            point.x = 8;
+            a[2].appendItem.call(b[2], point);
+            if (a[2].numberOfItems !== 0 || b[2].getItem(0).x !== 8) return 'borrowed append';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
 }

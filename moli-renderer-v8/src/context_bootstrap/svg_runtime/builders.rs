@@ -29,24 +29,6 @@ struct SvgLengthListObjectDeclaration<'scope> {
     items: Vec<v8::Local<'scope, v8::Value>>,
     #[webapi(slot = SVG_VALUE_LIST_READ_ONLY_SLOT)]
     read_only: bool,
-    #[webapi(method, callback = svg_length_list_clear_callback, length = 0)]
-    clear: (),
-    #[webapi(method, callback = svg_length_list_initialize_callback, length = 1)]
-    initialize: (),
-    #[webapi(method, callback = svg_length_list_get_item_callback, length = 1)]
-    get_item: (),
-    #[webapi(
-        method,
-        callback = svg_length_list_insert_item_before_callback,
-        length = 2
-    )]
-    insert_item_before: (),
-    #[webapi(method, callback = svg_length_list_replace_item_callback, length = 2)]
-    replace_item: (),
-    #[webapi(method, callback = svg_length_list_remove_item_callback, length = 1)]
-    remove_item: (),
-    #[webapi(method, callback = svg_length_list_append_item_callback, length = 1)]
-    append_item: (),
 }
 
 #[derive(WebApiObject)]
@@ -56,24 +38,6 @@ struct SvgNumberListObjectDeclaration<'scope> {
     items: Vec<v8::Local<'scope, v8::Value>>,
     #[webapi(slot = SVG_VALUE_LIST_READ_ONLY_SLOT)]
     read_only: bool,
-    #[webapi(method, callback = svg_number_list_clear_callback, length = 0)]
-    clear: (),
-    #[webapi(method, callback = svg_number_list_initialize_callback, length = 1)]
-    initialize: (),
-    #[webapi(method, callback = svg_number_list_get_item_callback, length = 1)]
-    get_item: (),
-    #[webapi(
-        method,
-        callback = svg_number_list_insert_item_before_callback,
-        length = 2
-    )]
-    insert_item_before: (),
-    #[webapi(method, callback = svg_number_list_replace_item_callback, length = 2)]
-    replace_item: (),
-    #[webapi(method, callback = svg_number_list_remove_item_callback, length = 1)]
-    remove_item: (),
-    #[webapi(method, callback = svg_number_list_append_item_callback, length = 1)]
-    append_item: (),
 }
 
 #[derive(WebApiObject)]
@@ -83,24 +47,6 @@ struct SvgPointListObjectDeclaration<'scope> {
     items: Vec<v8::Local<'scope, v8::Value>>,
     #[webapi(slot = SVG_VALUE_LIST_READ_ONLY_SLOT)]
     read_only: bool,
-    #[webapi(method, callback = svg_point_list_clear_callback, length = 0)]
-    clear: (),
-    #[webapi(method, callback = svg_point_list_initialize_callback, length = 1)]
-    initialize: (),
-    #[webapi(method, callback = svg_point_list_get_item_callback, length = 1)]
-    get_item: (),
-    #[webapi(
-        method,
-        callback = svg_point_list_insert_item_before_callback,
-        length = 2
-    )]
-    insert_item_before: (),
-    #[webapi(method, callback = svg_point_list_replace_item_callback, length = 2)]
-    replace_item: (),
-    #[webapi(method, callback = svg_point_list_remove_item_callback, length = 1)]
-    remove_item: (),
-    #[webapi(method, callback = svg_point_list_append_item_callback, length = 1)]
-    append_item: (),
 }
 
 #[derive(WebApiObject)]
@@ -108,36 +54,6 @@ struct SvgPointListObjectDeclaration<'scope> {
 struct SvgTransformListObjectDeclaration<'scope> {
     #[webapi(slot = SVG_TRANSFORM_LIST_ITEMS_SLOT)]
     items: Vec<v8::Local<'scope, v8::Value>>,
-    #[webapi(method, callback = svg_transform_list_clear_callback, length = 0)]
-    clear: (),
-    #[webapi(method, callback = svg_transform_list_initialize_callback, length = 1)]
-    initialize: (),
-    #[webapi(method, callback = svg_transform_list_get_item_callback, length = 1)]
-    get_item: (),
-    #[webapi(
-        method,
-        callback = svg_transform_list_insert_item_before_callback,
-        length = 2
-    )]
-    insert_item_before: (),
-    #[webapi(
-        method,
-        callback = svg_transform_list_replace_item_callback,
-        length = 2
-    )]
-    replace_item: (),
-    #[webapi(method, callback = svg_transform_list_remove_item_callback, length = 1)]
-    remove_item: (),
-    #[webapi(method, callback = svg_transform_list_append_item_callback, length = 1)]
-    append_item: (),
-    #[webapi(
-        method = "createSVGTransformFromMatrix",
-        callback = svg_transform_list_create_transform_from_matrix_callback,
-        length = 0
-    )]
-    create_svg_transform_from_matrix: (),
-    #[webapi(method, callback = svg_transform_list_consolidate_callback, length = 0)]
-    consolidate: (),
 }
 
 #[derive(WebApiObject)]
@@ -149,18 +65,6 @@ struct SvgTransformObjectDeclaration<'scope> {
     angle: f64,
     #[webapi(slot = SVG_TRANSFORM_MATRIX_SLOT)]
     matrix: v8::Local<'scope, v8::Object>,
-    #[webapi(method, callback = svg_transform_set_matrix_callback, length = 0)]
-    set_matrix: (),
-    #[webapi(method, callback = svg_transform_set_translate_callback, length = 2)]
-    set_translate: (),
-    #[webapi(method, callback = svg_transform_set_scale_callback, length = 2)]
-    set_scale: (),
-    #[webapi(method, callback = svg_transform_set_rotate_callback, length = 3)]
-    set_rotate: (),
-    #[webapi(method, callback = svg_transform_set_skew_x_callback, length = 1)]
-    set_skew_x: (),
-    #[webapi(method, callback = svg_transform_set_skew_y_callback, length = 1)]
-    set_skew_y: (),
 }
 
 pub(super) fn build_svg_animated_string_for_attribute<'s>(
