@@ -157,8 +157,8 @@ pub(super) enum PendingSubresourceContinuation {
     },
     SvgUse {
         load: crate::native_bridge::SvgUseLoad,
-        timing: Box<crate::context_bootstrap::FetchResourceTiming>,
         request_initiator_type: SubresourceRequestInitiatorType,
+        timing: Box<crate::context_bootstrap::FetchResourceTiming>,
     },
     StylesheetSubresource {
         binding: crate::frame_owner_model::StylesheetSubresourceLoadDelayBinding,
@@ -406,6 +406,7 @@ impl PendingSubresourceContinuation {
         match self {
             Self::Fetch(fetch) => Some(&mut fetch.resource_timing),
             Self::InputImage(input) => Some(&mut input.timing),
+            Self::SvgUse { timing, .. } => Some(timing),
             Self::Xhr { timing, .. } => timing.as_mut(),
             Self::EventSource(request) => Some(&mut request.timing),
             _ => None,
