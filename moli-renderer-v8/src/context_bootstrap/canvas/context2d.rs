@@ -1185,6 +1185,35 @@ pub(crate) fn canvas_context_reset_transform_callback<'s>(
     with_path_state(&path_state, |state| state.reset_transform());
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasRenderingContext2D.clip")]
+struct CanvasClipRuleArgs {
+    #[webidl(name = "fillRule", converter = "enum", default = CanvasFillRule::NonZero)]
+    _rule: CanvasFillRule,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasRenderingContext2D.clip")]
+struct CanvasClipPathArgs<'s> {
+    #[webidl(name = "path", required, interface = web_api_interfaces::Path2D)]
+    _path: v8::Local<'s, v8::Object>,
+    #[webidl(name = "fillRule", converter = "enum", default = CanvasFillRule::NonZero)]
+    _rule: CanvasFillRule,
+}
+
+pub(crate) fn canvas_context_clip_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    // Even before the backend applies a clip, argument conversion can run script.
+    if args.length() >= 2 || path_2d_object(scope, args.get(0)).is_some() {
+        let _ = webidl::parse_args::<CanvasClipPathArgs>(scope, &args);
+    } else {
+        let _ = webidl::parse_args::<CanvasClipRuleArgs>(scope, &args);
+    }
+}
+
 pub(crate) fn canvas_context_fill_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

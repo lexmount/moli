@@ -21,6 +21,34 @@ fn check(script: &str, expected: &str) {
 }
 
 #[test]
+fn clip_converts_fill_rules_and_rejects_bad_path_arguments_in_order() {
+    let mut vm = new_storage_html_test_vm("https://canvas-clip-overloads.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+                const ctx = canvas.getContext('2d');
+                const path = new Path2D();
+                let reads = 0;
+                const rule = {toString() { ++reads; return 'evenodd'; }};
+                for (const args of [[], [undefined], ['nonzero'], [rule], [path], [path, rule]])
+                    if (ctx.clip(...args) !== undefined) return 'return value';
+                if (reads !== 2) return 'rule conversion';
+                for (const args of [['wrong'], [path, 'wrong'], [{}, rule], ['evenodd', rule]]) {
+                    try { ctx.clip(...args); return 'accepted invalid input'; }
+                    catch (e) { if (!(e instanceof TypeError)) return e.name; }
+                }
+                if (reads !== 2) return 'converted rule before validating path';
+                const sentinel = {};
+                try { ctx.clip(path, {toString() { throw sentinel; }}); return 'missing exception'; }
+                catch (e) { if (e !== sentinel) return 'unexpected exception'; }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_line_width_and_miter_limit_ignore_nonpositive_or_nonfinite_values() {
     check(
         r#"
