@@ -19,8 +19,9 @@ use super::super::super::{
     CollectionKind, LiveCollectionQueryKind, collections::build_live_collection_for_node,
     throw_dom_exception,
 };
+use super::super::global_attributes::table_span_value;
 use super::super::set_reflected_attribute;
-use super::{DomHandle, PageScriptHost, parse_i32_attribute_or};
+use super::{DomHandle, PageScriptHost};
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLTableElement.insertRow")]
@@ -279,7 +280,7 @@ fn clamp_col_span(value: i32) -> i32 {
 }
 
 fn parse_col_span(runtime: &PageScriptHost, handle: DomHandle) -> i32 {
-    clamp_col_span(parse_i32_attribute_or(runtime, handle, "colspan", 1))
+    clamp_col_span(table_span_value(runtime, handle, "colspan"))
 }
 
 fn clamp_row_span(value: i32) -> i32 {
@@ -287,7 +288,7 @@ fn clamp_row_span(value: i32) -> i32 {
 }
 
 fn parse_row_span(runtime: &PageScriptHost, handle: DomHandle) -> i32 {
-    clamp_row_span(parse_i32_attribute_or(runtime, handle, "rowspan", 1))
+    clamp_row_span(table_span_value(runtime, handle, "rowspan"))
 }
 
 pub(in crate::native_bridge::element) fn table_cell_col_span_getter_function<'s>(

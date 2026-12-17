@@ -678,6 +678,7 @@ fn set_html_unsigned_long_attribute_for_receiver<'s>(
     receiver: v8::Local<'s, v8::Object>,
     content_attr: &str,
     value: v8::Local<'s, v8::Value>,
+    default: u32,
     interface: &'static str,
     member: &'static str,
 ) {
@@ -692,7 +693,11 @@ fn set_html_unsigned_long_attribute_for_receiver<'s>(
             return;
         }
     };
-    let value = if value <= i32::MAX as u32 { value } else { 0 };
+    let value = if value <= i32::MAX as u32 {
+        value
+    } else {
+        default
+    };
     let Ok((runtime_ptr, handle)) =
         node_runtime_and_handle_from_object_or_detached(scope, receiver)
     else {
@@ -701,14 +706,27 @@ fn set_html_unsigned_long_attribute_for_receiver<'s>(
     set_reflected_attribute(scope, runtime_ptr, handle, content_attr, &value.to_string());
 }
 
+pub(super) fn table_span_value(runtime: &PageScriptHost, handle: DomHandle, name: &str) -> i32 {
+    // Limit a large integer only after parsing its entire digit prefix.
+    runtime
+        .dom_host()
+        .get_attribute_ns(handle, None, name)
+        .and_then(|raw| parse_non_negative_integer(&raw))
+        .map(|value| value.min(i32::MAX as u32) as i32)
+        .unwrap_or(1)
+}
+
 pub(in crate::native_bridge) fn table_col_span_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    html_unsigned_long_attribute_getter_for_receiver(scope, args.this(), rv, "span", 1, |value| {
-        if value == 0 { 1 } else { value.min(1000) }
-    });
+    let Ok((runtime_ptr, handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+    else {
+        return;
+    };
+    rv.set_int32(table_span_value(unsafe { &*runtime_ptr }, handle, "span").clamp(1, 1000));
 }
 
 pub(in crate::native_bridge) fn table_col_span_setter_function<'s>(
@@ -721,6 +739,7 @@ pub(in crate::native_bridge) fn table_col_span_setter_function<'s>(
         args.this(),
         "span",
         args.get(0),
+        1,
         "HTMLTableColElement",
         "span",
     );
@@ -1498,6 +1517,7 @@ pub(in crate::native_bridge) fn source_width_setter_function<'s>(
         args.this(),
         "width",
         args.get(0),
+        0,
         "HTMLSourceElement",
         "width",
     );
@@ -1529,6 +1549,7 @@ pub(in crate::native_bridge) fn source_height_setter_function<'s>(
         args.this(),
         "height",
         args.get(0),
+        0,
         "HTMLSourceElement",
         "height",
     );
@@ -1676,9 +1697,17 @@ fn parse_non_negative_integer(value: &str) -> Option<u32> {
     // saturate at u32::MAX rather than falling back to the attribute default
     // — the spec's reflection algorithm clamps to the unsigned-long range.
     let mut chars = value.chars().skip_while(|ch| ch.is_ascii_whitespace());
-    if matches!(chars.clone().next(), Some('+')) {
-        chars.next();
-    }
+    let negative = match chars.clone().next() {
+        Some('+') => {
+            chars.next();
+            false
+        }
+        Some('-') => {
+            chars.next();
+            true
+        }
+        _ => false,
+    };
     let mut acc: u64 = 0;
     let mut had_digit = false;
     for ch in chars.by_ref() {
@@ -1692,7 +1721,11 @@ fn parse_non_negative_integer(value: &str) -> Option<u32> {
             break;
         }
     }
-    if had_digit { Some(acc as u32) } else { None }
+    if !had_digit || (negative && acc != 0) {
+        None
+    } else {
+        Some(acc as u32)
+    }
 }
 
 fn unsigned_long_attribute_getter_from_object_or_detached<'s, F>(
