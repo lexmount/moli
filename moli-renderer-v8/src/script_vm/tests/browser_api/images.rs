@@ -2390,6 +2390,48 @@ async fn image_decode_keeps_owning_a_request_after_in_flight_picture_reuse() {
 }
 
 #[tokio::test]
+async fn responsive_image_in_a_new_frame_uses_its_first_content_viewport() {
+    for (frame_style, sizes, expected) in [
+        ("width:256px", "", "256x256"),
+        ("width:256px", "sizes='0px'", "0x0"),
+        ("display:none", "", "0x0"),
+    ] {
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://frame-image-size.test/",
+            &loader,
+        );
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+        vm.eval(&format!(r#"
+            const frame = document.createElement('iframe');
+            frame.style.cssText = "{frame_style}";
+            document.body.append(frame);
+            const doc = frame.contentDocument;
+            doc.body.innerHTML = "<img srcset='/pixel.gif 1w' {sizes}>";
+            const photo = doc.querySelector('img');
+            photo.onload = () => window.dimensions = [photo.naturalWidth, photo.naturalHeight].join('x');
+        "#)).unwrap();
+        let requests = vm.take_pending_subresource_fetch_infos();
+        assert_eq!(requests.len(), 1);
+        vm.fulfill_pending_subresource_fetch(
+            requests[0].internal_id,
+            200,
+            vec![("Content-Type".into(), b"image/gif".to_vec())],
+            one_by_one_gif_response_body(),
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "frame image natural size").await;
+        assert_eq!(
+            vm.eval("window.dimensions").unwrap(),
+            expected,
+            "{frame_style}, {sizes}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn responsive_image_natural_dimensions_truncate_fractional_raster_css_pixels() {
     const BASE: &str = "https://image-natural-dimensions.test/";
     for (density, expected) in [(1.5, 0), (2.0, 0), (0.75, 1), (0.4, 2)] {
