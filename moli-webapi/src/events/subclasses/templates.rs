@@ -144,6 +144,29 @@ struct ErrorEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CommandEvent, enumerable)]
+struct CommandEventTemplateAccessorsDeclaration {
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
+    source: (),
+
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "command"))]
+    command: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::ToggleEvent, enumerable)]
+struct ToggleEventTemplateAccessorsDeclaration {
+    #[webapi(accessor_property = "oldState", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "oldState"))]
+    old_state: (),
+
+    #[webapi(accessor_property = "newState", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "newState"))]
+    new_state: (),
+
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
+    source: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ClipboardEvent, enumerable)]
 struct ClipboardEventTemplateAccessorsDeclaration {
     #[webapi(
@@ -197,6 +220,10 @@ pub fn template_declaration(interface: &str) -> Option<EventTemplateDeclaration>
             EventTemplateDeclaration::new::<BeforeUnloadEventTemplateAccessorsDeclaration>()
         }
         "CustomEvent" => EventTemplateDeclaration::new::<CustomEventTemplateMethodsDeclaration>(),
+        "CommandEvent" => {
+            EventTemplateDeclaration::new::<CommandEventTemplateAccessorsDeclaration>()
+        }
+        "ToggleEvent" => EventTemplateDeclaration::new::<ToggleEventTemplateAccessorsDeclaration>(),
         "CloseEvent" => EventTemplateDeclaration::new::<CloseEventTemplateAccessorsDeclaration>(),
         "TrackEvent" => EventTemplateDeclaration::new::<TrackEventTemplateAccessorsDeclaration>(),
         "InterestEvent" => EventTemplateDeclaration::new::<InterestEventTemplateDeclaration>(),
