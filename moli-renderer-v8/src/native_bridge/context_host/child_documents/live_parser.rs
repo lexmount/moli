@@ -456,9 +456,9 @@ impl ParserDomMutationConsumer for ChildFrameLiveParserOwner<'_, '_, '_> {
     }
 
     fn add_attrs_if_missing_for_parser(&mut self, node_id: DomHandle, attrs: Vec<Attribute>) {
-        self.host
-            .dom_host_mut()
-            .add_attrs_if_missing_for_parser(node_id, attrs);
+        for name in self.host.merge_parser_attributes(node_id, attrs) {
+            self.host.update_inline_handler(node_id, &name);
+        }
     }
 
     fn create_text_node(&mut self, document_handle: DomHandle, text: String) -> DomHandle {

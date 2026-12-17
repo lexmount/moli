@@ -278,9 +278,7 @@ impl ParserDomMutationConsumer for PhaseOneParserOwner<'_> {
     }
 
     fn add_attrs_if_missing_for_parser(&mut self, node_id: NativeNodeId, attrs: Vec<Attribute>) {
-        self.vm
-            .document_runtime
-            .add_attrs_if_missing_for_parser_in_live_dom_host(node_id, attrs);
+        self.vm.add_attrs_if_missing_for_parser(node_id, attrs);
     }
 
     fn create_text_node(&mut self, document_handle: NativeNodeId, text: String) -> NativeNodeId {
