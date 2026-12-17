@@ -1,5 +1,5 @@
 use super::super::*;
-use crate::util::utf16_len;
+use crate::util::v8_string_from_utf16_units;
 use crate::webidl;
 use moli_dom::forms::{
     InputStepDirection, InputStepError, InputStepOutcome, InputStepState, date_input_milliseconds,
@@ -145,9 +145,9 @@ pub(in crate::native_bridge) fn input_value_getter_function<'s>(
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .map(Element::input_value)
+        .map(Element::input_value_dom_string)
         .unwrap_or_default();
-    let Some(value) = v8_string(scope, &value) else {
+    let Some(value) = v8_string_from_utf16_units(scope, &value.utf16_units()) else {
         rv.set_null();
         return;
     };
@@ -166,7 +166,7 @@ pub(in crate::native_bridge) fn input_value_setter_function<'s>(
         return;
     };
     let Some(next_value) =
-        form_dom_string_property_value(scope, args.get(0), "HTMLInputElement", "value", true)
+        form_dom_string_property_utf16_value(scope, args.get(0), "HTMLInputElement", "value", true)
     else {
         return;
     };
@@ -180,7 +180,13 @@ pub(in crate::native_bridge) fn input_value_setter_function<'s>(
         // Checkbox and radio inputs use the HTML default/on value mode. Their
         // IDL setter reflects the content attribute instead of creating a
         // dirty, non-attribute value.
-        set_reflected_attribute(scope, runtime_ptr, handle, "value", &next_value);
+        set_reflected_attribute(
+            scope,
+            runtime_ptr,
+            handle,
+            "value",
+            next_value.as_str_lossy(),
+        );
         rv.set_undefined();
         return;
     }
@@ -193,19 +199,19 @@ pub(in crate::native_bridge) fn input_value_setter_function<'s>(
         );
         return;
     }
-    let previous_value: String = unsafe { &*runtime_ptr }
+    let previous_value = unsafe { &*runtime_ptr }
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .map(Element::input_value)
+        .map(Element::input_value_dom_string)
         .unwrap_or_default();
     let runtime = unsafe { &mut *runtime_ptr };
-    let _ = runtime.set_input_value(handle, &next_value);
+    let _ = runtime.set_input_value(handle, next_value);
     let current_value = runtime
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .map(Element::input_value)
+        .map(Element::input_value_dom_string)
         .unwrap_or_default();
     if current_value != previous_value {
         reset_input_selection_to_end(runtime, handle);
@@ -219,7 +225,7 @@ fn reset_input_selection_to_end(runtime: &mut PageScriptHost, handle: DomHandle)
         .node(handle)
         .and_then(Node::as_element)
         .filter(|element| element.input_type().supports_variable_length_selection())
-        .map(|element| utf16_len(&element.input_value()) as u32)
+        .map(|element| element.input_value_dom_string().utf16_units().len() as u32)
     else {
         return;
     };

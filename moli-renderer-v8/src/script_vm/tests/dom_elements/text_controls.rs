@@ -2352,3 +2352,31 @@ fn boolean_form_properties_ignore_foreign_attributes_before_and_after_insertion(
     "#).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn text_controls_replace_ranges_without_losing_surrogate_code_units() {
+    let mut vm = new_storage_html_test_vm("https://form-control-value-units.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const tag of ['input', 'textarea']) {
+                const control = document.createElement(tag);
+                document.body.appendChild(control);
+                control.value = '\ud83d\udca1';
+                control.setRangeText('x', 1, 1, 'select');
+                if (control.value !== '\ud83dx\udca1' || control.selectionStart !== 1 ||
+                    control.selectionEnd !== 2) return tag + ' split';
+                control.setRangeText('');
+                if (control.value !== '\ud83d\udca1') return tag + ' rejoin';
+                control.value = '\ud800a\udc00';
+                control.setRangeText('\ud801', 1, 2, 'end');
+                if (control.value !== '\ud800\ud801\udc00' || control.selectionEnd !== 2) return tag + ' edit';
+                control.value = '\ud800\r\nz\udc00';
+                const expected = tag === 'textarea' ? '\ud800\nz\udc00' : '\ud800z\udc00';
+                if (control.value !== expected) return tag + ' line breaks';
+                control.remove();
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
