@@ -1291,9 +1291,16 @@ impl DocumentRuntime {
         enabled: bool,
     ) -> bool {
         if enabled {
-            self.set_attribute(scope, host_ptr, handle, name, "")
+            self.set_attribute_ns(scope, host_ptr, handle, None, None, name, name, "")
         } else {
-            self.remove_attribute(scope, host_ptr, handle, name)
+            self.remove_attribute_ns_with_reaction_policy(
+                scope,
+                host_ptr,
+                handle,
+                None,
+                name,
+                AttributeChangedReactionPolicy::DispatchNow,
+            )
         }
     }
 
