@@ -616,7 +616,14 @@ impl DomHost {
             .is_some_and(Element::selected)
         {
             for option in self.select_option_elements(select) {
-                let _ = self.set_selected_state_with_dirty(option, option == handle, false);
+                // Preserve the dirtiness set by an earlier IDL selection.
+                if option != handle
+                    && let Some(element) = self.node(option).and_then(Node::as_element)
+                    && element.selected()
+                {
+                    let _ =
+                        self.set_selected_state_with_dirty(option, false, element.selected_dirty());
+                }
             }
             let _ = self.set_select_explicit_none_state(select, false);
         }

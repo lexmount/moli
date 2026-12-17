@@ -6726,3 +6726,35 @@ fn output_values_and_form_reset_preserve_utf16_and_mutation_records() {
         "true"
     );
 }
+
+#[test]
+fn select_option_peer_attribute_preserves_dirty_selectedness_until_reset() {
+    let mut vm = new_storage_html_test_vm("https://option-peer-dirtiness.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const set of [
+                select => select.value = 'two',
+                select => select.selectedIndex = 1,
+                select => select.options.selectedIndex = 1,
+            ]) {
+                const form = document.body.appendChild(document.createElement('form'));
+                form.innerHTML = '<select><option>one</option><option>two</option><option>three</option></select>';
+                const select = form.firstChild;
+                const [,two,three] = select.options;
+                const selected = select.selectedOptions;
+                set(select);
+                three.defaultSelected = true;
+                if (select.selectedIndex !== 2 || two.selected) return 'peer selection';
+                two.defaultSelected = true;
+                if (select.value !== 'three' || selected.length !== 1 || selected[0] !== three) return 'lost dirtiness';
+                three.defaultSelected = false;
+                if (select.selectedIndex !== 0 || two.selected) return 'fallback';
+                form.reset();
+                if (select.value !== 'two' || selected[0] !== two) return 'reset';
+                form.remove();
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
