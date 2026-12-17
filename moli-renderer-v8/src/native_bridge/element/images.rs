@@ -2,9 +2,6 @@ mod attributes;
 mod decode;
 mod dimensions;
 mod geometry;
-mod lazy;
-
-pub(crate) use lazy::image_uses_lazy_loading;
 mod src;
 mod state;
 
@@ -19,6 +16,7 @@ pub(in crate::native_bridge) use dimensions::{
     image_width_getter_function, image_width_setter_function,
 };
 pub(in crate::native_bridge) use geometry::{image_x_getter_function, image_y_getter_function};
+pub(super) use src::auto_source_change;
 pub(in crate::native_bridge) use src::image_current_src_getter_function;
 #[cfg(any(test, feature = "devtools"))]
 pub(crate) use src::image_selected_source;
