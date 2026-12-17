@@ -632,6 +632,23 @@ pub(in crate::native_bridge::element) fn table_insert_row_callback<'s>(
     }
     if rows.is_empty() {
         let runtime = unsafe { &mut *runtime_ptr };
+        if let Some(tbody) = runtime
+            .dom_host()
+            .table_body_elements(table)
+            .last()
+            .copied()
+        {
+            create_and_insert_table_child(
+                scope,
+                args.this(),
+                runtime_ptr,
+                tbody,
+                "tr",
+                None,
+                &mut rv,
+            );
+            return;
+        }
         let Some(document) = runtime.dom_host().owner_document_handle(table) else {
             rv.set_null();
             return;
