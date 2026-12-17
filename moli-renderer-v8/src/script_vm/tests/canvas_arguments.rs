@@ -252,3 +252,30 @@ fn linear_gradient_rejects_nonfinite_coordinates_in_order() {
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn draw_image_negative_extents_preserve_corner_order() {
+    let mut vm = new_storage_html_test_vm("https://draw-image-negative-extents.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const source = document.createElement('canvas');
+            source.width = source.height = 2;
+            const s = source.getContext('2d');
+            const pixels = new ImageData(new Uint8ClampedArray([
+                255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,0,255
+            ]),2,2);
+            s.putImageData(pixels,0,0);
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 2;
+            const ctx = canvas.getContext('2d');
+            const seen = [];
+            for (const args of [[2,2,-2,-2],[2,2,-2,-2,0,0,2,2],[0,2,2,-2,2,0,-2,2],[2,0,-2,2,0,2,2,-2]]) {
+                ctx.clearRect(0,0,2,2);
+                ctx.drawImage(source,...args);
+                seen.push(ctx.getImageData(0,0,2,2).data.join() === pixels.data.join());
+            }
+            return seen.every(Boolean) ? 'ok' : seen.join();
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
