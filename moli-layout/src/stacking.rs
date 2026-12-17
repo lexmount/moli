@@ -1,3 +1,5 @@
+mod retained;
+pub(crate) use retained::{MixedOrder, OrderEdit, retained_order};
 use std::{borrow::Cow, fmt::Debug, hash::Hash, ops::Range};
 
 use parley::PositionedLayoutItem;
@@ -380,6 +382,31 @@ fn emit_context<N>(
     events.push(PaintOrderEvent::PopStackingContext(root));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Context(i32),
+    Positioned,
+    Float,
+    Atomic,
+    Flow,
+}
+
+fn role<N: Copy + Debug + Eq + Hash>(world: &LayoutWorld<N>, id: LayoutBoxId) -> Role {
+    let b = &world.boxes[id];
+    let item = is_flex_or_grid_item(world, id);
+    if b.creates_stacking_context(false, item) {
+        Role::Context(b.style.explicit_z_index().unwrap_or(0))
+    } else if b.style.position() != LayoutPosition::Static {
+        Role::Positioned
+    } else if b.style.is_floated() && !item {
+        Role::Float
+    } else if item || (b.inline_context_owner.is_some() && !b.inline_flattened) {
+        Role::Atomic
+    } else {
+        Role::Flow
+    }
+}
+
 fn collect_subtree<N>(
     world: &LayoutWorld<N>,
     id: LayoutBoxId,
@@ -391,11 +418,11 @@ fn collect_subtree<N>(
     N: Copy + Debug + Eq + Hash,
 {
     let layout_box = &world.boxes[id];
-    let flex_or_grid_item = is_flex_or_grid_item(world, id);
-    if layout_box.creates_stacking_context(false, flex_or_grid_item) {
+    let role = role(world, id);
+    if let Role::Context(z_index) = role {
         let context = ChildContext {
             id,
-            z_index: layout_box.style.explicit_z_index().unwrap_or(0),
+            z_index,
             sequence: sequence[world.boxes.index_of(id)],
         };
         match context.z_index.cmp(&0) {
@@ -408,11 +435,9 @@ fn collect_subtree<N>(
         }
         return;
     }
-    let positioned = layout_box.style.position() != LayoutPosition::Static;
-    let floated = layout_box.style.is_floated() && !flex_or_grid_item;
-    let atomic = flex_or_grid_item
-        || (layout_box.inline_context_owner.is_some() && !layout_box.inline_flattened);
-    if positioned || floated || atomic {
+    if role != Role::Flow {
+        let positioned = role == Role::Positioned;
+        let floated = role == Role::Float;
         let mut local = FlowCollection::default();
         collect_contents(world, id, sequence, inline, &mut local);
         for &child in ordered_children(world, id).iter() {

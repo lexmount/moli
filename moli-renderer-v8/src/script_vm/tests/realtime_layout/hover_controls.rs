@@ -234,6 +234,45 @@ async fn realtime_hover_controls_repeated_popover_geometry_and_paint_match_fresh
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_order_positioned_groups_across_nested_clips() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let session = RendererScreencastPaintSession::default();
+            for (extra, expected) in [
+                ("z-index:5; opacity:.8", "tip"),
+                ("z-index:5; pointer-events:none", "under"),
+                ("z-index:-1", "under"),
+                ("z-index:auto", "under"),
+            ] {
+                let mut vm = realtime_vm(&format!(
+                    r#"<!doctype html><style>
+                    body {{ margin:0 }} section {{ isolation:isolate; overflow:hidden; width:180px }}
+                    nav {{display:flex; overflow:auto; position:relative; height:100px}}
+                    a {{ display:inline-flex; height:30px }}
+                    #tip,#under {{ position:absolute; margin:0; left:10px; top:40px;
+                        width:90px; height:40px; padding:0; border:0; background:orange }}
+                    #tip {{ {extra} }}
+                    #tip::after {{ content:'!'; position:absolute; left:60px; top:6px }}
+                    #under {{ z-index:2; background:blue }}
+                    </style><section><nav><div><a><span>Open</span></a><span id=tip popover>Hint</span></div>
+                    <div id=under>Behind</div></nav></section>"#
+                ));
+                paint(&mut vm, &session);
+                for (edit, hit) in [
+                    ("tip.showPopover()", expected),
+                    ("tip.hidePopover()", "under"),
+                ] {
+                    let actual = vm.eval(&format!("{edit}; document.elementFromPoint(16, 48).id")).unwrap();
+                    assert_eq!(actual, hit, "{extra}: {edit}");
+                    let snapshot=paint(&mut vm,&session);
+                    check_fresh_paint(&vm,&snapshot,extra);
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_diff_decoration_and_timing_together() {
     tokio::task::LocalSet::new()
         .run_until(async {
