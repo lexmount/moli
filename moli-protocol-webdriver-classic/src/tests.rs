@@ -3061,6 +3061,15 @@ fn maps_shift_modified_key_actions_to_shifted_key_and_text() {
 }
 
 #[test]
+fn maps_a_closing_target_to_classic_no_such_window() {
+    let closing = classic_error_from_devtools_error(DevToolsError::new(
+        DevToolsErrorKind::NoSuchTarget,
+        "Target is closing",
+    ));
+    assert_eq!(closing.code, ClassicErrorCode::NoSuchWindow);
+}
+
+#[test]
 fn maps_window_commands_to_shared_target_commands() {
     let context = ClassicDevToolsCommandContext::with_target_id("classic-session-1", "TID-1");
 
