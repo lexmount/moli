@@ -77,7 +77,7 @@ enum SvgUseClientState {
 struct SvgUseClient {
     key: SvgUseResourceKey,
     href: String,
-    fragment: String,
+    fragment: Option<String>,
     target: WindowDocumentTaskTarget,
     sequence: u64,
     delay: Option<PendingImageLoadEventOwner>,
@@ -109,20 +109,24 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
         href: &str,
-    ) -> Option<(SvgUseResourceKey, String)> {
+    ) -> Option<(SvgUseResourceKey, Option<String>)> {
         let href = href.trim();
-        if href.starts_with('#') {
+        if href.is_empty() || href.starts_with('#') {
             return None;
         }
         let mut url = self
             .document_base_url_for_handle(document)
             .join(href)
             .ok()?;
-        let fragment = url.fragment().filter(|fragment| !fragment.is_empty())?;
-        let fragment = percent_encoding::percent_decode_str(fragment)
-            .decode_utf8()
-            .ok()?
-            .into_owned();
+        let fragment = match url.fragment() {
+            None | Some("") => None,
+            Some(id) => Some(
+                percent_encoding::percent_decode_str(id)
+                    .decode_utf8()
+                    .ok()?
+                    .into_owned(),
+            ),
+        };
         url.set_fragment(None);
         if !matches!(url.scheme(), "http" | "https") {
             return None;
@@ -336,10 +340,12 @@ impl PageScriptHost {
             return;
         };
         let document = client.key.document;
-        let target = self
-            .dom_host()
-            .svg_use_resource_target(source.document, &client.fragment)
-            .filter(|&target| self.dom_host().svg_element(target).is_some());
+        let dom = self.dom_host();
+        let target = match client.fragment.as_deref() {
+            Some(id) => dom.svg_use_resource_target(source.document, id),
+            None => dom.document_element_handle_for_document(source.document),
+        }
+        .filter(|&target| dom.svg_element(target).is_some());
         if self
             .dom_host()
             .svg_use_instance(element)

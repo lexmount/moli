@@ -39,6 +39,11 @@ pub(crate) fn queue_svg_use_resource(
         return;
     }
     let load = request.load;
+    let timing = crate::context_bootstrap::FetchResourceTiming::capture_for_initiator_type(
+        scope,
+        &environment.request_origin,
+        "other",
+    );
     let options = SubresourceFetchOptions::SVG_USE;
     let prepared = PreparedSubresourceFetch::prepare(
         scope,
@@ -62,6 +67,7 @@ pub(crate) fn queue_svg_use_resource(
         PendingSubresourceContinuation::SvgUse {
             load: load.clone(),
             request_initiator_type,
+            timing: Box::new(timing),
         },
         prepared.pending_info.clone(),
     ) else {
