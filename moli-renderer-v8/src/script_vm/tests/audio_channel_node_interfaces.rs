@@ -66,3 +66,37 @@ fn audio_channel_nodes_preserve_port_connections_and_reject_unsupported_processi
     );
     assert_eq!(vm.eval("__channelNodesDone").unwrap(), "true");
 }
+
+#[test]
+fn stereo_panner_folds_two_distinct_input_channels_at_automated_endpoints() {
+    let mut vm = new_storage_test_vm("https://stereo-pan-folding.test/");
+    vm.exec(
+        r#"
+        globalThis.renderResult = 'pending';
+        (async () => {
+            const ctx = new OfflineAudioContext(2, 280, 8192);
+            const src = ctx.createBufferSource();
+            src.buffer = ctx.createBuffer(2, ctx.length, ctx.sampleRate);
+            src.buffer.getChannelData(0).fill(0.25);
+            src.buffer.getChannelData(1).fill(-0.5);
+            const panner = ctx.createStereoPanner();
+            panner.pan.setValueAtTime(-1, 0);
+            panner.pan.setValueAtTime(0, 97 / ctx.sampleRate);
+            panner.pan.setValueAtTime(1, 226 / ctx.sampleRate);
+            src.connect(panner).connect(ctx.destination);
+            src.start();
+            const result = await ctx.startRendering();
+            const left = result.getChannelData(0), right = result.getChannelData(1);
+            for (let i = 0; i < ctx.length; i++) {
+                const [l, r] = i < 97 ? [-0.25, 0] : i < 226 ? [0.25, -0.5] : [0, -0.25];
+                if (Math.abs(l - left[i]) > 1e-6 || Math.abs(r - right[i]) > 1e-6)
+                    return [i, left[i], right[i]];
+            }
+            return 'ok';
+        })().then(value => renderResult = value, error => renderResult = String(error));
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("renderResult").unwrap(), "ok");
+}
