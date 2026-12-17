@@ -54,3 +54,27 @@ fn node_reflection_native_receivers_reject_forgery_before_conversion_in_the_call
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn table_legacy_string_reflections_observe_attribute_changes_and_null() {
+    let mut vm = new_storage_html_test_vm("https://table-string-reflectors.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const table = document.createElement('table');
+            for (const name of ['frame', 'rules', 'summary', 'cellSpacing', 'cellPadding']) {
+              const descriptor = Object.getOwnPropertyDescriptor(HTMLTableElement.prototype, name);
+              if (!descriptor?.enumerable || table[name] !== '') return name + ' missing';
+              table[name] = 'AbC';
+              if (table.getAttribute(name.toLowerCase()) !== 'AbC') return name + ' write';
+              table.setAttribute(name, 'changed');
+              if (table[name] !== 'changed') return name + ' read';
+              table[name] = null;
+              if (table.getAttribute(name) !== (name.startsWith('cell') ? '' : 'null')) return name + ' null';
+              table.removeAttribute(name);
+              if (table[name] !== '') return name + ' removal';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
