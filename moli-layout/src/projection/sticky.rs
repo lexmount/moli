@@ -14,7 +14,7 @@ use crate::{
     LayoutWorld,
 };
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct StickyAxisConstraint {
     start_inset: Option<f32>,
     end_inset: Option<f32>,
@@ -49,7 +49,7 @@ fn solve_sticky_axis(constraint: StickyAxisConstraint, geometry: StickyAxisGeome
     target - geometry.normal_start
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct StickyConstraints {
     pub(super) scroll_container: crate::LayoutOutputBoxId,
     scrollport: LayoutRect,
@@ -59,7 +59,7 @@ pub(super) struct StickyConstraints {
     containing: Option<ContainingBlockConstraint>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct ContainingBlockConstraint {
     border_start: LayoutPoint,
     padding_start: LayoutPoint,
