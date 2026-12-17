@@ -579,6 +579,13 @@ struct SvgMarkerElementTemplateMethodsDeclaration {
 #[webapi(interface = web_api_interfaces::SVGSVGElement, enumerable)]
 struct SvgSvgElementTemplateMethodsDeclaration {
     #[webapi(
+        method = "getElementById",
+        length = 1,
+        callback = super::tree::get_element_by_id
+    )]
+    get_element_by_id: (),
+
+    #[webapi(
         method = "createSVGRect",
         length = 0,
         callback = super::rect::create_svg_rect
