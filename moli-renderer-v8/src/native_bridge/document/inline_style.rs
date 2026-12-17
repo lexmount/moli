@@ -16,7 +16,7 @@ pub(super) fn inline_style_command_state(
     document: DomHandle,
     style: EditingInlineStyle,
 ) -> Option<EditingInlineStyleState> {
-    let host = rich_editing_host_for_selection(runtime, document)?;
+    let host = rich_editing_host_for_selection(runtime, document);
     editable_selection_inline_style_state(runtime, document, host, style)
 }
 
@@ -25,17 +25,8 @@ pub(super) fn inline_value_command_state(
     document: DomHandle,
     property: EditingInlineProperty,
 ) -> Option<EditingInlineValueState> {
-    if !runtime.document_is_fully_active(document)
-        || runtime.document_selected_text_control(document).is_some()
-    {
-        return None;
-    }
-    editable_selection_inline_value_state(
-        runtime,
-        document,
-        rich_editing_host_for_selection(runtime, document),
-        property,
-    )
+    let host = rich_editing_host_for_selection(runtime, document);
+    editable_selection_inline_value_state(runtime, document, host, property)
 }
 
 pub(super) enum InlineStyleCommand<'a> {
