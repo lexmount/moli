@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn text_encoder_stream_preserves_surrogates_through_empty_and_converted_chunks() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://text-encoder-boundaries.test/");
+    vm.eval(r##"
+        globalThis.result = "pending";
+        (async () => {
+            const text = new TextEncoderStream();
+            const reader = text.readable.getReader(), writer = text.writable.getWriter();
+            const out = [];
+            const sink = (async () => {
+                while (true) {
+                    const {value, done} = await reader.read();
+                    if (done) return;
+                    out.push(Array.from(value).join(','));
+                }
+            })();
+            for (const chunk of ['A\ud83c', '', {toString(){return '\udf31\ud800';}}, '', 'X\udc01', '\ud812'])
+                await writer.write(chunk);
+            await writer.close();
+            await sink;
+            const expected = ['65', '240,159,140,177', '239,191,189,88,239,191,189', '239,191,189'];
+            return out.join('|')===expected.join('|') ? 'ok' : out.join('|');
+        })().then(value => result = value, error => result = String(error));
+    "##).unwrap();
+    assert_eq!(vm.eval_after_selected_page_tasks("result").unwrap(), "ok");
+}
+
+#[test]
 fn text_codec_runtime_preserves_streaming_bom_and_fatal_errors() {
     let mut vm = new_storage_test_vm("https://text-codec-runtime.test/");
     let source = format!(
