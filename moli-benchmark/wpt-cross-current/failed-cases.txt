@@ -2024,8 +2024,6 @@ html/semantics/popovers/popover-nested-in-button.html
 html/semantics/popovers/popover-types-with-hints.html
 html/semantics/scripting-1/the-script-element/execution-timing/083.html
 html/semantics/scripting-1/the-script-element/execution-timing/128.html
-html/semantics/scripting-1/the-script-element/execution-timing/137.html
-html/semantics/scripting-1/the-script-element/script-onerror-insertion-point-1.html
 html/semantics/sections/headingoffset-and-headingreset.html
 html/semantics/selectors/pseudo-classes/valid-invalid.html
 html/semantics/text-level-semantics/historical.html

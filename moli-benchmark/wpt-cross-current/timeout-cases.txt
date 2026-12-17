@@ -73,8 +73,6 @@ html/semantics/embedded-content/the-object-element/object-events.html
 html/semantics/forms/form-submission-target/rel-base-target.html
 html/semantics/forms/the-button-element/button-submit-remove-children.html
 html/semantics/links/links-created-by-a-and-area-elements/target_blank_implicit_noopener_base.html
-html/semantics/scripting-1/the-script-element/change-src-attr-prepare-a-script.html
-html/semantics/scripting-1/the-script-element/script-onerror-insertion-point-2.html
 import-maps/data-driven/resolving.html?data-url-prefix.json
 import-maps/data-driven/resolving.html?empty-import-map.json
 import-maps/data-driven/resolving.html?empty-scopes.json
