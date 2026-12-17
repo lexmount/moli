@@ -175,6 +175,7 @@ pub(crate) struct ResourcePerformanceEntry {
     render_blocking_status: String,
     response_status: f64,
     content_type: String,
+    delivery_type: String,
 }
 
 impl ResourcePerformanceEntry {
@@ -300,6 +301,11 @@ impl ResourcePerformanceEntry {
             render_blocking_status: "non-blocking".to_owned(),
             response_status: f64::from(response_status),
             content_type,
+            delivery_type: if cache_state == moli_fetch::ResponseCacheState::None {
+                String::new()
+            } else {
+                "cache".to_owned()
+            },
         }
     }
 
@@ -362,6 +368,7 @@ impl ResourcePerformanceEntry {
             render_blocking_status: "non-blocking".to_owned(),
             response_status: 0.0,
             content_type: String::new(),
+            delivery_type: String::new(),
         }
     }
 }
@@ -410,6 +417,16 @@ fn append_resource_performance_entry<'s>(
         entry.response_status,
         &entry.content_type,
     );
+    if !entry.delivery_type.is_empty()
+        && let Some(value) = v8_string(scope, &entry.delivery_type)
+    {
+        set_private_value(
+            scope,
+            resource,
+            PERFORMANCE_RESOURCE_DELIVERY_TYPE_SLOT,
+            value.into(),
+        );
+    }
     if let Some(value) = v8_string(scope, &entry.initiator_url) {
         set_private_value(
             scope,
@@ -481,6 +498,27 @@ mod tests {
                 .map(|value| ("Content-Type".into(), value.as_bytes().to_vec()))
                 .collect::<Vec<_>>();
             assert_eq!(resource_timing_content_type(&headers), expected);
+        }
+    }
+
+    #[test]
+    fn resource_delivery_type_uses_cache_state_even_with_an_empty_body() {
+        use moli_fetch::ResponseCacheState;
+        for (state, expected) in [
+            (ResponseCacheState::None, ""),
+            (ResponseCacheState::Local, "cache"),
+            (ResponseCacheState::Validated, "cache"),
+        ] {
+            let entry = ResourcePerformanceEntry::from_response_parts(
+                "https://example.test/a",
+                "link",
+                None,
+                200,
+                &[],
+                0.0,
+                state,
+            );
+            assert_eq!(entry.delivery_type, expected);
         }
     }
 

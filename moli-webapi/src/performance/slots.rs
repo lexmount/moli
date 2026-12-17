@@ -37,6 +37,7 @@ pub const PERFORMANCE_RESOURCE_RENDER_BLOCKING_STATUS_SLOT: &str =
     "__moliPerformanceResourceRenderBlockingStatus";
 pub const PERFORMANCE_RESOURCE_RESPONSE_STATUS_SLOT: &str =
     "__moliPerformanceResourceResponseStatus";
+pub const PERFORMANCE_RESOURCE_DELIVERY_TYPE_SLOT: &str = "__moliPerformanceResourceDeliveryType";
 pub const PERFORMANCE_RESOURCE_CONTENT_TYPE_SLOT: &str = "__moliPerformanceResourceContentType";
 
 pub const PERFORMANCE_ENTRY_LIST_ENTRIES_SLOT: &str = "__moliPerformanceEntryListEntries";
