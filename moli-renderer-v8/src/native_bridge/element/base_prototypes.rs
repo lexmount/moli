@@ -1391,7 +1391,7 @@ pub(super) struct HtmlTableElementPrototypeDeclaration {
     delete_t_foot: (),
     #[webapi(method = "createTBody", callback = table_create_t_body_callback)]
     create_t_body: (),
-    #[webapi(method = "insertRow", length = 1, callback = table_insert_row_callback)]
+    #[webapi(method = "insertRow", callback = table_insert_row_callback)]
     insert_row: (),
     #[webapi(method = "deleteRow", length = 1, callback = table_delete_row_callback)]
     delete_row: (),

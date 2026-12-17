@@ -1659,3 +1659,33 @@ fn table_mutators_create_children_for_a_windowless_document() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn table_insert_row_reuses_the_last_empty_tbody_and_keeps_collections_live() {
+    let mut vm = new_storage_html_test_vm("https://table-insert-row-empty-bodies.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const owner of [document, document.implementation.createHTMLDocument('')]) {
+                const table = owner.createElement('table');
+                const bodies = table.tBodies;
+                const rows = table.rows;
+                const first = table.createTBody();
+                const last = table.createTBody();
+                table.createTFoot();
+                try { table.insertRow(1); return 'out of bounds'; }
+                catch (e) { if (e.name !== 'IndexSizeError') return e.name; }
+                if (bodies.length !== 2 || rows.length) return 'mutated on failure';
+                const row = table.insertRow();
+                if (row.parentNode !== last || first.rows.length || row.ownerDocument !== owner ||
+                    rows[0] !== row || bodies.length !== 2) return 'wrong section';
+                table.deleteRow(0);
+                if (table.insertRow(0).parentNode !== last || bodies.length !== 2) return 'explicit index';
+                const empty = owner.createElement('table');
+                if (empty.insertRow().parentNode !== empty.tBodies[0] || empty.tBodies.length !== 1) return 'implicit body';
+            }
+            if (HTMLTableElement.prototype.insertRow.length !== 0) return 'arity';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
