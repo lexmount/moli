@@ -43,6 +43,7 @@ impl FragmentStreamOwner {
 
 enum FragmentParserPhase {
     Open,
+    WaitingForScript(v8::Global<v8::PromiseResolver>),
     Closing(v8::Global<v8::PromiseResolver>),
     Closed,
     Aborted,
@@ -103,6 +104,28 @@ impl FragmentStreamProgress {
             .push_back(String::from_utf16_lossy(&chunk));
     }
 
+    pub(super) fn suspend_write(&mut self, resolver: v8::Global<v8::PromiseResolver>) {
+        // WritableStream runs one sink write at a time. Keep that write pending
+        // across every blocking script encountered while consuming its chunk.
+        debug_assert!(matches!(self.phase, FragmentParserPhase::Open));
+        self.phase = FragmentParserPhase::WaitingForScript(resolver);
+    }
+
+    fn finish_pump(&mut self) -> Option<v8::Global<v8::PromiseResolver>> {
+        self.running = false;
+        if self.scripts.is_blocked()
+            || !matches!(self.phase, FragmentParserPhase::WaitingForScript(_))
+        {
+            return None;
+        }
+        let FragmentParserPhase::WaitingForScript(write) =
+            mem::replace(&mut self.phase, FragmentParserPhase::Open)
+        else {
+            unreachable!()
+        };
+        Some(write)
+    }
+
     pub(super) fn start_close(&mut self, resolver: v8::Global<v8::PromiseResolver>) {
         debug_assert!(matches!(self.phase, FragmentParserPhase::Open));
         if self.leading_surrogate.take().is_some() {
@@ -159,11 +182,12 @@ impl FragmentStream {
                 mem::replace(&mut progress.phase, FragmentParserPhase::Aborted),
             )
         };
-        if let FragmentParserPhase::Closing(close) = phase
+        if let FragmentParserPhase::Closing(pending)
+        | FragmentParserPhase::WaitingForScript(pending) = phase
             && let Some(reason) = reason
         {
-            let close = v8::Local::new(scope, &close);
-            let _ = close.reject(scope, reason);
+            let pending = v8::Local::new(scope, &pending);
+            let _ = pending.reject(scope, reason);
         }
         if let Some(parser) = parser {
             self.abort_checked_out_parser(scope, parser);
@@ -218,7 +242,12 @@ impl FragmentStream {
             parser
         };
         let result = self.pump_fragment_parser(scope, parser);
-        self.progress.borrow_mut().running = false;
+        let write = self.progress.borrow_mut().finish_pump();
+        if let Some(write) = write {
+            let write = v8::Local::new(scope, &write);
+            let value = v8::undefined(scope);
+            let _ = write.resolve(scope, value.into());
+        }
         result
     }
 

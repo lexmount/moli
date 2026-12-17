@@ -220,7 +220,19 @@ fn write_callback<'s>(
         }
         return;
     }
-    set_resolved_promise(scope, &mut rv, v8::undefined(scope).into());
+    if stream.progress.borrow().scripts.is_blocked() {
+        let Some(write) = v8::PromiseResolver::new(scope) else {
+            return;
+        };
+        let promise = write.get_promise(scope);
+        stream
+            .progress
+            .borrow_mut()
+            .suspend_write(v8::Global::new(scope, write));
+        rv.set(promise.into());
+    } else {
+        set_resolved_promise(scope, &mut rv, v8::undefined(scope).into());
+    }
 }
 
 fn close_callback<'s>(
