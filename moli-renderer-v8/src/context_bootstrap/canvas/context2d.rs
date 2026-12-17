@@ -1071,23 +1071,36 @@ pub(crate) fn canvas_path_ellipse_callback<'s>(
     rv.set_undefined();
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasRenderingContext2D.translate")]
+struct CanvasContextTranslateArgs {
+    #[webidl(required, converter = "unrestricted_double")]
+    x: f64,
+    #[webidl(required, converter = "unrestricted_double")]
+    y: f64,
+}
+
 pub(crate) fn canvas_context_translate_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "translate") {
-        return;
-    }
-    let prefix = "CanvasRenderingContext2D.translate";
-    let Some(x) = canvas_required_unrestricted_double_arg(scope, &args, 0, prefix) else {
+    let Some(CanvasContextTranslateArgs { x, y }) = webidl::parse_args(scope, &args) else {
         return;
     };
-    let Some(y) = canvas_required_unrestricted_double_arg(scope, &args, 1, prefix) else {
-        return;
-    };
-    let path_state = canvas_path_state(scope, args.this());
+    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated translate binding validates the receiver");
+    let path_state = canvas_path_state(scope, context);
     with_path_state(&path_state, |state| state.translate(x, y));
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasRenderingContext2D.scale")]
+struct CanvasContextScaleArgs {
+    #[webidl(required, converter = "unrestricted_double")]
+    x: f64,
+    #[webidl(required, converter = "unrestricted_double")]
+    y: f64,
 }
 
 pub(crate) fn canvas_context_scale_callback<'s>(
@@ -1095,17 +1108,12 @@ pub(crate) fn canvas_context_scale_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "scale") {
-        return;
-    }
-    let prefix = "CanvasRenderingContext2D.scale";
-    let Some(x) = canvas_required_unrestricted_double_arg(scope, &args, 0, prefix) else {
+    let Some(CanvasContextScaleArgs { x, y }) = webidl::parse_args(scope, &args) else {
         return;
     };
-    let Some(y) = canvas_required_unrestricted_double_arg(scope, &args, 1, prefix) else {
-        return;
-    };
-    let path_state = canvas_path_state(scope, args.this());
+    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated scale binding validates the receiver");
+    let path_state = canvas_path_state(scope, context);
     with_path_state(&path_state, |state| state.scale(x, y));
 }
 

@@ -127,3 +127,34 @@ fn draw_image_maps_destination_after_translation_and_scale() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn two_axis_transforms_check_arity_before_converting_and_update_atomically() {
+    let mut vm = new_storage_html_test_vm("https://canvas-transform-arity.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(8, 8)]) {
+                const ctx = canvas.getContext('2d');
+                for (const method of ['translate', 'scale']) {
+                    const marker = {};
+                    const order = [];
+                    const x = {valueOf() { order.push('x'); return 3; }};
+                    const y = {valueOf() { order.push('y'); throw marker; }};
+                    ctx.resetTransform();
+                    try { ctx[method](x); return 'arity'; }
+                    catch (e) { if (!(e instanceof TypeError) || order.length) return 'early ' + method; }
+                    try { ctx[method](x, y); return 'missing exception'; }
+                    catch (e) { if (e !== marker || order.join() !== 'x,y') return 'order'; }
+                    ctx[method](Infinity, 4);
+                    if (!ctx.getTransform().isIdentity) return 'partial update';
+                    ctx[method](3, 4);
+                    const m = ctx.getTransform();
+                    const actual = method === 'translate' ? [m.e, m.f] : [m.a, m.d];
+                    if (actual.join() !== '3,4') return method;
+                }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
