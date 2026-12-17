@@ -284,6 +284,22 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         match event {
+            BrowserEvent::ClipboardWrite(write) => {
+                // The user can switch tabs or navigate while the request is in flight.
+                let Some(connection) = self.current().and_then(|tab| tab.connection.as_ref())
+                else {
+                    return;
+                };
+                let state = connection.state.borrow();
+                if window.is_window_active()
+                    && connection.window_identity == write.window
+                    && state.document == Some(write.document)
+                    && state.error.is_none()
+                {
+                    write
+                        .apply(|text| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)));
+                }
+            }
             BrowserEvent::OpenTarget(id, identity, activate) => {
                 let disposition = if activate {
                     RendererPopupDisposition::Foreground

@@ -1153,6 +1153,8 @@ pub(crate) struct PageScriptHost {
     event_callbacks: event_callbacks::EventCallbackRegistry,
     browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
     window_identity: crate::runtime::RendererPageWindowIdentity,
+    #[cfg(feature = "molio")]
+    pub(crate) executing_copy: bool,
     page_script_environment: Option<crate::script_vm::WeakRendererPageScriptEnvironment>,
     top_level_navigation_handoff_tx:
         crate::page_task_queue::RendererTopLevelNavigationHandoffSender,

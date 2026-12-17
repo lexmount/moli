@@ -231,6 +231,8 @@ struct RendererBrowserContextRuntimeInner {
     // Commit style and representations together, independently of any page's
     // V8 objects, so other pages can read a coherent snapshot in their own realm.
     clipboard_snapshot: Mutex<ClipboardSnapshot>,
+    #[cfg(feature = "molio")]
+    viewport_clipboard: OnceLock<tokio::sync::mpsc::Sender<super::RendererViewportClipboardWrite>>,
     next_auxiliary_window_id: AtomicU64,
     message_port_registry: crate::message_port_runtime::SharedMessagePortRegistry,
     broadcast_channel_registry: crate::broadcast_channel_runtime::SharedBroadcastChannelRegistry,
@@ -303,6 +305,25 @@ impl RendererBrowserContextRuntime {
 
     pub(crate) fn set_clipboard_snapshot(&self, snapshot: ClipboardSnapshot) {
         *self.inner.clipboard_snapshot.lock() = snapshot;
+    }
+
+    /// Only the desktop profile opts into system writes. Reads stay local to the context.
+    #[cfg(feature = "molio")]
+    pub fn bind_viewport_clipboard(
+        &self,
+        sender: tokio::sync::mpsc::Sender<super::RendererViewportClipboardWrite>,
+    ) {
+        self.inner
+            .viewport_clipboard
+            .set(sender)
+            .expect("clipboard already bound");
+    }
+
+    #[cfg(feature = "molio")]
+    pub(crate) fn viewport_clipboard(
+        &self,
+    ) -> Option<&tokio::sync::mpsc::Sender<super::RendererViewportClipboardWrite>> {
+        self.inner.viewport_clipboard.get()
     }
 
     // A browser-context runtime is only valid while its thread-affine owner is
@@ -516,6 +537,8 @@ impl RendererBrowserContextRuntime {
                 debugger_enabled,
                 id,
                 clipboard_snapshot: Mutex::new(ClipboardSnapshot::default()),
+                #[cfg(feature = "molio")]
+                viewport_clipboard: OnceLock::new(),
                 next_auxiliary_window_id: AtomicU64::new(1),
                 message_port_registry,
                 broadcast_channel_registry,

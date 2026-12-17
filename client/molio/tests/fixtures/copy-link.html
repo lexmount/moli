@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Ready</title>
+<style>
+  body { margin: 20px; font: 16px sans-serif; }
+  button { display: block; width: 280px; height: 44px; margin: 0 0 12px; border: 0;
+           background: #1966bd; color: white; font: inherit; }
+  textarea { display: block; width: 400px; margin-top: 16px; }
+</style>
+<button id="text">Copy link · writeText</button>
+<button id="item">Copy link · ClipboardItem</button>
+<button id="legacy">Copy link · execCommand</button>
+<p id="result">Click a button, then paste below or in another application.</p>
+<textarea placeholder="Paste here to verify"></textarea>
+<script>
+  for (const button of document.querySelectorAll('button')) {
+    button.onclick = async () => {
+      const link = 'https://example.test/article?from=' + button.id + '#section';
+      try {
+        if (button.id === 'text') {
+          await navigator.clipboard.writeText(link);
+        } else if (button.id === 'item') {
+          const item = new ClipboardItem({
+            'text/html': '<a href="' + link + '">Open</a>',
+            'text/plain': Promise.resolve(new Blob([link], {type: 'text/plain'}))
+          });
+          await navigator.clipboard.write([item]);
+        } else {
+          const field = document.createElement('textarea');
+          field.value = link;
+          document.body.appendChild(field);
+          field.select();
+          const copied = document.execCommand('copy');
+          field.remove();
+          if (!copied) throw new Error('Copy failed');
+        }
+        document.title = 'Copied ' + button.id;
+        document.getElementById('result').textContent = 'Copied ' + link;
+      } catch (error) {
+        document.title = 'Failed ' + button.id;
+        document.getElementById('result').textContent = String(error);
+      }
+    };
+  }
+</script>

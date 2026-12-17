@@ -374,12 +374,13 @@ pub use runtime::{
 pub use runtime::{
     RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
     RendererViewportClipboardReply, RendererViewportClipboardResult,
-    RendererViewportClipboardSource, RendererViewportContextMenu, RendererViewportCopyTarget,
-    RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
-    RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
-    RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
-    RendererViewportPinch, RendererViewportPointerInput, RendererViewportState,
-    RendererViewportSubscription, RendererViewportWheelInput, RendererViewportWheelPhase,
+    RendererViewportClipboardSource, RendererViewportClipboardWrite, RendererViewportContextMenu,
+    RendererViewportCopyTarget, RendererViewportCursor, RendererViewportCursorKind,
+    RendererViewportEdit, RendererViewportEditAction, RendererViewportEditReply,
+    RendererViewportEditor, RendererViewportFrame, RendererViewportMenuResource,
+    RendererViewportNavigation, RendererViewportPinch, RendererViewportPointerInput,
+    RendererViewportState, RendererViewportSubscription, RendererViewportWheelInput,
+    RendererViewportWheelPhase,
 };
 pub use service_worker_runtime::ServiceWorkerResourceStore;
 pub use shared_worker_runtime::RendererSharedWorkerRuntimeDiagnostics;

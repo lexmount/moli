@@ -249,11 +249,50 @@ fn dispatch_clipboard_event(
     result
 }
 
+pub(crate) fn exec_command_copy(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: *mut PageScriptHost,
+    document: DomHandle,
+) -> bool {
+    let runtime = unsafe { &mut *host };
+    if runtime.executing_copy
+        || !runtime.document_has_focus(document)
+        || clipboard_document(runtime) != Some(document)
+        || runtime.permission_state_for_origins(
+            "clipboard-write",
+            &runtime
+                .document_security_origin(document)
+                .ascii_serialization(),
+            &moli_url::origin_ascii_serialization(runtime.document_url()),
+        ) == "denied"
+    {
+        return false;
+    }
+    let Some(owner) = runtime.input_owner_for_document(document) else {
+        return false;
+    };
+    // A copy listener can itself call execCommand('copy').
+    runtime.executing_copy = true;
+    let text = copy_or_cut_viewport_selection(scope, host, None, None);
+    let runtime = unsafe { &mut *host };
+    runtime.executing_copy = false;
+    let Some(text) = text else {
+        return false;
+    };
+    runtime.write_viewport_clipboard(
+        owner,
+        crate::runtime::ClipboardSnapshot {
+            representations: vec![("text/plain".to_owned(), text.into_bytes())],
+            ..Default::default()
+        },
+        None,
+    )
+}
+
 fn copy_or_cut_viewport_selection(
     scope: &mut v8::PinScope<'_, '_>,
     host: *mut PageScriptHost,
-    editing: &ViewportEditing,
-    cut: bool,
+    cut: Option<&ViewportEditing>,
     selection: Option<RendererViewportCopyTarget>,
 ) -> Option<String> {
     let runtime = unsafe { &*host };
@@ -271,7 +310,7 @@ fn copy_or_cut_viewport_selection(
     let scope = &mut v8::ContextScope::new(scope, realm);
     // Match versioned cut: neither dispatch cut nor delete a live preedit.
     // A stale composition from another editor or revision must not block cut.
-    if cut
+    if let Some(editing) = cut
         && let Some(state) = &editing.composition
         && active_target(runtime) == Some(state.target)
         && read_editor(scope, runtime, state.target)
@@ -279,7 +318,7 @@ fn copy_or_cut_viewport_selection(
     {
         return None;
     }
-    let event = if cut {
+    let event = if cut.is_some() {
         ClipboardEvent::Cut
     } else {
         ClipboardEvent::Copy
@@ -291,7 +330,7 @@ fn copy_or_cut_viewport_selection(
     }
 
     let runtime = unsafe { &*host };
-    if !cut {
+    if cut.is_none() {
         // A handler may choose a new selection in the source document. Focus
         // elsewhere before dispatch must not redirect an iframe menu copy.
         if let Some(selection) = selection {
@@ -401,8 +440,7 @@ impl ViewportEditing {
             Action::Copy | Action::Cut => Outcome::Write(copy_or_cut_viewport_selection(
                 scope,
                 host,
-                self,
-                matches!(action, Action::Cut),
+                matches!(action, Action::Cut).then_some(self),
                 selection,
             )),
             Action::Paste(text) => {

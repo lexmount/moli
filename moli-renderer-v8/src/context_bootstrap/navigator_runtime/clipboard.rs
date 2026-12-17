@@ -221,17 +221,21 @@ fn clipboard_write_text_callback<'s>(
             return;
         }
     };
-    let Some(runtime) = clipboard_browser_context(scope, args.this()) else {
+    let Some(owner) = clipboard_owner(scope, args.this()) else {
         return;
     };
     if reject_unavailable_clipboard_access(scope, args.this(), "clipboard-write", &mut rv) {
         return;
     }
-    runtime.set_clipboard_snapshot(ClipboardSnapshot {
+    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+        return;
+    };
+    let snapshot = ClipboardSnapshot {
         presentation_style: PresentationStyle::Unspecified,
         representations: vec![("text/plain".to_owned(), parsed.data.into_bytes())],
-    });
-    set_resolved_promise(scope, &mut rv, v8::undefined(scope).into());
+    };
+    commit_clipboard_write(scope, owner, snapshot, resolver);
+    rv.set(resolver.get_promise(scope).into());
 }
 
 fn clipboard_item_write_validation_promise<'s>(
@@ -485,7 +489,7 @@ fn clipboard_store_validated_item_callback<'s>(
     };
     // Like Chromium's ScriptPromiseResolver, do not settle a write after its
     // realm is retired. Each live write still commits independently.
-    let Some(runtime) = clipboard_browser_context(scope, clipboard) else {
+    let Some(owner) = clipboard_owner(scope, clipboard) else {
         return;
     };
     // Permission may be revoked while the item promises settle. The
@@ -510,6 +514,37 @@ fn clipboard_store_validated_item_callback<'s>(
         let _ = resolver.reject(scope, reason);
         return;
     };
+    commit_clipboard_write(scope, owner, snapshot, resolver);
+}
+
+fn commit_clipboard_write<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    (host, _identity): (*mut PageScriptHost, WindowExecutionContextIdentity),
+    snapshot: ClipboardSnapshot,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+) {
+    let host = unsafe { &mut *host };
+    let runtime = host.browser_context_runtime();
+    #[cfg(feature = "molio")]
+    if runtime.viewport_clipboard().is_some() {
+        if let Some(target) =
+            host.current_window_document_task_target_for_dispatch_scope(_identity.dispatch_scope())
+            && host.write_viewport_clipboard(
+                target,
+                snapshot,
+                Some(v8::Global::new(scope, resolver)),
+            )
+        {
+            return;
+        }
+        let reason = super::super::new_dom_exception_value(
+            scope,
+            "Cannot write text to the desktop clipboard.",
+            "NotAllowedError",
+        );
+        let _ = resolver.reject(scope, reason);
+        return;
+    }
     runtime.set_clipboard_snapshot(snapshot);
     let _ = resolver.resolve(scope, v8::undefined(scope).into());
 }

@@ -1523,7 +1523,7 @@ pub(crate) fn perform_mouse_focus_default_action(
     update_focus(scope, runtime_ptr, None);
 }
 
-fn focus_element_with_options(
+pub(super) fn focus_element_with_options(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,

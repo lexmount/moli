@@ -769,6 +769,22 @@ pub(in crate::native_bridge) fn text_control_select_callback(
         rv.set_undefined();
         return;
     };
+    // Copy buttons commonly select a temporary control without calling focus().
+    // Keep an off-screen control from scrolling the page as it takes focus.
+    #[cfg(feature = "molio")]
+    if unsafe { &*runtime_ptr }
+        .browser_context_runtime()
+        .viewport_clipboard()
+        .is_some()
+        && is_text_control(unsafe { &*runtime_ptr }, handle)
+    {
+        let _ = crate::native_bridge::element::focus::focus_element_with_options(
+            scope,
+            runtime_ptr,
+            handle,
+            true,
+        );
+    }
     // The setter clamps the end to the current UTF-16 value length.
     text_control_set_selection_range_internal(scope, runtime_ptr, handle, 0, u32::MAX);
     rv.set_undefined();

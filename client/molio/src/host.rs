@@ -16,9 +16,10 @@ use anyhow::{Context as _, Result};
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask, RendererDocumentLifecycleIdentity,
     RendererOwnerAction, RendererViewportClipboard, RendererViewportClipboardResult,
-    RendererViewportClipboardSource as ClipboardSource, RendererViewportContextMenu,
-    RendererViewportEdit, RendererViewportEditor, RendererViewportNavigation,
-    RendererViewportPinch, RendererViewportPointerInput, RendererViewportWheelInput,
+    RendererViewportClipboardSource as ClipboardSource, RendererViewportClipboardWrite,
+    RendererViewportContextMenu, RendererViewportEdit, RendererViewportEditor,
+    RendererViewportNavigation, RendererViewportPinch, RendererViewportPointerInput,
+    RendererViewportWheelInput,
     page::{
         BufferedViewportFrames, CompletedPageCommand, Page, PageInputExt, RendererAuxiliaryWindow,
         RendererDraggedFile, RendererPageWindowIdentity, RendererPopupActivationParts,
@@ -48,6 +49,7 @@ pub struct BrowserHost {
 }
 
 pub enum BrowserEvent {
+    ClipboardWrite(RendererViewportClipboardWrite),
     OpenTarget(String, RendererPageWindowIdentity, bool),
     ActivateTarget(String),
     CloseTarget(String),
@@ -394,8 +396,10 @@ impl BrowserHost {
                     }
                     let mut inspector = None::<Browser>;
                     config.set_profile_dir(profile.clone());
+                    let (clipboard_tx, mut clipboard_rx) = mpsc::channel(16);
                     let setup = async {
                         let browser = Browser::new(config)?;
+                        browser.viewport_context().runtime().bind_viewport_clipboard(clipboard_tx);
                         let (mut tools, events) = DesktopDevTools::start(&browser, routes)?;
                         let active_port = crate::devtools::ActivePort::listen(
                             &mut tools, debugging_port, profile.as_deref(),
@@ -436,6 +440,9 @@ impl BrowserHost {
                     loop {
                         tokio::select! {
                             _ = &mut stopping => break,
+                            Some(write) = clipboard_rx.recv() => {
+                                let _ = events.send(BrowserEvent::ClipboardWrite(write));
+                            }
                             tab = requests.recv() => {
                                 let Some(tab) = tab else { break };
                                 let (context, url) = if let TabPage::DevTools(page, _) = &tab.page {
@@ -2227,6 +2234,51 @@ mod tests {
             show_tab(&mut red, "Red", 3, [0, 0, 255, 255]).await?,
             red_document
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn page_clipboard_write_requires_a_gesture_and_desktop_delivery() -> Result<()> {
+        use axum::{Router, response::Html, routing::get};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let app = Router::new().route(
+            "/",
+            get(async || {
+                Html(
+                    r#"
+            <body><script>
+            navigator.clipboard.writeText('unprompted').catch(e => document.title = e.name);
+            document.onclick = async () => {
+                try {
+                    await navigator.clipboard.writeText('clicked');
+                    document.title = 'unexpected success';
+                } catch (e) {
+                    document.title = e.name + '|' + await navigator.clipboard.readText();
+                }
+            };
+            </script>"#,
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let (host, mut events) = BrowserHost::start(None, Some(60), None)?;
+        let mut tab = host.open_tab()?;
+        navigate(&tab, &url)?;
+        let document = show_tab(&mut tab, "NotAllowedError", 1, [255; 4]).await?;
+        click(&tab, 0)?;
+        let Some(BrowserEvent::ClipboardWrite(write)) =
+            tokio::time::timeout(Duration::from_secs(5), events.recv()).await?
+        else {
+            anyhow::bail!("expected a page clipboard write");
+        };
+        assert_eq!(write.window, tab.window_identity);
+        assert_eq!(write.document, document);
+        // Simulate the tab losing focus before the UI can apply the request.
+        drop(write);
+        wait_for_navigation(&tab, &url, "NotAllowedError|").await?;
+        server.abort();
         Ok(())
     }
 
