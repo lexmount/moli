@@ -111,15 +111,7 @@ pub(in crate::native_bridge) fn bridge_detached_document_title_getter_callback<'
         rv.set_empty_string();
         return;
     };
-    let title = unsafe { &*runtime_ptr }
-        .dom_host()
-        .dom()
-        .document_title_for_document(document_handle);
-    if let Some(value) = v8_string(scope, &title) {
-        rv.set(value.into());
-    } else {
-        rv.set_empty_string();
-    }
+    super::super::return_document_title(scope, &mut rv, unsafe { &*runtime_ptr }, document_handle);
 }
 
 pub(in crate::native_bridge) fn set_detached_document_title<'a>(
@@ -127,10 +119,10 @@ pub(in crate::native_bridge) fn set_detached_document_title<'a>(
     document: v8::Local<'a, v8::Object>,
     value: v8::Local<'a, v8::Value>,
 ) {
-    let value = value
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
+    let Some(text) = crate::util::v8_value_to_dom_string_u16(scope, value, false) else {
+        return;
+    };
+    let value = moli_dom::native::DomStringValue::from_utf16(text.as_slice());
     let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };

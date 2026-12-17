@@ -1715,3 +1715,35 @@ fn hyperlink_protocol_is_colon_when_href_cannot_be_parsed() {
 
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn document_title_normalizes_direct_text_without_losing_utf16() {
+    let mut vm = new_storage_html_test_vm("https://document-title-units.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const doc of [document, document.implementation.createHTMLDocument('old')]) {
+                const raw = '\tA\ud800 \n\udfff\u00a0B\r';
+                doc.title = raw;
+                const title = doc.querySelector('title');
+                if (!title || title.firstChild.data !== raw) return 'stored text';
+                if (doc.title !== 'A\ud800 \udfff\u00a0B') return 'collapsed text';
+                const nested = doc.createElement('span');
+                nested.textContent = 'ignored';
+                title.appendChild(nested);
+                title.appendChild(doc.createTextNode('\f C '));
+                if (doc.title !== 'A\ud800 \udfff\u00a0B C') return 'direct text';
+                const sentinel = {};
+                try { doc.title = {toString() { throw sentinel; }}; return 'missing exception'; }
+                catch (e) { if (e !== sentinel) return 'wrong exception'; }
+                if (title.firstChild.data !== raw) return 'mutation after exception';
+                doc.title = 'done';
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
