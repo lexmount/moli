@@ -354,6 +354,37 @@ fn performance_entry_ids_follow_the_current_navigation() {
 }
 
 #[test]
+fn performance_measure_uses_native_legacy_boundaries_even_if_timing_is_shadowed() {
+    let mut vm = new_storage_html_test_vm("https://measure-native-timing.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const p = window.performance;
+            const t = p.timing;
+            let reads = 0;
+            const start = p.measure('baseline', 'fetchStart').startTime;
+            for (const name of ['navigationStart', 'fetchStart', 'redirectStart']) {
+              Object.defineProperty(t, name, {configurable:true, get() { reads++; return 0; }});
+            }
+            try {
+              if (p.measure('origin', 'navigationStart').startTime !== 0) return 'origin';
+              if (p.measure('fetch', 'fetchStart').startTime !== start) return 'fetch';
+              try { p.measure('redirect', 'redirectStart'); return 'redirect'; }
+              catch (e) { if (e.name !== 'InvalidAccessError') return e.name; }
+              p.mark('ordinary', {startTime: 42});
+              return !reads && p.measure('mark', 'ordinary').startTime === 42 ? 'ok' : 'getter';
+            } finally {
+              for (const name of ['navigationStart', 'fetchStart', 'redirectStart']) delete t[name];
+            }
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn performance_user_timing_enforces_mark_and_measure_boundaries() {
     let mut vm = new_storage_test_vm("https://performance-user-timing-boundaries.test/");
 
