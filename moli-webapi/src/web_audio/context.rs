@@ -58,6 +58,19 @@ struct OfflineAudioContextObjectDeclaration<'scope> {
     destination: v8::Local<'scope, v8::Object>,
 }
 
+#[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "AudioContextOptions")]
+struct AudioContextOptions {
+    sample_rate: Option<f32>,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioContext")]
+struct AudioContextArgs {
+    #[webidl(dictionary)]
+    options: AudioContextOptions,
+}
+
 pub fn initialize_realtime<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -70,7 +83,14 @@ pub fn initialize_realtime<'s>(
         return None;
     }
 
+    let options = webidl::parse_args::<AudioContextArgs>(scope, args)?.options;
+    let sample_rate = options.sample_rate.unwrap_or(REALTIME_SAMPLE_RATE as f32);
+    if !format::validate(scope, 2, 1, sample_rate) {
+        return None;
+    }
+    let sample_rate = f64::from(sample_rate);
     let context = args.this();
+    set_web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT, sample_rate);
     let destination = audio_destination_node(scope, context);
     AudioContextObjectDeclaration::new("running", destination)
         .initialize(scope, context)

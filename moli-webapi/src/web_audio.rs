@@ -131,8 +131,7 @@ fn audio_context_sample_rate<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> f64 {
-    // Realtime contexts currently have a fixed 44.1 kHz sample rate. Do not
-    // consult an overridable JS property when constructing native parameters.
+    // Both context types retain the native rate independently of JS overrides.
     web_audio_number_slot(scope, context, OFFLINE_AUDIO_SAMPLE_RATE_SLOT)
         .unwrap_or(context::REALTIME_SAMPLE_RATE)
 }
