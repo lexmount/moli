@@ -1356,6 +1356,9 @@ struct SvgPatternElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGGradientElement, enumerable)]
 struct SvgGradientElementPrototypeAccessorsDeclaration {
+    #[webapi(accessor_property = "href", getter = svg_uri_href_getter)]
+    href: (),
+
     #[webapi(
         accessor_property = "gradientUnits",
         getter = svg_element_animated_enumeration_getter,
@@ -1444,6 +1447,9 @@ struct SvgClipPathElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGFilterElement, enumerable)]
 struct SvgFilterElementPrototypeAccessorsDeclaration {
+    #[webapi(accessor_property = "href", getter = svg_uri_href_getter)]
+    href: (),
+
     #[webapi(accessor_property = "x", getter = svg_filter_animated_length_getter, data = callback_data_index_value(scope, 0))]
     x: (),
 
@@ -2314,15 +2320,9 @@ pub(super) fn install_svg_element_accessor_bindings<'s>(
             SvgLinearGradientElementPrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
-            SvgUriReferencePrototypeAccessorsDeclaration::initialize_prototype_template(
-                scope, prototype,
-            );
         }
         "SVGRadialGradientElement" => {
             SvgRadialGradientElementPrototypeAccessorsDeclaration::initialize_prototype_template(
-                scope, prototype,
-            );
-            SvgUriReferencePrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );
         }
