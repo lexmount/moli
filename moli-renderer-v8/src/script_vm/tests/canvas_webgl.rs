@@ -1264,6 +1264,62 @@ fn html_canvas_radial_gradient_matches_chromium_argument_handling() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn offscreen_canvas_convert_to_blob_snapshots_pixels_and_converts_options() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://offscreen-encoding.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        globalThis.blobResult = 'pending';
+        (async () => {
+            const canvas = new OffscreenCanvas(2, 1);
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = 'red';
+            ctx.fillRect(0, 0, 2, 1);
+            const order = [];
+            const pending = canvas.convertToBlob({
+                get type() { order.push('type'); return 'IMAGE/JPEG'; },
+                get quality() { order.push('quality'); return 0.8; }
+            });
+            canvas.width = 3;
+            const jpeg = await pending;
+            if (order.join() !== 'quality,type') return 'order: ' + order;
+            if (!(jpeg instanceof Blob) || jpeg.type !== 'image/jpeg' || !jpeg.size) return 'jpeg';
+            const header = new Uint8Array(await jpeg.arrayBuffer());
+            if (header[0] !== 255 || header[1] !== 216 || header[2] !== 255) return 'JPEG bytes';
+            const pendingPng = canvas.convertToBlob({type: 'image/unsupported'});
+            canvas.width = 4;
+            const png = await pendingPng;
+            if (png.type !== 'image/png' || !png.size) return 'png';
+            const data = new DataView(await png.arrayBuffer());
+            if (data.getUint32(0) !== 0x89504e47 || data.getUint32(16) !== 3 ||
+                data.getUint32(20) !== 1) return 'PNG dimensions';
+            canvas.height = 0;
+            try {
+                await canvas.convertToBlob();
+                return 'empty canvas';
+            } catch (error) {
+                if (error.name !== 'IndexSizeError') return error.name;
+            }
+            return 'ok';
+        })().then(value => blobResult = value, error => blobResult = String(error));
+    "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "blobResult !== 'pending'",
+        "true",
+        "offscreen Blob reads should finish",
+    )
+    .await;
+    assert_eq!(vm.eval("blobResult").unwrap(), "ok");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn canvas_to_blob_encodes_jpeg_and_keeps_png_fallback() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -2647,7 +2703,11 @@ fn offscreen_canvas_dimensions_use_private_slots_for_reflection_and_spoofing() {
     probe(() => widthDescriptorObject.get.call(fake)),
     probe(() => widthDescriptorObject.set.call(fake, 5)),
     probe(() => OffscreenCanvas.prototype.getContext.call(fake, '2d')),
-    probe(() => OffscreenCanvas.prototype.convertToBlob.call(fake))
+    probe(() => {
+      const result = OffscreenCanvas.prototype.convertToBlob.call(fake);
+      result.catch(e => { globalThis.invalidBlobReceiver = e.name; });
+      return result instanceof Promise;
+    })
   ].join(',');
 
   return JSON.stringify({
@@ -2667,10 +2727,11 @@ fn offscreen_canvas_dimensions_use_private_slots_for_reflection_and_spoofing() {
 "#,
         )
         .expect("OffscreenCanvas dimensions should resist reflection and spoofing");
+    assert_eq!(vm.eval("invalidBlobReceiver").unwrap(), "TypeError");
 
     assert_eq!(
         result,
-        r#"{"initialOwnSlots":"","before":"2:2","afterSetter":"3:4","ownSlotsAfterSetter":"","beforeSpoofPixel":"0,255,0,255","afterSpoof":"3:4:0,255,0,255:__moliOffscreenCanvasBrand,__moliOffscreenCanvasHeight,__moliOffscreenCanvasWidth","widthDescriptor":"function:get width:0:function:set width:1:true:true:false","heightDescriptor":"function:get height:0:function:set height:1:true:true:false","fakeResults":"TypeError,TypeError,TypeError,TypeError","fakeSlots":"__moliOffscreenCanvasBrand,__moliOffscreenCanvasHeight,__moliOffscreenCanvasWidth","instance":true}"#
+        r#"{"initialOwnSlots":"","before":"2:2","afterSetter":"3:4","ownSlotsAfterSetter":"","beforeSpoofPixel":"0,255,0,255","afterSpoof":"3:4:0,255,0,255:__moliOffscreenCanvasBrand,__moliOffscreenCanvasHeight,__moliOffscreenCanvasWidth","widthDescriptor":"function:get width:0:function:set width:1:true:true:false","heightDescriptor":"function:get height:0:function:set height:1:true:true:false","fakeResults":"TypeError,TypeError,TypeError,true","fakeSlots":"__moliOffscreenCanvasBrand,__moliOffscreenCanvasHeight,__moliOffscreenCanvasWidth","instance":true}"#
     );
 }
 
