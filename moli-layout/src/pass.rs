@@ -2,6 +2,7 @@ use crate::{
     DocumentLayoutServices, LayoutError, LayoutFlushReason, LayoutPassResult, LayoutSource,
     LayoutSourceUpdate, LayoutSourceUpdates, LayoutStyleResolver, LayoutViewport, LayoutWorld,
     PaintCaptureRequest, PaintSnapshot, PaintViewport, build_layout_world,
+    builder::{BoxScope, InlineScope},
     form::prepare_form_controls,
     inline::prepare_inline_contexts,
     layout_tree::PublishedSvgLayouts,
@@ -341,6 +342,7 @@ where
 enum NumericLayoutPlan<N> {
     Document(DocumentLayoutMode),
     Subtree(Box<RelayoutScope<N>>),
+    Inline(InlineScope),
 }
 
 /// A complete retained box update includes every changed native and style
@@ -466,6 +468,10 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
     fn into_layout_world(mut self) -> LayoutWorld<N> {
         if self.has_full_paint() {
             self.discard_paint();
+        } else {
+            // An unpublished numeric pass can also carry resolved borders.
+            // A document refresh re-reads table styles and must resolve them again.
+            self.world.collapsed_table_borders.clear();
         }
         self.world
     }
@@ -797,7 +803,12 @@ where
             // Keep the accepted line fragments of the other formatting contexts.
             let mut world = retained.world;
             let refresh_started = profile.then(Instant::now);
-            match crate::builder::refresh_relayout_scope(source, styles, &mut world, &mut scope)? {
+            match crate::builder::refresh_box_scope(
+                source,
+                styles,
+                &mut world,
+                BoxScope::Boundary(&mut scope),
+            )? {
                 Some((count, pruned)) => {
                     if let Some(t) = refresh_started {
                         tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_refresh",
@@ -815,6 +826,20 @@ where
                 // tree and source index. Rebuild with the source in hand.
                 None => None,
             }
+        } else if retained.has_full_paint()
+            && request.retains_screen_paint()
+            && let Some(mut scope) = changes.and_then(|changes| {
+                crate::builder::inline_update_scope(source, styles, &retained.world, changes)
+            })
+        {
+            let mut world = retained.world;
+            crate::builder::refresh_box_scope(
+                source,
+                styles,
+                &mut world,
+                BoxScope::Inline(&mut scope),
+            )?
+            .map(|(count, pruned)| (world, count, pruned, NumericLayoutPlan::Inline(scope)))
         } else {
             // Paint metadata indexes the previous publication.
             let mut world = retained.into_layout_world();
@@ -954,13 +979,20 @@ where
     {
         world.validate_invariants()?;
     }
-    let mode = match plan {
-        NumericLayoutPlan::Document(mode) => mode,
-        NumericLayoutPlan::Subtree(scope) => {
-            return measure_relayout_scope(prepared, services, *scope);
+    match plan {
+        NumericLayoutPlan::Subtree(scope) => measure_relayout_scope(prepared, services, *scope),
+        NumericLayoutPlan::Document(mode) => {
+            measure_document_layout(prepared, services, mode, None)
         }
-    };
-    measure_document_layout(prepared, services, mode)
+        NumericLayoutPlan::Inline(scope) => measure_document_layout(
+            prepared,
+            services,
+            DocumentLayoutMode::Retained {
+                invalidated: Vec::new(),
+            },
+            Some(scope),
+        ),
+    }
 }
 
 #[cold]
@@ -993,7 +1025,7 @@ where
         ScopeAttempt::RetryDocument(mode) => {
             let trial_elapsed = phase.elapsed();
             prepare_document_retry(world, &mode);
-            let mut measured = measure_document_layout(prepared, services, mode)?;
+            let mut measured = measure_document_layout(prepared, services, mode, None)?;
             measured.inline_preparation_elapsed += inline_preparation_elapsed;
             measured.numeric_layout_elapsed += trial_elapsed;
             return Ok(measured);
@@ -1040,6 +1072,7 @@ fn measure_document_layout<N>(
     mut prepared: PreparedLayoutPass<N>,
     services: &mut DocumentLayoutServices,
     mode: DocumentLayoutMode,
+    inline_scope: Option<InlineScope>,
 ) -> Result<MeasuredLayoutPass<N>, LayoutError>
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
@@ -1052,14 +1085,34 @@ where
     };
     let phase_started = Instant::now();
     let reused_inline_contexts = if retain_inline {
-        crate::inline::prepare_inline_contexts_with_retained_inputs(world, services, true)
+        crate::inline::prepare_inline_contexts_for_boxes(
+            world,
+            services,
+            true,
+            inline_scope.as_ref().map(|s| s.root),
+        )
     } else {
         prepare_inline_contexts(world, services);
         0
     };
     let inline_preparation_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
-    prepare_numeric_styles(world, reuse_numeric_layout, &mut invalidated);
+    if let Some(scope) = inline_scope {
+        // Keep accepted line and table geometry outside the refreshed stream.
+        // Grid track outputs are cleared on every viewport solve.
+        for id in scope.members {
+            world.boxes[id].prepare_element_overflow();
+            invalidated.push(id);
+        }
+        invalidated.extend(
+            world
+                .boxes
+                .keyed()
+                .filter_map(|(id, b)| b.style.display().is_grid_container().then_some(id)),
+        );
+    } else {
+        prepare_numeric_styles(world, reuse_numeric_layout, &mut invalidated);
+    }
     let request = prepared.request;
     let (numeric_metrics, overflow_projection, print_breaks) = if request.is_print_layout() {
         let (metrics, breaks) = compute_print_layout(world, request)?;

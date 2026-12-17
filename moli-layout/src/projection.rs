@@ -398,7 +398,19 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         &mut self,
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
     ) -> bool {
-        self.update_published_styles(styles, |_| Some(())).is_some()
+        self.update_published_styles(styles, None, |_| Some(()))
+            .is_some()
+    }
+
+    /// Recompute inherited anonymous item styles in the same style environment
+    /// that produced the updated principal styles.
+    pub fn update_repaint_styles_with_resolver(
+        &mut self,
+        styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
+        resolver: &mut dyn crate::LayoutStyleResolver<N>,
+    ) -> bool {
+        self.update_published_styles(styles, Some(resolver), |_| Some(()))
+            .is_some()
     }
 
     /// Refresh coordinates, overflow, clips, and paint order over the same
@@ -417,7 +429,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         }
         let include_paint = self.paint.is_some();
         let viewport = self.viewport;
-        let (tree, diagnostics, metadata) = self.update_published_styles(styles, |world| {
+        let project = |world: &LayoutWorld<N>| {
             let overflow = OverflowProjection::new(world, viewport);
             let mut projection = OutputProjection::new(world, viewport);
             projection.build_local_box_geometry(&overflow);
@@ -446,7 +458,8 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             }
             tree.validate_retention_budget().ok()?;
             Some((tree, diagnostics, metadata))
-        })?;
+        };
+        let (tree, diagnostics, metadata) = self.update_published_styles(styles, None, project)?;
         if let Some(paint) = &mut self.paint {
             paint.diagnostics = diagnostics.expect("existing paint diagnostics");
             paint.paint_metadata = metadata.expect("existing paint metadata");
@@ -457,6 +470,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
     fn update_published_styles<T>(
         &mut self,
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
+        mut resolver: Option<&mut dyn crate::LayoutStyleResolver<N>>,
         project: impl FnOnce(&LayoutWorld<N>) -> Option<T>,
     ) -> Option<T> {
         use crate::{LayoutBoxKind, LayoutElementCategory, LayoutTableRole};
@@ -497,6 +511,31 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             if containing_role(&old.style) != containing_role(&next) {
                 return None;
             }
+            // Bare text in a flex or grid container paints through an anonymous
+            // block. Derive its inherited style just as the box builder does,
+            // before resolving any text or brush that refers to it.
+            if next.display().is_flex_container() || next.display().is_grid_container() {
+                for &child in &old.children {
+                    let item = &world.boxes[child];
+                    if matches!(
+                        item.kind,
+                        LayoutBoxKind::AnonymousFlexItem | LayoutBoxKind::AnonymousGridItem
+                    ) && item.owner == Some(source)
+                    {
+                        let style = resolver
+                            .as_deref_mut()?
+                            .anonymous_style(
+                                crate::LayoutAnonymousStyleContext::new(source, &next),
+                                crate::LayoutDisplay::Block,
+                            )
+                            .ok()?;
+                        if !item.style.can_repaint_with(&style) {
+                            return None;
+                        }
+                        replacements.insert(child, style);
+                    }
+                }
+            }
             replacements.insert(id, next);
         }
 
@@ -511,6 +550,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             }
             if layout_box.source.is_none()
                 && layout_box.kind != LayoutBoxKind::Text
+                && !replacements.contains_key(&world.boxes.id_at(index))
                 && layout_box
                     .owner
                     .and_then(|node| world.source_mapping.get(&node))

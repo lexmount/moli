@@ -27,10 +27,11 @@ use crate::{
 
 mod listbox;
 mod retained;
-use retained::{RestyledChildren, RetainedBoxes, can_refresh_box};
 pub(crate) use retained::{
-    can_retain_root, refresh_relayout_scope, select_relayout_scope, update_layout_world,
+    BoxScope, InlineScope, can_retain_root, inline_update_scope, refresh_box_scope,
+    select_relayout_scope, update_layout_world,
 };
+use retained::{RestyledChildren, RetainedBoxes, can_refresh_box};
 
 mod image_fallback;
 

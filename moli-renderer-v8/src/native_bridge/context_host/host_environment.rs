@@ -2106,6 +2106,23 @@ impl PageScriptHost {
         self.invalidate_style_for_element_state_change(element, state, old_state);
     }
 
+    pub(crate) fn note_popover_open_change(
+        &mut self,
+        element: DomHandle,
+        old_state: Option<StyloElementState>,
+    ) {
+        // set_popover_open already advanced the document revision and recorded
+        // the changed element. Keep that path for the next layout, along with
+        // the other elements affected by :popover-open selectors.
+        self.invalidate_style_for_element_state_change(
+            element,
+            StyloElementState::POPOVER_OPEN,
+            old_state,
+        );
+        self.invalidate_layout_projection();
+        self.request_realtime_rendering_opportunity();
+    }
+
     fn invalidate_style_for_element_state_change(
         &mut self,
         element: DomHandle,
