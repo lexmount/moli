@@ -1298,7 +1298,7 @@ impl Element {
         self.control_state().dialog_modal_generation()
     }
 
-    pub fn dialog_return_value(&self) -> &str {
+    pub fn dialog_return_value(&self) -> &DomStringValue {
         self.control_state().dialog_return_value()
     }
 
@@ -1340,7 +1340,7 @@ impl Element {
         self.control_state_mut().set_dialog_modal(modal)
     }
 
-    pub fn set_dialog_return_value(&mut self, value: &str) -> bool {
+    pub fn set_dialog_return_value(&mut self, value: DomStringValue) -> bool {
         if !self.is_html_element("dialog") {
             return false;
         }
