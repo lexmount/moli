@@ -1672,11 +1672,9 @@ where
     }
 
     fn is_block_in_flow(&self, world: &LayoutWorld<S::NodeId>, id: LayoutBoxId) -> bool {
-        world.box_by_id(id).is_some_and(|layout_box| {
-            !layout_box.style.is_out_of_flow()
-                && !layout_box.kind.is_text()
-                && !layout_box.style.display().is_inline_level()
-        })
+        world
+            .box_by_id(id)
+            .is_some_and(|layout_box| layout_box.is_block_in_flow())
     }
 
     fn is_ignorable_whitespace_text(

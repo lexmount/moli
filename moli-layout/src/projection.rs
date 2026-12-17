@@ -1780,13 +1780,31 @@ where
         let boxes = self.boxes;
         let mut split_inline_boxes = self.split_inline_boxes;
         if !split_inline_boxes.is_empty() {
-            for (id, _, _) in world.boxes_in_tree_order() {
+            for (id, item, _) in world.boxes_in_tree_order() {
                 let output_id = world.output_id(id);
                 if let Some(group) = boxes[output_id.index()]
                     .geometry_source
                     .and_then(|source| split_inline_boxes.get_mut(&source))
                 {
                     group.push(output_id);
+                }
+                // Block-in-inline promotion moves the child outside its inline
+                // ancestors in the formatting tree. Keep its own fragment in
+                // each split ancestor's geometry, in construction order.
+                if item.source.is_none() || !item.is_block_in_flow() {
+                    continue;
+                }
+                let mut parent = item.structural_parent;
+                while let Some(ancestor) = parent {
+                    let inline = &world.boxes[ancestor];
+                    let Some(group) = inline
+                        .source
+                        .and_then(|node| split_inline_boxes.get_mut(&node))
+                    else {
+                        break;
+                    };
+                    group.push(output_id);
+                    parent = inline.structural_parent;
                 }
             }
         }

@@ -428,6 +428,12 @@ impl Default for ViewportLayoutState {
 }
 
 impl<N> LayoutBox<N> {
+    pub(crate) fn is_block_in_flow(&self) -> bool {
+        !self.style.is_out_of_flow()
+            && !self.kind.is_text()
+            && !self.style.display().is_inline_level()
+    }
+
     pub(crate) fn size_query_axes(&self) -> Option<Size<bool>> {
         use style::values::specified::box_::ContainerType;
 
