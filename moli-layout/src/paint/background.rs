@@ -16,7 +16,7 @@ use style::{
             background::BackgroundSize,
         },
         generics::{image::GenericImage, length::GenericLengthPercentageOrAuto},
-        specified::{background::BackgroundRepeatKeyword, image::ImageRendering},
+        specified::background::BackgroundRepeatKeyword,
     },
 };
 
@@ -28,8 +28,8 @@ use super::{
 use crate::{
     LayoutBox, LayoutImageContent, LayoutImageResource, LayoutRect, LayoutSize, LayoutTransform2D,
     PaintBlendMode, PaintBrush, PaintColor, PaintCompositeMode, PaintFragment, PaintImage,
-    PaintImageSampling, PaintPixelGrid, PaintShape, PaintSnapshot, PaintSvgImage, PaintTileAxis,
-    PaintTileGrid, PaintTileSource, PaintTiles, gradient::project_gradient,
+    PaintPixelGrid, PaintShape, PaintSnapshot, PaintSvgImage, PaintTileAxis, PaintTileGrid,
+    PaintTileSource, PaintTiles, gradient::project_gradient,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -450,15 +450,11 @@ pub(super) fn project_url_image_layer<N>(
     if let LayoutImageContent::Raster(pixels) = &resource.content {
         let source_rect = LayoutRect::new(0.0, 0.0, pixels.width as f32, pixels.height as f32);
         let image = snapshot.add_image(pixels.clone());
-        let sampling = layout_box.style.stylo_computed_values().map_or(
-            PaintImageSampling::Linear,
-            |computed| match computed.clone_image_rendering() {
-                ImageRendering::Auto => PaintImageSampling::Linear,
-                ImageRendering::CrispEdges | ImageRendering::Pixelated => {
-                    PaintImageSampling::Nearest
-                }
-            },
-        );
+        let sampling = layout_box
+            .style
+            .stylo_computed_values()
+            .map(|style| style.clone_image_rendering().into())
+            .unwrap_or_default();
         if let Some(destination) = single_tile {
             snapshot.push_fragment(PaintFragment::Image(PaintImage {
                 image,

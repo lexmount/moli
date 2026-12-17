@@ -2,17 +2,14 @@ use std::sync::Arc;
 
 use crate::{
     LayoutImageContent, LayoutRect, LayoutTransform2D, PaintColor, PaintFragment, PaintImage,
-    PaintImageSampling, PaintSnapshot, PaintSvgImage, PaintViewport,
+    PaintSnapshot, PaintSvgImage, PaintViewport,
     svg::{
         SvgEmbeddedContent, SvgSceneNode, SvgUsedLength, SvgViewport, resolve_svg_geometry_length,
         resolve_svg_transform,
     },
 };
 use moli_svg::{SvgAttributeState, SvgPropertyId, SvgValue, SvgViewBox};
-use style::{
-    computed_values::{image_rendering, visibility},
-    properties::ComputedValues,
-};
+use style::{computed_values::visibility, properties::ComputedValues};
 
 use super::SvgLayoutSource;
 
@@ -84,12 +81,7 @@ pub(super) fn svg_image_node<S: SvgLayoutSource>(
             LayoutImageContent::SvgScene(scene) => Some(scene),
             LayoutImageContent::Raster(pixels) => {
                 let image = snapshot.add_image(pixels);
-                let sampling = match style.clone_image_rendering() {
-                    image_rendering::T::CrispEdges | image_rendering::T::Pixelated => {
-                        PaintImageSampling::Nearest
-                    }
-                    _ => PaintImageSampling::Linear,
-                };
+                let sampling = style.clone_image_rendering().into();
                 snapshot.push_fragment(PaintFragment::Image(PaintImage {
                     image,
                     destination,

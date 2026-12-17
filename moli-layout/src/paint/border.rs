@@ -5,14 +5,14 @@ use style::values::{
         Length, NonNegativeLengthOrNumber, NumberOrPercentage, border::BorderImageSideWidth,
     },
     generics::{image::GenericImage, length::GenericLengthOrNumber, rect::Rect},
-    specified::{border::BorderImageRepeatKeyword as Repeat, image::ImageRendering},
+    specified::border::BorderImageRepeatKeyword as Repeat,
 };
 
 use super::{PaintSpace, background::css_image_concrete_object_size};
 use crate::{
     LayoutBox, LayoutCssImageState, LayoutImageContent, LayoutRect, LayoutSize, PaintCornerRadii,
-    PaintEdgeSizes, PaintFragment, PaintImageSampling, PaintSnapshot, PaintTileAxis, PaintTileGrid,
-    PaintTileSource, PaintTiles, ResolvedLayoutStyle,
+    PaintEdgeSizes, PaintFragment, PaintSnapshot, PaintTileAxis, PaintTileGrid, PaintTileSource,
+    PaintTiles, ResolvedLayoutStyle,
     gradient::project_gradient,
     source::{CssImageLookup, css_image_url},
 };
@@ -176,12 +176,7 @@ where
                     return false;
                 };
                 if let LayoutImageContent::Raster(pixels) = &resource.content {
-                    let sampling = match computed.clone_image_rendering() {
-                        ImageRendering::Auto => PaintImageSampling::Linear,
-                        ImageRendering::CrispEdges | ImageRendering::Pixelated => {
-                            PaintImageSampling::Nearest
-                        }
-                    };
+                    let sampling = computed.clone_image_rendering().into();
                     let image = snapshot.add_image(pixels.clone());
                     (
                         PaintTileSource::Image(image, sampling),

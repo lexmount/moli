@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn image_rendering_keywords_survive_typed_om_and_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://image-rendering.test/",
+        "<!doctype html><div><img></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const property = 'image-rendering';
+                const parent = document.querySelector('div');
+                const image = document.querySelector('img');
+                const declared = parent.attributeStyleMap;
+                const inherited = image.computedStyleMap();
+                for (const keyword of ['smooth', 'high-quality']) {
+                    if (!CSS.supports(property, keyword)) return 'unsupported ' + keyword;
+                    declared.set(property, new CSSKeywordValue(keyword));
+                    for (const value of [CSSStyleValue.parse(property, keyword),
+                                         declared.get(property), inherited.get(property)]) {
+                        if (!(value instanceof CSSKeywordValue) || value.value !== keyword)
+                            return 'keyword ' + keyword;
+                    }
+                    parent.style.imageRendering = keyword + ' crisp-edges';
+                    if (parent.style.imageRendering !== keyword ||
+                        getComputedStyle(image).imageRendering !== keyword)
+                        return 'serialization ' + keyword;
+                }
+                return 'ok';
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn scroll_snap_type_style_maps_retain_explicit_strictness() {
     let mut vm = new_parsed_test_vm(
         "https://scroll-snap-type.test/",
