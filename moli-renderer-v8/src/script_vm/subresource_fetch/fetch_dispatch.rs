@@ -1073,18 +1073,23 @@ impl ScriptVm {
                             crate::context_bootstrap::finish_font_face_url_load(scope, face, bytes);
                         }
                         PendingSubresourceContinuation::SvgUse { load, timing, .. } => {
-                            let body_size = parkable_image.as_ref().map_or_else(
-                                || observable_response.body_bytes().len(),
-                                |encoded| encoded.payload.len(),
-                            );
-                            let entry = timing.completed(
-                                &pending.info.url,
-                                &response_head,
-                                body_size,
-                                &metadata,
-                                response_filter.as_ref(),
-                            );
-                            crate::context_bootstrap::record_resource_performance_entry(scope, entry);
+                            if !consumed_preload {
+                                if let Some(native) = pending.load.response_timing() {
+                                    timing.observe_native_timing(native);
+                                }
+                                let body_size = parkable_image.as_ref().map_or_else(
+                                    || observable_response.body_bytes().len(),
+                                    |encoded| encoded.payload.len(),
+                                );
+                                let entry = timing.completed(
+                                    &pending.info.url,
+                                    &response_head,
+                                    body_size,
+                                    &metadata,
+                                    response_filter.as_ref(),
+                                );
+                                crate::context_bootstrap::record_resource_performance_entry(scope, entry);
+                            }
                             let svg = (200..300).contains(&response_status)
                                 && metadata.response_type.is_readable()
                                 && pending.request_origin.same_origin_url(&observable_response.final_url)
