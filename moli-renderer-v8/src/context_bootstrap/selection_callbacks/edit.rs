@@ -1,4 +1,9 @@
 use super::*;
+use crate::context_bootstrap::range::{native_range_boundary_handles, set_range_boundary};
+use crate::document_runtime::DomHandle;
+use crate::util::{
+    utf16_next_scalar_boundary, utf16_previous_scalar_boundary, utf16_scalar_boundary_at_or_after,
+};
 use crate::webidl;
 
 #[derive(webidl::WebIdlArgs)]
@@ -23,25 +28,70 @@ pub(in crate::context_bootstrap) fn selection_delete_from_document_callback<'s>(
     if range_is_collapsed(scope, range) {
         return;
     }
-    if range_delete_contents(scope, range).is_none() {
-        return;
+    let _ = delete_selection_range(scope, args.this(), range);
+}
+
+/// Read the live native range after beforeinput. Page code may have moved
+/// the selection or replaced the public Selection and Range methods.
+pub(crate) fn delete_editing_host_selection<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    editing_host: DomHandle,
+    backward: bool,
+) -> Option<()> {
+    let window = scope.get_current_context().global(scope);
+    let selection = selection_value_for_window(scope, window)?;
+    let range = selection_range(scope, selection)?;
+    let bounds = native_range_boundary_handles(scope, range)?;
+    let host = unsafe { &*context_host_ptr_from_global_bridge(scope)? };
+    let dom = host.dom_host().dom();
+    if dom.contenteditable_editing_host(bounds.start.container) != Some(editing_host)
+        || dom.contenteditable_editing_host(bounds.end.container) != Some(editing_host)
+    {
+        return None;
     }
-    let Some(container) = range_boundary_container_object(scope, range, RangeBoundarySide::Start)
-    else {
-        return;
+    if bounds.start.container != bounds.end.container || bounds.start.offset != bounds.end.offset {
+        return delete_selection_range(scope, selection, range);
+    }
+
+    // At a caret delete one scalar, without exposing an expanded selection.
+    dom.node(bounds.start.container)?.as_text()?;
+    let units = host.character_data_utf16_units(bounds.start.container)?;
+    let caret = utf16_scalar_boundary_at_or_after(&units, bounds.start.offset as usize);
+    let (start, end) = if backward {
+        (utf16_previous_scalar_boundary(&units, caret), caret)
+    } else {
+        (caret, utf16_next_scalar_boundary(&units, caret))
     };
+    if start == end {
+        return None;
+    }
+    let node = range_boundary_container_object(scope, range, RangeBoundarySide::Start)?;
+    let document = selection_owner_document(scope, selection)?;
+    let deletion = new_range_for_document(scope, document)?;
+    set_range_boundary(
+        scope,
+        deletion,
+        RangeBoundarySide::Start,
+        node,
+        start as u32,
+    );
+    set_range_boundary(scope, deletion, RangeBoundarySide::End, node, end as u32);
+    delete_selection_range(scope, selection, deletion)
+}
+
+fn delete_selection_range<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    selection: v8::Local<'s, v8::Object>,
+    range: v8::Local<'s, v8::Object>,
+) -> Option<()> {
+    range_delete_contents(scope, range)?;
+    let container = range_boundary_container_object(scope, range, RangeBoundarySide::Start)?;
     let offset = range_boundary_offset(scope, range, RangeBoundarySide::Start) as u32;
     selection_store(
-        scope,
-        args.this(),
-        range,
-        container,
-        offset,
-        container,
-        offset,
-        "none",
+        scope, selection, range, container, offset, container, offset, "none",
     );
     selection_dispatch_change(scope);
+    Some(())
 }
 
 pub(in crate::context_bootstrap) fn selection_modify_callback<'s>(
