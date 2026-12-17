@@ -100,10 +100,7 @@ fn input_type_setter_on_object<'s>(
         let was_selectable =
             previous_type.is_some_and(InputType::supports_variable_length_selection);
         let is_selectable = canonical.supports_variable_length_selection();
-        if sanitized.is_empty() && canonical.is_checkable() {
-            let runtime = unsafe { &mut *runtime_ptr };
-            let _ = runtime.set_input_value_with_dirty(handle, "", false);
-        } else if sanitized != raw {
+        if sanitized != raw {
             let runtime = unsafe { &mut *runtime_ptr };
             let _ = runtime.set_input_value(handle, &sanitized);
             if !was_selectable && is_selectable {

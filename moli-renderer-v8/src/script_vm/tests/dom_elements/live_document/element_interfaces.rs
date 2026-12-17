@@ -834,3 +834,35 @@ fn meter_progress_content_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn input_type_changes_to_reflecting_modes_publish_the_current_value() {
+    let mut vm = new_storage_html_test_vm("https://input-reflecting-type-transition.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const type of ['checkbox', 'radio', 'hidden', 'button', 'submit', 'reset', 'image']) {
+              for (const property of [false,true]) {
+                const input = document.createElement('input');
+                input.defaultValue = 'seed';
+                input.value = 'edited';
+                const observer = new MutationObserver(()=>{});
+                observer.observe(input, {attributes:true, attributeOldValue:true});
+                if (property) input.type = type;
+                else input.setAttributeNS(null, 'type', type);
+                if (input.value !== 'edited' || input.defaultValue !== 'edited') return type + ' reflect';
+                const records = observer.takeRecords();
+                if (records.map(r=>r.attributeName).join() !== 'type,value' || records[1].oldValue !== 'seed') return type + ' records';
+                input.setAttribute('value', 'next');
+                if (input.value !== 'next') return 'dirty';
+                const empty = document.createElement('input');
+                empty.defaultValue = 'keep';
+                empty.value = '';
+                empty.type = type;
+                if (empty.value !== 'keep' || empty.defaultValue !== 'keep') return type + ' empty';
+              }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

@@ -403,6 +403,24 @@ impl DomHost {
         )
     }
 
+    fn value_before_input_type_change(
+        &self,
+        handle: DomHandle,
+        next: Option<&str>,
+    ) -> Option<String> {
+        use moli_html_input_type::{InputType, InputValueMode};
+        let element = self.node(handle)?.as_element()?;
+        if element.is_html_input()
+            && element.input_type().value_mode() == InputValueMode::Value
+            && InputType::from_attribute_value(next)
+                .value_mode()
+                .reflects_content_attribute()
+        {
+            return Some(element.input_value());
+        }
+        None
+    }
+
     // The lookup determines which attribute changes. Its resolved identity
     // determines the same DOM effects for named and namespace-aware writes.
     fn mutate_attribute(
@@ -415,6 +433,11 @@ impl DomHost {
         apply: impl FnOnce(&mut NativeDom) -> bool,
     ) -> DomAttributeMutationOutcome {
         let content_name = namespace.is_none().then_some(local_name);
+        let value_to_reflect = if content_name == Some("type") {
+            self.value_before_input_type_change(handle, value)
+        } else {
+            None
+        };
         let checked_radio_owner =
             if content_name == Some("form") && (value.is_some() || prior_value.is_some()) {
                 let owner = self.checked_radio_form_owner_snapshot(handle);
@@ -497,6 +520,21 @@ impl DomHost {
                     &prior_name,
                     &prior_assigned_nodes,
                 );
+            }
+            if let Some(current) = value_to_reflect {
+                // In default and default/on modes a nonempty current value
+                // becomes the content attribute. An empty edit leaves it alone.
+                if !current.is_empty() {
+                    effects.merge(
+                        self.set_attribute_ns_effects(
+                            handle, None, None, "value", "value", &current,
+                        ),
+                    );
+                }
+                let reflected = self
+                    .get_attribute_ns(handle, None, "value")
+                    .unwrap_or_default();
+                let _ = self.set_input_value_with_dirty(handle, &reflected, false);
             }
             self.finish_focus_mutation(focus_before, &mut effects);
             effects
