@@ -364,6 +364,21 @@ pub(super) enum LivePageNavigationFailureRecipient {
 }
 
 impl LivePagePendingNavigationCompletion {
+    pub(super) fn can_load_in_background(&self) -> bool {
+        match self {
+            // Adopting a popup can start a navigation before its initial
+            // Page has been returned to the desktop host.
+            Self::Background
+            | Self::CompletePageCreation { .. }
+            | Self::PublishedPageCreation { .. } => true,
+            #[cfg(feature = "molio")]
+            Self::ReplyWithSnapshot { reply, .. } => {
+                matches!(**reply, RendererPageReply::ViewportNavigation(_))
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn continues_committed_document_parser_prefix(&self) -> bool {
         matches!(self, Self::PublishedPageCreation { .. })
     }

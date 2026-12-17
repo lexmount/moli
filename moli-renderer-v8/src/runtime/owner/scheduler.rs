@@ -334,8 +334,8 @@ impl RendererOwnerHandle {
                 token,
                 pending_call,
             } => {
-                if let Some(turn) = take_parked_runtime_evaluate(parked_turns, token, pending_call)
-                {
+                let condition = RenderRuntimeParkCondition::RuntimeEvaluate { pending_call };
+                if let Some(turn) = take_matching_parked_turn(parked_turns, token, condition) {
                     self.enqueue_parked_turn(turn, pending_turns);
                 }
             }
@@ -424,15 +424,11 @@ impl RendererOwnerHandle {
                 });
             }
             RendererOwnerWake::BackgroundLocationNavigationReady { token, handoff } => {
-                pending_turns.push_back(RenderRuntimePendingTurn {
-                    reply_tx: None,
-                    turn: RenderRuntimeTurn::CompleteBackgroundLocationNavigation {
-                        token,
-                        handoff,
-                    },
-                    allow_command_overtake: true,
-                    command_admission_output_predecessor: None,
-                });
+                let condition =
+                    RenderRuntimeParkCondition::BackgroundLocationNavigation { handoff };
+                if let Some(turn) = take_matching_parked_turn(parked_turns, token, condition) {
+                    self.enqueue_parked_turn(turn, pending_turns);
+                }
             }
             RendererOwnerWake::ReplacementDocumentViewSettled {
                 token,

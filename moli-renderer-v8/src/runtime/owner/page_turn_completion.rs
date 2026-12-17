@@ -136,8 +136,10 @@ impl RendererOwnerHandle {
             | RenderRuntimeTurn::WaitLivePageSubresourceResponse { .. }
             | RenderRuntimeTurn::WaitLivePageChildFrameLifecycle { .. }
             | RenderRuntimeTurn::ClaimLivePageTopLevelNavigationHandoff { .. } => {}
-            RenderRuntimeTurn::CompleteBackgroundLocationNavigation { .. } => {}
-            RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
+            RenderRuntimeTurn::CompleteBackgroundLocationNavigation {
+                token, completion, ..
+            }
+            | RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
                 token,
                 completion,
                 ..

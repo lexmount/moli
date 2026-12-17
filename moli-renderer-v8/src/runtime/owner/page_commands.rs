@@ -1074,7 +1074,7 @@ impl RendererOwnerHandle {
                 )
                 .await;
         }
-        if matches!(completion, LivePagePendingNavigationCompletion::Background)
+        if completion.can_load_in_background()
             && entry
                 .page_vm()
                 .runtime_hooks
@@ -1095,7 +1095,9 @@ impl RendererOwnerHandle {
             .await;
             match request {
                 Ok(Some(request)) => {
-                    // Keep the source Page resident while the transport waits for headers.
+                    // Park only the navigation continuation. The shared owner can
+                    // service input and frames while the transport waits for headers.
+                    let handoff = request.handoff();
                     source.load_background_location_navigation(
                         token,
                         request,
@@ -1103,7 +1105,17 @@ impl RendererOwnerHandle {
                         self.state.page_wake_tx.clone(),
                     );
                     self.restore_live_page_entry(token, source);
-                    return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
+                    return RenderRuntimeDispatchOutcome::ContinueAfterSpecificWake {
+                        turn: Box::new(RenderRuntimeTurn::CompleteBackgroundLocationNavigation {
+                            token,
+                            handoff,
+                            completion,
+                        }),
+                        wake_token: token,
+                        condition: RenderRuntimeParkCondition::BackgroundLocationNavigation {
+                            handoff,
+                        },
+                    };
                 }
                 Ok(None) => entry = source,
                 Err(error) => {
@@ -1132,24 +1144,43 @@ impl RendererOwnerHandle {
         &self,
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
+        completion: LivePagePendingNavigationCompletion,
     ) -> RenderRuntimeDispatchOutcome {
-        let Ok(mut entry) = take_entry_for_command_on_bound_owner_local_store(token) else {
-            return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
+        let mut entry = match take_entry_for_command_on_bound_owner_local_store(token) {
+            Ok(entry) => entry,
+            Err(error) => return Err(error).into(),
         };
         let Some((follow, follow_count)) =
             entry.take_background_location_navigation_response(handoff)
         else {
+            // A newer handoff may already be following its own request. Only
+            // finish the cancelled command, leaving that navigation untouched.
+            #[cfg(feature = "molio")]
+            if let LivePagePendingNavigationCompletion::ReplyWithSnapshot {
+                capture_policy, ..
+            } = completion
+            {
+                return self
+                    .finish_live_page_entry_with_page_state_and_continuation(
+                        token,
+                        entry,
+                        RendererPageReply::ViewportNavigation(false),
+                        None,
+                        None,
+                        capture_policy,
+                    )
+                    .await;
+            }
             self.restore_live_page_entry(token, entry);
+            if let LivePagePendingNavigationCompletion::CompletePageCreation { pending, .. } =
+                completion
+            {
+                return self.finish_pending_page_creation(pending).await;
+            }
             return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
         };
-        self.advance_followed_location_navigation(
-            token,
-            entry,
-            follow,
-            follow_count,
-            LivePagePendingNavigationCompletion::Background,
-        )
-        .await
+        self.advance_followed_location_navigation(token, entry, follow, follow_count, completion)
+            .await
     }
 
     async fn advance_followed_location_navigation(

@@ -395,9 +395,10 @@ enum RenderRuntimeDispatchOutcome {
         turn: Box<RenderRuntimeTurn>,
         wake_token: RendererPageToken,
     },
-    ContinueCommittedDocumentParserAfterPageWake {
+    ContinueAfterSpecificWake {
         turn: Box<RenderRuntimeTurn>,
         wake_token: RendererPageToken,
+        condition: RenderRuntimeParkCondition,
     },
 }
 
@@ -610,15 +611,14 @@ impl RenderRuntimeParkedTurn {
     }
 }
 
-fn take_parked_runtime_evaluate(
+fn take_matching_parked_turn(
     parked_turns: &mut VecDeque<RenderRuntimeParkedTurn>,
     token: RendererPageToken,
-    pending_call: PendingRuntimeEvaluateCall,
+    condition: RenderRuntimeParkCondition,
 ) -> Option<RenderRuntimeParkedTurn> {
-    let index = parked_turns.iter().position(|turn| {
-        turn.wake_token == token
-            && turn.condition == (RenderRuntimeParkCondition::RuntimeEvaluate { pending_call })
-    })?;
+    let index = parked_turns
+        .iter()
+        .position(|turn| turn.wake_token == token && turn.condition == condition)?;
     parked_turns.remove(index)
 }
 
@@ -627,6 +627,9 @@ enum RenderRuntimeParkCondition {
     PageActivity,
     RuntimeEvaluate {
         pending_call: PendingRuntimeEvaluateCall,
+    },
+    BackgroundLocationNavigation {
+        handoff: RendererTopLevelNavigationHandoff,
     },
     CommittedDocumentParserContinuation {
         parser_unblocked: bool,
@@ -871,6 +874,7 @@ enum RenderRuntimeTurn {
     CompleteBackgroundLocationNavigation {
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
+        completion: LivePagePendingNavigationCompletion,
     },
     FollowLivePagePendingLocationNavigation {
         token: RendererPageToken,
@@ -904,6 +908,11 @@ impl RenderRuntimeTurn {
         // An admitted browser policy update must finish even after its command
         // observer has gone away. The exact Page residence still gates dispatch.
         match self {
+            // A published Page owns the fetch even if its command observer
+            // goes away. An unpublished popup still belongs to its creator.
+            Self::CompleteBackgroundLocationNavigation { completion, .. } => {
+                completion.retires_page_on_navigation_failure()
+            }
             #[cfg(feature = "devtools")]
             Self::RunDevToolsMainCommand { first_dispatch, .. } => {
                 !first_dispatch.is_target_owned()
@@ -1536,13 +1545,13 @@ mod tests {
 
         assert!(!condition.admits_page_activity());
         assert_eq!(
-            take_parked_runtime_evaluate(&mut parked, token, expected)
+            take_matching_parked_turn(&mut parked, token, condition)
                 .unwrap()
                 .condition,
             condition
         );
         assert_eq!(parked.len(), 4);
-        assert!(take_parked_runtime_evaluate(&mut parked, token, expected).is_none());
+        assert!(take_matching_parked_turn(&mut parked, token, condition).is_none());
     }
 
     #[test]

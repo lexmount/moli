@@ -90,26 +90,6 @@ fn endpoint(profile: &tempfile::TempDir) -> Result<(u16, String)> {
     Ok((port.parse()?, format!("ws://127.0.0.1:{port}{path}")))
 }
 
-async fn wait_for_color(tab: &TabConnection, expected: [u8; 4]) -> Result<()> {
-    let mut frames = tab.viewport.subscribe();
-    // CSS (12, 10) at the 2x scale configured by show_tab.
-    let index = 4 * (20 * 80 + 24);
-    let sample = || {
-        tab.viewport
-            .read(|frame| frame.pixels.map(|pixels| pixels[index..index + 4].to_vec()))
-            .flatten()
-    };
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while sample().as_deref() != Some(&expected) {
-            frames.changed().await?;
-        }
-        Ok::<_, watch::error::RecvError>(())
-    })
-    .await
-    .with_context(|| format!("expected {expected:?}, saw {:?}", sample()))??;
-    Ok(())
-}
-
 #[tokio::test]
 async fn devtools_reload_keeps_the_displayed_viewport_for_scripts_and_pointer_input() -> Result<()>
 {
