@@ -1648,3 +1648,33 @@ async fn captured_cross_origin_content_window_keeps_safe_surface_during_realm_ga
     let requests = server.await.expect("realm-gap child server should finish");
     assert_eq!(requests.len(), 1);
 }
+
+#[test]
+fn storage_event_getters_track_reinitialization_and_nullable_defaults() {
+    let mut vm = new_storage_html_test_vm("https://storage-event-live-attributes.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const event = new StorageEvent('before', {key: 'k', oldValue: 'prev', newValue: 'next', url: 'old'});
+            const proto = StorageEvent.prototype;
+            const fields = ['key', 'oldValue', 'newValue', 'url', 'storageArea'];
+            const getters = [];
+            for (const name of fields) {
+                const desc = Object.getOwnPropertyDescriptor(proto, name);
+                if (!desc || !desc.configurable || !desc.enumerable || desc.set || Object.hasOwn(event, name)) {
+                    return name + ' descriptor';
+                }
+                try { desc.get.call(new Event('x')); return name + ' invalid getter accepted'; }
+                catch (e) { if (!(e instanceof TypeError)) return e.name; }
+                getters.push(desc.get);
+            }
+            const check = values => getters.every((get, i) => get.call(event) === values[i]);
+            if (!check(['k', 'prev', 'next', 'old', null])) return 'initial snapshot';
+            event.initStorageEvent('after', false, false, 'a', null, '\ud800', 'now');
+            if (!check(['a', null, '\ud800', 'now', null])) return 'legacy initializer';
+            event.initStorageEvent('reset');
+            if (!check([null, null, null, '', null])) return 'reset';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
