@@ -99,6 +99,8 @@ struct XmlSerializerTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable, receiver = super::canvas::is_canvas_context_receiver)]
 struct CanvasRenderingContext2dTemplateDeclaration {
+    #[webapi(accessor_property, getter = super::canvas::canvas_context_owner_getter)]
+    canvas: (),
     #[webapi(
         method = "getContextAttributes",
         length = 0,
