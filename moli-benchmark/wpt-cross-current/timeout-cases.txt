@@ -81,7 +81,6 @@ html/editing/the-hidden-attribute/beforematch-element-removal-001.html
 html/editing/the-hidden-attribute/beforematch-element-removal-002.html
 html/editing/the-hidden-attribute/hidden-until-found-and-details.html
 html/interaction/focus/the-autofocus-attribute/document-with-fragment-valid.html
-html/semantics/embedded-content/the-embed-element/embed-change-src.html
 html/semantics/embedded-content/the-iframe-element/change_parentage.html
 html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_01.html
 html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_02.html

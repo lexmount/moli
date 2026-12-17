@@ -7518,6 +7518,7 @@ html/semantics/embedded-content/the-area-element/area-processing.html
 html/semantics/embedded-content/the-area-element/area-shape.html
 html/semantics/embedded-content/the-area-element/area-stringifier.html
 html/semantics/embedded-content/the-embed-element/document-getters-return-null-for-cross-origin.html
+html/semantics/embedded-content/the-embed-element/embed-change-src.html
 html/semantics/embedded-content/the-embed-element/embed-dimension.html
 html/semantics/embedded-content/the-embed-element/embed-document-under-content-visibility-focus.html
 html/semantics/embedded-content/the-embed-element/embed-document-under-content-visibility-gbcr.html
