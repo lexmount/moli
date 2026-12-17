@@ -17,10 +17,12 @@ impl crate::conn::TargetRuntimeSlot {
         &self,
         navigation_engine: Option<&moli_core::runtime::NavigationEngine>,
         update: moli_core::page::RendererPageRequestPolicyUpdate,
-        loaded: impl FnOnce(&moli_core::page::Page) -> Result<moli_core::page::PendingPageCommand>,
     ) -> Result<Option<moli_core::page::PendingPageCommand>> {
         let Some(source) = self.page_slot().prepared_document_policy_page() else {
-            return self.loaded_page().map(loaded).transpose();
+            return self
+                .loaded_page()
+                .map(|page| page.start_request_policy_update(update))
+                .transpose();
         };
         navigation_engine
             .ok_or(crate::conn::NoDocumentLoaded)?
@@ -41,14 +43,13 @@ impl BrowserContext {
         &self,
         target_id: &str,
         update: moli_core::page::RendererPageRequestPolicyUpdate,
-        loaded: impl FnOnce(&moli_core::page::Page) -> Result<moli_core::page::PendingPageCommand>,
     ) -> Result<Option<moli_core::page::PendingPageCommand>> {
         let target = self
             .page_target(target_id)
             .ok_or(crate::conn::NoDocumentLoaded)?;
         target
             .runtime_slot()
-            .start_page_policy_update(target.navigation_engine(), update, loaded)
+            .start_page_policy_update(target.navigation_engine(), update)
     }
 
     pub(crate) fn take_page_target_for_close(&mut self, target_id: &str) -> Option<PageTargetHost> {

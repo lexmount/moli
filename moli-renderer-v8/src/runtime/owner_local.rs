@@ -230,16 +230,33 @@ pub enum RendererPageRequestPolicyUpdate {
         classes: crate::SubresourceInterceptionClasses,
     },
     BlockedUrls(Vec<String>),
+    Network {
+        extra_http_headers: moli_fetch::RequestHeaders,
+        bypass_service_worker: bool,
+        cache_disabled: bool,
+        blocked_url_patterns: Vec<String>,
+    },
 }
 
 impl RendererPageRequestPolicyUpdate {
-    pub(super) fn into_command(self) -> RendererPageCommand {
+    pub fn into_command(self) -> RendererPageCommand {
         match self {
             #[cfg(feature = "devtools")]
             Self::FetchInterception { classes } => RendererPageCommand::DevTools(
                 RendererDevToolsPageCommand::SetFetchSubresourceInterception { classes },
             ),
             Self::BlockedUrls(patterns) => RendererPageCommand::SetBlockedUrlPatterns(patterns),
+            Self::Network {
+                extra_http_headers,
+                bypass_service_worker,
+                cache_disabled,
+                blocked_url_patterns,
+            } => RendererPageCommand::SetNetworkRequestPolicy {
+                extra_http_headers,
+                bypass_service_worker,
+                cache_disabled,
+                blocked_url_patterns,
+            },
         }
     }
 }
