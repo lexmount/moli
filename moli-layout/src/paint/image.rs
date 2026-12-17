@@ -22,6 +22,18 @@ use crate::{
     PaintImageSampling, PaintSnapshot, PaintSvgImage, projection::PaintProjection,
 };
 
+impl From<ImageRendering> for PaintImageSampling {
+    fn from(rendering: ImageRendering) -> Self {
+        match rendering {
+            // The raster backend has a single smoothing filter.
+            ImageRendering::Auto | ImageRendering::Smooth | ImageRendering::HighQuality => {
+                Self::Linear
+            }
+            ImageRendering::CrispEdges | ImageRendering::Pixelated => Self::Nearest,
+        }
+    }
+}
+
 pub(super) fn project_replaced_image<N>(
     projection: &PaintProjection<'_, N>,
     id: LayoutBoxId,
@@ -113,12 +125,9 @@ pub(super) fn project_replaced_image<N>(
         painted.width,
         painted.height,
     );
-    let sampling = computed.map_or(PaintImageSampling::Linear, |style| {
-        match style.clone_image_rendering() {
-            ImageRendering::Auto => PaintImageSampling::Linear,
-            ImageRendering::CrispEdges | ImageRendering::Pixelated => PaintImageSampling::Nearest,
-        }
-    });
+    let sampling = computed
+        .map(|style| style.clone_image_rendering().into())
+        .unwrap_or_default();
     // A clip identical to the image destination applies edge coverage twice
     // in the raster backend: once while drawing the image quad and once while
     // compositing the clip. That makes an opaque solid image observably
@@ -250,6 +259,17 @@ fn scale_to_ratio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_rendering_selects_the_raster_filter() {
+        use ImageRendering::{Auto, CrispEdges, HighQuality, Pixelated, Smooth};
+        for value in [Auto, Smooth, HighQuality] {
+            assert_eq!(PaintImageSampling::from(value), PaintImageSampling::Linear);
+        }
+        for value in [CrispEdges, Pixelated] {
+            assert_eq!(PaintImageSampling::from(value), PaintImageSampling::Nearest);
+        }
+    }
 
     #[test]
     fn object_fit_preserves_the_blitz_contain_and_cover_contract() {
