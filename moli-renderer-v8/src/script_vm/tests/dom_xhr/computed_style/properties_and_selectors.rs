@@ -1728,6 +1728,45 @@ fn computed_style_resolves_system_color_properties() {
 }
 
 #[test]
+fn dynamic_range_limit_preserves_specified_mixes_and_inherits_normalized_values() {
+    let mut vm = new_parsed_test_vm(
+        "https://dynamic-range-limit.test/",
+        r#"<!doctype html><div id="parent"><span id="child"></span></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.getElementById('parent');
+  const child = document.getElementById('child');
+  const computed = getComputedStyle(child);
+  const initial = computed.dynamicRangeLimit;
+  const mix = 'dynamic-range-limit-mix(dynamic-range-limit-mix(standard 10%, no-limit 30%) 20%, standard 80%)';
+  parent.style.dynamicRangeLimit = mix;
+  const inherited = computed.dynamicRangeLimit;
+  child.style.dynamicRangeLimit = 'dynamic-range-limit-mix(constrained 1%)';
+  const single = computed.dynamicRangeLimit;
+  child.style.removeProperty('dynamic-range-limit');
+  parent.style.dynamicRangeLimit = 'dynamic-range-limit-mix(constrained 0%, standard 0%)';
+  return [
+    initial,
+    parent.style.getPropertyValue('dynamic-range-limit') === mix,
+    inherited,
+    single,
+    computed.getPropertyValue('dynamic-range-limit')
+  ].join('|');
+})()
+"#,
+        )
+        .expect("dynamic-range-limit should update through a live computed style");
+    let normalized = "dynamic-range-limit-mix(standard 85%, no-limit 15%)";
+    assert_eq!(
+        result,
+        format!("no-limit|true|{normalized}|constrained|{normalized}")
+    );
+}
+
+#[test]
 fn meta_color_scheme_controls_used_system_colors_without_changing_computed_property() {
     let mut vm = new_parsed_test_vm(
         "https://meta-color-scheme.test/",
