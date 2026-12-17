@@ -13,9 +13,8 @@ use moli_canvas::{
 };
 use moli_webapi_declare::WebApiObject;
 
-use moli_webapi::canvas_context_values::CANVAS_BACKING_STORE_SLOT;
+use moli_webapi::canvas_context_values::{CANVAS_BACKING_STORE_SLOT, CANVAS_OWNER_SLOT};
 const CANVAS_ORIGIN_CLEAN_SLOT: &str = "__moliCanvasOriginClean";
-const CANVAS_OWNER_SLOT: &str = "__moliCanvasOwner";
 const CANVAS_HAS_CONTEXT_SLOT: &str = "__moliCanvasHasContext";
 const CANVAS_2D_CONTEXT_SLOT: &str = "__moliCanvas2DContext";
 

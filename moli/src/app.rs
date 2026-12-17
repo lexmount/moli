@@ -104,6 +104,7 @@ async fn run_cli_with_transport<W: Write>(
     stdout: &mut W,
     transport: ServeTransport,
 ) -> Result<()> {
+    install_webgl_profile(config.webgl_profile.take())?;
     match cli.command {
         Commands::Fetch(mut args) => {
             reject_conflicting_stdin_sources(&args)?;
@@ -370,6 +371,24 @@ async fn run_cli_with_transport<W: Write>(
     }
 
     Ok(())
+}
+
+/// WebGL identity is process-wide (every page and worker realm reads it), so
+/// it is fixed before the browser starts. Re-running with the same profile in
+/// one process is fine; a different one cannot take effect and is an error.
+fn install_webgl_profile(profile: Option<moli_webapi::webgl::WebGlProfile>) -> Result<()> {
+    let Some(profile) = profile else {
+        return Ok(());
+    };
+    match profile.install() {
+        Ok(()) => Ok(()),
+        Err(rejected) if *rejected == *moli_webapi::webgl::WebGlProfile::active() => Ok(()),
+        Err(rejected) => Err(anyhow!(
+            "WebGL profile `{}` cannot replace the already installed `{}` in this process",
+            rejected.name,
+            moli_webapi::webgl::WebGlProfile::active().name
+        )),
+    }
 }
 
 fn reject_conflicting_stdin_sources(args: &FetchArgs) -> Result<()> {

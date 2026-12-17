@@ -11,6 +11,8 @@ use moli_webidl as webidl;
 use std::str::FromStr;
 
 pub const CANVAS_BACKING_STORE_SLOT: &str = "__moliCanvasBackingStore";
+/// Private slot on a rendering context holding its canvas / OffscreenCanvas.
+pub const CANVAS_OWNER_SLOT: &str = "__moliCanvasOwner";
 pub const OFFSCREEN_CANVAS_WIDTH_SLOT: &str = "__moliOffscreenCanvasWidth";
 pub const OFFSCREEN_CANVAS_HEIGHT_SLOT: &str = "__moliOffscreenCanvasHeight";
 pub const CANVAS_CONTEXT_FONT_SLOT: &str = "__moliCanvasContextFont";
@@ -199,6 +201,15 @@ impl CanvasContextKind {
         Self::from_str(value).ok()
     }
 
+    /// `HTMLCanvasElement.getContext` also accepts Chrome's legacy
+    /// `experimental-webgl` alias; OffscreenCanvas and `experimental-webgl2` do not.
+    pub fn parse_html_canvas(value: &str) -> Option<Self> {
+        match value {
+            "experimental-webgl" => Some(Self::WebGl),
+            value => Self::parse(value),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         self.into()
     }
@@ -223,6 +234,15 @@ mod canvas_context_kind_tests {
             Some(CanvasContextKind::WebGl2)
         );
         assert_eq!(CanvasContextKind::parse("WebGL"), None);
+        assert_eq!(CanvasContextKind::parse("experimental-webgl"), None);
+        assert_eq!(
+            CanvasContextKind::parse_html_canvas("experimental-webgl"),
+            Some(CanvasContextKind::WebGl)
+        );
+        assert_eq!(
+            CanvasContextKind::parse_html_canvas("experimental-webgl2"),
+            None
+        );
         assert_eq!(CanvasContextKind::parse("bitmaprenderer"), None);
     }
 }

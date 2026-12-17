@@ -1,3 +1,4 @@
+use crate::canvas_context_values::CANVAS_OWNER_SLOT;
 use crate::interfaces as web_api_interfaces;
 use crate::webgl_values as interfaces;
 use moli_v8_util::{
@@ -7,49 +8,16 @@ use moli_v8_util::{
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
 
+mod extension_shapes;
+mod extensions;
+mod profile;
 mod texture_upload;
 
-const WEBGL_SUPPORTED_EXTENSIONS: &[&str] = &[
-    "ANGLE_instanced_arrays",
-    "EXT_blend_minmax",
-    "EXT_clip_control",
-    "EXT_color_buffer_half_float",
-    "EXT_depth_clamp",
-    "EXT_disjoint_timer_query",
-    "EXT_float_blend",
-    "EXT_frag_depth",
-    "EXT_polygon_offset_clamp",
-    "EXT_shader_texture_lod",
-    "EXT_texture_compression_bptc",
-    "EXT_texture_compression_rgtc",
-    "EXT_texture_filter_anisotropic",
-    "EXT_texture_mirror_clamp_to_edge",
-    "EXT_sRGB",
-    "KHR_parallel_shader_compile",
-    "OES_element_index_uint",
-    "OES_fbo_render_mipmap",
-    "OES_standard_derivatives",
-    "OES_texture_float",
-    "OES_texture_float_linear",
-    "OES_texture_half_float",
-    "OES_texture_half_float_linear",
-    "OES_vertex_array_object",
-    "WEBGL_blend_func_extended",
-    "WEBGL_color_buffer_float",
-    "WEBGL_compressed_texture_astc",
-    "WEBGL_compressed_texture_etc",
-    "WEBGL_compressed_texture_etc1",
-    "WEBGL_compressed_texture_pvrtc",
-    "WEBGL_compressed_texture_s3tc",
-    "WEBGL_compressed_texture_s3tc_srgb",
-    "WEBGL_debug_renderer_info",
-    "WEBGL_debug_shaders",
-    "WEBGL_depth_texture",
-    "WEBGL_draw_buffers",
-    "WEBGL_lose_context",
-    "WEBGL_multi_draw",
-    "WEBGL_polygon_mode",
-];
+pub use profile::{
+    BUILTIN_PROFILES, CHROME_MACOS_METAL, CHROME_MACOS_METAL_DEFAULT_RENDERER,
+    CHROME_WINDOWS_D3D11, WebGlContextAttributeDefaults, WebGlPrecision, WebGlProfile,
+    WebGlRendererChoice, WebGlValue,
+};
 
 const WEBGL_VIEWPORT_SLOT: &str = "__moliWebGlViewport";
 const WEBGL_SCISSOR_SLOT: &str = "__moliWebGlScissor";
@@ -67,21 +35,12 @@ const WEBGL_BLEND_COLOR: u32 = 0x8005;
 const WEBGL_INVALID_ENUM: u32 = 0x0500;
 const WEBGL_INVALID_VALUE: u32 = 0x0501;
 const WEBGL_INVALID_OPERATION: u32 = 0x0502;
-const WEBGL_MAX_VIEWPORT_DIMS: [i32; 2] = [8192, 8192];
 const WEBGL2_DRAWING_BUFFER_COLOR_SPACE_SLOT: &str = "__moliWebGl2DrawingBufferColorSpace";
 const WEBGL2_UNPACK_COLOR_SPACE_SLOT: &str = "__moliWebGl2UnpackColorSpace";
 const WEBGL2_COLOR_SPACE_SLOTS: &[&str] = &[
     WEBGL2_DRAWING_BUFFER_COLOR_SPACE_SLOT,
     WEBGL2_UNPACK_COLOR_SPACE_SLOT,
 ];
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, strum::EnumString)]
-enum WebGlExtension {
-    #[strum(serialize = "WEBGL_debug_renderer_info")]
-    DebugRendererInfo,
-    #[strum(serialize = "WEBGL_lose_context")]
-    LoseContext,
-}
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "WebGLRenderingContext.getExtension")]
@@ -349,20 +308,6 @@ struct WebGlContextStateDeclaration {
 }
 
 #[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "WebGL2RenderingContext.getExtension")]
-struct WebGl2GetExtensionArgs {
-    #[webidl(required)]
-    name: String,
-}
-
-#[derive(webidl::WebIdlArgs)]
-#[webidl(prefix = "WebGL2RenderingContext.getParameter")]
-struct WebGl2GetParameterArgs {
-    #[webidl(required)]
-    pname: u32,
-}
-
-#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "WebGL2RenderingContext.getInternalformatParameter")]
 struct WebGl2GetInternalformatParameterArgs {
     #[webidl(required)]
@@ -520,6 +465,12 @@ pub const WEBGL_CONSTANTS: &[(&str, u32)] = &[
     ("ALPHA_BITS", 0x0D55),
     ("DEPTH_BITS", 0x0D56),
     ("STENCIL_BITS", 0x0D57),
+    ("SUBPIXEL_BITS", 0x0D50),
+    ("SAMPLE_BUFFERS", 0x80A8),
+    ("SAMPLES", 0x80A9),
+    ("IMPLEMENTATION_COLOR_READ_TYPE", 0x8B9A),
+    ("IMPLEMENTATION_COLOR_READ_FORMAT", 0x8B9B),
+    ("COMPRESSED_TEXTURE_FORMATS", 0x86A3),
     ("MAX_TEXTURE_SIZE", 0x0D33),
     ("MAX_VIEWPORT_DIMS", 0x0D3A),
     ("VENDOR", 0x1F00),
@@ -548,8 +499,6 @@ pub const WEBGL2_CONSTANTS: &[(&str, u32)] = &[
     ("TEXTURE_2D_ARRAY", 0x8C1A),
     ("MIN", 0x8007),
     ("MAX", 0x8008),
-    ("IMPLEMENTATION_COLOR_READ_TYPE", 0x8B9A),
-    ("IMPLEMENTATION_COLOR_READ_FORMAT", 0x8B9B),
     ("MAX_3D_TEXTURE_SIZE", 0x8073),
     ("MAX_ELEMENTS_VERTICES", 0x80E8),
     ("MAX_ELEMENTS_INDICES", 0x80E9),
@@ -579,9 +528,7 @@ pub const WEBGL2_CONSTANTS: &[(&str, u32)] = &[
     ("MAX_SERVER_WAIT_TIMEOUT", 0x9111),
     ("MAX_ELEMENT_INDEX", 0x8D6B),
     ("MAX_CLIENT_WAIT_TIMEOUT_WEBGL", 0x9247),
-    ("COMPRESSED_TEXTURE_FORMATS", 0x86A3),
     ("RENDERBUFFER", 0x8D41),
-    ("SAMPLES", 0x80A9),
     ("FRAMEBUFFER", 0x8D40),
     ("COLOR_ATTACHMENT0", 0x8CE0),
     ("FRAMEBUFFER_COMPLETE", 0x8CD5),
@@ -609,12 +556,6 @@ pub const WEBGL2_CONSTANTS: &[(&str, u32)] = &[
     ("R11F_G11F_B10F", 0x8C3A),
 ];
 
-const WEBGL2_SUPPORTED_EXTENSIONS: &[&str] = &[
-    "EXT_color_buffer_float",
-    "EXT_color_buffer_half_float",
-    "WEBGL_lose_context",
-];
-
 fn webgl_array_value<'s, T>(
     scope: &mut v8::PinScope<'s, '_>,
     values: &[T],
@@ -630,172 +571,132 @@ pub fn webgl_get_supported_extensions_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if is_webgl2_context(scope, args.this()) {
-        webgl2_get_supported_extensions_callback(scope, args, rv);
-        return;
-    }
-    let value = webgl_array_value(scope, WEBGL_SUPPORTED_EXTENSIONS)
-        .unwrap_or_else(|| v8::Array::new(scope, 0).into());
+    let webgl2 = is_webgl2_context(scope, args.this());
+    let names = WebGlProfile::active().extensions(webgl2);
+    let value = webgl_array_value(scope, names).unwrap_or_else(|| v8::Array::new(scope, 0).into());
     rv.set(value);
 }
 
-pub fn webgl2_get_supported_extensions_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let value = webgl_array_value(scope, WEBGL2_SUPPORTED_EXTENSIONS)
-        .unwrap_or_else(|| v8::Array::new(scope, 0).into());
-    rv.set(value);
-}
-
+/// Advertised names return one cached object per context; anything else is null.
 pub fn webgl_get_extension_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if is_webgl2_context(scope, args.this()) {
-        webgl2_get_extension_callback(scope, args, rv);
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<WebGlGetExtensionArgs>(scope, &args) else {
         rv.set_undefined();
         return;
     };
-    let value = match parsed.name.parse::<WebGlExtension>() {
-        Ok(WebGlExtension::DebugRendererInfo) => build_webgl_debug_renderer_info_object(scope),
-        Ok(WebGlExtension::LoseContext) => build_webgl_lose_context_object(scope),
-        Err(_) => None,
-    }
-    .map(Into::into)
-    .unwrap_or_else(|| v8::null(scope).into());
-    rv.set(value);
-}
-
-pub fn webgl2_get_extension_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(parsed) = webidl::parse_args::<WebGl2GetExtensionArgs>(scope, &args) else {
-        rv.set_undefined();
+    let context = args.this();
+    let webgl2 = is_webgl2_context(scope, context);
+    let Some(&name) = WebGlProfile::active()
+        .extensions(webgl2)
+        .iter()
+        .find(|name| **name == parsed.name)
+    else {
+        rv.set_null();
         return;
     };
-    let value = match parsed.name.as_str() {
-        "WEBGL_lose_context" => build_webgl_lose_context_object(scope),
-        "EXT_color_buffer_float" | "EXT_color_buffer_half_float" => {
-            build_webgl_extension_object(scope, &parsed.name)
-        }
-        _ => None,
+    if let Some(existing) = extensions::enabled_extension(scope, context, name) {
+        rv.set(existing.into());
+        return;
     }
-    .map(Into::into)
-    .unwrap_or_else(|| v8::null(scope).into());
-    rv.set(value);
+    let built = match name {
+        "WEBGL_debug_renderer_info" => build_webgl_debug_renderer_info_object(scope),
+        "WEBGL_lose_context" => build_webgl_lose_context_object(scope),
+        // Profiles may only list names with a shape; `profile_tests` enforces it.
+        _ => extensions::extension_shape(name)
+            .and_then(|shape| extensions::build_stub_extension(scope, shape)),
+    };
+    let Some(extension) = built else {
+        throw_type_error(scope, &format!("Failed to create WebGL extension {name}"));
+        return;
+    };
+    if extensions::remember_enabled_extension(scope, context, name, extension).is_none() {
+        throw_type_error(scope, &format!("Failed to enable WebGL extension {name}"));
+        return;
+    }
+    rv.set(extension.into());
 }
 
-fn build_webgl_extension_object<'s>(
+fn extension_enabled<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
     name: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let object = v8::Object::new(scope);
-    let name = v8_string(scope, name)?;
-    object
-        .define_own_property(
-            scope,
-            v8::Symbol::get_to_string_tag(scope).into(),
-            name.into(),
-            v8::PropertyAttribute::DONT_ENUM | v8::PropertyAttribute::READ_ONLY,
-        )
-        .filter(|defined| *defined)
-        .map(|_| object)
+) -> bool {
+    extensions::enabled_extension(scope, context, name).is_some()
 }
 
+fn webgl_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: WebGlValue,
+) -> v8::Local<'s, v8::Value> {
+    match value {
+        // GLint64 / GLuint limits (e.g. MAX_ELEMENT_INDEX) exceed i32.
+        WebGlValue::Int(value) => v8::Number::new(scope, value as f64).into(),
+        WebGlValue::Float(value) => v8::Number::new(scope, value).into(),
+        WebGlValue::Int32Array(values) => webgl_int32_array(scope, values),
+        WebGlValue::Float32Array(values) => webgl_float32_array(scope, values),
+        WebGlValue::Uint32Array(values) => webgl_uint32_array(scope, values),
+    }
+}
+
+/// Every identity value comes from the active [`WebGlProfile`]; WebGL1 and
+/// WebGL2 differ only in version strings and the WebGL2-only pnames.
 pub fn webgl_get_parameter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if is_webgl2_context(scope, args.this()) {
-        webgl2_get_parameter_callback(scope, args, rv);
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<WebGlGetParameterArgs>(scope, &args) else {
         rv.set_undefined();
         return;
     };
-    if return_webgl_state_parameter(scope, args.this(), parsed.pname, &mut rv) {
+    let context = args.this();
+    if return_webgl_state_parameter(scope, context, parsed.pname, &mut rv) {
         return;
     }
-    match parsed.pname {
-        0x0D3A => rv.set(webgl_int32_array(scope, &WEBGL_MAX_VIEWPORT_DIMS)),
-        0x0D52..=0x0D55 => rv.set(v8::Integer::new(scope, 8).into()),
-        0x0D56 => rv.set(v8::Integer::new(scope, 24).into()),
-        0x0D57 => rv.set(v8::Integer::new(scope, 0).into()),
-        0x0D33 | 0x84E8 | 0x851C => rv.set(v8::Integer::new(scope, 4096).into()),
-        0x8869 => rv.set(v8::Integer::new(scope, 16).into()),
-        0x8872 | 0x8B4C => rv.set(v8::Integer::new(scope, 8).into()),
-        0x8B4D => rv.set(v8::Integer::new(scope, 16).into()),
-        0x8DFB..=0x8DFD => rv.set(v8::Integer::new(scope, 128).into()),
-        0x1F00 | 0x9245 => rv.set(v8::String::empty(scope).into()),
-        0x1F01 | 0x9246 => rv.set(v8::String::empty(scope).into()),
-        0x1F02 => rv.set(v8::String::new(scope, "WebGL 1.0").unwrap().into()),
-        0x8B8C => rv.set(v8::String::new(scope, "WebGL GLSL ES 1.0").unwrap().into()),
-        _ => rv.set(v8::null(scope).into()),
-    }
-}
-
-pub fn webgl2_get_parameter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(parsed) = webidl::parse_args::<WebGl2GetParameterArgs>(scope, &args) else {
-        rv.set_undefined();
-        return;
-    };
-    if return_webgl_state_parameter(scope, args.this(), parsed.pname, &mut rv) {
-        return;
-    }
-    match parsed.pname {
-        0x8B9B => rv.set(v8::Integer::new(scope, 0x1908).into()),
-        0x8B9A => rv.set(v8::Integer::new(scope, 0x1401).into()),
-        0x8073 => rv.set(v8::Integer::new(scope, 2048).into()),
-        0x80E8 | 0x80E9 => rv.set(v8::Integer::new(scope, i32::MAX).into()),
-        0x84FD => rv.set(v8::Integer::new(scope, 15).into()),
-        0x8824 | 0x8CDF => rv.set(v8::Integer::new(scope, 6).into()),
-        0x8B49 | 0x8B4A => rv.set(v8::Integer::new(scope, 16_384).into()),
-        0x88FF => rv.set(v8::Integer::new(scope, 2048).into()),
-        0x8905 => rv.set(v8::Integer::new(scope, 7).into()),
-        0x8904 => rv.set(v8::Integer::new(scope, -8).into()),
-        0x8B4B => rv.set(v8::Integer::new(scope, 124).into()),
-        0x8C80 | 0x8C8B => rv.set(v8::Integer::new(scope, 4).into()),
-        0x8C8A | 0x9122 | 0x9125 => rv.set(v8::Integer::new(scope, 128).into()),
-        0x8D57 => rv.set(v8::Integer::new(scope, 4).into()),
-        0x8A2B | 0x8A2D => rv.set(v8::Integer::new(scope, 14).into()),
-        0x8A2E => rv.set(v8::Integer::new(scope, 60).into()),
-        0x8A2F => rv.set(v8::Integer::new(scope, 72).into()),
-        0x8A30 => rv.set(v8::Integer::new(scope, 65_536).into()),
-        0x8A31 | 0x8A33 => rv.set(v8::Integer::new(scope, 245_760).into()),
-        0x9111 | 0x9247 => rv.set(v8::Integer::new(scope, 0).into()),
-        0x8D6B => rv.set(v8::Integer::new(scope, 1_073_741_823).into()),
-        0x8A34 => rv.set(v8::Integer::new(scope, 256).into()),
-        0x1F00 => rv.set(v8str(scope, "WebKit").into()),
-        0x1F01 => rv.set(v8str(scope, "WebKit WebGL").into()),
-        0x9245 | 0x9246 => rv.set(v8::String::empty(scope).into()),
-        0x1F02 => rv.set(v8str(scope, "WebGL 2.0 (OpenGL ES 3.0 Chromium)").into()),
-        0x8B8C => {
-            rv.set(v8str(scope, "WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)").into())
+    let webgl2 = is_webgl2_context(scope, context);
+    let profile = WebGlProfile::active();
+    let value: Option<v8::Local<'_, v8::Value>> = match parsed.pname {
+        0x1F00 => v8_string(scope, profile.vendor).map(Into::into),
+        0x1F01 => v8_string(scope, profile.renderer).map(Into::into),
+        0x1F02 => v8_string(scope, profile.version(webgl2)).map(Into::into),
+        0x8B8C => v8_string(scope, profile.shading_language_version(webgl2)).map(Into::into),
+        profile::UNMASKED_VENDOR_WEBGL
+            if extension_enabled(scope, context, "WEBGL_debug_renderer_info") =>
+        {
+            v8_string(scope, &profile.unmasked_vendor).map(Into::into)
         }
-        0x86A3 => rv.set(webgl_uint32_array(scope, &[])),
-        0x0D33 | 0x84E8 | 0x851C => rv.set(v8::Integer::new(scope, 8192).into()),
-        0x0D3A => rv.set(webgl_int32_array(scope, &WEBGL_MAX_VIEWPORT_DIMS)),
-        0x0D52..=0x0D55 => rv.set(v8::Integer::new(scope, 8).into()),
-        0x0D56 => rv.set(v8::Integer::new(scope, 24).into()),
-        0x0D57 => rv.set(v8::Integer::new(scope, 0).into()),
-        0x8869 => rv.set(v8::Integer::new(scope, 16).into()),
-        0x8872 | 0x8B4C => rv.set(v8::Integer::new(scope, 16).into()),
-        0x8B4D => rv.set(v8::Integer::new(scope, 64).into()),
-        _ => rv.set(v8::null(scope).into()),
+        profile::UNMASKED_RENDERER_WEBGL
+            if extension_enabled(scope, context, "WEBGL_debug_renderer_info") =>
+        {
+            v8_string(scope, &profile.unmasked_renderer).map(Into::into)
+        }
+        profile::MAX_TEXTURE_MAX_ANISOTROPY_EXT
+            if extension_enabled(scope, context, "EXT_texture_filter_anisotropic") =>
+        {
+            Some(v8::Number::new(scope, profile.max_anisotropy).into())
+        }
+        // WEBGL_draw_buffers reuses the WebGL2 pnames and values.
+        profile::MAX_DRAW_BUFFERS | profile::MAX_COLOR_ATTACHMENTS
+            if !webgl2 && extension_enabled(scope, context, "WEBGL_draw_buffers") =>
+        {
+            profile
+                .webgl2_parameter(parsed.pname)
+                .map(|value| webgl_value(scope, value))
+        }
+        pname => profile
+            .shared_parameter(pname)
+            .or_else(|| webgl2.then(|| profile.webgl2_parameter(pname)).flatten())
+            .map(|value| webgl_value(scope, value)),
+    };
+    match value {
+        Some(value) => rv.set(value),
+        None => {
+            set_webgl_error(scope, context, WEBGL_INVALID_ENUM);
+            rv.set_null();
+        }
     }
 }
 
@@ -898,10 +799,15 @@ fn webgl_create_vertex_array_callback(
     _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = WebGlVertexArrayHandleDeclaration::new()
-        .bind(scope)
+    let value = new_vertex_array_handle(scope)
         .expect("WebGLVertexArrayObject handle declaration should bind");
     rv.set(value.into());
+}
+
+fn new_vertex_array_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    WebGlVertexArrayHandleDeclaration::new().bind(scope).ok()
 }
 
 pub fn webgl_create_framebuffer_callback(
@@ -1152,14 +1058,15 @@ pub fn webgl_viewport_callback<'s>(
         set_webgl_error(scope, args.this(), WEBGL_INVALID_VALUE);
         return;
     }
+    let max_viewport = WebGlProfile::active().max_viewport_dims();
     set_webgl_viewport(
         scope,
         args.this(),
         [
             parsed.x,
             parsed.y,
-            parsed.width.min(WEBGL_MAX_VIEWPORT_DIMS[0]),
-            parsed.height.min(WEBGL_MAX_VIEWPORT_DIMS[1]),
+            parsed.width.min(max_viewport[0]),
+            parsed.height.min(max_viewport[1]),
         ],
     );
 }
@@ -1197,10 +1104,6 @@ fn return_webgl_state_parameter<'s>(
         WEBGL_COLOR_WRITEMASK => WEBGL_COLOR_MASK_SLOT,
         WEBGL_DEPTH_RANGE => WEBGL_DEPTH_RANGE_SLOT,
         WEBGL_BLEND_COLOR => WEBGL_BLEND_COLOR_SLOT,
-        0x846D | 0x846E => {
-            rv.set(webgl_float32_array(scope, &[1.0, 1.0]));
-            return true;
-        }
         _ => return false,
     };
     let Some(array) = get_private_value(scope, context, slot)
@@ -1279,12 +1182,13 @@ pub fn webgl_get_context_attributes_callback(
     _args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = WebGlContextAttributes::default()
+    let value = WebGlContextAttributes::from(WebGlProfile::active().context_attributes)
         .bind(scope)
         .expect("WebGL context attributes declaration should bind");
     rv.set(value.into());
 }
 
+// Field order is the JS key order; Chrome emits the dictionary keys sorted.
 #[derive(WebApiObject)]
 #[webapi(plain, data_properties, enumerable)]
 struct WebGlContextAttributes {
@@ -1293,26 +1197,26 @@ struct WebGlContextAttributes {
     depth: bool,
     desynchronized: bool,
     fail_if_major_performance_caveat: bool,
+    power_preference: &'static str,
     premultiplied_alpha: bool,
     preserve_drawing_buffer: bool,
     stencil: bool,
     xr_compatible: bool,
-    power_preference: &'static str,
 }
 
-impl Default for WebGlContextAttributes {
-    fn default() -> Self {
+impl From<WebGlContextAttributeDefaults> for WebGlContextAttributes {
+    fn from(defaults: WebGlContextAttributeDefaults) -> Self {
         Self {
-            alpha: true,
-            antialias: true,
-            depth: true,
-            desynchronized: false,
-            fail_if_major_performance_caveat: false,
-            premultiplied_alpha: true,
-            preserve_drawing_buffer: false,
-            stencil: false,
-            xr_compatible: false,
-            power_preference: "default",
+            alpha: defaults.alpha,
+            antialias: defaults.antialias,
+            depth: defaults.depth,
+            desynchronized: defaults.desynchronized,
+            fail_if_major_performance_caveat: defaults.fail_if_major_performance_caveat,
+            power_preference: defaults.power_preference,
+            premultiplied_alpha: defaults.premultiplied_alpha,
+            preserve_drawing_buffer: defaults.preserve_drawing_buffer,
+            stencil: defaults.stencil,
+            xr_compatible: defaults.xr_compatible,
         }
     }
 }
@@ -1325,15 +1229,35 @@ pub fn webgl_is_context_lost_callback(
     rv.set(v8::Boolean::new(scope, false).into());
 }
 
-pub fn webgl_get_shader_precision_format_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
+pub fn webgl_get_shader_precision_format_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = WebGlShaderPrecisionFormat::new(23, 127, 127)
-        .bind(scope)
-        .expect("WebGL shader precision format declaration should bind");
+    let Some(parsed) = webidl::parse_args::<WebGlGetShaderPrecisionFormatArgs>(scope, &args) else {
+        return;
+    };
+    let Some(format) =
+        WebGlProfile::active().shader_precision(parsed.shader_type, parsed.precision_type)
+    else {
+        set_webgl_error(scope, args.this(), WEBGL_INVALID_ENUM);
+        rv.set_null();
+        return;
+    };
+    let value =
+        WebGlShaderPrecisionFormat::new(format.precision, format.range_min, format.range_max)
+            .bind(scope)
+            .expect("WebGL shader precision format declaration should bind");
     rv.set(value.into());
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "WebGLRenderingContext.getShaderPrecisionFormat")]
+struct WebGlGetShaderPrecisionFormatArgs {
+    #[webidl(required)]
+    shader_type: u32,
+    #[webidl(required)]
+    precision_type: u32,
 }
 
 #[derive(WebApiObject)]
@@ -1424,6 +1348,30 @@ fn webgl2_color_space_setter_callback<'s>(
     rv.set_undefined();
 }
 
+/// The drawing buffer follows the owning canvas size, clamped per axis to the
+/// profile's MAX_VIEWPORT_DIMS (Chrome may shrink an oversized buffer).
+fn webgl_drawing_buffer_size_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let axis = args.data().int32_value(scope).unwrap_or_default();
+    let (property, max) = {
+        let max = WebGlProfile::active().max_viewport_dims();
+        if axis == 0 {
+            ("width", max[0])
+        } else {
+            ("height", max[1])
+        }
+    };
+    let size = get_private_value(scope, args.this(), CANVAS_OWNER_SLOT)
+        .and_then(|owner| v8::Local::<v8::Object>::try_from(owner).ok())
+        .and_then(|owner| owner.get(scope, v8str(scope, property).into()))
+        .and_then(|value| value.uint32_value(scope))
+        .unwrap_or(0);
+    rv.set_int32(size.min(max.max(0) as u32) as i32);
+}
+
 pub fn initialize_viewport<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     dimensions: Option<(u32, u32)>,
@@ -1435,6 +1383,7 @@ pub fn initialize_viewport<'s>(
     // Only context creation takes the canvas dimensions as the initial
     // viewport and scissor. Resizing the drawing buffer preserves both.
     if let Some((width, height)) = dimensions {
+        let max_viewport = WebGlProfile::active().max_viewport_dims();
         set_webgl_array_state(
             scope,
             context,
@@ -1452,8 +1401,8 @@ pub fn initialize_viewport<'s>(
             [
                 0,
                 0,
-                width.min(WEBGL_MAX_VIEWPORT_DIMS[0] as u32) as i32,
-                height.min(WEBGL_MAX_VIEWPORT_DIMS[1] as u32) as i32,
+                width.min(max_viewport[0] as u32) as i32,
+                height.min(max_viewport[1] as u32) as i32,
             ],
         );
     }
@@ -1797,6 +1746,40 @@ struct WebGlRenderingContextTemplateMethodsDeclaration {
 
     #[webapi(method = "deleteFramebuffer", length = 1, callback = webgl_noop_callback)]
     delete_framebuffer: (),
+
+    #[webapi(
+        accessor_property,
+        enumerable,
+        getter = webgl_drawing_buffer_size_getter_callback,
+        data = callback_data_index_value(scope, 0)
+    )]
+    drawing_buffer_width: (),
+
+    #[webapi(
+        accessor_property,
+        enumerable,
+        getter = webgl_drawing_buffer_size_getter_callback,
+        data = callback_data_index_value(scope, 1)
+    )]
+    drawing_buffer_height: (),
+
+    #[webapi(
+        accessor_property,
+        enumerable,
+        getter = webgl2_color_space_getter_callback,
+        setter = webgl2_color_space_setter_callback,
+        data = callback_data_index_value(scope, 0)
+    )]
+    drawing_buffer_color_space: (),
+
+    #[webapi(
+        accessor_property,
+        enumerable,
+        getter = webgl2_color_space_getter_callback,
+        setter = webgl2_color_space_setter_callback,
+        data = callback_data_index_value(scope, 1)
+    )]
+    unpack_color_space: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -1817,14 +1800,14 @@ struct WebGl2RenderingContextTemplateDeclaration {
     #[webapi(
         method = "getSupportedExtensions",
         length = 0,
-        callback = webgl2_get_supported_extensions_callback
+        callback = webgl_get_supported_extensions_callback
     )]
     get_supported_extensions: (),
 
-    #[webapi(method = "getExtension", length = 1, callback = webgl2_get_extension_callback)]
+    #[webapi(method = "getExtension", length = 1, callback = webgl_get_extension_callback)]
     get_extension: (),
 
-    #[webapi(method = "getParameter", length = 1, callback = webgl2_get_parameter_callback)]
+    #[webapi(method = "getParameter", length = 1, callback = webgl_get_parameter_callback)]
     get_parameter: (),
 
     #[webapi(
@@ -1833,24 +1816,6 @@ struct WebGl2RenderingContextTemplateDeclaration {
         callback = webgl2_get_internalformat_parameter_callback
     )]
     get_internalformat_parameter: (),
-
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = webgl2_color_space_getter_callback,
-        setter = webgl2_color_space_setter_callback,
-        data = callback_data_index_value(scope, 0)
-    )]
-    drawing_buffer_color_space: (),
-
-    #[webapi(
-        accessor_property,
-        enumerable,
-        getter = webgl2_color_space_getter_callback,
-        setter = webgl2_color_space_setter_callback,
-        data = callback_data_index_value(scope, 1)
-    )]
-    unpack_color_space: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -1893,19 +1858,17 @@ pub fn install_template_bindings<'s>(
 
 #[cfg(test)]
 mod tests {
-    use super::WebGlExtension;
+    use super::{WebGlProfile, extensions};
 
     #[test]
-    fn webgl_extension_names_are_case_sensitive() {
-        assert_eq!(
-            "WEBGL_debug_renderer_info".parse::<WebGlExtension>(),
-            Ok(WebGlExtension::DebugRendererInfo)
-        );
-        assert_eq!(
-            "WEBGL_lose_context".parse::<WebGlExtension>(),
-            Ok(WebGlExtension::LoseContext)
-        );
-        assert!("webgl_lose_context".parse::<WebGlExtension>().is_err());
-        assert!("WEBGL_debug_shaders".parse::<WebGlExtension>().is_err());
+    fn webgl_extension_lookup_is_case_sensitive_and_list_driven() {
+        let profile = WebGlProfile::active();
+        for webgl2 in [false, true] {
+            let names = profile.extensions(webgl2);
+            assert!(names.contains(&"WEBGL_debug_renderer_info"));
+            assert!(!names.contains(&"webgl_debug_renderer_info"));
+        }
+        assert!(extensions::extension_shape("EXT_texture_filter_anisotropic").is_some());
+        assert!(extensions::extension_shape("ext_texture_filter_anisotropic").is_none());
     }
 }

@@ -23,8 +23,8 @@ const CANVAS_CONTEXT_WEBGL2_SLOT: &str = "__moliCanvasContextWebGL2";
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLCanvasElement.getContext")]
 struct HtmlCanvasGetContextArgs {
-    #[webidl(required, converter = "enum")]
-    kind: CanvasContextKind,
+    #[webidl(required, converter = "dom_string")]
+    kind: String,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -203,7 +203,7 @@ pub(crate) fn canvas_get_context_callback<'s>(
 ) {
     let Some(kind) = webidl::try_parse_args::<HtmlCanvasGetContextArgs>(scope, &args)
         .ok()
-        .map(|parsed| parsed.kind)
+        .and_then(|parsed| CanvasContextKind::parse_html_canvas(&parsed.kind))
     else {
         rv.set_null();
         return;
