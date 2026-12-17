@@ -707,7 +707,7 @@ globalThis.__readFixture = () => {
 
     assert_eq!(
         result,
-        "\nstyle text line\nfunction x() { return 1; }\n\nPASS|Hell|ac|start  end|selectabletext||alpha beta gamma"
+        "style text line\nfunction x() { return 1; }\nPASS\n|Hell|ac|start  end|selectabletext||alpha beta gamma"
     );
 }
 #[test]
@@ -1436,4 +1436,34 @@ fn select_all_start_respects_control_selection() {
         "1"
     );
     assert_eq!(vm.eval("field.value = ''; report()").unwrap(), "true,1,0,0");
+}
+
+#[test]
+fn selection_serializes_block_boundaries_without_mutating_the_range() {
+    let mut vm = new_storage_html_test_vm("https://selection-block-separators.test/");
+    vm.eval(
+        r##"
+            const box = document.createElement('div');
+            document.body.appendChild(box);
+            box.innerHTML = '<div>alpha</div><div>beta<span>!</span></div><p>gamma</p><p>delta</p>';
+    "##,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    let result = vm.eval(r##"
+        (() => {
+            const box = document.body.firstElementChild;
+            const range = document.createRange();
+            range.selectNodeContents(box);
+            const selection = getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            if (String(range) !== 'alphabeta!gammadelta') return 'range';
+            if (String(selection) !== 'alpha\nbeta!\ngamma\n\ndelta') return JSON.stringify(String(selection));
+            range.setEnd(box.children[1].firstChild, 2);
+            if (String(selection) !== 'alpha\nbe' || String(range) !== 'alphabe') return 'boundary';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
 }

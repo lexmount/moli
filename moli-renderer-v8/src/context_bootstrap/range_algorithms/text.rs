@@ -104,7 +104,12 @@ pub(super) fn range_selection_string_contents_for_boundaries(
         active_modal_dialog: selection_text_active_modal_dialog(runtime, document),
         ..Default::default()
     };
-    let mut out = String::new();
+    let mut out = SelectionText {
+        rendered_text_sources,
+        text: String::new(),
+        pending_breaks: 0,
+        collapsible_tail: false,
+    };
     append_selection_rendered_text(
         scope,
         runtime,
@@ -116,10 +121,9 @@ pub(super) fn range_selection_string_contents_for_boundaries(
             end_offset,
         },
         root_state,
-        &rendered_text_sources,
         &mut out,
     )?;
-    Some(out)
+    Some(out.text)
 }
 
 fn collect_selection_text_sources(
@@ -218,26 +222,47 @@ struct RangeTextBounds {
     end_offset: u32,
 }
 
+struct SelectionText {
+    rendered_text_sources: HashSet<DomHandle>,
+    text: String,
+    pending_breaks: u8,
+    collapsible_tail: bool,
+}
+
+impl SelectionText {
+    // Adjacent and nested blocks share a boundary. A separator needs visible
+    // text on both sides, even if the second run is just outside the range.
+    fn require_breaks(&mut self, count: u8) {
+        self.pending_breaks = self.pending_breaks.max(count);
+    }
+
+    fn flush_breaks(&mut self) {
+        if self.pending_breaks == 0 {
+            return;
+        }
+        if self.collapsible_tail {
+            self.text.truncate(self.text.trim_end_matches(' ').len());
+        }
+        append_newline_collapsed(&mut self.text);
+        if self.pending_breaks == 2 {
+            append_newline_allowing_double(&mut self.text);
+        }
+        self.pending_breaks = 0;
+    }
+}
+
 fn append_selection_rendered_text(
     scope: &mut v8::PinScope<'_, '_>,
     runtime: &crate::native_bridge::PageScriptHost,
     handle: DomHandle,
     bounds: RangeTextBounds,
     state: SelectionTextState,
-    rendered_text_sources: &HashSet<DomHandle>,
-    out: &mut String,
+    out: &mut SelectionText,
 ) -> Option<()> {
     let node_type = node_type_for_handle(scope, handle)?;
     match node_type {
         NodeType::Text | NodeType::CDataSection => {
-            append_selected_character_data(
-                scope,
-                handle,
-                bounds,
-                state,
-                rendered_text_sources,
-                out,
-            )?;
+            append_selected_character_data(scope, handle, bounds, state, out)?;
         }
         NodeType::Comment | NodeType::ProcessingInstruction | NodeType::DocumentType => {}
         _ => {
@@ -245,11 +270,15 @@ fn append_selection_rendered_text(
                 return Some(());
             };
             let mut next_state = state;
-            let mut preformatted_block = false;
+            let mut trailing_breaks = 0;
             if let Some(element) = node.as_element() {
-                if selection_text_element_is_hidden(runtime, handle) {
+                let display = style_property_value(runtime, handle, StyleMode::Computed, "display");
+                if display == "none"
+                    || selection_text_content_visibility_value(runtime, handle).as_deref()
+                        == Some("hidden")
+                {
                     return Some(());
-                }
+                };
                 if selection_text_element_is_inert(runtime, handle)
                     && !state.active_modal_dialog.is_some_and(|dialog| {
                         selection_text_descendant_or_self(runtime, dialog, handle)
@@ -269,31 +298,37 @@ fn append_selection_rendered_text(
                 let user_select = selection_text_user_select_value(runtime, handle);
                 if user_select.as_deref() == Some("none")
                     && !state.suppressed_by_user_select
-                    && out.ends_with(' ')
+                    && out.text.ends_with(' ')
                 {
-                    out.push(' ');
+                    out.text.push(' ');
                 }
                 next_state.suppressed_by_user_select = match user_select.as_deref() {
                     Some("none") => true,
                     Some("text" | "all") => false,
                     _ => state.suppressed_by_user_select,
                 };
-                preformatted_block = element.is_html_element("pre");
-            }
-            if preformatted_block && selection_node_may_intersect_range(scope, handle, bounds)? {
-                append_newline_allowing_double(out);
+                if matches!(display.as_str(), "block" | "list-item") {
+                    if !out.text.is_empty()
+                        && point_order_handles(scope, handle, 0, bounds.end, bounds.end_offset)?
+                            != Ordering::Greater
+                    {
+                        out.require_breaks(1);
+                    }
+                    trailing_breaks = if element.is_html_element("p") { 2 } else { 1 };
+                }
             }
             let length = range_node_length_handle(scope, handle)?;
             for child in child_handles_between_offsets(scope, handle, 0, length)? {
-                append_selection_rendered_text(
-                    scope,
-                    runtime,
-                    child,
-                    bounds,
-                    next_state,
-                    rendered_text_sources,
-                    out,
-                )?;
+                append_selection_rendered_text(scope, runtime, child, bounds, next_state, out)?;
+            }
+            // Ending inside the last text node and ending after its block
+            // select the same characters, but only the latter crosses the break.
+            if trailing_breaks != 0
+                && !out.text.is_empty()
+                && point_order_handles(scope, handle, length, bounds.end, bounds.end_offset)?
+                    == Ordering::Less
+            {
+                out.require_breaks(trailing_breaks);
             }
         }
     }
@@ -305,8 +340,7 @@ fn append_selected_character_data(
     handle: DomHandle,
     bounds: RangeTextBounds,
     state: SelectionTextState,
-    rendered_text_sources: &HashSet<DomHandle>,
-    out: &mut String,
+    out: &mut SelectionText,
 ) -> Option<()> {
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     let runtime = unsafe { &*host_ptr };
@@ -314,16 +348,50 @@ fn append_selected_character_data(
         return Some(());
     }
     let data = selected_character_data_slice(scope, handle, bounds)?;
+    let rendered = out.rendered_text_sources.contains(&handle);
+    if data.is_empty() && (out.pending_breaks == 0 || !rendered) {
+        return Some(());
+    }
+    if !rendered && !data.chars().all(char::is_whitespace) {
+        return Some(());
+    }
+    let preserve_spaces = !state.in_visible_script_or_style
+        && runtime
+            .dom_host()
+            .parent_node(handle)
+            .is_some_and(|parent| {
+                matches!(
+                    style_property_value(runtime, parent, StyleMode::Computed, "white-space")
+                        .as_str(),
+                    "pre" | "pre-wrap" | "break-spaces"
+                )
+            });
     if data.is_empty() {
+        // A text source after the end may consist only of collapsed indentation.
+        // It cannot make a break visible at the end of the document.
+        if preserve_spaces
+            || !character_data_string_handle(scope, handle)?
+                .trim_ascii()
+                .is_empty()
+        {
+            out.flush_breaks();
+        }
         return Some(());
     }
-    if !rendered_text_sources.contains(&handle) && !data.chars().all(char::is_whitespace) {
+    if !preserve_spaces
+        && (out.text.is_empty() || out.pending_breaks != 0)
+        && data.bytes().all(|byte| byte.is_ascii_whitespace())
+    {
         return Some(());
     }
+    out.flush_breaks();
+    out.collapsible_tail = !preserve_spaces;
     if state.in_visible_script_or_style {
-        append_collapsed_trimmed_text(out, &data);
+        append_collapsed_trimmed_text(&mut out.text, &data);
+    } else if preserve_spaces {
+        out.text.push_str(&data);
     } else {
-        append_rendered_text_node(out, &data);
+        append_rendered_text_node(&mut out.text, &data);
     }
     Some(())
 }
@@ -356,20 +424,6 @@ fn selected_character_data_slice(
         return Some(String::new());
     }
     slice_character_data_handle(scope, handle, start, end)
-}
-
-fn selection_node_may_intersect_range(
-    scope: &mut v8::PinScope<'_, '_>,
-    handle: DomHandle,
-    bounds: RangeTextBounds,
-) -> Option<bool> {
-    let length = range_node_length_handle(scope, handle)?;
-    let starts_before_range_end =
-        point_order_handles(scope, handle, 0, bounds.end, bounds.end_offset)? == Ordering::Less;
-    let ends_after_range_start =
-        point_order_handles(scope, handle, length, bounds.start, bounds.start_offset)?
-            == Ordering::Greater;
-    Some(starts_before_range_end && ends_after_range_start)
 }
 
 pub(crate) fn selection_text_element_is_hidden(
