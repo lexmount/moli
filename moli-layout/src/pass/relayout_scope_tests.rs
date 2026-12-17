@@ -306,7 +306,7 @@ fn relayout(
     .unwrap();
     let planned_root = match &prepared.numeric_plan {
         NumericLayoutPlan::Subtree(scope) => Some(scope.root),
-        NumericLayoutPlan::Document(_) | NumericLayoutPlan::Inline(_) => None,
+        NumericLayoutPlan::Document(_) | NumericLayoutPlan::Inline(..) => None,
     };
     match expected {
         ExpectedLayout::Document => assert_eq!(planned_root, None),

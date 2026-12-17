@@ -12,7 +12,7 @@ use crate::{
 
 use super::{OutputProjection, PaintSpace, RetainedPaintData, ScrollProjection};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct BoxPaintMetadata {
     pub(crate) direct_fragment: Option<LayoutFragmentId>,
     pub(super) inline_fragments: Range<usize>,
@@ -23,6 +23,7 @@ pub(crate) struct BoxPaintMetadata {
 /// only changes the coordinate spaces and scrollbar positions used to paint it.
 #[derive(Default)]
 pub(crate) struct PaintMetadata {
+    pub(super) index: Option<Box<super::incremental::PaintIndex>>,
     pub(crate) boxes: Vec<BoxPaintMetadata>,
     pub(crate) events: Vec<PaintOrderEvent>,
 }
