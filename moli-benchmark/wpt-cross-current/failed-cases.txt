@@ -2044,7 +2044,6 @@ html/semantics/interactive-elements/the-dialog-element/centering.html
 html/semantics/interactive-elements/the-dialog-element/child-sequential-focus.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-inert.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-prevent-autofocus.html
-html/semantics/interactive-elements/the-dialog-element/dialog-overlay.html
 html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-recurse.html
 html/semantics/interactive-elements/the-dialog-element/dialog-showModal.html
 html/semantics/interactive-elements/the-dialog-element/multiple-centered-dialogs.html
@@ -2060,7 +2059,6 @@ html/semantics/popovers/input-type-popovertarget.html
 html/semantics/popovers/popover-anchor-multicol-display.html
 html/semantics/popovers/popover-move-documents.html
 html/semantics/popovers/popover-nested-in-button.html
-html/semantics/popovers/popover-overlay.html
 html/semantics/popovers/popover-types-with-hints.html
 html/semantics/scripting-1/the-script-element/execution-timing/083.html
 html/semantics/scripting-1/the-script-element/execution-timing/128.html
