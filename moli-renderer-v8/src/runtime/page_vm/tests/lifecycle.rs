@@ -1445,6 +1445,106 @@ async fn javascript_string_completion_restarts_renderer_lifecycle_on_same_docume
 }
 
 #[test]
+fn parser_domcontentloaded_preserves_pending_network_output_order() {
+    use super::super::main_document_lifecycle_completion::execute_parser_exact_domcontentloaded_on_owner_local_task;
+    use crate::runtime::{
+        RendererOutputItem::Observation,
+        RendererOutputStreamIdentity,
+        RendererProtocolObservation::{DocumentLifecycle, Network},
+        RendererTurnOutputJournal,
+    };
+    use crate::types::{
+        ScriptNetworkOutputItem as Item, SubresourceBodyFinished, SubresourceDataReceived,
+        SubresourceNetworkRequestHandle, SubresourceResponseBody,
+    };
+
+    run_page_vm_local_runtime_async_test("parser-network-before-dcl", || async move {
+        let mut page_vm = test_page_vm();
+        let local_executor = page_vm.local_executor.clone();
+        local_executor
+            .run(async move {
+                let _initial = page_vm.take_page_creation_artifacts();
+                let owner = page_vm.vm().current_main_document_task_owner().unwrap();
+                let interactive = page_vm
+                    .vm_mut()
+                    .finish_current_main_document_parsing(owner)
+                    .unwrap();
+                page_vm
+                    .execute_main_document_lifecycle_task(MainDocumentLifecycleBody::Interactive(
+                        interactive,
+                    ))
+                    .await?;
+
+                let journal = RendererTurnOutputJournal::new(
+                    RendererOutputStreamIdentity::new_page_for_protocol_test(page_vm.page_id),
+                );
+                page_vm
+                    .vm_mut()
+                    .bind_renderer_output_journal_for_test(journal.clone());
+                page_vm
+                    .document_lifecycle
+                    .bind_output_journal(journal.clone());
+                let document = page_vm.document_lifecycle.identity();
+                let host = page_vm.vm().context_host_weak_for_test().upgrade().unwrap();
+                let output = host.borrow_mut().native_interception_output().unwrap();
+                let first = SubresourceNetworkRequestHandle::new(1);
+                let second = SubresourceNetworkRequestHandle::new(2);
+                let data = |handle| {
+                    Item::SubresourceDataReceived(SubresourceDataReceived::new(handle, 7, 7))
+                };
+                let finished =
+                    SubresourceBodyFinished::ready(first, SubresourceResponseBody::uncaptured(7));
+                assert!(output.publish_network(document, data(first)));
+                assert!(
+                    output.publish_network(
+                        document,
+                        Item::SubresourceBodyFinished(Box::new(finished))
+                    )
+                );
+                assert!(output.publish_network(document, data(second)));
+
+                // The parser's exact successor runs before the queued networking task.
+                execute_parser_exact_domcontentloaded_on_owner_local_task(&mut page_vm, owner)
+                    .await?;
+                let take_order = || {
+                    let publication = journal.settle().expect("renderer publication");
+                    let dcl = RendererDocumentLifecycleEventKind::Milestone(
+                        RendererDocumentLifecycleMilestone::DomContentLoaded,
+                    );
+                    publication
+                        .records()
+                        .iter()
+                        .filter_map(|record| match record.item() {
+                            Observation(Network {
+                                item: Item::SubresourceDataReceived(data),
+                                ..
+                            }) if data.handle() == first => Some("first data"),
+                            Observation(Network {
+                                item: Item::SubresourceBodyFinished(_),
+                                ..
+                            }) => Some("finished"),
+                            Observation(Network {
+                                item: Item::SubresourceDataReceived(data),
+                                ..
+                            }) if data.handle() == second => Some("second data"),
+                            Observation(DocumentLifecycle(event)) if event.kind == dcl => {
+                                Some("dcl")
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(take_order(), ["first data", "finished", "dcl"]);
+                output.drain();
+                assert_eq!(take_order(), ["second data"]);
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .expect("parser DOMContentLoaded");
+    });
+}
+
+#[test]
 fn main_document_lifecycle_coordinator_preserves_applied_callback_facts() {
     run_page_vm_local_runtime_async_test("page-vm-typed-main-lifecycle-effect", || async move {
         let mut page_vm = test_page_vm();
