@@ -13,12 +13,16 @@ pub struct Palette {
     pub selection: Rgba,
 }
 
+pub fn is_dark(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
 impl Palette {
     pub fn for_window(appearance: WindowAppearance) -> Self {
-        if matches!(
-            appearance,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        ) {
+        if is_dark(appearance) {
             Self {
                 frame: rgb(0x182420),
                 toolbar: rgb(0x22312c),

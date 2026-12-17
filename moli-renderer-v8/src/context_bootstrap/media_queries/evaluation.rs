@@ -4,11 +4,11 @@ use super::{
 };
 use crate::context_bootstrap::DEFAULT_WINDOW_SURFACE_PROFILE;
 use crate::context_bootstrap::window_accessors::{
-    prepare_window_viewport_read, window_current_dispatch_scope,
+    prepare_child_viewport_read, prepare_window_viewport_read, window_current_dispatch_scope,
 };
 use crate::context_bootstrap::{MEDIA_QUERY_LIST_MEDIA_SLOT, MEDIA_QUERY_LIST_ONCHANGE_SLOT};
 use crate::native_bridge::{
-    PageScriptHost, WindowDocumentTaskTarget, WindowExecutionContextBinding,
+    OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget, WindowExecutionContextBinding,
 };
 use crate::style_engine::{
     StyleViewport, StyloStyleEnvironment,
@@ -137,15 +137,30 @@ pub(in crate::context_bootstrap) fn read_media_query_matches<'s>(
         return Some(evaluate_match_media_query_list(&media, None));
     };
     let host = unsafe { &*host_ptr };
-    let Some(document) = window_current_dispatch_scope(scope, global, host)
-        .and_then(|dispatch| host.window_document_handle_for_dispatch_scope(dispatch))
-    else {
+    let owner = window_current_dispatch_scope(scope, global, host);
+    read_window_media_query_matches(scope, host, owner, &media)
+}
+
+// A stylesheet and the JavaScript wrapper for its rule can belong to
+// different windows. Refresh the viewport of the document being queried.
+pub(in crate::context_bootstrap) fn read_window_media_query_matches(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: &PageScriptHost,
+    owner: Option<OwnerDispatchScope>,
+    media: &str,
+) -> Option<bool> {
+    let Some(owner) = owner else {
         return Some(false);
     };
-    if !prepare_window_viewport_read(scope, global) {
+    let Some(document) = host.window_document_handle_for_dispatch_scope(owner) else {
+        return Some(false);
+    };
+    if let OwnerDispatchScope::Child(frame) = owner
+        && !prepare_child_viewport_read(scope, host, frame)
+    {
         return None;
     }
-    Some(host.media_query_matches_for_document(document, &media))
+    Some(host.media_query_matches_for_document(document, media))
 }
 
 pub(in crate::context_bootstrap) fn media_query_listeners_changed<'s>(

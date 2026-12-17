@@ -8,8 +8,8 @@ edition = "2024"
 test-support = []
 
 [dependencies]
-parking_lot = "0.12.5"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+parking_lot = "0.13.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tracing = "0.1.41"

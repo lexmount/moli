@@ -330,16 +330,26 @@ fn split_inline_geometry_and_paint_survive_removing_an_earlier_box() {
     let document = host.borrow().document_handle();
     let viewport = host.borrow().layout_viewport_for_document(document);
     let split = vm.document_runtime.get_element_by_id("split").unwrap();
+    let block = vm.document_runtime.get_element_by_id("block").unwrap();
     vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
     vm.eval("prefix.remove()").unwrap();
     let retained = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
     let host = host.borrow();
-    let rects = host
-        .with_latest_layout_tree_for_document(document, |tree| tree.client_rects_for_source(split))
+    let (rects, block_rects) = host
+        .with_latest_layout_tree_for_document(document, |tree| {
+            (
+                tree.client_rects_for_source(split),
+                tree.client_rects_for_source(block),
+            )
+        })
         .unwrap();
-    assert_eq!(rects.len(), 2, "{rects:?}");
+    // The promoted block contributes its own rect between the inline continuations.
+    assert_eq!(rects.len(), 3, "{rects:?}");
+    assert_eq!(block_rects, [rects[1]]);
     assert!(
-        rects[0].bounding_rect().y < rects[1].bounding_rect().y,
+        rects
+            .windows(2)
+            .all(|pair| { pair[0].bounding_rect().y < pair[1].bounding_rect().y }),
         "{rects:?}"
     );
     let fresh = host

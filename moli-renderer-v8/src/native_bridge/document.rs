@@ -31,6 +31,7 @@ mod attributes;
 mod construction;
 mod cookies;
 mod css_state;
+pub(crate) use css_state::DOCUMENT_FONTS_SLOT;
 mod custom_element_options;
 mod detached_install;
 mod detached_objects;
@@ -138,7 +139,6 @@ pub(super) use construction::{
     node_import_node_callback,
 };
 pub(crate) use cookies::{document_cookie_for_receiver, set_document_cookie_for_receiver};
-pub(crate) use css_state::install_adopted_style_sheets_array_primordials;
 #[cfg(test)]
 pub(crate) use css_state::take_owner_font_face_projection_count_for_test;
 pub(in crate::native_bridge) use css_state::{

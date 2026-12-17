@@ -910,6 +910,32 @@ fn child_document_select_exposes_detached_mutation_surface() {
 }
 
 #[test]
+fn option_click_ignores_foreign_multiple_when_deciding_to_toggle() {
+    let mut vm = new_parsed_test_vm("https://option-click.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const select = document.createElement('select');
+          select.innerHTML = '<option selected>one</option><option>two</option>';
+          document.body.append(select);
+          select.setAttributeNS('urn:other', 'multiple', '');
+          const events = [];
+          select.oninput = () => events.push('input');
+          select.onchange = () => events.push('change');
+          select.options[0].click();
+          if (events.length || select.selectedIndex !== 0) return false;
+          select.setAttributeNS(null, 'multiple', '');
+          select.options[0].click();
+          return events.join() === 'input,change' && select.selectedIndex === -1;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn option_click_default_action_updates_select_selectedness_and_events() {
     let mut vm = new_storage_test_vm("https://option-click-default-action.test/");
 
@@ -4007,6 +4033,65 @@ fn anchor_download_click_returns_pending_download_without_navigation() {
 }
 
 #[test]
+fn download_navigate_event_preserves_the_url_and_distinguishes_empty_fragments() {
+    let mut vm = new_parsed_test_vm(
+        "https://download.test/file%23name",
+        r#"<!doctype html><a download="file.bin">download</a>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+const link = document.querySelector('a');
+const seen = [];
+navigation.onnavigate = event => {
+  event.preventDefault();
+  seen.push([event.destination.url, event.destination.sameDocument, event.hashChange]);
+};
+for (const href of ['data:application/octet-stream;base64,QQ==', location.href, '#', '/other#part']) {
+  link.href = href;
+  link.click();
+}
+JSON.stringify(seen)
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!([
+            ["data:application/octet-stream;base64,QQ==", false, false],
+            ["https://download.test/file%23name", false, false],
+            ["https://download.test/file%23name#", true, true],
+            ["https://download.test/other#part", false, false],
+        ])
+        .to_string()
+    );
+    assert!(vm.take_pending_download_activations().is_empty());
+}
+
+#[test]
+fn anchor_download_activation_uses_only_the_html_attribute() {
+    let mut vm = new_parsed_test_vm(
+        "https://link-download.test/",
+        r#"<!doctype html><a id="link" href="/file.txt">download</a>"#,
+    );
+    vm.eval("link.setAttributeNS('urn:other', 'download', 'foreign.txt'); link.click()")
+        .unwrap();
+    assert!(vm.take_pending_download_activations().is_empty());
+    assert!(vm.take_pending_location_navigation_with_seed().is_some());
+
+    for (name, expected) in [("saved.txt", Some("saved.txt")), ("", None)] {
+        vm.eval(&format!(
+            "link.setAttributeNS(null, 'download', '{name}'); link.click()"
+        ))
+        .unwrap();
+        let downloads = vm.take_pending_download_activations();
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].suggested_filename.as_deref(), expected);
+        assert!(vm.take_pending_location_navigation_with_seed().is_none());
+    }
+}
+
+#[test]
 fn anchor_download_synthetic_click_records_pending_download_without_navigation() {
     let mut vm = new_parsed_test_vm(
         "https://anchor-download-synthetic-click.test/path/index.html",
@@ -4979,6 +5064,38 @@ fn dispatched_label_click_preserves_modifiers_for_control_activation() {
         .expect("dispatched label click should evaluate");
 
     assert_eq!(result, "true|true|true:true:false:false");
+}
+
+#[test]
+fn label_activation_uses_html_attributes_to_identify_interactive_children() {
+    let mut vm = new_parsed_test_vm(
+        "https://label-interactive-content.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          for (const [tag, name] of [['a', 'href'], ['video', 'controls'], ['audio', 'controls']]) {
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            const label = document.createElement('label');
+            const child = document.createElement(tag);
+            label.append(box, child);
+            document.body.append(label);
+            child.setAttributeNS('urn:other', name, '#missing');
+            child.click();
+            if (!box.checked) return false;
+            child.setAttributeNS(null, name, '#missing');
+            child.click();
+            if (!box.checked) return false;
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]
@@ -6471,6 +6588,43 @@ fn input_length_checked_reflection() {
 }
 
 #[test]
+fn required_select_recomputes_wrapped_placeholder_after_group_moves() {
+    let mut vm = new_storage_html_test_vm("https://select-placeholder-group.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const select = document.createElement('select');
+            select.required = true;
+            select.innerHTML = '<div><option value="" selected>Choose</option><option>Ready</option></div>';
+            document.body.append(select);
+            const [placeholder, ready] = select.options;
+            const wrapper = placeholder.parentElement;
+            if (!select.validity.valueMissing) return 'wrapped placeholder';
+            ready.selected = true;
+            if (!select.checkValidity()) return 'nonempty option';
+            placeholder.selected = true;
+            const group = document.createElement('optgroup');
+            select.prepend(group);
+            group.append(wrapper);
+            if (!placeholder.selected || !select.checkValidity()) return 'grouped option';
+            select.prepend(wrapper);
+            if (!select.validity.valueMissing) return 'restored placeholder';
+            select.size = 2;
+            if (!select.checkValidity()) return 'listbox';
+            select.size = 1;
+            wrapper.prepend(ready);
+            if (!placeholder.selected || !select.checkValidity()) return 'second empty option';
+            wrapper.prepend(placeholder);
+            if (!select.validity.valueMissing) return 'restored order';
+            select.multiple = true;
+            select.removeAttribute('size');
+            if (!select.checkValidity()) return 'multiple';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn required_select_uses_the_first_empty_option_outside_an_optgroup() {
     let mut vm = new_storage_html_test_vm("https://wrapped-select-placeholder.test/");
     let result = vm
@@ -6608,4 +6762,36 @@ fn output_values_and_form_reset_preserve_utf16_and_mutation_records() {
         .expect("output DOMString and reset probe should evaluate"),
         "true"
     );
+}
+
+#[test]
+fn select_option_peer_attribute_preserves_dirty_selectedness_until_reset() {
+    let mut vm = new_storage_html_test_vm("https://option-peer-dirtiness.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const set of [
+                select => select.value = 'two',
+                select => select.selectedIndex = 1,
+                select => select.options.selectedIndex = 1,
+            ]) {
+                const form = document.body.appendChild(document.createElement('form'));
+                form.innerHTML = '<select><option>one</option><option>two</option><option>three</option></select>';
+                const select = form.firstChild;
+                const [,two,three] = select.options;
+                const selected = select.selectedOptions;
+                set(select);
+                three.defaultSelected = true;
+                if (select.selectedIndex !== 2 || two.selected) return 'peer selection';
+                two.defaultSelected = true;
+                if (select.value !== 'three' || selected.length !== 1 || selected[0] !== three) return 'lost dirtiness';
+                three.defaultSelected = false;
+                if (select.selectedIndex !== 0 || two.selected) return 'fallback';
+                form.reset();
+                if (select.value !== 'two' || selected[0] !== two) return 'reset';
+                form.remove();
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
 }

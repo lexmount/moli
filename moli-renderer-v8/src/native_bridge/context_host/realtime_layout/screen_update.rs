@@ -200,6 +200,8 @@ impl PageScriptHost {
         state
             .main_numeric_solves
             .set(state.main_numeric_solves.get() + 1);
+        self.image_resources
+            .accept_numeric_layout(document, &measured);
         let mut feedback = feedback.commit();
         if let Some(coverage) = feedback.documents.get_mut(&document).and_then(Option::take) {
             self.style_engine.publish_screen_styles(document, coverage);
@@ -758,6 +760,10 @@ impl PageScriptHost {
                 .css_images_need_preparation
                 .set(!update.images.is_empty());
             *state.css_images.borrow_mut() = update.images.into();
+            for &document in &update.retired {
+                self.image_resources
+                    .accept_layout(document, std::iter::empty(), |_| false);
+            }
             self.did_publish_screen_layout(state, feedback.commit());
             state.has_complete_publication.set(false);
         } else {
@@ -817,14 +823,14 @@ impl PageScriptHost {
                 && layout.has_reusable_layout();
             (old, can_project)
         };
-        let inline_update = can_project
+        let projectable_update = can_project
             && old.environment == input.revisions.environment
             && old.stylesheets == input.revisions.stylesheets
             && old.resources == input.revisions.resources
             && self
                 .dom_host()
-                .tracked_layout_changes_are_inline_style_only(document);
-        if old != input.revisions && !inline_update {
+                .tracked_layout_changes_allow_projection(document);
+        if old != input.revisions && !projectable_update {
             return false;
         }
         if style_dirty {
@@ -840,7 +846,7 @@ impl PageScriptHost {
                 member.revisions = Some(input.revisions);
             }
             self.style_engine.consume_screen_style_work(document);
-            if inline_update {
+            if projectable_update {
                 self.dom_host().track_layout_changes(Some(document));
             }
         }
@@ -884,10 +890,11 @@ impl PageScriptHost {
             return true;
         }
         if ServoRestyleDamage::REPAINT.contains(updates.damage) {
-            return self
-                .document_layout_state
-                .borrow_mut()
-                .update_repaint_styles(updates.styles);
+            return crate::layout_renderer::with_screen_styles(self, document, |resolver| {
+                self.document_layout_state
+                    .borrow_mut()
+                    .update_repaint_styles(updates.styles, resolver)
+            });
         }
 
         let reprojected = self

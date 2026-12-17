@@ -200,8 +200,7 @@ impl StyloComputedStyleSnapshot {
     }
 
     pub(crate) fn hides_contents(&self) -> bool {
-        content_visibility_applies(self.primary.clone_display())
-            && self.primary.clone_content_visibility() == ContentVisibility::Hidden
+        hides_contents(&self.primary)
     }
 
     pub(crate) fn rendered_style_facts(&self) -> ComputedRenderedStyleFacts {
@@ -322,6 +321,11 @@ impl StyloComputedStyleSnapshot {
     pub(crate) fn custom_property_names(&self) -> Vec<String> {
         computed_custom_property_names_for_style(&self.primary)
     }
+}
+
+pub(crate) fn hides_contents(style: &ComputedValues) -> bool {
+    content_visibility_applies(style.clone_display())
+        && style.clone_content_visibility() == ContentVisibility::Hidden
 }
 
 fn content_visibility_applies(display: Display) -> bool {
@@ -855,25 +859,25 @@ fn record_screen_restyle<E: TElement>(
             if !element.as_node().is_in_document() {
                 return Some(ServoRestyleDamage::empty());
             }
-            // Text is laid out with its parent's refreshed style. Only
-            // element descendants need to recascade their own styles.
-            if (child_hint.will_recascade_subtree()
+            // The ancestor effect handles opacity. A leaf's text uses its
+            // parent's refreshed brush, so a decoration flag change only
+            // needs a full recascade when it propagates to child elements.
+            let changed_flags = old_primary.zip(new_primary).map_or_else(
+                ComputedValueFlags::empty,
+                |(old, new)| {
+                    (old.flags ^ new.flags).maybe_inherited()
+                        - ComputedValueFlags::IS_IN_OPACITY_ZERO_SUBTREE
+                },
+            );
+            if (child_hint.will_recascade_subtree() || !changed_flags.is_empty())
                 && element
                     .traversal_children()
-                    .any(|child| child.as_element().is_some()))
-                || old_primary.zip(new_primary).is_some_and(|(old, new)| {
-                    // Opacity-zero ancestry still propagates in Stylo. It is
-                    // represented by the ancestor effect in the paint tree.
-                    let layout_flags = |style: &ComputedValues| {
-                        (style.flags - ComputedValueFlags::IS_IN_OPACITY_ZERO_SUBTREE)
-                            .maybe_inherited()
-                    };
-                    layout_flags(old) != layout_flags(new)
-                })
+                    .any(|child| child.as_element().is_some())
             {
                 return None;
             }
-            let mut damage = data.damage | layout_damage_for_style_change(old_primary, new_primary);
+            let mut damage = screen_primary_damage::<E>(previous, data, changed_flags)?;
+            damage |= layout_damage_for_style_change(old_primary, new_primary);
             for (old, new) in previous
                 .pseudos
                 .as_array()
@@ -884,6 +888,55 @@ fn record_screen_restyle<E: TElement>(
             }
             Some(damage)
         })
+}
+
+/// Compare the remaining properties once. Repeating the diff against the
+/// original style for each exception would put the other change back.
+fn screen_primary_damage<E: TElement>(
+    previous: &ElementStyles,
+    data: &ElementData,
+    changed_flags: ComputedValueFlags,
+) -> Option<ServoRestyleDamage> {
+    use style::values::computed::TextDecorationLine;
+
+    let underline = !changed_flags.is_empty();
+    if !underline && data.damage != ServoRestyleDamage::RELAYOUT {
+        return Some(data.damage);
+    }
+    let Some((old, new)) = previous
+        .get_primary()
+        .zip(data.styles.get_primary())
+        .filter(|_| previous.pseudos.is_empty() && data.styles.pseudos.is_empty())
+    else {
+        return (!underline).then_some(data.damage);
+    };
+    let timing =
+        data.damage == ServoRestyleDamage::RELAYOUT && !old.transition_duration_equals(new);
+    if !timing && !underline {
+        return Some(data.damage);
+    }
+    let mut baseline = (**old).clone();
+    if timing {
+        baseline
+            .mutate_ui()
+            .copy_transition_duration_from(new.get_ui());
+    }
+    if underline {
+        let line = new.clone_text_decoration_line();
+        if changed_flags != ComputedValueFlags::HAS_TEXT_DECORATION_LINES
+            || (!timing && data.damage != ServoRestyleDamage::RECALCULATE_OVERFLOW)
+            || (old.clone_text_decoration_line() ^ line) != TextDecorationLine::UNDERLINE
+        {
+            return None;
+        }
+        baseline.mutate_text().set_text_decoration_line(line);
+    }
+    let mut damage = ServoRestyleDamage::compute_style_difference::<E>(&baseline, new).damage;
+    if underline {
+        // The retained brush separately checks ink bounds and selection.
+        damage |= ServoRestyleDamage::REPAINT;
+    }
+    Some(damage)
 }
 
 fn with_lazily_resolved_pseudo_style<R>(
@@ -1115,7 +1168,7 @@ fn populate_inline_style_attribute_for_resolution(
     };
     let Some(attribute) = host
         .dom()
-        .find_attribute_ns(node, None, "style")
+        .find_attribute(node, "style")
         .and_then(moli_dom::native::Attribute::cssom_style)
     else {
         engine.dom_adapter.clear_inline_style_attribute(node);

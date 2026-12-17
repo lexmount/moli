@@ -23,9 +23,9 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
-    DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline, blit_draw_image_filtered,
-    blit_image_data, byte_len, clear_transformed_rect, composite_rgba8_over,
-    decode_raster_data_url, draw_text_with_baseline, extract_image_data,
+    CompositeOperation, DEFAULT_FONT, DrawImageBlit, ScaleFilter, TextBaseline,
+    blit_draw_image_composited, blit_image_data, byte_len, clear_transformed_rect,
+    composite_rgba8_over, decode_raster_data_url, draw_text_with_baseline, extract_image_data,
     measure_text_vertical_bounds, measure_text_width,
 };
 use moli_layout::{
@@ -86,6 +86,19 @@ pub(crate) fn install_canvas_rect_bindings<'s>(
 }
 
 #[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasRenderingContext2D.createLinearGradient")]
+struct CanvasContextLinearGradientArgs {
+    #[webidl(required, converter = "double")]
+    _x0: f64,
+    #[webidl(required, converter = "double")]
+    _y0: f64,
+    #[webidl(required, converter = "double")]
+    _x1: f64,
+    #[webidl(required, converter = "double")]
+    _y1: f64,
+}
+
+#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasRenderingContext2D.fillText")]
 struct CanvasContextFillTextArgs {
     #[webidl(required)]
@@ -95,7 +108,7 @@ struct CanvasContextFillTextArgs {
     #[webidl(required)]
     y: f64,
     #[webidl(name = "maxWidth")]
-    _max_width: Option<f64>,
+    max_width: Option<f64>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -108,7 +121,7 @@ struct CanvasContextStrokeTextArgs {
     #[webidl(required)]
     y: f64,
     #[webidl(name = "maxWidth")]
-    _max_width: Option<f64>,
+    max_width: Option<f64>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -813,7 +826,7 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
         brush: PaintBrush::Solid(context_paint_color(scope, context, CanvasColorStyle::Fill)),
         transform,
     };
-    rasterize_canvas_fragment(scope, canvas, fragment);
+    rasterize_canvas_fragment(scope, context, canvas, fragment);
 }
 
 fn canvas_context_clear_rect_callback<'s>(
@@ -1221,7 +1234,7 @@ pub(crate) fn canvas_context_fill_callback<'s>(
         )),
         transform,
     };
-    rasterize_canvas_fragment(scope, canvas, fragment);
+    rasterize_canvas_fragment(scope, args.this(), canvas, fragment);
 }
 
 pub(crate) fn canvas_context_stroke_callback<'s>(
@@ -1262,7 +1275,7 @@ pub(crate) fn canvas_context_stroke_callback<'s>(
         (path, current.transform())
     };
     let stroke = context_stroke(scope, args.this(), path, transform);
-    rasterize_canvas_fragment(scope, canvas, PaintFragment::Stroke(stroke));
+    rasterize_canvas_fragment(scope, args.this(), canvas, PaintFragment::Stroke(stroke));
 }
 
 pub(crate) fn canvas_context_stroke_rect_callback<'s>(
@@ -1305,7 +1318,7 @@ pub(crate) fn canvas_context_stroke_rect_callback<'s>(
         return;
     };
     let stroke = context_stroke(scope, args.this(), path, transform);
-    rasterize_canvas_fragment(scope, canvas, PaintFragment::Stroke(stroke));
+    rasterize_canvas_fragment(scope, args.this(), canvas, PaintFragment::Stroke(stroke));
     rv.set_undefined();
 }
 
@@ -1601,9 +1614,19 @@ fn context_line_dash<'s>(
 
 fn rasterize_canvas_fragment<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
     canvas: v8::Local<'s, v8::Object>,
     mut fragment: PaintFragment,
 ) {
+    let operation = context_string_slot(
+        scope,
+        context,
+        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
+    )
+    .as_deref()
+    .and_then(moli_canvas::CompositeOperation::parse)
+    .unwrap_or_default();
+    let unbounded = operation.affects_transparent_source();
     let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
         let (bounds, transform) = match &mut fragment {
             PaintFragment::Fill {
@@ -1632,6 +1655,9 @@ fn rasterize_canvas_fragment<'s>(
         let region_width = region.width() as u32;
         let region_height = region.height() as u32;
         if region_width == 0 || region_height == 0 {
+            if unbounded {
+                pixels.fill(0);
+            }
             return;
         }
         let offset = PaintTransform2D::new([1.0, 0.0, 0.0, 1.0, -region.x0, -region.y0]);
@@ -1646,12 +1672,35 @@ fn rasterize_canvas_fragment<'s>(
             && raster.height == region_height
         {
             let offset = region.x0 as usize * 4;
+            // The cropped raster represents a transparent source everywhere
+            // else. These operators clear those pixels even for an opaque path.
+            if unbounded {
+                let stride = width as usize * 4;
+                pixels[..region.y0 as usize * stride].fill(0);
+                pixels[region.y1 as usize * stride..].fill(0);
+            }
             let canvas_rows = pixels
                 .chunks_exact_mut(width as usize * 4)
                 .skip(region.y0 as usize);
             let raster_rows = raster.rgba.chunks_exact(region_width as usize * 4);
             for (destination, source) in canvas_rows.zip(raster_rows) {
-                composite_rgba8_over(&mut destination[offset..offset + source.len()], source);
+                if unbounded {
+                    destination[..offset].fill(0);
+                    destination[offset + source.len()..].fill(0);
+                }
+                let destination = &mut destination[offset..offset + source.len()];
+                if operation == moli_canvas::CompositeOperation::SourceOver {
+                    composite_rgba8_over(destination, source);
+                } else {
+                    for (dst, src) in destination
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(source.as_chunks::<4>().0)
+                    {
+                        *dst = operation.apply_rgba8(*dst, *src);
+                    }
+                }
             }
         }
     });
@@ -1672,6 +1721,10 @@ pub(crate) fn canvas_context_is_point_in_path_callback(
     rv.set(v8::Boolean::new(scope, false).into());
 }
 
+fn text_position_is_valid(x: f64, y: f64, max_width: Option<f64>) -> bool {
+    x.is_finite() && y.is_finite() && max_width.is_none_or(|width| width.is_finite() && width > 0.0)
+}
+
 pub(crate) fn canvas_context_fill_text_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1683,6 +1736,9 @@ pub(crate) fn canvas_context_fill_text_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CanvasContextFillTextArgs>(scope, &args) else {
         return;
     };
+    if !text_position_is_valid(parsed.x, parsed.y, parsed.max_width) {
+        return;
+    }
     draw_canvas_context_text(
         scope,
         args.this(),
@@ -1705,6 +1761,9 @@ pub(crate) fn canvas_context_stroke_text_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CanvasContextStrokeTextArgs>(scope, &args) else {
         return;
     };
+    if !text_position_is_valid(parsed.x, parsed.y, parsed.max_width) {
+        return;
+    }
     draw_canvas_context_text(
         scope,
         args.this(),
@@ -1728,9 +1787,27 @@ fn draw_canvas_context_text<'s>(
     let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     let baseline = canvas_text_baseline(scope, context);
-    let color = canvas_srgb_components(canvas_color(scope, context, style)).map(clamp_unit_f32);
+    let mut color = canvas_srgb_components(canvas_color(scope, context, style));
+    let alpha = context_number_slot(scope, context, CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT)
+        .unwrap_or(DEFAULT_GLOBAL_ALPHA);
+    color[3] *= alpha as f32;
+    let color = color.map(clamp_unit_f32);
+    let operation = context_string_slot(
+        scope,
+        context,
+        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
+    )
+    .as_deref()
+    .and_then(moli_canvas::CompositeOperation::parse)
+    .unwrap_or_default();
     let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
-        draw_text_with_baseline(pixels, width, height, text, x, y, &font, baseline, color);
+        if operation == moli_canvas::CompositeOperation::SourceOver {
+            draw_text_with_baseline(pixels, width, height, text, x, y, &font, baseline, color);
+        } else {
+            moli_canvas::draw_text_composited(
+                pixels, width, height, text, x, y, &font, baseline, color, operation,
+            );
+        }
     });
 }
 
@@ -1845,6 +1922,29 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     let Some(mut blit) = normalized_draw_image_args(scope, &args, width, height) else {
         return;
     };
+    // Resolve the transform after argument conversion, which can run script.
+    // Axis-aligned positive scales can reuse the regular image blitter.
+    {
+        let path = canvas_path_state(scope, args.this());
+        let state = path.borrow();
+        if state.inverse_transform().is_none() {
+            return;
+        }
+        let [a, b, c, d, _, _] = state.transform().coefficients;
+        if b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0 {
+            (blit.dest_x, blit.dest_y) = state.map_point(blit.dest_x, blit.dest_y);
+            blit.dest_width *= a;
+            blit.dest_height *= d;
+            if ![blit.dest_x, blit.dest_y, blit.dest_width, blit.dest_height]
+                .into_iter()
+                .all(f64::is_finite)
+                || blit.dest_width == 0.0
+                || blit.dest_height == 0.0
+            {
+                return;
+            }
+        }
+    }
     // Convert from the source's presentation coordinates to its bitmap.
     let scale_x = f64::from(source_width) / width;
     let scale_y = f64::from(source_height) / height;
@@ -1864,13 +1964,23 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         ScaleFilter::Nearest
     };
+    let operation = context_string_slot(
+        scope,
+        args.this(),
+        CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
+    )
+    .as_deref()
+    .and_then(CompositeOperation::parse)
+    .unwrap_or_default();
+    let alpha =
+        context_number_slot(scope, args.this(), CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT).unwrap_or(1.0);
     let _ = with_canvas_like_pixels_mut(scope, canvas, origin_clean, |pixels, width, height| {
         // No V8 code runs while the source and destination slices are live.
         let canvas_source = canvas_pixels
             .as_ref()
             .map(|source| unsafe { source.draw_source(pixels) });
         let source_pixels = canvas_source.as_deref().unwrap_or(source_pixels);
-        blit_draw_image_filtered(
+        blit_draw_image_composited(
             pixels,
             width,
             height,
@@ -1879,6 +1989,8 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
             source_height,
             blit,
             filter,
+            operation,
+            alpha,
         );
     });
 }
@@ -2005,35 +2117,94 @@ pub(crate) fn canvas_context_get_line_dash_callback<'s>(
     rv.set(v8::Array::new_with_elements(scope, &values).into());
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasRenderingContext2D.createConicGradient")]
+struct ConicGradientArgs {
+    #[webidl(required, converter = "double")]
+    _angle: f64,
+    #[webidl(required, converter = "double")]
+    _x: f64,
+    #[webidl(required, converter = "double")]
+    _y: f64,
+}
+
+pub(crate) fn canvas_context_create_conic_gradient_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if webidl::parse_args::<ConicGradientArgs>(scope, &args).is_none() {
+        return;
+    }
+    let gradient = create_canvas_gradient(scope, args.this());
+    rv.set(gradient.into());
+}
+
 pub(crate) fn canvas_context_create_linear_gradient_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let prefix = "CanvasRenderingContext2D.createLinearGradient";
-    let Some(x0) = canvas_required_unrestricted_double_arg(scope, &args, 0, prefix) else {
-        return;
-    };
-    let Some(y0) = canvas_required_unrestricted_double_arg(scope, &args, 1, prefix) else {
-        return;
-    };
-    let Some(x1) = canvas_required_unrestricted_double_arg(scope, &args, 2, prefix) else {
-        return;
-    };
-    let Some(y1) = canvas_required_unrestricted_double_arg(scope, &args, 3, prefix) else {
-        return;
-    };
-    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
-        webidl::throw_dom_exception(
-            scope,
-            "NotSupportedError",
-            "Canvas gradient coordinates must be finite.",
-        );
+    if webidl::parse_args::<CanvasContextLinearGradientArgs>(scope, &args).is_none() {
         return;
     }
 
-    let gradient = moli_webapi::canvas_gradient::build(scope);
+    let gradient = create_canvas_gradient(scope, args.this());
     rv.set(gradient.into());
+}
+
+/// `createRadialGradient(double x0, double y0, double r0, double x1, double y1, double r1)`.
+///
+/// The arguments are restricted `double`s, so WebIDL rejects non-finite values
+/// with a TypeError before the IndexSizeError check for negative radii.
+pub(crate) fn canvas_context_create_radial_gradient_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_canvas_context_receiver(scope, args.this(), "createRadialGradient") {
+        return;
+    }
+    let prefix = "CanvasRenderingContext2D.createRadialGradient";
+    let mut values = [0.0; 6];
+    for (index, value) in values.iter_mut().enumerate() {
+        match webidl::argument::<webidl::Double>(
+            scope,
+            &args,
+            index as i32,
+            webidl::Context::argument(prefix, index + 1),
+        ) {
+            Ok(argument) => *value = f64::from(argument),
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
+    }
+    let [_, _, r0, _, _, r1] = values;
+    if r0 < 0.0 || r1 < 0.0 {
+        webidl::throw_dom_exception(
+            scope,
+            "IndexSizeError",
+            &format!(
+                "The {} provided is less than 0.",
+                if r0 < 0.0 { "r0" } else { "r1" }
+            ),
+        );
+        return;
+    }
+    let gradient = create_canvas_gradient(scope, args.this());
+    rv.set(gradient.into());
+}
+
+fn create_canvas_gradient<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Object> {
+    let relevant_context = canvas_context_relevant_context(scope, context)
+        .unwrap_or_else(|| scope.get_current_context());
+    let scope = &mut v8::ContextScope::new(scope, relevant_context);
+    moli_webapi::canvas_gradient::build(scope)
 }
 
 pub(crate) fn canvas_context_measure_text_callback<'s>(
@@ -2232,43 +2403,32 @@ fn normalized_draw_image_args<'s>(
     source_width: f64,
     source_height: f64,
 ) -> Option<DrawImageBlit> {
-    if args.length() >= 9 {
-        return DrawImageBlit::new(
-            canvas_unrestricted_double_arg(scope, args, 1, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 2, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 3, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 4, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 5, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 6, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 7, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 8, "CanvasRenderingContext2D.drawImage")?,
-        );
-    }
-    if args.length() >= 5 {
-        return DrawImageBlit::new(
-            0.0,
-            0.0,
-            source_width,
-            source_height,
-            canvas_unrestricted_double_arg(scope, args, 1, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 2, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 3, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 4, "CanvasRenderingContext2D.drawImage")?,
-        );
-    }
-    if args.length() >= 3 {
-        return DrawImageBlit::new(
-            0.0,
-            0.0,
-            source_width,
-            source_height,
-            canvas_unrestricted_double_arg(scope, args, 1, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 2, "CanvasRenderingContext2D.drawImage")?,
-            source_width,
-            source_height,
-        );
-    }
-    None
+    // A negative extent grows the rectangle toward decreasing coordinates.
+    // The pixel order within the resulting rectangle is unchanged.
+    let normalize = |[x, y, w, h]: [f64; 4]| {
+        [
+            if w < 0.0 { x + w } else { x },
+            if h < 0.0 { y + h } else { y },
+            w.abs(),
+            h.abs(),
+        ]
+    };
+    let mut arg = |index| {
+        canvas_unrestricted_double_arg(scope, args, index, "CanvasRenderingContext2D.drawImage")
+    };
+    let full = [0.0, 0.0, source_width, source_height];
+    let (source, dest) = match args.length() {
+        9.. => (
+            [arg(1)?, arg(2)?, arg(3)?, arg(4)?],
+            [arg(5)?, arg(6)?, arg(7)?, arg(8)?],
+        ),
+        5.. => (full, [arg(1)?, arg(2)?, arg(3)?, arg(4)?]),
+        3.. => (full, [arg(1)?, arg(2)?, source_width, source_height]),
+        _ => return None,
+    };
+    let [sx, sy, sw, sh] = normalize(source);
+    let [dx, dy, dw, dh] = normalize(dest);
+    DrawImageBlit::new(sx, sy, sw, sh, dx, dy, dw, dh)
 }
 
 fn blank_image_data(width: u32, height: u32) -> Vec<u8> {

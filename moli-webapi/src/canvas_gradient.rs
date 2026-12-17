@@ -15,10 +15,10 @@ struct CanvasGradientTemplateMethodsDeclaration {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasGradient.addColorStop")]
 struct CanvasGradientAddColorStopArgs {
-    #[webidl(required)]
+    #[webidl(required, converter = "double")]
     offset: f64,
     #[webidl(required)]
-    _color: String,
+    color: String,
 }
 
 pub fn canvas_gradient_add_color_stop_callback<'s>(
@@ -31,6 +31,10 @@ pub fn canvas_gradient_add_color_stop_callback<'s>(
     };
     if !(0.0..=1.0).contains(&parsed.offset) {
         webidl::throw_index_size_error(scope);
+        return;
+    }
+    if !moli_css_parse::is_valid_css_color(&parsed.color) {
+        webidl::throw_dom_exception(scope, "SyntaxError", "Invalid Canvas gradient color");
         return;
     }
     rv.set_undefined();

@@ -199,7 +199,34 @@ pub fn new_offline_audio_completion_event<'s>(
         rendered_buffer,
     }
     .initialize_snapshot(scope, state)?;
-    web_api_interfaces::initialize(scope, state, "OfflineAudioCompletionEvent").ok()?;
+    new_native_audio_event(scope, state, AudioEventKind::Completion)
+}
+
+/// Build a native processing event for a single input/output block.
+pub fn new_audio_processing_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    input_buffer: v8::Local<'s, v8::Object>,
+    output_buffer: v8::Local<'s, v8::Object>,
+    playback_time: f64,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let state = new_event_state(scope);
+    super::initialize_event_object(scope, state, "audioprocess", false, false);
+    AudioProcessingEventInit {
+        base: EventInit::default(),
+        input_buffer,
+        output_buffer,
+        playback_time,
+    }
+    .initialize_snapshot(scope, state)?;
+    new_native_audio_event(scope, state, AudioEventKind::Processing)
+}
+
+fn new_native_audio_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    state: v8::Local<'s, v8::Object>,
+    kind: AudioEventKind,
+) -> Option<v8::Local<'s, v8::Object>> {
+    web_api_interfaces::initialize(scope, state, kind.name()).ok()?;
     let event = super::new_event_wrapper(scope, state)?;
     super::mark_event_trusted(scope, event);
     Some(event)

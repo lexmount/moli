@@ -264,6 +264,25 @@ fn live_elements_expose_named_node_map_attributes_surface() {
     );
 }
 #[test]
+fn dataset_reads_the_first_matching_qualified_name() {
+    let mut vm = new_storage_test_vm("https://dataset-lookup.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const el = document.createElement('div');
+          el.setAttributeNS('urn:other', 'data-key', 'first');
+          el.setAttributeNS(null, 'data-key', 'second');
+          const descriptor = Object.getOwnPropertyDescriptor(el.dataset, 'key');
+          return el.dataset.key === 'first' && descriptor.value === 'first';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn dataset_writes_and_deletes_only_null_namespace_attributes() {
     let mut vm = new_storage_test_vm("https://dataset-namespace.test/");
 
@@ -848,6 +867,30 @@ fn live_html_get_attribute_node_normalizes_cached_attr_name() {
 
     assert_eq!(result, "v|v|data-case|true|data-case");
 }
+#[test]
+fn svg_style_metadata_ignores_foreign_attributes() {
+    let mut vm =
+        new_storage_html_test_vm("https://svg-style-metadata-ignores-foreign-attributes.test/");
+    let result = vm.eval(r#"
+        (() => {
+          const svg = 'http://www.w3.org/2000/svg';
+          const xml = new DOMParser().parseFromString('<svg xmlns="' + svg + '"><style/></svg>', 'image/svg+xml');
+          for (const style of [document.createElementNS(svg, 'style'), xml.documentElement.firstChild]) {
+            for (const [field, value] of [['media', 'print'], ['type', 'text/css'], ['title', 'example']]) {
+              style.setAttributeNS('urn:other', field, 'foreign');
+              if (style[field] !== '') return false;
+              style[field] = value;
+              if (style[field] !== value || style.getAttributeNS(null, field) !== value) return false;
+              style.removeAttributeNS(null, field);
+              if (style[field] !== '' || style.getAttributeNS('urn:other', field) !== 'foreign') return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
 #[test]
 fn svg_style_element_declares_and_reflects_its_own_attributes() {
     let mut vm = new_storage_test_vm("https://svg-style-reflection.test/");

@@ -153,3 +153,80 @@ fn simple_event_target_ancestors_resolve_listener_and_dispatch_identities_separa
         "true"
     );
 }
+
+#[test]
+fn object_local_listener_identity_uses_all_domstring_code_units() {
+    let mut vm = new_storage_html_test_vm("https://event-target-utf16.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const target = new EventTarget();
+            const [high, other, low, replacement] = ['\ud800', '\ud801', '\udc00', '\ufffd'];
+            const log = [];
+            const record = event => log.push(event.type.charCodeAt(0));
+            const controller = new AbortController();
+            target.addEventListener(high, record, {signal: controller.signal});
+            target.addEventListener(other, record);
+            target.addEventListener(low, record, {once: true});
+            target.addEventListener(replacement, record);
+            target.removeEventListener(other, record);
+            controller.abort();
+            for (const name of [high, other, low, low, replacement])
+                target.dispatchEvent(new Event(name));
+            if (log.join() !== '56320,65533') return log.join();
+            log.length = 0;
+            const nested = () => {
+                log.push('once');
+                target.dispatchEvent(new Event(high));
+                target.dispatchEvent(new Event(replacement));
+            };
+            target.addEventListener(high, nested, {once:true});
+            target.addEventListener(high, nested);
+            target.dispatchEvent(new Event(high));
+            return log.join() === 'once,65533' ? 'ok' : log.join();
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn borrowed_listener_methods_preserve_domstring_identity_across_native_wrappers() {
+    let mut vm = new_storage_html_test_vm("https://event-listener-cross-realm-keys.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+            const channel = new MessageChannel();
+            try {
+                for (const target of [channel.port1, new XMLHttpRequest().upload,
+                                      new FileReader(), new AbortController().signal]) {
+                    const {addEventListener:add,removeEventListener:remove} = child.EventTarget.prototype;
+                    const signal = new AbortController();
+                    const type = 'a\ud800\u0000b', other = 'a\ufffd\u0000b';
+                    let conversions = 0;
+                    const key = {toString() { ++conversions; return type; }};
+                    const log = [];
+                    function record(e) { log.push([this === target, e.currentTarget === target, e.type === type].join()); }
+                    add.call(target,key,record,{signal:signal.signal});
+                    add.call(target,other,record,{once:true});
+                    remove.call(target,other,record,true);
+                    target.dispatchEvent(new child.Event(type));
+                    signal.abort();
+                    target.dispatchEvent(new Event(type));
+                    target.dispatchEvent(new child.Event(other));
+                    target.dispatchEvent(new Event(other));
+                    remove.call(target,key,record);
+                    if (conversions !== 2 || log.join('|') !== 'true,true,true|true,true,false')
+                        return target.constructor.name + ' ' + conversions + ' ' + log;
+                }
+            } finally {
+                channel.port1.close();
+                channel.port2.close();
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

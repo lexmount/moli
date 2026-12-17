@@ -145,8 +145,8 @@ impl ScriptVm {
                                 };
                                 pending.target = current;
                                 pending.visual_resize = false;
-                                context_bootstrap::dispatch_window_visual_viewport_resize(
-                                    scope, global,
+                                context_bootstrap::dispatch_window_visual_viewport_event(
+                                    scope, global, "resize",
                                 );
                                 Self::ensure_rendering_dispatch_active(scope)?;
                             }

@@ -1343,6 +1343,32 @@ fn nonce_mixin_preserves_hidden_values_for_html_svg_and_mathml_elements() {
 }
 
 #[test]
+fn resource_policy_getters_ignore_namespaced_lookalikes() {
+    let mut vm = new_parsed_test_vm(
+        "https://resource-policy-reflection.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const tag of ['img', 'script', 'link']) {
+            const node = document.createElement(tag);
+            node.setAttributeNS('urn:other', 'crossorigin', 'anonymous');
+            node.setAttributeNS('urn:other', 'referrerpolicy', 'no-referrer');
+            if (node.crossOrigin !== null || node.referrerPolicy !== '') return false;
+            node.setAttributeNS(null, 'crossorigin', 'USE-CREDENTIALS');
+            node.setAttributeNS(null, 'referrerpolicy', 'ORIGIN');
+            if (node.crossOrigin !== 'use-credentials' || node.referrerPolicy !== 'origin') return false;
+            node.removeAttributeNS(null, 'crossorigin');
+            node.removeAttributeNS(null, 'referrerpolicy');
+            if (node.crossOrigin !== null || node.referrerPolicy !== '') return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn referrer_policy_accessors_use_owner_prototypes() {
     let mut vm = new_storage_test_vm("https://referrer-policy-prototypes.test/");
 

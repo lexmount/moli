@@ -61,7 +61,8 @@ use super::owner_maintenance::{
 use super::page_turn_scheduler::{PageOwnerNextTurn, PageTurnTrigger};
 use super::page_vm::{
     DocumentLifecycleTurnAction, DocumentLifecycleTurnOutcome, DocumentLifecycleTurnReadiness,
-    PageVmRuntimeCommandLifecycleAdvance, PageVmRuntimeCommandOutputScopeId,
+    LocationNavigationStep, PageVmRuntimeCommandLifecycleAdvance,
+    PageVmRuntimeCommandOutputScopeId,
 };
 use super::phase_one::{
     ConcurrentParseTimeRuntime, ExternalRawDocumentBodyStream, ParseTimePageVmCreationOutcome,
@@ -77,8 +78,8 @@ use crate::devtools::ingress::main::RendererInspectorMainFirstDispatchGuard;
 use crate::devtools::ingress::main::RendererInspectorMainOwnerWake;
 use crate::document_runtime::DocumentPolicyContainer;
 use crate::page_task_queue::{
-    PostParsePageOwnedWork, RendererOwnerWake, RendererOwnerWakeSender, RendererOwnerWakeSource,
-    RendererTopLevelNavigationHandoff,
+    LocationNavigationKey, PostParsePageOwnedWork, RendererOwnerWake, RendererOwnerWakeSender,
+    RendererOwnerWakeSource, RendererTopLevelNavigationHandoff,
 };
 use crate::render_runtime::{RenderRuntimeEnvelope, RenderRuntimeHandle, RenderRuntimeOwner};
 #[cfg(feature = "devtools")]
@@ -395,9 +396,10 @@ enum RenderRuntimeDispatchOutcome {
         turn: Box<RenderRuntimeTurn>,
         wake_token: RendererPageToken,
     },
-    ContinueCommittedDocumentParserAfterPageWake {
+    ContinueAfterSpecificWake {
         turn: Box<RenderRuntimeTurn>,
         wake_token: RendererPageToken,
+        condition: RenderRuntimeParkCondition,
     },
 }
 
@@ -417,12 +419,6 @@ impl RenderRuntimePageCreationContinuation {
     fn into_turn(self) -> RenderRuntimeTurn {
         match self {
             Self::NextTurn(turn) | Self::AfterCommittedDocumentResponse { turn, .. } => *turn,
-        }
-    }
-
-    fn turn(&self) -> &RenderRuntimeTurn {
-        match self {
-            Self::NextTurn(turn) | Self::AfterCommittedDocumentResponse { turn, .. } => turn,
         }
     }
 
@@ -605,20 +601,64 @@ struct RenderRuntimeParkedTurn {
 }
 
 impl RenderRuntimeParkedTurn {
+    fn observer_deadline(&self) -> Option<Instant> {
+        match &self.turn {
+            RenderRuntimeTurn::CompleteLocationNavigation { completion, .. } => {
+                completion.wait_deadline().map(|(deadline, _)| deadline)
+            }
+            _ => self.ready_at,
+        }
+    }
+
+    /// An expired wait or a dropped command observer cannot make response
+    /// data ready. Detach just the observer and leave the load parked.
+    fn release_navigation_observer(&mut self, now: Instant) {
+        let RenderRuntimeTurn::CompleteLocationNavigation { completion, .. } = &mut self.turn
+        else {
+            return;
+        };
+        if matches!(
+            completion,
+            LivePagePendingNavigationCompletion::CompletePageCreation { .. }
+        ) {
+            // The caller is still the sole owner of an unpublished Page.
+            return;
+        }
+        let expired = completion
+            .wait_deadline()
+            .filter(|(deadline, _)| *deadline <= now);
+        if expired.is_none()
+            && !self
+                .reply_tx
+                .as_ref()
+                .is_some_and(oneshot::Sender::is_closed)
+        {
+            return;
+        }
+        let previous =
+            std::mem::replace(completion, LivePagePendingNavigationCompletion::Background);
+        *completion = previous.detach_command_observer().0;
+        self.command_admission_output_predecessor = None;
+        if let Some(tx) = self.reply_tx.take()
+            && let Some((_, label)) = expired
+        {
+            let _ = tx.send(Err(anyhow!("timed out waiting for {label}")));
+        }
+    }
+
     fn reply_observer_cancelled(&self) -> bool {
         self.turn.reply_observer_cancelled(self.reply_tx.as_ref())
     }
 }
 
-fn take_parked_runtime_evaluate(
+fn take_matching_parked_turn(
     parked_turns: &mut VecDeque<RenderRuntimeParkedTurn>,
     token: RendererPageToken,
-    pending_call: PendingRuntimeEvaluateCall,
+    condition: RenderRuntimeParkCondition,
 ) -> Option<RenderRuntimeParkedTurn> {
-    let index = parked_turns.iter().position(|turn| {
-        turn.wake_token == token
-            && turn.condition == (RenderRuntimeParkCondition::RuntimeEvaluate { pending_call })
-    })?;
+    let index = parked_turns
+        .iter()
+        .position(|turn| turn.wake_token == token && turn.condition == condition)?;
     parked_turns.remove(index)
 }
 
@@ -627,6 +667,9 @@ enum RenderRuntimeParkCondition {
     PageActivity,
     RuntimeEvaluate {
         pending_call: PendingRuntimeEvaluateCall,
+    },
+    LocationNavigation {
+        key: LocationNavigationKey,
     },
     CommittedDocumentParserContinuation {
         parser_unblocked: bool,
@@ -868,12 +911,18 @@ enum RenderRuntimeTurn {
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
     },
-    CompleteBackgroundLocationNavigation {
+    LocationNavigationReady {
         token: RendererPageToken,
-        handoff: RendererTopLevelNavigationHandoff,
+        key: LocationNavigationKey,
+    },
+    CompleteLocationNavigation {
+        token: RendererPageToken,
+        key: LocationNavigationKey,
+        completion: LivePagePendingNavigationCompletion,
     },
     FollowLivePagePendingLocationNavigation {
         token: RendererPageToken,
+        expected: Option<LocationNavigationKey>,
         stage: PageVmInitStage,
         follow_count: usize,
         completion: LivePagePendingNavigationCompletion,
@@ -904,6 +953,14 @@ impl RenderRuntimeTurn {
         // An admitted browser policy update must finish even after its command
         // observer has gone away. The exact Page residence still gates dispatch.
         match self {
+            // A published Page owns the fetch even if its command observer
+            // goes away. An unpublished popup still belongs to its creator.
+            Self::CompleteLocationNavigation { completion, .. } => {
+                matches!(
+                    completion,
+                    LivePagePendingNavigationCompletion::CompletePageCreation { .. }
+                )
+            }
             #[cfg(feature = "devtools")]
             Self::RunDevToolsMainCommand { first_dispatch, .. } => {
                 !first_dispatch.is_target_owned()
@@ -956,7 +1013,8 @@ impl RenderRuntimeTurn {
         match self {
             #[cfg(feature = "devtools")]
             Self::RunDevToolsMainCommand { token, .. } => Some(*token),
-            Self::CompleteBackgroundLocationNavigation { token, .. }
+            Self::LocationNavigationReady { token, .. }
+            | Self::CompleteLocationNavigation { token, .. }
             | Self::RunLivePageCommand { token, .. }
             | Self::ContinueLivePageRuntimeCommandLifecycle { token, .. }
             | Self::WaitLivePageIdle { token, .. }
@@ -1034,6 +1092,7 @@ impl RenderRuntimeTurn {
         match self {
             Self::FollowLivePagePendingLocationNavigation {
                 token,
+                expected,
                 stage,
                 follow_count,
                 completion,
@@ -1042,6 +1101,7 @@ impl RenderRuntimeTurn {
                 (
                     Self::FollowLivePagePendingLocationNavigation {
                         token,
+                        expected,
                         stage,
                         follow_count,
                         completion,
@@ -1105,6 +1165,7 @@ fn live_page_command_should_follow_pending_navigation(command: &RendererPageComm
         } => true,
         #[cfg(feature = "molio")]
         RendererPageCommand::NavigateViewport(..)
+        | RendererPageCommand::OpenViewportResource { .. }
         | RendererPageCommand::TraverseViewportHistory(..) => true,
         _ => false,
     }
@@ -1495,6 +1556,117 @@ mod tests {
     }
 
     #[test]
+    fn navigation_ready_requires_the_page_document_and_request() {
+        let page = PageId::new_for_testing(1);
+        let token = RendererPageToken::new_for_testing(page);
+        let document = RendererDocumentLifecycleJournalHandle::new_initial(page).identity();
+        let key = LocationNavigationKey {
+            document,
+            handoff: RendererTopLevelNavigationHandoff::new(1),
+        };
+        let condition = RenderRuntimeParkCondition::LocationNavigation { key };
+        let mut parked = VecDeque::from([RenderRuntimeParkedTurn {
+            reply_tx: None,
+            turn: RenderRuntimeTurn::CompleteLocationNavigation {
+                token,
+                key,
+                completion: LivePagePendingNavigationCompletion::Background,
+            },
+            wake_token: token,
+            ready_at: None,
+            condition,
+            command_admission_output_predecessor: None,
+        }]);
+        assert!(!condition.admits_page_activity());
+        let other = RendererPageToken::new_for_testing(PageId::new_for_testing(2));
+        assert!(take_matching_parked_turn(&mut parked, other, condition).is_none());
+        for stale in [
+            LocationNavigationKey {
+                handoff: RendererTopLevelNavigationHandoff::new(2),
+                ..key
+            },
+            LocationNavigationKey {
+                document: RendererDocumentLifecycleIdentity {
+                    document: document.document.successor_for_testing(),
+                    ..document
+                },
+                ..key
+            },
+        ] {
+            assert!(
+                take_matching_parked_turn(
+                    &mut parked,
+                    token,
+                    RenderRuntimeParkCondition::LocationNavigation { key: stale },
+                )
+                .is_none()
+            );
+        }
+        assert!(take_matching_parked_turn(&mut parked, token, condition).is_some());
+        assert!(take_matching_parked_turn(&mut parked, token, condition).is_none());
+    }
+
+    #[tokio::test]
+    async fn navigation_wait_deadline_releases_only_the_observer() {
+        let page = PageId::new_for_testing(1);
+        let token = RendererPageToken::new_for_testing(page);
+        let key = LocationNavigationKey {
+            document: RendererDocumentLifecycleJournalHandle::new_initial(page).identity(),
+            handoff: RendererTopLevelNavigationHandoff::new(1),
+        };
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        let now = Instant::now();
+        let deadline = now + std::time::Duration::from_secs(5);
+        for completion in [
+            LivePagePendingNavigationCompletion::ContinueIdle {
+                state: PageVmIdleWaitState::default(),
+                deadline,
+                loader: loader.clone(),
+            },
+            LivePagePendingNavigationCompletion::ContinueDomStable {
+                deadline,
+                loader: loader.clone(),
+            },
+            LivePagePendingNavigationCompletion::ContinueSubresourceResponse {
+                criteria: Default::default(),
+                deadline,
+                loader: loader.clone(),
+                capture_policy: RendererPageStateCapturePolicy::FullReport,
+            },
+        ] {
+            let (tx, mut rx) = oneshot::channel();
+            let mut parked = RenderRuntimeParkedTurn {
+                reply_tx: Some(tx),
+                turn: RenderRuntimeTurn::CompleteLocationNavigation {
+                    token,
+                    key,
+                    completion,
+                },
+                wake_token: token,
+                ready_at: None,
+                condition: RenderRuntimeParkCondition::LocationNavigation { key },
+                command_admission_output_predecessor: None,
+            };
+            parked.release_navigation_observer(now);
+            assert_eq!(parked.observer_deadline(), Some(deadline));
+            assert!(matches!(
+                rx.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            parked.release_navigation_observer(deadline);
+            assert!(rx.try_recv().unwrap().is_err());
+            assert_eq!(parked.observer_deadline(), None);
+            assert!(matches!(
+                parked.turn,
+                RenderRuntimeTurn::CompleteLocationNavigation {
+                    completion: LivePagePendingNavigationCompletion::Background,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
     fn runtime_evaluate_ready_takes_only_the_exact_parked_call() {
         use crate::resource_owner::ResourceOwnerId;
 
@@ -1535,13 +1707,13 @@ mod tests {
 
         assert!(!condition.admits_page_activity());
         assert_eq!(
-            take_parked_runtime_evaluate(&mut parked, token, expected)
+            take_matching_parked_turn(&mut parked, token, condition)
                 .unwrap()
                 .condition,
             condition
         );
         assert_eq!(parked.len(), 4);
-        assert!(take_parked_runtime_evaluate(&mut parked, token, expected).is_none());
+        assert!(take_matching_parked_turn(&mut parked, token, condition).is_none());
     }
 
     #[test]
@@ -1611,6 +1783,7 @@ mod tests {
     fn test_pending_navigation_turn(token: RendererPageToken) -> RenderRuntimeTurn {
         RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
             token,
+            expected: None,
             stage: PageVmInitStage::Load,
             follow_count: 0,
             completion: LivePagePendingNavigationCompletion::Background,

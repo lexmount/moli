@@ -197,7 +197,10 @@ impl RendererOwnerHandle {
             Err(error) => return self.retire_failed_page_creation(token, error).await,
         };
         let current = entry.page_vm().document_lifecycle.identity();
-        if current != snapshot.document {
+        // The grace period bounds the start of navigation. Once another
+        // turn has claimed the request, observe its lifecycle even if the
+        // request is still waiting for its first response.
+        if current != snapshot.document || entry.has_in_flight_location_navigation() {
             self.restore_live_page_entry(token, entry);
             return RenderRuntimeDispatchOutcome::ContinueNextTurn(Box::new(
                 RenderRuntimeTurn::ContinueLivePageNavigationPostParseLifecycle {

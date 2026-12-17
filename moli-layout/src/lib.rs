@@ -51,7 +51,7 @@ pub use capture::{
     FULL_DOCUMENT_CAPTURE_CSS_DIMENSION_LIMIT, PaintCaptureCrop, PaintCaptureRegion,
     PaintCaptureRequest, PaintCaptureSurface,
 };
-pub use environment::{LayoutColorScheme, LayoutEnvironment};
+pub use environment::LayoutEnvironment;
 pub use error::LayoutError;
 pub use form::form_control_text;
 pub use layout_tree::{
@@ -67,9 +67,9 @@ pub use layout_tree::{
     LayoutResizeObserverSize, LayoutResolvedGridTrackList, LayoutResolvedGridTracks,
     LayoutScrollContainerMetrics, LayoutScrollExtent, LayoutScrollInput,
     LayoutScrollIntoViewGeometry, LayoutScrollbarControls, LayoutSize, LayoutSourceView,
-    LayoutTransform2D, LayoutTreeRetentionMetrics, LayoutUsedSize, LayoutViewport,
-    MAX_RETAINED_LAYOUT_BOXES, MAX_RETAINED_LAYOUT_FRAGMENTS, MAX_RETAINED_LAYOUT_TREE_BYTES,
-    ScrollProjectionRefresh,
+    LayoutTextControlCaret, LayoutTransform2D, LayoutTreeRetentionMetrics, LayoutUsedSize,
+    LayoutViewport, MAX_RETAINED_LAYOUT_BOXES, MAX_RETAINED_LAYOUT_FRAGMENTS,
+    MAX_RETAINED_LAYOUT_TREE_BYTES, ScrollProjectionRefresh, text_caret_offset,
 };
 pub use list::{ListCounter, list_marker_text};
 pub use normalize::{NormalizedBoxNode, NormalizedBoxTree, NormalizedFormattingContext};
@@ -77,12 +77,12 @@ pub use normalize_source::{
     NormalizedLayoutSourceNode, NormalizedLayoutSourceTree, normalize_layout_source,
 };
 pub use pass::{
-    EmbeddedFramePaintRequest, EmbeddedFrameRenderer, EmbeddedFrameSnapshot, LayoutFrameCoverage,
-    LayoutPassRequest, LayoutSourceChange, MeasuredLayoutPass, NoEmbeddedFrames,
-    PreparedLayoutPass, RetainedLayoutWorld, ScreenshotLayoutRequest, build_layout_pass,
-    build_layout_pass_with_embedded_frames, build_screenshot_snapshot, finish_measured_layout_pass,
-    finish_prepared_layout_pass, measure_prepared_layout_pass, prepare_layout_pass,
-    prepare_layout_pass_reusing, prepare_layout_pass_reusing_with_updates,
+    EmbeddedFramePaintRequest, EmbeddedFrameRenderer, EmbeddedFrameSnapshot, ImageBoxChanges,
+    LayoutFrameCoverage, LayoutPassRequest, LayoutSourceChange, MeasuredLayoutPass,
+    NoEmbeddedFrames, PreparedLayoutPass, RetainedLayoutWorld, ScreenshotLayoutRequest,
+    build_layout_pass, build_layout_pass_with_embedded_frames, build_screenshot_snapshot,
+    finish_measured_layout_pass, finish_prepared_layout_pass, measure_prepared_layout_pass,
+    prepare_layout_pass, prepare_layout_pass_reusing, prepare_layout_pass_reusing_with_updates,
 };
 pub use print::PrintBreaks;
 pub use scrollbar::{
@@ -105,12 +105,12 @@ pub use snapshot::{
 };
 pub use source::{
     ChildBoxPolicy, InlineSvgConsumers, InlineSvgEmbeddedLayout, InlineSvgImageLookup,
-    InlineSvgReuse, InlineSvgSolveOptions, LayoutCssImageState, LayoutElementCategory,
-    LayoutElementMetadata, LayoutElementSemantics, LayoutElementStyleUpdate, LayoutFormControlData,
-    LayoutFormControlKind, LayoutHyperlink, LayoutImageContent, LayoutImageFallback,
-    LayoutImageResource, LayoutInputControlKind, LayoutListData, LayoutListRole,
-    LayoutListboxScope, LayoutNamespace, LayoutPseudo, LayoutReplacedKind, LayoutSource,
-    LayoutSourceKind, LayoutSourceUpdate, LayoutSourceUpdates, LayoutStyleResolver,
+    InlineSvgReuse, InlineSvgSolveOptions, LayoutCssImageState, LayoutDetailsSlots,
+    LayoutElementCategory, LayoutElementMetadata, LayoutElementSemantics, LayoutElementStyleUpdate,
+    LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink, LayoutImageContent,
+    LayoutImageFallback, LayoutImageResource, LayoutInputControlKind, LayoutListData,
+    LayoutListRole, LayoutListboxScope, LayoutNamespace, LayoutPseudo, LayoutReplacedKind,
+    LayoutSource, LayoutSourceKind, LayoutSourceUpdate, LayoutSourceUpdates, LayoutStyleResolver,
     LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
     ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, SvgDomMetrics, SvgIdLookup,
     SvgLayoutLookup, SvgLayoutResult, SvgLayoutUpdate, SvgReferenceDependencies,

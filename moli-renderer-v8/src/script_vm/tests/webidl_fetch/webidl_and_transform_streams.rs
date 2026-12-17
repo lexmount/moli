@@ -1815,3 +1815,46 @@ fn text_decoder_resets_fatal_stream_state_and_bom_handling() {
     assert!(failures.is_empty(), "{failures:#?}");
     assert_eq!(checks.len(), 30);
 }
+
+#[test]
+fn decoder_stream_preserves_a_pending_legacy_byte_across_empty_offset_views() {
+    let mut vm = new_storage_test_vm("https://decoder-stream-subviews.test/");
+    vm.exec(
+        r#"
+        globalThis.decodeResult = 'pending';
+        (async () => {
+            for (const [label, lead, trail, expected] of [
+                ['big5', 0xfe, 0x40, '\u9442'],
+                ['shift_jis', 0x81, 0x87, '\u221e'],
+                ['euc-kr', 0x81, 0x41, '\uac02']
+            ]) {
+                for (const fatal of [true, false]) {
+                    const {readable, writable} = new TextDecoderStream(label, {fatal});
+                    const reader = readable.getReader();
+                    const writer = writable.getWriter();
+                    const output = (async () => {
+                        const chunks = [];
+                        for (;;) {
+                            const {done, value} = await reader.read();
+                            if (done) return chunks;
+                            chunks.push(value);
+                        }
+                    })();
+                    const bytes = Uint8Array.of(0xff, lead, trail, 0xff);
+                    await writer.write(bytes.subarray(1, 2));
+                    await writer.write(new DataView(bytes.buffer, 2, 0));
+                    await writer.write(new ArrayBuffer(0));
+                    await writer.write(new DataView(bytes.buffer, 2, 1));
+                    await writer.close();
+                    const chunks = await output;
+                    if (chunks.length !== 1 || chunks[0] !== expected) return label + ':' + chunks;
+                }
+            }
+            return 'ok';
+        })().then(value => decodeResult = value, error => decodeResult = String(error));
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("decodeResult").unwrap(), "ok");
+}

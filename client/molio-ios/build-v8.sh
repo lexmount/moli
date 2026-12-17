@@ -3,29 +3,23 @@ set -euo pipefail
 work=${MOLI_IOS_BUILD_DIR:-"${TMPDIR:-/tmp}/moli-ios"}
 ios=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$ios/../.." && pwd)
-rusty_commit=2768994f664e8a6e3aba27503606c58339136e2a
-v8_commit=c4ca1eccb90c5464d826b7713dc27178a53b0cfe
-target=aarch64-apple-ios
+source "$repo/scripts/v8-version.sh"
 
 [[ $(uname -sm) == 'Darwin arm64' ]] || { echo 'Apple Silicon and Xcode required' >&2; exit 1; }
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
-source="$work/rusty_v8"
+source "$ios/target.sh" "${1:-device}"
+source="$work/rusty_v8-$v8_version"
 if [[ ! -d "$source/.git" ]]; then
-    git clone --depth 1 --branch v152.2.0 https://github.com/denoland/rusty_v8.git "$source"
+    git clone --depth 1 --branch "v$v8_version" https://github.com/denoland/rusty_v8.git "$source"
 fi
 cd "$source"
 [[ $(git rev-parse HEAD) == "$rusty_commit" ]]
 git submodule update --init --recursive --depth 1 --jobs 8
 [[ $(git -C v8 rev-parse HEAD) == "$v8_commit" ]]
-linker_patch="$ios/xcode27-host-linker.patch"
-if ! git -C build apply --reverse --check "$linker_patch" 2>/dev/null; then
-    git -C build apply "$linker_patch"
-fi
-cage_patch="$ios/ios-cage-reservation.patch"
-if ! git -C v8 apply --reverse --check "$cage_patch" 2>/dev/null; then
-    git -C v8 apply "$cage_patch"
-fi
+apply_v8_patch build "$ios/xcode27-host-linker.patch"
+apply_v8_patch v8 "$ios/ios-cage-reservation.patch"
+apply_arm64_drumbrake_patches "$repo" v8
 git submodule status --recursive > "$work/submodules.txt"
 # Upstream explicitly skips the Windows-only tools/win submodule.
 if grep -E '^[-+U]' "$work/submodules.txt" | grep -v ' tools/win$'; then
@@ -41,10 +35,7 @@ python=$(command -v "${PYTHON:-python3}")
 if [[ "$python" == /usr/bin/python3 ]]; then
     python="$developer_dir/usr/bin/python3"
 fi
-mkdir -p "$work/host-tools/bin"
-ln -sfn "$python" "$work/host-tools/bin/python3"
-export PATH="$work/host-tools/bin:$PATH"
-export PYTHON="$work/host-tools/bin/python3"
+prepare_v8_python "$work" "$python"
 export LIBCLANG_PATH=${LIBCLANG_PATH:-"$developer_dir/Toolchains/XcodeDefault.xctoolchain/usr/lib"}
 if [[ -z ${CLANG_BASE_PATH:-} ]]; then
     clang_version=$(PYTHONPATH=tools/clang/scripts PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -c 'from update import PACKAGE_VERSION; print(PACKAGE_VERSION)')
@@ -63,7 +54,7 @@ fi
 # configured proxy, unlike the upstream Python HTTPSConnection downloader.
 fetch_tool() {
     local package=$1 version=$2 tool=$3
-    local dir="$work/host-tools/$tool" api instance url
+    local dir="$work/host-tools/$v8_version/$tool" api instance url
     [[ -x "$dir/$tool" ]] && return 0
     api=https://chrome-infra-packages.appspot.com/_ah/api/repo/v1
     mkdir -p "$dir"
@@ -78,43 +69,45 @@ fetch_tool() {
     chmod +x "$dir/$tool"
 }
 if [[ -z ${GN:-} ]]; then
-    fetch_tool gn/gn/mac-arm64 git_revision:641ace93dd9560e75e7add0d08f77b446fbb3b78 gn
-    export GN="$work/host-tools/gn/gn"
+    fetch_tool gn/gn/mac-arm64 git_revision:938087829fcbcc8fd87835ee301dd522c7637685 gn
+    export GN="$work/host-tools/$v8_version/gn/gn"
 fi
 if [[ -z ${NINJA:-} ]]; then
     fetch_tool infra/3pp/tools/ninja/mac-arm64 version:3@1.12.1.chromium.4 ninja
-    export NINJA="$work/host-tools/ninja/ninja"
+    export NINJA="$work/host-tools/$v8_version/ninja/ninja"
 fi
-# The Chromium host Rust toolchain is distinct from the Cargo toolchain.
-read -r chromium_rust_url chromium_rust_sha < <(
-    PYTHONPATH=tools PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -c '
+# V8's metagen uses libclang separately from the Chromium host Rust toolchain.
+for dep_dir in third_party/rust-toolchain third_party/llvm-libclang; do
+    read -r dep_url dep_sha < <(
+        PYTHONPATH=tools PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -c '
+import sys
 from v8_deps import deps
-dep = deps["third_party/rust-toolchain"]
+dep = deps[sys.argv[1]]
 obj = next(o for o in dep["objects"] if o["object_name"].startswith("Mac_arm64/"))
 print("https://storage.googleapis.com/" + dep["bucket"] + "/" + obj["object_name"], obj["sha256sum"])
-'
-)
-chromium_rust=third_party/rust-toolchain
-if [[ ! -f "$chromium_rust/.rusty_v8_version" ]] ||
-   [[ $(cat "$chromium_rust/.rusty_v8_version") != "$chromium_rust_url" ]]; then
-    chromium_archive="$work/chromium-rust.tar.xz"
-    curl --retry 3 --max-time 600 -fsSL "$chromium_rust_url" -o "$chromium_archive"
-    printf '%s  %s\n' "$chromium_rust_sha" "$chromium_archive" | shasum -a 256 -c -
-    mkdir -p "$chromium_rust"
-    tar -xJf "$chromium_archive" -C "$chromium_rust"
-    printf '%s' "$chromium_rust_url" > "$chromium_rust/.rusty_v8_version"
-fi
+' "$dep_dir"
+    )
+    if [[ -f "$dep_dir/.rusty_v8_version" ]] &&
+       [[ $(cat "$dep_dir/.rusty_v8_version") == "$dep_url" ]]; then
+        continue
+    fi
+    archive="$work/${dep_dir##*/}.tar.xz"
+    curl --retry 3 --max-time 600 -fsSL "$dep_url" -o "$archive"
+    printf '%s  %s\n' "$dep_sha" "$archive" | shasum -a 256 -c -
+    mkdir -p "$dep_dir"
+    tar -xJf "$archive" -C "$dep_dir"
+    printf '%s' "$dep_url" > "$dep_dir/.rusty_v8_version"
+done
 
 for name in binding.cc binding.hpp; do
-    vendored="$repo/vendor/v8-152.2.0/src/$name"
+    vendored="$repo/vendor/v8-$v8_version/src/$name"
     cmp -s "$vendored" "src/$name" || cp "$vendored" "src/$name"
 done
 
-export CARGO_TARGET_DIR="$work/v8-target"
-export IPHONEOS_DEPLOYMENT_TARGET=14.0
+export CARGO_TARGET_DIR="$work/v8-target-$v8_version"
 export V8_FROM_SOURCE=1
 export PRINT_GN_ARGS=1
-export GN_ARGS='target_os="ios" target_environment="device" ios_deployment_target="14.0" ios_enable_code_signing=false use_lld=false cppgc_enable_caged_heap=false v8_jitless=true v8_enable_pointer_compression_shared_cage=true v8_enable_31bit_smis_on_64bit_arch=true v8_use_external_startup_data=false v8_enable_webassembly=true v8_enable_drumbrake=true v8_enable_drumbrake_tracing=true v8_drumbrake_bounds_checks=true v8_enable_sparkplug=false v8_enable_maglev=false v8_enable_turbofan=false'
+export GN_ARGS='target_os="ios" target_environment="'"$platform"'" ios_deployment_target="14.0" ios_enable_code_signing=false symbol_level=0 use_lld=false cppgc_enable_caged_heap=false v8_jitless=true v8_enable_pointer_compression_shared_cage=true v8_enable_31bit_smis_on_64bit_arch=true v8_use_external_startup_data=false v8_enable_webassembly=true v8_enable_drumbrake=true v8_enable_drumbrake_tracing=true v8_drumbrake_bounds_checks=true v8_enable_sparkplug=false v8_enable_maglev=false v8_enable_turbofan=false'
 unset EXTRA_GN_ARGS DOCS_RS DENO_TRYBUILD V8_FORCE_DEBUG
 # Setting target_os explicitly bypasses upstream's iOS defaults, including
 # v8_enable_webassembly=false. Cargo supplies v8_enable_pointer_compression.
@@ -125,14 +118,14 @@ gn="$CARGO_TARGET_DIR/$target/release/gn_out"
 # Cargo 1.100's default build-dir uses an extra package directory.
 [[ -f "$gn/args.gn" ]] || gn="$CARGO_TARGET_DIR/$target/release/build/gn_out"
 "$GN" --script-executable="$PYTHON" args "$gn" --list --short > "$work/effective-gn-args.txt"
-python3 - "$gn/args.gn" "$work/effective-gn-args.txt" <<'PY'
+python3 - "$gn/args.gn" "$work/effective-gn-args.txt" "$platform" <<'PY'
 import pathlib
 import re
 import sys
 
 required = {
     'target_os': '"ios"',
-    'target_environment': '"device"',
+    'target_environment': f'"{sys.argv[3]}"',
     'target_cpu': '"arm64"',
     'use_custom_libcxx': 'true',
     'cppgc_enable_caged_heap': 'false',
@@ -152,14 +145,13 @@ required = {
     'v8_enable_maglev': 'false',
     'v8_enable_turbofan': 'false',
 }
-for filename in sys.argv[1:]:
+for filename in sys.argv[1:3]:
     actual = dict(re.findall(r'(?m)^\s*(\w+)\s*=\s*(\S+)', pathlib.Path(filename).read_text()))
     for key, value in required.items():
         if actual.get(key) != value:
             sys.exit(f'{filename}: {key}: expected {value}, found {actual.get(key)}')
 PY
 
-artifacts="$work/v8-device"
 mkdir -p "$artifacts"
 cp "$gn/obj/librusty_v8.a" "$gn/src_binding.rs" "$gn/args.gn" "$work/effective-gn-args.txt" "$artifacts/"
 python3 - "$gn/project.json" "$artifacts/cxx-defines.txt" <<'PYCODE'
@@ -184,9 +176,13 @@ cd "$artifacts"
 # Inspect every object because the simulator can also report arm64.
 [[ $(xcrun lipo -archs librusty_v8.a) == arm64 ]]
 xcrun otool -l librusty_v8.a > "$work/v8-load-commands.log"
-awk '
-    $2 ~ /^LC_VERSION_MIN_/ && $2 != "LC_VERSION_MIN_IPHONEOS" { invalid++ }
-    $1 == "platform" { seen++; if ($2 != "IOS" && $2 != "2") invalid++ }
+awk -v target="$platform" '
+    $2 ~ /^LC_VERSION_MIN_/ && (target != "device" || $2 != "LC_VERSION_MIN_IPHONEOS") { invalid++ }
+    $1 == "platform" {
+        seen++
+        if (target == "device" && $2 != "IOS" && $2 != "2") invalid++
+        if (target == "simulator" && $2 != "IOSSIMULATOR" && $2 != "7") invalid++
+    }
     END { exit (!seen || invalid) }
 ' "$work/v8-load-commands.log"
 xcrun llvm-nm --defined-only --demangle librusty_v8.a > "$work/v8-symbols.log"
@@ -198,9 +194,9 @@ grep 'Snapshot::DefaultSnapshotBlob()' "$work/v8-symbols.log"
 ) > binding-source.sha256
 shasum -a 256 binding-source.sha256 librusty_v8.a src_binding.rs args.gn cxx-defines.txt effective-gn-args.txt > SHA256SUMS
 {
-    printf 'Moli %s\nrusty_v8 152.2.0 %s\nV8 15.2.124.1 %s\n' "$(git -C "$repo" rev-parse HEAD)" "$rusty_commit" "$v8_commit"
+    printf 'Moli %s\nrusty_v8 %s %s\nV8 15.8.62.23 %s\n' "$(git -C "$repo" rev-parse HEAD)" "$v8_version" "$rusty_commit" "$v8_commit"
     xcodebuild -version
-    xcrun --sdk iphoneos --show-sdk-version
+    xcrun --sdk "$sdk" --show-sdk-version
     cargo -V
     "$CLANG_BASE_PATH/bin/clang" --version
 } > versions.txt

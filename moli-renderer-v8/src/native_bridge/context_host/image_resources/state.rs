@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::HashMap,
     sync::{Arc, Weak},
 };
@@ -9,7 +10,7 @@ use parking_lot::Mutex;
 use super::{
     ImageResourceRequestIdentity, ImageResponseDescriptor,
     css::CssImageResourceStore,
-    decode::ImageDecodeCoordinator,
+    decode::{DecodeInbox, DecodeMessage, ImageDecodeCoordinator},
     preload::{ScannedImagePreloadStore, SharedScannedImagePreloadLoad},
 };
 use crate::native_bridge::context_host::visual_resource_generation::VisualResourceGeneration;
@@ -21,6 +22,12 @@ use crate::{
 
 pub(in crate::native_bridge::context_host) struct ImageResourceStore {
     slots: HashMap<DomHandle, ImageResourceSlot>,
+    // Only accepted screen layout attaches an image. Detaching it leaves
+    // the request and its consumers (decode(), canvas, etc.) untouched.
+    bindings: RefCell<HashMap<DomHandle, ImageLayoutBinding>>,
+    // Removal ends a presentation immediately. A remove + reinsert before
+    // layout can still reuse the very same principal box.
+    removed_bindings: RefCell<HashMap<DomHandle, Vec<DomHandle>>>,
     ready_by_request: ReadyImageResourceIndex,
     pub(super) css: CssImageResourceStore,
     pub(super) scanned: ScannedImagePreloadStore,
@@ -36,9 +43,38 @@ struct ImageResourceSlot {
 
 enum ImageResourceState {
     Pending,
-    DecodeQueued(ImageResponseDescriptor),
+    DecodeQueued(ImageResponseDescriptor, Arc<DecodeInbox>),
     Ready(Arc<ReadyImageResource>),
     Failed,
+}
+
+struct ImageLayoutBinding {
+    document: DomHandle,
+    // Embedded CSS is laid out separately from the outer SVG viewport.
+    svg_root: Option<DomHandle>,
+    // Temporary mark consumed by the same layout pass's retain call.
+    seen: bool,
+    // A binding owns display content, never the request (which would keep
+    // its URL in the Document's list of available images).
+    displayed: Option<LayoutImage>,
+}
+
+#[derive(Clone)]
+struct LayoutImage {
+    decoded: Option<Arc<DecodedImage>>,
+    intrinsic_size: (f32, f32),
+}
+
+impl ImageResourceSlot {
+    fn layout_image(&self) -> Option<LayoutImage> {
+        let ImageResourceState::Ready(resource) = &self.state else {
+            return None;
+        };
+        Some(LayoutImage {
+            decoded: resource.decoded.clone(),
+            intrinsic_size: intrinsic_dimensions(resource, self.identity.request_key.density()),
+        })
+    }
 }
 
 pub(super) struct ReadyImageResource {
@@ -48,18 +84,27 @@ pub(super) struct ReadyImageResource {
 
 impl ReadyImageResource {
     pub(super) fn for_layout(&self, density: f64) -> Option<LayoutImageResource> {
-        let content = match &self.decoded.as_ref()?.content {
-            DecodedImageContent::Raster(pixels) => LayoutImageContent::Raster(pixels.clone()),
-            DecodedImageContent::Svg { document, .. } => {
-                LayoutImageContent::SvgSource(document.clone())
-            }
-        };
-        let (intrinsic_width, intrinsic_height) = intrinsic_dimensions(self, density);
-        Some(LayoutImageResource {
-            intrinsic_width,
-            intrinsic_height,
-            content,
-        })
+        Some(layout_image(
+            self.decoded.as_deref()?,
+            intrinsic_dimensions(self, density),
+        ))
+    }
+}
+
+fn layout_image(
+    decoded: &DecodedImage,
+    (intrinsic_width, intrinsic_height): (f32, f32),
+) -> LayoutImageResource {
+    let content = match &decoded.content {
+        DecodedImageContent::Raster(pixels) => LayoutImageContent::Raster(pixels.clone()),
+        DecodedImageContent::Svg { document, .. } => {
+            LayoutImageContent::SvgSource(document.clone())
+        }
+    };
+    LayoutImageResource {
+        intrinsic_width,
+        intrinsic_height,
+        content,
     }
 }
 
@@ -183,6 +228,8 @@ impl ImageResourceStore {
         let decode = ImageDecodeCoordinator::default();
         Self {
             slots: HashMap::new(),
+            bindings: RefCell::default(),
+            removed_bindings: RefCell::default(),
             css: CssImageResourceStore::new(ready_by_request.clone(), visual_generation.clone()),
             scanned: ScannedImagePreloadStore::new(
                 ready_by_request.clone(),
@@ -196,22 +243,46 @@ impl ImageResourceStore {
     }
 
     pub(super) fn begin(&mut self, identity: ImageResourceRequestIdentity) {
-        let ready = self
+        let state = self
             .ready_by_request
-            .get(identity.document_handle, &identity.request_key);
+            .get(identity.document_handle, &identity.request_key)
+            // A scanned response still needs an exact claim and the
+            // element's own response and canvas checks.
+            .filter(|_| !self.scanned.contains(&identity))
+            .map(ImageResourceState::Ready)
+            .unwrap_or(ImageResourceState::Pending);
+        let element = identity.element;
         self.slots.insert(
-            identity.element,
+            element,
             ImageResourceSlot {
                 identity,
-                state: ready.map_or(ImageResourceState::Pending, ImageResourceState::Ready),
+                state,
                 scanned_preload: None,
             },
         );
+        self.update_binding(element);
+    }
+
+    /// The request can progress while detached. A pending request leaves a
+    /// continuous binding alone, including across multiple reselections.
+    fn update_binding(&mut self, element: DomHandle) {
+        let slot = &self.slots[&element];
+        let bindings = self.bindings.get_mut();
+        if let Some(binding) = bindings.get_mut(&element) {
+            if binding.document != slot.identity.document_handle {
+                bindings.remove(&element);
+            } else if matches!(
+                slot.state,
+                ImageResourceState::Ready(_) | ImageResourceState::Failed
+            ) {
+                binding.displayed = slot.layout_image();
+            }
+        }
         self.visual_generation.bump();
     }
 
     pub(super) fn identity(&self, element: DomHandle) -> Option<&ImageResourceRequestIdentity> {
-        self.slots.get(&element).map(|slot| &slot.identity)
+        Some(&self.slots.get(&element)?.identity)
     }
 
     pub(super) fn claim_scanned_preload(
@@ -232,15 +303,73 @@ impl ImageResourceStore {
         &mut self,
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
-    ) -> bool {
-        let Some(slot) = self.slots.get_mut(&identity.element) else {
-            return false;
-        };
+    ) -> Option<Weak<DecodeInbox>> {
+        let slot = self.slots.get_mut(&identity.element)?;
         if slot.identity != *identity || !matches!(slot.state, ImageResourceState::Pending) {
-            return false;
+            return None;
         }
         slot.scanned_preload = None;
-        slot.state = ImageResourceState::DecodeQueued(descriptor);
+        // A replaced slot drops any outstanding reservation request. The
+        // decoder can post a message, but never access a display binding.
+        let inbox = Arc::default();
+        let sender = Arc::downgrade(&inbox);
+        slot.state = ImageResourceState::DecodeQueued(descriptor, inbox);
+        Some(sender)
+    }
+
+    pub(super) fn decode_inbox(
+        &self,
+        element: DomHandle,
+        sequence: super::super::ImageLoadEventId,
+    ) -> Option<&DecodeInbox> {
+        let slot = self.slots.get(&element)?;
+        match &slot.state {
+            ImageResourceState::DecodeQueued(_, inbox) if slot.identity.sequence == sequence => {
+                Some(inbox)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn service_budget_request(
+        &mut self,
+        identity: &ImageResourceRequestIdentity,
+    ) -> bool {
+        let Some(inbox) = self.decode_inbox(identity.element, identity.sequence) else {
+            return false;
+        };
+        let Some(DecodeMessage::Reserve(request)) = inbox.lock().take() else {
+            return false;
+        };
+        request.fulfill(self.decode.budget(), || {
+            // Only pressure warrants scanning the bindings. A live request or
+            // CSS consumer still holding this decode protects every display.
+            let bindings = self.bindings.get_mut();
+            let Some(decoded) = bindings
+                .get(&identity.element)
+                .and_then(|binding| binding.displayed.as_ref()?.decoded.as_ref())
+            else {
+                return;
+            };
+            let matching: Vec<_> = bindings
+                .iter()
+                .filter_map(|(&element, binding)| {
+                    Arc::ptr_eq(binding.displayed.as_ref()?.decoded.as_ref()?, decoded)
+                        .then_some(element)
+                })
+                .collect();
+            if matching.len() == Arc::strong_count(decoded) {
+                for element in matching {
+                    if let Some(image) = bindings
+                        .get_mut(&element)
+                        .and_then(|binding| binding.displayed.as_mut())
+                    {
+                        image.decoded = None;
+                    }
+                }
+                self.visual_generation.bump();
+            }
+        });
         true
     }
 
@@ -260,7 +389,7 @@ impl ImageResourceStore {
         let descriptor = match self.slots.get(&identity.element) {
             Some(ImageResourceSlot {
                 identity: current,
-                state: ImageResourceState::DecodeQueued(descriptor),
+                state: ImageResourceState::DecodeQueued(descriptor, _),
                 ..
             }) if current == identity => descriptor.clone(),
             _ => return false,
@@ -268,35 +397,25 @@ impl ImageResourceStore {
         self.complete_ready(identity, descriptor, Some(ready))
     }
 
-    pub(super) fn complete_shared_ready(
+    /// Once Fetch has returned bytes, a URL hit may belong to a different
+    /// response. Only the element's own claimed preload can bypass decoding.
+    pub(super) fn complete_claimed_preload(
         &mut self,
         identity: &ImageResourceRequestIdentity,
+        descriptor: &ImageResponseDescriptor,
+        encoded: &crate::resource::EncodedImage,
     ) -> bool {
-        let Some(resource) = self
-            .ready_by_request
-            .get(identity.document_handle, &identity.request_key)
+        let Some(decoded) = self
+            .slots
+            .get(&identity.element)
+            .filter(|slot| slot.identity == *identity)
+            .and_then(|slot| slot.scanned_preload.as_ref())
+            .and_then(|load| load.try_outcome())
+            .and_then(|outcome| outcome.decoded_for(descriptor, encoded))
         else {
             return false;
         };
-        let Some(slot) = self.slots.get_mut(&identity.element) else {
-            return false;
-        };
-        if slot.identity != *identity {
-            return false;
-        }
-        match slot.state {
-            ImageResourceState::Ready(_) => {
-                slot.scanned_preload = None;
-                true
-            }
-            ImageResourceState::Pending => {
-                slot.state = ImageResourceState::Ready(resource);
-                slot.scanned_preload = None;
-                self.visual_generation.bump();
-                true
-            }
-            ImageResourceState::DecodeQueued(_) | ImageResourceState::Failed => false,
-        }
+        self.complete_ready(identity, descriptor.clone(), Some(decoded))
     }
 
     fn complete_ready(
@@ -322,7 +441,7 @@ impl ImageResourceStore {
         );
         slot.state = ImageResourceState::Ready(resource);
         slot.scanned_preload = None;
-        self.visual_generation.bump();
+        self.update_binding(identity.element);
         true
     }
 
@@ -335,16 +454,48 @@ impl ImageResourceStore {
         }
         slot.state = ImageResourceState::Failed;
         slot.scanned_preload = None;
-        self.visual_generation.bump();
+        self.update_binding(identity.element);
         true
     }
 
+    fn layout_image(&self, element: DomHandle) -> Option<LayoutImage> {
+        if let Some(binding) = self.bindings.borrow().get(&element) {
+            return binding.displayed.clone();
+        }
+        // A newly constructed box uses the current request on its first pass.
+        self.slots.get(&element)?.layout_image()
+    }
+
+    /// SVG caches its own paint, including images from embedded CSS. Only
+    /// compare identity here: a strong reference would pin the old decode
+    /// across the owner's budget check.
+    pub(super) fn svg_paint_source(
+        &self,
+        element: DomHandle,
+        svg_image: bool,
+    ) -> Weak<DecodedImage> {
+        if !svg_image
+            && !self
+                .bindings
+                .borrow()
+                .get(&element)
+                .is_some_and(|binding| binding.svg_root.is_some())
+        {
+            return Weak::new();
+        }
+        self.layout_image(element)
+            .and_then(|image| image.decoded)
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
+    }
+
     pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<LayoutImageResource> {
-        let slot = self.slots.get(&element)?;
-        let ImageResourceState::Ready(resource) = &slot.state else {
-            return None;
-        };
-        resource.for_layout(slot.identity.request_key.density())
+        let image = self.layout_image(element)?;
+        Some(layout_image(
+            image.decoded.as_deref()?,
+            image.intrinsic_size,
+        ))
     }
 
     pub(super) fn canvas_image_pixels(
@@ -398,10 +549,15 @@ impl ImageResourceStore {
         Some((pixels, presentation_size, readable))
     }
 
+    pub(super) fn ready(&self, element: DomHandle) -> Option<&ReadyImageResource> {
+        match &self.slots.get(&element)?.state {
+            ImageResourceState::Ready(resource) => Some(resource),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_ready(&self, element: DomHandle) -> bool {
-        self.slots
-            .get(&element)
-            .is_some_and(|slot| matches!(slot.state, ImageResourceState::Ready(_)))
+        self.ready(element).is_some()
     }
 
     pub(super) fn potential_availability(&self, element: DomHandle) -> Option<bool> {
@@ -419,14 +575,7 @@ impl ImageResourceStore {
     }
 
     pub(super) fn intrinsic_dimensions(&self, element: DomHandle) -> Option<(f32, f32)> {
-        let slot = self.slots.get(&element)?;
-        let ImageResourceState::Ready(resource) = &slot.state else {
-            return None;
-        };
-        Some(intrinsic_dimensions(
-            resource,
-            slot.identity.request_key.density(),
-        ))
+        Some(self.layout_image(element)?.intrinsic_size)
     }
 
     pub(super) fn natural_dimensions(&self, element: DomHandle) -> Option<(u32, u32)> {
@@ -445,20 +594,181 @@ impl ImageResourceStore {
         Some((width.max(0.0) as u32, height.max(0.0) as u32))
     }
 
-    pub(super) fn retire_element(&mut self, element: DomHandle) -> bool {
-        let removed = self.slots.remove(&element).is_some();
-        if removed {
-            self.visual_generation.bump();
+    pub(super) fn retire_request(&mut self, element: DomHandle) -> bool {
+        if self.slots.remove(&element).is_none() {
+            return false;
         }
         self.prune_dead_ready_requests();
-        removed
+        self.visual_generation.bump();
+        true
+    }
+
+    pub(super) fn retire_element(&mut self, element: DomHandle) -> bool {
+        if let Some(binding) = self.bindings.get_mut().get_mut(&element)
+            && binding.displayed.take().is_some()
+        {
+            self.visual_generation.bump();
+        }
+        self.retire_request(element)
+    }
+
+    pub(super) fn discard_removed_displays(
+        &self,
+        dom: &crate::dom::native::DomHost,
+        effects: &crate::dom::native::DomMutationEffects,
+    ) {
+        let mut bindings = self.bindings.borrow_mut();
+        if bindings.is_empty() {
+            return;
+        }
+        let before = bindings.len();
+        for node in effects
+            .style()
+            .child_list_mutations()
+            .iter()
+            .flat_map(|change| change.removed_nodes())
+            .flat_map(|&root| dom.shadow_including_subtree(root))
+        {
+            if let Some(binding) = bindings.remove(&node)
+                && binding.svg_root.is_none()
+            {
+                self.removed_bindings
+                    .borrow_mut()
+                    .entry(binding.document)
+                    .or_default()
+                    .push(node);
+            }
+            if bindings.is_empty() {
+                break;
+            }
+        }
+        if bindings.len() != before {
+            self.visual_generation.bump();
+        }
+    }
+
+    fn attach_binding(
+        &self,
+        bindings: &mut HashMap<DomHandle, ImageLayoutBinding>,
+        document: DomHandle,
+        element: DomHandle,
+        svg_root: Option<DomHandle>,
+        seen: bool,
+    ) {
+        let mut entry = bindings.entry(element);
+        if let std::collections::hash_map::Entry::Occupied(existing) = &mut entry
+            && existing.get().document == document
+        {
+            let binding = existing.get_mut();
+            binding.svg_root = svg_root;
+            binding.seen = seen;
+            return;
+        }
+        let displayed = self
+            .slots
+            .get(&element)
+            .filter(|slot| slot.identity.document_handle == document)
+            .and_then(ImageResourceSlot::layout_image);
+        entry.insert_entry(ImageLayoutBinding {
+            document,
+            svg_root,
+            seen,
+            displayed,
+        });
+    }
+
+    pub(in crate::native_bridge::context_host) fn accept_numeric_layout(
+        &self,
+        document: DomHandle,
+        measured: &moli_layout::MeasuredLayoutPass<DomHandle>,
+    ) {
+        let changes = measured.image_box_changes();
+        if changes.complete {
+            self.accept_layout(
+                document,
+                changes.attached.iter().map(|&element| (element, None)),
+                |root| measured.has_principal_box(root),
+            );
+            return;
+        }
+
+        let mut bindings = self.bindings.borrow_mut();
+        let mut removed_display = false;
+        for element in &changes.detached {
+            if bindings
+                .get(element)
+                .is_some_and(|binding| binding.document == document)
+                && let Some(binding) = bindings.remove(element)
+            {
+                removed_display |= binding.displayed.is_some();
+            }
+        }
+        let reinserted = self
+            .removed_bindings
+            .borrow_mut()
+            .remove(&document)
+            .into_iter()
+            .flatten()
+            .filter(|&element| measured.has_principal_box(element));
+        for element in changes.attached.iter().copied().chain(reinserted) {
+            self.attach_binding(&mut bindings, document, element, None, false);
+        }
+        if changes.removed_svg_viewport {
+            bindings.retain(|_, binding| {
+                if binding.document == document
+                    && binding
+                        .svg_root
+                        .is_some_and(|root| !measured.has_principal_box(root))
+                {
+                    removed_display |= binding.displayed.is_some();
+                    return false;
+                }
+                true
+            });
+        }
+        if removed_display {
+            self.visual_generation.bump();
+        }
+    }
+
+    /// Reconcile only the trees covered by this accepted screen pass. A
+    /// measured SVG viewport can still be waiting for its embedded CSS solve.
+    pub(in crate::native_bridge::context_host) fn accept_layout(
+        &self,
+        document: DomHandle,
+        sources: impl Iterator<Item = (DomHandle, Option<DomHandle>)>,
+        deferred_svg: impl Fn(DomHandle) -> bool,
+    ) {
+        self.removed_bindings.borrow_mut().remove(&document);
+        let mut bindings = self.bindings.borrow_mut();
+        for (element, svg_root) in sources {
+            self.attach_binding(&mut bindings, document, element, svg_root, true);
+        }
+        let mut removed_display = false;
+        bindings.retain(|_, binding| {
+            if binding.document != document
+                || std::mem::take(&mut binding.seen)
+                || binding.svg_root.is_some_and(&deferred_svg)
+            {
+                return true;
+            }
+            removed_display |= binding.displayed.is_some();
+            false
+        });
+        if removed_display {
+            self.visual_generation.bump();
+        }
     }
 
     pub(super) fn retire_document(&mut self, document: DomHandle) -> usize {
+        self.removed_bindings.get_mut().remove(&document);
         let before = self.slots.len();
         self.slots
             .retain(|_, slot| slot.identity.document_handle != document);
         self.prune_dead_ready_requests();
+        self.bindings
+            .get_mut()
+            .retain(|_, binding| binding.document != document);
         let removed = before - self.slots.len();
         if removed != 0 {
             self.visual_generation.bump();
@@ -597,6 +907,99 @@ mod tests {
         })
     }
 
+    #[test]
+    fn replacement_keeps_the_displayed_decode_charged_until_it_is_discarded() {
+        use super::super::decode::DecodeBudgetRequest;
+        use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+
+        let mut store = ImageResourceStore::default();
+        let budget = store.decode.budget().clone();
+        let occupied = budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
+            .unwrap();
+        let mut first = identity(11, 1, 10, 0, "https://example.test/first.png");
+        first.request_key = ImageRequestKey::with_density(
+            first.request_key.url().to_owned(),
+            ImageRequestCorsMode::NoCors,
+            2.0,
+        );
+        let next = identity(11, 2, 10, 0, "https://example.test/next.png");
+        let pixels = Arc::new(moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap());
+        let weak = Arc::downgrade(&pixels);
+        store.begin(first.clone());
+        store
+            .mark_decode_queued(&first, one_pixel_descriptor())
+            .unwrap();
+        assert!(store.complete_decode(
+            &first,
+            Arc::new(DecodedImage::new(
+                DecodedImageContent::Raster(pixels),
+                budget.reserve_decoded(4).unwrap(),
+            ))
+        ));
+        let check_display = |store: &ImageResourceStore| {
+            assert!(weak.upgrade().is_some());
+            assert_eq!(store.intrinsic_dimensions(first.element), Some((0.5, 0.5)));
+            assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+        };
+        store.accept_layout(
+            first.document_handle,
+            std::iter::once((first.element, None)),
+            |_| false,
+        );
+        check_display(&store);
+        let shared = store
+            .ready_by_request
+            .get(first.document_handle, &first.request_key)
+            .unwrap()
+            .decoded
+            .clone()
+            .unwrap();
+        store.retire_request(first.element);
+        assert!(!store.has_ready_request(first.document_handle, &first.request_key));
+        check_display(&store);
+        store.begin(next.clone());
+        check_display(&store);
+        let route = store
+            .mark_decode_queued(&next, one_pixel_descriptor())
+            .unwrap();
+        let post = || {
+            let (reply, result) = tokio::sync::oneshot::channel();
+            *route.upgrade().unwrap().lock() = Some(DecodeMessage::Reserve(DecodeBudgetRequest {
+                bytes: 4,
+                reply,
+            }));
+            result
+        };
+        let mut active = post();
+        assert!(store.service_budget_request(&next));
+        assert!(
+            active.try_recv().unwrap().is_err(),
+            "a live consumer protects the decode"
+        );
+        assert!(store.ready_for_layout(next.element).is_some());
+        drop(shared);
+        check_display(&store);
+        let mut stale = post();
+        store.retire_request(next.element);
+        check_display(&store);
+        let last = identity(11, 3, 10, 0, "https://example.test/last.png");
+        store.begin(last.clone());
+        let generation = store.visual_generation();
+        assert!(!store.service_budget_request(&next));
+        assert!(matches!(
+            stale.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(store.ready_for_layout(last.element).is_some());
+        assert_eq!(store.visual_generation(), generation);
+        check_display(&store);
+        assert!(store.fail(&last));
+        assert!(weak.upgrade().is_none());
+        drop(occupied);
+        assert_eq!(budget.counters().2, 0);
+    }
+
     /// Regression: a frame asking for the URL its parent had already loaded
     /// got the parent's decoded image with no request at all
     /// (`Cache-Control: no-store` included). Each Document has its own list
@@ -619,7 +1022,7 @@ mod tests {
         );
         assert!(!store.has_ready_request(frame_image.document_handle, &frame_image.request_key));
         assert!(
-            !store.complete_shared_ready(&frame_image),
+            store.claim_scanned_preload(frame_image.element).is_none(),
             "a scanned-preload hand-off cannot bind another Document's resource"
         );
 

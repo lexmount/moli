@@ -5,9 +5,11 @@ mod events;
 
 pub(crate) use self::evaluation::dispatch_media_query_events;
 pub(in crate::context_bootstrap) use self::evaluation::media_query_listeners_changed;
-pub(in crate::context_bootstrap) use self::evaluation::read_media_query_matches;
 pub(super) use self::evaluation::{
     install_media_query_list_template_bindings, window_match_media_callback,
+};
+pub(in crate::context_bootstrap) use self::evaluation::{
+    read_media_query_matches, read_window_media_query_matches,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use self::events::SimpleObjectEventListenerInspectorSnapshot;
@@ -27,7 +29,4 @@ pub(super) use self::events::{
     media_query_list_add_listener_callback, media_query_list_remove_listener_callback,
 };
 
-use super::{
-    SIMPLE_EVENT_TARGET_LISTENERS_SLOT, object_property_as_array, object_string_property_defined,
-    v8str,
-};
+use super::{SIMPLE_EVENT_TARGET_LISTENERS_SLOT, object_string_property_defined, v8str};

@@ -733,6 +733,15 @@ fn trusted_script_code_like_brand_drives_function_constructors() {
   });
   const trusted = source.map(value => policy.createScript(value));
   const functions = constructors.map(Constructor => new Constructor(...trusted));
+  const prototypeOnly = Object.assign(Object.create(TrustedScript.prototype), {
+    toString: () => source[3]
+  });
+  let prototypeOnlyBlocked = false;
+  try {
+    new Function(...trusted.slice(0, 3), prototypeOnly);
+  } catch (error) {
+    prototypeOnlyBlocked = error instanceof EvalError;
+  }
   let forgedBlocked = 0;
   for (let index = 0; index < source.length; index++) {
     const forged = trusted.slice();
@@ -749,6 +758,7 @@ fn trusted_script_code_like_brand_drives_function_constructors() {
     mixedBlocked,
     trustedConstructorTypes: functions.map(value => typeof value),
     functionValues: [functions[0](1, 2, 3), functions[0](1, 2)],
+    prototypeOnlyBlocked,
     forgedBlocked
   });
 })()
@@ -758,6 +768,6 @@ fn trusted_script_code_like_brand_drives_function_constructors() {
 
     assert_eq!(
         result,
-        r#"{"mixedBlocked":[15,15,15,15],"trustedConstructorTypes":["function","function","function","function"],"functionValues":[9,15],"forgedBlocked":4}"#
+        r#"{"mixedBlocked":[15,15,15,15],"trustedConstructorTypes":["function","function","function","function"],"functionValues":[9,15],"prototypeOnlyBlocked":true,"forgedBlocked":4}"#
     );
 }

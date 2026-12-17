@@ -14,16 +14,18 @@ test-support = []
 moli-inspector-json = { path = "../moli-inspector-json" }
 anyhow = "1.0.100"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-base64 = "0.22"
+base64 = "0.23.1"
 bytes = "1"
 indexmap = "2.14.2"
 moli-bounded-buffer = { path = "../moli-bounded-buffer" }
 moli-core = { path = "../moli-core", features = ["devtools"] }
+moli-disk-pool = { path = "../moli-disk-pool" }
 moli-file-api = { path = "../moli-file-api" }
 moli-header-field = { path = "../moli-header-field" }
 moli-page-types = { path = "../moli-types/moli-page-types" }
 moli-browser-profile = { path = "../moli-browser-profile" }
 moli-cookie-jar = { path = "../moli-cookie-jar" }
+moli-base64 = { path = "../moli-base64" }
 moli-encoding = { path = "../moli-encoding" }
 moli-protocol-cdp = { path = "../moli-protocol-cdp" }
 moli-protocol-cdp-defs = { path = "../moli-protocol-cdp-defs" }
@@ -38,7 +40,7 @@ moli-url = { path = "../moli-url" }
 moli-url-policy = { path = "../moli-url-policy" }
 moli-v8-platform = { path = "../moli-v8-platform" }
 moli-web-mime = { path = "../moli-web-mime" }
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 percent-encoding = "2.3"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
@@ -49,7 +51,7 @@ tokio = { version = "1.51.0", features = ["fs", "io-util", "macros", "net", "rt-
 tracing = "0.1.41"
 url = "2.5.7"
 v_htmlescape = "0.17.0"
-v8 = "152.2.0"
+v8.workspace = true
 time = "0.3"
 chromiumoxide_cdp = "0.9.1"
 data-url = "0.3.2"
@@ -57,8 +59,8 @@ moli-crypto = { path = "../moli-crypto" }
 http = "1"
 
 [dev-dependencies]
+moli-core = { path = "../moli-core", features = ["test-support"] }
 moli-web-storage = { path = "../moli-web-storage", features = ["test-support"] }
-moli-disk-pool = { path = "../moli-disk-pool" }
 moli-indexeddb = { path = "../moli-indexeddb" }
 moli-paint = { path = "../moli-paint" }
 moli-layout = { path = "../moli-layout" }
@@ -68,7 +70,7 @@ tokio-tungstenite = { version = "0.28.0", default-features = false, features = [
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 axum = { version = "0.8.6", features = ["ws"] }
 moli-cookie-jar = { path = "../moli-cookie-jar", features = ["test-support"] }
-moli-image = { path = "../moli-image" }
+moli-image = { path = "../multi-media/moli-image" }
 moli-storage-service = { path = "../moli-storage-service", features = ["test-support"] }
 moli-v8-init = { path = "../moli-v8-init" }
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }

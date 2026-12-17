@@ -3,8 +3,7 @@ use std::{ops::Range, sync::Arc};
 use anyhow::{Context as _, Result};
 use moli_page_types::ViewportSurface;
 use moli_paint::{
-    RasterBufferLayout, RasterPixelFormat, raster_buffer_layout, raster_damage_rows,
-    raster_snapshot_rows_into,
+    RasterBufferLayout, RasterCache, RasterPixelFormat, raster_buffer_layout, raster_damage_rows,
 };
 use moli_renderer_v8::{
     RendererDocumentLifecycleIdentity, RendererRasterStream, RendererViewportCursor,
@@ -70,7 +69,11 @@ impl ViewportBuffers {
         })
     }
 
-    fn paint(&mut self, frame: &RendererViewportFrame) -> Result<Option<ViewportPixels>> {
+    fn paint(
+        &mut self,
+        frame: &RendererViewportFrame,
+        cache: &mut RasterCache,
+    ) -> Result<Option<ViewportPixels>> {
         let Some(snapshot) = &frame.snapshot else {
             self.last_frame = None;
             return Ok(None);
@@ -106,7 +109,7 @@ impl ViewportBuffers {
                     self.layout.height,
                 );
                 let layout =
-                    raster_snapshot_rows_into(snapshot, bytes, RasterPixelFormat::Bgra8, rows)?;
+                    cache.raster_rows_into(snapshot, bytes, RasterPixelFormat::Bgra8, rows)?;
                 anyhow::ensure!(
                     layout == self.layout,
                     "snapshot and viewport buffer sizes differ"
@@ -442,13 +445,13 @@ async fn rasterize_frames(
             let output = Arc::clone(&output);
             let job = async {
                 raster
-                    .submit(move || {
+                    .submit(move |cache| {
                         // The producer keeps replacing its watch value while
                         // another output has the worker. Sample at execution.
                         if output.state.lock().binding == binding {
                             let frame = snapshots.borrow_and_update().clone();
                             if let Some(frame) = frame {
-                                match buffers.paint(&frame) {
+                                match buffers.paint(&frame, cache) {
                                     Ok(pixels) => {
                                         let current = snapshots.borrow();
                                         if current.as_ref().is_some_and(|current| {

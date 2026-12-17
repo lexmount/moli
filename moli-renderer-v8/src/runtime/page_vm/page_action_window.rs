@@ -122,11 +122,7 @@ impl PageVm {
         );
         Ok(RendererInputDispatchOutcome {
             handled: true,
-            wheel: None,
-            triggered_top_level_navigation: false,
-            pending_download: None,
-            pending_file_chooser: None,
-            intercepted_drag: None,
+            ..Default::default()
         })
     }
 

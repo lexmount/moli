@@ -111,7 +111,6 @@ impl<'a> ResourceTargetStateMut<'a> {
             } => self.runtime_slot.start_page_policy_update(
                 navigation_engine,
                 RendererPageRequestPolicyUpdate::FetchInterception { classes },
-                |page| page.start_set_fetch_subresource_interception(classes),
             ),
             ResourceTargetPolicy::Worker(policy) => {
                 if let Some(policy) = policy {

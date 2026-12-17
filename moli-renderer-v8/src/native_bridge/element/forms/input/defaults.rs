@@ -46,7 +46,7 @@ fn input_default_checked_getter_from_object<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .has_attribute_ns(handle, None, "checked"),
+            .has_attribute(handle, "checked"),
     );
 }
 

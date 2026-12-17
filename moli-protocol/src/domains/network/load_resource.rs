@@ -176,6 +176,7 @@ pub(super) async fn complete_using(
         Ok(pending) => pending,
         Err(plan) => return Ok(plan),
     };
+    let pool = pending.disk_pool();
     match pending.execute().await {
         moli_core::page::RendererNetworkResourceLoadOutcome::FailedBeforeResponse(_) => Ok(
             failed_resource_result(ERR_FAILED, "net::ERR_FAILED", None, None),
@@ -200,7 +201,7 @@ pub(super) async fn complete_using(
                 ));
             }
             let body = crate::conn::run_body_storage_work(move || {
-                Ok(CapturedBody::from_bytes_spooled(response.body))
+                Ok(CapturedBody::from_bytes_spooled_in(response.body, pool))
             })
             .await?;
             let stream =

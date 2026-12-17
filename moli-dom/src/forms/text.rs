@@ -1,17 +1,33 @@
+use crate::native::DomStringValue;
+
+fn normalized_line_breaks<T: Copy + Eq>(
+    input: impl Iterator<Item = T>,
+    cr: T,
+    lf: T,
+) -> impl Iterator<Item = T> {
+    let mut previous_cr = false;
+    input.filter_map(move |unit| {
+        let skip = previous_cr && unit == lf;
+        previous_cr = unit == cr;
+        (!skip).then_some(if previous_cr { lf } else { unit })
+    })
+}
+
 pub fn normalize_textarea_api_value(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                let _ = chars.next();
-            }
-            output.push('\n');
-        } else {
-            output.push(ch);
-        }
-    }
+    output.extend(normalized_line_breaks(value.chars(), '\r', '\n'));
     output
+}
+
+/// Normalize line endings in the textarea API value without losing isolated surrogates.
+pub fn normalize_textarea_dom_string_value(value: &DomStringValue) -> DomStringValue {
+    if let Some(text) = value.as_str() {
+        return normalize_textarea_api_value(text).into();
+    }
+    let units = value.utf16_units();
+    let mut normalized = Vec::with_capacity(units.len());
+    normalized.extend(normalized_line_breaks(units.iter().copied(), 0x0d, 0x0a));
+    DomStringValue::from_utf16(&normalized)
 }
 
 pub fn normalize_custom_validation_message(message: &str) -> String {

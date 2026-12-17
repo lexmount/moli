@@ -1653,3 +1653,41 @@ fn attribute_setters_convert_once_before_validating_windowless_document_names() 
     "#).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn fragment_query_methods_require_one_selector_on_both_document_kinds() {
+    let mut vm = new_storage_html_test_vm("https://fragment-selector-signatures.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+                const fragment = doc.createDocumentFragment();
+                const match = fragment.appendChild(doc.createElement('span'));
+                for (const name of ['querySelector', 'querySelectorAll']) {
+                    const query = fragment[name];
+                    if (query.length !== 1) return name + ' arity';
+                    try {
+                        query.call(fragment);
+                        return name + ' missing argument';
+                    } catch (error) {
+                        if (!(error instanceof TypeError)) throw error;
+                    }
+                    let calls = 0;
+                    const result = query.call(fragment, { toString() { calls++; return 'span'; } });
+                    if (calls !== 1) return name + ' conversion';
+                    if (name === 'querySelector') {
+                        if (result !== match) return 'first match';
+                    } else {
+                        match.remove();
+                        if (result.length !== 1 || result[0] !== match) return 'static list';
+                    }
+                }
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

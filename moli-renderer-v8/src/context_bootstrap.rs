@@ -165,6 +165,7 @@ pub(crate) use range_algorithms::selection_text_element_is_hidden;
 #[cfg(feature = "devtools")]
 pub(crate) use range_algorithms::{
     NativeSelectionDragSnapshot, document_selection_drag_snapshot_at_point,
+    selection_contains_point,
 };
 mod range_live;
 mod range_surface;
@@ -249,7 +250,9 @@ pub(crate) use navigation_result::{
 };
 pub(crate) use navigation_traversal_coordinator::abort_history_traversal_admissions;
 pub(crate) use navigation_traversal_execution::apply_authorized_history_traversal_task;
-pub(crate) use selection_callbacks::select_all_children;
+pub(crate) use selection_callbacks::{delete_editing_host_selection, select_all_children};
+#[cfg(feature = "devtools")]
+pub(crate) use selection_surface::set_editing_host_caret;
 pub(crate) use selection_surface::window_selection_is_collapsed;
 pub(crate) use selection_surface::{
     bind_isolated_window_selection_owner, focus_editing_host_selection, selection_value_for_window,
@@ -506,7 +509,7 @@ pub(crate) use self::navigator_runtime::{
     set_window_navigator_identity,
 };
 pub(crate) use self::navigator_runtime::{
-    dispatch_screen_orientation_change, dispatch_window_visual_viewport_resize,
+    dispatch_screen_orientation_change, dispatch_window_visual_viewport_event,
     notify_geolocation_override_changed,
 };
 pub(crate) use self::notification_runtime::{

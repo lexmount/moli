@@ -49,6 +49,12 @@ impl PageScriptHost {
         self.child_frame_owner_element_kind(handle).is_some()
     }
 
+    pub(super) fn embedded_document_owner_is_undisplayed(&self, handle: DomHandle) -> bool {
+        self.child_frame_owner_element_kind(handle)
+            .is_some_and(|kind| !kind.always_hosts_document())
+            && !crate::native_bridge::element::can_load_embedded_document(self, handle)
+    }
+
     fn child_frame_owner_element_kind(
         &self,
         handle: DomHandle,
@@ -98,16 +104,18 @@ impl PageScriptHost {
             .is_some_and(|kind| attribute_name.eq_ignore_ascii_case(kind.navigation_attribute()))
     }
 
-    pub(crate) fn child_browsing_context_host_is_active(&self, handle: DomHandle) -> bool {
-        if self
-            .dom_host()
+    pub(super) fn child_frame_loading_disabled_for_document(&self, handle: DomHandle) -> bool {
+        self.dom_host()
             .owner_document_handle(handle)
             .is_some_and(|document| {
                 self.subframe_loading_disabled_documents
                     .borrow()
                     .contains_key(&document)
             })
-        {
+    }
+
+    pub(crate) fn child_browsing_context_host_is_active(&self, handle: DomHandle) -> bool {
+        if self.child_frame_loading_disabled_for_document(handle) {
             return false;
         }
         self.dom_host().is_connected(handle)
@@ -161,6 +169,14 @@ impl PageScriptHost {
             .unwrap_or_else(|_| Url::parse("about:blank").expect("static about:blank should parse"))
     }
 
+    pub(super) fn child_frame_loading_disabled_by_loader(&self, handle: DomHandle) -> bool {
+        let owner = self
+            .owner_dispatch_scope_for_node(handle)
+            .unwrap_or(crate::native_bridge::OwnerDispatchScope::Top);
+        self.document_resource_loader_for_dispatch_scope(owner)
+            .is_some_and(|loader| !loader.request_client().subframe_loading_enabled())
+    }
+
     pub(in crate::native_bridge::context_host) fn child_browsing_context_bootstrap_for_handle(
         &self,
         handle: DomHandle,
@@ -169,13 +185,7 @@ impl PageScriptHost {
         if !self.child_browsing_context_host_is_active(handle) {
             return None;
         }
-        let owner_dispatch_scope = self
-            .owner_dispatch_scope_for_node(handle)
-            .unwrap_or(crate::native_bridge::OwnerDispatchScope::Top);
-        if self
-            .document_resource_loader_for_dispatch_scope(owner_dispatch_scope)
-            .is_some_and(|loader| !loader.request_client().subframe_loading_enabled())
-        {
+        if self.child_frame_loading_disabled_by_loader(handle) {
             return None;
         }
 

@@ -91,12 +91,14 @@ impl RendererPageCommand {
             | Self::DispatchViewportPointer(..)
             | Self::CancelViewportPointer { .. }
             | Self::DispatchViewportWheel(..)
+            | Self::DispatchViewportPinch { .. }
             | Self::SetViewportPointerPosition { .. }
             | Self::NavigateViewport(..)
+            | Self::OpenViewportResource { .. }
             | Self::TraverseViewportHistory(..)
             | Self::ReadViewportEditor
             | Self::ReadViewportSelection(..)
-            | Self::CopyViewportSelection(..)
+            | Self::DispatchViewportClipboard(..)
             | Self::ApplyViewportEdit(..)
             | Self::DropViewportFiles { .. }
             | Self::WakeViewportFrames => OwnerOnly,

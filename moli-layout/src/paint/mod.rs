@@ -1297,13 +1297,7 @@ where
     } else {
         project_replaced_image(projection, id, paint_space, include_placeholder, snapshot);
     }
-    project_form_control_appearance(
-        layout_box,
-        geometry.border_box,
-        transform,
-        projection.world.color_scheme,
-        snapshot,
-    );
+    project_form_control_appearance(layout_box, geometry.border_box, transform, snapshot);
     Ok(())
 }
 

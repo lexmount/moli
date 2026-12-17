@@ -26,7 +26,7 @@ fn dense_swap_removal_preserves_handles_and_rejects_retired_generations() {
     let first = boxes.insert(block(1));
     let removed = boxes.insert(block(2));
     let last = boxes.insert(block(3));
-    boxes.retain(|id| id != removed);
+    boxes.retain(|id, _| id != removed);
     assert_eq!(boxes.get(first).unwrap().source(), Some(1));
     assert_eq!(boxes.get(last).unwrap().source(), Some(3));
     assert_eq!(
@@ -46,7 +46,7 @@ fn dense_swap_removal_preserves_handles_and_rejects_retired_generations() {
     let capacity = boxes.capacity();
     let mut retired = vec![removed];
     for source in 5..105 {
-        boxes.retain(|id| id != current);
+        boxes.retain(|id, _| id != current);
         retired.push(current);
         current = boxes.insert(block(source));
         assert_eq!(boxes.capacity(), capacity);
@@ -123,7 +123,7 @@ fn physical_geometry_snapshot_detects_same_length_slot_replacement() {
     boxes.insert(block(1));
     let removed = boxes.insert(block(2));
     boxes.insert(block(3));
-    boxes.retain(|id| id != removed);
+    boxes.retain(|id, _| id != removed);
     boxes.insert(block(4));
     let read_order = boxes.values().map(|b| b.source()).collect::<Vec<_>>();
     let write_order = boxes.values_mut().map(|b| b.source()).collect::<Vec<_>>();

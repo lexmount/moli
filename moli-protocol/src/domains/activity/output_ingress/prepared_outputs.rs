@@ -280,6 +280,7 @@ impl PreparedProtocolOutputs {
             | RendererOwnerAction::Popup(_)
             | RendererOwnerAction::CloseAuxiliaryWindow(_)
             | RendererOwnerAction::NavigateAuxiliaryWindow { .. }
+            | RendererOwnerAction::ViewportHistoryCommit { .. }
             | RendererOwnerAction::SessionHistoryUpdate { .. }
             | RendererOwnerAction::TopLevelLocationNavigation(_)
             | RendererOwnerAction::TopLevelHistoryTraversal(_) => {

@@ -50,8 +50,8 @@ fn new_version_getter<'s>(
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "IDBVersionChangeEvent")]
 struct IdbVersionChangeEventConstructorArgs {
-    #[webidl(required, name = "type")]
-    event_type: String,
+    #[webidl(required, name = "type", converter = "raw")]
+    event_type: webidl::DomString16,
     #[webidl(index = 1, dictionary)]
     init: IdbVersionChangeEventInit,
 }
@@ -89,10 +89,14 @@ pub fn idb_version_change_event_constructor_callback<'s>(
     };
     let wrapper = args.this();
     let event = new_event_state(scope);
-    initialize_event_object(
+    let Some(event_type) = moli_v8_util::v8_string_from_utf16_units(scope, &parsed.event_type.0)
+    else {
+        return;
+    };
+    super::initialize_event_object_with_type(
         scope,
         event,
-        &parsed.event_type,
+        event_type,
         parsed.init.base.bubbles,
         parsed.init.base.cancelable,
     );

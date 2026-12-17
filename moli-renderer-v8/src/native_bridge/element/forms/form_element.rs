@@ -19,7 +19,7 @@ pub(in crate::native_bridge) fn form_action_getter_function<'s>(
     let runtime = unsafe { &*runtime_ptr };
     let value = runtime
         .dom_host()
-        .get_attribute_ns(handle, None, "action")
+        .get_attribute(handle, "action")
         .filter(|value| !value.is_empty())
         .map(|_| resolve_url_like_attribute(runtime, handle, "action"))
         .unwrap_or_else(|| form_owner_document_url(runtime, handle));
@@ -83,7 +83,7 @@ pub(in crate::native_bridge) fn form_autocomplete_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "autocomplete")
+        .get_attribute(handle, "autocomplete")
         .filter(|value| value.eq_ignore_ascii_case("off"))
         .map(|_| "off")
         .unwrap_or("on");
@@ -123,7 +123,7 @@ pub(in crate::native_bridge) fn form_enctype_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "enctype")
+        .get_attribute(handle, "enctype")
         .map(|value| normalized_form_enctype(&value))
         .unwrap_or("application/x-www-form-urlencoded");
     if let Some(value) = v8_string(scope, value) {
@@ -186,7 +186,7 @@ pub(in crate::native_bridge) fn form_method_getter_function<'s>(
     };
     let method = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "method")
+        .get_attribute(handle, "method")
         .map(|value| normalized_form_method(&value).to_owned())
         .unwrap_or_else(|| "get".to_owned());
     if let Some(value) = v8_string(scope, &method) {
@@ -560,7 +560,7 @@ pub(in crate::native_bridge) fn form_target_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "target")
+        .get_attribute(handle, "target")
         .unwrap_or_default();
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();

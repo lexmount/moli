@@ -1,6 +1,7 @@
 use super::CompletedPageCommand;
 use super::Page;
 use super::PendingPageCommand;
+use super::RendererPageRequestPolicyUpdate;
 use super::protocol_support::EmulatedIdleOverride;
 use super::protocol_support::EmulatedMediaOverrides;
 use super::protocol_support::PermissionOverrideRegistration;
@@ -109,6 +110,13 @@ impl Page {
         .await
     }
 
+    pub fn start_request_policy_update(
+        &self,
+        update: RendererPageRequestPolicyUpdate,
+    ) -> Result<PendingPageCommand> {
+        self.start_page_command(update.into_command())
+    }
+
     pub fn start_set_network_request_policy(
         &self,
         extra_http_headers: &moli_fetch::RequestHeaders,
@@ -116,7 +124,7 @@ impl Page {
         cache_disabled: bool,
         blocked_url_patterns: &[String],
     ) -> Result<PendingPageCommand> {
-        self.start_page_command(RendererPageCommand::SetNetworkRequestPolicy {
+        self.start_request_policy_update(RendererPageRequestPolicyUpdate::Network {
             extra_http_headers: extra_http_headers.clone(),
             bypass_service_worker,
             cache_disabled,

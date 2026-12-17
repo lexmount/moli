@@ -47,10 +47,8 @@ impl ScriptVm {
         ))
     }
 
-    /// Apply one already-authorized image terminal task body.
-    ///
-    /// Network state has already reached a terminal result before this task is
-    /// published. This body consumes the exact request sequence, dispatches
+    /// Budget requests resume a queued decode without entering V8.
+    /// A terminal task consumes the exact request sequence, dispatches
     /// its load/error event when appropriate, processes decode settlements,
     /// and releases the request's load-delay binding. The selected
     /// DOM-manipulation dispatcher owns the later task checkpoint, child
@@ -63,6 +61,12 @@ impl ScriptVm {
         let owner = task.owner();
         let task_id = task.task_id();
         let kind = task.kind();
+        if kind == RendererPageImageLoadEventKind::DecodeBudget {
+            self._context_host
+                .borrow_mut()
+                .commit_image_decode_completion_if_current(task_id, owner.target(), kind);
+            return Ok(PageImageLoadEventTargetEffect::ServicedDecodeBudget);
+        }
         let target_effect = self
             .with_default_context_scope(|scope, host_ptr| {
                 Ok(unsafe { &mut *host_ptr }.apply_authorized_image_load_event(

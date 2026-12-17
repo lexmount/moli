@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use super::super::element::{
-    ClientRect, element_for_hit_source, live_interaction_target, observable_caret_position,
-    observable_hit_test, observable_hit_test_all,
+    ClientRect, element_for_hit_source, live_interaction_target, live_point_target,
+    observable_caret_position, observable_hit_test, observable_hit_test_all,
 };
 use super::super::node::{node_is_document, node_runtime_and_handle_from_args};
 use crate::document_runtime::DomHandle;
@@ -200,6 +200,14 @@ fn caret_candidate_from_layout(
 ) -> (DomHandle, u32, ClientRect) {
     let caret_rect = ClientRect::from(position.rect);
     if let Some(offset) = position.utf16_offset {
+        let offset = runtime
+            .dom_host()
+            .node(position.source)
+            .and_then(|node| node.as_text())
+            .and_then(|text| {
+                moli_layout::text_caret_offset(text.data(), offset, position.at_source_start)
+            })
+            .unwrap_or(offset);
         return (
             position.source,
             offset.min(u32::MAX as usize) as u32,
@@ -404,7 +412,7 @@ fn element_at_point(
     if !point_is_inside_viewport(metrics, x, y) {
         return Ok(None);
     }
-    let element = hit.and_then(|hit| live_interaction_target(runtime, hit.source, false));
+    let element = hit.and_then(|hit| live_point_target(runtime, hit, false));
     if let Some(element) = element {
         return Ok(retarget_element_to_tree_scope(runtime, element, tree_scope));
     }
@@ -417,7 +425,7 @@ fn element_at_point(
             false,
         )?;
         if let Some(element) = hits.into_iter().find_map(|hit| {
-            let element = live_interaction_target(runtime, hit.source, false)?;
+            let element = live_point_target(runtime, hit, false)?;
             retarget_element_to_tree_scope(runtime, element, tree_scope)
         }) {
             return Ok(Some(element));

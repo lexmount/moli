@@ -83,16 +83,13 @@ struct VideoColorSpaceConstructorArgs {
 #[webapi(interface = web_api_interfaces::VideoColorSpace, require_prototype)]
 struct VideoColorSpaceObjectDeclaration {}
 
+// Keep toJSON's property order independent of codec configuration snapshots.
 #[derive(WebApiObject)]
-#[webapi(plain)]
+#[webapi(plain, data_properties, enumerable)]
 struct VideoColorSpaceJsonDeclaration<'s> {
-    #[webapi(data_property, enumerable)]
     full_range: v8::Local<'s, v8::Value>,
-    #[webapi(data_property, enumerable)]
     matrix: v8::Local<'s, v8::Value>,
-    #[webapi(data_property, enumerable)]
     primaries: v8::Local<'s, v8::Value>,
-    #[webapi(data_property, enumerable)]
     transfer: v8::Local<'s, v8::Value>,
 }
 

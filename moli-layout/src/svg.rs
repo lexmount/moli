@@ -918,7 +918,8 @@ pub struct SvgEmbeddedContent {
     pub bounds: LayoutRect,
     pub clips_overflow: bool,
     pub clip: Option<Arc<SvgEmbeddedClip>>,
-    pub snapshot: Arc<PaintSnapshot>,
+    /// A geometry-only publication may shed its paint under decode pressure.
+    pub snapshot: Option<Arc<PaintSnapshot>>,
     pub opacity: f32,
     pub blend: PaintBlendMode,
 }
@@ -932,11 +933,13 @@ pub struct SvgEmbeddedClip {
 impl SvgEmbeddedContent {
     pub fn retained_bytes(&self) -> usize {
         size_of::<Self>()
-            + size_of::<PaintSnapshot>()
-            + self.snapshot.fragments.capacity() * size_of::<PaintFragment>()
-            + self.snapshot.fonts.capacity() * size_of::<crate::PaintFontResource>()
-            + self.snapshot.images.capacity() * size_of::<crate::PaintImageResource>()
-            + self.snapshot.svg_images.capacity() * size_of::<crate::PaintSvgImageResource>()
+            + self.snapshot.as_ref().map_or(0, |snapshot| {
+                size_of::<PaintSnapshot>()
+                    + snapshot.fragments.capacity() * size_of::<PaintFragment>()
+                    + snapshot.fonts.capacity() * size_of::<crate::PaintFontResource>()
+                    + snapshot.images.capacity() * size_of::<crate::PaintImageResource>()
+                    + snapshot.svg_images.capacity() * size_of::<crate::PaintSvgImageResource>()
+            })
             + self.clip.as_deref().map_or(0, |clip| {
                 size_of::<SvgEmbeddedClip>() + clip.clip.retained_bytes()
             })
@@ -968,6 +971,23 @@ struct SvgNodeClips<'a> {
 }
 
 impl SvgSceneInput {
+    pub(crate) fn discard_embedded_paint(&mut self) {
+        fn discard(nodes: &mut [SvgSceneNode]) {
+            for node in nodes {
+                match node {
+                    SvgSceneNode::Embedded { content, .. } => content.snapshot = None,
+                    SvgSceneNode::Container { children, .. } => {
+                        if let Some(list) = children.contents.as_mut().and_then(Arc::get_mut) {
+                            discard(&mut list.nodes);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        discard(&mut self.children);
+    }
+
     pub fn estimated_bytes(&self) -> usize {
         size_of::<Self>()
             + scene_children_bytes(&self.children)
@@ -1206,10 +1226,10 @@ impl SvgProjection {
                 text.bounds()
             }
             SvgSceneNode::Embedded { content, .. } => {
-                if let Some(paint) = &mut self.paint {
+                if let (Some(paint), Some(snapshot)) = (&mut self.paint, &content.snapshot) {
                     let clip = clips.viewport.map(|(rect, _)| rect);
                     let ink_bounds = clip.unwrap_or_else(|| {
-                        let size = content.snapshot.content_size;
+                        let size = snapshot.content_size;
                         LayoutRect::new(
                             0.0,
                             0.0,
@@ -1222,7 +1242,7 @@ impl SvgProjection {
                         paint.begin_clip(path);
                     }
                     paint.commands.push(SvgPaintCommand::Embedded {
-                        snapshot: content.snapshot.clone(),
+                        snapshot: snapshot.clone(),
                         transform: to_viewport,
                         clip,
                         ink_bounds,

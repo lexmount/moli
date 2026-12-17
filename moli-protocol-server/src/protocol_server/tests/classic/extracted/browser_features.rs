@@ -7,7 +7,17 @@ async fn webdriver_classic_upload_file_matches_selenium_remote_zip_endpoint() {
     // Matches Chromium chromedriver's UploadFile unit fixture and Selenium
     // Python's current /se/file route: a single ZIP entry named "moo" with
     // contents "COW\n", base64 encoded with line breaks.
-    let app = build_router(test_state());
+    let profile = TempDir::new("upload-profile");
+    let partition = Arc::new(StoragePartitionState::open(Some(&profile.path)).unwrap());
+    let state = AppState::new_with_storage_partition(
+        "127.0.0.1:9222".parse().unwrap(),
+        partition.clone(),
+        protocol_server_test_fetch_config(FetchConfig::default()),
+        OptionalResourceFetchMask::NONE,
+        true,
+    )
+    .unwrap();
+    let app = build_router(state);
     let session = classic_request_json(app.clone(), Method::POST, "/session").await;
     let session_id = session["value"]["sessionId"]
         .as_str()
@@ -25,6 +35,7 @@ async fn webdriver_classic_upload_file_matches_selenium_remote_zip_endpoint() {
         .as_str()
         .unwrap_or_else(|| panic!("upload file response should contain a path: {upload:?}"))
         .to_owned();
+    assert!(std::path::Path::new(&uploaded_path).starts_with(partition.temporary_directory()));
     assert_eq!(
         fs::read_to_string(&uploaded_path).expect("uploaded Selenium file should exist"),
         "COW\n"
@@ -42,11 +53,13 @@ async fn webdriver_classic_upload_file_matches_selenium_remote_zip_endpoint() {
 async fn webdriver_classic_download_files_match_selenium_remote_extension() {
     let (fixture_addr, fixture_server) =
         spawn_delayed_download_fixture_server("Hello, World!", Duration::from_millis(20)).await;
-    let app = build_router(protocol_server_test_state(
+    let state = protocol_server_test_state(
         "127.0.0.1:9222".parse().expect("test address"),
         host_file_access_blocked_config(),
         OptionalResourceFetchMask::NONE,
-    ));
+    );
+    let scratch = state.storage_partition.temporary_directory().to_path_buf();
+    let app = build_router(state);
     let session = classic_request_json_with_body(
         app.clone(),
         Method::POST,
@@ -101,6 +114,11 @@ async fn webdriver_classic_download_files_match_selenium_remote_extension() {
         sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(names, vec![json!("saved.txt")]);
+    let transfer = fs::read_dir(scratch)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.join("saved.txt").is_file())
+        .expect("managed download should live in the partition");
 
     let downloaded = classic_request_json_with_body(
         app.clone(),
@@ -129,7 +147,13 @@ async fn webdriver_classic_download_files_match_selenium_remote_extension() {
         json!({ "value": { "names": [] } })
     );
 
-    let _ = classic_request_json(app, Method::DELETE, &format!("/session/{session_id}")).await;
+    let _ = classic_request_json(
+        app.clone(),
+        Method::DELETE,
+        &format!("/session/{session_id}"),
+    )
+    .await;
+    assert!(!transfer.exists());
     fixture_server.abort();
 }
 #[tokio::test]

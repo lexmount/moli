@@ -171,6 +171,8 @@ pub(super) struct HtmlTextAreaElementPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLSelectElement, enumerable)]
 pub(super) struct HtmlSelectElementPrototypeMethodsDeclaration {
+    #[webapi(method, length = 0, callback = select_show_picker_callback)]
+    show_picker: (),
     #[webapi(
         accessor_property,
         getter = select_autocomplete_getter_function,

@@ -79,7 +79,7 @@ impl DocumentRuntime {
                 candidate != handle
                     && self.dom_host.is_html_element_named(candidate, "details")
                     && self.dom_host.get_attribute(candidate, "name").as_deref() == Some(name)
-                    && self.dom_host.get_attribute(candidate, "open").is_some()
+                    && self.dom_host.has_attribute(candidate, "open")
             })
     }
 
@@ -112,7 +112,7 @@ impl DocumentRuntime {
         handle: DomHandle,
         reaction_policy: AttributeChangedReactionPolicy,
     ) {
-        if self.dom_host.get_attribute(handle, "open").is_none() {
+        if !self.dom_host.has_attribute(handle, "open") {
             return;
         }
         let Some(name) = self.details_group_name(handle) else {

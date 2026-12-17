@@ -153,43 +153,40 @@ pub(super) fn resize_observer_observe_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if realtime::observe_if_realtime(
-        scope,
-        args.this(),
-        targets,
-        parsed.target,
-        parsed.options.observed_box,
-    ) {
-        rv.set_undefined();
+    let observer = args.this();
+    let target = parsed.target;
+    let observed_box = parsed.options.observed_box;
+    rv.set_undefined();
+    let mut targets = targets;
+    if let Some(index) = observed_record_index(scope, targets, target.into()) {
+        let existing = targets
+            .get_index(scope, index)
+            .and_then(|record| v8::Local::<v8::Object>::try_from(record).ok());
+        if existing
+            .and_then(|record| observed_record_box(scope, record))
+            .is_some_and(|old| old == observed_box)
+        {
+            // Keep the original observation and its last reported size.
+            // Re-observing from a callback must not create an idle loop.
+            return;
+        }
+        targets = without_target(scope, targets, target.into());
+        set_resize_observer_targets(scope, observer, targets);
+        if let Some(active) = resize_observer_pending_targets(scope, observer) {
+            let active = without_target(scope, active, target.into());
+            set_resize_observer_pending_targets(scope, observer, active);
+        }
+    }
+    let record = build_observed_record(scope, target, observed_box);
+    let _ = targets.set_index(scope, targets.length(), record.into());
+    if realtime::activate_if_realtime(scope, observer) {
         return;
     }
-    let record = if let Some(existing_index) =
-        observed_record_index(scope, targets, parsed.target.into())
-    {
-        let record = targets
-            .get_index(scope, existing_index)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-        if let Some(record) = record {
-            set_observed_record_box(scope, record, parsed.options.observed_box);
-            record
-        } else {
-            let record = build_observed_record(scope, parsed.target, parsed.options.observed_box);
-            let _ = targets.set_index(scope, existing_index, record.into());
-            record
-        }
-    } else {
-        let record = build_observed_record(scope, parsed.target, parsed.options.observed_box);
-        let _ = targets.set_index(scope, targets.length(), record.into());
-        record
-    };
-    if let Some(pending_targets) = resize_observer_pending_targets(scope, args.this())
-        && observed_record_index(scope, pending_targets, parsed.target.into()).is_none()
-    {
-        let _ = pending_targets.set_index(scope, pending_targets.length(), record.into());
+    if let Some(pending) = resize_observer_pending_targets(scope, observer) {
+        let _ = pending.set_index(scope, pending.length(), record.into());
     }
-    push_object_to_global_registry(scope, RESIZE_OBSERVER_REGISTRY_SLOT, args.this());
-    queue_resize_observer_delivery(scope, args.this());
-    rv.set_undefined();
+    push_object_to_global_registry(scope, RESIZE_OBSERVER_REGISTRY_SLOT, observer);
+    queue_resize_observer_delivery(scope, observer);
 }
 
 pub(super) fn resize_observer_unobserve_callback<'s>(
@@ -574,17 +571,6 @@ fn build_observed_record<'s>(
         .expect("ResizeObserver options");
     reset_resize_observer_last_reported_size(scope, record);
     record
-}
-
-fn set_observed_record_box<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    record: v8::Local<'s, v8::Object>,
-    observed_box: ResizeObserverBoxOptions,
-) {
-    ResizeObserverOptions { observed_box }
-        .initialize_snapshot(scope, record)
-        .expect("ResizeObserver options");
-    reset_resize_observer_last_reported_size(scope, record);
 }
 
 fn observed_record_box<'s>(

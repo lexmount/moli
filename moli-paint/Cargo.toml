@@ -10,11 +10,12 @@ molio = []
 pdf = ["dep:krilla"]
 
 [dependencies]
+hashlink = "0.12.2"
 krilla = { git = "https://github.com/lexmount/krilla", rev = "c1f42beeb7fcefd958c27e3a72c5f120eba071b7", default-features = false, features = ["raster-images"], optional = true }
 skrifa = "0.44.0"
 anyrender.workspace = true
 anyrender_vello_cpu.workspace = true
-moli-image = { path = "../moli-image" }
+moli-image = { path = "../multi-media/moli-image" }
 moli-layout = { path = "../moli-layout" }
 peniko = "0.6.0"
 

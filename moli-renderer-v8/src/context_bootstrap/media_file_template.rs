@@ -1,6 +1,7 @@
 use super::canvas::{
-    canvas_context_begin_path_callback, canvas_context_create_image_data_callback,
-    canvas_context_create_linear_gradient_callback, canvas_context_draw_image_callback,
+    canvas_context_begin_path_callback, canvas_context_create_conic_gradient_callback,
+    canvas_context_create_image_data_callback, canvas_context_create_linear_gradient_callback,
+    canvas_context_create_radial_gradient_callback, canvas_context_draw_image_callback,
     canvas_context_fill_callback, canvas_context_fill_style_getter_callback,
     canvas_context_fill_style_setter_callback, canvas_context_fill_text_callback,
     canvas_context_font_getter_callback, canvas_context_font_setter_callback,
@@ -52,7 +53,7 @@ struct OffscreenCanvasTemplateMethodsDeclaration {
     #[webapi(method, length = 0, callback = offscreen_canvas_transfer_to_image_bitmap_callback)]
     transfer_to_image_bitmap: (),
 
-    #[webapi(method, length = 0, callback = offscreen_canvas_convert_to_blob_callback)]
+    #[webapi(method, length = 0, returns_promise, callback = offscreen_canvas_convert_to_blob_callback)]
     convert_to_blob: (),
 }
 
@@ -97,6 +98,13 @@ struct XmlSerializerTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable, receiver = super::canvas::is_canvas_context_receiver)]
 struct CanvasRenderingContext2dTemplateDeclaration {
+    #[webapi(
+        method = "getContextAttributes",
+        length = 0,
+        callback = moli_webapi::canvas_context_values::settings::get_context_attributes
+    )]
+    get_context_attributes: (),
+
     #[webapi(
         accessor_property = "fillStyle",
         getter = canvas_context_fill_style_getter_callback,
@@ -322,11 +330,25 @@ struct CanvasRenderingContext2dTemplateDeclaration {
     measure_text: (),
 
     #[webapi(
+        method = "createConicGradient",
+        length = 3,
+        callback = canvas_context_create_conic_gradient_callback
+    )]
+    create_conic_gradient: (),
+
+    #[webapi(
         method = "createLinearGradient",
         length = 4,
         callback = canvas_context_create_linear_gradient_callback
     )]
     create_linear_gradient: (),
+
+    #[webapi(
+        method = "createRadialGradient",
+        length = 6,
+        callback = canvas_context_create_radial_gradient_callback
+    )]
+    create_radial_gradient: (),
 
     #[webapi(
         method = "createImageData",

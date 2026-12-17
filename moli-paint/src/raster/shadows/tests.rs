@@ -252,8 +252,8 @@ fn transformed_box_shadows_match_composited_chromium_coverage() {
 #[test]
 fn compact_box_shadow_keeps_pixels_under_budget_and_row_repainting() {
     use super::super::{
-        RasterPaintResources, render_snapshot, render_snapshot_band,
-        render_snapshot_with_resources, validated_snapshot_layout,
+        render_snapshot, render_snapshot_band, render_snapshot_with_resources,
+        validated_snapshot_layout,
     };
 
     let mut snapshot =
@@ -265,7 +265,8 @@ fn compact_box_shadow_keeps_pixels_under_budget_and_row_repainting() {
 
     let (layout, _) = validated_snapshot_layout(&snapshot).unwrap();
     let mut limited = vec![0; layout.byte_len];
-    let mut resources = RasterPaintResources::for_raster(layout.byte_len);
+    let mut cache = crate::RasterCache::default();
+    let mut resources = cache.resources(layout.byte_len);
     resources.remaining_bytes = 1024 * 1024;
     render_snapshot_with_resources(&snapshot, layout, &mut limited, &mut resources).unwrap();
     let mut full = vec![0; layout.byte_len];
@@ -281,7 +282,8 @@ fn compact_box_shadow_keeps_pixels_under_budget_and_row_repainting() {
         (304..352, MAX_TRANSIENT_RASTER_BYTES - layout.byte_len),
     ] {
         limited[rows.start as usize * row_bytes..rows.end as usize * row_bytes].fill(0x55);
-        let mut resources = RasterPaintResources::for_raster(layout.byte_len);
+        let mut cache = crate::RasterCache::default();
+        let mut resources = cache.resources(layout.byte_len);
         resources.remaining_bytes = limit;
         render_snapshot_band(&snapshot, layout, &mut limited, rows, &mut resources).unwrap();
     }
@@ -367,7 +369,8 @@ fn drop_shadow_filter_keeps_box_shadow_ink_outside_the_output() {
 
     let (layout, _) = super::super::validated_snapshot_layout(&snapshot).unwrap();
     let mut limited = vec![0; layout.byte_len];
-    let mut resources = RasterPaintResources::for_raster(layout.byte_len);
+    let mut cache = crate::RasterCache::default();
+    let mut resources = cache.resources(layout.byte_len);
     resources.remaining_bytes = 1024 * 1024;
     super::super::render_snapshot_with_resources(&snapshot, layout, &mut limited, &mut resources)
         .unwrap();
@@ -402,7 +405,7 @@ fn embedded_svg_tile_uses_the_parent_raster_budget() {
                 bounds,
                 clips_overflow: true,
                 clip: None,
-                snapshot: Arc::new(embedded),
+                snapshot: Some(Arc::new(embedded)),
                 opacity: 1.0,
                 blend: PaintBlendMode::Normal,
             }),

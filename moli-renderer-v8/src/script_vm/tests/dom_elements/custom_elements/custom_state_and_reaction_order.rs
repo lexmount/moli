@@ -1298,6 +1298,45 @@ fn custom_element_attach_internals_exposes_element_internals_surface() {
 }
 
 #[test]
+fn custom_control_validation_ignores_foreign_readonly_and_disabled() {
+    let mut vm = new_parsed_test_vm(
+        "https://internals-validation-attributes.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          class TestControl extends HTMLElement {
+            static formAssociated = true;
+            constructor() {
+              super();
+              this.internals = this.attachInternals();
+            }
+          }
+          customElements.define('test-control', TestControl);
+          const fieldset = document.createElement('fieldset');
+          const control = document.createElement('test-control');
+          fieldset.append(control);
+          document.body.append(fieldset);
+          const state = control.internals;
+          if (!state.willValidate) return false;
+          fieldset.setAttributeNS('urn:other', 'disabled', '');
+          control.setAttributeNS('urn:other', 'readonly', '');
+          if (!state.willValidate) return false;
+          control.setAttributeNS(null, 'readonly', '');
+          if (state.willValidate) return false;
+          control.removeAttributeNS(null, 'readonly');
+          fieldset.setAttributeNS(null, 'disabled', '');
+          return !state.willValidate;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn element_internals_aria_strings_use_nullable_dom_string_conversion() {
     let mut vm = new_storage_test_vm("https://element-internals-aria-string.test/");
 
@@ -1730,6 +1769,32 @@ fn element_aria_element_reference_reflection_tracks_dom_owned_associations() {
 }
 
 #[test]
+fn aria_idrefs_match_only_unqualified_source_and_target_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://aria-reference-lookup.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const owner = document.createElement('div');
+          const wrong = document.createElement('div');
+          const right = document.createElement('div');
+          wrong.setAttributeNS('urn:other', 'id', 'target');
+          right.id = 'target';
+          document.body.append(owner, wrong, right);
+          owner.setAttributeNS('urn:other', 'aria-labelledby', 'target');
+          owner.setAttributeNS('urn:other', 'aria-activedescendant', 'target');
+          if (owner.ariaLabelledByElements !== null || owner.ariaActiveDescendantElement !== null) return false;
+          owner.setAttributeNS(null, 'aria-labelledby', 'target');
+          owner.setAttributeNS(null, 'aria-activedescendant', 'target');
+          return owner.ariaLabelledByElements.length === 1 && owner.ariaLabelledByElements[0] === right &&
+            owner.ariaActiveDescendantElement === right;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn aria_labelled_by_elements_reflects_visible_and_hidden_labels() {
     let mut vm = new_storage_test_vm("https://example.com/");
     let result = vm
@@ -1875,4 +1940,55 @@ fn element_internals_aria_references_use_web_idl_and_live_element_scope() {
         )
         .expect("ElementInternals ARIA reference probe should evaluate");
     assert_eq!(result, "true");
+}
+
+#[test]
+fn element_internals_keeps_the_committed_aria_references_when_iteration_throws() {
+    let mut vm = new_storage_html_test_vm("https://aria-iterable-rollback.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            class ReferenceOwner extends HTMLElement {
+                constructor() {
+                    super();
+                    this.internals = this.attachInternals();
+                }
+            }
+            customElements.define('aria-reference-owner', ReferenceOwner);
+            const owner = document.body.appendChild(new ReferenceOwner());
+            const internals = owner.internals;
+            const first = owner.appendChild(document.createElement('span'));
+            const second = owner.appendChild(document.createElement('span'));
+            internals.ariaControlsElements = [first];
+            const previous = internals.ariaControlsElements;
+            const marker = new Error('iteration interrupted');
+            function* interrupted() {
+                yield second;
+                throw marker;
+            }
+            try {
+                internals.ariaControlsElements = interrupted();
+                return 'did not throw';
+            } catch (error) {
+                if (error !== marker) return 'exception identity';
+            }
+            if (internals.ariaControlsElements !== previous || previous.length !== 1 ||
+                previous[0] !== first) return 'partial update';
+            function* complete() {
+                yield second;
+                yield first;
+            }
+            internals.ariaControlsElements = complete();
+            const next = internals.ariaControlsElements;
+            if (!Object.isFrozen(next) || next.length !== 2 ||
+                next[0] !== second || next[1] !== first) return 'new snapshot';
+            if (previous.length !== 1 || previous[0] !== first) return 'old snapshot';
+            if (owner.hasAttribute('aria-controls')) return 'host attribute';
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }

@@ -10,10 +10,10 @@ test-support = ["moli-sqlite/test-support"]
 
 [dependencies]
 moli-crypto = { path = "../moli-crypto" }
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 serde = { version = "1.0.228", features = ["derive"] }
 moli-sqlite = { path = "../moli-sqlite" }
-rusqlite = { version = "0.40.2", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
 thiserror = "2.0.17"
 
 [dev-dependencies]

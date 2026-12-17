@@ -1,3 +1,5 @@
+mod page_export;
+
 use std::{
     cell::RefCell,
     collections::HashSet,
@@ -13,8 +15,10 @@ use std::{
 use anyhow::{Context as _, Result};
 use moli_core::{
     LayoutPolicy, OptionalResourceFetchMask, RendererDocumentLifecycleIdentity,
-    RendererOwnerAction, RendererViewportEdit, RendererViewportEditor, RendererViewportNavigation,
-    RendererViewportPointerInput, RendererViewportWheelInput,
+    RendererOwnerAction, RendererViewportClipboard, RendererViewportClipboardResult,
+    RendererViewportClipboardSource as ClipboardSource, RendererViewportContextMenu,
+    RendererViewportEdit, RendererViewportEditor, RendererViewportNavigation,
+    RendererViewportPinch, RendererViewportPointerInput, RendererViewportWheelInput,
     page::{
         BufferedViewportFrames, CompletedPageCommand, Page, PageInputExt, RendererAuxiliaryWindow,
         RendererDraggedFile, RendererPageWindowIdentity, RendererPopupActivationParts,
@@ -33,6 +37,7 @@ use tokio::{
 };
 
 use crate::downloads::{DownloadClient, Downloads};
+pub use page_export::PageFormat;
 
 pub struct BrowserHost {
     tabs: mpsc::UnboundedSender<OpenTab>,
@@ -87,8 +92,53 @@ pub enum TabError {
     Failed(String),
 }
 
+/// Bind the hit test to the editor read immediately after pointer dispatch.
+/// The editor watch can be delivered before or after this reply.
+pub struct PageMenu {
+    pub target: Box<RendererViewportContextMenu>,
+    pub editor: Option<MenuEditor>,
+}
+
+#[derive(Clone, Copy)]
+pub struct MenuEditor {
+    pub document: RendererDocumentLifecycleIdentity,
+    pub target: u32,
+    pub revision: u64,
+    pub can_copy: bool,
+}
+
+impl PageMenu {
+    fn capture(
+        document: RendererDocumentLifecycleIdentity,
+        target: Box<RendererViewportContextMenu>,
+        state: &TabState,
+    ) -> Option<Self> {
+        if state.document != Some(document) || state.error.is_some() {
+            return None;
+        }
+        let editor = if let Some(id) = target.editor_target {
+            let editor = state.editor.as_ref().filter(|editor| editor.target == id)?;
+            Some(MenuEditor {
+                document,
+                target: id,
+                revision: editor.revision,
+                can_copy: !editor.password && editor.has_selection,
+            })
+        } else {
+            None
+        };
+        Some(Self { target, editor })
+    }
+}
+
 pub enum TabCommand {
     Navigate(Option<String>),
+    OpenResource(url::Url, moli_core::page::RendererNavigationInitiator),
+    Download(Box<moli_core::page::RendererPendingDownloadActivation>),
+    SavePage {
+        document: RendererDocumentLifecycleIdentity,
+        format: PageFormat,
+    },
     ContinueToSite(url::Url),
     History(i64),
     Stop,
@@ -98,7 +148,11 @@ pub enum TabCommand {
         pointer_position: Option<(f64, f64)>,
     },
     Activity(DocumentActivity),
-    Pointer(RendererViewportPointerInput),
+    DevToolsAppearance(gpui::WindowAppearance),
+    Pointer {
+        input: RendererViewportPointerInput,
+        context_menu: Option<oneshot::Sender<PageMenu>>,
+    },
     PointerPosition {
         viewport_revision: u64,
         position: Option<(f64, f64)>,
@@ -108,12 +162,17 @@ pub enum TabCommand {
         viewport_revision: u64,
     },
     Wheel(RendererViewportWheelInput),
+    Pinch {
+        document: RendererDocumentLifecycleIdentity,
+        viewport_revision: u64,
+        pinch: RendererViewportPinch,
+    },
     Key(KeyInput),
     InsertText(String),
     Edit(RendererViewportEdit),
-    Copy {
-        document: RendererDocumentLifecycleIdentity,
-        reply: oneshot::Sender<Option<String>>,
+    Clipboard {
+        input: RendererViewportClipboard,
+        reply: Option<oneshot::Sender<Option<String>>>,
     },
     DropFiles {
         document: RendererDocumentLifecycleIdentity,
@@ -123,11 +182,69 @@ pub enum TabCommand {
     },
 }
 
+pub(crate) use moli_core::RendererViewportClipboardAction as ClipboardAction;
+
 impl TabCommand {
-    fn superseded_by(&self, next: &Self) -> bool {
+    pub fn pointer(input: RendererViewportPointerInput) -> Self {
+        Self::Pointer {
+            input,
+            context_menu: None,
+        }
+    }
+
+    fn coalesce_into(&self, next: &mut Self) -> bool {
         match (self, next) {
             (Self::Viewport { .. }, Self::Viewport { .. }) => true,
-            (Self::Pointer(previous), Self::Pointer(next)) => {
+            (
+                Self::Pinch {
+                    document,
+                    viewport_revision,
+                    pinch: previous,
+                },
+                Self::Pinch {
+                    document: next_document,
+                    viewport_revision: next_revision,
+                    pinch: next,
+                },
+            ) if document == next_document && viewport_revision == next_revision => {
+                // Preserve the cancelable first sample, direction reversals at
+                // scale limits, and changes of focal point.
+                let RendererViewportPinch::Update {
+                    position,
+                    scale_delta,
+                    modifiers,
+                    first: false,
+                } = *previous
+                else {
+                    return false;
+                };
+                let RendererViewportPinch::Update {
+                    position: point,
+                    scale_delta: factor,
+                    modifiers: keys,
+                    first: false,
+                } = next
+                else {
+                    return false;
+                };
+                let combined = scale_delta * *factor;
+                if position != *point
+                    || modifiers != *keys
+                    || (scale_delta > 1.) != (*factor > 1.)
+                    || !combined.is_finite()
+                    || combined <= 0.
+                {
+                    return false;
+                }
+                *factor = combined;
+                true
+            }
+            (
+                Self::Pointer {
+                    input: previous, ..
+                },
+                Self::Pointer { input: next, .. },
+            ) => {
                 previous.event == "mousemove"
                     && next.event == "mousemove"
                     && previous.document == next.document
@@ -150,6 +267,17 @@ pub struct KeyInput {
     pub repeat: bool,
 }
 
+impl KeyInput {
+    pub fn clipboard_shortcut(self) -> ClipboardSource {
+        ClipboardSource::Shortcut {
+            key: self.key,
+            code: self.code,
+            modifiers: self.modifiers,
+            repeat: self.repeat,
+        }
+    }
+}
+
 struct OpenTab {
     commands: mpsc::UnboundedReceiver<TabCommand>,
     state: watch::Sender<TabState>,
@@ -159,7 +287,7 @@ struct OpenTab {
 }
 
 enum TabPage {
-    DevTools(crate::devtools::FrontendPage),
+    DevTools(crate::devtools::FrontendPage, gpui::WindowAppearance),
     Target(String, RendererPageWindowIdentity),
     New(RendererPageWindowIdentity),
     Popup(Box<RendererPopupActivationParts>),
@@ -190,6 +318,7 @@ impl BrowserHost {
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let directory = dirs::download_dir()
             .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+            .or_else(|| profile.as_ref().map(|root| root.join("Downloads")))
             .unwrap_or_else(|| std::env::temp_dir().join("molio-downloads"));
         Self::start_host(
             profile,
@@ -198,11 +327,12 @@ impl BrowserHost {
             quit_on_signal,
             debugging_port,
             local_file_policy,
+            crate::touch::max_touch_points(),
         )
     }
 
     #[cfg(test)]
-    fn start_with_download_directory(
+    pub(crate) fn start_with_download_directory(
         profile: Option<PathBuf>,
         directory: PathBuf,
         max_fps: Option<u32>,
@@ -215,6 +345,7 @@ impl BrowserHost {
             quit_on_signal,
             None,
             LocalFilePolicy::default(),
+            0,
         )
     }
 
@@ -225,6 +356,7 @@ impl BrowserHost {
         quit_on_signal: Option<oneshot::Sender<()>>,
         debugging_port: Option<u16>,
         local_file_policy: LocalFilePolicy,
+        native_max_touch_points: u32,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let (sender, mut requests) = mpsc::unbounded_channel::<OpenTab>();
         let (startup, started) = std::sync::mpsc::channel::<Result<()>>();
@@ -256,6 +388,7 @@ impl BrowserHost {
                     }
                     let mut config = BrowserConfig::default()
                         .with_layout_policy(LayoutPolicy::Realtime)
+                        .with_native_max_touch_points(native_max_touch_points)
                         .with_debugger_enabled(true)
                         .with_optional_resource_fetch_mask(resources);
                     config.fetch_mut().set_local_file_policy(local_file_policy);
@@ -263,9 +396,6 @@ impl BrowserHost {
                     if let Some(max_fps) = max_fps {
                         config.set_realtime_max_fps(max_fps);
                     }
-                    // A distinct, ephemeral browser context keeps the frontend
-                    // out of target discovery and independent of debugger pauses.
-                    let frontend_config = config.clone().with_debugger_enabled(false);
                     let mut inspector = None::<Browser>;
                     config.set_profile_dir(profile.clone());
                     let setup = async {
@@ -312,8 +442,8 @@ impl BrowserHost {
                             _ = &mut stopping => break,
                             tab = requests.recv() => {
                                 let Some(tab) = tab else { break };
-                                let (context, url) = if let TabPage::DevTools(page) = &tab.page {
-                                    match page.prepare(&mut tools, &mut inspector, &frontend_config).await {
+                                let (context, url) = if let TabPage::DevTools(page, _) = &tab.page {
+                                    match page.prepare(&mut tools, &mut inspector, &browser).await {
                                         Ok((browser, url)) => (browser, Some(url)),
                                         Err(error) => {
                                             tab.state.send_modify(|s| s.error = Some(TabError::Failed(format!("{error:#}"))));
@@ -403,9 +533,10 @@ impl BrowserHost {
         &self,
         target: String,
         side: crate::devtools::DockSide,
+        appearance: gpui::WindowAppearance,
     ) -> Result<(TabConnection, crate::devtools::Frontend)> {
         let (page, frontend) = self.frontends.register(target, side);
-        let connection = self.open_viewport(TabPage::DevTools(page))?;
+        let connection = self.open_viewport(TabPage::DevTools(page, appearance))?;
         Ok((connection, frontend))
     }
 
@@ -427,7 +558,7 @@ impl BrowserHost {
 
     fn open_viewport(&self, page: TabPage) -> Result<TabConnection> {
         let window_identity = match &page {
-            TabPage::DevTools(_) => RendererPageWindowIdentity::default(),
+            TabPage::DevTools(..) => RendererPageWindowIdentity::default(),
             TabPage::New(identity) | TabPage::Target(_, identity) => identity.clone(),
             TabPage::Popup(popup) => popup
                 .window_identity()
@@ -548,9 +679,11 @@ async fn run_tab(
 ) {
     let initial = tokio::time::timeout(Duration::from_secs(20), async {
         let id = match tab.page {
-            TabPage::DevTools(_) => {
-                let page = browser
+            TabPage::DevTools(_, appearance) => {
+                let mut page = browser
                     .create_viewport_page(RendererPageWindowIdentity::default())
+                    .await?;
+                page.set_emulated_media_async(&crate::devtools::media(appearance))
                     .await?;
                 return Ok((None, page));
             }
@@ -708,8 +841,8 @@ async fn run_tab(
                 }
             } => {
                 let Some(mut command) = command else { break };
-                while let Ok(next) = tab.commands.try_recv() {
-                    if command.superseded_by(&next) {
+                while let Ok(mut next) = tab.commands.try_recv() {
+                    if command.coalesce_into(&mut next) {
                         command = next;
                     } else {
                         queued = Some(next);
@@ -723,6 +856,27 @@ async fn run_tab(
                         }
                         start_navigation(&page, &tab.state, target)
                             .map(|task| navigation = Some(task))
+                    }
+                    TabCommand::OpenResource(url, initiator) => {
+                        let target = url.to_string();
+                        page.start_viewport_resource_navigation(url, initiator).map(|pending| {
+                            if let Some(previous) = navigation.take() {
+                                previous.abort();
+                            }
+                            navigation = Some(track_navigation(&tab.state, Some(target), pending));
+                        })
+                    }
+                    TabCommand::Download(activation) if activity.visible => {
+                        downloads.start(*activation);
+                        Ok(())
+                    }
+                    TabCommand::SavePage { document, format } if activity.visible && tab.state.borrow().error.is_none() => {
+                        if let Some(state) = navigation_updates.borrow().as_ref()
+                            && state.document == document
+                        {
+                            format.save(&downloads, &page, state);
+                        }
+                        Ok(())
                     }
                     TabCommand::ContinueToSite(url)
                         if tab.state.borrow().certificate_error_url() == Some(&url) => {
@@ -739,15 +893,12 @@ async fn run_tab(
                         Ok(())
                     }
                     TabCommand::History(delta) => {
-                        if let Some(previous) = navigation.take() {
-                            previous.abort();
-                        }
-                        tab.state.send_modify(|state| {
-                            state.error = None;
-                            state.loading = false;
-                            state.pending_url = None;
-                        });
-                        page.traverse_viewport_history(delta).await.map(drop)
+                        page.start_viewport_history_traversal(delta).map(|pending| {
+                            if let Some(previous) = navigation.take() {
+                                previous.abort();
+                            }
+                            navigation = Some(track_navigation(&tab.state, None, pending));
+                        })
                     }
                     TabCommand::Stop => {
                         if let Some(navigation) = navigation.take() {
@@ -767,6 +918,9 @@ async fn run_tab(
                         } else {
                             Ok(())
                         }
+                    }
+                    TabCommand::DevToolsAppearance(appearance) => {
+                        page.set_emulated_media_async(&crate::devtools::media(appearance)).await
                     }
                     TabCommand::Activity(next) => {
                         let visibility_changed = activity.visible != next.visible;
@@ -798,14 +952,25 @@ async fn run_tab(
                             Ok(())
                         }
                     }
-                    TabCommand::Pointer(input) if activity.visible => {
+                    TabCommand::Pointer { input, context_menu } if activity.visible => {
                         let refresh = activity.focused && input.event != "mousemove";
                         match page.dispatch_viewport_pointer(input).await {
                             Ok(Some(outcome)) => {
                                 if let Some(activation) = outcome.pending_download {
                                     downloads.start(activation);
                                 }
-                                if refresh { refresh_editor(&mut page, &mut capture, &tab.state).await } else { Ok(()) }
+                                if refresh {
+                                    let result = refresh_editor(&mut page, &mut capture, &tab.state).await;
+                                    if result.is_ok()
+                                        && let (Some(reply), Some(target)) = (context_menu, outcome.context_menu)
+                                        && let Some(menu) = PageMenu::capture(input.document, target, &tab.state.borrow())
+                                    {
+                                        let _ = reply.send(menu);
+                                    }
+                                    result
+                                } else {
+                                    Ok(())
+                                }
                             }
                             Ok(None) => Ok(()),
                             Err(error) => Err(error),
@@ -819,6 +984,11 @@ async fn run_tab(
                     }
                     TabCommand::Wheel(input) if activity.visible || input.phase.is_terminal() => {
                         page.enqueue_viewport_wheel(input)
+                    }
+                    // The private DevTools frontend manages its own zoom.
+                    TabCommand::Pinch { document, viewport_revision, pinch }
+                        if target_id.is_some() && (activity.visible || pinch == RendererViewportPinch::End) => {
+                        page.dispatch_viewport_pinch(document, viewport_revision, pinch).await
                     }
                     TabCommand::Key(input) if activity.focused => {
                         let enter = input.event == "keydown"
@@ -843,30 +1013,34 @@ async fn run_tab(
                     }
                     TabCommand::Edit(edit) => {
                         let sequence = edit.sequence;
-                        match page.edit_viewport(edit).await {
-                            Ok(reply) => {
-                                if let Some(capture) = &mut capture {
-                                    capture.last_editor_frame = reply.last_frame_sequence;
+                        let editor = page.edit_viewport(edit).await.map(|reply| {
+                            if let Some(capture) = &mut capture {
+                                capture.last_editor_frame = reply.last_frame_sequence;
+                            }
+                            reply.editor
+                        });
+                        publish_editor_ack(&tab.state, sequence, editor)
+                    }
+                    TabCommand::Clipboard { input, reply }
+                        if activity.focused && tab.state.borrow().document == Some(input.document) => {
+                        let sequence = input.sequence;
+                        match page.dispatch_viewport_clipboard(input).await {
+                            Ok(result) => {
+                                if let Some(download) = result.pending_download {
+                                    downloads.start(download);
                                 }
-                                tab.state.send_modify(|state| {
-                                    state.editor_ack = Some(sequence);
-                                    state.editor = reply.editor;
-                                });
+                                if let (Some(reply), RendererViewportClipboardResult::Write(text)) =
+                                    (reply, result.result)
+                                {
+                                    let _ = reply.send(text);
+                                }
+                                publish_viewport_state(&mut capture, &tab.state, result.state, result.sequence);
                                 Ok(())
                             }
-                            Err(error) => {
-                                tab.state.send_modify(|state| {
-                                    state.editor_ack = Some(sequence);
-                                    state.editor = None;
-                                });
-                                Err(error)
-                            }
-                        }
-                    }
-                    TabCommand::Copy { document, reply } => {
-                        match page.copy_viewport_selection(document).await {
-                            Ok(text) => { let _ = reply.send(text); Ok(()) }
-                            Err(error) => Err(error),
+                            Err(error) => match sequence {
+                                Some(sequence) => publish_editor_ack(&tab.state, sequence, Err(error)),
+                                None => Err(error),
+                            },
                         }
                     }
                     TabCommand::DropFiles { document, position, paths, modifiers } if activity.visible => {
@@ -898,17 +1072,25 @@ fn start_navigation(
     target: Option<String>,
 ) -> Result<PendingNavigation> {
     let pending = page.start_viewport_navigation(target.clone())?;
+    Ok(track_navigation(state, target, pending))
+}
+
+fn track_navigation(
+    state: &watch::Sender<TabState>,
+    target: Option<String>,
+    pending: moli_core::page::PendingPageCommand,
+) -> PendingNavigation {
     state.send_modify(|state| {
         state.loading = true;
         state.error = None;
         state.pending_url = target;
     });
-    Ok(tokio::task::spawn_local(async move {
+    tokio::task::spawn_local(async move {
         pending
             .wait()
             .await
             .map(|completion| NavigationCompletion::Page(Box::new(completion)))
-    }))
+    })
 }
 
 async fn drop_files(
@@ -947,30 +1129,59 @@ async fn drop_files(
     Ok(())
 }
 
+fn publish_editor_ack(
+    state: &watch::Sender<TabState>,
+    sequence: u64,
+    editor: Result<Option<RendererViewportEditor>>,
+) -> Result<()> {
+    match editor {
+        Ok(editor) => {
+            state.send_modify(|state| {
+                state.editor_ack = Some(sequence);
+                state.editor = editor;
+            });
+            Ok(())
+        }
+        Err(error) => {
+            state.send_modify(|state| {
+                state.editor_ack = Some(sequence);
+                state.editor = None;
+            });
+            Err(error)
+        }
+    }
+}
+
 async fn refresh_editor(
     page: &mut Page,
     capture: &mut Option<ViewportCapture>,
     state: &watch::Sender<TabState>,
 ) -> Result<()> {
-    let ViewportState {
-        document,
-        sequence,
-        editor,
-    } = page.viewport_editor_state().await?;
+    publish_viewport_state(capture, state, page.viewport_editor_state().await?, None);
+    Ok(())
+}
+
+fn publish_viewport_state(
+    capture: &mut Option<ViewportCapture>,
+    state: &watch::Sender<TabState>,
+    snapshot: ViewportState,
+    ack: Option<u64>,
+) {
     state.send_if_modified(|state| {
-        if state.document != Some(document) {
+        if state.document != Some(snapshot.document) {
             return false;
         }
         if let Some(capture) = capture {
-            capture.last_editor_frame = sequence;
+            capture.last_editor_frame = snapshot.sequence;
         }
-        if state.editor == editor {
+        if let Some(sequence) = ack {
+            state.editor_ack = Some(sequence);
+        } else if state.editor == snapshot.editor {
             return false;
         }
-        state.editor = editor;
+        state.editor = snapshot.editor;
         true
     });
-    Ok(())
 }
 
 async fn refresh_capture(
@@ -1238,11 +1449,19 @@ mod tests {
             &data_tab,
             "data:text/html,<body><script>const link=document.createElement('a');link.download='large.bin';link.href='data:application/octet-stream;base64,'+'A'.repeat(16*1024*1024);document.body.append(link);link.click()</script>",
         )?;
-        let large = download_matching(&mut entries, |entry| {
-            entry.name == "large.bin" && !entry.is_active()
-        })
+        // The renderer builds and decodes a 16 MiB data URL before the
+        // download manager sees it. Time that work separately on debug builds.
+        let id = tokio::time::timeout(
+            Duration::from_secs(30),
+            entries.wait_for(|list| list.first().is_some_and(|entry| entry.name == "large.bin")),
+        )
         .await
-        .context("large data download")?;
+        .context("waiting for the large data URL to reach the download manager")??[0]
+            .id;
+        let large = download_matching(&mut entries, |entry| entry.id == id && !entry.is_active())
+            .await
+            .context("writing the large data download")?;
+        assert_eq!(large.name, "large.bin");
         let DownloadState::Complete(path) = large.state else {
             anyhow::bail!("large data download did not complete");
         };
@@ -1395,8 +1614,178 @@ mod tests {
         Ok(())
     }
 
+    async fn accept_navigation(
+        listener: &TcpListener,
+        path: &str,
+    ) -> Result<BufReader<tokio::net::TcpStream>> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (socket, _) = listener.accept().await?;
+            let mut socket = BufReader::new(socket);
+            assert_eq!(read_http_request(&mut socket).await?.0, path);
+            Ok(socket)
+        })
+        .await
+        .with_context(|| format!("waiting for the {path} navigation"))?
+    }
+
+    async fn finish_navigation(
+        mut socket: BufReader<tokio::net::TcpStream>,
+        tab: &TabConnection,
+        url: &str,
+    ) -> Result<()> {
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Loaded</title>")
+            .await?;
+        socket.shutdown().await?;
+        wait_for_navigation(tab, url, "Loaded").await?;
+        Ok(())
+    }
+
+    async fn wait_for_address_bar_completion(tab: &mut TabConnection) -> Result<()> {
+        let state = tokio::time::timeout(
+            Duration::from_secs(5),
+            tab.state.wait_for(|state| !state.loading),
+        )
+        .await??;
+        assert!(state.error.is_none(), "{:?}", state.error);
+        assert!(state.pending_url.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_history_traversal_while_waiting_for_headers() -> Result<()> {
+        let (host, _events) = BrowserHost::start(None, None, None)?;
+        let mut tab = host.open_tab()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let previous = format!("http://{}/previous", listener.local_addr()?);
+        navigate(&tab, &previous)?;
+        let socket = accept_navigation(&listener, "/previous").await?;
+        finish_navigation(socket, &tab, &previous).await?;
+        wait_for_address_bar_completion(&mut tab).await?;
+
+        let current = "data:text/html,<title>Current</title>";
+        navigate(&tab, current)?;
+        let document = wait_for_navigation(&tab, current, "Current").await?;
+        wait_for_address_bar_completion(&mut tab).await?;
+        tab.commands.send(TabCommand::History(-1))?;
+        let mut slow = accept_navigation(&listener, "/previous").await?;
+        tab.commands.send(TabCommand::Stop)?;
+        let mut byte = [0];
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), slow.read(&mut byte)).await??,
+            0
+        );
+        wait_for_address_bar_completion(&mut tab).await?;
+        assert_eq!(tab.state.borrow().document, Some(document));
+        navigate(&tab, "data:text/html,<title>Next</title>")?;
+        wait_for_navigation(&tab, "data:text/html,<title>Next</title>", "Next").await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn slow_address_bar_navigation_keeps_other_tabs_interactive() -> Result<()> {
+        let (host, _events) = BrowserHost::start(None, Some(60), None)?;
+        let mut active = host.open_tab()?;
+        navigate(
+            &active,
+            concat!(
+                "data:text/html,<title>Active</title><style>html{background:red}</style>",
+                "<script>addEventListener('click', () => document.documentElement.style.background = 'blue')</script>",
+            ),
+        )?;
+        let document = show_tab(&mut active, "Active", 1, [0, 0, 255, 255]).await?;
+
+        let mut loading = host.open_tab()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/slow", listener.local_addr()?);
+        navigate(&loading, &url)?;
+        let socket = accept_navigation(&listener, "/slow").await?;
+
+        // Keep the response head withheld until the other Page has handled
+        // input and presented the resulting pixels on its existing surface.
+        click(&active, 0)?;
+        wait_for_color(&active, [255, 0, 0, 255]).await?;
+        assert_eq!(active.state.borrow().document, Some(document));
+        assert!(loading.state.borrow().loading);
+
+        finish_navigation(socket, &loading, &url).await?;
+        wait_for_address_bar_completion(&mut loading).await
+    }
+
+    #[tokio::test]
+    async fn slow_popup_navigation_keeps_the_opener_interactive() -> Result<()> {
+        let (host, mut events) = BrowserHost::start(None, Some(60), None)?;
+        let mut opener = host.open_tab()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/popup", listener.local_addr()?);
+        navigate(
+            &opener,
+            format!(
+                "data:text/html,<title>Opener</title><style>html{{background:red}}</style>
+                 <script>
+                 let opened = false;
+                 addEventListener('click', () => {{
+                     if (opened) document.documentElement.style.background = 'blue';
+                     else {{ opened = true; window.open('{url}'); }}
+                 }});
+                 </script>"
+            ),
+        )?;
+        show_tab(&mut opener, "Opener", 1, [0, 0, 255, 255]).await?;
+        click(&opener, 0)?;
+        let popup = host.open_popup(next_popup(&mut events).await?)?;
+        let socket = accept_navigation(&listener, "/popup").await?;
+        click(&opener, 0)?;
+        wait_for_color(&opener, [255, 0, 0, 255]).await?;
+        finish_navigation(socket, &popup, &url).await
+    }
+
+    #[tokio::test]
+    async fn click_supersedes_a_slow_address_bar_navigation() -> Result<()> {
+        let (host, _events) = BrowserHost::start(None, None, None)?;
+        let mut tab = host.open_tab()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let target = format!("{origin}/clicked");
+        navigate(
+            &tab,
+            format!(
+                "data:text/html,<title>Source</title><style>html{{background:red}}</style>
+                 <script>addEventListener('click', () => location.assign('{target}'))</script>"
+            ),
+        )?;
+        show_tab(&mut tab, "Source", 1, [0, 0, 255, 255]).await?;
+        navigate(&tab, format!("{origin}/slow"))?;
+        let mut slow = accept_navigation(&listener, "/slow").await?;
+        assert!(tab.state.borrow().loading);
+
+        click(&tab, 0)?;
+        let clicked = accept_navigation(&listener, "/clicked").await?;
+        // The script navigation has no command observer. The old command must
+        // settle independently, without waiting for or consuming its response.
+        wait_for_address_bar_completion(&mut tab).await?;
+        let mut byte = [0];
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), slow.read(&mut byte)).await??,
+            0
+        );
+
+        finish_navigation(clicked, &tab, &target).await
+    }
+
     #[tokio::test]
     async fn background_navigation_waiting_for_headers_keeps_the_tab_interactive() -> Result<()> {
+        navigation_waiting_for_headers_keeps_the_tab_interactive(false).await
+    }
+
+    #[tokio::test]
+    async fn address_bar_navigation_waiting_for_headers_keeps_the_tab_interactive() -> Result<()> {
+        navigation_waiting_for_headers_keeps_the_tab_interactive(true).await
+    }
+
+    async fn navigation_waiting_for_headers_keeps_the_tab_interactive(
+        from_address_bar: bool,
+    ) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let (host, _events) = BrowserHost::start_with_download_directory(
             None,
@@ -1416,17 +1805,21 @@ mod tests {
             let mut navigation_requested = Some(navigation_requested);
             let mut click_received = Some(click_received);
             let mut stalled = None;
-            let source = r#"<title>Source</title><link rel="icon" href="data:,">
+            let mut source = String::from(
+                r#"<title>Source</title><link rel="icon" href="data:,">
                 <style>html{background:red}body{margin:0}button{position:absolute;left:8px;top:4px}</style>
-                <button onclick="fetch('/clicked')">Click</button>
-                <script>
+                <button onclick="fetch('/clicked')">Click</button>"#,
+            );
+            if !from_address_bar {
+                source.push_str(r#"<script>
                 addEventListener('load', () => fetch('/start').then(() => location.assign('/stalled')));
-                </script>"#;
+                </script>"#);
+            }
             loop {
                 let (socket, _) = listener.accept().await?;
                 let mut socket = BufReader::new(socket);
                 let body = match read_http_request(&mut socket).await?.0.as_str() {
-                    "/source" => source,
+                    "/source" => source.as_str(),
                     "/favicon.ico" => "",
                     "/start" => {
                         start
@@ -1479,9 +1872,13 @@ mod tests {
         let result = async {
             navigate(&tab, format!("{origin}/source"))?;
             show_tab(&mut tab, "Source", 1, [0, 0, 255, 255]).await?;
-            start_navigation
-                .send(())
-                .map_err(|_| anyhow::anyhow!("navigation trigger closed"))?;
+            if from_address_bar {
+                navigate(&tab, format!("{origin}/stalled"))?;
+            } else {
+                start_navigation
+                    .send(())
+                    .map_err(|_| anyhow::anyhow!("navigation trigger closed"))?;
+            }
             tokio::time::timeout(Duration::from_secs(5), requested)
                 .await
                 .context("waiting for the stalled navigation request")??;
@@ -1667,7 +2064,7 @@ mod tests {
             .context("no displayed viewport for the click")?;
         for (event, buttons) in [("mousedown", 1), ("mouseup", 0)] {
             tab.commands
-                .send(TabCommand::Pointer(RendererViewportPointerInput {
+                .send(TabCommand::pointer(RendererViewportPointerInput {
                     document,
                     viewport_revision,
                     event,
@@ -1724,6 +2121,26 @@ mod tests {
             state.error
         );
         state.document.context("tab has a committed document")
+    }
+
+    async fn wait_for_color(tab: &TabConnection, expected: [u8; 4]) -> Result<()> {
+        let mut frames = tab.viewport.subscribe();
+        // CSS (12, 10) at the 2x scale configured by show_tab.
+        let index = 4 * (20 * 80 + 24);
+        let sample = || {
+            tab.viewport
+                .read(|frame| frame.pixels.map(|pixels| pixels[index..index + 4].to_vec()))
+                .flatten()
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while sample().as_deref() != Some(&expected) {
+                frames.changed().await?;
+            }
+            Ok::<_, watch::error::RecvError>(())
+        })
+        .await
+        .with_context(|| format!("expected {expected:?}, saw {:?}", sample()))??;
+        Ok(())
     }
 
     async fn show_tab(
@@ -1813,6 +2230,299 @@ mod tests {
         assert_eq!(
             show_tab(&mut red, "Red", 3, [0, 0, 255, 255]).await?,
             red_document
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn clipboard_shortcut_respects_canceled_keydown() -> Result<()> {
+        let (host, _events) = BrowserHost::start(None, None, None)?;
+        let mut tab = host.open_tab()?;
+        navigate(
+            &tab,
+            concat!(
+                "data:text/html,<title>Clipboard</title><script>",
+                "document.addEventListener('keydown', event => event.preventDefault(), {once:true});",
+                "document.addEventListener('copy', event => {",
+                "event.clipboardData.setData('text/plain','from copy');event.preventDefault()",
+                "})</script>",
+            ),
+        )?;
+        let document = show_tab(&mut tab, "Clipboard", 1, [255; 4]).await?;
+        for allowed in [false, true] {
+            let (reply, result) = oneshot::channel();
+            tab.commands
+                .send(TabCommand::Clipboard {
+                    input: RendererViewportClipboard {
+                        document,
+                        source: ClipboardSource::Shortcut {
+                            key: "c".into(),
+                            code: "KeyC".into(),
+                            modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
+                            repeat: false,
+                        },
+                        action: ClipboardAction::Copy,
+                        sequence: None,
+                    },
+                    reply: Some(reply),
+                })
+                .map_err(|_| anyhow::anyhow!("dispatch copy shortcut"))?;
+            let text = tokio::time::timeout(Duration::from_secs(5), result).await?;
+            if allowed {
+                assert_eq!(text?.as_deref(), Some("from copy"));
+            } else {
+                assert!(text.is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cut_shortcut_keeps_the_next_edit() -> Result<()> {
+        use crate::text_input::MoliTextInputBridge;
+        use moli_core::RendererViewportEditAction;
+
+        let (host, _events) = BrowserHost::start(None, None, None)?;
+        for (case, handlers, clipboard_text, final_value) in [
+            ("default cut", "", Some("B"), "A!C"),
+            (
+                "keydown canceled",
+                "editor.addEventListener('keydown', event => { event.preventDefault(); reselect() });
+                 editor.addEventListener('cut', () => editor.value = 'unexpected');",
+                None,
+                "AB!D",
+            ),
+            (
+                "cut canceled",
+                "editor.addEventListener('cut', event => {
+                   event.clipboardData.setData('text/plain', 'custom');
+                   event.preventDefault(); reselect();
+                 });",
+                Some("custom"),
+                "AB!D",
+            ),
+            (
+                "deleteByCut canceled",
+                "editor.addEventListener('beforeinput', event => {
+                   if (event.inputType === 'deleteByCut') { event.preventDefault(); reselect() }
+                 });",
+                Some("B"),
+                "AB!D",
+            ),
+            (
+                "input listener microtask",
+                "editor.addEventListener('input', reselect, { once: true });",
+                Some("B"),
+                "AB!D",
+            ),
+        ] {
+            let mut tab = host.open_tab()?;
+            navigate(
+                &tab,
+                format!(
+                    "data:text/html,<title>Cut</title><input id=editor value=ABC><script>
+                     editor.focus(); editor.setSelectionRange(1,2);
+                     function reselect() {{
+                       queueMicrotask(() => {{ editor.value = 'ABCD'; editor.setSelectionRange(2,3) }});
+                     }}
+                     {handlers}</script>",
+                ),
+            )?;
+            let document = show_tab(&mut tab, "Cut", 1, [255; 4]).await?;
+            let editor = tokio::time::timeout(
+                Duration::from_secs(5),
+                tab.state.wait_for(|state| {
+                    state
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.selection == (1..2))
+                }),
+            )
+            .await??
+            .editor
+            .clone();
+            let mut input = MoliTextInputBridge::default();
+            input.refresh(Some(document), editor, None);
+            let cut_sequence = input.clipboard(&ClipboardAction::Cut).context("editor before cut")?;
+            let predicted = input.editor().context("predicted cut")?;
+            assert_eq!(predicted.text, "AC", "{case}");
+            assert_eq!(predicted.selection, 1..1, "{case}");
+            let edit = input
+                .edit(RendererViewportEditAction::Commit {
+                    range: None,
+                    text: "!".into(),
+                })
+                .context("editor before typing")?;
+            assert_eq!(edit.previous, Some(cut_sequence));
+            let sequence = edit.sequence;
+            let (reply, clipboard) = oneshot::channel();
+            for command in [
+                TabCommand::Clipboard {
+                    input: RendererViewportClipboard {
+                    document,
+                    source: ClipboardSource::Shortcut {
+                        key: "x".into(),
+                        code: "KeyX".into(),
+                        modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
+                        repeat: false,
+                    },
+                    action: ClipboardAction::Cut,
+                    sequence: Some(cut_sequence),
+                    },
+                    reply: Some(reply),
+                },
+                TabCommand::Edit(edit),
+            ] {
+                tab.commands
+                    .send(command)
+                    .map_err(|_| anyhow::anyhow!("queue cut followed by typing"))?;
+            }
+            let text = tokio::time::timeout(Duration::from_secs(5), clipboard).await?;
+            if let Some(expected) = clipboard_text {
+                assert_eq!(text?.as_deref(), Some(expected), "{case}");
+            } else {
+                assert!(text.is_err(), "{case}");
+            }
+            let state = tokio::time::timeout(
+                Duration::from_secs(5),
+                tab.state.wait_for(|state| state.editor_ack == Some(sequence)),
+            )
+            .await??;
+            assert_eq!(
+                state.editor.as_ref().context("editor after typing")?.text,
+                final_value,
+                "{case}",
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn copy_shortcut_keeps_the_next_edit_after_script_changes_the_editor() -> Result<()> {
+        for event in ["keydown", "copy"] {
+            check_clipboard_followed_by_typing(
+                ClipboardAction::Copy,
+                &format!(
+                    "editor.addEventListener('{event}',e=>{{
+                    e.preventDefault();
+                    queueMicrotask(()=>{{editor.value='ABCD';editor.setSelectionRange(2,3)}});
+                }});"
+                ),
+                "AB!D",
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn canceled_paste_keydown_keeps_the_next_edit() -> Result<()> {
+        check_clipboard_followed_by_typing(
+            ClipboardAction::Paste(Some("X".into())),
+            "editor.addEventListener('keydown',e=>e.preventDefault(),{once:true});
+             editor.addEventListener('paste',()=>editor.value='unexpected');",
+            "A!C",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn empty_paste_listener_retargets_the_next_edit() -> Result<()> {
+        for text in [Some(""), None] {
+            check_clipboard_followed_by_typing(
+                ClipboardAction::Paste(text.map(str::to_owned)),
+                "editor.addEventListener('paste',e=>{
+                    e.preventDefault();
+                    editor.value='ABCD';
+                    editor.setSelectionRange(2,3);
+                });",
+                "AB!D",
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn check_clipboard_followed_by_typing(
+        action: ClipboardAction,
+        handlers: &str,
+        expected: &str,
+    ) -> Result<()> {
+        use crate::text_input::MoliTextInputBridge;
+        use moli_core::RendererViewportEditAction;
+
+        let (host, _events) = BrowserHost::start(None, None, None)?;
+        let mut tab = host.open_tab()?;
+        navigate(
+            &tab,
+            format!(
+                "data:text/html,<title>Clipboard barrier</title><input id=editor value=ABC><script>
+                 editor.focus();editor.setSelectionRange(1,2);{handlers}</script>",
+            ),
+        )?;
+        let document = show_tab(&mut tab, "Clipboard barrier", 1, [255; 4]).await?;
+        let editor = tokio::time::timeout(
+            Duration::from_secs(5),
+            tab.state.wait_for(|state| {
+                state
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.selection == (1..2))
+            }),
+        )
+        .await??
+        .editor
+        .clone()
+        .context("editor before clipboard shortcut")?;
+        let mut input = MoliTextInputBridge::default();
+        input.refresh(Some(document), Some(editor.clone()), None);
+        let sequence = input.clipboard(&action).context("clipboard sequence")?;
+        let key = match &action {
+            ClipboardAction::Copy => "c",
+            ClipboardAction::Paste(_) => "v",
+            ClipboardAction::Cut => unreachable!(),
+        };
+        if !matches!(&action, ClipboardAction::Paste(Some(text)) if !text.is_empty()) {
+            assert_eq!(input.editor(), Some(&editor));
+        }
+        let edit = input
+            .edit(RendererViewportEditAction::Commit {
+                range: None,
+                text: "!".into(),
+            })
+            .context("editor before typing")?;
+        assert_eq!(edit.previous, Some(sequence));
+        let ack = edit.sequence;
+        for command in [
+            TabCommand::Clipboard {
+                input: RendererViewportClipboard {
+                    document,
+                    source: ClipboardSource::Shortcut {
+                        key: key.into(),
+                        code: format!("Key{}", key.to_uppercase()),
+                        modifiers: if cfg!(target_os = "macos") { 4 } else { 2 },
+                        repeat: false,
+                    },
+                    action,
+                    sequence: Some(sequence),
+                },
+                reply: None,
+            },
+            TabCommand::Edit(edit),
+        ] {
+            tab.commands
+                .send(command)
+                .map_err(|_| anyhow::anyhow!("queue paste followed by typing"))?;
+        }
+        let state = tokio::time::timeout(
+            Duration::from_secs(5),
+            tab.state.wait_for(|state| state.editor_ack == Some(ack)),
+        )
+        .await??;
+        assert_eq!(
+            state.editor.as_ref().context("editor after typing")?.text,
+            expected,
+            "shortcut {key}, {handlers}"
         );
         Ok(())
     }
@@ -1911,7 +2621,9 @@ mod tests {
                 let (mime, body): (&str, &[u8]) = if path == "/clip.mp4" {
                     (
                         "video/mp4",
-                        include_bytes!("../../../moli-video/tests/fixtures/primary-colors.mp4"),
+                        include_bytes!(
+                            "../../../multi-media/moli-video/tests/fixtures/primary-colors.mp4"
+                        ),
                     )
                 } else {
                     (

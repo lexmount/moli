@@ -1,7 +1,7 @@
 use moli_layout::LayoutPseudo;
 use style::values::{computed::UserSelect, specified::ui::CursorKind};
 
-use super::super::ScriptVm;
+use super::{CurrentInputEvent, CurrentInputEventScope, HoverSample, Rc, ScriptVm};
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::element::{
     InputSurfaceHit, StyleObservation, contenteditable_editing_host, is_text_control_user_editable,
@@ -20,10 +20,24 @@ impl ScriptVm {
         Ok((self.cursor_for_viewport_hit(hit), hover_changed))
     }
 
-    pub(crate) fn clear_viewport_hover(&self) {
-        self._context_host
-            .borrow_mut()
-            .set_hovered_element_for_input(None);
+    pub(crate) fn clear_viewport_hover(&self) -> Option<HoverSample> {
+        let mut host = self._context_host.borrow_mut();
+        let last = host.uncaptured_hover_sample().cloned();
+        host.set_hover_sample(None);
+        host.set_hovered_element_for_input(None);
+        last
+    }
+
+    pub(crate) fn dispatch_viewport_leave(&mut self, sample: HoverSample) -> anyhow::Result<()> {
+        let _current_input_event = CurrentInputEventScope::enter(
+            Rc::clone(&self._context_host),
+            CurrentInputEvent::mouse("mouseleave", -1, sample.modifiers),
+        );
+        let result = self.with_default_context_scope(|scope, runtime_ptr| {
+            Self::dispatch_hover_boundaries(scope, runtime_ptr, &sample, None);
+            Ok(())
+        });
+        self.finish_input_event_dispatch_turn(result)
     }
 
     fn cursor_for_viewport_hit(&self, hit: InputSurfaceHit) -> CursorKind {

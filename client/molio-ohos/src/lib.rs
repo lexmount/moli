@@ -17,6 +17,7 @@ mod browser;
 mod downloads;
 mod model;
 mod tab;
+mod touch;
 
 use model::{BrowserState, Command};
 

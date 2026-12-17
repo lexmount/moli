@@ -589,3 +589,91 @@ fn reset_clears_the_bitmap_path_clip_and_saved_drawing_state() {
         &[255, 0, 0],
     );
 }
+
+#[test]
+fn canvas_clear_composite_operation_round_trips_as_drawing_state() {
+    let mut vm = new_storage_html_test_vm("https://clear-composite-state.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const canvases = [document.createElement('canvas'), new OffscreenCanvas(2, 2)];
+            const contexts = canvases.map(canvas => canvas.getContext('2d'));
+            for (const [i, ctx] of contexts.entries()) {
+                ctx.globalCompositeOperation = 'xor';
+                let conversions = 0;
+                ctx.globalCompositeOperation = { toString() { conversions++; return 'clear'; } };
+                if (conversions !== 1 || ctx.globalCompositeOperation !== 'clear') return 'clear';
+                for (const invalid of ['Clear', ' clear', 'clear ', 'unknown']) {
+                    ctx.globalCompositeOperation = invalid;
+                    if (ctx.globalCompositeOperation !== 'clear') return invalid;
+                }
+                if (contexts[1 - i].globalCompositeOperation !== 'source-over') return 'shared';
+                ctx.globalCompositeOperation = 'copy';
+                if (ctx.globalCompositeOperation !== 'copy') return 'replacement';
+                ctx.globalCompositeOperation = 'clear';
+                canvases[i].width++;
+                if (ctx.globalCompositeOperation !== 'source-over') return 'resize';
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn canvas_paths_composite_inside_and_outside_the_raster_bounds() {
+    let mut vm = new_storage_html_test_vm("https://canvas-path-operators.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const c = document.createElement('canvas');
+            c.width = 8; c.height = 3;
+            const ctx = c.getContext('2d');
+            const at = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join();
+            ctx.fillStyle = 'blue';
+            ctx.fillRect(0, 0, 8, 3);
+            ctx.globalCompositeOperation = 'copy';
+            ctx.fillStyle = 'red';
+            ctx.fillRect(2, 0, 4, 3);
+            const inside = at(4,1), outside = at(0,1);
+            ctx.globalCompositeOperation = 'destination-out';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(3,0);
+            ctx.lineTo(3,3);
+            ctx.stroke();
+            const erased = at(3,1), retained = at(4,1);
+            ctx.globalCompositeOperation = 'multiply';
+            ctx.fillStyle = 'lime';
+            ctx.beginPath();
+            ctx.rect(4,0,1,3);
+            ctx.fill();
+            const blend = at(4,1);
+            ctx.globalCompositeOperation = 'source-in';
+            ctx.fillRect(20, 1, 2, 1);
+            const offscreen = at(5,1);
+            const clear = '0,0,0,0';
+            if (inside !== '255,0,0,255' || outside !== clear) return 'copy ' + [inside, outside];
+            if (erased !== clear || retained !== inside) return 'stroke ' + [erased, retained];
+            if (blend !== '0,0,0,255') return 'multiply ' + blend;
+            if (offscreen !== clear) return 'source-in ' + offscreen;
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn canvas_stroke_rect_respects_destination_out_on_both_surface_types() {
+    canvas_pixels(
+        "ctx.fillRect(0,0,96,96);ctx.globalCompositeOperation='destination-out';ctx.strokeRect(10,10,40,40);",
+        &[(10, 30), (25, 25), (80, 80)],
+        &[0, 255, 255],
+    );
+}

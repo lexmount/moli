@@ -166,7 +166,7 @@ fn svg_animated_string_attribute_namespace(
     attribute: &str,
 ) -> Option<&'static str> {
     (attribute == "href"
-        && !runtime.dom_host().has_attribute_ns(handle, None, attribute)
+        && !runtime.dom_host().has_attribute(handle, attribute)
         && runtime.dom_host().has_attribute_ns(
             handle,
             Some(crate::native_bridge::document::XLINK_NS),

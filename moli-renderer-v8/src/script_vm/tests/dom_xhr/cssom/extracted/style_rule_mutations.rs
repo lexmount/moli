@@ -2036,3 +2036,37 @@ fn css_rule_style_reads_shorthands_with_pending_substitutions() {
 "#).expect("rule shorthand queries should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn scroll_snap_type_round_trips_valid_axes_and_preserves_strictness_on_invalid_writes() {
+    let mut vm = new_storage_html_test_vm("https://snap-type-serialization.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const name = 'scroll-snap-type';
+            const sheet = document.head.appendChild(document.createElement('style'));
+            sheet.textContent = '.scroller { scroll-snap-type: none; }';
+            const rule = sheet.sheet.cssRules[0].style;
+            const target = document.body.appendChild(document.createElement('div'));
+            target.className = 'scroller';
+            const source = document.createElement('div').style;
+            const computed = getComputedStyle(target);
+            for (const axis of ['x', 'y', 'block', 'inline', 'both']) {
+                for (const strictness of ['mandatory', 'proximity']) {
+                    const input = axis + ' ' + strictness;
+                    const expected = strictness === 'proximity' ? axis : input;
+                    source.setProperty(name, input);
+                    if (source.getPropertyValue(name) !== expected) return 'inline ' + input;
+                    rule.setProperty(name, source.getPropertyValue(name));
+                    for (const invalid of ['none mandatory', 'mandatory', axis + ' proximity mandatory']) {
+                        rule.setProperty(name, invalid);
+                        if (rule.getPropertyValue(name) !== expected ||
+                            computed.getPropertyValue(name) !== expected) return 'lost ' + input + ' after ' + invalid;
+                    }
+                }
+            }
+            rule.removeProperty(name);
+            return computed.getPropertyValue(name) === 'none' ? 'ok' : 'removal';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

@@ -83,10 +83,7 @@ fn append_form_data_entries_for_control(
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
         return;
     };
-    let name = element
-        .attribute_ns("", "name")
-        .unwrap_or_default()
-        .to_owned();
+    let name = element.attribute("name").unwrap_or_default().to_owned();
     let is_submitter = submitter == Some(handle);
 
     if element.is_html_input() {
@@ -164,8 +161,8 @@ fn append_form_data_entries_for_control(
         if !name.is_empty() {
             let value = apply_textarea_wrapping_transformation(
                 text_control_value(runtime, handle),
-                element.attribute_ns("", "wrap"),
-                element.attribute_ns("", "cols"),
+                element.attribute("wrap"),
+                element.attribute("cols"),
             );
             push_string_form_data_entry(scope, entries, &name, value);
             append_dirname_form_data_entry(scope, entries, runtime, handle);
@@ -192,10 +189,7 @@ fn append_form_data_entries_for_control(
                 scope,
                 entries,
                 &name,
-                element
-                    .attribute_ns("", "value")
-                    .unwrap_or_default()
-                    .to_owned(),
+                element.attribute("value").unwrap_or_default().to_owned(),
             );
         }
     } else if is_form_associated_custom_element_handle(runtime, handle) {
@@ -232,7 +226,7 @@ fn append_dirname_form_data_entry(
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .and_then(|element| element.attribute_ns("", "dirname"))
+        .and_then(|element| element.attribute("dirname"))
         .filter(|name| !name.is_empty())
     else {
         return;

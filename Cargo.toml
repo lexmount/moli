@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "moli",
     "moli-action-window",
-    "moli-audio",
+    "moli-base64",
     "moli-bounded-buffer",
     "moli-bounded-json",
     "moli-broadcast-channel",
@@ -33,7 +33,6 @@ members = [
     "moli-import-map",
     "moli-input",
     "moli-inspector-json",
-    "moli-image",
     "moli-indexeddb",
     "moli-local-executor",
     "moli-layout",
@@ -50,7 +49,6 @@ members = [
     "moli-paint",
     "moli-types/moli-command-types",
     "moli-types/moli-page-types",
-    "moli-parkable-image",
     "moli-process-signal",
     "moli-renderer-v8",
     "moli-robots",
@@ -78,7 +76,6 @@ members = [
     "moli-v8-platform",
     "moli-v8-test-util",
     "moli-v8-util",
-    "moli-video",
     "moli-web-mime",
     "moli-web-storage",
     "moli-web-bot-auth",
@@ -102,6 +99,7 @@ members = [
     "moli-file-api",
     "moli-geometry",
     "moli-header-field",
+    "moli-headless",
     "moli-history",
     "moli-html-input-type",
     "moli-html2md",
@@ -110,13 +108,18 @@ members = [
     "moli-time",
     "moli-trace",
     "moli-http-cache",
-    "moli-wpt-compat"
+    "moli-wpt-compat",
+    "multi-media/moli-audio",
+    "multi-media/moli-image",
+    "multi-media/moli-parkable-image",
+    "multi-media/moli-video",
 ]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+v8 = "=158.1.0"
 anyrender = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005" }
 anyrender_vello_cpu = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005", default-features = false, features = ["bitmap-glyphs", "filters"] }
 
@@ -138,20 +141,19 @@ v_htmlescape = { git = "https://github.com/lexmount/v_escape", rev = "d30e780f4d
 curl = { git = "https://github.com/lexmount/curl-rust", rev = "9001bf8ca19e78e7169af36d15a67d6321b40c57" }
 curl-sys = { git = "https://github.com/lexmount/curl-rust", rev = "9001bf8ca19e78e7169af36d15a67d6321b40c57" }
 cookie = { git = "https://github.com/ldm0/cookie-rs", branch = "priority" }
-v8 = { path = "vendor/v8-152.2.0" }
-deno_v8 = { path = "vendor/deno_v8-0.3.0" }
-selectors = { git = "https://github.com/lexmount/stylo", rev = "82c1c2d37bfb03869de868f4c8d9ebb60cfc70de" }
-servo_arc = { git = "https://github.com/lexmount/stylo", rev = "82c1c2d37bfb03869de868f4c8d9ebb60cfc70de" }
-stylo = { git = "https://github.com/lexmount/stylo", rev = "82c1c2d37bfb03869de868f4c8d9ebb60cfc70de" }
-stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "82c1c2d37bfb03869de868f4c8d9ebb60cfc70de" }
-stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "82c1c2d37bfb03869de868f4c8d9ebb60cfc70de" }
-stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "82c1c2d37bfb03869de868f4c8d9ebb60cfc70de" }
-stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "82c1c2d37bfb03869de868f4c8d9ebb60cfc70de" }
+v8 = { path = "vendor/v8-158.1.0" }
+selectors = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
+servo_arc = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
+stylo = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
+stylo_atoms = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
+stylo_dom = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
+stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
+stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
-taffy = { git = "https://github.com/lexmount/taffy", rev = "fee650353dbc5953d9ddee9cd00f1bd66faade2e" }
+taffy = { git = "https://github.com/lexmount/taffy", rev = "b1afe284352d78f823aa0ee679ce38027012576e" }
 
 [patch."https://github.com/DioxusLabs/taffy"]
-taffy = { git = "https://github.com/lexmount/taffy", rev = "fee650353dbc5953d9ddee9cd00f1bd66faade2e" }
+taffy = { git = "https://github.com/lexmount/taffy", rev = "b1afe284352d78f823aa0ee679ce38027012576e" }
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"

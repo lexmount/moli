@@ -1575,12 +1575,10 @@ fn degenerate_css_ratio_falls_back_to_the_replaced_intrinsic_ratio() {
     );
 }
 
-/// Regression for
-/// <https://wpt.live/css/css-sizing/image-fractional-height-with-wide-aspect-ratio.html>.
-#[test]
-fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
-    #[derive(Debug)]
-    struct FixtureSvg;
+fn svg_image_rows() -> (Source, Styles) {
+    // These rows use one size. Like a decoded SVG resource, keep a weak reference to the first layout.
+    #[derive(Debug, Default)]
+    struct FixtureSvg(std::sync::OnceLock<std::sync::Weak<moli_layout::svg::SvgPaintScene>>);
 
     impl moli_layout::svg::SvgImageSource for FixtureSvg {
         fn metadata(&self) -> moli_image::SvgImageMetadata {
@@ -1591,20 +1589,30 @@ fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
             &self,
             viewport: moli_layout::LayoutSize,
         ) -> Option<Arc<moli_layout::svg::SvgPaintScene>> {
+            if let Some(scene) = self
+                .0
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .filter(|scene| scene.size() == viewport)
+            {
+                return Some(scene);
+            }
             let input = moli_layout::svg::SvgSceneInput {
                 transform: moli_layout::LayoutTransform2D::IDENTITY,
                 clips_overflow: true,
                 root_mask: None,
                 children: Vec::new(),
             };
-            input.project(Some(viewport), false).0.map(Arc::new)
+            let scene = Arc::new(input.project(Some(viewport), false).0?);
+            let _ = self.0.set(Arc::downgrade(&scene));
+            Some(scene)
         }
     }
 
     let image = LayoutImageResource {
         intrinsic_width: 96.0,
         intrinsic_height: 12.0,
-        content: LayoutImageContent::SvgSource(Arc::new(FixtureSvg)),
+        content: LayoutImageContent::SvgSource(Arc::new(FixtureSvg::default())),
     };
     let labels = [
         "row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7", "row-8",
@@ -1644,6 +1652,60 @@ fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
         );
     }
 
+    (source, styles)
+}
+
+#[test]
+fn active_screen_paint_keeps_svg_layout_between_nonoverlapping_snapshots() {
+    use moli_layout::{
+        LayoutFlushReason, LayoutPassRequest, LayoutViewport, PaintCaptureRequest,
+        build_layout_pass,
+    };
+
+    let (source, mut styles) = svg_image_rows();
+    let mut pass = build_layout_pass(
+        &source,
+        &mut styles,
+        &mut DocumentLayoutServices::new(),
+        LayoutPassRequest::with_paint(
+            LayoutViewport::new(100, 101, 1.0),
+            LayoutFlushReason::Screencast,
+        )
+        .with_screen_paint(true),
+    )
+    .unwrap();
+    let mut retained = pass.take_retained_layout().unwrap();
+    let frame = pass.take_paint_snapshot().unwrap();
+    let scene = Arc::downgrade(&frame.svg_images[0].image);
+    drop(frame);
+    assert!(
+        scene.upgrade().is_some(),
+        "the previous snapshot has finished encoding"
+    );
+    let repaint = retained
+        .paint(
+            &pass.tree,
+            PaintCaptureRequest::viewport(),
+            None,
+            &|_, _| unreachable!(),
+            &|node, _| source.replaced_image(node),
+            &|_, _, _, _, _, _| unreachable!(),
+            &|_, _, _| unreachable!(),
+            &mut |_, _, _| unreachable!(),
+        )
+        .unwrap();
+    assert!(scene.ptr_eq(&Arc::downgrade(&repaint.svg_images[0].image)));
+    drop(repaint);
+    assert!(scene.upgrade().is_some());
+    retained.discard_paint();
+    assert!(scene.upgrade().is_none());
+}
+
+/// Regression for
+/// <https://wpt.live/css/css-sizing/image-fractional-height-with-wide-aspect-ratio.html>.
+#[test]
+fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
+    let (source, mut styles) = svg_image_rows();
     let snapshot = render(&source, &mut styles, 100, 101);
     let images = snapshot
         .fragments
@@ -3129,6 +3191,75 @@ fn checkbox_and_radio_paint_respects_computed_appearance() {
     }
 }
 
+fn checkable_input_colors(snapshot: &PaintSnapshot) -> Vec<[u8; 4]> {
+    snapshot
+        .fragments
+        .iter()
+        .filter_map(|fragment| match fragment {
+            PaintFragment::Stroke(stroke) => Some(stroke.color),
+            _ => fragment.solid_fill().map(|(_, color, _)| color),
+        })
+        .map(|color| {
+            color
+                .components()
+                .map(|channel| (channel * 255.0).round() as u8)
+        })
+        .collect()
+}
+
+#[test]
+fn native_checkable_inputs_use_fixed_checkbox_corners_and_solid_tiny_squares() {
+    use moli_layout::{PaintCornerRadii, PaintCornerRadius};
+    use style::{
+        properties::{ComputedValues, style_structs::Font},
+        values::{
+            computed::{Appearance, CSSPixelLength, Display, LengthPercentage, Size},
+            generics::NonNegative,
+        },
+    };
+
+    let initial = ComputedValues::initial_values_with_font_override(Font::initial_values());
+    for size in [1.0, 2.0, 13.0, 16.0, 20.0, 26.0] {
+        let mut computed = (*initial).clone();
+        computed.mutate_box().set_display(Display::Block);
+        computed.mutate_box().set_appearance(Appearance::Auto);
+        let side = Size::LengthPercentage(NonNegative(LengthPercentage::new_length(
+            CSSPixelLength::new(size),
+        )));
+        computed.mutate_position().set_width(side.clone());
+        computed.mutate_position().set_height(side);
+        for (control, radius) in [
+            (LayoutInputControlKind::Checkbox, 2.0),
+            (LayoutInputControlKind::Radio, size / 2.0),
+        ] {
+            for checked in [false, true] {
+                let snapshot = paint_checkable_input(control, checked, computed.clone());
+                let shape = snapshot
+                    .fragments
+                    .iter()
+                    .find_map(|fragment| match fragment {
+                        PaintFragment::Fill { shape, .. } => Some(shape),
+                        _ => None,
+                    })
+                    .unwrap();
+                let rect = PaintRect::new(0.0, 0.0, size, size);
+                if size <= 2.0 {
+                    assert_eq!(*shape, PaintShape::Rect(rect));
+                    let color = if checked {
+                        [0, 117, 255, 255]
+                    } else {
+                        [118, 118, 118, 255]
+                    };
+                    assert_eq!(checkable_input_colors(&snapshot), [color]);
+                } else {
+                    let radii = PaintCornerRadii::all(PaintCornerRadius::new(radius, radius));
+                    assert_eq!(*shape, PaintShape::RoundedRect { rect, radii });
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn native_checkbox_remains_visible_with_white_text_and_uses_the_checked_accent() {
     use style::{
@@ -3150,99 +3281,71 @@ fn native_checkbox_remains_visible_with_white_text_and_uses_the_checked_accent()
             .set_color(AbsoluteColor::WHITE);
         computed.mutate_inherited_ui().set_accent_color(accent);
         let snapshot = paint_checkable_input(LayoutInputControlKind::Checkbox, checked, computed);
-        let (_, fill, _) = snapshot
-            .fragments
-            .iter()
-            .find_map(PaintFragment::solid_fill)
-            .expect("checkbox face");
-        let stroke = snapshot
-            .fragments
-            .iter()
-            .find_map(|fragment| match fragment {
-                PaintFragment::Stroke(stroke) => Some(stroke.color),
-                _ => None,
-            })
-            .expect("checkbox outline or checkmark");
-        (fill, stroke)
+        checkable_input_colors(&snapshot)
     };
 
     let blue = ColorOrAuto::Color(Color::Absolute(AbsoluteColor::srgb_legacy(0, 0, 255, 1.0)));
-    let (face, outline) = paint(false, blue.clone());
-    assert_ne!(outline, face);
-    assert_eq!(
-        paint(true, blue),
-        (PaintColor::new(0.0, 0.0, 1.0, 1.0), PaintColor::WHITE)
-    );
+    assert_eq!(paint(false, blue.clone()), [[118, 118, 118, 255], [255; 4]]);
+    assert_eq!(paint(true, blue), [[0, 0, 255, 255], [255; 4]]);
     assert_eq!(
         paint(true, ColorOrAuto::Color(Color::CurrentColor)),
-        (PaintColor::WHITE, PaintColor::BLACK)
+        [[255; 4], [59, 59, 59, 255]]
     );
-    let (face, tick) = paint(true, ColorOrAuto::Auto);
-    assert_ne!(face, tick);
+    let colors = paint(true, ColorOrAuto::Auto);
+    assert_ne!(colors[0], colors[1]);
 }
 
 #[test]
 fn native_controls_resolve_auto_and_translucent_accents_in_the_used_scheme() {
     use style::{
         color::AbsoluteColor,
+        computed_value_flags::ComputedValueFlags,
         properties::{ComputedValues, style_structs::Font},
         values::{
             computed::{Appearance, Color, Display},
             generics::color::ColorOrAuto,
-            specified::color::{ColorScheme, ColorSchemeFlags},
         },
     };
 
     let initial = ComputedValues::initial_values_with_font_override(Font::initial_values());
     let explicit = |color| ColorOrAuto::Color(Color::Absolute(color));
-    let gray = |v| PaintColor::new(v, v, v, 1.0);
-    let dark = 30.0 / 255.0;
-    for (scheme, accent, face, mark) in [
+    let white = [255; 4];
+    let dark_surface = [59, 59, 59, 255];
+    for (dark, accent, face, mark) in [
+        (false, ColorOrAuto::Auto, [0, 117, 255, 255], white),
+        (true, ColorOrAuto::Auto, [153, 200, 255, 255], dark_surface),
         (
-            ColorSchemeFlags::LIGHT,
-            ColorOrAuto::Auto,
-            PaintColor::new(0.0, 0.4, 0.8, 1.0),
-            PaintColor::WHITE,
-        ),
-        (
-            ColorSchemeFlags::DARK,
-            ColorOrAuto::Auto,
-            PaintColor::new(10.0 / 255.0, 132.0 / 255.0, 1.0, 1.0),
-            PaintColor::WHITE,
-        ),
-        (
-            ColorSchemeFlags::LIGHT,
+            false,
             explicit(AbsoluteColor::TRANSPARENT_BLACK),
-            PaintColor::WHITE,
-            PaintColor::BLACK,
+            white,
+            dark_surface,
         ),
         (
-            ColorSchemeFlags::LIGHT,
+            false,
             explicit(AbsoluteColor::srgb_legacy(0, 0, 255, 0.5)),
-            PaintColor::new(0.5, 0.5, 1.0, 1.0),
-            PaintColor::BLACK,
+            [127, 127, 255, 255],
+            white,
         ),
         (
-            ColorSchemeFlags::DARK,
+            true,
             explicit(AbsoluteColor::TRANSPARENT_BLACK),
-            gray(dark),
-            PaintColor::WHITE,
+            [18, 18, 18, 255],
+            white,
         ),
         (
-            ColorSchemeFlags::DARK,
+            true,
             explicit(AbsoluteColor::WHITE.with_alpha(0.5)),
-            gray(0.5 + dark * 0.5),
-            PaintColor::BLACK,
+            [137, 137, 137, 255],
+            dark_surface,
         ),
     ] {
         let mut computed = (*initial).clone();
         computed.mutate_box().set_display(Display::Block);
         computed.mutate_box().set_appearance(Appearance::Auto);
-        let mut color_scheme = ColorScheme::normal();
-        color_scheme.bits = scheme;
+        // This fixture supplies computed values directly, bypassing Stylo's adjuster.
         computed
-            .mutate_inherited_ui()
-            .set_color_scheme(color_scheme);
+            .flags
+            .set(ComputedValueFlags::USES_DARK_COLOR_SCHEME, dark);
         computed
             .mutate_inherited_ui()
             .set_accent_color(accent.clone());
@@ -3251,18 +3354,11 @@ fn native_controls_resolve_auto_and_translucent_accents_in_the_used_scheme() {
             LayoutInputControlKind::Radio,
         ] {
             let snapshot = paint_checkable_input(control, true, computed.clone());
-            let colors: Vec<_> = snapshot
-                .fragments
-                .iter()
-                .filter_map(|fragment| match fragment {
-                    PaintFragment::Stroke(stroke) => Some(stroke.color),
-                    _ => fragment.solid_fill().map(|(_, color, _)| color),
-                })
-                .collect();
+            let colors = checkable_input_colors(&snapshot);
             if control == LayoutInputControlKind::Checkbox {
-                assert_eq!(colors, [face, mark], "checkbox {scheme:?} {accent:?}");
+                assert_eq!(colors, [face, mark], "checkbox dark={dark} {accent:?}");
             } else {
-                assert_eq!(colors, [face, mark, face], "radio {scheme:?} {accent:?}");
+                assert_eq!(colors, [face, mark, face], "radio dark={dark} {accent:?}");
             }
         }
     }
@@ -3356,9 +3452,9 @@ fn form_controls_have_deterministic_intrinsic_geometry_content_and_basic_appeara
             fragment,
             PaintFragment::Stroke(stroke)
                 if stroke.color == PaintColor::WHITE
-                    && stroke.width > 0.0
-                    && stroke.start_cap == moli_layout::PaintLineCap::Round
-                    && stroke.end_cap == moli_layout::PaintLineCap::Round
+                    && stroke.width == 0.16 * stroke.path.bounds.width.min(stroke.path.bounds.height)
+                    && stroke.start_cap == moli_layout::PaintLineCap::Butt
+                    && stroke.end_cap == moli_layout::PaintLineCap::Butt
         )
     }));
     assert!(

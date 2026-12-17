@@ -49,6 +49,54 @@ fn browser_navigation_request(url: &str) -> Result<Request> {
 }
 
 #[test]
+#[cfg(unix)]
+fn browser_profile_pools_response_bodies_without_system_temp() -> Result<()> {
+    // Keep the invalid TMPDIR local to this test, even under a parallel harness.
+    const PROFILE: &str = "MOLI_TEST_RESPONSE_BODY_PROFILE";
+    let Some(root) = std::env::var_os(PROFILE) else {
+        let directory = tempfile::tempdir()?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .arg("--exact")
+            .arg("runtime::tests::browser_profile_pools_response_bodies_without_system_temp")
+            .env("TMPDIR", directory.path().join("missing"))
+            .env(PROFILE, directory.path())
+            .output()?;
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+        assert!(directory.path().join("moli-profile.lock").is_file());
+        assert!(!directory.path().read_dir()?.any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("moli-storage-")
+        }));
+        return Ok(());
+    };
+
+    assert!(tempfile::tempfile().is_err());
+    let mut config = AppConfig::default();
+    config.set_profile_dir(Some(root.into()));
+    let browser = Browser::new(config)?;
+    let client = browser.resource_request_client();
+    let mut writer =
+        moli_page_types::SubresourceResponseBodyWriter::with_disk_pool(client.disk_pool());
+    let bytes = vec![42; 4 * 1024 * 1024];
+    writer.append(&bytes);
+    let body = writer.finish();
+    assert_eq!(body.materialize_bytes()?, bytes);
+    assert!(body.renderer_transport_retained_memory_bytes() < 1024 * 1024);
+    let pool = browser
+        .partition
+        .disk_pool()
+        .context("missing partition disk pool")?;
+    assert_eq!(pool.diagnostics().disk_footprint_bytes, bytes.len() as u64);
+    Ok(())
+}
+
+#[test]
 fn browser_clone_keeps_shared_renderer_and_fetch_owners_live_after_source_drop() -> Result<()> {
     let browser = Browser::new(AppConfig::default())?;
     let expected_runtime_id = browser
@@ -3743,6 +3791,189 @@ async fn live_page_subresource_response_wait_allows_unrelated_evaluate_while_pen
 
     server.shutdown().await;
     Ok(())
+}
+
+#[tokio::test]
+async fn location_navigation_yields_the_renderer_before_response_headers() -> Result<()> {
+    check_location_navigation_progress(&Browser::new(AppConfig::default())?).await
+}
+
+#[cfg(feature = "molio")]
+#[tokio::test]
+async fn viewport_location_navigation_yields_the_renderer_before_response_headers() -> Result<()> {
+    let browser = Browser::new(AppConfig::default())?;
+    let _actions = browser.subscribe_viewport_actions();
+    check_location_navigation_progress(&browser).await
+}
+
+async fn check_location_navigation_progress(browser: &Browser) -> Result<()> {
+    let mut other = browser.fetch("data:text/html,<title>Other</title>").await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/slow", listener.local_addr()?);
+    for timer in [false, true] {
+        let mut page = browser
+            .fetch("data:text/html,<title>Source</title>")
+            .await?;
+        let pending = if timer {
+            page.start_evaluate_runtime_expression_without_navigation_follow(
+                &format!("setTimeout(() => location.assign('{url}'), 0); 42"),
+                false,
+            )?
+        } else {
+            page.start_evaluate_runtime_expression(&format!("location.assign('{url}'); 42"), false)?
+        };
+        let mut socket = accept_location_request(&listener, "/slow").await?;
+        // The server cannot reply until another Page on the same renderer has made progress.
+        let value = tokio::time::timeout(
+            Duration::from_secs(5),
+            other.evaluate_runtime_expression_async("document.title"),
+        )
+        .await
+        .context("a navigation on another Page blocked the renderer")??;
+        assert_eq!(value["value"], "Other");
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Loaded</title>").await?;
+        socket.shutdown().await?;
+        let completion = tokio::time::timeout(Duration::from_secs(5), pending.wait()).await??;
+        assert_eq!(
+            page.finish_evaluate_runtime_expression(completion)?["value"],
+            42
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while page
+                .evaluate_runtime_expression_async("document.title")
+                .await?["value"]
+                != "Loaded"
+            {
+                tokio::task::yield_now().await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+async fn accept_location_request(
+    listener: &TcpListener,
+    expected: &str,
+) -> Result<tokio::net::TcpStream> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut socket, _) = listener.accept().await?;
+        assert_eq!(
+            request_path(&read_http_request_head(&mut socket).await?).as_deref(),
+            Some(expected)
+        );
+        Ok(socket)
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn creation_follows_load_handler_navigation_without_blocking_a_sibling() -> Result<()> {
+    let browser = Browser::new(AppConfig::default())?;
+    let mut sibling = browser.fetch("data:text/html,<title>Other</title>").await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let target = format!("http://{}/destination", listener.local_addr()?);
+    let source = format!(
+        "data:text/html,<title>Source</title><script>onload = () => location.assign('{target}')</script>"
+    );
+    let creation =
+        browser.fetch_with_wait_until(&source, RenderedDomWaitUntil::Load, Duration::from_secs(10));
+    let serve = async {
+        let mut document = accept_location_request(&listener, "/destination").await?;
+        assert_eq!(
+            sibling
+                .evaluate_runtime_expression_async("document.title")
+                .await?["value"],
+            "Other"
+        );
+        document.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<script src='/blocking.js'></script>").await?;
+        document.shutdown().await?;
+        let mut script = accept_location_request(&listener, "/blocking.js").await?;
+        assert_eq!(
+            sibling.evaluate_runtime_expression_async("6 * 7").await?["value"],
+            42
+        );
+        script.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nConnection: close\r\n\r\ndocument.title = 'Loaded'").await?;
+        script.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (mut page, ()) = tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::try_join!(creation, serve)
+    })
+    .await??;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("document.title")
+            .await?["value"],
+        "Loaded"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn superseding_and_stopping_navigation_settle_each_evaluation_once() -> Result<()> {
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser
+        .fetch("data:text/html,<title>Source</title>")
+        .await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let first = page.start_evaluate_runtime_expression(
+        &format!("location.assign('{origin}/first'); 41"),
+        false,
+    )?;
+    let mut first_request = accept_location_request(&listener, "/first").await?;
+    let second = page.start_evaluate_runtime_expression(
+        &format!("location.assign('{origin}/second'); 42"),
+        false,
+    )?;
+    let mut second_request = accept_location_request(&listener, "/second").await?;
+    // The superseded caller should be independent of the second response.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        assert_eq!(
+            page.finish_evaluate_runtime_expression(first.wait().await?)?["value"],
+            41
+        );
+        assert_eq!(first_request.read(&mut [0]).await?, 0);
+        page.stop_document_lifecycle_async().await?;
+        assert_eq!(
+            page.finish_evaluate_runtime_expression(second.wait().await?)?["value"],
+            42
+        );
+        assert_eq!(second_request.read(&mut [0]).await?, 0);
+        assert_eq!(
+            page.evaluate_runtime_expression_async("document.title")
+                .await?["value"],
+            "Source"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn releasing_an_evaluation_observer_keeps_the_navigation_alive() -> Result<()> {
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser
+        .fetch("data:text/html,<title>Source</title>")
+        .await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let pending = page.start_evaluate_runtime_expression(
+        &format!(
+            "location.assign('http://{}/detached'); 42",
+            listener.local_addr()?
+        ),
+        false,
+    )?;
+    let mut request = accept_location_request(&listener, "/detached").await?;
+    drop(pending);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        assert_eq!(page.evaluate_runtime_expression_async("document.title").await?["value"], "Source");
+        request.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Detached</title>").await?;
+        request.shutdown().await?;
+        browser.wait_for_script_truthy(&mut page, "document.title === 'Detached'", Duration::from_secs(5)).await?;
+        Ok::<_, anyhow::Error>(())
+    }).await?
 }
 
 async fn spawn_gated_async_response_server() -> Result<(String, Arc<Notify>, JoinHandle<()>)> {

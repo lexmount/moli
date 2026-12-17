@@ -102,11 +102,15 @@ struct PreparedTraceOutput {
 }
 
 impl PreparedTraceOutput {
-    async fn prepare(mut completed: state::CompletedTrace) -> Self {
+    async fn prepare(
+        mut completed: state::CompletedTrace,
+        pool: Option<moli_disk_pool::DiskPool>,
+    ) -> Self {
         let interrupted_start_response = completed.take_interrupted_start_response();
-        let output =
-            crate::conn::run_body_storage_work(move || completed.into_output().map_err(Into::into))
-                .await;
+        let output = crate::conn::run_body_storage_work(move || {
+            completed.into_output(pool).map_err(Into::into)
+        })
+        .await;
         Self {
             output,
             interrupted_start_response,
@@ -170,10 +174,14 @@ fn end_command(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> TracingCommandTaskSte
             "Tracing is not started",
         ));
     };
+    let pool = conn.browser_disk_pool();
     let pending = match finish {
-        TraceFinish::Complete(completed) => PreparedTraceOutput::prepare(completed).boxed_local(),
+        TraceFinish::Complete(completed) => {
+            PreparedTraceOutput::prepare(completed, pool).boxed_local()
+        }
         TraceFinish::Pending(pending) => {
-            async move { PreparedTraceOutput::prepare(pending.wait().await).await }.boxed_local()
+            async move { PreparedTraceOutput::prepare(pending.wait().await, pool).await }
+                .boxed_local()
         }
     };
     TracingCommandTaskStep::Pending(Box::new(PendingTracingCommandDispatch {

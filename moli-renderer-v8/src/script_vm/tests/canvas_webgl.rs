@@ -1215,8 +1215,108 @@ fn html_canvas_linear_gradient_surface_is_available_for_fingerprinting_scripts()
 
     assert_eq!(
         result,
-        r##"{"createType":"function","addType":"function","instance":true,"tag":"[object CanvasGradient]","addStops":"ok","badOffset":"IndexSizeError","badCoordinate":"NotSupportedError"}"##
+        r##"{"createType":"function","addType":"function","instance":true,"tag":"[object CanvasGradient]","addStops":"ok","badOffset":"IndexSizeError","badCoordinate":"TypeError"}"##
     );
+}
+
+// CreepJS paints its canvas fingerprint with radial gradients; without the
+// method its whole canvas 2d section fails.
+#[test]
+fn html_canvas_radial_gradient_matches_chromium_argument_handling() {
+    let mut vm = new_storage_test_vm("https://canvas-radial-gradient-surface.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const probe = fn => {
+    try {
+      fn();
+      return 'ok';
+    } catch (error) {
+      return error.name;
+    }
+  };
+  const gradient = ctx.createRadialGradient(5, 5, 0, 5, 5, 10);
+  const addStops = probe(() => {
+    gradient.addColorStop(0, 'red');
+    gradient.addColorStop(1, 'blue');
+  });
+  return JSON.stringify({
+    length: ctx.createRadialGradient.length,
+    instance: gradient instanceof CanvasGradient,
+    addStops,
+    negativeRadius: probe(() => ctx.createRadialGradient(0, 0, -1, 0, 0, 1)),
+    nonFinite: probe(() => ctx.createRadialGradient(0, 0, 0, NaN, 0, 1)),
+    tooFewArguments: probe(() => ctx.createRadialGradient(0, 0, 0, 0, 0)),
+    illegalInvocation: probe(() => ctx.createRadialGradient.call({}, 0, 0, 0, 0, 0, 1))
+  });
+})()
+"#,
+        )
+        .expect("canvas radial gradient surface should evaluate");
+
+    assert_eq!(
+        result,
+        r##"{"length":6,"instance":true,"addStops":"ok","negativeRadius":"IndexSizeError","nonFinite":"TypeError","tooFewArguments":"TypeError","illegalInvocation":"TypeError"}"##
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn offscreen_canvas_convert_to_blob_snapshots_pixels_and_converts_options() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://offscreen-encoding.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        globalThis.blobResult = 'pending';
+        (async () => {
+            const canvas = new OffscreenCanvas(2, 1);
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = 'red';
+            ctx.fillRect(0, 0, 2, 1);
+            const order = [];
+            const pending = canvas.convertToBlob({
+                get type() { order.push('type'); return 'IMAGE/JPEG'; },
+                get quality() { order.push('quality'); return 0.8; }
+            });
+            canvas.width = 3;
+            const jpeg = await pending;
+            if (order.join() !== 'quality,type') return 'order: ' + order;
+            if (!(jpeg instanceof Blob) || jpeg.type !== 'image/jpeg' || !jpeg.size) return 'jpeg';
+            const header = new Uint8Array(await jpeg.arrayBuffer());
+            if (header[0] !== 255 || header[1] !== 216 || header[2] !== 255) return 'JPEG bytes';
+            const pendingPng = canvas.convertToBlob({type: 'image/unsupported'});
+            canvas.width = 4;
+            const png = await pendingPng;
+            if (png.type !== 'image/png' || !png.size) return 'png';
+            const data = new DataView(await png.arrayBuffer());
+            if (data.getUint32(0) !== 0x89504e47 || data.getUint32(16) !== 3 ||
+                data.getUint32(20) !== 1) return 'PNG dimensions';
+            canvas.height = 0;
+            try {
+                await canvas.convertToBlob();
+                return 'empty canvas';
+            } catch (error) {
+                if (error.name !== 'IndexSizeError') return error.name;
+            }
+            return 'ok';
+        })().then(value => blobResult = value, error => blobResult = String(error));
+    "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "blobResult !== 'pending'",
+        "true",
+        "offscreen Blob reads should finish",
+    )
+    .await;
+    assert_eq!(vm.eval("blobResult").unwrap(), "ok");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1980,6 +2080,54 @@ fn canvas_context_string_setters_parse_webidl_domstring() {
 }
 
 #[test]
+fn canvas_bitmap_text_honors_global_opacity_and_destination_out() {
+    let mut vm = new_storage_html_test_vm("https://canvas-text-compositing.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for(const canvas of [document.createElement('canvas'), new OffscreenCanvas(120,50)]) {
+                canvas.width = 120;
+                canvas.height = 50;
+                const c = canvas.getContext("2d");
+                c.font = '22px sans-serif';
+                for (const op of ['fillText', 'strokeText']) {
+                    const peak = alpha => {
+                        c.clearRect(0, 0, 120, 50);
+                        c.globalAlpha = alpha;
+                        c[op]('MMM', 5, 28);
+                        const bytes = c.getImageData(0, 0, 120, 50).data;
+                        let peak = 0;
+                        for (let i = 3; i < bytes.length; i += 4) peak = Math.max(peak,bytes[i]);
+                        return peak;
+                    };
+                    const full = peak(1), half = peak(0.5), none = peak(0);
+                    if (!full || Math.abs(full / 2 - half) > 2 || none !== 0) return op + ' alpha';
+                    c.globalAlpha = 1;
+                    c.fillStyle = 'blue';
+                    c.fillRect(0, 0, canvas.width, canvas.height);
+                    c.globalCompositeOperation = 'destination-out';
+                    c[op]('MMM', 5, 28);
+                    const pixels = c.getImageData(0, 0, canvas.width, canvas.height).data;
+                    if (pixels[3] !== 255 || !pixels.some((v, i) => i % 4 === 3 && v < 255))
+                        return op + ' destination-out';
+                    c.globalCompositeOperation = 'copy';
+                    c[op]('MMM', 5, 28);
+                    const copy = c.getImageData(0, 0, canvas.width, canvas.height).data;
+                    if (copy[3] !== 0 || !copy.some((v, i) => i % 4 === 3 && v))
+                        return op + ' copy';
+                    c.globalCompositeOperation = 'source-over';
+                }
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_context_text_methods_parse_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://canvas-context-text-methods-webidl.test/");
 
@@ -2603,7 +2751,11 @@ fn offscreen_canvas_dimensions_use_private_slots_for_reflection_and_spoofing() {
     probe(() => widthDescriptorObject.get.call(fake)),
     probe(() => widthDescriptorObject.set.call(fake, 5)),
     probe(() => OffscreenCanvas.prototype.getContext.call(fake, '2d')),
-    probe(() => OffscreenCanvas.prototype.convertToBlob.call(fake))
+    probe(() => {
+      const result = OffscreenCanvas.prototype.convertToBlob.call(fake);
+      result.catch(e => { globalThis.invalidBlobReceiver = e.name; });
+      return result instanceof Promise;
+    })
   ].join(',');
 
   return JSON.stringify({
@@ -2623,10 +2775,11 @@ fn offscreen_canvas_dimensions_use_private_slots_for_reflection_and_spoofing() {
 "#,
         )
         .expect("OffscreenCanvas dimensions should resist reflection and spoofing");
+    assert_eq!(vm.eval("invalidBlobReceiver").unwrap(), "TypeError");
 
     assert_eq!(
         result,
-        r#"{"initialOwnSlots":"","before":"2:2","afterSetter":"3:4","ownSlotsAfterSetter":"","beforeSpoofPixel":"0,255,0,255","afterSpoof":"3:4:0,255,0,255:__moliOffscreenCanvasBrand,__moliOffscreenCanvasHeight,__moliOffscreenCanvasWidth","widthDescriptor":"function:get width:0:function:set width:1:true:true:false","heightDescriptor":"function:get height:0:function:set height:1:true:true:false","fakeResults":"TypeError,TypeError,TypeError,TypeError","fakeSlots":"__moliOffscreenCanvasBrand,__moliOffscreenCanvasHeight,__moliOffscreenCanvasWidth","instance":true}"#
+        r#"{"initialOwnSlots":"","before":"2:2","afterSetter":"3:4","ownSlotsAfterSetter":"","beforeSpoofPixel":"0,255,0,255","afterSpoof":"3:4:0,255,0,255:__moliOffscreenCanvasBrand,__moliOffscreenCanvasHeight,__moliOffscreenCanvasWidth","widthDescriptor":"function:get width:0:function:set width:1:true:true:false","heightDescriptor":"function:get height:0:function:set height:1:true:true:false","fakeResults":"TypeError,TypeError,TypeError,true","fakeSlots":"__moliOffscreenCanvasBrand,__moliOffscreenCanvasHeight,__moliOffscreenCanvasWidth","instance":true}"#
     );
 }
 
@@ -3313,6 +3466,29 @@ async fn html_image_complete_tracks_pending_src_and_srcset_loads() {
         .expect("image complete post-load state should evaluate");
 
     assert_eq!(after_load, "true|true");
+}
+
+#[test]
+fn image_complete_ignores_foreign_source_candidates() {
+    let mut vm = new_parsed_test_vm(
+        "https://image-source-attributes.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const name of ['src', 'srcset']) {
+            const image = document.createElement('img');
+            image.setAttributeNS('urn:other', name, 'ignored.png');
+            if (!image.complete || image.currentSrc !== '' || image.src !== '' || image.srcset !== '') return false;
+            image.setAttributeNS(null, name, 'pending.png');
+            if (image.complete) return false;
+            image.removeAttributeNS(null, name);
+            if (!image.complete) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]
@@ -4880,4 +5056,86 @@ fn image_bitmap_copies_the_native_image_data_pixels() {
         vm.eval("JSON.stringify(imageDataBitmapResult)").unwrap(),
         "[1,1,10,20,30,255]"
     );
+}
+
+#[test]
+fn canvas_gradient_add_color_stop_distinguishes_conversion_range_and_syntax_errors() {
+    let mut vm = new_storage_html_test_vm("https://gradient-stop-validation.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const ctx = document.createElement('canvas').getContext('2d');
+            for (const gradient of [ctx.createLinearGradient(0, 0, 1, 1),
+                                    ctx.createRadialGradient(0, 0, 1, 1, 1, 2)]) {
+                const calls = [];
+                const badColor = {toString() { calls.push('color'); return 'red extra'; }};
+                for (const [offset, color, expected] of [
+                    [NaN, badColor, 'TypeError'], [Infinity, badColor, 'TypeError'],
+                    [-1, badColor, 'IndexSizeError'], [2, 'invalid', 'IndexSizeError'],
+                    [0.5, badColor, 'SyntaxError'], [0, 'var(--red)', 'SyntaxError'],
+                    [1, 'rgb(', 'SyntaxError']
+                ]) {
+                    try { gradient.addColorStop(offset, color); return 'missing ' + expected; }
+                    catch (error) { if (error.name !== expected) return error.name; }
+                }
+                if (calls.length !== 2) return 'color conversion count';
+                for (const color of ['red', 'currentColor', 'rgb(1 2 3 / 50%)', '#ff00ff80']) {
+                    gradient.addColorStop(0, color);
+                    gradient.addColorStop(1, color);
+                }
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn draw_image_composites_the_entire_source_with_global_alpha() {
+    let mut vm = new_storage_html_test_vm("https://canvas-draw-image-operators.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const ctx = (w) => {
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = 1;
+                return canvas.getContext('2d');
+            };
+            const source = ctx(1);
+            source.fillStyle = 'red';
+            source.fillRect(0, 0, 1, 1);
+            const target = ctx(3);
+            const pixels = () => Array.from(target.getImageData(0, 0, 3, 1).data).join();
+            target.fillStyle = 'blue';
+            target.fillRect(0, 0, 3, 1);
+            target.globalCompositeOperation = 'copy';
+            target.drawImage(source.canvas, 1, 0);
+            const copy = pixels();
+            target.globalCompositeOperation = 'destination-out';
+            target.drawImage(source.canvas, 1, 0);
+            const out = pixels();
+            target.globalCompositeOperation = 'source-over';
+            target.globalAlpha = 0.5;
+            target.drawImage(source.canvas, 0, 0, 3, 1);
+            const half = pixels();
+            target.globalCompositeOperation = 'destination-in';
+            target.globalAlpha = 1;
+            target.drawImage(source.canvas, 7, 0);
+            const offscreen = pixels();
+            const clear = Array(12).fill(0).join();
+            if (copy !== '0,0,0,0,255,0,0,255,0,0,0,0') return 'copy ' + copy;
+            if (out !== clear) return 'destination-out ' + out;
+            if (half !== '255,0,0,128,255,0,0,128,255,0,0,128') return 'alpha ' + half;
+            if (offscreen !== clear) return 'destination-in ' + offscreen;
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
 }

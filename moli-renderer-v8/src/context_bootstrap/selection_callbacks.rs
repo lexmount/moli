@@ -28,6 +28,7 @@ pub(super) use collapse::{
     selection_select_all_children_callback, selection_set_base_and_extent_callback,
     selection_set_position_callback,
 };
+pub(crate) use edit::delete_editing_host_selection;
 pub(super) use edit::{selection_delete_from_document_callback, selection_modify_callback};
 pub(super) use ranges::{
     selection_add_range_callback, selection_contains_node_callback,

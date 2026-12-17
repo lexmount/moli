@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn fieldset_disabled_setter_preserves_focus_for_foreign_attribute() {
+    let mut vm = new_parsed_test_vm(
+        "https://fieldset-disabled-blur.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const fieldset = document.createElement('fieldset');
+          const input = document.createElement('input');
+          fieldset.append(input);
+          document.body.append(fieldset);
+          fieldset.setAttributeNS('urn:other', 'disabled', '');
+          input.focus();
+          if (document.activeElement !== input) return false;
+          fieldset.disabled = false;
+          if (document.activeElement !== input) return false;
+          fieldset.disabled = true;
+          return document.activeElement !== input;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn focus_callbacks_can_redirect_or_cancel_a_transition() {
     for (listener, action, expected) in [
         (
@@ -99,6 +127,29 @@ fn focus_callbacks_can_redirect_or_cancel_a_transition() {
             .unwrap();
         assert_eq!(result, expected, "{listener}: {action}");
     }
+}
+
+#[test]
+fn dialog_autofocus_skips_foreign_attributes() {
+    let mut vm = new_parsed_test_vm("https://dialog-autofocus.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const dialog = document.createElement('dialog');
+          const first = document.createElement('input');
+          const second = document.createElement('input');
+          first.setAttributeNS('urn:other', 'autofocus', '');
+          second.autofocus = true;
+          dialog.append(first, second);
+          document.body.append(dialog);
+          dialog.showModal();
+          return document.activeElement === second;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]

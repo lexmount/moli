@@ -447,6 +447,42 @@ async fn raw_update_release_preserves_pressed_mouse_frame_route() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn raw_update_removing_the_frame_routes_the_move_in_root_coordinates() {
+    for (nested, x, y) in [(false, 130.0, 90.0), (true, 140.0, 100.0)] {
+        let mut vm = captured_child_vm(nested, false).await;
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.eval("outside.style.width = outside.style.height = '200px'")
+            .unwrap();
+        dispatch(&mut vm, "mousemove", x, y, 0);
+        vm.eval(
+            r#"
+            events.length = 0;
+            captured.onpointerrawupdate = () => { events.push('raw'); frame.remove(); };
+            outside.onpointerover = outside.onmouseover = e =>
+                events.push([e.type, e.relatedTarget === null]);
+            outside.onpointerrawupdate = () => events.push('extra raw');
+            outside.onmousemove = e => events.push([e.type, e.clientX, e.clientY]);
+            "#,
+        )
+        .unwrap();
+        dispatch(&mut vm, "mousemove", x + 1.0, y, 0);
+        let events: serde_json::Value =
+            serde_json::from_str(&vm.eval("JSON.stringify(events)").unwrap()).unwrap();
+        let (x, y) = (x as i32 + 1, y as i32);
+        assert_eq!(
+            events,
+            serde_json::json!([
+                "raw",
+                ["pointerover", true],
+                ["mouseover", true],
+                ["pointermove", "outside", x, y],
+                ["mousemove", x, y]
+            ])
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn raw_update_capture_transfer_requires_active_document() {
     let mut vm = captured_child_vm(false, false).await;
     vm.eval(r#"
@@ -692,6 +728,28 @@ async fn realtime_nested_tap_samples(callback: &str, mutation: &str) -> serde_js
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn touch_compat_release_does_not_cross_a_retired_frame() {
+    let mut vm = captured_child_vm(false, false).await;
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        outside.style.width = outside.style.height = '200px';
+        captured.onmousedown = () => { events.push('down'); frame.remove(); };
+        document.onmouseup = document.onclick = e => events.push(e.type);
+        "#,
+    )
+    .unwrap();
+    for event in ["touchstart", "touchend"] {
+        vm.dispatch_touch_event_at_point(130.0, 90.0, event, false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("events.flat().join(' ')").unwrap(),
+        "pointerdown captured 30 30 pointerup captured 30 30 down"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_nested_tap_refreshes_coordinates_after_partial_layout() {
     for (callback, expected) in [
         (
@@ -862,7 +920,6 @@ async fn touch_cancel_cleans_up_capture_when_the_original_frame_retires() {
     );
     assert!(!vm._context_host.borrow().pointer_is_known(2));
     assert!(vm.active_touch_points.is_empty());
-    assert!(vm.active_touch_pointer_handles.is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]

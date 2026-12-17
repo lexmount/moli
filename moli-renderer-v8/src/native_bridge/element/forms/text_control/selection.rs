@@ -110,6 +110,8 @@ pub(crate) fn text_control_set_selection_range_with_direction_internal(
     } else {
         (end, end)
     };
+    #[cfg(feature = "devtools")]
+    runtime.note_text_control_range_set(handle);
     let changed = runtime.set_selection_range_with_direction(handle, start, end, direction);
     if changed {
         queue_text_control_select_event(scope, runtime_ptr, handle);
@@ -204,7 +206,7 @@ pub(crate) fn is_text_control_user_editable(runtime: &PageScriptHost, handle: Do
             .dom_host()
             .node(handle)
             .and_then(Node::as_element)
-            .is_none_or(|element| element.attribute("readonly").is_none())
+            .is_none_or(|element| !element.has_attribute("readonly"))
 }
 
 fn replace_text_control_selection_with_events(
@@ -561,6 +563,11 @@ pub(in crate::native_bridge) fn text_control_selection_end_setter_function<'s>(
     };
     let runtime = unsafe { &mut *runtime_ptr };
     let next = clamp_text_control_offset(runtime, handle, next);
+    // At mouse focus, setting selectionEnd can establish a range from the
+    // initial caret even if the same end was cached. Setting only the start
+    // cannot extend a caret at zero.
+    #[cfg(feature = "devtools")]
+    runtime.note_text_control_range_set(handle);
     if runtime.set_selection_end(handle, next) {
         queue_text_control_select_event(scope, runtime_ptr, handle);
         queue_text_control_selection_change_event(scope, runtime_ptr, handle);

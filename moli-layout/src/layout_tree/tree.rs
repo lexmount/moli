@@ -277,6 +277,7 @@ pub struct FrozenLayoutTree<N> {
     /// Geometry for a split inline can span more than one physical box.
     /// Only those sources need an explicit order for their CSSOM fragments.
     pub(crate) split_inline_boxes: HashMap<N, Vec<LayoutOutputBoxId>>,
+    pub(crate) image_sources: Vec<N>,
     /// Source/box relationships for `display: contents` nodes, which own no
     /// principal box but can still nominate rendered descendants for scroll.
     pub scroll_proxy_links: Vec<(N, LayoutOutputBoxId)>,
@@ -333,6 +334,25 @@ where
         self.published_svg_layouts.is_some()
     }
 
+    /// Release embedded paint from the geometry publication after its working
+    /// set is retired. A future paint must be projected from fresh inputs.
+    pub fn discard_embedded_svg_paint(&mut self) {
+        let Some(svg) = &mut self.published_svg_layouts else {
+            return;
+        };
+        for layout in &mut svg.layouts {
+            let Some(input) = layout.result.as_mut().and_then(Arc::get_mut) else {
+                continue;
+            };
+            input.scene.discard_embedded_paint();
+            for embedded in &mut input.embedded {
+                if let Some(tree) = Arc::get_mut(&mut embedded.tree) {
+                    tree.discard_embedded_svg_paint();
+                }
+            }
+        }
+    }
+
     pub fn svg_layout_result(&self, root: N) -> Option<&Arc<crate::SvgLayoutResult<N>>> {
         self.published_svg_layouts.as_ref()?.result(root)
     }
@@ -361,7 +381,7 @@ where
         &self,
     ) -> impl Iterator<Item = (N, (LayoutSize, LayoutTransform2D))> + '_ {
         self.css_layout_trees()
-            .flat_map(|tree| tree.svg_viewports())
+            .flat_map(|(tree, _)| tree.svg_viewports())
             .filter_map(|(root, _)| Some((root, self.svg_viewport_coordinates(root)?)))
     }
 
@@ -383,25 +403,27 @@ where
         ))
     }
 
-    pub(super) fn css_layout_trees(&self) -> impl Iterator<Item = &Self> {
-        let mut first = Some(self);
+    pub(super) fn css_layout_trees(&self) -> impl Iterator<Item = (&Self, Option<N>)> {
+        let mut first = Some((self, None));
         let mut pending = Vec::new();
         std::iter::from_fn(move || {
-            let tree = first.take().or_else(|| pending.pop())?;
+            let (tree, owner) = first.take().or_else(|| pending.pop())?;
             if let Some(svg) = &tree.published_svg_layouts {
-                pending.extend(
-                    svg.layouts
-                        .iter()
-                        .filter_map(|layout| layout.result.as_ref())
-                        .flat_map(|input| {
+                for layout in &svg.layouts {
+                    if let Some(input) = &layout.result {
+                        // Only the outermost SVG has a box in the Document's
+                        // numeric pass, even across nested foreignObjects.
+                        let root = owner.or(Some(layout.root));
+                        pending.extend(
                             input
                                 .embedded
                                 .iter()
-                                .map(|embedding| embedding.tree.as_ref())
-                        }),
-                );
+                                .map(|embedded| (embedded.tree.as_ref(), root)),
+                        );
+                    }
+                }
             }
-            Some(tree)
+            Some((tree, owner))
         })
     }
 
@@ -638,6 +660,7 @@ where
         });
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
+            .saturating_add(allocation::<N>(self.image_sources.capacity()))
             .saturating_add(allocation::<LayoutFragment>(self.fragments.capacity()))
             .saturating_add(allocation::<LayoutScrollbarControls>(
                 self.scrollbar_controls.capacity(),
@@ -831,6 +854,7 @@ where
             inline_box_models,
             scrollbar_controls: Vec::new(),
             split_inline_boxes: HashMap::new(),
+            image_sources: Vec::new(),
             scroll_proxy_links,
             object_geometry: Vec::new(),
             published_svg_layouts: None,

@@ -2722,6 +2722,39 @@ impl CdpConnection {
             .mark_next_navigation_history_traverse_to_entry(entry_id)
     }
 
+    pub(crate) fn record_viewport_history_commit(
+        &mut self,
+        owner: &CommandOwnerScope,
+        document: moli_core::RendererDocumentLifecycleIdentity,
+        url: &Url,
+        commit: moli_page_types::SessionHistoryCommit,
+        position: moli_session_history::SessionHistoryPosition,
+    ) {
+        let Some(page) = self.renderer_page_residence_identity_for_owner(owner) else {
+            return;
+        };
+        let Some(mut target_owner) = self.target_session_owner_mut_for_owner(owner) else {
+            return;
+        };
+        let host = target_owner.target_mut();
+        if host.navigation_history.recorded_document == Some((page, document.document)) {
+            return;
+        }
+        // The title may already belong to this Document if the viewport
+        // adopted it before the renderer output journal was delivered.
+        let adopted_title = host
+            .runtime_slot
+            .committed_renderer_document_binding()
+            .filter(|binding| binding.renderer_document_identity().document == document.document)
+            .and_then(|_| host.document.title.take());
+        host.navigation_history
+            .mark_viewport_commit(commit, position);
+        host.record_native_navigation_history(page, document, url);
+        if let Some(title) = adopted_title {
+            host.commit_document_title(title);
+        }
+    }
+
     pub(crate) fn record_session_history_update_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
@@ -2747,7 +2780,7 @@ impl CdpConnection {
                 .runtime_slot_mut()
                 .supersede_buffered_navigation();
         }
-        target_owner.record_session_history_update(&url, update.update);
+        target_owner.record_session_history_update(&url, update.update.clone());
         target_owner
             .target_mut()
             .navigation_history

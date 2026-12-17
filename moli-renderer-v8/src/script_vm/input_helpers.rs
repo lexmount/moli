@@ -6,12 +6,10 @@ use crate::types::ScriptErrorConstructorKind;
 
 pub(super) fn clear_input_dispatch_state(vm: &mut ScriptVm) {
     vm.pressed_mouse_buttons = 0;
-    vm.hovered_mouse_handle = None;
     vm._context_host
         .borrow()
         .dom_host()
         .clear_hovered_element_handles();
-    vm.active_touch_pointer_handles.clear();
     vm.active_touch_points.clear();
     #[cfg(feature = "devtools")]
     {
@@ -30,7 +28,7 @@ pub(super) fn clear_input_dispatch_state(vm: &mut ScriptVm) {
                 Ok(())
             });
         }
-        vm.pending_drag_gesture = None;
+        vm.primary_mouse_gesture = None;
     }
     vm.active_scrollbar_drag = None;
     vm.suppress_compat_mouse_events = false;

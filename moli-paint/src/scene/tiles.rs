@@ -19,7 +19,7 @@ use super::{
     image::{raster_brush, svg_scene_snapshot},
 };
 use crate::geometry::{device_transform, to_backend_rect};
-use crate::raster::{RasterPaintResources, paint_fragment_stream};
+use crate::raster::{RasterPaintResources, capture_bounds, paint_fragment_stream};
 use crate::{PaintError, raster_buffer_layout};
 
 pub(crate) const MAX_VECTOR_TILES: usize = 4096;
@@ -45,7 +45,8 @@ pub(super) fn paint_tiles(
     if !inverse.is_finite() {
         return Ok(());
     }
-    let visible = transform.transform_rect_bbox(coverage).intersect(input);
+    let device_coverage = transform.transform_rect_bbox(coverage);
+    let visible = device_coverage.intersect(input);
     if visible.is_zero_area() {
         return Ok(());
     }
@@ -90,19 +91,67 @@ pub(super) fn paint_tiles(
         return Ok(());
     }
 
-    let local = inverse.transform_rect_bbox(visible).intersect(coverage);
-    let columns = grid.x.visible_tiles(local.x0, local.x1);
-    let rows = grid.y.visible_tiles(local.y0, local.y1);
-    let densely_repeated = columns.len().saturating_mul(rows.len()) > MAX_VECTOR_TILES;
     let svg = match tiles.source {
         PaintTileSource::Svg(id, viewport) => {
             let Some(resource) = snapshot.svg_image(id) else {
                 return Ok(());
             };
-            Some((&*resource.image, viewport))
+            Some((&resource.image, viewport))
         }
         _ => None,
     };
+    let tile_ranges = |bounds| {
+        let local = inverse.transform_rect_bbox(bounds).intersect(coverage);
+        (
+            grid.x.visible_tiles(local.x0, local.x1),
+            grid.y.visible_tiles(local.y0, local.y1),
+        )
+    };
+    // A damage band must choose the same resolution and sampler as the full
+    // paint, even if another stream has evicted the period in the meantime.
+    let pattern_bounds = if svg.is_some() && resources.svg_images.is_some() {
+        // Preserve the extra input requested by a surrounding filter.
+        device_coverage.intersect(capture_bounds(snapshot.surface)?.union(input))
+    } else {
+        visible
+    };
+    let (columns, rows) = tile_ranges(pattern_bounds);
+    let densely_repeated = columns.len().saturating_mul(rows.len()) > MAX_VECTOR_TILES;
+
+    // Record a single period in tile-local coordinates. Only the brush
+    // moves when the pattern scrolls. A spaced repeat includes transparent
+    // pixels after the cropped content, even when only one gap is visible.
+    if let Some((svg, viewport)) = svg
+        && resources.svg_images.is_some()
+        && (grid.x.axis.count > 1 || grid.y.axis.count > 1)
+        && svg.clips_viewport()
+        && let [a, 0.0, 0.0, d, x, y] = transform.as_coeffs()
+        && let Some((left, width, pitch_x)) = grid.x.repeat_span(columns, a, x)
+        && let Some((top, height, pitch_y)) = grid.y.repeat_span(rows, d, y)
+        // Decide whether a whole period is worthwhile before looking it up.
+        && f64::from(pitch_x) * f64::from(pitch_y) <= pattern_bounds.area()
+    {
+        let target = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+        let placement = svg_tile_transform(svg, viewport, source_transform(source, target));
+        if let Some(image) =
+            resources.svg_pattern(svg, [pitch_x, pitch_y], [width, height], placement)?
+        {
+            let brush = raster_brush(
+                &image,
+                PaintImageSampling::Nearest,
+                Extend::Repeat,
+                Extend::Repeat,
+            );
+            scene.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                brush.as_ref(),
+                Some(Affine::translate((left, top))),
+                &device_coverage,
+            );
+            return Ok(());
+        }
+    }
     // Sample one bounded SVG tile for filters and dense grids. The one-shot
     // raster path runs software effects and samples cropped border slices too.
     if let Some((svg, viewport)) = svg
@@ -170,6 +219,7 @@ pub(super) fn paint_tiles(
         }
         return Ok(());
     }
+    let (columns, rows) = tile_ranges(visible);
     for row in rows {
         let (top, bottom) = grid.y.edges(row);
         for column in columns.clone() {
@@ -315,6 +365,48 @@ impl TileAxis {
             .snap
             .map_or((start, size), |grid| grid.snap_axis(start, size));
         (start, start + size)
+    }
+
+    // A single repeat brush needs a constant device-pixel pitch. Snapping
+    // can alternate adjacent widths or gaps, so verify the visible spans.
+    fn repeat_span(
+        self,
+        mut tiles: Range<u32>,
+        scale: f64,
+        offset: f64,
+    ) -> Option<(f64, u32, u32)> {
+        let edges = |i| {
+            let (start, end) = self.edges(i);
+            (start * scale + offset, end * scale + offset)
+        };
+        let (start, end) = edges(tiles.next()?);
+        let size = end - start;
+        let pitch = if self.axis.count == 1 || self.axis.step == self.axis.size {
+            size
+        } else {
+            self.axis.step * scale
+        };
+        if size <= 0.0 || pitch < size || [start, size, pitch].iter().any(|v| v.fract() != 0.0) {
+            return None;
+        }
+        // Integral grid strides produce identical snapped periods without
+        // walking the grid. Keep the dense fallback bounded for other grids.
+        if self
+            .snap
+            .is_some_and(|grid| (self.axis.step / grid.pixel_size()).fract() != 0.0)
+        {
+            if tiles.len() > MAX_VECTOR_TILES {
+                return None;
+            }
+            let mut next = start;
+            for i in tiles {
+                next += pitch;
+                if edges(i) != (next, next + size) {
+                    return None;
+                }
+            }
+        }
+        Some((start, size as u32, pitch as u32))
     }
 
     fn visible_tiles(self, from: f64, to: f64) -> Range<u32> {

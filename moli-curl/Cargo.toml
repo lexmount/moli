@@ -12,7 +12,7 @@ name = "host_resolve"
 harness = false
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23.1"
 anyhow = "1.0.100"
 cidr = "0.3.2"
 crossbeam-channel = "0.5.15"
@@ -23,7 +23,7 @@ moli-header-field = { path = "../moli-header-field" }
 moli-dns-resolver = { path = "../moli-dns-resolver" }
 openssl = { version = "0.10", optional = true }
 openssl-sys = { version = "0.9", features = ["aws-lc"] }
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 smallvec = "1.16"
 tracing = "0.1.41"
 tokio = { version = "1.51.0", features = ["sync"] }

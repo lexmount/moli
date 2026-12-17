@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
-const MAX_QUEUED_IMAGE_DECODE_JOBS: usize = 64;
+pub(crate) const MAX_QUEUED_IMAGE_DECODE_JOBS: usize = 64;
 pub(crate) const MAX_QUEUED_IMAGE_ENCODED_BYTES: usize = 256 * 1024 * 1024;
-const MAX_RETAINED_IMAGE_DECODED_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_RETAINED_IMAGE_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Default)]
 pub(crate) struct SharedImageResourceBudget {
@@ -16,6 +16,22 @@ struct ImageResourceBudgetState {
     jobs: usize,
     encoded_bytes: usize,
     decoded_bytes: usize,
+    // Layout snapshots and canvas reads can outlive the last request. Keep
+    // accounting for their payload without keeping the payload itself alive.
+    projected: Vec<(Weak<dyn Send + Sync>, usize)>,
+}
+
+impl ImageResourceBudgetState {
+    fn release_dead_projections(&mut self) {
+        self.projected.retain(|(payload, bytes)| {
+            if payload.strong_count() == 0 {
+                self.decoded_bytes -= bytes;
+                false
+            } else {
+                true
+            }
+        });
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,7 +84,8 @@ impl SharedImageResourceBudget {
 
     #[cfg(test)]
     pub(crate) fn counters(&self) -> (usize, usize, usize) {
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        state.release_dead_projections();
         (state.jobs, state.encoded_bytes, state.decoded_bytes)
     }
 }
@@ -98,6 +115,19 @@ pub(crate) struct ImageDecodedBytesPermit {
 }
 
 impl ImageDecodedBytesPermit {
+    pub(super) fn retire_with<T: Send + Sync + 'static>(&mut self, payload: &Arc<T>) {
+        if Arc::strong_count(payload) > 1 {
+            let weak = Arc::downgrade(payload);
+            let mut state = self.budget.state.lock();
+            if state.projected.len() == state.projected.capacity() {
+                state.release_dead_projections();
+            }
+            state
+                .projected
+                .push((weak, std::mem::take(&mut self.decoded_bytes)));
+        }
+    }
+
     pub(crate) fn belongs_to(&self, budget: &SharedImageResourceBudget) -> bool {
         Arc::ptr_eq(&self.budget.state, &budget.state)
     }
@@ -108,6 +138,9 @@ impl ImageDecodedBytesPermit {
             return Ok(());
         }
         let mut state = self.budget.state.lock();
+        if extra > MAX_RETAINED_IMAGE_DECODED_BYTES - state.decoded_bytes {
+            state.release_dead_projections();
+        }
         let next = state
             .decoded_bytes
             .checked_add(extra)
@@ -121,8 +154,9 @@ impl ImageDecodedBytesPermit {
 
 impl Drop for ImageDecodedBytesPermit {
     fn drop(&mut self) {
-        let mut state = self.budget.state.lock();
-        state.decoded_bytes = state.decoded_bytes.saturating_sub(self.decoded_bytes);
+        if self.decoded_bytes != 0 {
+            self.budget.state.lock().decoded_bytes -= self.decoded_bytes;
+        }
     }
 }
 

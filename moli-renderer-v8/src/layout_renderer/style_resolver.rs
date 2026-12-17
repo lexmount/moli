@@ -1,7 +1,7 @@
 use moli_layout::{
-    LayoutAnonymousStyleContext, LayoutDisplay, LayoutElementStyleUpdate, LayoutError, LayoutSize,
-    LayoutStyleResolver, LayoutViewport, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle,
-    ResolvedLayoutStyle,
+    LayoutAnonymousStyleContext, LayoutDetailsSlots, LayoutDisplay, LayoutElementStyleUpdate,
+    LayoutError, LayoutSize, LayoutStyleResolver, LayoutViewport, ResolvedLayoutElementStyles,
+    ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
 };
 use std::time::Instant;
 use style::{
@@ -243,14 +243,6 @@ impl NativeLayoutStyleResolver<'_, '_, '_> {
 }
 
 impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
-    fn color_scheme(&self) -> moli_layout::LayoutColorScheme {
-        let (page_schemes, preferred) = self.pass.color_scheme_inputs();
-        moli_layout::LayoutColorScheme {
-            page_schemes,
-            prefers_dark: matches!(preferred, style::queries::values::PrefersColorScheme::Dark),
-        }
-    }
-
     fn element_styles(
         &mut self,
         node: DomHandle,
@@ -335,6 +327,26 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         Ok(self.pass.pseudo_style(node, "placeholder").map(|computed| {
             ResolvedLayoutPseudoStyle::new(ResolvedLayoutStyle::from_stylo(computed))
         }))
+    }
+
+    fn details_slots(&mut self, node: DomHandle) -> Option<LayoutDetailsSlots<DomHandle>> {
+        let host = self.runtime.dom_host();
+        if !host.is_html_element_named(node, "details") {
+            return None;
+        }
+        if let Some(coverage) = &mut self.screen_style_coverage {
+            coverage.lazy_pseudo_owners.insert(node);
+        }
+        let content = self.pass.pseudo_style(node, "details-content")?;
+        let collapsed = crate::style_engine::hides_contents(&content);
+        let mut style = ResolvedLayoutStyle::from_stylo(content);
+        if collapsed {
+            style.collapse_details_content();
+        }
+        Some(LayoutDetailsSlots {
+            summary: host.dom().main_summary_child(node),
+            content: ResolvedLayoutPseudoStyle::new(style),
+        })
     }
 
     fn anonymous_style(

@@ -7,7 +7,7 @@ use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
 use crate::native_bridge::{
     document::{
         detached_element_local_name, detached_element_namespace_uri, detached_form_owner_object,
-        detached_parent_node_object, set_detached_text_replacement_value,
+        detached_parent_node_object,
     },
     element::{html_element_getter_receiver, html_element_setter_receiver},
 };
@@ -42,7 +42,7 @@ fn option_boolean_attribute_getter<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .has_attribute_ns(handle, None, attribute),
+            .has_attribute(handle, attribute),
     );
 }
 
@@ -176,16 +176,18 @@ pub(in crate::native_bridge) fn option_text_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(value) =
-        form_dom_string_property_value(scope, args.get(0), "HTMLOptionElement", "text", false)
-    else {
-        return;
+    let value = match crate::webidl::convert::<crate::webidl::DomString16>(
+        scope,
+        args.get(0),
+        crate::webidl::Context::member("HTMLOptionElement", "text"),
+    ) {
+        Ok(value) => crate::dom::native::DomStringValue::from_utf16(&value.0),
+        Err(error) => {
+            crate::webidl::throw_error(scope, &error);
+            return;
+        }
     };
-    if set_detached_text_replacement_value(scope, args.this(), &value).is_some() {
-        rv.set_undefined();
-        return;
-    }
-    let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, &value);
+    let _ = set_text_content_in_reaction_scope(scope, runtime_ptr, handle, value);
     rv.set_undefined();
 }
 

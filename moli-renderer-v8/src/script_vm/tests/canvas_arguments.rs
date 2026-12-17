@@ -220,3 +220,99 @@ fn clear_rect_generated_bindings_validate_native_receivers_before_all_conversion
         return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn canvas_text_validates_width_after_converting_every_argument() {
+    let mut vm = new_storage_html_test_vm("https://canvas-text-width.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 32)]) {
+                const ctx = canvas.getContext('2d');
+                for (const op of ['fillText', 'strokeText']) {
+                    for (const maxWidth of [0, -1, NaN, Infinity, -Infinity]) {
+                        ctx[op]('M', 2, 20, maxWidth);
+                    }
+                    ctx[op]('M', NaN, 20);
+                    ctx[op]('M', 2, NaN);
+                    const pixels = () => ctx.getImageData(0, 0, 48, 32).data.some(value => value);
+                    if (pixels()) return op + ' invalid dimension';
+                    const marker = {};
+                    try {
+                        ctx[op]('M', NaN, 20, {valueOf() { throw marker; }});
+                        return 'skipped conversion';
+                    } catch (e) {
+                        if (e !== marker) return 'conversion identity';
+                    }
+                    ctx[op]('M', 2, 20);
+                    if (!pixels()) return op + ' default width';
+                    ctx.clearRect(0, 0, 48, 32);
+                }
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn linear_gradient_rejects_nonfinite_coordinates_in_order() {
+    let mut vm = new_storage_html_test_vm("https://linear-gradient-coordinates.test/");
+    let result = vm.eval(r#"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+                const ctx = canvas.getContext('2d');
+                for (const bad of [NaN, Infinity, -Infinity]) {
+                    for (let index = 0; index < 4; index++) {
+                        const visits = [];
+                        const args = [0, 1, 2, 3].map(i => ({
+                            valueOf() { visits.push(i); return i === index ? bad : i; }
+                        }));
+                        try {
+                            ctx.createLinearGradient(...args);
+                            return 'accepted ' + bad + ' at ' + index;
+                        } catch (e) {
+                            if (!(e instanceof TypeError)) return e.name + ' at ' + index;
+                        }
+                        if (visits.join() !== [0, 1, 2, 3].slice(0, index + 1).join()) {
+                            return 'converted ' + visits + ' at ' + index;
+                        }
+                    }
+                }
+                if (!(ctx.createLinearGradient(0, 0, 1, 1) instanceof CanvasGradient)) return 'valid';
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn draw_image_negative_extents_preserve_corner_order() {
+    let mut vm = new_storage_html_test_vm("https://draw-image-negative-extents.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const source = document.createElement('canvas');
+            source.width = source.height = 2;
+            const s = source.getContext('2d');
+            const pixels = new ImageData(new Uint8ClampedArray([
+                255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,0,255
+            ]),2,2);
+            s.putImageData(pixels,0,0);
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 2;
+            const ctx = canvas.getContext('2d');
+            const seen = [];
+            for (const args of [[2,2,-2,-2],[2,2,-2,-2,0,0,2,2],[0,2,2,-2,2,0,-2,2],[2,0,-2,2,0,2,2,-2]]) {
+                ctx.clearRect(0,0,2,2);
+                ctx.drawImage(source,...args);
+                seen.push(ctx.getImageData(0,0,2,2).data.join() === pixels.data.join());
+            }
+            return seen.every(Boolean) ? 'ok' : seen.join();
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

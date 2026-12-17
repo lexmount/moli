@@ -304,11 +304,29 @@ impl Browser {
         )
     }
 
-    pub fn new(mut config: BrowserConfig) -> Result<Self> {
-        let partition = Arc::new(StoragePartitionState::open(config.profile_dir())?);
+    pub fn new(config: BrowserConfig) -> Result<Self> {
+        let partition = StoragePartitionState::open(config.profile_dir())?;
+        Self::with_partition(config, partition)
+    }
+
+    /// Keep the inspector out of target discovery and independent of debugger
+    /// pauses while respecting the desktop browser's scratch directory.
+    #[cfg(feature = "molio")]
+    pub fn new_inspector_browser(&self) -> Result<Self> {
+        let mut config = self.config.clone().with_debugger_enabled(false);
+        config.set_profile_dir(None);
+        config.fetch_mut().set_http_cache_dir(None);
+        Self::with_partition(config, self.partition.new_ephemeral_partition()?)
+    }
+
+    fn with_partition(mut config: BrowserConfig, partition: StoragePartitionState) -> Result<Self> {
+        let partition = Arc::new(partition);
         partition.configure_http_cache(config.fetch_mut());
-        let resource_runtime =
-            BrowserResourceRuntimeOwner::new(config.fetch(), partition.cookie_store());
+        let resource_runtime = BrowserResourceRuntimeOwner::try_with_disk_pool(
+            config.fetch(),
+            partition.cookie_store(),
+            partition.disk_pool(),
+        )?;
         let page_network_policy = PageNetworkPolicy::new(
             config.optional_resource_fetch_mask(),
             config.subframe_loading_enabled(),
@@ -325,6 +343,9 @@ impl Browser {
                 resource_runtime,
                 config.debugger_enabled(),
             );
+        #[cfg(feature = "molio")]
+        let browser_context_owner =
+            browser_context_owner.with_native_max_touch_points(config.native_max_touch_points);
         let browser_context_access = browser_context_owner.owner_access();
         let resource_runtime = browser_context_access
             .current_browser_resource_runtime()

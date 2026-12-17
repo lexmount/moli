@@ -17,9 +17,9 @@ pub(crate) struct SqliteSnapshot {
 impl SqliteSnapshot {
     /// Copy a database and its WAL companions. The source files must stay
     /// stable during copying; this is not an online-backup transaction.
-    pub fn open(source: &Path, label: &str) -> Result<Self> {
-        let directory =
-            tempfile::tempdir().with_context(|| format!("failed to create {label} snapshot"))?;
+    pub fn open(source: &Path, destination: &Path, label: &str) -> Result<Self> {
+        let directory = crate::snapshot_directory(destination)
+            .with_context(|| format!("failed to create {label} snapshot"))?;
         let database = directory.path().join("database.sqlite");
         fs::copy(source, &database)
             .with_context(|| format!("failed to snapshot {label} `{}`", source.display()))?;
@@ -40,6 +40,8 @@ impl SqliteSnapshot {
         }
         let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("failed to open {label} snapshot"))?;
+        // Match the browser's SQLite policy for transient query workspaces.
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
         Ok(Self {
             connection,
             _directory: directory,
@@ -116,7 +118,13 @@ mod tests {
                 Ok((path, bytes))
             })
             .collect::<std::io::Result<Vec<_>>>()?;
-        let snapshot = SqliteSnapshot::open(&source, "test database")?;
+        let snapshot = SqliteSnapshot::open(&source, directory.path(), "test database")?;
+        assert_eq!(
+            snapshot
+                .connection
+                .pragma_query_value(None, "temp_store", |row| row.get::<_, i64>(0))?,
+            2
+        );
         let value: String =
             snapshot
                 .connection

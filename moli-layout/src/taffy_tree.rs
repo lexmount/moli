@@ -42,6 +42,7 @@ mod measurement;
 mod oof;
 mod quirks;
 pub(crate) mod relayout_scope;
+mod subgrid;
 use measurement::FullMeasurementTree;
 pub(crate) use measurement::{CompleteMeasureCache, MeasuredSizes};
 pub(crate) use oof::InlineContainingEdges;
@@ -1709,10 +1710,13 @@ where
             );
         }
 
-        if needs_complete_measurement
-            && inputs.run_mode == RunMode::ComputeSize
-            && !kind.is_table_wrapper()
-        {
+        let full_measurement =
+            needs_complete_measurement && inputs.run_mode == RunMode::ComputeSize;
+        if display.is_grid_container() {
+            return self.layout_grid(id, inputs, full_measurement, measured_sizes);
+        }
+
+        if full_measurement && !kind.is_table_wrapper() {
             let mut tree = FullMeasurementTree::new(self, measured_sizes);
             let full_inputs = LayoutInput {
                 run_mode: RunMode::PerformLayout,
@@ -1720,8 +1724,6 @@ where
             };
             return if display.is_flex_container() {
                 compute_flexbox_layout(&mut tree, node_id, full_inputs)
-            } else if display.is_grid_container() {
-                compute_grid_layout(&mut tree, node_id, full_inputs)
             } else {
                 compute_block_layout(&mut tree, node_id, full_inputs, block_context)
             };
@@ -1733,9 +1735,6 @@ where
         // conservative block fallback until its dedicated numeric phase.
         if display.is_flex_container() {
             return compute_flexbox_layout(self, node_id, inputs);
-        }
-        if display.is_grid_container() {
-            return compute_grid_layout(self, node_id, inputs);
         }
         if kind.is_table_wrapper() {
             // Isolate temporary cell styles and percentage height bases.

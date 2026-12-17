@@ -256,10 +256,12 @@ impl ScriptVm {
     }
 
     #[cfg(feature = "molio")]
-    pub(crate) fn request_viewport_frame(&self) {
-        self._context_host
-            .borrow()
-            .request_realtime_rendering_opportunity();
+    pub(crate) fn request_viewport_frame(&self, pointer: Option<(f64, f64)>) {
+        let mut host = self._context_host.borrow_mut();
+        if let Some(position) = pointer {
+            host.update_hover_position(position);
+        }
+        host.request_realtime_rendering_opportunity();
     }
 
     #[cfg(feature = "molio")]
@@ -294,14 +296,14 @@ impl ScriptVm {
                     continue;
                 };
                 if !link.is_html_element("link")
-                    || !link.attribute_ns("", "rel").is_some_and(|rel| {
+                    || !link.attribute("rel").is_some_and(|rel| {
                         rel.split_ascii_whitespace()
                             .any(|token| token.eq_ignore_ascii_case("icon"))
                     })
                 {
                     continue;
                 }
-                let Some(href) = link.attribute_ns("", "href").map(str::trim_ascii) else {
+                let Some(href) = link.attribute("href").map(str::trim_ascii) else {
                     continue;
                 };
                 if !href.is_empty()

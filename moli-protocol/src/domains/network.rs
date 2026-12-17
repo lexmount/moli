@@ -746,6 +746,16 @@ enum NetworkPageCommandFinish {
     NetworkOffline,
 }
 
+// Admission snapshots the target's request policy and switches the agent
+// together, before the loaded Page reflects the new Document. This only
+// applies to updates routed through start_page_policy_update.
+pub(super) fn request_policy_transferred(
+    dispatched: Option<moli_core::page::RendererAgentAttachmentId>,
+    current: Option<moli_core::page::RendererAgentAttachmentId>,
+) -> bool {
+    dispatched.zip(current).is_some_and(|(old, new)| old != new)
+}
+
 fn complete_network_policy_refresh(
     conn: &mut CdpConnection,
     completed: CompletedNetworkCommandDispatch,
@@ -762,7 +772,11 @@ fn complete_network_policy_refresh(
             attachment_id,
             completed: Err(error),
         } => {
-            if network_page_configuration_will_be_replayed(conn, &owner_scope, attachment_id) {
+            if request_policy_transferred(
+                attachment_id,
+                conn.current_renderer_agent_attachment_id_for_owner(&owner_scope),
+            ) || network_page_configuration_will_be_replayed(conn, &owner_scope, attachment_id)
+            {
                 return if enabled {
                     settings::enabled_command_output_plan(conn, session_id.as_deref())
                 } else {

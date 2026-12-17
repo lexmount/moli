@@ -14,6 +14,8 @@ use crate::{document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwn
 /// Only Realtime requests frames for layout and runs the presentation tail.
 #[derive(Default)]
 pub(super) struct RenderingScheduler {
+    #[cfg(feature = "molio")]
+    pub(super) pinch_zoom: std::cell::Cell<super::PinchZoom>,
     pub(super) frame: RefCell<FrameState>,
     pub(super) animation_frames: RefCell<AnimationFrames>,
     pub(super) environment: RefCell<RenderingEnvironment>,

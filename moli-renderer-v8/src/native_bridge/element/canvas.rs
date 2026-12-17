@@ -155,14 +155,14 @@ pub(crate) fn canvas_dimension_value<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, name);
+        .get_attribute(handle, name);
     parse_canvas_dimension(value.as_deref(), default)
 }
 
 pub(crate) fn canvas_dimensions(element: &Element) -> (u32, u32) {
     (
-        parse_canvas_dimension(element.attribute_ns("", "width"), 300),
-        parse_canvas_dimension(element.attribute_ns("", "height"), 150),
+        parse_canvas_dimension(element.attribute("width"), 300),
+        parse_canvas_dimension(element.attribute("height"), 150),
     )
 }
 
@@ -207,6 +207,17 @@ pub(crate) fn canvas_get_context_callback<'s>(
     else {
         rv.set_null();
         return;
+    };
+    let settings = if kind == CanvasContextKind::TwoD {
+        let Some(settings) = moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(
+            scope,
+            args.get(1),
+        ) else {
+            return;
+        };
+        Some(settings)
+    } else {
+        None
     };
     let canvas = args.this();
     if let Some(existing_kind) =
@@ -253,6 +264,9 @@ pub(crate) fn canvas_get_context_callback<'s>(
         CanvasContextKind::TwoD | CanvasContextKind::WebGl | CanvasContextKind::WebGl2
     ) && let Ok(context) = v8::Local::<v8::Object>::try_from(value)
     {
+        if let Some(settings) = settings {
+            settings.initialize(target_scope, context);
+        }
         attach_canvas_like_context_object(target_scope, canvas, context);
     }
     rv.set(value);

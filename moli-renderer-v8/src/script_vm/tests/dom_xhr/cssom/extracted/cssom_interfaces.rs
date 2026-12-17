@@ -1262,6 +1262,34 @@ fn cssom_namespaced_selector_text_updates_style_matching() {
     );
 }
 #[test]
+fn layer_statement_name_list_ignores_inherited_array_setters() {
+    let mut vm = new_storage_html_test_vm(
+        "https://layer-statement-name-list-ignores-inherited-array-setters.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync('@layer first, second, third;');
+          const rule = sheet.cssRules[0];
+          let calls = 0, names;
+          Object.defineProperty(Array.prototype, '1', {
+            configurable: true,
+            set() { calls++; }
+          });
+          try { names = rule.nameList; }
+          finally { delete Array.prototype[1]; }
+          return calls === 0 && names.length === 3 && Object.hasOwn(names, 1) &&
+              names.join(',') === 'first,second,third' && Object.isFrozen(names);
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn css_layer_rules_expose_cssom_surface() {
     let mut vm = new_storage_test_vm("https://css-layer-rules.test/");
 

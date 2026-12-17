@@ -1,5 +1,4 @@
 use anyhow::Result;
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use moli_core::page::{CompletedPageCommand, RendererPrintToPdfReply};
 use serde_json::json;
 
@@ -11,6 +10,7 @@ use crate::conn::{
 use crate::domains::command_output::CommandOutputPlan;
 
 pub(crate) struct PreparedPdfOutput {
+    pool: Option<moli_disk_pool::DiskPool>,
     owner: RuntimePageScope,
     bytes: Vec<u8>,
     transfer_mode: DevToolsPrintToPdfTransferMode,
@@ -53,6 +53,9 @@ impl PreparedPdfOutput {
             }
         };
         Ok(Self {
+            pool: conn
+                .browser_context_by_id(scope.browser_context_id())
+                .and_then(|context| context.disk_pool()),
             owner: scope,
             bytes,
             transfer_mode,
@@ -64,6 +67,7 @@ impl PreparedPdfOutput {
         driver: &mut ProtocolWorkflowDriver,
     ) -> Result<CommandOutputPlan> {
         let Self {
+            pool,
             owner,
             bytes,
             transfer_mode,
@@ -71,10 +75,10 @@ impl PreparedPdfOutput {
         let output = crate::conn::run_body_storage_work(move || {
             Ok(match transfer_mode {
                 DevToolsPrintToPdfTransferMode::ReturnAsBase64 => {
-                    PdfOutput::Base64(BASE64_STANDARD.encode(bytes))
+                    PdfOutput::Base64(moli_base64::encode(bytes))
                 }
                 DevToolsPrintToPdfTransferMode::ReturnAsStream => {
-                    PdfOutput::Stream(CapturedBody::from_bytes_spooled(bytes))
+                    PdfOutput::Stream(CapturedBody::from_bytes_spooled_in(bytes, pool))
                 }
             })
         })

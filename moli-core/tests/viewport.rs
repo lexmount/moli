@@ -2,9 +2,11 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use moli_core::{
-    LayoutPolicy, RendererPageNavigationState, RendererViewportCursor,
-    RendererViewportCursorKind as Cursor, RendererViewportFrame, RendererViewportPointerInput,
-    RendererViewportWheelInput, RendererViewportWheelPhase,
+    LayoutPolicy, RendererPageNavigationState, RendererViewportClipboard,
+    RendererViewportClipboardAction as Clipboard,
+    RendererViewportClipboardResult as ClipboardResult, RendererViewportCursor,
+    RendererViewportCursorKind as Cursor, RendererViewportFrame, RendererViewportPinch as Pinch,
+    RendererViewportPointerInput, RendererViewportWheelInput, RendererViewportWheelPhase,
     page::{PageInputExt, ViewportBuffers, ViewportFrames, ViewportOutput},
     protocol_types::{DocumentActivity, ViewportSurface},
     runtime::{Browser, BrowserConfig},
@@ -412,6 +414,234 @@ async fn viewport_cursor_follows_scroll_document_and_viewport_without_a_mouse_mo
     Ok(())
 }
 
+fn pinch(scale_delta: f64) -> Pinch {
+    Pinch::Update {
+        position: (60., 40.),
+        scale_delta,
+        modifiers: 0,
+        first: true,
+    }
+}
+
+#[tokio::test]
+async fn viewport_pinch_projects_pixels_input_and_scroll_without_reflow() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser.fetch(&html_url(r#"<!doctype html>
+        <body style="margin:0;height:1000px">
+        <div id="target" style="position:fixed;left:95px;top:65px;width:10px;height:10px;background:red"></div>
+        <script>
+        window.hit = null;
+        addEventListener('mousedown', e => hit = [e.target.id, e.clientX, e.clientY]);
+        </script>"#)).await?;
+    let surface = ViewportSurface {
+        inner_width: 200,
+        inner_height: 160,
+        device_pixel_ratio: 2.,
+        ..ViewportSurface::default()
+    };
+    let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+    let initial = frame(&mut frames, |f| f.snapshot.is_some()).await?;
+    let document = initial.document;
+    page.evaluate_runtime_expression_async(
+        r#"
+        window.events = [];
+        addEventListener("resize", () => events.push("window"));
+        visualViewport.addEventListener("resize", () => events.push("resize"));
+        visualViewport.addEventListener("scroll", () => events.push("scroll"));
+        window.metrics = () => JSON.stringify([innerWidth, innerHeight, devicePixelRatio,
+            visualViewport.scale, visualViewport.width, visualViewport.height,
+            visualViewport.offsetLeft, visualViewport.offsetTop, visualViewport.pageTop, scrollY]);
+        "#,
+    )
+    .await?;
+    page.dispatch_viewport_pinch(document, 1, pinch(2.)).await?;
+    page.dispatch_viewport_pinch(document, 1, Pinch::End)
+        .await?;
+    let zoomed = frame(&mut frames, |f| {
+        f.snapshot
+            .as_ref()
+            .is_some_and(|s| s.viewport_to_surface.coefficients == [2., 0., 0., 2., -60., -40.])
+    })
+    .await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("metrics()").await?["value"],
+        "[200,160,2,2,100,80,30,20,20,0]"
+    );
+    assert_eq!(
+        page.evaluate_runtime_expression_async("events.join(',')")
+            .await?["value"],
+        "resize,scroll"
+    );
+
+    let raster = moli_paint::raster_snapshot(zoomed.snapshot.as_ref().unwrap())?;
+    assert_eq!((raster.width, raster.height), (400, 320));
+    let pixel = |x: usize, y: usize| &raster.rgba[(y * 400 + x) * 4..][..4];
+    assert_eq!(pixel(280, 200), [255, 0, 0, 255]);
+    assert_eq!(pixel(200, 140), [255; 4]);
+    for (event, buttons) in [("mousedown", 1), ("mouseup", 0)] {
+        page.dispatch_viewport_pointer(RendererViewportPointerInput {
+            document,
+            viewport_revision: 1,
+            position: (140., 100.),
+            event,
+            button: 0,
+            buttons,
+            click_count: 1,
+            modifiers: 0,
+        })
+        .await?;
+    }
+    assert_eq!(
+        page.evaluate_runtime_expression_async("JSON.stringify(hit)")
+            .await?["value"],
+        r#"["target",100,70]"#
+    );
+
+    // At 2x, 160 display pixels move 80 CSS pixels. Only 60 fit below
+    // the current visual viewport, leaving 20 for the root scroller.
+    page.enqueue_viewport_wheel(RendererViewportWheelInput {
+        document,
+        viewport_revision: 1,
+        position: (10., 10.),
+        buttons: 0,
+        delta: (160., 160.),
+        modifiers: 0,
+        phase: RendererViewportWheelPhase::Started,
+        precise: true,
+    })?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("metrics()").await?["value"],
+        "[200,160,2,2,100,80,100,80,100,20]"
+    );
+    page.dispatch_viewport_pinch(document, 1, pinch(0.5))
+        .await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("metrics()").await?["value"],
+        "[200,160,2,1,200,160,0,0,80,80]"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_pinch_keeps_nested_scrolling_and_can_pan_a_fixed_page() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser.fetch(&html_url(r#"<!doctype html>
+        <style>body { margin: 0; overflow: hidden }</style>
+        <div id="box" style="width:80px;height:60px;overflow:auto"><div style="height:500px"></div></div>
+        <script>
+        window.readPosition = () => JSON.stringify([document.getElementById("box").scrollTop,
+            visualViewport.offsetLeft, visualViewport.offsetTop, scrollY]);
+        </script>"#)).await?;
+    let surface = ViewportSurface {
+        inner_width: 200,
+        inner_height: 160,
+        ..Default::default()
+    };
+    let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+    let document = frame(&mut frames, |f| f.snapshot.is_some()).await?.document;
+    page.dispatch_viewport_pinch(document, 1, pinch(2.)).await?;
+    page.dispatch_viewport_pinch(document, 1, Pinch::End)
+        .await?;
+    let wheel = RendererViewportWheelInput {
+        document,
+        viewport_revision: 1,
+        position: (30., 20.),
+        buttons: 0,
+        delta: (0., 40.),
+        modifiers: 0,
+        phase: RendererViewportWheelPhase::Started,
+        precise: true,
+    };
+    page.enqueue_viewport_wheel(wheel)?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("readPosition()")
+            .await?["value"],
+        "[20,30,20,0]"
+    );
+    page.enqueue_viewport_wheel(RendererViewportWheelInput {
+        position: (160., 120.),
+        delta: (40., 40.),
+        ..wheel
+    })?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("readPosition()")
+            .await?["value"],
+        "[20,50,40,0]"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_pinch_respects_cancellation_limits_and_document_lifetime() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            r#"<!doctype html><body style="height:1000px">
+        <script>
+        window.wheels = [];
+        addEventListener("wheel", e => {
+            wheels.push([e.ctrlKey, e.cancelable, e.clientX, e.clientY, Math.round(e.deltaY)]);
+            if (wheels.length === 1) e.preventDefault();
+        }, {passive:false});
+        </script>"#,
+        ))
+        .await?;
+    let surface = ViewportSurface {
+        inner_width: 200,
+        inner_height: 160,
+        ..Default::default()
+    };
+    let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+    let document = frame(&mut frames, |f| f.snapshot.is_some()).await?.document;
+    page.dispatch_viewport_pinch(document, 0, pinch(2.)).await?;
+    for invalid in [0., f64::NAN, f64::INFINITY, -1.] {
+        page.dispatch_viewport_pinch(document, 1, pinch(invalid))
+            .await?;
+    }
+    page.dispatch_viewport_pinch(document, 1, pinch(2.)).await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async(
+            "JSON.stringify([wheels, visualViewport.scale, scrollY])"
+        )
+        .await?["value"],
+        "[[[true,true,60,40,-69]],1,0]"
+    );
+    page.dispatch_viewport_pinch(document, 1, Pinch::End)
+        .await?;
+    page.dispatch_viewport_pinch(document, 1, pinch(9.)).await?;
+    page.dispatch_viewport_pinch(document, 1, Pinch::End)
+        .await?;
+    let mut frames = page.subscribe_viewport_frames(surface, 2).await?;
+    frame(&mut frames, |f| f.snapshot.is_some()).await?;
+    const SCALE: &str = "visualViewport.scale";
+    assert_eq!(
+        page.evaluate_runtime_expression_async(SCALE).await?["value"],
+        4
+    );
+    page.dispatch_viewport_pinch(document, 2, Pinch::Reset)
+        .await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async(SCALE).await?["value"],
+        1
+    );
+    page.dispatch_viewport_pinch(document, 2, pinch(2.)).await?;
+    let pending = page.start_viewport_navigation(Some(html_url("<p>Replacement</p>")))?;
+    assert!(page.finish_viewport_navigation(pending.wait().await?)?);
+    frame(&mut frames, |f| {
+        f.document != document && f.snapshot.is_some()
+    })
+    .await?;
+    page.dispatch_viewport_pinch(document, 2, pinch(2.)).await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async(SCALE).await?["value"],
+        1
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn queued_viewport_wheel_preserves_input_order_and_document_scope() -> Result<()> {
     let browser =
@@ -523,6 +753,64 @@ async fn viewport_wheel_zero_began_waits_for_a_scroll_direction() -> Result<()> 
         .evaluate_runtime_expression_async("JSON.stringify([inner.scrollTop,scrollY,deltas])")
         .await?;
     assert_eq!(result["value"], "[40,0,[0,40]]");
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_exit_dispatches_hover_boundaries_once_and_preserves_focus() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let html = r#"<!doctype html><style>
+        body { margin: 0 }
+        button { width: 120px; height: 40px }
+    </style>
+    <nav><button>Products</button></nav><input>
+    <script>
+        const nav = document.querySelector('nav');
+        const field = document.querySelector('input');
+        field.focus();
+        window.events = [];
+        for (const type of ['pointerenter', 'mouseenter', 'pointerout', 'pointerleave',
+                            'mouseout', 'mouseleave', 'mousemove']) {
+            nav.addEventListener(type, event => {
+                events.push(event.relatedTarget === null ? type : 'unexpected target');
+            });
+        }
+        window.readMenu = () => JSON.stringify([
+            nav.matches(':hover'), document.activeElement === field, events.splice(0)
+        ]);
+    </script>"#;
+    let mut page = browser.fetch(&html_url(html)).await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 2)
+        .await?;
+    let initial = frame(&mut frames, |frame| frame.snapshot.is_some()).await?;
+    let input = RendererViewportPointerInput {
+        document: initial.document,
+        viewport_revision: initial.viewport_revision,
+        position: (30., 20.),
+        event: "mousemove",
+        button: -1,
+        buttons: 0,
+        click_count: 0,
+        modifiers: 0,
+    };
+    // Re-enter the same button. Both DOM boundary targets must be reset on exit.
+    for _ in 0..2 {
+        page.dispatch_viewport_pointer(input).await?;
+        // A delayed exit from the previous surface must be ignored.
+        page.set_viewport_pointer_position(1, None).await?;
+        assert_eq!(
+            page.evaluate_runtime_expression_async("readMenu()").await?["value"],
+            r#"[true,true,["pointerenter","mouseenter","mousemove"]]"#
+        );
+        page.set_viewport_pointer_position(2, None).await?;
+        page.set_viewport_pointer_position(2, None).await?;
+        assert_eq!(
+            page.evaluate_runtime_expression_async("readMenu()").await?["value"],
+            r#"[false,true,["pointerout","pointerleave","mouseout","mouseleave"]]"#
+        );
+    }
     Ok(())
 }
 
@@ -938,6 +1226,8 @@ async fn viewport_resize_cancels_a_pressed_pointer_and_releases_capture() -> Res
         <script>
             const target = document.getElementById('target');
             window.events = [];
+            window.leaves = 0;
+            target.onpointerleave = target.onmouseleave = () => ++leaves;
             target.addEventListener('pointerdown', event => {
                 window.pressedId = event.pointerId;
                 target.setPointerCapture(pressedId);
@@ -978,10 +1268,17 @@ async fn viewport_resize_cancels_a_pressed_pointer_and_releases_capture() -> Res
         ..press
     };
     assert!(page.dispatch_viewport_pointer(press).await?.is_some());
+    // Neither pending nor active pointer capture should emit a boundary exit.
+    page.set_viewport_pointer_position(1, None).await?;
     assert!(
         page.dispatch_viewport_pointer(capture_move)
             .await?
             .is_some()
+    );
+    page.set_viewport_pointer_position(1, None).await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("leaves").await?["value"],
+        0
     );
     page.cancel_viewport_pointer(document, 0).await?;
     assert_eq!(
@@ -2014,6 +2311,10 @@ async fn viewport_ime_replaces_composition_and_reports_utf16_offsets() -> Result
         Some("😀你")
     );
     let selected = page.viewport_editor().await?.context("selected editor")?;
+    page.evaluate_runtime_expression_async(
+        "editor.addEventListener('paste', e => window.pastedText=e.clipboardData.getData('text/plain'))",
+    )
+    .await?;
     let pasted = page
         .edit_viewport(edit(
             5,
@@ -2026,6 +2327,1059 @@ async fn viewport_ime_replaces_composition_and_reports_utf16_offsets() -> Result
         .await?;
     assert!(pasted.applied);
     assert_eq!(pasted.editor.context("pasted editor")?.text, "A日本語");
+    let captured = page.evaluate_runtime_expression_async("pastedText").await?;
+    assert_eq!(captured["value"], "日本語");
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_copy_dispatches_to_the_selection_and_supports_custom_text() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            "<div id=editor contenteditable><span id=part contenteditable>abcde</span></div>\
+             <input id=secret type=password value=hidden>",
+        ))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        window.copyEvents = [];
+        window.customCopy = false;
+        part.addEventListener('copy', event => {
+          copyEvents.push([event.target.id, event.isTrusted, event instanceof ClipboardEvent]);
+          window.copyData = event.clipboardData;
+          if (customCopy) {
+            copyData.setData('text/plain', 'custom');
+            event.preventDefault();
+          } else {
+            getSelection().setBaseAndExtent(part.firstChild, 2, part.firstChild, 4);
+          }
+        });
+        secret.addEventListener('copy', () => copyEvents.push('password'));
+        editor.focus();
+        getSelection().setBaseAndExtent(part.firstChild, 0, part.firstChild, 2);
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        page.copy_viewport_selection(document).await?.as_deref(),
+        Some("cd")
+    );
+    page.evaluate_runtime_expression_async("customCopy = true")
+        .await?;
+    assert_eq!(
+        page.copy_viewport_selection(document).await?.as_deref(),
+        Some("custom")
+    );
+    page.evaluate_runtime_expression_async("secret.focus(); secret.select()")
+        .await?;
+    assert_eq!(page.copy_viewport_selection(document).await?, None);
+    let state = page
+        .evaluate_runtime_expression_async(
+            "JSON.stringify([part.textContent, copyData.getData('text/plain'), copyEvents])",
+        )
+        .await?;
+    assert_eq!(
+        state["value"],
+        r#"["abcde","",[["part",true,true],["part",true,true]]]"#
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_clipboard_follows_document_selection_and_focus_changes() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            "<p id=part>abcde</p><input id=source value=first><input id=destination value=second>",
+        ))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        getSelection().setBaseAndExtent(part.firstChild, 3, part.firstChild, 1);
+        part.addEventListener('copy', event => {
+          event.clipboardData.setData('text/plain', event.target.id);
+          event.preventDefault();
+        }, {once:true});
+        "#,
+    )
+    .await?;
+    let plain_copy = page.copy_viewport_selection(document).await?;
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        source.focus();
+        source.select();
+        source.addEventListener('copy', () => {
+          destination.focus();
+          destination.select();
+        }, {once:true});
+        "#,
+    )
+    .await?;
+    let redirected_copy = page.copy_viewport_selection(document).await?;
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        source.focus();
+        source.select();
+        source.addEventListener('paste', () => {
+          destination.focus();
+          destination.select();
+        }, {once:true});
+        "#,
+    )
+    .await?;
+    let pasted = page
+        .paste_viewport_text(document, Some("pasted".into()), None)
+        .await?;
+    let state = page
+        .evaluate_runtime_expression_async(
+            "JSON.stringify([source.value, destination.value, document.activeElement.id])",
+        )
+        .await?;
+    assert_eq!(
+        (
+            plain_copy.as_deref(),
+            redirected_copy.as_deref(),
+            pasted,
+            state["value"].as_str()
+        ),
+        (
+            Some("part"),
+            Some("second"),
+            true,
+            Some(r#"["first","pasted","destination"]"#)
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_clipboard_runs_microtasks_before_the_next_listener_and_default_action()
+-> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser.fetch(&html_url("<input id=editor>")).await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+
+    let mut outcomes = Vec::new();
+    for action in ["copy", "cut", "paste", "versioned paste"] {
+        let event = if action == "versioned paste" {
+            "paste"
+        } else {
+            action
+        };
+        page.evaluate_runtime_expression_async(&format!(
+            r#"
+            editor.value = 'ABC';
+            editor.focus();
+            editor.setSelectionRange(1, 2);
+            editor.addEventListener('{event}', () => {{
+              queueMicrotask(() => editor.setSelectionRange(2, 3));
+            }}, {{once:true}});
+            editor.addEventListener('{event}', () => {{
+              window.listenerSelectionStart = editor.selectionStart;
+            }}, {{once:true}});
+            "#,
+        ))
+        .await?;
+
+        let clipboard = match action {
+            "copy" => page.copy_viewport_selection(document).await?,
+            "cut" => page.cut_viewport_selection(document).await?,
+            "paste" => {
+                assert!(
+                    page.paste_viewport_text(document, Some("X".into()), None)
+                        .await?
+                );
+                None
+            }
+            _ => {
+                let editor = page
+                    .viewport_editor()
+                    .await?
+                    .context("editor before paste")?;
+                let reply = page
+                    .edit_viewport(RendererViewportEdit {
+                        document,
+                        target: editor.target,
+                        revision: editor.revision,
+                        sequence: 1,
+                        previous: None,
+                        action: RendererViewportEditAction::Paste { text: "X".into() },
+                    })
+                    .await?;
+                assert!(reply.applied);
+                None
+            }
+        };
+        let state = page
+            .evaluate_runtime_expression_async(
+                "JSON.stringify([listenerSelectionStart, editor.value])",
+            )
+            .await?;
+        outcomes.push((
+            action,
+            clipboard,
+            state["value"]
+                .as_str()
+                .context("clipboard state")?
+                .to_owned(),
+        ));
+    }
+    assert_eq!(
+        outcomes,
+        [
+            ("copy", Some("C".into()), r#"[2,"ABC"]"#.into()),
+            ("cut", Some("C".into()), r#"[2,"AB"]"#.into()),
+            ("paste", None, r#"[2,"ABX"]"#.into()),
+            ("versioned paste", None, r#"[2,"ABX"]"#.into()),
+        ],
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_paste_dispatches_readonly_data_before_editing() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            "<div id=wrapper contenteditable><input id=editor value=ABC></div>\
+             <button id=outside>outside</button>",
+        ))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        window.pasteEvents = [];
+        window.cancelPaste = true;
+        editor.focus();
+        editor.setSelectionRange(1, 2);
+        editor.addEventListener('paste', event => {
+          window.pasteData = event.clipboardData;
+          pasteData.setData('text/plain', 'ignored');
+          pasteEvents.push([event.type, event.isTrusted, pasteData.getData('text/plain')]);
+          if (cancelPaste) {
+            event.preventDefault();
+            queueMicrotask(() => {
+              editor.value = 'ABCD';
+              editor.setSelectionRange(2, 3);
+            });
+          } else {
+            editor.setSelectionRange(2, 3);
+          }
+        });
+        for (const name of ['beforeinput', 'input']) {
+          editor.addEventListener(name, event => {
+            pasteEvents.push([name, event.inputType, event.data]);
+          });
+        }
+        "#,
+    )
+    .await?;
+    let editor_before_cancel = page
+        .viewport_editor()
+        .await?
+        .context("editor before canceled paste")?;
+    assert!(
+        !page
+            .paste_viewport_text(document, Some("X".into()), Some(1))
+            .await?
+    );
+    let state = page
+        .evaluate_runtime_expression_async(
+            "JSON.stringify([editor.value, pasteData.getData('text/plain'), pasteEvents])",
+        )
+        .await?;
+    assert_eq!(state["value"], r#"["ABCD","",[["paste",true,"X"]]]"#);
+    let after_canceled_paste = page
+        .edit_viewport(RendererViewportEdit {
+            document,
+            target: editor_before_cancel.target,
+            revision: editor_before_cancel.revision,
+            sequence: 2,
+            previous: Some(1),
+            action: RendererViewportEditAction::Commit {
+                range: None,
+                text: "!".into(),
+            },
+        })
+        .await?;
+    assert!(after_canceled_paste.applied);
+    assert_eq!(
+        after_canceled_paste
+            .editor
+            .context("editor after canceled paste")?
+            .text,
+        "AB!D"
+    );
+
+    page.evaluate_runtime_expression_async("editor.value = 'ABC'; editor.setSelectionRange(1,2); cancelPaste = false; pasteEvents = []")
+        .await?;
+    let editor_before = page
+        .viewport_editor()
+        .await?
+        .context("editor before paste")?;
+    assert!(
+        page.paste_viewport_text(document, Some("😀".into()), Some(3))
+            .await?
+    );
+    let state = page.evaluate_runtime_expression_async(
+        "JSON.stringify([editor.value, editor.selectionStart, editor.selectionEnd, pasteEvents])",
+    ).await?;
+    assert_eq!(
+        state["value"],
+        r#"["AB😀",4,4,[["paste",true,"😀"],["beforeinput","insertFromPaste","😀"],["input","insertFromPaste","😀"]]]"#
+    );
+    let next_edit = page
+        .edit_viewport(RendererViewportEdit {
+            document,
+            target: editor_before.target,
+            revision: editor_before.revision,
+            sequence: 4,
+            previous: Some(3),
+            action: RendererViewportEditAction::Commit {
+                range: None,
+                text: "!".into(),
+            },
+        })
+        .await?;
+    assert!(next_edit.applied);
+    assert_eq!(
+        next_edit
+            .editor
+            .context("editor after follow-up input")?
+            .text,
+        "AB😀!"
+    );
+
+    page.evaluate_runtime_expression_async("editor.readOnly = true; pasteEvents = []")
+        .await?;
+    assert!(
+        !page
+            .paste_viewport_text(document, Some("readonly".into()), None)
+            .await?
+    );
+    let state = page
+        .evaluate_runtime_expression_async(
+            "JSON.stringify([editor.value, wrapper.textContent, pasteEvents])",
+        )
+        .await?;
+    assert_eq!(
+        state["value"],
+        r#"["AB😀!","",[["paste",true,"readonly"]]]"#
+    );
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        outside.focus();
+        outside.addEventListener('paste', event => {
+          window.emptyPaste = JSON.stringify([event.target.id, event.clipboardData.types]);
+        }, {once:true});
+        "#,
+    )
+    .await?;
+    assert!(!page.paste_viewport_text(document, None, None).await?);
+    let state = page.evaluate_runtime_expression_async("emptyPaste").await?;
+    assert_eq!(state["value"], r#"["outside",[]]"#);
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_cut_copies_and_edits_only_the_current_editable_selection() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<input id=editor value='A😀B'>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        window.events = [];
+        window.cancelDeletion = false;
+        window.customCut = false;
+        editor.addEventListener('cut', e => {
+          events.push([e.type, e instanceof ClipboardEvent, e.isTrusted]);
+          if (customCut) {
+            e.clipboardData.setData('text/plain', 'custom');
+            e.preventDefault();
+          }
+        });
+        for (const name of ['beforeinput', 'input']) {
+          editor.addEventListener(name, e => {
+            events.push([name, e.inputType, e.data, e.isTrusted]);
+            if (name === 'beforeinput' && cancelDeletion) e.preventDefault();
+          });
+        }
+        editor.focus();
+        editor.setSelectionRange(1, 3);
+    "#,
+    )
+    .await?;
+    assert_eq!(
+        page.cut_viewport_selection(document).await?.as_deref(),
+        Some("😀")
+    );
+    let state = page
+        .evaluate_runtime_expression_async(
+            "JSON.stringify([editor.value, editor.selectionStart, editor.selectionEnd, events])",
+        )
+        .await?;
+    assert_eq!(
+        state["value"],
+        r#"["AB",1,1,[["cut",true,true],["beforeinput","deleteByCut",null,true],["input","deleteByCut",null,true]]]"#
+    );
+    assert_eq!(page.cut_viewport_selection(document).await?, None);
+
+    page.evaluate_runtime_expression_async(
+        "editor.value='A😀B'; editor.setSelectionRange(1,1); events=[];\n\
+         editor.addEventListener('cut', () => editor.setSelectionRange(1,3), {once:true})",
+    )
+    .await?;
+    assert_eq!(
+        page.cut_viewport_selection(document).await?.as_deref(),
+        Some("😀")
+    );
+    let state = page
+        .evaluate_runtime_expression_async("JSON.stringify([editor.value, events.map(e => e[0])])")
+        .await?;
+    assert_eq!(state["value"], r#"["AB",["cut","beforeinput","input"]]"#);
+
+    page.evaluate_runtime_expression_async(
+        "editor.value='A😀B'; editor.setSelectionRange(1,3); cancelDeletion=true; events=[]",
+    )
+    .await?;
+    assert_eq!(
+        page.cut_viewport_selection(document).await?.as_deref(),
+        Some("😀")
+    );
+    let state = page
+        .evaluate_runtime_expression_async("JSON.stringify([editor.value, events.map(e => e[0])])")
+        .await?;
+    assert_eq!(state["value"], r#"["A😀B",["cut","beforeinput"]]"#);
+
+    for setting in [
+        "editor.setSelectionRange(1,3)",
+        "editor.setSelectionRange(1,1)",
+        "editor.readOnly=true;editor.select()",
+    ] {
+        page.evaluate_runtime_expression_async(&format!("{setting}; customCut=true; events=[]"))
+            .await?;
+        assert_eq!(
+            page.cut_viewport_selection(document).await?.as_deref(),
+            Some("custom"),
+            "{setting}"
+        );
+        let state = page
+            .evaluate_runtime_expression_async(
+                "JSON.stringify([editor.value, events.map(e => e[0])])",
+            )
+            .await?;
+        assert_eq!(state["value"], r#"["A😀B",["cut"]]"#, "{setting}");
+    }
+
+    page.evaluate_runtime_expression_async("customCut=false; events=[]")
+        .await?;
+    assert_eq!(page.cut_viewport_selection(document).await?, None);
+    let state = page
+        .evaluate_runtime_expression_async("JSON.stringify([editor.value, events.map(e => e[0])])")
+        .await?;
+    assert_eq!(state["value"], r#"["A😀B",["cut"]]"#);
+
+    page.evaluate_runtime_expression_async(
+        "editor.readOnly=false; editor.type='password'; editor.focus(); editor.select(); customCut=true; events=[]",
+    )
+    .await?;
+    assert_eq!(page.cut_viewport_selection(document).await?, None);
+    let state = page
+        .evaluate_runtime_expression_async("JSON.stringify([editor.value, events.length])")
+        .await?;
+    assert_eq!(state["value"], r#"["A😀B",0]"#);
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        editor.blur();
+        document.body.addEventListener('cut', event => {
+          if (event.target === document.body) {
+            event.clipboardData.setData('text/plain', 'body');
+            event.preventDefault();
+          }
+        }, {once:true});
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        page.cut_viewport_selection(document).await?.as_deref(),
+        Some("body")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_cut_targets_the_start_of_a_contenteditable_selection() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            "<div id=editor contenteditable><span id=first>abcde</span><span id=second>uvwxyz</span></div>\
+             <input id=other value=untouched>",
+        ))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        editor.focus();
+        getSelection().setBaseAndExtent(second.firstChild, 1, first.firstChild, 1);
+        first.addEventListener('cut', event => {
+          event.clipboardData.setData('text/plain', event.target.id);
+          event.preventDefault();
+        }, {once:true});
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        page.cut_viewport_selection(document).await?.as_deref(),
+        Some("first")
+    );
+    let state = page
+        .evaluate_runtime_expression_async(
+            "JSON.stringify([document.activeElement.id, first.textContent, second.textContent])",
+        )
+        .await?;
+    assert_eq!(state["value"], r#"["editor","abcde","uvwxyz"]"#);
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        getSelection().setBaseAndExtent(first.firstChild, 1, first.firstChild, 3);
+        first.addEventListener('cut', () => {
+          getSelection().setBaseAndExtent(second.firstChild, 1, second.firstChild, 3);
+        }, {once:true});
+        "#,
+    )
+    .await?;
+    assert_eq!(
+        page.cut_viewport_selection(document).await?.as_deref(),
+        Some("vw")
+    );
+    let state = page
+        .evaluate_runtime_expression_async(
+            "JSON.stringify([first.textContent, second.textContent])",
+        )
+        .await?;
+    assert_eq!(state["value"], r#"["abcde","uxyz"]"#);
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        getSelection().setBaseAndExtent(first.firstChild, 1, first.firstChild, 3);
+        first.addEventListener('cut', () => {
+          other.focus();
+          other.select();
+        }, {once:true});
+        "#,
+    )
+    .await?;
+    assert_eq!(page.cut_viewport_selection(document).await?, None);
+    let state = page
+        .evaluate_runtime_expression_async(
+            "JSON.stringify([document.activeElement.id, first.textContent, other.value])",
+        )
+        .await?;
+    assert_eq!(state["value"], r#"["other","abcde","untouched"]"#);
+
+    page.evaluate_runtime_expression_async(
+        r#"
+        first.contentEditable = 'true';
+        editor.focus();
+        getSelection().setBaseAndExtent(first.firstChild, 1, first.firstChild, 3);
+        first.addEventListener('cut', event => {
+          event.clipboardData.setData('text/plain', event.target.id);
+          event.preventDefault();
+        }, {once:true});
+        "#,
+    )
+    .await?;
+    let clipboard = page.cut_viewport_selection(document).await?;
+    let state = page
+        .evaluate_runtime_expression_async(
+            "JSON.stringify([document.activeElement.id, first.textContent])",
+        )
+        .await?;
+    assert_eq!(
+        (clipboard.as_deref(), state["value"].as_str()),
+        (Some("first"), Some(r#"["editor","abcde"]"#))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_password_paste_rechecks_the_control_after_each_event() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction as Action};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            r#"<input id="field" type="password"><span id="hint"></span><input id="other">"#,
+        ))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    page.evaluate_runtime_expression_async(
+        "field.focus(); field.value = 'ab'; field.setSelectionRange(1, 1)",
+    )
+    .await?;
+    let original = page.viewport_editor().await?.context("password editor")?;
+    page.evaluate_runtime_expression_async("hint.textContent = 'ready'")
+        .await?;
+    let same = page.viewport_editor().await?.context("same editor")?;
+    assert_eq!(original.revision, same.revision);
+    page.evaluate_runtime_expression_async("field.value = 'xy'; field.setSelectionRange(1, 1)")
+        .await?;
+    let changed = page.viewport_editor().await?.context("changed editor")?;
+    assert_eq!(original.selection, changed.selection);
+    assert_ne!(original.revision, changed.revision);
+    assert!(changed.password && changed.text.is_empty());
+
+    for (index, (handler, applied, length)) in [
+        (
+            "field.onpaste = () => hint.textContent = 'pasting'",
+            true,
+            6,
+        ),
+        (
+            "field.onbeforeinput = () => hint.textContent = 'editing'",
+            true,
+            6,
+        ),
+        (
+            "field.onpaste = () => { field.value = 'xy'; field.setSelectionRange(1, 1) }",
+            false,
+            2,
+        ),
+        ("field.onbeforeinput = () => field.select()", false, 2),
+        ("field.onpaste = () => other.focus()", false, 2),
+        ("field.onpaste = e => e.preventDefault()", true, 2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        page.evaluate_runtime_expression_async(&format!(
+            "field.focus(); field.value = 'ab'; field.setSelectionRange(1, 1);
+             field.onpaste = field.onbeforeinput = null; {handler}; void 0"
+        ))
+        .await?;
+        let editor = page.viewport_editor().await?.context("password editor")?;
+        assert!(editor.password && editor.text.is_empty());
+        let reply = page
+            .edit_viewport(RendererViewportEdit {
+                document,
+                target: editor.target,
+                revision: editor.revision,
+                sequence: index as u64 + 1,
+                previous: None,
+                action: Action::Paste {
+                    text: "1234".into(),
+                },
+            })
+            .await?;
+        assert_eq!(reply.applied, applied, "{handler}");
+        let result = page
+            .evaluate_runtime_expression_async("field.value.length")
+            .await?;
+        assert_eq!(result["value"], length, "{handler}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_select_all_honors_selectstart_in_the_focused_editor() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            "<input id=field value=abc><textarea id=area>def</textarea><div id=box contenteditable>ghi<img></div>",
+        ))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    page.evaluate_runtime_expression_async(
+        r#"
+        window.starts = [];
+        document.addEventListener('selectstart', e => {
+            starts.push(e.target.id);
+            if (e.target === field) e.preventDefault();
+            if (e.target === area) area.value += 'xy';
+            if (e.target === box) field.focus();
+        });
+        "#,
+    )
+    .await?;
+    for (index, setup) in [
+        "field.focus(); field.setSelectionRange(1, 1)",
+        "area.focus(); area.setSelectionRange(1, 1)",
+        "box.focus(); getSelection().collapse(box, 0)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        page.evaluate_runtime_expression_async(setup).await?;
+        let editor = page.viewport_editor().await?.context("focused editor")?;
+        let result = page
+            .edit_viewport(RendererViewportEdit {
+                document,
+                target: editor.target,
+                revision: editor.revision,
+                sequence: index as u64 + 1,
+                previous: None,
+                action: RendererViewportEditAction::SelectAll,
+            })
+            .await?;
+        assert!(result.applied, "{setup}");
+    }
+    assert_eq!(
+        page.evaluate_runtime_expression_async(
+            "[starts, field.selectionStart, field.selectionEnd, area.selectionStart, area.selectionEnd, document.activeElement.id, getSelection().isCollapsed].join()",
+        ).await?["value"],
+        "field,area,box,1,1,0,5,field,true"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_clipboard_preserves_the_native_contenteditable_range() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction as Action};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<div id=box contenteditable></div>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    page.evaluate_runtime_expression_async(
+        "box.focus(); window.events = [];
+         box.oncut = () => events.push('cut');
+         box.onbeforeinput = e => events.push(e.inputType); void 0",
+    )
+    .await?;
+    let target = page
+        .viewport_editor()
+        .await?
+        .context("editing host")?
+        .target;
+    let mut sequence = 0;
+    let mut edit = |revision, action| {
+        sequence += 1;
+        RendererViewportEdit {
+            document,
+            target,
+            revision,
+            sequence,
+            previous: None,
+            action,
+        }
+    };
+    for html in [
+        "<img>",
+        "<img>abc<img>",
+        "a<span><img></span>b",
+        "a<canvas></canvas>b",
+        "a<object></object>b",
+        "a<input>b",
+        "a<svg><image></image></svg>b",
+    ] {
+        page.evaluate_runtime_expression_async(&format!(
+            "box.innerHTML = '{html}'; events.length = 0"
+        ))
+        .await?;
+        let editor = page.viewport_editor().await?.context("editing host")?;
+        let selected = page
+            .edit_viewport(edit(editor.revision, Action::SelectAll))
+            .await?;
+        let revision = selected.editor.context("selection")?.revision;
+        let (reply, text) = tokio::sync::oneshot::channel();
+        let result = page
+            .edit_viewport(edit(revision, Action::Cut { reply }))
+            .await?;
+        assert!(!result.applied, "{html}");
+        assert_eq!(text.await?, None, "{html}");
+        assert_eq!(
+            page.evaluate_runtime_expression_async("events.join(',') + ':' + box.innerHTML")
+                .await?["value"],
+            format!("cut:{html}")
+        );
+
+        // Paste still targets the entire original range, including its images.
+        let result = page
+            .edit_viewport(edit(revision, Action::Paste { text: "X".into() }))
+            .await?;
+        assert!(result.applied, "{html}");
+        assert_eq!(
+            page.evaluate_runtime_expression_async("box.innerHTML")
+                .await?["value"],
+            "X"
+        );
+    }
+
+    for (html, selection) in [
+        (
+            "<svg><rect></rect></svg>abc",
+            "box.firstChild, 0, box.lastChild, 3",
+        ),
+        (
+            "abc<svg><rect></rect></svg>",
+            "box.lastChild, 1, box.firstChild, 0",
+        ),
+    ] {
+        page.evaluate_runtime_expression_async(&format!(
+            "box.innerHTML = '{html}'; events.length = 0;
+             getSelection().setBaseAndExtent({selection})"
+        ))
+        .await?;
+        let editor = page
+            .viewport_editor()
+            .await?
+            .context("partial SVG selection")?;
+        let (reply, text) = tokio::sync::oneshot::channel();
+        let result = page
+            .edit_viewport(edit(editor.revision, Action::Cut { reply }))
+            .await?;
+        assert!(!result.applied, "{html}");
+        assert_eq!(text.await?, None);
+        assert_eq!(
+            page.evaluate_runtime_expression_async("events.join(',') + ':' + box.innerHTML")
+                .await?["value"],
+            format!("cut:{html}")
+        );
+    }
+
+    // A listener can add a non-text node without changing either range endpoint.
+    for event in ["cut", "beforeinput"] {
+        page.evaluate_runtime_expression_async(&format!(
+            "box.innerHTML = 'abc<span></span>';
+             getSelection().selectAllChildren(box);
+             box.addEventListener('{event}', () => box.lastChild.append(document.createElement('img')), {{once:true}})"
+        ))
+        .await?;
+        let editor = page.viewport_editor().await?.context("selected host")?;
+        let (reply, text) = tokio::sync::oneshot::channel();
+        let result = page
+            .edit_viewport(edit(editor.revision, Action::Cut { reply }))
+            .await?;
+        assert!(!result.applied, "{event}");
+        assert_eq!(text.await?, None);
+        assert_eq!(
+            page.evaluate_runtime_expression_async("box.innerHTML")
+                .await?["value"],
+            "abc<span><img></span>"
+        );
+    }
+
+    // Both selections span 0..3 in UTF-16. Only the original includes the images.
+    page.evaluate_runtime_expression_async(
+        r#"
+        box.innerHTML = '<img>abc<img>';
+        getSelection().selectAllChildren(box);
+        box.onbeforeinput = () => getSelection().setBaseAndExtent(box.childNodes[1], 0, box.childNodes[1], 3);
+    "#,
+    )
+    .await?;
+    let editor = page.viewport_editor().await?.context("selected host")?;
+    let result = page
+        .edit_viewport(edit(editor.revision, Action::Paste { text: "X".into() }))
+        .await?;
+    assert!(!result.applied);
+    assert_eq!(
+        page.evaluate_runtime_expression_async("box.innerHTML")
+            .await?["value"],
+        "<img>abc<img>"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_cut_round_trips_text_between_images_and_respects_custom_writes() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction as Action};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<div id=box contenteditable><img>abc<img></div>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    page.evaluate_runtime_expression_async(
+        r#"
+        box.focus();
+        getSelection().selectAllChildren(box);
+        box.addEventListener('cut', e => {
+            e.clipboardData.setData('text/plain', 'custom');
+            e.preventDefault();
+        }, {once: true});
+        "#,
+    )
+    .await?;
+    let editor = page.viewport_editor().await?.context("editing host")?;
+    let edit = |sequence, revision, action| RendererViewportEdit {
+        document,
+        target: editor.target,
+        revision,
+        sequence,
+        previous: None,
+        action,
+    };
+    let (reply, text) = tokio::sync::oneshot::channel();
+    page.edit_viewport(edit(1, editor.revision, Action::Cut { reply }))
+        .await?;
+    assert_eq!(text.await?.as_deref(), Some("custom"));
+    assert_eq!(
+        page.evaluate_runtime_expression_async("box.innerHTML")
+            .await?["value"],
+        "<img>abc<img>"
+    );
+
+    // This selection has the same UTF-16 offsets but excludes both images.
+    page.evaluate_runtime_expression_async(
+        "getSelection().setBaseAndExtent(box.childNodes[1], 0, box.childNodes[1], 3)",
+    )
+    .await?;
+    let editor = page.viewport_editor().await?.context("text selection")?;
+    assert_eq!(editor.selection, 0..3);
+    let (reply, text) = tokio::sync::oneshot::channel();
+    let result = page
+        .edit_viewport(edit(2, editor.revision, Action::Cut { reply }))
+        .await?;
+    assert!(result.applied);
+    let text = text.await?.context("clipboard text")?;
+    assert_eq!(text, "abc");
+    assert_eq!(
+        page.evaluate_runtime_expression_async("box.innerHTML")
+            .await?["value"],
+        "<img><img>"
+    );
+    let caret = result.editor.context("caret after cut")?;
+    assert!(
+        page.edit_viewport(edit(3, caret.revision, Action::Paste { text }))
+            .await?
+            .applied
+    );
+    assert_eq!(
+        page.evaluate_runtime_expression_async("box.innerHTML")
+            .await?["value"],
+        "<img>abc<img>"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_cut_keeps_an_image_containing_a_range_endpoint() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction as Action};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<div id=box contenteditable></div>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    for (index, (html, selection)) in [
+        ("abc<img>", "box.firstChild, 0, box.lastChild, 0"),
+        ("<img>abc", "box.lastChild, 3, box.firstChild, 0"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        page.evaluate_runtime_expression_async(&format!(
+            "box.innerHTML = '{html}'; box.focus(); getSelection().setBaseAndExtent({selection})"
+        ))
+        .await?;
+        let editor = page.viewport_editor().await?.context("editing host")?;
+        let (reply, text) = tokio::sync::oneshot::channel();
+        let result = page
+            .edit_viewport(RendererViewportEdit {
+                document,
+                target: editor.target,
+                revision: editor.revision,
+                sequence: index as u64 + 1,
+                previous: None,
+                action: Action::Cut { reply },
+            })
+            .await?;
+        assert!(result.applied, "{html}");
+        assert_eq!(text.await?.as_deref(), Some("abc"));
+        assert_eq!(
+            page.evaluate_runtime_expression_async("box.innerHTML")
+                .await?["value"],
+            "<img>"
+        );
+    }
     Ok(())
 }
 
@@ -2163,8 +3517,89 @@ async fn viewport_file_drop_and_link_activation_use_the_current_document() -> Re
 }
 
 #[tokio::test]
+async fn viewport_cut_preserves_active_composition() -> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction as Action};
+
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<input id=field value=AB>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    page.evaluate_runtime_expression_async(
+        "field.focus(); window.events=[]; for (const name of ['cut','compositionend']) field.addEventListener(name, () => events.push(name))"
+    ).await?;
+    let initial = page.viewport_editor().await?.context("focused input")?;
+    let edit = |sequence, previous, revision, action| RendererViewportEdit {
+        document,
+        target: initial.target,
+        revision,
+        sequence,
+        previous,
+        action,
+    };
+    let preedit = || Action::Compose {
+        range: Some(0..2),
+        text: "ni".into(),
+        selection: Some(0..2),
+    };
+    let compose = page
+        .edit_viewport(edit(1, None, initial.revision, preedit()))
+        .await?;
+    assert!(compose.applied);
+    assert_eq!(compose.editor.context("preedit")?.marked, Some(0..2));
+    assert_eq!(
+        page.copy_viewport_selection(document).await?.as_deref(),
+        Some("ni")
+    );
+    let cut = page
+        .cut_viewport_selection_with_sequence(document, Some(2))
+        .await?;
+    let after = page.viewport_editor().await?.context("after cut")?;
+    let cancel = page
+        .edit_viewport(edit(3, Some(2), after.revision, Action::Cancel))
+        .await?;
+    assert!(cancel.applied);
+    let restored = cancel.editor.context("after cancel")?;
+    assert_eq!(restored.text, "AB");
+    assert_eq!(restored.marked, None);
+    assert_eq!(cut, None);
+    assert_eq!(after.text, "ni");
+    assert_eq!(after.marked, Some(0..2));
+    assert_eq!(
+        page.evaluate_runtime_expression_async("events.join(',')")
+            .await?["value"],
+        "compositionend"
+    );
+
+    // A script replacing the value invalidates the old preedit.
+    let compose = page
+        .edit_viewport(edit(4, None, restored.revision, preedit()))
+        .await?;
+    assert!(compose.applied);
+    page.evaluate_runtime_expression_async("field.value='xyz'; field.setSelectionRange(1,3)")
+        .await?;
+    assert_eq!(
+        page.cut_viewport_selection(document).await?.as_deref(),
+        Some("yz")
+    );
+    assert_eq!(
+        page.viewport_editor()
+            .await?
+            .context("after live cut")?
+            .text,
+        "x"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_cut_undo_and_redo_respect_selection_and_cancelled_edits() -> Result<()> {
-    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
     let browser =
         Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
     let mut page = browser
@@ -2178,21 +3613,11 @@ async fn viewport_cut_undo_and_redo_respect_selection_and_cancelled_edits() -> R
         .document;
     page.evaluate_runtime_expression_async("field.focus(); field.setSelectionRange(1,4)")
         .await?;
-    let original = page.viewport_editor().await?.context("search field")?;
-    let (reply, text) = tokio::sync::oneshot::channel();
-    let result = page
-        .edit_viewport(RendererViewportEdit {
-            document,
-            target: original.target,
-            revision: original.revision,
-            sequence: 1,
-            previous: None,
-            action: RendererViewportEditAction::Cut { reply },
-        })
-        .await?;
-    assert!(result.applied);
-    assert_eq!(text.await?.as_deref(), Some("😀中"));
-    assert_eq!(result.editor.unwrap().text, "AB");
+    assert_eq!(
+        page.cut_viewport_selection(document).await?.as_deref(),
+        Some("😀中")
+    );
+    assert_eq!(page.viewport_editor().await?.unwrap().text, "AB");
     page.evaluate_runtime_expression_async(
         "field.addEventListener('beforeinput', e => e.preventDefault(), {once:true})",
     )
@@ -2215,9 +3640,53 @@ async fn viewport_cut_undo_and_redo_respect_selection_and_cancelled_edits() -> R
 }
 
 #[tokio::test]
+async fn viewport_versioned_cut_requires_the_original_selection_and_successful_deletion()
+-> Result<()> {
+    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url("<input id=field value=ABC>"))
+        .await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+    for (handler, applied, expected) in [
+        ("field.oncut=()=>field.setSelectionRange(2,3)", false, "ABC"),
+        ("field.onbeforeinput=e=>e.preventDefault()", false, "ABC"),
+        ("", true, "AC"),
+    ] {
+        page.evaluate_runtime_expression_async(&format!(
+            "field.focus();field.setSelectionRange(1,2);field.oncut=null;field.onbeforeinput=null;{handler}"
+        )).await?;
+        let editor = page
+            .viewport_editor()
+            .await?
+            .context("editor before versioned cut")?;
+        let (reply, text) = tokio::sync::oneshot::channel();
+        let result = page
+            .edit_viewport(RendererViewportEdit {
+                document,
+                target: editor.target,
+                revision: editor.revision,
+                sequence: 1,
+                previous: None,
+                action: RendererViewportEditAction::Cut { reply },
+            })
+            .await?;
+        assert_eq!(result.applied, applied);
+        assert_eq!(result.editor.unwrap().text, expected);
+        assert_eq!(text.await.ok().flatten().as_deref(), applied.then_some("B"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_clipboard_events_own_cancelled_writes_and_leave_default_edits_alone() -> Result<()>
 {
-    use moli_core::{RendererViewportEdit, RendererViewportEditAction};
     let browser =
         Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
     let mut page = browser
@@ -2256,14 +3725,11 @@ async fn viewport_clipboard_events_own_cancelled_writes_and_leave_default_edits_
     let state = page.viewport_editor_state().await?;
     assert_eq!(state.document, document);
     assert!(state.sequence >= first.sequence);
-    let editor = state.editor.context("focused input")?;
-    let edit = |sequence, action| RendererViewportEdit {
+    let request = |sequence, action| RendererViewportClipboard {
         document,
-        target: editor.target,
-        revision: editor.revision,
-        sequence,
-        previous: None,
         action,
+        sequence: Some(sequence),
+        source: Default::default(),
     };
     // A read-only selection query must not run a clipboard handler.
     assert_eq!(
@@ -2275,13 +3741,14 @@ async fn viewport_clipboard_events_own_cancelled_writes_and_leave_default_edits_
         page.copy_viewport_selection(document).await?.as_deref(),
         expected
     );
-    let (reply, text) = tokio::sync::oneshot::channel();
     let result = page
-        .edit_viewport(edit(1, RendererViewportEditAction::Cut { reply }))
+        .dispatch_viewport_clipboard(request(1, Clipboard::Cut))
         .await?;
-    assert!(result.last_frame_sequence >= state.sequence);
-    assert_eq!(text.await?.as_deref(), expected);
-    assert_eq!(result.editor.unwrap().text, "native");
+    assert_eq!(result.sequence, Some(1));
+    assert_eq!(result.state.document, document);
+    assert!(result.state.sequence >= state.sequence);
+    assert!(matches!(result.result, ClipboardResult::Write(text) if text.as_deref() == expected));
+    assert_eq!(result.state.editor.unwrap().text, "native");
     assert_eq!(
         page.evaluate_runtime_expression_async(
             "DataTransfer.prototype.getData.call(saved, 'text/plain')"
@@ -2291,25 +3758,24 @@ async fn viewport_clipboard_events_own_cancelled_writes_and_leave_default_edits_
     );
 
     let result = page
-        .edit_viewport(edit(
-            2,
-            RendererViewportEditAction::Paste {
-                text: "read-only".into(),
-            },
-        ))
+        .dispatch_viewport_clipboard(request(2, Clipboard::Paste(Some("read-only".into()))))
         .await?;
-    assert_eq!(result.editor.unwrap().text, "native");
+    assert_eq!(result.sequence, Some(2));
+    assert!(matches!(result.result, ClipboardResult::Paste(false)));
+    assert_eq!(result.state.editor.unwrap().text, "native");
     // setData without preventDefault must not override the browser selection.
     assert_eq!(
         page.copy_viewport_selection(document).await?.as_deref(),
         Some("native")
     );
-    let (reply, text) = tokio::sync::oneshot::channel();
     let result = page
-        .edit_viewport(edit(3, RendererViewportEditAction::Cut { reply }))
+        .dispatch_viewport_clipboard(request(3, Clipboard::Cut))
         .await?;
-    assert_eq!(text.await?.as_deref(), Some("native"));
-    assert_eq!(result.editor.unwrap().text, "");
+    assert_eq!(result.sequence, Some(3));
+    assert!(
+        matches!(result.result, ClipboardResult::Write(text) if text.as_deref() == Some("native"))
+    );
+    assert_eq!(result.state.editor.unwrap().text, "");
     assert_eq!(
         page.evaluate_runtime_expression_async("events.join(',')")
             .await?["value"],
@@ -2393,7 +3859,10 @@ async fn viewport_ime_undo_groups_preedit_and_preserves_redo_on_cancel() -> Resu
     step(&mut page, 4, "A😀B").await?;
     step(&mut page, 12, "AかなB").await?;
     edit(&mut page, compose("x")).await?;
-    edit(&mut page, Action::Paste { text: "!".into() }).await?;
+    assert!(
+        page.paste_viewport_text(document, Some("!".into()), None)
+            .await?
+    );
     step(&mut page, 2, "AかなB").await?;
     step(&mut page, 10, "Aかな!B").await?;
     Ok(())

@@ -226,6 +226,24 @@ impl RendererOwnerHandle {
                             Err(mpsc::error::TryRecvError::Disconnected) => {}
                         }
                     }
+                    if let RenderRuntimeTurn::LocationNavigationReady { token, key } =
+                        pending_turn.turn
+                    {
+                        // Only the key queued for dispatch. Stop, close, and
+                        // timeout may have retired the observer since the wake.
+                        let condition = RenderRuntimeParkCondition::LocationNavigation { key };
+                        let Some(parked) =
+                            take_matching_parked_turn(&mut parked_turns, token, condition)
+                        else {
+                            continue;
+                        };
+                        let Some(resumed) =
+                            self.pending_turn_from_parked(parked, &mut pending_turns)
+                        else {
+                            continue;
+                        };
+                        pending_turn = resumed;
+                    }
                     if pending_turn
                         .turn
                         .reply_observer_cancelled(pending_turn.reply_tx.as_ref())
@@ -480,18 +498,17 @@ impl RendererOwnerHandle {
                                 &mut pending_turns,
                             );
                         }
-                        RenderRuntimeDispatchOutcome::ContinueCommittedDocumentParserAfterPageWake {
+                        RenderRuntimeDispatchOutcome::ContinueAfterSpecificWake {
                             turn,
                             wake_token,
+                            condition,
                         } => {
                             self.park_or_cancel_turn(
                                 pending_turn.reply_tx,
                                 *turn,
                                 wake_token,
                                 None,
-                                RenderRuntimeParkCondition::CommittedDocumentParserContinuation {
-                                    parser_unblocked: true,
-                                },
+                                condition,
                                 pending_turn.command_admission_output_predecessor.take(),
                                 &mut parked_turns,
                                 &mut pending_turns,
@@ -784,18 +801,17 @@ impl RendererOwnerHandle {
                     pending_turns,
                 );
             }
-            RenderRuntimeDispatchOutcome::ContinueCommittedDocumentParserAfterPageWake {
+            RenderRuntimeDispatchOutcome::ContinueAfterSpecificWake {
                 turn,
                 wake_token,
+                condition,
             } => {
                 self.park_or_cancel_turn(
                     Some(reply_tx),
                     *turn,
                     wake_token,
                     None,
-                    RenderRuntimeParkCondition::CommittedDocumentParserContinuation {
-                        parser_unblocked: true,
-                    },
+                    condition,
                     command_admission_output_predecessor.take(),
                     parked_turns,
                     pending_turns,
@@ -830,10 +846,7 @@ impl RendererOwnerHandle {
             RenderRuntimeDispatchOutcome::ContinueNextTurn(turn)
             | RenderRuntimeDispatchOutcome::ContinueAfterWakeOrDeadline { turn, .. }
             | RenderRuntimeDispatchOutcome::ContinueAfterPageWake { turn, .. }
-            | RenderRuntimeDispatchOutcome::ContinueCommittedDocumentParserAfterPageWake {
-                turn,
-                ..
-            } => {
+            | RenderRuntimeDispatchOutcome::ContinueAfterSpecificWake { turn, .. } => {
                 self.cancel_pending_turn_on_owner_local_store(*turn);
             }
             #[cfg(feature = "devtools")]
@@ -982,20 +995,10 @@ impl RendererOwnerHandle {
                             if navigation_reply_policy.returns_with_pending_navigation() {
                                 self.finish_pending_page_creation(pending).await
                             } else {
-                                let token = pending.token;
-                                self.publish_pending_page_creation_and_continue(
+                                self.publish_pending_page_creation_and_follow(
                                     pending,
-                                    RenderRuntimePageCreationContinuation::next_turn(
-                                        RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
-                                            token,
-                                            stage,
-                                            follow_count: 0,
-                                            completion:
-                                                LivePagePendingNavigationCompletion::PublishedPageCreation {
-                                                    navigation_reply_policy,
-                                                },
-                                        },
-                                    ),
+                                    stage,
+                                    navigation_reply_policy,
                                 )
                                 .await
                             }
@@ -1087,9 +1090,12 @@ impl RendererOwnerHandle {
                             },
                         );
                         if continues_committed_document_parser_prefix {
-                            RenderRuntimeDispatchOutcome::ContinueCommittedDocumentParserAfterPageWake {
+                            RenderRuntimeDispatchOutcome::ContinueAfterSpecificWake {
                                 turn,
                                 wake_token,
+                                condition: RenderRuntimeParkCondition::CommittedDocumentParserContinuation {
+                                    parser_unblocked: true,
+                                },
                             }
                         } else {
                             RenderRuntimeDispatchOutcome::ContinueAfterPageWake { turn, wake_token }
@@ -1333,20 +1339,27 @@ impl RendererOwnerHandle {
                 self.wait_live_page_child_frame_lifecycle_turn(token, deadline, capture_policy)
                     .await
             }
-            RenderRuntimeTurn::CompleteBackgroundLocationNavigation { token, handoff } => {
-                Box::pin(self.complete_background_location_navigation_turn(token, handoff)).await
+            RenderRuntimeTurn::LocationNavigationReady { .. } => {
+                unreachable!("the owner resolves the navigation key before dispatch")
             }
+            RenderRuntimeTurn::CompleteLocationNavigation {
+                token,
+                key,
+                completion,
+            } => Box::pin(self.complete_location_navigation_turn(token, key, completion)).await,
             RenderRuntimeTurn::ClaimLivePageTopLevelNavigationHandoff { token, handoff } => {
                 self.claim_top_level_navigation_handoff(token, handoff)
             }
             RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
                 token,
+                expected,
                 stage,
                 follow_count,
                 completion,
             } => {
                 Box::pin(self.follow_live_page_pending_location_navigation_turn(
                     token,
+                    expected,
                     stage,
                     follow_count,
                     completion,

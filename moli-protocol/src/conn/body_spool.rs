@@ -4,9 +4,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use moli_file_api::body_data::{
-    BodyData, BodyDataWriter, DEFAULT_BODY_MEMORY_LIMIT, shared_body_disk_pool,
-};
+use moli_disk_pool::DiskPool;
+use moli_file_api::body_data::{BodyData, BodyDataWriter, DEFAULT_BODY_MEMORY_LIMIT};
 
 const DEFAULT_MEMORY_LIMIT: usize = DEFAULT_BODY_MEMORY_LIMIT;
 pub(crate) const DEFAULT_BODY_MATERIALIZE_LIMIT: usize = 64 * 1024 * 1024;
@@ -64,6 +63,13 @@ enum CapturedBodyInner {
     Subresource(moli_core::page::SubresourceResponseBody),
 }
 
+impl super::CdpConnection {
+    /// Only browser-wide outputs use the connection's initial partition.
+    pub(crate) fn browser_disk_pool(&self) -> Option<DiskPool> {
+        self.initial_storage_partition.handles.owner().disk_pool()
+    }
+}
+
 impl CapturedBody {
     /// Run body storage I/O and encoding away from the protocol LocalSet.
     /// Cancelling the waiter also aborts a job which has not started yet. An
@@ -93,11 +99,16 @@ impl CapturedBody {
         Self::from_bytes(bytes::Bytes::from_owner(body))
     }
 
+    #[cfg(test)]
     pub(crate) fn from_bytes_spooled(body: Vec<u8>) -> Self {
+        Self::from_bytes_spooled_in(body, Some(DiskPool::new(None).expect("test disk pool")))
+    }
+
+    pub(crate) fn from_bytes_spooled_in(body: Vec<u8>, pool: Option<DiskPool>) -> Self {
         if body.len() <= DEFAULT_MEMORY_LIMIT {
             return Self::from_bytes(body);
         }
-        let mut writer = CapturedBodyWriter::default();
+        let mut writer = CapturedBodyWriter::with_disk_pool(pool);
         if writer.append(&body).is_ok()
             && let Ok(captured) = writer.finish()
         {
@@ -231,19 +242,17 @@ impl Eq for CapturedBody {}
 #[derive(Debug)]
 pub(crate) struct CapturedBodyWriter(BodyDataWriter);
 
-impl Default for CapturedBodyWriter {
-    fn default() -> Self {
-        Self::new(DEFAULT_MEMORY_LIMIT)
-    }
-}
-
 impl CapturedBodyWriter {
+    pub(crate) fn with_disk_pool(pool: Option<DiskPool>) -> Self {
+        Self(BodyDataWriter::new(DEFAULT_MEMORY_LIMIT, pool))
+    }
+
     pub(crate) async fn append_async(&mut self, chunk: Vec<u8>) -> Result<Vec<u8>> {
         if !self.0.will_use_disk(chunk.len()) {
             self.append(&chunk)?;
             return Ok(chunk);
         }
-        let mut writer = std::mem::take(self);
+        let mut writer = std::mem::replace(self, Self::with_disk_pool(None));
         let (writer, chunk, result) = run_body_storage_work(move || {
             let result = writer.append(&chunk);
             Ok((writer, chunk, result))
@@ -258,7 +267,7 @@ impl CapturedBodyWriter {
         if !self.0.will_use_disk(0) {
             return self.finish_in_place();
         }
-        let mut writer = std::mem::take(self);
+        let mut writer = std::mem::replace(self, Self::with_disk_pool(None));
         let (writer, result) = run_body_storage_work(move || {
             let result = writer.finish_in_place();
             Ok((writer, result))
@@ -268,8 +277,12 @@ impl CapturedBodyWriter {
         result
     }
 
+    #[cfg(test)]
     pub(crate) fn new(memory_limit: usize) -> Self {
-        Self(BodyDataWriter::new(memory_limit, shared_body_disk_pool()))
+        Self(BodyDataWriter::new(
+            memory_limit,
+            Some(DiskPool::new(None).expect("test disk pool")),
+        ))
     }
 
     pub(crate) fn append(&mut self, bytes: &[u8]) -> Result<()> {

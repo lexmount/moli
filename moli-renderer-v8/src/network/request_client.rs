@@ -6,14 +6,15 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use moli_cookie_jar::{
-    BrowserCookieFacadeContext, SharedBrowserCookieStore, new_shared_browser_cookie_store,
-};
+#[cfg(any(test, feature = "test-support"))]
+use moli_cookie_jar::new_shared_browser_cookie_store;
+use moli_cookie_jar::{BrowserCookieFacadeContext, SharedBrowserCookieStore};
 use moli_disk_pool::DiskPool;
+#[cfg(any(test, feature = "test-support"))]
+use moli_fetch::FetchConfig;
 use moli_fetch::{
-    BrowserRequestMetadata, FetchCancelHandle, FetchConfig, LocalFilePolicy, NetworkFetchResult,
-    RawResponse, Request, RequestMode, Response, StreamingRawResponse,
-    validate_cors_response_chain,
+    BrowserRequestMetadata, FetchCancelHandle, LocalFilePolicy, NetworkFetchResult, RawResponse,
+    Request, RequestMode, Response, StreamingRawResponse, validate_cors_response_chain,
 };
 use moli_parkable_image::ParkableImageManager;
 use moli_url_policy::LocalFileNavigationAccess;
@@ -24,11 +25,13 @@ use crate::{
     types::SubresourceResourceType,
 };
 
+#[cfg(any(test, feature = "test-support"))]
+use super::backend::BrowserResourceRuntimeOwner;
 use super::{
     backend::{
-        BrowserResourceRuntime, BrowserResourceRuntimeDiagnostics, BrowserResourceRuntimeOwner,
-        BrowserResourceRuntimeOwnerRoot, RawSubresourceCacheWrite, ScriptTextCacheKey,
-        ScriptTextCacheLookup, SharedMemoryResourceCacheDiagnostics, SharedScriptTextLoad,
+        BrowserResourceRuntime, BrowserResourceRuntimeDiagnostics, BrowserResourceRuntimeOwnerRoot,
+        RawSubresourceCacheWrite, ScriptTextCacheKey, ScriptTextCacheLookup,
+        SharedMemoryResourceCacheDiagnostics, SharedScriptTextLoad,
         raw_subresource_memory_cache_expiry, raw_subresource_memory_cache_key,
         script_text_cache_key, script_text_request_is_memory_cacheable,
     },
@@ -68,6 +71,7 @@ pub struct ResourceRequestClientOwner {
 impl ResourceRequestClient {
     // Standalone clients must return their thread-affine lifetime owner; the
     // owner dereferences to this request-side handle for existing call sites.
+    #[cfg(any(test, feature = "test-support"))]
     #[allow(clippy::new_ret_no_self)]
     pub fn new(config: &FetchConfig) -> Result<ResourceRequestClientOwner> {
         Self::new_with_cookie_store(config, new_shared_browser_cookie_store())
@@ -114,11 +118,12 @@ impl ResourceRequestClient {
             .shares_state_with(&other.resource_runtime)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new_with_cookie_store(
         config: &FetchConfig,
         cookie_store: SharedBrowserCookieStore,
     ) -> Result<ResourceRequestClientOwner> {
-        let registration = BrowserResourceRuntimeOwner::new(config, cookie_store);
+        let registration = BrowserResourceRuntimeOwner::try_new(config, cookie_store)?;
         let (resource_runtime_owner, binding) = BrowserResourceRuntimeOwnerRoot::new(registration);
         let client = Self::from_browser_resource_runtime(binding.current());
         Ok(ResourceRequestClientOwner {

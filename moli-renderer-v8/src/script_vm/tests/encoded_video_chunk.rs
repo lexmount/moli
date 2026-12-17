@@ -96,6 +96,39 @@ fn encoded_audio_chunk_snapshots_and_clones_native_bytes() {
 }
 
 #[test]
+fn audio_data_copies_bounded_frame_windows_into_separate_float_planes() {
+    let mut vm = new_storage_html_test_vm("https://audio-data-plane-window.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const samples = new Int16Array([0, 10, -32768, -8192, -16384, -4096, 32767, 13]);
+            const audio = new AudioData({
+                format: 's16', numberOfChannels: 2, sampleRate: 8000, numberOfFrames: 4,
+                timestamp: -17, data: samples
+            });
+            const options = {planeIndex: 0, format: 'f32-planar', frameOffset: 1, frameCount: 2};
+            if (audio.allocationSize(options) !== 8) return 'allocation';
+            const data = new Float32Array(4).fill(7);
+            audio.copyTo(new DataView(data.buffer, 4, 8), options);
+            if (data.join() !== '7,-1,-0.5,7') return 'planar ' + data;
+            const bytes = new Uint8Array(7).fill(53);
+            try {
+                audio.copyTo(bytes, options);
+                return 'accepted short view';
+            } catch (error) {
+                if (!(error instanceof RangeError) || !bytes.every(n => n === 53)) return String(error);
+            }
+            const other = audio.clone();
+            audio.close();
+            other.copyTo(data.subarray(1, 3), {...options, planeIndex: 1});
+            if (data[1] !== -0.25 || data[2] !== -0.125) return 'other plane: ' + data;
+            other.close();
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn audio_data_native_clone_and_transfer_keep_samples() {
     let mut vm = new_storage_test_vm("https://audio-data-resource.test/");
     let observed = vm
@@ -117,4 +150,34 @@ fn audio_data_native_clone_and_transfer_keep_samples() {
         )
         .expect("native AudioData should serialize and transfer");
     assert_eq!(observed, "|-40|-40|19|51");
+}
+
+#[test]
+fn encoded_audio_chunk_transfers_a_subview_atomically_and_clones_shared_identity() {
+    let mut vm = new_storage_html_test_vm("https://encoded-audio-subviews.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const bytes = new Uint8Array([0, 7, 8, 9, 0]);
+            const make = transfer => new EncodedAudioChunk({
+                type: 'delta', timestamp: -42, duration: 123,
+                data: new DataView(bytes.buffer, 1, 3), transfer
+            });
+            try {
+                make([bytes.buffer, bytes.buffer]);
+                return 'duplicate transfer';
+            } catch (error) {
+                if (error.name !== 'DataCloneError' || bytes.byteLength !== 5) return 'transfer rollback';
+            }
+            const chunk = make([bytes.buffer]);
+            if (bytes.byteLength || chunk.byteLength !== 3) return 'ownership';
+            const [a, b] = structuredClone([chunk, chunk]);
+            if (a === chunk || a !== b || a.type !== 'delta' ||
+                a.timestamp !== -42 || a.duration !== 123) return 'clone';
+            const output = new Uint8Array(5).fill(12);
+            a.copyTo(new DataView(output.buffer, 1, 3));
+            if (output.join() !== '12,7,8,9,12') return 'view range';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
 }

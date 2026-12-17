@@ -50,10 +50,14 @@ pub use moli_renderer_v8::{
 pub use moli_renderer_v8::{RendererPageAccessError, RendererPageCommand, RendererPageReply};
 #[cfg(feature = "molio")]
 pub use moli_renderer_v8::{
-    RendererPageNavigationState, RendererViewportCursor, RendererViewportCursorKind,
-    RendererViewportEdit, RendererViewportEditAction, RendererViewportEditReply,
-    RendererViewportEditor, RendererViewportFrame, RendererViewportNavigation,
-    RendererViewportPointerInput, RendererViewportWheelInput, RendererViewportWheelPhase,
+    RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
+    RendererViewportClipboardReply, RendererViewportClipboardResult,
+    RendererViewportClipboardSource, RendererViewportContextMenu, RendererViewportCopyTarget,
+    RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
+    RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
+    RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
+    RendererViewportPinch, RendererViewportPointerInput, RendererViewportWheelInput,
+    RendererViewportWheelPhase,
 };
 
 /// ACE page tasks executed on the renderer owner thread.

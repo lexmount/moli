@@ -3,6 +3,7 @@ mod selection_drag;
 #[cfg(feature = "devtools")]
 pub(crate) use selection_drag::{
     NativeSelectionDragSnapshot, document_selection_drag_snapshot_at_point,
+    selection_contains_point,
 };
 
 use super::super::util::node_wrapper_from_handle;

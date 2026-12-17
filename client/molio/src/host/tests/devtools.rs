@@ -55,6 +55,31 @@ impl Client {
             .await?["result"]["value"]
             .clone())
     }
+
+    async fn reload_displayed_tab(
+        &mut self,
+        tab: &TabConnection,
+    ) -> Result<RendererDocumentLifecycleIdentity> {
+        let previous = tab
+            .viewport
+            .read(|frame| frame.document)
+            .context("missing displayed document")?;
+        let mut frames = tab.viewport.subscribe();
+        self.call("Page.reload", json!({})).await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some((document, true)) = tab
+                    .viewport
+                    .read(|frame| (frame.document, frame.pixels.is_some()))
+                    && document != previous
+                {
+                    return Ok(document);
+                }
+                frames.changed().await?;
+            }
+        })
+        .await?
+    }
 }
 
 fn endpoint(profile: &tempfile::TempDir) -> Result<(u16, String)> {
@@ -65,23 +90,134 @@ fn endpoint(profile: &tempfile::TempDir) -> Result<(u16, String)> {
     Ok((port.parse()?, format!("ws://127.0.0.1:{port}{path}")))
 }
 
-async fn wait_for_color(tab: &TabConnection, expected: [u8; 4]) -> Result<()> {
-    let mut frames = tab.viewport.subscribe();
-    // CSS (12, 10) at the 2x scale configured by show_tab.
-    let index = 4 * (20 * 80 + 24);
-    let sample = || {
-        tab.viewport
-            .read(|frame| frame.pixels.map(|pixels| pixels[index..index + 4].to_vec()))
-            .flatten()
-    };
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while sample().as_deref() != Some(&expected) {
-            frames.changed().await?;
-        }
-        Ok::<_, watch::error::RecvError>(())
-    })
-    .await
-    .with_context(|| format!("expected {expected:?}, saw {:?}", sample()))??;
+#[tokio::test]
+async fn native_touch_points_reach_the_first_script_and_survive_emulation() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_host(
+        Some(profile.path().to_owned()),
+        profile.path().join("Downloads"),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+        10,
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    navigate(
+        &tab,
+        r#"data:text/html,<title>Touch</title><style>html{background:red}</style>
+        <body><script>
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        window.initialTouch = [navigator.maxTouchPoints, child.navigator.maxTouchPoints,
+            'ontouchstart' in window, 'ontouchstart' in child.HTMLElement.prototype,
+            document.createEvent('TouchEvent') instanceof TouchEvent];
+        </script>"#,
+    )?;
+    show_tab(&mut tab, "Touch", 1, [0, 0, 255, 255]).await?;
+    let target = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client =
+        Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+    assert_eq!(
+        client.eval("window.initialTouch").await?,
+        json!([10, 10, true, true, true])
+    );
+
+    for (params, count) in [
+        (json!({"enabled":true, "maxTouchPoints":3}), 3),
+        (json!({"enabled":false}), 10),
+    ] {
+        client
+            .call("Emulation.setTouchEmulationEnabled", params)
+            .await?;
+        assert_eq!(client.eval("navigator.maxTouchPoints").await?, json!(count));
+        client.reload_displayed_tab(&tab).await?;
+        assert_eq!(
+            client.eval("window.initialTouch").await?,
+            json!([count, count, true, true, true])
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn devtools_reload_keeps_the_displayed_viewport_for_scripts_and_pointer_input() -> Result<()>
+{
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    navigate(
+        &tab,
+        r#"data:text/html,<title>Chart</title>
+        <style>html{background:red}body{margin:0}svg{display:block;width:50%;height:20px;margin-left:25%}</style>
+        <svg></svg><script>
+        window.initialSize = [innerWidth, innerHeight, devicePixelRatio];
+        const chart = document.querySelector('svg');
+        chart.onpointermove = event => {
+            const rect = chart.getBoundingClientRect();
+            window.fraction = (event.clientX - rect.left) / rect.width;
+            document.documentElement.style.background = 'blue';
+        };
+        </script>"#,
+    )?;
+    show_tab(&mut tab, "Chart", 1, [0, 0, 255, 255]).await?;
+    let target = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client =
+        Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+
+    let document = client.reload_displayed_tab(&tab).await?;
+    assert_eq!(client.eval("window.initialSize").await?, json!([40, 30, 2]));
+    tab.commands
+        .send(TabCommand::pointer(RendererViewportPointerInput {
+            document,
+            viewport_revision: 1,
+            event: "mousemove",
+            position: (20., 10.),
+            button: -1,
+            buttons: 0,
+            click_count: 0,
+            modifiers: 0,
+        }))?;
+    wait_for_color(&tab, [255, 0, 0, 255]).await?;
+    assert_eq!(client.eval("window.fraction").await?, json!(0.5));
+
+    // Explicit device emulation takes precedence until the frontend clears it.
+    client
+        .call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": 90, "height": 60, "deviceScaleFactor": 1, "mobile": false
+            }),
+        )
+        .await?;
+    client.reload_displayed_tab(&tab).await?;
+    assert_eq!(client.eval("window.initialSize").await?, json!([90, 60, 1]));
+    client
+        .call("Emulation.clearDeviceMetricsOverride", json!({}))
+        .await?;
+    assert_eq!(
+        client
+            .eval("[innerWidth, innerHeight, devicePixelRatio]")
+            .await?,
+        json!([40, 30, 2])
+    );
     Ok(())
 }
 
@@ -141,6 +277,33 @@ async fn page_frontend_inspects_the_displayed_document_and_releases_the_overlay(
     let details = client
         .call("DOM.describeNode", json!({"nodeId":node}))
         .await?;
+    // The menu must inspect the original hit, even if opening the tools
+    // resizes the page before the frontend attaches.
+    let press = RendererViewportPointerInput {
+        document,
+        viewport_revision: 1,
+        event: "mousedown",
+        position: (12., 10.),
+        button: 2,
+        buttons: 2,
+        click_count: 1,
+        modifiers: 0,
+    };
+    let (reply, menu) = oneshot::channel();
+    tab.commands.send(TabCommand::pointer(press))?;
+    tab.commands.send(TabCommand::Pointer {
+        input: RendererViewportPointerInput {
+            event: "mouseup",
+            buttons: 0,
+            ..press
+        },
+        context_menu: Some(reply),
+    })?;
+    let menu = tokio::time::timeout(Duration::from_secs(5), menu).await??;
+    assert_eq!(
+        json!(menu.target.backend_node_id),
+        details["node"]["backendNodeId"]
+    );
     let config = json!({"contentColor":{"r":0,"g":255,"b":0,"a":1}});
     let highlight = json!({"nodeId":node,"highlightConfig":config});
     client
@@ -166,7 +329,7 @@ async fn page_frontend_inspects_the_displayed_document_and_releases_the_overlay(
     let inspect = json!({"mode":"searchForNode","highlightConfig":config});
     let hover = || {
         tab.commands
-            .send(TabCommand::Pointer(RendererViewportPointerInput {
+            .send(TabCommand::pointer(RendererViewportPointerInput {
                 document,
                 viewport_revision: 1,
                 event: "mousemove",
@@ -226,6 +389,122 @@ async fn page_frontend_inspects_the_displayed_document_and_releases_the_overlay(
 }
 
 #[tokio::test]
+async fn devtools_evaluation_can_navigate_while_another_target_keeps_running() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    let source = host.open_tab()?;
+    let other = host.open_tab()?;
+    let mut clients = Vec::new();
+    for (tab, title) in [(&source, "Source"), (&other, "Other")] {
+        let url = format!("data:text/html,<title>{title}</title>");
+        navigate(tab, &url)?;
+        wait_for_navigation(tab, &url, title).await?;
+        let target = tab
+            .state
+            .borrow()
+            .target_id
+            .clone()
+            .context("missing target")?;
+        let mut client =
+            Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+        client.call("Runtime.enable", json!({})).await?;
+        clients.push(client);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/from-cdp", listener.local_addr()?);
+    let expression = format!("location.assign('{url}'); 42");
+    // Runtime.evaluate acknowledges the script separately from navigation.
+    let (value, socket) = tokio::try_join!(
+        clients[0].eval(&expression),
+        accept_navigation(&listener, "/from-cdp")
+    )?;
+    assert_eq!(value, 42);
+    assert_eq!(clients[1].eval("document.title").await?, "Other");
+    finish_navigation(socket, &source, &url).await?;
+    assert_eq!(clients[0].eval("document.title").await?, "Loaded");
+    Ok(())
+}
+
+#[tokio::test]
+async fn service_worker_can_serve_native_reload_and_first_navigation_after_restart() -> Result<()> {
+    use axum::{Router, response::Html, routing::get};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/", listener.local_addr()?);
+    let app = Router::new()
+        .route("/", get(async || Html(r#"<script>
+            history.replaceState({}, '', location.href);
+            navigator.serviceWorker.register('/sw.js')
+                .then(() => navigator.serviceWorker.ready)
+                .then(() => document.title = 'Ready');
+        </script>"#)))
+        .route("/sw.js", get(async || (
+            [("Content-Type", "text/javascript")],
+            r#"self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+            self.addEventListener('fetch', event => {
+                if (event.request.mode === 'navigate') {
+                    event.respondWith(new Response('<title>Controlled</title>',
+                        {headers: {'Content-Type': 'text/html'}}));
+                }
+            });"#,
+        )));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    navigate(&tab, &url)?;
+    let before = wait_for_navigation(&tab, &url, "Ready").await?;
+    let id = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client = Client::connect(&format!("ws://127.0.0.1:{port}/devtools/page/{id}")).await?;
+    let history = client.call("Page.getNavigationHistory", json!({})).await?;
+    let entries = history["entries"].as_array().context("history entries")?;
+    assert_eq!(entries.len(), client.eval("history.length").await?);
+    assert_eq!(entries.last().unwrap()["url"], url);
+
+    tab.commands.send(TabCommand::Navigate(None))?;
+    let after = wait_for_navigation(&tab, &url, "Controlled").await?;
+    assert_ne!(before, after);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tab.state.wait_for(|state| !state.loading),
+    )
+    .await??;
+    assert_eq!(client.eval("document.title").await?, "Controlled");
+    let reloaded = client.call("Page.getNavigationHistory", json!({})).await?;
+    assert_eq!(reloaded["currentIndex"], history["currentIndex"]);
+    assert_eq!(reloaded["entries"].as_array().unwrap().len(), entries.len());
+    client.socket.close(None).await?;
+    drop(tab);
+    host.shutdown();
+
+    let (reopened, _events) = BrowserHost::start(Some(profile.path().to_owned()), None, None)?;
+    let tab = reopened.open_tab()?;
+    navigate(&tab, &url)?;
+    wait_for_navigation(&tab, &url, "Controlled").await?;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn native_navigation_preserves_the_page_session_and_rebinds_its_inspector() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let (host, _events) = BrowserHost::start_with_debugging(
@@ -265,6 +544,10 @@ async fn native_navigation_preserves_the_page_session_and_rebinds_its_inspector(
     assert_eq!(frame["id"], id);
     assert_ne!(frame["loaderId"], before["frameTree"]["frame"]["loaderId"]);
     assert_eq!(client.eval("document.title").await?, "After");
+    let history = client.call("Page.getNavigationHistory", json!({})).await?;
+    let index = history["currentIndex"].as_u64().context("history index")? as usize;
+    assert_eq!(history["entries"][index - 1]["title"], "Before");
+    assert_eq!(history["entries"][index]["title"], "After");
     assert!(
         client
             .events

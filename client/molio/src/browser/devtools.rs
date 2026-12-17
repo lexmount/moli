@@ -4,7 +4,7 @@ use gpui::{
 };
 
 use super::{BrowserWindow, TabId};
-use crate::devtools::{Action, DockSide, Event, PageBounds, Pane};
+use crate::devtools::{Action, DockSide, Event, PageBounds, Pane, UNDOCKED_SIZE};
 
 pub(super) struct Tools {
     pane: Entity<Pane>,
@@ -39,7 +39,7 @@ impl Tools {
             return Ok(());
         }
         let pane = self.pane.clone();
-        let bounds = Bounds::centered(None, size(px(920.), px(660.)), cx);
+        let bounds = Bounds::centered(None, UNDOCKED_SIZE, cx);
         self.detached = Some(cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -95,10 +95,14 @@ impl BrowserWindow {
         let Some(tab) = self.current() else { return };
         let id = tab.id;
         if let Some(tools) = &tab.tools {
+            if matches!(action, Action::InspectNode(_))
+                && let Some(focus) = tools.docked_focus(cx)
+            {
+                focus.focus(window, cx);
+            }
             match action {
                 Action::Toggle => self.close_tools(id, window, cx),
-                Action::InspectElement => tools.pane.read(cx).shortcut(Action::InspectElement),
-                Action::ToggleDock => tools.pane.read(cx).shortcut(Action::ToggleDock),
+                _ => tools.pane.read(cx).shortcut(action),
             }
             return;
         }
@@ -113,17 +117,22 @@ impl BrowserWindow {
         else {
             return;
         };
-        let (connection, frontend) = match self.host.open_devtools(target, self.devtools_side) {
-            Ok(pair) => pair,
-            Err(error) => {
-                eprintln!("Could not open Developer Tools: {error:#}");
-                return;
-            }
-        };
+        let (connection, frontend) =
+            match self
+                .host
+                .open_devtools(target, self.devtools_side, window.appearance())
+            {
+                Ok(pair) => pair,
+                Err(error) => {
+                    eprintln!("Could not open Developer Tools: {error:#}");
+                    return;
+                }
+            };
         let pane = cx.new(|cx| Pane::new(connection, frontend, window, cx));
-        if action == Action::InspectElement {
+        if matches!(action, Action::InspectElement | Action::InspectNode(_)) {
             pane.read(cx).shortcut(action);
-        } else if self.devtools_side != DockSide::Undocked {
+        }
+        if action != Action::InspectElement && self.devtools_side != DockSide::Undocked {
             pane.read(cx).focus.clone().focus(window, cx);
         }
         self.attach_tools(pane, window, cx);
@@ -178,7 +187,7 @@ impl BrowserWindow {
                         if let Ok(url) = url::Url::parse(url)
                             && matches!(url.scheme(), "http" | "https")
                         {
-                            browser.add_tab(Some(url.into()), window, cx);
+                            browser.add_tab(Some(url), window, cx);
                         }
                     }
                 }

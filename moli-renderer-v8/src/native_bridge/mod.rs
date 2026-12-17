@@ -9,6 +9,10 @@ pub(crate) use context_host::{SvgUseLoad, WindowTaskLedger};
 mod current_input;
 #[cfg(feature = "devtools")]
 pub use context_host::RendererScreencastPaintSession;
+#[cfg(feature = "devtools")]
+pub(crate) use context_host::{
+    BoundaryOrigin, BoundaryTransition, HoverSample, MouseReleaseFollowUp, PublishedFrameGeometry,
+};
 pub(crate) use context_host::{
     CanvasImageSize, ChildDocumentFetch, CssImagePaintSnapshot, LayoutPublicationRequest,
     PageScriptHost, PageScriptHostTaskCapabilities, PendingScrollObservableEffects,
@@ -17,8 +21,6 @@ pub(crate) use context_host::{
     WindowDocumentTaskTarget, caller_can_access_window,
     contexts_can_script_access as window_contexts_allow_access, inspector_window_context_id,
 };
-#[cfg(feature = "devtools")]
-pub(crate) use context_host::{MouseReleaseFollowUp, PublishedFrameGeometry};
 #[cfg(feature = "devtools")]
 pub(crate) use current_input::CurrentInputEventScope;
 pub(crate) use current_input::{
@@ -44,6 +46,7 @@ use super::{
 };
 
 use bindings::NativeBridgeBindings;
+pub(crate) use document::DOCUMENT_FONTS_SLOT;
 pub(crate) use history_queue::{
     NavigationAttemptId, PendingHistoryTraversal, PendingHistoryTraversalAction,
     PendingNavigationApiTaskAction, PendingNavigationFinishedResult, PendingNavigationResult,

@@ -1022,13 +1022,18 @@ pub(crate) struct ServiceWorkerAutoAttachRelatedOwnerSession {
 /// Drop implementation returned, which reverses that order.
 struct StandaloneNavigationEngineSlot {
     engine: OnceCell<NavigationEngine>,
+    initial_partition: Arc<StoragePartitionState>,
     runtime_config: NavigationRuntimeConfig,
     renderer_publication_sender: Option<moli_core::RendererOutputTransportSender>,
 }
 
 impl StandaloneNavigationEngineSlot {
-    fn deferred(runtime_config: NavigationRuntimeConfig) -> Self {
+    fn deferred(
+        runtime_config: NavigationRuntimeConfig,
+        initial_partition: Arc<StoragePartitionState>,
+    ) -> Self {
         Self {
+            initial_partition,
             engine: OnceCell::new(),
             runtime_config,
             renderer_publication_sender: None,
@@ -1087,9 +1092,17 @@ impl StandaloneNavigationEngineSlot {
         self.engine.take()
     }
 
+    fn new_engine(&self) -> NavigationEngine {
+        let partition = self
+            .initial_partition
+            .new_ephemeral_partition()
+            .expect("initialize temporary navigation storage partition");
+        NavigationEngine::new_with_owned_partition(self.runtime_config(), partition)
+    }
+
     fn ensure(&self) -> &NavigationEngine {
         self.engine.get_or_init(|| {
-            let engine = NavigationEngine::new_with_runtime_config(self.runtime_config.clone());
+            let engine = self.new_engine();
             if let Some(sender) = self.renderer_publication_sender.as_ref() {
                 engine.set_renderer_output_transport_sender(sender.clone());
             }
@@ -1430,6 +1443,7 @@ impl CdpConnection {
             .collect();
         let standalone_navigation_engine = StandaloneNavigationEngineSlot::deferred(
             navigation_runtime_config.with_document_start_scripts(Vec::new()),
+            Arc::clone(initial_storage_partition.handles.owner()),
         );
         let fetch_config = standalone_navigation_engine.fetch_config();
         let browser_user_agent = fetch_config.user_agent().to_owned();
@@ -3140,9 +3154,7 @@ impl CdpConnection {
             };
         }
 
-        let replacement = NavigationEngine::new_with_runtime_config(
-            self.standalone_navigation_engine.runtime_config(),
-        );
+        let replacement = self.standalone_navigation_engine.new_engine();
         self.replace_standalone_navigation_engine(replacement);
         IdleNavigationEngineReleaseResult {
             reset: true,
@@ -3216,6 +3228,7 @@ impl CdpConnection {
         let fetch = self.standalone_navigation_engine.fetch_config();
         let mut browser_context = BrowserContext::new_ephemeral(
             id,
+            self.initial_storage_partition.handles.owner(),
             fetch.clone(),
             self.standalone_navigation_engine
                 .runtime_config()

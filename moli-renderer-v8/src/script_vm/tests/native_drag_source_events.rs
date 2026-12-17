@@ -67,6 +67,39 @@ fn events(vm: &mut ScriptVm) -> serde_json::Value {
 }
 
 #[test]
+fn chorded_drag_requires_the_primary_press_to_survive_reinsertion() {
+    for (reinsert, expect_drag) in [
+        (None, true),
+        (Some("source"), false),
+        (Some("target"), true),
+    ] {
+        let mut vm = source_drag_vm(false);
+        // Hold the middle button on a different node before pressing the primary button.
+        vm.dispatch_mouse_event_at_point(20.0, 120.0, "mousedown", 1, Some(4), 0.0, 0.0)
+            .unwrap();
+        vm.dispatch_mouse_event_at_point(20.0, 20.0, "mousedown", 0, Some(5), 0.0, 0.0)
+            .unwrap();
+        if let Some(id) = reinsert {
+            vm.eval(&format!(
+                "const node = document.getElementById('{id}'); node.remove(); document.body.appendChild(node)"
+            ))
+            .unwrap();
+            vm.publish_layout_for_test().unwrap();
+        }
+        vm.dispatch_mouse_event_at_point(30.0, 20.0, "mousemove", -1, Some(5), 0.0, 0.0)
+            .unwrap();
+
+        let log = events(&mut vm);
+        let started = log
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event[0] == "dragstart");
+        assert_eq!(started, expect_drag, "reinserted {reinsert:?}: {log}");
+    }
+}
+
+#[test]
 fn native_drag_samples_payload_only_for_accepted_interception_before_pointercancel() {
     fn read_count(
         scope: &mut v8::PinScope<'_, '_>,

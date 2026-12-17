@@ -134,6 +134,40 @@ async fn automation_command_preserves_target_create_typed_sidecar() {
 }
 
 #[tokio::test]
+async fn classic_close_reports_no_such_target_when_the_page_is_already_closing() {
+    let mut ctx = crate::testing::TestContext::new();
+    let mut browser = BrowserContext::new("BID-closing".to_owned());
+    browser.set_active_target_id("TID-closing");
+    browser.attach_active_session("SID-closing");
+    ctx.with_fixture(|conn| {
+        conn.install_browser_context_fixture_for_test(browser);
+        conn.mark_page_target_closing(&CommandOwnerScope::for_session("SID-closing"));
+        assert!(conn.page_target_is_closing("TID-closing"));
+    });
+
+    let target_id = DevToolsTargetId::from("TID-closing");
+    let (result, scheduler_events, protocol_events) = ctx
+        .execute_owned_automation_command_for_test(AutomationCommand::CloseTarget(
+            DevToolsCloseTargetCommand {
+                context: AutomationContext {
+                    protocol: FrontendProtocol::WebDriverClassic,
+                    session_id: Some(DevToolsSessionId::from("classic-session-1")),
+                    target_id: Some(target_id.clone()),
+                    browser_context_id: None,
+                },
+                target_id,
+            },
+        ))
+        .await
+        .into_parts_with_protocol_events();
+
+    let error = result.expect_err("the page is already closing");
+    assert_eq!(error.kind, DevToolsErrorKind::NoSuchTarget);
+    assert!(scheduler_events.is_empty());
+    assert!(protocol_events.is_empty());
+}
+
+#[tokio::test]
 async fn automation_command_preserves_target_close_detached_typed_sidecar() {
     let mut ctx = crate::testing::TestContext::from_conn(CdpConnection::new());
     let mut browser_context = BrowserContext::new("BID-close-sidecar".to_owned());

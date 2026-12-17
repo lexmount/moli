@@ -145,6 +145,14 @@ impl DocumentLayout {
         )));
     }
 
+    #[cfg(test)]
+    pub(crate) fn measured_image_changes(&self) -> &moli_layout::ImageBoxChanges<DomHandle> {
+        self.pending_measurement()
+            .expect("pending numeric layout")
+            .measured
+            .image_box_changes()
+    }
+
     pub(crate) fn has_pending_measurement(&self) -> bool {
         self.pending_measurement().is_some()
     }

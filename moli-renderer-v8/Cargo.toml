@@ -6,7 +6,7 @@ edition = "2024"
 
 [features]
 default = ["devtools"]
-devtools = ["moli-command-types/devtools", "dep:moli-protocol-cdp"]
+devtools = ["moli-command-types/devtools", "dep:moli-protocol-cdp", "dep:unicode-segmentation"]
 media-ext = ["dep:moli-video", "moli-video?/media-ext", "moli-webapi/media-ext"]
 # Desktop viewport streaming and native editing use the existing input dispatch.
 molio = ["devtools", "moli-webapi/molio"]
@@ -21,7 +21,7 @@ test-support = ["moli-sqlite/test-support"]
 wpt-extensions = []
 
 [target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))'.dependencies]
-moli-video = { path = "../moli-video", optional = true }
+moli-video = { path = "../multi-media/moli-video", optional = true }
 
 [dependencies]
 moli-command-types = { path = "../moli-types/moli-command-types", default-features = false }
@@ -30,7 +30,7 @@ moli-fetch-types = { path = "../moli-types/moli-fetch-types" }
 anyhow = "1.0.100"
 thiserror = "2.0.17"
 app_units = "0.7.8"
-base64 = "0.22"
+base64 = "0.23.1"
 bytes = "1"
 crossbeam-channel = "0.5.15"
 cssparser = "0.38"
@@ -57,7 +57,7 @@ moli-dom = { path = "../moli-dom" }
 moli-disk-pool = { path = "../moli-disk-pool" }
 moli-parser = { path = "../moli-parser" }
 moli-page-types = { path = "../moli-types/moli-page-types" }
-moli-parkable-image = { path = "../moli-parkable-image" }
+moli-parkable-image = { path = "../multi-media/moli-parkable-image" }
 moli-protocol-cdp = { path = "../moli-protocol-cdp", optional = true }
 moli-protocol-cdp-defs = { path = "../moli-protocol-cdp-defs" }
 moli-selector = { path = "../moli-selector" }
@@ -65,6 +65,7 @@ moli-shared-worker = { path = "../moli-shared-worker" }
 moli-storage-service = { path = "../moli-storage-service" }
 moli-cookie-jar = { path = "../moli-cookie-jar" }
 moli-canvas = { path = "../moli-canvas" }
+moli-base64 = { path = "../moli-base64" }
 moli-encoding = { path = "../moli-encoding" }
 moli-encoding-detector = { path = "../moli-encoding-detector" }
 moli-fetch = { path = "../moli-fetch" }
@@ -72,7 +73,7 @@ moli-file-api = { path = "../moli-file-api" }
 moli-geometry = { path = "../moli-geometry" }
 moli-http-cache = { path = "../moli-http-cache" }
 moli-html2md = { path = "../moli-html2md" }
-moli-image = { path = "../moli-image" }
+moli-image = { path = "../multi-media/moli-image" }
 moli-import-map = { path = "../moli-import-map" }
 moli-indexeddb = { path = "../moli-indexeddb" }
 moli-local-executor = { path = "../moli-local-executor" }
@@ -119,13 +120,13 @@ httpdate = "1.0.3"
 html5ever = "0.40"
 hashlink = "0.12.2"
 indexmap = "2.14.2"
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 fastrand = "2.3.0"
 markup5ever = "0.40"
 serde = { version = "1.0.228", features = ["derive"] }
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde_json = { version = "1.0.145", features = ["raw_value"] }
-serde_v8 = "=0.320.0"
+serde_v8 = "=0.323.0"
 slotmap = "1.1.1"
 smallvec = "1.15.1"
 strum = { version = "0.28.0", features = ["derive"] }
@@ -134,6 +135,7 @@ strum = { version = "0.28.0", features = ["derive"] }
 # I/O drivers and leak an eventpoll/eventfd pair per closed target on Linux.
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.41"
+unicode-segmentation = { version = "1.13.2", optional = true }
 url = "2.5.7"
 urlpattern = { git = "https://github.com/lexmount/rust-urlpattern", rev = "0cb2793ad3e6bc809fb3a2ff16075d6393dca056" }
 idna = "1.0"
@@ -148,12 +150,12 @@ wasm_dep_analyzer = { git = "https://github.com/ldm0/wasm_dep_analyzer", branch 
 # rusty_v8 publishes pointer-compressed archives for these targets. Those
 # archives also provide the process-wide PartitionAlloc allocator shim.
 [target.'cfg(any(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"), all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64"))))'.dependencies]
-v8 = { version = "152.2.0", features = ["v8_enable_pointer_compression"] }
+v8 = { workspace = true, features = ["v8_enable_pointer_compression"] }
 
 # Keep the upstream V8 configuration on targets without an official
 # pointer-compressed archive.
 [target.'cfg(not(any(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"), all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")))))'.dependencies]
-v8 = "152.2.0"
+v8.workspace = true
 
 [dev-dependencies]
 moli-indexeddb = { path = "../moli-indexeddb", features = ["test-support"] }

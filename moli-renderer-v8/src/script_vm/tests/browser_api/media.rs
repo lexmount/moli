@@ -5,7 +5,7 @@ async fn media_cue_state_and_list_updates_ignore_author_getters() {
     use base64::Engine;
 
     let mp4 = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../../moli-video/tests/fixtures/primary-colors.mp4"
+        "../../../../../multi-media/moli-video/tests/fixtures/primary-colors.mp4"
     ));
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -77,6 +77,37 @@ async fn media_cue_state_and_list_updates_ignore_author_getters() {
         .expect("cue operations must use native state"),
         "true"
     );
+}
+
+#[test]
+fn borrowed_track_apis_create_objects_in_the_receiver_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-track-apis-create-objects-in-the-receiver-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const video = owner.document.createElement('video');
+            const element = owner.document.createElement('track');
+            const mediaProto = caller.HTMLMediaElement.prototype;
+            const list = Object.getOwnPropertyDescriptor(mediaProto, 'textTracks').get.call(video);
+            if (!(list instanceof owner.TextTrackList) || list !== video.textTracks) return false;
+            const track = Object.getOwnPropertyDescriptor(caller.HTMLTrackElement.prototype, 'track').get.call(element);
+            if (!(track instanceof owner.TextTrack) || track !== element.track) return false;
+            const manual = mediaProto.addTextTrack.call(video, 'subtitles', 'manual', 'en');
+            if (!(manual instanceof owner.TextTrack) || list[0] !== manual) return false;
+            try {
+              mediaProto.addTextTrack.call(video, 'invalid');
+              return false;
+            } catch (error) {
+              if (!(error instanceof caller.TypeError)) return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]
@@ -172,7 +203,7 @@ async fn media_report_only_csp_reports_without_blocking_load() {
     use base64::Engine as _;
 
     let mp4 = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../../moli-video/tests/fixtures/primary-colors.mp4"
+        "../../../../../multi-media/moli-video/tests/fixtures/primary-colors.mp4"
     ));
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -331,7 +362,7 @@ async fn media_source_appends_h264_and_paints_the_seeked_frame() {
     use std::time::Duration;
 
     let mp4 = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../../moli-video/tests/fixtures/primary-colors-fragmented.mp4"
+        "../../../../../multi-media/moli-video/tests/fixtures/primary-colors-fragmented.mp4"
     ));
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -447,15 +478,18 @@ async fn media_source_buffers_h264_and_aac() {
 
     let encode = |bytes| base64::engine::general_purpose::STANDARD.encode(bytes);
     let audio = encode(
-        include_bytes!("../../../../../moli-video/tests/fixtures/aac-fragmented.mp4").as_slice(),
+        include_bytes!("../../../../../multi-media/moli-video/tests/fixtures/aac-fragmented.mp4")
+            .as_slice(),
     );
     let video = encode(
-        include_bytes!("../../../../../moli-video/tests/fixtures/primary-colors-fragmented.mp4")
-            .as_slice(),
+        include_bytes!(
+            "../../../../../multi-media/moli-video/tests/fixtures/primary-colors-fragmented.mp4"
+        )
+        .as_slice(),
     );
     let muxed = encode(
         include_bytes!(
-            "../../../../../moli-video/tests/fixtures/primary-colors-aac-fragmented.mp4"
+            "../../../../../multi-media/moli-video/tests/fixtures/primary-colors-aac-fragmented.mp4"
         )
         .as_slice(),
     );
@@ -1142,7 +1176,7 @@ async fn media_current_time_before_metadata_is_a_default_start_position() {
         .unwrap();
     assert_eq!(initial, "[[-2,false],1,false,0]");
     let audio = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../../moli-video/tests/fixtures/aac-fragmented.mp4"
+        "../../../../../multi-media/moli-video/tests/fixtures/aac-fragmented.mp4"
     ));
     vm.eval(&format!("media.src = 'data:audio/mp4;base64,{audio}'"))
         .unwrap();
@@ -1269,7 +1303,7 @@ async fn media_play_preserves_the_default_start_position_for_deferred_loads() {
     use base64::Engine;
 
     let audio = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../../moli-video/tests/fixtures/aac-fragmented.mp4"
+        "../../../../../multi-media/moli-video/tests/fixtures/aac-fragmented.mp4"
     ));
     for (attribute, value, after_play) in [
         ("preload", "none", "media.load();"),
@@ -1470,6 +1504,34 @@ async fn slotted_media_state_invalidates_shadow_stylesheet_source() {
         .expect("slotted media-state result should evaluate");
 
     assert_eq!(after, "false,rgb(255, 0, 0)");
+}
+
+#[test]
+fn manual_text_tracks_ignore_inherited_array_setters() {
+    let mut vm =
+        new_storage_html_test_vm("https://manual-text-tracks-ignore-inherited-array-setters.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const video = document.createElement('video');
+          const first = video.addTextTrack('metadata', 'first');
+          const list = video.textTracks;
+          let calls = 0, second;
+          Object.defineProperty(Array.prototype, '1', {
+            configurable: true,
+            set() { calls++; }
+          });
+          try { second = video.addTextTrack('captions', 'second'); }
+          finally { delete Array.prototype[1]; }
+          const third = video.addTextTrack('subtitles', 'third');
+          return calls === 0 && list === video.textTracks && list.length === 3 &&
+              list[0] === first && list[1] === second && list[2] === third;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]
@@ -1754,6 +1816,32 @@ fn html_track_element_constants_are_declared_on_constructor_and_prototype() {
         result,
         r#"{"constructor":["NONE:0:true:true:false:false","LOADING:1:true:true:false:false","LOADED:2:true:true:false:false","ERROR:3:true:true:false:false"],"prototype":["NONE:0:true:true:false:false","LOADING:1:true:true:false:false","LOADED:2:true:true:false:false","ERROR:3:true:true:false:false"],"instanceOwn":[],"keysContainConstants":true,"readyStateMatchesNone":true}"#
     );
+}
+
+#[test]
+fn text_track_metadata_follows_unqualified_owner_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://text-track-owner-attributes.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const element = document.createElement('track');
+          for (const [name, value] of Object.entries({kind: 'metadata', label: 'other', srclang: 'ru', id: 'foreign'})) {
+            element.setAttributeNS('urn:other', name, value);
+          }
+          const track = element.track;
+          const read = () => [track.kind, track.label, track.language, track.id].join('|');
+          if (read() !== 'subtitles|||') return false;
+          for (const [name, value] of Object.entries({kind: 'captions', label: 'English', srclang: 'en', id: 'english'})) {
+            element.setAttributeNS(null, name, value);
+          }
+          if (read() !== 'captions|English|en|english') return false;
+          element.removeAttributeNS(null, 'kind');
+          return element.track === track && read() === 'subtitles|English|en|english';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]
@@ -4310,4 +4398,84 @@ fn media_source_selection_ignores_namespaced_src_attributes() {
         )
         .unwrap();
     assert_eq!(result, "[0,1,0,1]");
+}
+
+#[test]
+fn media_loading_and_dimensions_only_reflect_local_attributes() {
+    let mut vm = new_storage_html_test_vm(
+        "https://media-loading-and-dimensions-only-reflect-local-attributes.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const ns = 'urn:other';
+          for (const tag of ['audio', 'video']) {
+            const media = document.createElement(tag);
+            const fields = [['loading', 'lazy', 'eager', 'lazy']];
+            if (tag === 'video') fields.push(['width', '320', 0, 160], ['height', '240', 0, 120]);
+            for (const [field, foreign, initial, local] of fields) {
+              media.setAttributeNS(ns, field, foreign);
+              if (media[field] !== initial) return false;
+              media[field] = local;
+              if (media[field] !== local || media.getAttributeNS(null, field) !== String(local)) return false;
+              media.removeAttributeNS(null, field);
+              if (media[field] !== initial || media.getAttributeNS(ns, field) !== foreign) return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+/// Chrome without capture devices: the promise method rejects with a
+/// "NotFoundError" DOMException when audio or video is requested and with a
+/// TypeError when neither is; the legacy callback methods exist, require
+/// both callbacks and hand the same error to the error callback.
+#[test]
+fn get_user_media_rejects_like_chrome_without_capture_devices() {
+    let mut vm = new_storage_test_vm("https://example.com/");
+    vm.exec(
+        r#"
+        (() => {
+          const outcome = (promise) => promise.then(
+            () => "resolved",
+            (error) => `${error instanceof DOMException ? "DOMException" : error.constructor.name}:${error.name}`
+          );
+          const legacy = (method) => new Promise((resolve) => {
+            navigator[method]({ video: true }, () => resolve("success"),
+              (error) => resolve(`${error instanceof DOMException}:${error.name}`));
+          });
+          let missingCallbacks;
+          try {
+            navigator.getUserMedia({ audio: true });
+          } catch (error) {
+            missingCallbacks = error.name;
+          }
+          return Promise.all([
+            outcome(navigator.mediaDevices.getUserMedia({ audio: true })),
+            outcome(navigator.mediaDevices.getUserMedia({ video: {} })),
+            outcome(navigator.mediaDevices.getUserMedia({})),
+            outcome(navigator.mediaDevices.getUserMedia()),
+            legacy("getUserMedia"),
+            legacy("webkitGetUserMedia"),
+          ]).then((outcomes) => {
+            globalThis.__gumProbe = JSON.stringify({
+              outcomes,
+              missingCallbacks,
+              lengths: [navigator.getUserMedia.length, navigator.webkitGetUserMedia.length],
+              own: Object.prototype.hasOwnProperty.call(navigator, "getUserMedia"),
+            });
+          });
+        })()
+        "#,
+        None,
+    )
+    .expect("getUserMedia probe should schedule");
+    let result = vm
+        .eval("String(globalThis.__gumProbe)")
+        .expect("getUserMedia probe should evaluate");
+    assert_eq!(
+        result,
+        r#"{"outcomes":["DOMException:NotFoundError","DOMException:NotFoundError","TypeError:TypeError","TypeError:TypeError","true:NotFoundError","true:NotFoundError"],"missingCallbacks":"TypeError","lengths":[3,3],"own":false}"#
+    );
 }

@@ -11,7 +11,6 @@ use crate::automation::{
     DevToolsSetJavaScriptDialogPromptTextCommand, DevToolsTargetInfo, DevToolsTargetKind,
     FrontendProtocol, UserPromptClosedEvent,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use chromiumoxide_cdp::cdp::browser_protocol::page::{
     EnableParams as EnablePageParams, HandleJavaScriptDialogParams, PrintToPdfParams,
     PrintToPdfTransferMode, SetBypassCspParams, SetDocumentContentParams,
@@ -1168,7 +1167,7 @@ impl CdpConnection {
         PageScreencastCaptureCompletion::Frame {
             event: BackgroundProtocolEvent::page_screencast_frame(
                 session_id_ref,
-                BASE64_STANDARD.encode(&frame.image.bytes),
+                moli_base64::encode(&frame.image.bytes),
                 metadata,
                 generation,
             ),

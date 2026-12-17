@@ -139,12 +139,11 @@ pub(crate) fn v8_string_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: &[String],
 ) -> v8::Local<'s, v8::Array> {
-    let array = v8::Array::new(scope, values.len() as i32);
-    for (index, value) in values.iter().enumerate() {
-        if let Some(value) = v8_string(scope, value) {
-            let _ = array.set_index(scope, index as u32, value.into());
-        }
-    }
+    let elements: Vec<_> = values
+        .iter()
+        .map(|name| v8_dynamic_string_value(scope, name))
+        .collect();
+    let array = v8::Array::new_with_elements(scope, &elements);
     let _ = array.set_integrity_level(scope, v8::IntegrityLevel::Frozen);
     array
 }

@@ -8,6 +8,7 @@ use moli_v8_util::{
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
 use moli_webidl as webidl;
 
+const SVG_MATRIX_OWNER_TRANSFORM_SLOT: &str = "__moliSvgMatrixOwnerTransform";
 const SVG_MATRIX_A_SLOT: &str = "__moliSvgMatrixA";
 const SVG_MATRIX_B_SLOT: &str = "__moliSvgMatrixB";
 const SVG_MATRIX_C_SLOT: &str = "__moliSvgMatrixC";
@@ -277,6 +278,34 @@ pub fn build_svg_matrix<'s>(
     .expect("SVGMatrix declaration should bind")
 }
 
+#[derive(Clone, Copy)]
+pub struct SvgMatrixOwnerHooks {
+    pub can_write: for<'s> fn(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Object>) -> bool,
+    pub commit_write:
+        for<'s> fn(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Object>, SvgMatrixComponents),
+}
+
+pub fn bind_svg_matrix_owner<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    matrix: v8::Local<'s, v8::Object>,
+    owner: v8::Local<'s, v8::Object>,
+    hooks: SvgMatrixOwnerHooks,
+) {
+    if scope.get_slot::<SvgMatrixOwnerHooks>().is_none() {
+        scope.set_slot(hooks);
+    }
+    set_private_value(scope, matrix, SVG_MATRIX_OWNER_TRANSFORM_SLOT, owner.into());
+}
+
+fn svg_matrix_owner<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    matrix: v8::Local<'s, v8::Object>,
+) -> Option<(v8::Local<'s, v8::Object>, SvgMatrixOwnerHooks)> {
+    let owner = get_private_value(scope, matrix, SVG_MATRIX_OWNER_TRANSFORM_SLOT)?;
+    let owner = v8::Local::<v8::Object>::try_from(owner).ok()?;
+    Some((owner, *scope.get_slot::<SvgMatrixOwnerHooks>()?))
+}
+
 pub fn set_svg_matrix_components<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     matrix: v8::Local<'s, v8::Object>,
@@ -405,7 +434,17 @@ fn svg_matrix_setter<'s>(
             return;
         }
     };
+    let owner = svg_matrix_owner(scope, object);
+    if let Some((owner, hooks)) = owner
+        && !(hooks.can_write)(scope, owner)
+    {
+        return;
+    }
     set_private_value(scope, object, slot, v8::Number::new(scope, value).into());
+    if let Some((owner, hooks)) = owner {
+        let components = svg_matrix_components(scope, object);
+        (hooks.commit_write)(scope, owner, components);
+    }
 }
 
 fn svg_matrix_multiply_callback<'s>(

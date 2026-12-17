@@ -110,7 +110,9 @@ pub(super) fn install_active_stylesheet(
                 )?;
             Some(ActiveWebFontResource::new(
                 rule.rule,
-                resource.with_registration_slot(slot),
+                resource
+                    .with_registration_slot(slot)
+                    .with_stylesheet_url(rule.stylesheet_url),
             ))
         })
         .collect::<Vec<_>>();
@@ -145,6 +147,10 @@ pub(crate) struct NativeStylesheetFontFaceRuleProjection {
     /// context that owns this rule. Imported rules therefore retain the base
     /// URL of their imported stylesheet rather than inheriting the root base.
     pub(crate) sources: Vec<moli_css_parse::CssFontSource>,
+    /// URL of the stylesheet whose text holds the rule: the `@import` URL for
+    /// imported rules, else the root sheet's URL data. Chromium sends it as
+    /// the font request's Referer (inline sheets: equal to the document base).
+    pub(crate) stylesheet_url: url::Url,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -164,7 +170,12 @@ pub(crate) fn native_font_face_projection_for_stylesheet(
 
     let mut projection = NativeStylesheetFontFaceProjection::default();
     let contents = stylesheet.contents(&guard);
-    collect_font_face_rule_projections(contents.rules(&guard), &guard, &mut projection.all_rules);
+    collect_font_face_rule_projections(
+        contents.rules(&guard),
+        &contents.url_data.0,
+        &guard,
+        &mut projection.all_rules,
+    );
 
     let document_stylesheet = DocumentStyleSheet::new(stylesheet.clone());
     projection.effective_rule_addresses = native_effective_font_face_rule_addresses_with_guard(
@@ -209,8 +220,10 @@ pub(crate) fn native_font_face_rules_for_stylesheet(
 ) -> Vec<NativeStylesheetFontFaceRuleProjection> {
     let guard = stylesheet.shared_lock.read();
     let mut rules = Vec::new();
+    let contents = stylesheet.contents(&guard);
     collect_font_face_rule_projections(
-        stylesheet.contents(&guard).rules(&guard),
+        contents.rules(&guard),
+        &contents.url_data.0,
         &guard,
         &mut rules,
     );
@@ -219,6 +232,7 @@ pub(crate) fn native_font_face_rules_for_stylesheet(
 
 fn collect_font_face_rule_projections(
     rules: &[CssRule],
+    stylesheet_url: &url::Url,
     guard: &style::shared_lock::SharedRwLockReadGuard<'_>,
     projections: &mut Vec<NativeStylesheetFontFaceRuleProjection>,
 ) {
@@ -244,11 +258,22 @@ fn collect_font_face_rule_projections(
                         source: serialized_source,
                     },
                     sources: native_font_sources(source),
+                    stylesheet_url: stylesheet_url.clone(),
                 });
             }
             continue;
         }
-        collect_font_face_rule_projections(rule.children(guard), guard, projections);
+        // Rules inside an imported sheet were written in that sheet.
+        let imported_url = match rule {
+            CssRule::Import(import) => import.read_with(guard).url.url().map(|url| (**url).clone()),
+            _ => None,
+        };
+        collect_font_face_rule_projections(
+            rule.children(guard),
+            imported_url.as_ref().unwrap_or(stylesheet_url),
+            guard,
+            projections,
+        );
     }
 }
 

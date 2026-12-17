@@ -189,7 +189,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     };
     let passive = options
         .passive
-        .unwrap_or_else(|| default_passive_value(host, target, &call.event_type));
+        .unwrap_or_else(|| default_passive_value(host, target, call.event_type.as_str_lossy()));
     let callback = v8::Local::<v8::Object>::try_from(listener.value(scope))
         .expect("converted EventListener must remain an object");
     let callback_relevant_context = listener.relevant_context(scope);
@@ -197,7 +197,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     let Some(callback_id) = host.register_target_event_listener(
         scope,
         target,
-        &call.event_type,
+        call.event_type.as_str_lossy(),
         callback,
         callback_relevant_context,
         incumbent_context,
@@ -213,12 +213,12 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
             signal,
             identity.listener_owner,
             target,
-            &call.event_type,
+            call.event_type.as_str_lossy(),
             callback_id,
             capture,
         );
     }
-    if child_window_target.is_none() && call.event_type == "animationstart" {
+    if child_window_target.is_none() && call.event_type.as_str_lossy() == "animationstart" {
         queue_animation_start_for_listener_target(scope, host_ptr, target);
     }
 }
@@ -300,7 +300,13 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
     };
     let callback = v8::Local::<v8::Object>::try_from(listener.value(scope))
         .expect("converted EventListener must remain an object");
-    host.remove_registered_event_listener(scope, target, &call.event_type, callback, capture);
+    host.remove_registered_event_listener(
+        scope,
+        target,
+        call.event_type.as_str_lossy(),
+        callback,
+        capture,
+    );
 }
 
 pub(super) fn event_target_dispatch_event_callback<'s>(

@@ -73,7 +73,7 @@ fn parse_options<'s>(
 }
 
 fn valid_port_count(scope: &mut v8::PinScope<'_, '_>, ports: u32) -> bool {
-    if !(1..=32).contains(&ports) {
+    if !(1..=format::MAX_CHANNEL_COUNT).contains(&ports) {
         throw_dom_exception(
             scope,
             "IndexSizeError",

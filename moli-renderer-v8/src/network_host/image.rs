@@ -16,6 +16,23 @@ use moli_fetch::{
     RequestMode, RequestRedirectMode, RequestResourceType,
 };
 
+#[cfg(feature = "molio")]
+mod download;
+
+fn image_request(
+    request: Request,
+    mode: RequestMode,
+    credentials: RequestCredentialsMode,
+) -> Request {
+    request
+        .with_resource_type(RequestResourceType::Image)
+        .with_page_network_policy()
+        .with_request_mode(mode)
+        .with_credentials_mode(credentials)
+        .with_redirect_mode(RequestRedirectMode::Follow)
+        .with_browser_request_metadata(BrowserRequestMetadata::Image)
+}
+
 #[derive(Debug)]
 pub(crate) enum ImageElementResourceFetchStart {
     Local {
@@ -87,20 +104,18 @@ pub(crate) fn start_scanned_image_preload(
     let request_headers = merge_subresource_request_headers(host.extra_http_headers(), &[]);
     let policy_context = effective_subresource_policy_context(scope, host, OwnerDispatchScope::Top);
     let request = match Request::new("GET", request_url.as_str(), None, request_headers) {
-        Ok(request) => request
-            .with_initiator_url(&document_url)
-            .with_request_origin(request_origin.clone())
-            .with_resource_type(RequestResourceType::Image)
-            .with_page_network_policy()
-            .with_request_mode(RequestMode::NoCors)
-            .with_credentials_mode(RequestCredentialsMode::Include)
-            .with_network_partition_key(active_subresource_network_partition_key(
-                host,
-                OwnerDispatchScope::Top,
-            ))
-            .with_redirect_mode(RequestRedirectMode::Follow)
-            .with_browser_request_metadata(BrowserRequestMetadata::Image)
-            .with_fetch_priority_hint(fetch_priority),
+        Ok(request) => image_request(
+            request
+                .with_initiator_url(&document_url)
+                .with_request_origin(request_origin.clone()),
+            RequestMode::NoCors,
+            RequestCredentialsMode::Include,
+        )
+        .with_network_partition_key(active_subresource_network_partition_key(
+            host,
+            OwnerDispatchScope::Top,
+        ))
+        .with_fetch_priority_hint(fetch_priority),
         Err(error) => {
             load.finish_network_result(
                 task_runner,
@@ -296,14 +311,9 @@ pub(crate) fn start_image_element_resource_fetch(
     let request = Request::new("GET", request_url.as_str(), None, request_headers.clone())
         .map_err(|error| error.to_string())?
         .with_initiator_url(&document_url)
-        .with_request_origin(request_origin.clone())
-        .with_resource_type(RequestResourceType::Image)
-        .with_page_network_policy()
-        .with_request_mode(request_mode)
-        .with_credentials_mode(credentials_mode)
+        .with_request_origin(request_origin.clone());
+    let request = image_request(request, request_mode, credentials_mode)
         .with_network_partition_key(network_partition_key.clone())
-        .with_redirect_mode(RequestRedirectMode::Follow)
-        .with_browser_request_metadata(BrowserRequestMetadata::Image)
         .with_fetch_priority_hint(fetch_priority)
         .with_in_document_image_priority_boost(in_document_image_priority_boost)
         .with_subframe_context(frame_id.is_some());
@@ -438,8 +448,11 @@ pub(crate) fn image_response_descriptor_from_parkable(
     encoded: &moli_parkable_image::ParkableImage,
 ) -> Option<crate::native_bridge::ImageResponseDescriptor> {
     let snapshot = encoded.snapshot().ok()?;
-    image_response_descriptor_from_bytes(&response.headers, &snapshot)
-        .map(|descriptor| descriptor.with_response_url(&response.final_url))
+    let descriptor = image_response_descriptor_from_bytes(&response.headers, &snapshot)?
+        .with_response_url(&response.final_url);
+    #[cfg(feature = "molio")]
+    let descriptor = descriptor.with_download(&response.final_url, &response.headers, encoded);
+    Some(descriptor)
 }
 
 fn image_response_descriptor_from_bytes(

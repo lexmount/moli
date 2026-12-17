@@ -1,12 +1,20 @@
 use std::ops::Range;
 
 use moli_core::{
-    RendererDocumentLifecycleIdentity, RendererViewportEdit, RendererViewportEditAction,
-    RendererViewportEditor,
+    RendererDocumentLifecycleIdentity, RendererViewportClipboardAction as ClipboardAction,
+    RendererViewportEdit, RendererViewportEditAction, RendererViewportEditor,
 };
 
 use crate::address::{utf8_range, utf16_range};
 use crate::viewport_edit_sequence::ViewportEditSequence;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EditCommand {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
 
 /// Synchronous state for the platform input client. Versions refer to the
 /// renderer's edit position, not the most recent raster frame.
@@ -51,6 +59,26 @@ impl MoliTextInputBridge {
         text_for_range(&editor.text, editor.text_start, range, actual)
     }
 
+    /// Every shortcut can change the editor through keydown or clipboard
+    /// listeners. Only predict default actions that replace text.
+    pub fn clipboard(&mut self, action: &ClipboardAction) -> Option<u64> {
+        self.document?;
+        let editor = self.editor.as_mut()?;
+        let (sequence, _) = self.edits.reserve();
+        match action {
+            ClipboardAction::Copy | ClipboardAction::Paste(None) => {}
+            ClipboardAction::Cut => predict_cut(editor),
+            ClipboardAction::Paste(Some(text)) => predict_paste(editor, text),
+        }
+        Some(sequence)
+    }
+
+    // A menu validates the captured revision, not the last queued IME edit.
+    // Wait for its acknowledgement without predicting a change to the live editor.
+    pub fn menu_sequence(&mut self) -> u64 {
+        self.edits.reserve().0
+    }
+
     pub fn edit(&mut self, action: RendererViewportEditAction) -> Option<RendererViewportEdit> {
         let document = self.document?;
         let editor = self.editor.as_mut()?;
@@ -73,26 +101,11 @@ impl MoliTextInputBridge {
             }
             RendererViewportEditAction::Commit { range, text } => {
                 let replacement = replacement_range(editor, range);
-                update_text(editor, &replacement, text);
-                let caret = replacement.start + text.encode_utf16().count();
-                editor.selection = caret..caret;
-                editor.reversed = false;
-                editor.marked = None;
+                commit_text(editor, &replacement, text);
             }
-            RendererViewportEditAction::Cut { .. } => {
-                let range = editor.selection.clone();
-                update_text(editor, &range, "");
-                editor.selection = range.start..range.start;
-                editor.reversed = false;
-            }
-            RendererViewportEditAction::Paste { text } => {
-                let replacement = replacement_range(editor, &None);
-                update_text(editor, &replacement, text);
-                let caret = replacement.start + text.encode_utf16().count();
-                editor.selection = caret..caret;
-                editor.reversed = false;
-                editor.marked = None;
-            }
+            RendererViewportEditAction::Cut { .. } => predict_cut(editor),
+            RendererViewportEditAction::Paste { text } => predict_paste(editor, text),
+            RendererViewportEditAction::SelectAll => {}
             RendererViewportEditAction::Finish | RendererViewportEditAction::Cancel => {
                 editor.marked = None
             }
@@ -139,4 +152,27 @@ fn update_text(editor: &mut RendererViewportEditor, range: &Range<usize>, text: 
         editor.text.replace_range(bytes, text);
     }
     editor.mark_rects.clear();
+}
+
+fn predict_cut(editor: &mut RendererViewportEditor) {
+    // Keep the preedit available to Escape until the renderer replies.
+    if editor.marked.is_none() && !editor.password && !editor.selection.is_empty() {
+        let selection = editor.selection.clone();
+        commit_text(editor, &selection, "");
+    }
+}
+
+fn predict_paste(editor: &mut RendererViewportEditor, text: &str) {
+    if !text.is_empty() {
+        let replacement = replacement_range(editor, &None);
+        commit_text(editor, &replacement, text);
+    }
+}
+
+fn commit_text(editor: &mut RendererViewportEditor, range: &Range<usize>, text: &str) {
+    update_text(editor, range, text);
+    let caret = range.start + text.encode_utf16().count();
+    editor.selection = caret..caret;
+    editor.reversed = false;
+    editor.marked = None;
 }

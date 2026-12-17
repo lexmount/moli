@@ -1004,6 +1004,8 @@ fn style_for_element<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let (runtime_ptr, handle) =
         node_runtime_and_handle_from_object_or_detached(scope, receiver).ok()?;
+    let context = crate::native_bridge::node_relevant_context(scope, receiver)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
     // Windowless elements have native handles too. Sharing their declaration
     // with the handle preserves typed values, held style objects, and attribute
     // synchronization when the element is adopted or connected.
@@ -1024,7 +1026,7 @@ pub(crate) fn style_for_element_handle<'s>(
         .wrap_style(scope, runtime_ptr, handle)?;
     if get_private_value(scope, style, STYLE_DECLARATION_BASE_URL_SLOT).is_none() {
         let base_url = style_base_url(runtime, handle);
-        if runtime.dom_host().has_attribute_ns(handle, None, "style") {
+        if runtime.dom_host().has_attribute(handle, "style") {
             runtime.ensure_element_inline_style_base_url(handle, base_url.clone());
         }
         if let Some(value) = v8_string(scope, base_url.as_str()) {

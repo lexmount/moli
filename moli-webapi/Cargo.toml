@@ -11,14 +11,14 @@ molio = []
 [dependencies]
 brotlic = "0.8.2"
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib"] }
-moli-audio = { path = "../moli-audio" }
+moli-audio = { path = "../multi-media/moli-audio" }
 moli-streams = { path = "../moli-streams" }
 moli-file-api = { path = "../moli-file-api" }
 encoding_rs = "0.8"
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 moli-websocket-types = { path = "../moli-types/moli-websocket-types" }
 moli-indexeddb-types = { path = "../moli-types/moli-indexeddb-types" }
-base64 = "0.22"
+base64 = "0.23.1"
 moli-browser-profile = { path = "../moli-browser-profile" }
 moli-time = { path = "../moli-time" }
 moli-web-mime = { path = "../moli-web-mime" }
@@ -31,13 +31,14 @@ moli-webidl-callback = { path = "../moli-webidl-callback" }
 cssparser = "0.38"
 moli-web-errors = { path = "../moli-web-errors" }
 moli-canvas = { path = "../moli-canvas" }
+moli-css-parse = { path = "../moli-css-parse" }
 moli-geometry = { path = "../moli-geometry" }
 moli-svg = { path = "../moli-svg" }
 moli-v8-util = { path = "../moli-v8-util" }
 moli-webapi-declare = { path = "../moli-webapi-declare" }
 moli-webidl = { path = "../moli-webidl" }
 strum = { version = "0.28", features = ["derive"] }
-v8 = "152.2.0"
+v8.workspace = true
 url = "2.5.7"
 
 [dev-dependencies]

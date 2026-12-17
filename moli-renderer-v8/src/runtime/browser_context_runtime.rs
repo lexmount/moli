@@ -74,6 +74,8 @@ pub use service_workers::{
 #[derive(Clone, Debug)]
 pub struct RendererBrowserContextRuntime {
     inner: Arc<RendererBrowserContextRuntimeInner>,
+    #[cfg(feature = "molio")]
+    native_max_touch_points: u32,
 }
 
 /// Thread-affine owner returned by constructors that create a network runtime.
@@ -287,6 +289,11 @@ fn terminate_browser_context_resource_producers(inner: &RendererBrowserContextRu
 }
 
 impl RendererBrowserContextRuntime {
+    #[cfg(feature = "molio")]
+    pub(crate) fn native_max_touch_points(&self) -> u32 {
+        self.native_max_touch_points
+    }
+
     pub(crate) fn clipboard_snapshot(&self) -> ClipboardSnapshot {
         self.inner.clipboard_snapshot.lock().clone()
     }
@@ -316,6 +323,7 @@ impl RendererBrowserContextRuntime {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new_with_service_worker_resource_store(
         service_worker_storage: RendererServiceWorkerStorage,
         debugger_enabled: bool,
@@ -510,6 +518,8 @@ impl RendererBrowserContextRuntime {
             renderer_output_transport_tx.clone(),
         );
         Self {
+            #[cfg(feature = "molio")]
+            native_max_touch_points: 0,
             inner: Arc::new(RendererBrowserContextRuntimeInner {
                 diagnostics,
                 debugger_enabled,
@@ -804,6 +814,16 @@ impl RendererBrowserContextRuntime {
 }
 
 impl RendererBrowserContextRuntimeOwner {
+    /// Set the host capability before distributing handles to page runtimes.
+    #[cfg(feature = "molio")]
+    pub fn with_native_max_touch_points(mut self, count: u32) -> Self {
+        self.runtime
+            .as_mut()
+            .expect("renderer browser context owner was already split")
+            .native_max_touch_points = count;
+        self
+    }
+
     pub fn handle(&self) -> RendererBrowserContextRuntime {
         self.runtime
             .as_ref()

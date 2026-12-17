@@ -173,7 +173,7 @@ impl MutationCoordinator {
         unsafe {
             let host = &mut *host_ptr;
             host.note_wheel_scroll_target_removals(dom_host, &effects);
-            host.note_mouse_input_target_removals(dom_host, &effects);
+            host.note_input_target_removals(dom_host, &effects);
         }
         let cpu_profile_enabled = moli_trace::cpu_profile_enabled();
         let total_started = cpu_profile_enabled.then(Instant::now);

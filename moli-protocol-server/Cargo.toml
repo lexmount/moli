@@ -12,7 +12,7 @@ ace-protocol = ["moli-protocol/ace-protocol"]
 moli-inspector-json = { path = "../moli-inspector-json" }
 anyhow = "1.0.100"
 axum = { version = "0.8.6", features = ["ws"] }
-base64 = "0.22"
+moli-base64 = { path = "../moli-base64" }
 flate2 = "1.1.9"
 futures-util = "0.3.31"
 moli-bounded-json = { path = "../moli-bounded-json" }
@@ -26,7 +26,7 @@ moli-protocol-cdp-defs = { path = "../moli-protocol-cdp-defs" }
 moli-protocol-webdriver-bidi = { path = "../moli-protocol-webdriver-bidi" }
 moli-protocol-webdriver-classic = { path = "../moli-protocol-webdriver-classic" }
 moli-trace = { path = "../moli-trace" }
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 percent-encoding = "2.3"
 # Share the Rand version used by Axum's WebSocket stack.
 rand = "0.9.5"
@@ -40,6 +40,7 @@ url = "2.5.7"
 uuid = { version = "1.23.1", default-features = false, features = ["v4"] }
 
 [dev-dependencies]
+base64 = "0.23.1"
 moli-browser-profile = { path = "../moli-browser-profile" }
 moli-protocol = { path = "../moli-protocol", features = ["test-support"] }
 moli-test-support = { path = "../moli-test-support" }

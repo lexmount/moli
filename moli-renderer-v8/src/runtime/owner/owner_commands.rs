@@ -76,7 +76,7 @@ impl RendererOwnerHandle {
         local_executor: JsLocalExecutor,
         next_page_id: Arc<AtomicU64>,
         browser_context_runtime: RendererBrowserContextRuntime,
-    ) -> (Self, RenderRuntimeOwner) {
+    ) -> Result<(Self, RenderRuntimeOwner)> {
         let (page_wake_tx, page_wake_rx) = mpsc::unbounded_channel();
         let (inspector_io_wake_tx, inspector_io_wake_rx) = mpsc::unbounded_channel();
         let (shared_worker_wake_tx, shared_worker_wake_rx) = shared_worker_owner_wake_channel();
@@ -119,20 +119,20 @@ impl RendererOwnerHandle {
             inspector_io_wake_rx,
             shared_worker_wake_rx,
             service_worker_wake_rx,
-        );
+        )?;
         let render_runtime = render_runtime_owner.handle();
         provisional
             .state
             .render_runtime_admission
             .set(render_runtime.clone())
             .expect("render runtime admission must be initialized exactly once");
-        (
+        Ok((
             Self {
                 render_runtime,
                 ..provisional
             },
             render_runtime_owner,
-        )
+        ))
     }
 
     #[cfg(debug_assertions)]

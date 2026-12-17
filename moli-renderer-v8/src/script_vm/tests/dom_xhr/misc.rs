@@ -2491,3 +2491,35 @@ fn media_volume_rejects_out_of_range_values_without_mutating_state() {
         "true"
     );
 }
+
+#[test]
+fn node_move_before_preserves_focused_text_control_selection() {
+    let mut vm = new_storage_html_test_vm("https://move-before-selection.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const source = document.body.appendChild(document.createElement('section'));
+            const destination = document.body.appendChild(document.createElement('section'));
+            for (const tag of ['input', 'textarea']) {
+                const wrapper = source.appendChild(document.createElement('div'));
+                const control = wrapper.appendChild(document.createElement(tag));
+                control.value = '0123456789';
+                control.focus();
+                control.setSelectionRange(2, 7, 'backward');
+                const check = () => document.activeElement === control
+                    && control.selectionStart === 2 && control.selectionEnd === 7
+                    && control.selectionDirection === 'backward';
+                if (!check()) return tag + ' initial selection';
+                destination.moveBefore(wrapper, null);
+                if (!check()) return tag + ' moving ancestor';
+                source.moveBefore(control, null);
+                if (!check()) return tag + ' moving control';
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

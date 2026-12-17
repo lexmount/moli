@@ -11,7 +11,7 @@ use super::super::super::node::{
     node_is_document, node_is_element, node_runtime_and_handle_from_object_or_detached,
 };
 use super::super::forms::form_associated_form_owner;
-use super::super::{element_attribute, queue_text_track_load_if_needed};
+use super::super::queue_text_track_load_if_needed;
 use super::shared::compile_event_attribute_handler;
 
 // Keep the parser's reflected handler names and both interface bindings in
@@ -230,20 +230,24 @@ pub(crate) fn install_global_event_handler_template_bindings<'s>(
         let (getter, setter) = match owner {
             GlobalEventHandlerOwner::Document => (
                 v8::FunctionTemplate::builder(document_event_handler_getter_function)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(data)
                     .length(0)
                     .build(scope),
                 v8::FunctionTemplate::builder(document_event_handler_setter_function)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(data)
                     .length(1)
                     .build(scope),
             ),
             GlobalEventHandlerOwner::Element | GlobalEventHandlerOwner::ShadowRoot => (
                 v8::FunctionTemplate::builder(node_event_handler_getter_function)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(data)
                     .length(0)
                     .build(scope),
                 v8::FunctionTemplate::builder(node_event_handler_setter_function)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(data)
                     .length(1)
                     .build(scope),
@@ -403,7 +407,7 @@ pub(crate) fn event_handler_value<'s>(
     let host = unsafe { &*host_ptr };
     match host.events.handler(target, event_type, world)? {
         HandlerValue::Compiled(id) => host.event_callback_value(scope, id),
-        HandlerValue::Compiling => None,
+        HandlerValue::Null => None,
         HandlerValue::Uncompiled(handle) => {
             // A syntax error may re-enter script and assign a replacement.
             // This read still returns the result of the original compilation.
@@ -561,7 +565,7 @@ impl PageScriptHost {
         let Some(event_type) = inline_handler_event_type(element, name, target.is_window()) else {
             return;
         };
-        let present = element.has_attribute_ns("", name);
+        let present = element.has_attribute(name);
         self.ensure_inline_handlers(target);
         if let Some(previous) = self.events.set_handler(
             target,
@@ -608,7 +612,9 @@ pub(crate) fn compile_inline_handler<'s>(
     event_type: &str,
 ) -> Option<v8::Local<'s, v8::Function>> {
     let name = event_handler_content_attribute_name(event_type)?;
-    let source = element_attribute(unsafe { &*host_ptr }, handle, &name)?;
+    let source = unsafe { &*host_ptr }
+        .dom_host()
+        .get_attribute(handle, &name)?;
     let (context, owner) = node_event_handler_target_context(scope, host_ptr, handle)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     let previous = owner.enter(scope);
@@ -701,7 +707,7 @@ pub(super) fn compile_registered_attribute_handler<'s>(
         target,
         event_type,
         None,
-        Some(HandlerValue::Compiling),
+        Some(HandlerValue::Null),
     );
     let handler = compile_event_attribute_handler(
         scope,
@@ -715,13 +721,12 @@ pub(super) fn compile_registered_attribute_handler<'s>(
         unsafe { &*host_ptr }
             .events
             .handler(target, event_type, None),
-        Some(HandlerValue::Compiling)
+        Some(HandlerValue::Null)
     ) {
         return None;
     }
-    if let Some(handler) = handler
-        && let Some(name) = v8_string(scope, name)
-    {
+    let handler = handler?;
+    if let Some(name) = v8_string(scope, name) {
         handler.set_name(name);
     }
     let target_context = scope.get_current_context();
@@ -729,10 +734,10 @@ pub(super) fn compile_registered_attribute_handler<'s>(
         scope,
         target,
         event_type,
-        handler,
+        Some(handler),
         target_context,
     );
-    handler
+    Some(handler)
 }
 
 pub(crate) fn node_event_handler_setter_function<'s>(

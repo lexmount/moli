@@ -54,6 +54,7 @@ use crate::{
 use hashlink::LinkedHashMap;
 use indexmap::IndexMap;
 use moli_shared_worker::SharedWorkerClientOwnerId;
+pub(crate) use session_history::HistoryBinding;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
@@ -142,7 +143,11 @@ mod video_playback;
 pub(crate) use video_playback::start_video_if_playing;
 mod animation_frames;
 mod misc_platform_api_tasks;
+#[cfg(feature = "molio")]
+mod pinch_zoom;
 mod realtime_layout;
+#[cfg(feature = "molio")]
+pub(crate) use pinch_zoom::PinchZoom;
 mod rendering_environment;
 mod rendering_events;
 mod rendering_scheduler;
@@ -158,17 +163,21 @@ pub(crate) use text_track_loads::{
     PendingMediaCanPlayFollowup, PendingMediaTextTrackGateRegistration,
     PendingTextTrackLoadTerminal, PendingTextTrackLoadTerminalFollowup,
 };
+#[cfg(feature = "devtools")]
+mod input_boundary;
 mod message_ports;
 mod messages;
 mod module_owner_tasks;
+#[cfg(feature = "devtools")]
+pub(crate) use input_boundary::{BoundaryOrigin, BoundaryTransition};
 #[cfg(feature = "devtools")]
 mod mouse_click;
 #[cfg(feature = "devtools")]
 mod wheel_targets;
 #[cfg(feature = "devtools")]
-pub(crate) use mouse_click::MouseReleaseFollowUp;
-#[cfg(feature = "devtools")]
 pub(crate) use mouse_click::common_flat_tree_ancestor;
+#[cfg(feature = "devtools")]
+pub(crate) use mouse_click::{HoverSample, MouseReleaseFollowUp};
 mod navigation;
 mod navigator_overrides;
 mod permissions;
@@ -275,6 +284,8 @@ pub(crate) use runtime_observable::{
     PendingRuntimeObservableConsoleSourceEvent, RuntimeObservableContextToken,
     current_runtime_observable_context_token, install_runtime_observable_context_token_for_context,
 };
+#[cfg(feature = "devtools")]
+pub(crate) use selection_records::DocumentSelectionSnapshot;
 pub(crate) use selection_records::{
     SelectionBoundaryRole, SelectionBoundarySnapshot, SelectionRecordHandle,
 };

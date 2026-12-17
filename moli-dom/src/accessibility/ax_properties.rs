@@ -168,8 +168,8 @@ fn ax_element_name(
     }
     if traversal.follows_aria_labelledby()
         && let Some(labelled_by) = element
-            .attribute_ns("", "aria-labelledby")
-            .or_else(|| element.attribute_ns("", "aria-labeledby"))
+            .attribute("aria-labelledby")
+            .or_else(|| element.attribute("aria-labeledby"))
     {
         let tree_scope = ax_tree_scope_root(document, node_id);
         let label_ids = labelled_by
@@ -195,7 +195,29 @@ fn ax_element_name(
         }
     }
 
-    if let Some(aria_label) = element.attribute_ns("", "aria-label") {
+    let role = projection.role_for_name(node);
+    if traversal == AxNameTraversal::Contents && role == "combobox" {
+        let value = if element.is_html_input() {
+            element.input_value()
+        } else if element.is_html_select() {
+            document
+                .select_selected_option_elements(node_id)
+                .into_iter()
+                .filter_map(|option| {
+                    document
+                        .node(option)
+                        .and_then(Node::as_element)
+                        .map(|element| element.option_label(document.dom(), option))
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            ax_content_text(document, projection, node_id, traversal, visited)?
+        };
+        return Ok(AxName::alternative(value));
+    }
+
+    if let Some(aria_label) = element.attribute("aria-label") {
         let aria_label = normalize_ax_whitespace(aria_label);
         if !aria_label.is_empty() {
             return Ok(AxName::alternative(aria_label));
@@ -210,7 +232,6 @@ fn ax_element_name(
 
     // Recursive descendants contribute text alternatives even when their own
     // role does not take a name from contents.
-    let role = projection.role_for_name(node);
     let content = if traversal.includes_contents()
         || ax_name_comes_from_contents(projection, node, element, role)
     {
@@ -232,7 +253,7 @@ fn ax_element_name(
     }
 
     let alternative = element
-        .attribute_ns("", "title")
+        .attribute("title")
         .map(normalize_ax_whitespace)
         .filter(|title| !title.is_empty())
         .or_else(|| {
@@ -610,7 +631,7 @@ pub(super) fn ax_properties(
         NodeData::Element(element) => {
             if role == "status" {
                 let live = element
-                    .attribute_ns("", "aria-live")
+                    .attribute("aria-live")
                     .map(str::trim)
                     .filter(|value| {
                         matches_ignore_ascii_case(value, &["off", "polite", "assertive"])
@@ -619,7 +640,7 @@ pub(super) fn ax_properties(
                 properties.push(ax_token_property("live", live));
 
                 let atomic = element
-                    .attribute_ns("", "aria-atomic")
+                    .attribute("aria-atomic")
                     .map(str::trim)
                     .and_then(|value| {
                         if value.eq_ignore_ascii_case("true") {
@@ -634,7 +655,7 @@ pub(super) fn ax_properties(
                 properties.push(ax_bool_property("atomic", "boolean", atomic));
 
                 let relevant = element
-                    .attribute_ns("", "aria-relevant")
+                    .attribute("aria-relevant")
                     .map(normalize_ax_token_list)
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| "additions text".to_owned());
@@ -892,13 +913,13 @@ fn ax_element_url(document: &NativeDom, node: &Node, element: &Element, role: &s
         element.hyperlink_href()
     } else if is_image(role) && element.is_html_element("img") {
         element
-            .attribute_ns("", "src")
+            .attribute("src")
             .filter(|src| !trim_html_spaces(src).is_empty())
     } else if role == "button"
         && element.is_html_input()
         && element.input_type() == InputType::Image
     {
-        element.attribute_ns("", "src")
+        element.attribute("src")
     } else {
         None
     }?;

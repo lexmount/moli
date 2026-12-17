@@ -61,7 +61,9 @@ struct LocationNavigationOptions<'s> {
     user_initiated: bool,
     from_address_bar: bool,
     dispatch_child_navigate_event_for_all_kinds: bool,
-    force_exact_same_document_navigation: bool,
+    // Browser, refresh and element navigations choose their history behavior.
+    // Only Location assignments use automatic same-URL replacement.
+    auto_history: bool,
 }
 
 pub(crate) fn resolve_cross_window_location_target(
@@ -92,7 +94,10 @@ pub(crate) fn navigate_location_object<'s>(
         location,
         kind,
         raw_target,
-        LocationNavigationOptions::default(),
+        LocationNavigationOptions {
+            auto_history: true,
+            ..Default::default()
+        },
     );
 }
 
@@ -143,18 +148,7 @@ fn navigate_top_level_same_document<'s>(
         return false;
     }
 
-    // Browser and popup requests still apply history and dispatch events
-    // when the serialized fragment URL stays the same.
-    navigate_location_object_with_options(
-        scope,
-        location,
-        kind,
-        Some(target),
-        LocationNavigationOptions {
-            force_exact_same_document_navigation: true,
-            ..options
-        },
-    );
+    navigate_location_object_with_options(scope, location, kind, Some(target), options);
     true
 }
 
@@ -309,10 +303,7 @@ pub(crate) fn navigate_top_level_meta_refresh(
         location,
         kind,
         Some(target.to_string()),
-        LocationNavigationOptions {
-            force_exact_same_document_navigation: same_document_fragment,
-            ..Default::default()
-        },
+        LocationNavigationOptions::default(),
     );
     context_host_ptr_from_global_bridge(scope)
         .is_some_and(|host_ptr| unsafe { &*host_ptr }.has_pending_location_navigation())
@@ -335,8 +326,6 @@ pub(crate) fn navigate_child_meta_refresh<'s>(
         return;
     };
     let kind = meta_refresh_navigation_kind(&current_url, target, delay_ms);
-    let same_document_fragment = kind == LocationNavigationKind::Assign
-        && is_same_document_fragment_navigation(Some(&current_url), target);
     navigate_location_object_with_options(
         scope,
         location,
@@ -344,7 +333,6 @@ pub(crate) fn navigate_child_meta_refresh<'s>(
         Some(target.to_string()),
         LocationNavigationOptions {
             dispatch_child_navigate_event_for_all_kinds: true,
-            force_exact_same_document_navigation: same_document_fragment,
             ..Default::default()
         },
     );
@@ -364,7 +352,6 @@ pub(crate) fn navigate_location_object_with_source_element<'s>(
         raw_target,
         LocationNavigationOptions {
             source_element,
-            force_exact_same_document_navigation: true,
             ..Default::default()
         },
     );
@@ -382,6 +369,7 @@ pub(crate) fn navigate_location_object_with_child_navigate_event<'s>(
         kind,
         raw_target,
         LocationNavigationOptions {
+            auto_history: true,
             dispatch_child_navigate_event_for_all_kinds: true,
             ..Default::default()
         },
@@ -400,7 +388,7 @@ fn navigate_location_object_with_options<'s>(
         user_initiated,
         from_address_bar,
         dispatch_child_navigate_event_for_all_kinds,
-        force_exact_same_document_navigation,
+        auto_history,
     } = options;
     let owner = runtime_window_owner(scope, location);
     if let Some(context) = location.get_creation_context(scope)
@@ -417,9 +405,6 @@ fn navigate_location_object_with_options<'s>(
     let location = window_location_for_holder(scope, owner).unwrap_or(location);
     let current_href = location_href_slot(scope, location).unwrap_or_default();
     let current_url = url::Url::parse(&current_href).ok();
-    let raw_target_is_fragment_only = raw_target
-        .as_deref()
-        .is_some_and(|target| target.starts_with('#'));
     let resolved = match resolve_location_navigation_target(scope, &current_href, kind, raw_target)
     {
         Some(url) => url,
@@ -468,15 +453,6 @@ fn navigate_location_object_with_options<'s>(
             }
         }
     }
-    let exact_same_href = current_href == resolved.as_str();
-    if !matches!(kind, LocationNavigationKind::Reload)
-        && exact_same_href
-        && source_element.is_none()
-        && raw_target_is_fragment_only
-        && !force_exact_same_document_navigation
-    {
-        return;
-    }
     let owner = runtime_window_owner(scope, location);
     if navigation_unload_event_active(scope, owner) {
         return;
@@ -510,7 +486,6 @@ fn navigate_location_object_with_options<'s>(
     }
 
     if !matches!(kind, LocationNavigationKind::Reload)
-        && (!exact_same_href || force_exact_same_document_navigation)
         && is_same_document_fragment_navigation(current_url.as_ref(), &resolved)
     {
         let opaque_origin = navigation_document_has_opaque_origin(scope, owner);
@@ -542,20 +517,17 @@ fn navigate_location_object_with_options<'s>(
                         unsafe { &*host_ptr }.child_current_document_is_initial_empty(handle)
                     })
                 });
+        // The hash setter filters equivalent fragments. A full Location
+        // assignment still visits the anchor, replacing the current entry.
         let effective_kind = match kind {
-            LocationNavigationKind::Assign if replaces_initial_about_blank => {
-                LocationNavigationKind::Replace
-            }
             LocationNavigationKind::Assign
-                if source_element.is_none()
-                    && runtime_window_is_global(scope, owner)
-                    && top_level_document_is_before_load_complete(scope) =>
+                if replaces_initial_about_blank
+                    || (auto_history
+                        && (current_href == resolved.as_str()
+                            || (runtime_window_is_global(scope, owner)
+                                && top_level_document_is_before_load_complete(scope)))) =>
             {
-                if force_exact_same_document_navigation {
-                    LocationNavigationKind::Assign
-                } else {
-                    LocationNavigationKind::Replace
-                }
+                LocationNavigationKind::Replace
             }
             _ => kind,
         };
@@ -732,6 +704,12 @@ fn navigate_location_object_with_options<'s>(
         };
         let is_javascript_url = resolved.scheme() == "javascript";
         let host_ptr = context_host_ptr_for_navigation_owner(scope, owner);
+        // Check before publishing Location or changing the entry in the child Window.
+        if host_ptr.is_some_and(|host_ptr| {
+            !unsafe { &*host_ptr }.child_navigation_url_is_handled(&resolved)
+        }) {
+            return;
+        }
         let replaces_initial_empty_document = !is_javascript_url
             && matches!(kind, LocationNavigationKind::Assign)
             && host_ptr.is_some_and(|host_ptr| {

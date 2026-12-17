@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use moli_input::{InputModifiers, Point, ScrollAction};
-use moli_layout::{LayoutFlushReason, PaintCaptureRequest, PaintSnapshot};
+use moli_layout::{LayoutFlushReason, PaintCaptureRequest};
 use moli_page_types::ViewportSurface;
 use tokio::sync::{Notify, watch};
 
@@ -10,118 +10,22 @@ use super::{
     RendererScreencastPaintSession, RendererVisualStateToken,
 };
 use crate::layout_renderer::layout_viewport_for_surface;
-use crate::native_bridge::LayoutPublicationRequest;
+use crate::native_bridge::{HoverSample, LayoutPublicationRequest, element::WheelScrollTarget};
+use crate::script_vm::WheelDispatchOptions;
+use crate::wheel_input::{WheelInput, WheelPhase, WheelSource};
 
-pub use style::values::specified::ui::CursorKind as RendererViewportCursorKind;
+mod types;
 
-/// The resolved native cursor keyword for the current viewport pointer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RendererViewportCursor {
-    pub document: RendererDocumentLifecycleIdentity,
-    pub viewport_revision: u64,
-    pub kind: RendererViewportCursorKind,
-}
-
-/// Owned input for presenting one version of a live viewport on another thread.
-#[derive(Clone, Debug)]
-pub struct RendererViewportFrame {
-    pub document: RendererDocumentLifecycleIdentity,
-    pub viewport_revision: u64,
-    pub sequence: u64,
-    pub editor: Option<RendererViewportEditor>,
-    pub snapshot: Option<Arc<PaintSnapshot>>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RendererViewportEditor {
-    pub target: u32,
-    pub revision: u64,
-    pub text: String,
-    pub password: bool,
-    pub text_start: usize,
-    pub selection: std::ops::Range<usize>,
-    pub reversed: bool,
-    pub marked: Option<std::ops::Range<usize>>,
-    pub caret_rect: Option<[f32; 4]>,
-    pub mark_rects: Vec<(usize, [f32; 4])>,
-}
-
-/// Editor snapshot and the latest frame published on its subscription at the time of the read.
-pub struct RendererViewportState {
-    pub document: RendererDocumentLifecycleIdentity,
-    pub sequence: u64,
-    pub editor: Option<RendererViewportEditor>,
-}
-
-pub struct RendererViewportEdit {
-    pub document: RendererDocumentLifecycleIdentity,
-    pub target: u32,
-    pub revision: u64,
-    pub sequence: u64,
-    pub previous: Option<u64>,
-    pub action: RendererViewportEditAction,
-}
-
-pub enum RendererViewportEditAction {
-    Compose {
-        range: Option<std::ops::Range<usize>>,
-        text: String,
-        selection: Option<std::ops::Range<usize>>,
-    },
-    Commit {
-        range: Option<std::ops::Range<usize>>,
-        text: String,
-    },
-    Cut {
-        reply: tokio::sync::oneshot::Sender<Option<String>>,
-    },
-    Paste {
-        text: String,
-    },
-    Finish,
-    Cancel,
-}
-
-pub struct RendererViewportEditReply {
-    pub applied: bool,
-    pub editor: Option<RendererViewportEditor>,
-    /// Last frame published on this subscription before taking the editor snapshot.
-    pub last_frame_sequence: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RendererViewportNavigation {
-    pub url: url::Url,
-    pub title: String,
-    pub favicon_urls: Arc<[url::Url]>,
-    pub can_go_back: bool,
-    pub can_go_forward: bool,
-}
-
-/// Latest navigation metadata for the Page's committed Document.
-#[derive(Clone)]
-pub struct RendererPageNavigationState {
-    pub document: RendererDocumentLifecycleIdentity,
-    pub navigation: RendererViewportNavigation,
-    // Keep ownership of the renderer endpoints opaque to viewport clients.
-    pub(super) binding: super::owner_local::ViewportDocumentBinding,
-}
-
-impl PartialEq for RendererPageNavigationState {
-    fn eq(&self, other: &Self) -> bool {
-        self.document == other.document && self.navigation == other.navigation
-    }
-}
-impl Eq for RendererPageNavigationState {}
-
-impl std::fmt::Debug for RendererPageNavigationState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RendererPageNavigationState")
-            .field("document", &self.document)
-            .field("navigation", &self.navigation)
-            .finish_non_exhaustive()
-    }
-}
+pub use self::types::{
+    RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
+    RendererViewportClipboardReply, RendererViewportClipboardResult,
+    RendererViewportClipboardSource, RendererViewportContextMenu, RendererViewportCopyTarget,
+    RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
+    RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
+    RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
+    RendererViewportPinch, RendererViewportPointerInput, RendererViewportState,
+    RendererViewportWheelInput, RendererViewportWheelPhase,
+};
 
 pub struct RendererViewportSubscription {
     pub surface: ViewportSurface,
@@ -133,46 +37,10 @@ pub struct RendererViewportSubscription {
     pub resource_wake: Arc<Notify>,
 }
 
-/// Pointer input in CSS pixels for the displayed document and viewport.
-#[derive(Clone, Copy, Debug)]
-pub struct RendererViewportPointerInput {
-    pub document: RendererDocumentLifecycleIdentity,
-    pub viewport_revision: u64,
-    pub position: (f64, f64),
-    pub event: &'static str,
-    pub button: i32,
-    pub buttons: i32,
-    pub click_count: i32,
-    pub modifiers: u8,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RendererViewportWheelPhase {
-    /// A mouse wheel whose platform does not provide transaction phases.
-    Unspecified,
-    Started,
-    Moved,
-    Ended,
-    Cancelled,
-}
-
 impl RendererViewportWheelPhase {
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Ended | Self::Cancelled)
     }
-}
-
-/// A wheel event expressed in CSS pixels for a particular viewport revision.
-#[derive(Clone, Copy, Debug)]
-pub struct RendererViewportWheelInput {
-    pub document: RendererDocumentLifecycleIdentity,
-    pub viewport_revision: u64,
-    pub position: (f64, f64),
-    pub buttons: i32,
-    pub delta: (f64, f64),
-    pub modifiers: u8,
-    pub phase: RendererViewportWheelPhase,
-    pub precise: bool,
 }
 
 impl RendererViewportWheelInput {
@@ -221,6 +89,10 @@ pub(super) struct ViewportFrameState {
 }
 
 impl ViewportFrameState {
+    pub(super) fn subscribed_surface(&self) -> Option<ViewportSurface> {
+        (!self.subscription.updates.is_closed()).then_some(self.subscription.surface)
+    }
+
     fn pressed_pointer_for(
         &self,
         document: RendererDocumentLifecycleIdentity,
@@ -265,27 +137,37 @@ impl ViewportFrameState {
 }
 
 impl PageVm {
-    /// Synchronizes pointer position within an existing viewport revision.
-    /// These updates do not dispatch a DOM mouse event.
+    /// Synchronize the shell cursor without synthesizing mousemove. Leaving
+    /// the page ends the last DOM hover even when no new target was hit.
     pub(super) fn set_viewport_pointer_position(
         &mut self,
         viewport_revision: u64,
         position: Option<(f64, f64)>,
-    ) {
+    ) -> anyhow::Result<()> {
         if self
             .viewport_frames
             .active
             .as_ref()
             .is_some_and(|state| state.subscription.viewport_revision == viewport_revision)
         {
-            self.update_viewport_pointer_position(position);
+            let zoom = self.vm().pinch_zoom();
+            let position = position.map(|point| zoom.layout_point(point));
+            if let Some(sample) = self.update_viewport_pointer_position(position)
+                && !self.devtools.overlay.captures_pointer()
+            {
+                self.vm_mut().dispatch_viewport_leave(sample)?;
+            }
         }
+        Ok(())
     }
 
-    pub(super) fn update_viewport_pointer_position(&mut self, position: Option<(f64, f64)>) {
-        let Some(state) = self.viewport_frames.active.as_mut() else {
-            return;
-        };
+    /// Only an explicit exit from the shell dispatches the returned sample.
+    /// Visibility changes and already-dispatched input just reset the cursor.
+    pub(super) fn update_viewport_pointer_position(
+        &mut self,
+        position: Option<(f64, f64)>,
+    ) -> Option<HoverSample> {
+        let state = self.viewport_frames.active.as_mut()?;
         let position = visible_pointer_position(
             state.subscription.surface,
             self.document_settings.document_activity.visible,
@@ -295,15 +177,16 @@ impl PageVm {
             state.pointer = position;
             if self.devtools.overlay.inspecting() && position.is_none() {
                 self.clear_inspection_highlight();
-                return;
+                return None;
             }
             if position.is_some() {
                 self.wake_viewport_frames();
             } else {
                 state.clear_cursor();
-                self.vm().clear_viewport_hover();
+                return self.vm().clear_viewport_hover();
             }
         }
+        None
     }
 
     fn viewport_pressed_buttons(&self) -> i32 {
@@ -327,6 +210,7 @@ impl PageVm {
                 input.buttons = 0;
             }
         }
+        input.position = self.vm().pinch_zoom().layout_point(input.position);
         let outcome = self.dispatch_viewport_mouse(input, (0., 0.))?;
         if outcome.is_some() {
             self.viewport_frames
@@ -423,12 +307,72 @@ impl PageVm {
         }
     }
 
+    pub(super) fn dispatch_viewport_pinch(
+        &mut self,
+        document: RendererDocumentLifecycleIdentity,
+        viewport_revision: u64,
+        pinch: RendererViewportPinch,
+    ) -> anyhow::Result<()> {
+        let Some(state) = self.viewport_frames.active.as_ref() else {
+            return Ok(());
+        };
+        if self.document_lifecycle.identity() != document
+            || state.subscription.viewport_revision != viewport_revision
+        {
+            return Ok(());
+        }
+        let zoom = self.vm().pinch_zoom();
+        match pinch {
+            RendererViewportPinch::End => {
+                self.vm().wheel_input.borrow_mut().end_platform_sequence()
+            }
+            RendererViewportPinch::Reset => {
+                if zoom.scale != 1. {
+                    let pointer = state.pointer.map(|point| zoom.surface_point(point));
+                    self.vm().reset_pinch_zoom();
+                    self.update_viewport_pointer_position(pointer);
+                    self.wake_viewport_frames();
+                }
+            }
+            RendererViewportPinch::Update {
+                position,
+                scale_delta,
+                modifiers,
+                first,
+            } => {
+                if !scale_delta.is_finite()
+                    || scale_delta <= 0.
+                    || scale_delta == 1.
+                    || !self.wheel_position_in_bounds(position.0, position.1)
+                    || !self.accepts_viewport_input(document, viewport_revision)
+                {
+                    return Ok(());
+                }
+                // Chromium exposes a pinch as a Ctrl+wheel event. The inverse
+                // mapping used by web applications is exp(-deltaY / 100).
+                self.dispatch_viewport_wheel_update(
+                    position,
+                    (0., -100. * scale_delta.ln()),
+                    modifiers | InputModifiers::CONTROL.bits(),
+                    if first {
+                        WheelPhase::Began
+                    } else {
+                        WheelPhase::Changed
+                    },
+                    Some(WheelScrollTarget::Pinch {
+                        position,
+                        scale_delta,
+                    }),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn dispatch_viewport_wheel(
         &mut self,
         input: RendererViewportWheelInput,
     ) -> anyhow::Result<()> {
-        use crate::script_vm::WheelDispatchOptions;
-        use crate::wheel_input::{WheelInput, WheelPhase, WheelSource};
         if input.document != self.document_lifecycle.identity() {
             return Ok(());
         }
@@ -451,35 +395,53 @@ impl PageVm {
         };
         let result =
             if has_update && self.accepts_viewport_input(input.document, input.viewport_revision) {
-                let buttons = self.viewport_pressed_buttons();
-                let result = self.vm_mut().dispatch_wheel_input(
-                    WheelInput {
-                        position: input.position,
-                        delta: input.delta,
-                        modifiers: input.modifiers,
-                        timestamp: std::time::Instant::now(),
-                        phase: if phase == WheelPhase::Ended {
-                            WheelPhase::Changed
-                        } else {
-                            phase
-                        },
-                        source: WheelSource::Platform,
+                let scale = self.vm().pinch_zoom().scale;
+                self.dispatch_viewport_wheel_update(
+                    input.position,
+                    (input.delta.0 / scale, input.delta.1 / scale),
+                    input.modifiers,
+                    if phase == WheelPhase::Ended {
+                        WheelPhase::Changed
+                    } else {
+                        phase
                     },
-                    WheelDispatchOptions {
-                        buttons: Some(buttons),
-                        ..Default::default()
-                    },
-                );
-                if result.is_ok() {
-                    self.update_viewport_pointer_position(Some(input.position));
-                }
-                result
+                    None,
+                )
             } else {
-                Ok(RendererInputDispatchOutcome::default())
+                Ok(())
             };
         if input.phase.is_terminal() {
             self.vm().wheel_input.borrow_mut().end_platform_sequence();
         }
+        result
+    }
+
+    fn dispatch_viewport_wheel_update(
+        &mut self,
+        position: (f64, f64),
+        delta: (f64, f64),
+        modifiers: u8,
+        phase: WheelPhase,
+        scroll_target: Option<WheelScrollTarget>,
+    ) -> anyhow::Result<()> {
+        let document = self.document_lifecycle.identity();
+        let buttons = self.viewport_pressed_buttons();
+        let before = self.vm().pinch_zoom();
+        let result = self.vm_mut().dispatch_wheel_input(
+            WheelInput {
+                position: before.layout_point(position),
+                delta,
+                modifiers,
+                timestamp: std::time::Instant::now(),
+                phase,
+                source: WheelSource::Platform,
+            },
+            WheelDispatchOptions {
+                buttons: Some(buttons),
+                scroll_target,
+                ..Default::default()
+            },
+        );
         if let Err(error) = &result {
             if error.downcast_ref::<moli_layout::LayoutError>()
                 == Some(&moli_layout::LayoutError::NoLayoutSnapshot)
@@ -487,6 +449,12 @@ impl PageVm {
                 return Ok(());
             }
             tracing::warn!(%error, "viewport wheel dispatch failed");
+        } else if self.document_lifecycle.identity() == document {
+            let after = self.vm().pinch_zoom();
+            self.update_viewport_pointer_position(Some(after.layout_point(position)));
+            if after != before {
+                self.wake_viewport_frames();
+            }
         }
         result.map(drop)
     }
@@ -494,18 +462,68 @@ impl PageVm {
     pub(super) fn read_viewport_selection(
         &mut self,
         document: RendererDocumentLifecycleIdentity,
-        copy: bool,
     ) -> anyhow::Result<Option<String>> {
         if document != self.document_lifecycle.identity()
             || !self.document_settings.document_activity.focused
         {
             return Ok(None);
         }
-        if copy {
-            self.vm_mut().copy_viewport_selection()
-        } else {
-            self.vm_mut().viewport_selected_text()
+        self.vm_mut().viewport_selected_text()
+    }
+
+    pub(super) fn dispatch_viewport_clipboard(
+        &mut self,
+        input: RendererViewportClipboard,
+    ) -> anyhow::Result<RendererViewportClipboardReply> {
+        let current = |page: &Self| {
+            page.document_lifecycle.identity() == input.document
+                && page.document_settings.document_activity.focused
+                && page.vm.is_some()
+        };
+        // Finish the normal keydown checkpoint before resolving the live
+        // clipboard target. A listener can redirect focus or cancel the action.
+        let mut allowed = current(self);
+        let mut pending_download = None;
+        if allowed
+            && let RendererViewportClipboardSource::Shortcut {
+                key,
+                code,
+                modifiers,
+                repeat,
+            } = &input.source
+        {
+            let outcome =
+                self.dispatch_key_event("keydown", key, code, "", *modifiers, *repeat, false, 0)?;
+            allowed = outcome.handled;
+            pending_download = outcome.pending_download;
         }
+        let mut result = RendererViewportClipboardResult::Canceled;
+        if current(self)
+            && let Some(vm) = self.vm.as_mut()
+        {
+            // Document selection can be copied without a frame subscription.
+            let mut transient = Default::default();
+            let editing = match self.viewport_frames.active.as_mut() {
+                Some(state) => &mut state.editing,
+                None => {
+                    allowed &= !matches!(input.action, RendererViewportClipboardAction::Paste(_));
+                    &mut transient
+                }
+            };
+            result = vm.dispatch_viewport_clipboard(
+                editing,
+                allowed.then_some(input.action),
+                input.source,
+                input.sequence,
+            )?;
+            self.wake_viewport_frames();
+        }
+        Ok(RendererViewportClipboardReply {
+            result,
+            sequence: input.sequence,
+            state: self.read_viewport_state(),
+            pending_download,
+        })
     }
 
     pub(super) fn drop_viewport_files(
@@ -522,6 +540,7 @@ impl PageVm {
         {
             return Ok(false);
         }
+        let (x, y) = self.vm().pinch_zoom().layout_point((x, y));
         let data = super::RendererDragData {
             items: Vec::new(),
             files,
@@ -549,7 +568,18 @@ impl PageVm {
             return None;
         }
         let editing = &self.viewport_frames.active.as_ref()?.editing;
-        self.vm.as_mut()?.viewport_editor_snapshot(editing)
+        let vm = self.vm.as_mut()?;
+        let mut editor = vm.viewport_editor_snapshot(editing)?;
+        let zoom = vm.pinch_zoom();
+        if zoom.scale != 1. {
+            if let Some(rect) = &mut editor.caret_rect {
+                zoom.project_rect(rect);
+            }
+            for (_, rect) in &mut editor.mark_rects {
+                zoom.project_rect(rect);
+            }
+        }
+        Some(editor)
     }
 
     fn last_viewport_frame_sequence(&self) -> u64 {
@@ -613,7 +643,10 @@ impl PageVm {
         let pointer = visible_pointer_position(
             subscription.surface,
             self.document_settings.document_activity.visible,
-            subscription.initial_pointer_position.take(),
+            subscription
+                .initial_pointer_position
+                .take()
+                .map(|point| self.vm().pinch_zoom().layout_point(point)),
         );
         if pointer.is_none() {
             self.vm().clear_viewport_hover();
@@ -649,8 +682,12 @@ impl PageVm {
     }
 
     pub(super) fn take_viewport_frames(&mut self) -> Option<Box<ViewportFrameState>> {
-        let frames = self.viewport_frames.active.take()?;
+        let mut frames = self.viewport_frames.active.take()?;
         if let Some(vm) = &self.vm {
+            // A replacement document starts unmagnified at the same physical pointer.
+            frames.pointer = frames
+                .pointer
+                .map(|point| vm.pinch_zoom().surface_point(point));
             vm.set_viewport_display_clock(None);
         }
         Some(frames)
@@ -675,13 +712,15 @@ impl PageVm {
     }
 
     pub(super) fn wake_viewport_frames(&mut self) {
-        if self
-            .viewport_frames
-            .active
-            .as_ref()
-            .is_some_and(|state| !state.subscription.updates.is_closed())
+        if let Some(state) = self.viewport_frames.active.as_ref()
+            && !state.subscription.updates.is_closed()
         {
-            self.vm().request_viewport_frame();
+            // A new surface or a position-only update can move the page under
+            // the cursor without a DOM move. Keep picker input out of the page.
+            let pointer = state
+                .pointer
+                .filter(|_| !self.devtools.overlay.captures_pointer());
+            self.vm().request_viewport_frame(pointer);
         }
     }
 
@@ -707,7 +746,7 @@ impl PageVm {
             .with_overlay_generation(self.devtools.overlay.generation());
         let pixels_current = state.painted.as_ref() == Some(&before);
         let pointer_to_sample = state.pointer.filter(|_| {
-            !self.devtools.overlay.inspecting()
+            !self.devtools.overlay.captures_pointer()
                 && (!pixels_current || state.pointer != state.sampled_pointer)
         });
         let hover_changed = if let Some(position) = pointer_to_sample {
@@ -736,7 +775,10 @@ impl PageVm {
 
         let vm = self.vm_mut();
         let reason = LayoutFlushReason::RenderingOpportunity;
-        let capture = PaintCaptureRequest::viewport();
+        let capture = PaintCaptureRequest {
+            region: vm.pinch_zoom().capture(viewport),
+            ..PaintCaptureRequest::viewport()
+        };
         let snapshot = match vm
             .paint_current_screen_layout(Some(&paint_session), viewport, capture, reason)
             .and_then(|snapshot| match snapshot {

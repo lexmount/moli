@@ -442,3 +442,37 @@ pub(in crate::native_bridge) fn live_interaction_target(
     }
     element_for_hit_source(runtime, source)
 }
+
+/// Resolve a single pointing target. Penetrating lists still enumerate the
+/// painted image, and input retains that image as the painted source.
+pub(in crate::native_bridge) fn live_point_target(
+    runtime: &PageScriptHost,
+    hit: LayoutHit<DomHandle>,
+    ignore_inert: bool,
+) -> Option<DomHandle> {
+    let target = live_interaction_target(runtime, hit.source, ignore_inert)?;
+    let dom = runtime.dom_host();
+    let Some(map) = dom.image_map_for_image(target) else {
+        return Some(target);
+    };
+    let area = dom.owner_document_handle(target).and_then(|document| {
+        runtime
+            .with_latest_layout_tree_for_document(document, |tree| {
+                let fragment = tree.fragment(hit.fragment?)?;
+                let moli_layout::LayoutFragmentKind::Box { box_id } = fragment.kind else {
+                    return None;
+                };
+                // The hit already accounts for scroll and transforms. Map coordinates
+                // are CSS pixels on the displayed image, independent of natural size.
+                let geometry = tree.box_geometry(box_id)?;
+                let x = (hit.local_point.x - geometry.border_box.x) / geometry.effective_zoom;
+                let y = (hit.local_point.y - geometry.border_box.y) / geometry.effective_zoom;
+                dom.image_map_area_at(map, f64::from(x), f64::from(y))
+            })
+            .flatten()
+    });
+    Some(
+        area.filter(|&handle| is_live_hit_source(runtime, handle, ignore_inert))
+            .unwrap_or(target),
+    )
+}

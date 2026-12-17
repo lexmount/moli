@@ -1903,6 +1903,43 @@ fn maps_pointer_actions_to_shared_input_commands() {
 }
 
 #[test]
+fn counts_consecutive_auxiliary_clicks_by_button_and_position() {
+    let context = ClassicDevToolsCommandContext::with_target_id("classic-session-1", "TID-1");
+    // Each entry gives the button, x coordinate and expected count on both press and release.
+    let clicks = [(1, 10, 1), (1, 10, 2), (2, 10, 1), (2, 10, 2), (2, 20, 1)];
+    let mut actions = Vec::new();
+    for (button, x, _) in clicks {
+        actions.push(json!({ "type": "pointerMove", "x": x, "y": 21 }));
+        actions.push(json!({ "type": "pointerDown", "button": button }));
+        actions.push(json!({ "type": "pointerUp", "button": button }));
+    }
+    let commands = perform_actions_commands(
+        &context,
+        &json!({
+            "actions": [{
+                "type": "pointer",
+                "id": "mouse",
+                "parameters": { "pointerType": "mouse" },
+                "actions": actions
+            }]
+        }),
+    )
+    .expect("pointer actions should map");
+
+    assert_eq!(commands.len(), clicks.len() * 3);
+    let (sequences, _) = commands.as_chunks::<3>();
+    for ([_, down, up], (button, _, count)) in sequences.iter().zip(clicks) {
+        for command in [down, up] {
+            let AutomationCommand::DispatchMouseEvent(event) = command else {
+                panic!("expected mouse dispatch command");
+            };
+            assert_eq!(event.button, button);
+            assert_eq!(event.click_count, count);
+        }
+    }
+}
+
+#[test]
 fn maps_touch_pointer_actions_to_shared_touch_commands() {
     let context = ClassicDevToolsCommandContext::with_target_id("classic-session-1", "TID-1");
     let mut state = ClassicActionState::default();
@@ -3021,6 +3058,15 @@ fn maps_shift_modified_key_actions_to_shifted_key_and_text() {
         assert_eq!(command.modifiers, modifiers);
         assert_eq!(command.should_insert_text, should_insert_text);
     }
+}
+
+#[test]
+fn maps_a_closing_target_to_classic_no_such_window() {
+    let closing = classic_error_from_devtools_error(DevToolsError::new(
+        DevToolsErrorKind::NoSuchTarget,
+        "Target is closing",
+    ));
+    assert_eq!(closing.code, ClassicErrorCode::NoSuchWindow);
 }
 
 #[test]

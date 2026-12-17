@@ -2,14 +2,24 @@ use super::node::{NativeNodeId, Node};
 use super::{Attribute, NativeDom};
 
 impl NativeDom {
-    pub fn find_attribute(&self, node_id: NativeNodeId, name: &str) -> Option<&Attribute> {
+    pub fn find_attribute(&self, node_id: NativeNodeId, local_name: &str) -> Option<&Attribute> {
+        self.find_attribute_ns(node_id, None, local_name)
+    }
+
+    /// Lookup for getAttribute, hasAttribute and other qualified-name DOM
+    /// operations. Only HTML elements in HTML documents fold ASCII case.
+    pub fn find_attribute_by_qualified_name(
+        &self,
+        node_id: NativeNodeId,
+        name: &str,
+    ) -> Option<&Attribute> {
         let element = self.node(node_id).and_then(Node::as_element)?;
         if name.bytes().any(|byte| byte.is_ascii_uppercase())
             && self.should_lowercase_attribute_name(node_id)?
         {
-            return element.find_attribute(&name.to_ascii_lowercase());
+            return element.find_attribute_by_qualified_name(&name.to_ascii_lowercase());
         }
-        element.find_attribute(name)
+        element.find_attribute_by_qualified_name(name)
     }
 
     pub fn find_attribute_ns(
@@ -23,8 +33,9 @@ impl NativeDom {
             .find_attribute_ns(namespace.unwrap_or_default(), local_name)
     }
 
-    pub fn get_attribute(&self, node_id: NativeNodeId, name: &str) -> Option<String> {
-        self.find_attribute(node_id, name)
+    /// Read a null-namespace content attribute by local name.
+    pub fn get_attribute(&self, node_id: NativeNodeId, local_name: &str) -> Option<String> {
+        self.find_attribute(node_id, local_name)
             .map(|attribute| attribute.value().to_owned())
     }
 
@@ -43,8 +54,8 @@ impl NativeDom {
         Some(element.attribute_names())
     }
 
-    pub fn has_attribute(&self, node_id: NativeNodeId, name: &str) -> bool {
-        self.find_attribute(node_id, name).is_some()
+    pub fn has_attribute(&self, node_id: NativeNodeId, local_name: &str) -> bool {
+        self.find_attribute(node_id, local_name).is_some()
     }
 
     pub fn has_attribute_ns(

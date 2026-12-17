@@ -241,21 +241,11 @@ impl DomHost {
         scope: MutationScope,
         layout_targets: impl IntoIterator<Item = DomHandle>,
     ) {
-        self.record_mutation_and_layout_input(scope, layout_targets, false);
-    }
-
-    pub(super) fn record_mutation_and_layout_input(
-        &self,
-        scope: MutationScope,
-        layout_targets: impl IntoIterator<Item = DomHandle>,
-        inline_style: bool,
-    ) {
-        let change = if inline_style {
-            LayoutInputChange::InlineStyle(LayoutTargetChange::Node)
-        } else {
-            LayoutInputChange::Native(LayoutTargetChange::Node)
-        };
-        self.record_mutation_with_layout_input(scope, layout_targets, change);
+        self.record_mutation_with_layout_input(
+            scope,
+            layout_targets,
+            LayoutInputChange::Native(LayoutTargetChange::Node),
+        );
     }
 
     /// Marks a scroll offset baked into an embedded layout's paint and geometry.
@@ -267,7 +257,7 @@ impl DomHost {
         );
     }
 
-    fn record_mutation_with_layout_input(
+    pub(super) fn record_mutation_with_layout_input(
         &self,
         scope: MutationScope,
         layout_targets: impl IntoIterator<Item = DomHandle>,
@@ -685,37 +675,6 @@ impl DomHost {
         self.shadow_including_root_handle(handle)
             .and_then(|root| self.node(root))
             .is_some_and(Node::is_document)
-    }
-
-    pub fn image_map_image_for_area(&self, area: DomHandle) -> Option<DomHandle> {
-        let map = std::iter::successors(self.parent_node(area), |&node| self.parent_node(node))
-            .find(|&node| self.is_html_element_named(node, "map"))?;
-        let root = self.root_node_handle(map)?;
-        let map_element = self.element(map)?;
-        let names = [map_element.id(), map_element.name_attribute()].map(|name| {
-            let name = name.filter(|name| !name.is_empty())?;
-            let first_map = self
-                .element_handles_by_id_or_name_matching_in_subtree(root, name, |candidate| {
-                    self.is_html_element_named(candidate, "map")
-                })
-                .into_iter()
-                .find(|&candidate| self.is_html_element_named(candidate, "map"));
-            (first_map == Some(map)).then_some(name)
-        });
-        if names == [None, None] {
-            return None;
-        }
-        self.dom
-            .light_subtree_handles(root, false)
-            .find(|&candidate| {
-                self.element(candidate).is_some_and(|element| {
-                    element.is_html_element("img")
-                        && element
-                            .attribute("usemap")
-                            .and_then(|value| value.split_once('#'))
-                            .is_some_and(|(_, fragment)| names.contains(&Some(fragment)))
-                })
-            })
     }
 
     pub fn hovered_element_handles(&self) -> Vec<DomHandle> {
@@ -3366,15 +3325,11 @@ impl DomHost {
     }
 
     pub(super) fn slot_name_for_node(&self, handle: DomHandle) -> String {
-        self.dom
-            .get_attribute_ns(handle, None, "slot")
-            .unwrap_or_default()
+        self.dom.get_attribute(handle, "slot").unwrap_or_default()
     }
 
     fn slot_element_name(&self, handle: DomHandle) -> String {
-        self.dom
-            .get_attribute_ns(handle, None, "name")
-            .unwrap_or_default()
+        self.dom.get_attribute(handle, "name").unwrap_or_default()
     }
 
     pub fn create_processing_instruction(&mut self, target: &str, data: &str) -> DomHandle {

@@ -1,5 +1,89 @@
 use super::*;
 
+#[test]
+fn details_toggle_controls_paint_and_hit_testing_of_positioned_content() {
+    use moli_page_types::LayoutPolicy;
+
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut vm = new_parsed_test_vm(
+            "https://details-menu.test/",
+            r#"<!doctype html>
+            <style>
+              body { margin: 0 }
+              details { position: relative; font-size: 0 }
+              summary { display: inline-flex; width: 40px; height: 32px }
+              section { position: absolute; display: flex; top: 40px; left: 0;
+                        width: 100px; height: 48px; background: red; z-index: 1 }
+              #under { width: 120px; height: 80px; background: blue }
+            </style>
+            <details><summary id=toggle></summary><section id=panel></section></details>
+            <div id=under></div>"#,
+        );
+        vm.set_layout_policy(policy);
+        for (action, hit, color) in [
+            ("", "under", [0, 0, 255, 255]),
+            ("toggle.click()", "panel", [255, 0, 0, 255]),
+            ("toggle.click()", "under", [0, 0, 255, 255]),
+        ] {
+            if !action.is_empty() {
+                vm.eval(action).unwrap();
+            }
+            // Screenshots also publish the updated geometry for Lazy.
+            let snapshot = vm
+                .screenshot_layout_snapshot(moli_layout::PaintViewport::new(120, 120, 1.0))
+                .unwrap()
+                .unwrap();
+            let image = moli_paint::raster_snapshot(&snapshot).unwrap();
+            let offset = ((60 * image.width + 20) * 4) as usize;
+            assert_eq!(&image.rgba[offset..offset + 4], &color, "{policy:?}");
+            // A collapsed content slot clips its children, which can still be measured.
+            assert_eq!(vm.eval("panel.offsetWidth").unwrap(), "100");
+            assert_eq!(
+                vm.eval("document.elementFromPoint(10, 10).id").unwrap(),
+                "toggle"
+            );
+            assert_eq!(
+                vm.eval("document.elementFromPoint(20, 60).id").unwrap(),
+                hit
+            );
+        }
+    }
+}
+
+#[test]
+fn details_content_style_controls_all_children_except_the_first_summary() {
+    let mut vm = new_parsed_test_vm(
+        "https://details-slots.test/",
+        r#"<!doctype html>
+        <style>
+          body { margin: 0 }
+          summary { display: block; height: 24px }
+          section { height: 40px }
+          .show::details-content { content-visibility: visible }
+          .hide::details-content { content-visibility: hidden }
+          .none::details-content { display: none }
+        </style>
+        <details id=menu><section id=panel></section><summary id=first></summary>
+          <summary id=second></summary></details>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let snapshot = r#"[menu.offsetHeight, document.elementFromPoint(5, 5).id,
+                       panel.checkVisibility(), second.checkVisibility()].join()"#;
+    let closed = "24,first,false,false";
+    let visible = "88,first,true,true";
+    assert_eq!(vm.eval(snapshot).unwrap(), closed);
+    for (mutation, expected) in [
+        ("menu.className = 'show'", visible),
+        ("menu.open = true; menu.className = 'hide'", closed),
+        ("menu.className = 'none'", closed),
+        ("menu.className = ''", visible),
+        ("menu.open = false", closed),
+    ] {
+        vm.eval(mutation).unwrap();
+        assert_eq!(vm.eval(snapshot).unwrap(), expected, "{mutation}");
+    }
+}
+
 #[tokio::test]
 async fn details_toggle_events_are_queued_coalesced_and_include_parser_changes() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
@@ -83,6 +167,37 @@ async fn details_toggle_events_are_queued_coalesced_and_include_parser_changes()
         after,
         "parser:closed->open:true:false:false:true:true|live:closed->open:true:false:false:true:true|order-second:closed->open:true:false:false:true:true|order-first:closed->closed:true:false:false:true:true"
     );
+}
+
+#[test]
+fn details_group_membership_ignores_foreign_name_and_open() {
+    let mut vm = new_parsed_test_vm(
+        "https://details-exclusive-groups.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const one = document.createElement('details');
+          const two = document.createElement('details');
+          one.setAttribute('name', 'group');
+          two.setAttributeNS('urn:other', 'name', 'group');
+          document.body.append(one, two);
+          one.open = true;
+          two.open = true;
+          if (!one.open || !two.open) return false;
+          two.setAttributeNS(null, 'name', 'group');
+          if (!one.open || two.open) return false;
+          one.open = false;
+          one.setAttributeNS('urn:other', 'open', '');
+          two.open = true;
+          return two.open && one.hasAttributeNS('urn:other', 'open');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]

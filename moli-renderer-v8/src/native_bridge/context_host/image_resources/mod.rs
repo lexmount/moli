@@ -45,6 +45,8 @@ pub(crate) struct ImageResponseDescriptor {
     pub(super) decode_metadata: ImageDecodeMetadata,
     pub(super) readable_from_request_origin: bool,
     pub(super) svg_base_url: Option<std::sync::Arc<url::Url>>,
+    #[cfg(feature = "molio")]
+    pub(crate) download: Option<std::sync::Arc<crate::runtime::RendererPendingDownloadResponse>>,
 }
 
 impl ImageResponseDescriptor {
@@ -55,6 +57,8 @@ impl ImageResponseDescriptor {
             decode_metadata: ImageDecodeMetadata::Raster(metadata),
             readable_from_request_origin: false,
             svg_base_url: None,
+            #[cfg(feature = "molio")]
+            download: None,
         }
     }
 
@@ -66,6 +70,8 @@ impl ImageResponseDescriptor {
             decode_metadata: ImageDecodeMetadata::Svg(metadata),
             readable_from_request_origin: false,
             svg_base_url: None,
+            #[cfg(feature = "molio")]
+            download: None,
         })
     }
 
@@ -150,13 +156,18 @@ impl super::PageScriptHost {
             (
                 host.image_resources.intrinsic_dimensions(element),
                 host.image_resource_is_potentially_available(element),
-                svg_image.then(|| host.image_resources.ready_for_layout(element)),
             )
         };
-        let before = realtime.then(|| inputs(self));
+        let before = realtime.then(|| {
+            (
+                inputs(self),
+                self.image_resources.svg_paint_source(element, svg_image),
+            )
+        });
         let result = update(self);
-        if let Some(before) = before
-            && before != inputs(self)
+        if let Some((before, pixels)) = before
+            && (before != inputs(self)
+                || !pixels.ptr_eq(&self.image_resources.svg_paint_source(element, svg_image)))
             && let Some(document) = self.dom_host().owner_document_handle(element)
         {
             self.note_realtime_element_layout_input_change(document, element);
@@ -219,10 +230,49 @@ impl super::PageScriptHost {
                 .is_some_and(|selected| selected == identity.request_key)
     }
 
+    pub(in crate::native_bridge) fn reset_image_resource(&mut self, element: DomHandle) {
+        self.with_image_layout_input_change(element, |host| {
+            let has_candidate =
+                crate::native_bridge::element::image_selected_request_key(host, element).is_some();
+            if has_candidate && host.dom_host().is_html_element_named(element, "img") {
+                host.image_resources.retire_request(element);
+            } else {
+                host.image_resources.retire_element(element);
+            }
+            if let Some(image) = host
+                .dom_host_mut()
+                .node_mut(element)
+                .and_then(|node| node.data_mut().as_element_mut())
+            {
+                image.note_image_source_selection(has_candidate);
+                let _ = image.set_image_load_dispatched(false);
+            }
+        });
+    }
+
     pub(crate) fn retire_image_resource_for_element(&mut self, element: DomHandle) -> bool {
         self.with_image_layout_input_change(element, |host| {
             host.image_resources.retire_element(element)
         })
+    }
+
+    pub(super) fn accept_image_layout(
+        &self,
+        document: DomHandle,
+        tree: &moli_layout::FrozenLayoutTree<DomHandle>,
+    ) {
+        self.image_resources
+            .accept_layout(document, tree.image_box_sources(), |root| {
+                tree.pending_svg_viewport(root).is_some() && tree.svg_layout_result(root).is_none()
+            });
+    }
+
+    pub(crate) fn discard_removed_image_displays(
+        &self,
+        dom: &crate::dom::native::DomHost,
+        effects: &crate::dom::native::DomMutationEffects,
+    ) {
+        self.image_resources.discard_removed_displays(dom, effects);
     }
 
     pub(crate) fn retire_image_resources_for_document(&mut self, document: DomHandle) -> usize {
@@ -247,17 +297,29 @@ impl super::PageScriptHost {
             .admit(self.document_handle(), document_owner, request_key)
     }
 
-    pub(crate) fn has_scanned_image_preload_for_element(&self, element: DomHandle) -> bool {
-        self.image_resources
-            .identity(element)
-            .is_some_and(|identity| self.image_resources.scanned.contains(identity))
-    }
-
     pub(crate) fn claim_scanned_image_preload_for_element(
         &mut self,
         element: DomHandle,
     ) -> Option<SharedScannedImagePreloadLoad> {
         self.image_resources.claim_scanned_preload(element)
+    }
+
+    #[cfg(feature = "molio")]
+    pub(crate) fn ready_image_download(
+        &self,
+        element: DomHandle,
+        key: &ImageRequestKey,
+    ) -> Option<std::sync::Arc<crate::runtime::RendererPendingDownloadResponse>> {
+        let identity = self.image_resources.identity(element)?;
+        if &identity.request_key != key
+            || !self.document_task_owner_is_current(identity.document_owner)
+            || self.dom_host().owner_document_handle(element) != Some(identity.document_handle)
+        {
+            return None;
+        }
+        let resource = self.image_resources.ready(element)?;
+        resource.decoded.as_ref()?;
+        resource.descriptor.download.clone()
     }
 
     pub(crate) fn ready_image_for_layout(
@@ -401,6 +463,11 @@ impl super::PageScriptHost {
         self.image_resources.is_ready(element)
     }
 
+    pub(in crate::native_bridge) fn image_resource_failed(&self, element: DomHandle) -> bool {
+        // A policy-skipped load has no resource slot, even after its load event.
+        self.image_resources.potential_availability(element) == Some(false)
+    }
+
     pub(crate) fn canvas_image_pixels(
         &self,
         element: DomHandle,
@@ -409,6 +476,44 @@ impl super::PageScriptHost {
     ) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
         self.image_resources
             .canvas_image_pixels(element, origin, size)
+    }
+
+    /// Parser-created images can reach layout before the loader runs. A later
+    /// reselection still counts even if it removed the last source entirely.
+    pub(crate) fn image_source_selection_started(&self, handle: DomHandle) -> bool {
+        let host = self.dom_host();
+        host.element(handle).is_some_and(|image| {
+            image.image_source_selection_started() || self.image_has_source_inputs(handle, image)
+        })
+    }
+
+    fn image_has_source_inputs(
+        &self,
+        handle: DomHandle,
+        image: &crate::dom::native::Element,
+    ) -> bool {
+        image.has_attribute_ns("", "src")
+            || image.has_attribute_ns("", "srcset")
+            || image.has_attribute_ns("", "sizes")
+            || self
+                .dom_host()
+                .parent_node(handle)
+                .is_some_and(|parent| self.dom_host().is_html_element_named(parent, "picture"))
+    }
+
+    /// Only consulted for an unavailable image. A failed request and a
+    /// selection with no candidates both replace the initial placeholder.
+    pub(crate) fn image_uses_fallback(&self, handle: DomHandle) -> bool {
+        self.image_resources
+            .potential_availability(handle)
+            .map_or_else(
+                || {
+                    self.dom_host().element(handle).is_some_and(|image| {
+                        image.image_fallback() || self.image_has_source_inputs(handle, image)
+                    })
+                },
+                |available| !available,
+            )
     }
 
     pub(crate) fn image_resource_is_potentially_available(&self, element: DomHandle) -> bool {
@@ -546,7 +651,11 @@ impl super::PageScriptHost {
                     .request_client()
                     .optional_resource_fetch_enabled(crate::types::SubresourceResourceType::Image)
             });
-        if decode_enabled && self.image_resources.complete_shared_ready(identity) {
+        if decode_enabled
+            && self
+                .image_resources
+                .complete_claimed_preload(identity, &descriptor, &encoded)
+        {
             let Some(pending) = self.pending_image_load_event_mut(element) else {
                 return ImageResponseCompletion::Ignored;
             };
@@ -556,12 +665,12 @@ impl super::PageScriptHost {
             };
         }
         if decode_enabled {
-            if !self
+            let Some(inbox) = self
                 .image_resources
                 .mark_decode_queued(identity, descriptor.clone())
-            {
+            else {
                 return ImageResponseCompletion::Ignored;
-            }
+            };
             let encoded_len = encoded.payload.len();
             let submission = loader
                 .map(|loader| loader.task_runner())
@@ -572,8 +681,8 @@ impl super::PageScriptHost {
                         self.page_image_load_event_sender(),
                         identity.clone(),
                         pending.target(),
-                        descriptor,
-                        encoded,
+                        (descriptor, encoded),
+                        inbox,
                     )
                 });
             if submission.is_ok() {
@@ -629,20 +738,26 @@ impl super::PageScriptHost {
         ) {
             return None;
         }
-        let identity = self.image_resources.identity(task_id.element())?;
-        if identity.sequence != task_id.sequence() {
+        if pending.target() != target {
             return None;
         }
         self.image_resources
-            .decode
-            .completion_kind(task_id, identity, target)
+            .decode_inbox(task_id.element(), task_id.sequence())?
+            .lock()
+            .as_ref()
+            .map(decode::DecodeMessage::kind)
     }
 
     pub(crate) fn discard_image_decode_completion(
         &mut self,
         task_id: RendererPageImageLoadEventTaskId,
-    ) -> bool {
-        self.image_resources.decode.discard_completion(task_id)
+    ) {
+        if let Some(inbox) = self
+            .image_resources
+            .decode_inbox(task_id.element(), task_id.sequence())
+        {
+            inbox.lock().take();
+        }
     }
 
     pub(crate) fn commit_image_decode_completion_if_current(
@@ -681,14 +796,27 @@ impl super::PageScriptHost {
         {
             return false;
         }
-        let Some(completion) = self
+        if kind == RendererPageImageLoadEventKind::DecodeBudget {
+            // Evict the owner's reusable paint before asking for the same
+            // bytes again. In-flight captures keep their own charge.
+            self.document_layout_state
+                .borrow_mut()
+                .latest_layout
+                .discard_image_paint();
+            return self.image_resources.service_budget_request(&identity);
+        }
+        let Some(inbox) = self
             .image_resources
-            .decode
-            .take_completion(task_id, &identity, target, kind)
+            .decode_inbox(identity.element, identity.sequence)
         else {
             return false;
         };
-        let successful = match completion.result {
+        let Some(decode::DecodeMessage::Complete { result, .. }) =
+            inbox.lock().take_if(|message| message.kind() == kind)
+        else {
+            return false;
+        };
+        let successful = match result {
             decode::ImageDecodeResult::Ready(ready) => {
                 self.image_resources.complete_decode(&identity, ready)
             }

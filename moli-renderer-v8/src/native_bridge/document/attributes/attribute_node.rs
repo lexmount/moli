@@ -180,7 +180,8 @@ pub(in crate::native_bridge::document) fn live_remove_attribute_node<'s>(
         .or_else(|| {
             unsafe { &*runtime_ptr }
                 .dom_host()
-                .get_attribute(handle, &name)
+                .attribute_by_qualified_name(handle, &name)
+                .map(str::to_owned)
         });
     if !owner.is_some_and(|owner| same_element(scope, owner, element)) || current_value.is_none() {
         throw_dom_exception(
@@ -412,7 +413,7 @@ fn live_native_attribute_metadata_for_name(
     runtime
         .dom_host()
         .dom()
-        .find_attribute(handle, name)
+        .find_attribute_by_qualified_name(handle, name)
         .map(attr_metadata_from_native_attribute)
 }
 

@@ -1067,3 +1067,73 @@ globalThis.offlineCancelResult = "pending";
     .expect("offline cancellation should resolve");
     assert_eq!(vm.eval("offlineCancelResult").unwrap(), "true");
 }
+
+#[test]
+fn web_audio_channel_limits_agree_across_nodes_ports_and_buffers() {
+    let mut vm = new_storage_html_test_vm("https://audio-channel-limits.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const context = new OfflineAudioContext(1, 128, 48000);
+            const gain = context.createGain();
+            gain.channelCount = 32;
+            if (context.createBuffer(32, 1, 48000).numberOfChannels !== 32) return 'buffer';
+            if (context.createChannelSplitter(32).numberOfOutputs !== 32) return 'splitter';
+            if (context.createChannelMerger(32).numberOfInputs !== 32) return 'merger';
+            for (const [run, expected] of [
+                [() => context.createBuffer(33, 1, 48000), 'NotSupportedError'],
+                [() => context.createChannelSplitter(33), 'IndexSizeError'],
+                [() => context.createChannelMerger(33), 'IndexSizeError'],
+                [() => { gain.channelCount = 33; }, 'NotSupportedError']
+            ]) {
+                try { run(); return 'accepted oversized channel count'; }
+                catch (e) { if (e.name !== expected) return e.name; }
+            }
+            return gain.channelCount === 32 ? 'ok' : 'mutated after rejection';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn offline_biquad_keeps_a_channel_local_tail_after_the_source_ends() {
+    let mut vm = new_storage_test_vm("https://biquad-tail.test/");
+    vm.exec(
+        r#"
+(async () => {
+    const rate = 8192;
+    async function render(channels, offset) {
+        const context = new OfflineAudioContext(channels, 256, rate);
+        const source = context.createBufferSource();
+        source.buffer = context.createBuffer(channels, offset + 1, rate);
+        source.buffer.getChannelData(channels - 1)[offset] = 1;
+        // Keep the channel topology fixed when the source disconnects.
+        const filter = new BiquadFilterNode(context, {
+            type: 'lowpass', frequency: 350,
+            channelCountMode: 'explicit', channelCount: channels
+        });
+        source.connect(filter).connect(context.destination);
+        source.start();
+        return context.startRendering();
+    }
+    const reference = (await render(1, 0)).getChannelData(0);
+    const stereo = await render(2, 127);
+    const left = stereo.getChannelData(0), right = stereo.getChannelData(1);
+    if (!left.every(sample => sample === 0)) return 'leaked channel';
+    if (!right.subarray(0,127).every(sample => sample === 0)) return 'early output';
+    if (Math.abs(right[128]) <= 0.01) return 'missing tail';
+    for (let frame = 127; frame < 256; frame++) {
+        if (!(Math.abs(right[frame] - reference[frame - 127]) < 1e-6)) return 'frame ' + frame;
+    }
+    return 'ok';
+})().then(value => globalThis.biquadTail = value,
+           error => globalThis.biquadTail = String(error));
+"#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("biquadTail").unwrap(), "ok");
+}

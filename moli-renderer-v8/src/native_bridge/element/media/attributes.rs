@@ -2,8 +2,8 @@ use super::super::geometry::read_bounding_client_rect;
 use super::super::url_attributes::parsed_url_attribute_value;
 use super::super::{
     canonical_cross_origin_value, canonical_loading_value, canonical_preload_value,
-    construct_simple_event, dispatch_public_event, element_attribute, html_element_getter_receiver,
-    html_element_setter_receiver, html_media_element_getter_receiver,
+    construct_simple_event, dispatch_public_event, element_attribute, element_has_attribute,
+    html_element_getter_receiver, html_element_setter_receiver, html_media_element_getter_receiver,
     html_media_element_setter_receiver, property_dom_string_value, property_usv_string_value,
     resolve_url_like_attribute, set_reflected_attribute, should_block_dangling_markup_subresource,
 };
@@ -99,7 +99,7 @@ pub(in crate::native_bridge) fn media_cross_origin_getter_function<'s>(
         rv.set_null();
         return;
     };
-    match media_reflected_attribute(unsafe { &*runtime_ptr }, handle, "crossorigin") {
+    match element_attribute(unsafe { &*runtime_ptr }, handle, "crossorigin") {
         Some(value) => {
             let Some(value) = v8_string(scope, canonical_cross_origin_value(&value)) else {
                 rv.set_null();
@@ -189,8 +189,7 @@ pub(in crate::native_bridge) fn media_preload_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value =
-        media_reflected_attribute(unsafe { &*runtime_ptr }, handle, "preload").unwrap_or_default();
+    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "preload").unwrap_or_default();
     if let Some(value) = v8_string(scope, canonical_preload_value(&value)) {
         rv.set(value.into());
     } else {
@@ -906,7 +905,7 @@ fn selected_media_source(
         .node(handle)
         .and_then(crate::dom::native::Node::as_element)
         .ok_or(())?;
-    if let Some(src) = element.attribute_ns("", "src") {
+    if let Some(src) = element.attribute("src") {
         if src.is_empty() {
             return Err(());
         }
@@ -929,7 +928,7 @@ fn selected_media_source(
         else {
             continue;
         };
-        let Some(src) = source.attribute_ns("", "src") else {
+        let Some(src) = source.attribute("src") else {
             continue;
         };
         if src.is_empty() {
@@ -1001,7 +1000,7 @@ pub(in crate::native_bridge) fn media_plays_inline_getter_function<'s>(
         rv.set_bool(false);
         return;
     };
-    rv.set_bool(media_has_reflected_attribute(
+    rv.set_bool(element_has_attribute(
         unsafe { &*runtime_ptr },
         handle,
         "playsinline",
@@ -1060,7 +1059,7 @@ fn media_boolean_attribute_getter<'s>(
         rv.set_bool(false);
         return;
     };
-    rv.set_bool(media_has_reflected_attribute(
+    rv.set_bool(element_has_attribute(
         unsafe { &*runtime_ptr },
         handle,
         name,
@@ -1088,29 +1087,6 @@ fn media_boolean_attribute_setter<'s>(
     rv.set_undefined();
 }
 
-fn media_reflected_attribute(
-    runtime: &PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-    name: &str,
-) -> Option<String> {
-    runtime
-        .dom_host()
-        .node(handle)?
-        .as_element()?
-        .attribute_ns("", name)
-        .map(str::to_owned)
-}
-fn media_has_reflected_attribute(
-    runtime: &PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-    name: &str,
-) -> bool {
-    runtime
-        .dom_host()
-        .node(handle)
-        .and_then(|node| node.as_element())
-        .is_some_and(|element| element.has_attribute_ns("", name))
-}
 fn set_media_reflected_attribute(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,

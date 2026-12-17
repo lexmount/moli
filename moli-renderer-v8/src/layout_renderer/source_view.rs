@@ -240,10 +240,13 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
     }
 
     fn element_semantics(&self, node: Self::NodeId) -> Option<LayoutElementSemantics> {
-        self.host()
-            .node(node)
-            .and_then(Node::as_element)
-            .map(|element| layout_element_semantics_for_source(self.host(), node, element))
+        let element = self.host().node(node)?.as_element()?;
+        let mut semantics = layout_element_semantics_for_source(self.host(), node, element);
+        if element.is_html_element("img") {
+            semantics.metadata.image_has_request =
+                self.runtime.image_resource_is_potentially_available(node);
+        }
+        Some(semantics)
     }
 
     fn text(&self, node: Self::NodeId) -> Option<&str> {
@@ -327,23 +330,15 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
 
     fn image_fallback(&self, node: Self::NodeId) -> Option<LayoutImageFallback> {
         let element = self.host().node(node)?.as_element()?;
-        let semantics = layout_element_semantics_for_source(self.host(), node, element);
-        if semantics.namespace != LayoutNamespace::Html
-            || semantics.local_name.as_ref() != "img"
-            || self.runtime.image_resource_is_potentially_available(node)
-        {
+        if !self.runtime.image_uses_fallback(node) {
             return None;
         }
-        let alt = element.attribute_ns("", "alt");
+        let alt = element.attribute("alt");
         Some(LayoutImageFallback {
             // An explicitly empty alt suppresses the title fallback as well.
-            alt_text: alt
-                .or_else(|| element.attribute_ns("", "title"))
-                .map(Into::into),
+            alt_text: alt.or_else(|| element.attribute("title")).map(Into::into),
             has_nonempty_alt_attribute: alt.is_some_and(|alt| !alt.is_empty()),
-            has_source: element
-                .attribute_ns("", "src")
-                .is_some_and(|src| !src.is_empty()),
+            has_source: element.attribute("src").is_some_and(|src| !src.is_empty()),
             quirks_mode: self
                 .document
                 .and_then(|document| self.host().document_quirks_mode_for_handle(document))
@@ -388,18 +383,9 @@ fn document_text_selections(
         return HashMap::new();
     };
 
-    let mut start = selection.start;
-    let mut end = selection.end;
-    if crate::range_boundary::point_order_in_dom(
-        host,
-        start.container,
-        start.offset,
-        end.container,
-        end.offset,
-    ) == Some(std::cmp::Ordering::Greater)
-    {
-        std::mem::swap(&mut start, &mut end);
-    }
+    let (start, end) = selection
+        .ordered_in_dom(host)
+        .unwrap_or((selection.start, selection.end));
 
     let mut text_nodes = Vec::new();
     let mut stack = vec![root];

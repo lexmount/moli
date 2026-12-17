@@ -1797,3 +1797,68 @@ fn legacy_font_size_hints_inherit_and_invalidate_on_attribute_changes() {
         .expect("font size should update inherited styles when changed");
     assert_eq!(result, "true|true|true|true|true|true");
 }
+
+#[test]
+fn inherited_oblique_angles_recompute_without_rewriting_the_rule() {
+    let mut vm = new_storage_html_test_vm("https://font-style-angle-recalc.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const sheet = document.head.appendChild(document.createElement('style'));
+            sheet.textContent = '.parent { font-style: normal; }';
+            const rule = sheet.sheet.cssRules[0].style;
+            const parent = document.body.appendChild(document.createElement('div'));
+            parent.className = 'parent';
+            const child = parent.appendChild(document.createElement('span'));
+            const inherited = getComputedStyle(child);
+            for (const [input, specified, computed] of [
+                ['oblique 0.25turn', 'oblique 0.25turn', 'oblique 90deg'],
+                ['oblique calc(10deg + 2deg)', 'oblique calc(12deg)', 'oblique 12deg'],
+                ['italic', 'italic', 'italic'],
+                ['oblique -25deg', 'oblique -25deg', 'oblique -25deg'],
+            ]) {
+                rule.setProperty('font-style', input);
+                if (rule.getPropertyValue('font-style') !== specified) return 'specified ' + input;
+                if (inherited.fontStyle !== computed) return input + ' computed ' + inherited.fontStyle;
+                rule.setProperty('font-style', 'oblique 91deg');
+                if (rule.fontStyle !== specified || inherited.fontStyle !== computed) return 'invalid ' + input;
+            }
+            rule.removeProperty('font-style');
+            return inherited.fontStyle === 'normal' ? 'ok' : 'inheritance after removal';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn relative_colors_preserve_none_when_origin_and_inheritance_change() {
+    let mut vm = new_storage_html_test_vm("https://relative-color-missing-channels.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const style = document.head.appendChild(document.createElement('style'));
+            style.textContent = '.sample { color: rgb(from var(--base) none g b / 50%) }';
+            const parent = document.body.appendChild(document.createElement('div'));
+            const sample = parent.appendChild(document.createElement('span'));
+            sample.className = 'sample';
+            const rule = style.sheet.cssRules[0].style;
+            const live = getComputedStyle(sample);
+            const expected = 'rgb(from var(--base) none g b / 50%)';
+            parent.style.setProperty('--base','lime');
+            if (live.color !== 'color(srgb none 1 0 / 0.5)') return 'green ' + live.color;
+            parent.style.setProperty('--base','blue');
+            if (live.color !== 'color(srgb none 0 1 / 0.5)') return 'blue ' + live.color;
+            if (rule.color !== expected) return 'specified ' + rule.color;
+            rule.color = 'rgb(from currentcolor 0 g b / 50%)';
+            parent.style.color = 'aqua';
+            if (live.color !== 'color(srgb 0 1 1 / 0.5)') return 'zero ' + live.color;
+            rule.color = 'rgb(from currentcolor b g r / 50%)';
+            parent.style.color = 'red';
+            if (live.color !== 'color(srgb 0 0 1 / 0.5)') return 'inherited ' + live.color;
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

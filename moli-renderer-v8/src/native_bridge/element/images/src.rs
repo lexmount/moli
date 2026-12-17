@@ -256,9 +256,7 @@ fn queue_image_load_event(
     // the same script job. Processing the promise before this registration
     // would reject it even though insertion has just started its exact request.
     let _ = runtime.process_image_decode_requests_for_element(scope, handle);
-    if runtime.image_resource_is_ready(handle)
-        && !runtime.has_scanned_image_preload_for_element(handle)
-    {
+    if runtime.image_resource_is_ready(handle) {
         let followup =
             runtime.complete_pending_image_load_reused_resource_if_matches(handle, pending.id());
         queue_image_load_terminal_followup_if_ready(runtime_ptr, handle, pending.id(), followup);
@@ -341,8 +339,7 @@ fn image_selected_source_candidate(
     let element = node.as_element()?;
     if element.is_svg_element("image") {
         return element
-            .attribute("href")
-            .or_else(|| element.attribute("xlink:href"))
+            .svg_href()
             .map(str::trim)
             .filter(|href| image_source_is_fetchable(href))
             .map(|href| SelectedImageSource {
@@ -365,7 +362,7 @@ fn image_selected_source_candidate(
             srcset,
             src,
             element.attribute("sizes"),
-            image_auto_source_size(runtime, handle),
+            || image_auto_source_size(runtime, handle),
             image_allows_auto_sizes(runtime, handle),
             image_selection_viewport(runtime, handle),
         )
@@ -412,7 +409,7 @@ fn image_selected_picture_source(
                 source
                     .attribute("sizes")
                     .or_else(|| image_element.attribute("sizes")),
-                image_auto_source_size(runtime, handle),
+                || image_auto_source_size(runtime, handle),
                 image_allows_auto_sizes(runtime, handle),
                 image_selection_viewport(runtime, handle),
             )
@@ -568,7 +565,8 @@ pub(crate) fn plan_image_attribute_mutation(
             || (name.eq_ignore_ascii_case("crossorigin")
                 && ImageRequestCorsMode::from_cross_origin_attribute(
                     element.attribute("crossorigin"),
-                ) != ImageRequestCorsMode::from_cross_origin_attribute(next_value));
+                ) != ImageRequestCorsMode::from_cross_origin_attribute(next_value)
+                && runtime.image_source_selection_started(handle));
         return ImageAttributeMutationPlan::Reload(
             reloads_image.then_some(handle).into_iter().collect(),
         );
@@ -646,14 +644,7 @@ pub(crate) fn apply_image_attribute_mutation_plan(
 
 pub(crate) fn reset_image_load_dispatch(runtime: &mut PageScriptHost, handle: DomHandle) {
     runtime.cancel_image_load(handle);
-    let _ = runtime.retire_image_resource_for_element(handle);
-    if let Some(element) = runtime
-        .dom_host_mut()
-        .node_mut(handle)
-        .and_then(|node| node.data_mut().as_element_mut())
-    {
-        let _ = element.set_image_load_dispatched(false);
-    }
+    runtime.reset_image_resource(handle);
 }
 
 pub(crate) fn mark_image_load_dispatched(runtime: &mut PageScriptHost, handle: DomHandle) {
@@ -731,6 +722,9 @@ fn dispatch_queued_image_load_event(
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let event_type = match kind {
+        RendererPageImageLoadEventKind::DecodeBudget => {
+            unreachable!("budget work never dispatches events")
+        }
         RendererPageImageLoadEventKind::Load => "load",
         RendererPageImageLoadEventKind::Error => "error",
     };
@@ -822,7 +816,7 @@ fn selected_srcset_candidate(
     srcset: &str,
     default_src: Option<&str>,
     sizes: Option<&str>,
-    auto_source_size: Option<f64>,
+    auto_source_size: impl FnOnce() -> Option<f64>,
     allows_auto_sizes: bool,
     viewport: ImageSelectionViewport,
 ) -> Option<SelectedImageSource> {
@@ -941,41 +935,29 @@ fn parse_srcset_candidates(input: &str) -> Vec<SrcsetCandidate> {
 
 fn source_size_for_sizes_attribute(
     sizes: Option<&str>,
-    auto_source_size: Option<f64>,
+    auto_source_size: impl FnOnce() -> Option<f64>,
     allows_auto_sizes: bool,
     viewport: ImageSelectionViewport,
 ) -> f64 {
     let Some(sizes) = sizes else {
         return viewport.width;
     };
+    if allows_auto_sizes {
+        let mut parser = cssparser::Parser::new(sizes);
+        if parser.expect_ident_matching("auto").is_ok()
+            && (parser.is_exhausted() || parser.expect_comma().is_ok())
+        {
+            // Measuring the parent can reenter style resolution.
+            return auto_source_size().unwrap_or(300.0).max(1.0);
+        }
+    }
     sizes
         .split(',')
-        .enumerate()
-        .find_map(|(index, component)| {
-            parse_source_size_component(
-                component.trim(),
-                auto_source_size,
-                allows_auto_sizes && index == 0,
-                viewport,
-            )
-        })
+        .find_map(|component| parse_source_size_component(component.trim(), viewport))
         .unwrap_or(viewport.width)
 }
 
-fn parse_source_size_component(
-    component: &str,
-    auto_source_size: Option<f64>,
-    allows_auto_sizes: bool,
-    viewport: ImageSelectionViewport,
-) -> Option<f64> {
-    if allows_auto_sizes
-        && component
-            .trim_start()
-            .get(..4)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("auto"))
-    {
-        return Some(auto_source_size.unwrap_or(300.0).max(1.0));
-    }
+fn parse_source_size_component(component: &str, viewport: ImageSelectionViewport) -> Option<f64> {
     if component.trim_start().starts_with("(max-width") {
         return None;
     }
@@ -1219,7 +1201,7 @@ mod tests {
     };
 
     fn select(srcset: &str, sizes: Option<&str>) -> Option<String> {
-        selected_srcset_candidate(srcset, None, sizes, None, false, TEST_VIEWPORT)
+        selected_srcset_candidate(srcset, None, sizes, || None, false, TEST_VIEWPORT)
             .map(|candidate| candidate.url)
     }
 
@@ -1311,7 +1293,7 @@ mod tests {
                 srcset,
                 Some("default.png"),
                 Some("1000px"),
-                None,
+                || None,
                 false,
                 viewport,
             )
@@ -1322,13 +1304,51 @@ mod tests {
     }
 
     #[test]
+    fn srcset_skips_unneeded_auto_size_measurements() {
+        for (srcset, sizes, eligible) in [
+            ("image.png 2x", Some("auto"), true),
+            ("image.png 50w", None, true),
+            ("image.png 50w", Some("auto, 100vw"), false),
+            ("image.png 50w", Some("100vw"), true),
+            ("image.png 50w", Some("autofoo, 100vw"), true),
+            ("image.png 50w", Some("auto 10px, 100vw"), true),
+        ] {
+            let selected = selected_srcset_candidate(
+                srcset,
+                None,
+                sizes,
+                || panic!("unexpected auto size measurement for {srcset} with {sizes:?}"),
+                eligible,
+                TEST_VIEWPORT,
+            );
+            assert_eq!(selected.unwrap().url, "image.png");
+        }
+        let candidates = "small.png 50w, large.png 100w";
+        for (sizes, expected) in [
+            (" /* comment */ AuTo, 100vw", "small.png"),
+            ("autofoo, 100vw", "large.png"),
+        ] {
+            let selected = selected_srcset_candidate(
+                candidates,
+                None,
+                Some(sizes),
+                || Some(10.0),
+                true,
+                TEST_VIEWPORT,
+            )
+            .unwrap();
+            assert_eq!(selected.url, expected);
+        }
+    }
+
+    #[test]
     fn srcset_sizes_auto_uses_only_leading_auto_component() {
         assert_eq!(
             selected_srcset_candidate(
                 "small.png 50w, large.png 51w",
                 None,
                 Some("auto, 100vw"),
-                Some(10.0),
+                || Some(10.0),
                 true,
                 TEST_VIEWPORT,
             )
@@ -1341,7 +1361,7 @@ mod tests {
                 "small.png 50w, large.png 51w",
                 None,
                 Some("(max-width: 0px) 10px, auto"),
-                Some(10.0),
+                || Some(10.0),
                 true,
                 TEST_VIEWPORT,
             )
@@ -1361,7 +1381,7 @@ mod tests {
             "normal.png 1x, retina.png 2x",
             None,
             None,
-            None,
+            || None,
             false,
             high_dpr,
         )
@@ -1377,7 +1397,7 @@ mod tests {
             "image.png 256w",
             None,
             Some("0px"),
-            None,
+            || None,
             false,
             TEST_VIEWPORT,
         )

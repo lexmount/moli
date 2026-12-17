@@ -65,7 +65,7 @@ fn image_dimension<'s>(
     }
     runtime
         .dom_host()
-        .get_attribute_ns(handle, None, attribute)
+        .get_attribute(handle, attribute)
         .map(|value| parse_non_negative_dimension(Some(value)))
         .filter(|value| *value > 0)
         .or_else(|| {
@@ -73,7 +73,22 @@ fn image_dimension<'s>(
                 if width { natural_width } else { natural_height }
             })
         })
+        .or_else(|| mock_broken_image_icon_size(runtime, handle))
         .unwrap_or(0)
+}
+
+/// Mock layout can report the icon's side length without measuring fallback
+/// text. Like real layout, an unsized srcset-only image has no icon box.
+fn mock_broken_image_icon_size(runtime: &PageScriptHost, handle: DomHandle) -> Option<u32> {
+    let dom = runtime.dom_host();
+    let image = dom.element(handle)?;
+    (!runtime.layout_policy().uses_real_layout()
+        && image.image_load_dispatched()
+        && image.attribute("src").is_some_and(|src| !src.is_empty())
+        && image.attribute("alt").is_none()
+        && dom.is_connected(handle)
+        && runtime.image_resource_failed(handle))
+    .then_some(16)
 }
 
 fn set_image_unsigned_long_attribute_on_object<'s>(

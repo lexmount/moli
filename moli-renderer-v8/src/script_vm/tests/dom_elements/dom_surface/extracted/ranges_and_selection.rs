@@ -1203,6 +1203,88 @@ fn range_document_type_preflight_preserves_partial_contents_and_live_boundaries(
 
 #[cfg(feature = "devtools")]
 #[test]
+fn backspace_after_select_all_deletes_the_native_editing_host_range() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-all-backspace.test/",
+        "<!doctype html><div contenteditable>one<b>二</b><br>three</div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div"), sel = getSelection(), events = [];
+        host.focus();
+        host.onbeforeinput = e => {
+          events.push(e.type + ":" + e.inputType);
+          if (events.length === 1) e.preventDefault();
+        };
+        host.oninput = e => events.push(e.type + ":" + e.inputType);
+        sel.getRangeAt = Range.prototype.deleteContents = document.createTextNode = () => {
+          events.push("unexpected script call");
+        };
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "a", "KeyA", "", 2, false, false)
+        .unwrap();
+    let backspace = |vm: &mut StandaloneScriptVmHarness| {
+        vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+            .unwrap();
+    };
+    backspace(&mut vm);
+    assert_eq!(
+        vm.eval("[host.textContent, sel.isCollapsed, ...events].join()")
+            .unwrap(),
+        "one二three,false,beforeinput:deleteContentBackward"
+    );
+    backspace(&mut vm);
+    assert_eq!(
+        vm.eval("[host.childNodes.length, sel.isCollapsed, sel.anchorNode === host, sel.anchorOffset, ...events.slice(1)].join()").unwrap(),
+        "0,true,true,0,beforeinput:deleteContentBackward,input:deleteContentBackward"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn editing_host_keyboard_deletion_uses_the_live_caret_after_beforeinput() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing-host-delete.test/",
+        "<!doctype html><div contenteditable>ab😀c</div><p>outside</p>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div"), sel = getSelection(), edits = [];
+        host.focus();
+        sel.selectAllChildren(host);
+        host.addEventListener("beforeinput", () => sel.collapse(host.firstChild, 4), {once:true});
+        host.oninput = e => edits.push(e.inputType);
+        "#,
+    )
+    .unwrap();
+    for (key, expected) in [
+        ("Backspace", "abc,2,deleteContentBackward"),
+        ("Delete", "ab,2,deleteContentBackward,deleteContentForward"),
+        ("Delete", "ab,2,deleteContentBackward,deleteContentForward"),
+    ] {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("[host.textContent, sel.anchorOffset, ...edits].join()")
+                .unwrap(),
+            expected
+        );
+    }
+    vm.eval("sel.selectAllChildren(document.querySelector('p'))")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[host.textContent, document.querySelector('p').textContent, edits.length].join()")
+            .unwrap(),
+        "ab,outside,2"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn select_all_start_precedes_keyboard_selection() {
     let mut vm = new_parsed_test_vm(
         "https://select-all-key.test/",

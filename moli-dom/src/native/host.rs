@@ -20,6 +20,7 @@ mod focus;
 #[cfg(test)]
 mod frame_candidate_tests;
 mod html_serialization;
+mod image_map;
 mod layout_tracking;
 mod mutation;
 mod parser;

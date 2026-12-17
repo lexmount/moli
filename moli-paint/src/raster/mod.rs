@@ -41,10 +41,10 @@ pub(crate) use shadows::paint_box_shadow;
 use std::ops::Range;
 use std::sync::Arc;
 use svg_filter::{FilterArea, FilterImage, FilterPlan};
-use svg_image::SvgImageRasterCache;
+pub use svg_image::RasterCache;
 
-/// Maximum estimated bytes simultaneously owned by the output, filters, and
-/// shadow masks in one raster call.
+/// Maximum estimated bytes simultaneously owned by the output, filters,
+/// shadow masks and temporary SVG tiles in one raster call.
 pub const MAX_TRANSIENT_RASTER_BYTES: usize = 256 * 1024 * 1024;
 
 /// The device-pixel dimensions and storage size of a tightly packed 32-bit target.
@@ -91,15 +91,23 @@ pub fn raster_svg_scene(
 
 /// Rasterizes an owned snapshot to row-major, straight-alpha RGBA8 pixels with Vello CPU.
 pub fn raster_snapshot(snapshot: &PaintSnapshot) -> Result<RasterImage, PaintError> {
-    let (dimensions, _) = validated_snapshot_layout(snapshot)?;
-    let mut rgba = vec![0; dimensions.byte_len];
-    render_snapshot(snapshot, dimensions, &mut rgba)?;
-    unpremultiply::<false>(&mut rgba);
-    Ok(RasterImage {
-        width: dimensions.width,
-        height: dimensions.height,
-        rgba,
-    })
+    RasterCache::default().raster_snapshot(snapshot)
+}
+
+impl RasterCache {
+    /// Rasterize a frame, reusing pixels from immutable resources at the same scale.
+    pub fn raster_snapshot(&mut self, snapshot: &PaintSnapshot) -> Result<RasterImage, PaintError> {
+        let (dimensions, _) = validated_snapshot_layout(snapshot)?;
+        let mut rgba = vec![0; dimensions.byte_len];
+        let mut resources = self.resources(dimensions.byte_len);
+        render_snapshot_with_resources(snapshot, dimensions, &mut rgba, &mut resources)?;
+        unpremultiply::<false>(&mut rgba);
+        Ok(RasterImage {
+            width: dimensions.width,
+            height: dimensions.height,
+            rgba,
+        })
+    }
 }
 
 /// Append a snapshot to an existing AnyRender scene in device pixels.
@@ -244,32 +252,46 @@ pub fn raster_snapshot_rows_into(
     format: RasterPixelFormat,
     rows: Range<u32>,
 ) -> Result<RasterBufferLayout, PaintError> {
-    let (layout, filter_depth) = validated_snapshot_layout(snapshot)?;
-    if pixels.len() != layout.byte_len {
-        return Err(PaintError::UnexpectedBufferLength {
-            expected: layout.byte_len,
-            actual: pixels.len(),
-        });
+    RasterCache::default().raster_rows_into(snapshot, pixels, format, rows)
+}
+
+#[cfg(feature = "molio")]
+impl RasterCache {
+    /// Paint full-width damage rows using the same cache as whole frames.
+    pub fn raster_rows_into(
+        &mut self,
+        snapshot: &PaintSnapshot,
+        pixels: &mut [u8],
+        format: RasterPixelFormat,
+        rows: Range<u32>,
+    ) -> Result<RasterBufferLayout, PaintError> {
+        let (layout, filter_depth) = validated_snapshot_layout(snapshot)?;
+        if pixels.len() != layout.byte_len {
+            return Err(PaintError::UnexpectedBufferLength {
+                expected: layout.byte_len,
+                actual: pixels.len(),
+            });
+        }
+        let start = rows.start.min(layout.height);
+        let end = rows.end.min(layout.height);
+        if start >= end {
+            return Ok(layout);
+        }
+        // Vello CPU rasterizes 4-pixel-high tile rows. Keep the original device
+        // alignment so edges take the same coverage path as a full viewport.
+        const TILE_HEIGHT: u32 = 4;
+        let start = start / TILE_HEIGHT * TILE_HEIGHT;
+        let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
+        let mut resources = self.resources(layout.byte_len);
+        let target = if (start == 0 && end == layout.height) || filter_depth > 0 {
+            render_snapshot_with_resources(snapshot, layout, pixels, &mut resources)?;
+            pixels
+        } else {
+            render_snapshot_band(snapshot, layout, pixels, start..end, &mut resources)?
+        };
+        convert_raster_output(target, format);
+        Ok(layout)
     }
-    let start = rows.start.min(layout.height);
-    let end = rows.end.min(layout.height);
-    if start >= end {
-        return Ok(layout);
-    }
-    // Vello CPU rasterizes 4-pixel-high tile rows. Keep the original device
-    // alignment so edges take the same coverage path as a full viewport.
-    const TILE_HEIGHT: u32 = 4;
-    let start = start / TILE_HEIGHT * TILE_HEIGHT;
-    let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
-    if (start == 0 && end == layout.height) || filter_depth > 0 {
-        render_snapshot(snapshot, layout, pixels)?;
-        convert_raster_output(pixels, format);
-        return Ok(layout);
-    }
-    let mut resources = RasterPaintResources::for_raster(layout.byte_len);
-    let target = render_snapshot_band(snapshot, layout, pixels, start..end, &mut resources)?;
-    convert_raster_output(target, format);
-    Ok(layout)
 }
 
 #[cfg(feature = "molio")]
@@ -334,7 +356,8 @@ fn render_snapshot(
     dimensions: RasterBufferLayout,
     pixels: &mut [u8],
 ) -> Result<(), PaintError> {
-    let mut resources = RasterPaintResources::for_raster(dimensions.byte_len);
+    let mut cache = RasterCache::default();
+    let mut resources = cache.resources(dimensions.byte_len);
     render_snapshot_with_resources(snapshot, dimensions, pixels, &mut resources)
 }
 
@@ -410,7 +433,7 @@ fn validate_resource_budget(
     Ok(())
 }
 
-fn capture_bounds(surface: PaintCaptureSurface) -> Result<Rect, PaintError> {
+pub(crate) fn capture_bounds(surface: PaintCaptureSurface) -> Result<Rect, PaintError> {
     if !surface.css_width.is_finite()
         || !surface.css_height.is_finite()
         || surface.css_width <= 0.0
@@ -475,13 +498,22 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
     );
 }
 
-pub(crate) struct RasterPaintResources {
-    svg_images: Option<SvgImageRasterCache>,
+pub(crate) struct RasterPaintResources<'a> {
+    pub(crate) svg_images: Option<&'a mut RasterCache>,
     pub(crate) fill_rounded_borders: bool,
     remaining_bytes: usize,
 }
 
-impl RasterPaintResources {
+fn remaining_raster_bytes(remaining: usize, bytes: usize) -> Result<usize, PaintError> {
+    remaining
+        .checked_sub(bytes)
+        .ok_or_else(|| PaintError::TransientRasterBudgetExceeded {
+            required_bytes: (MAX_TRANSIENT_RASTER_BYTES - remaining).saturating_add(bytes),
+            max_bytes: MAX_TRANSIENT_RASTER_BYTES,
+        })
+}
+
+impl RasterPaintResources<'_> {
     fn new(surface_bytes: usize) -> Self {
         Self {
             svg_images: None,
@@ -490,28 +522,12 @@ impl RasterPaintResources {
         }
     }
 
-    fn for_raster(surface_bytes: usize) -> Self {
-        Self {
-            svg_images: Some(SvgImageRasterCache::default()),
-            fill_rounded_borders: true,
-            ..Self::new(surface_bytes)
-        }
-    }
-
     fn check_budget(&self, bytes: usize) -> Result<(), PaintError> {
-        if bytes > self.remaining_bytes {
-            return Err(PaintError::TransientRasterBudgetExceeded {
-                required_bytes: (MAX_TRANSIENT_RASTER_BYTES - self.remaining_bytes)
-                    .saturating_add(bytes),
-                max_bytes: MAX_TRANSIENT_RASTER_BYTES,
-            });
-        }
-        Ok(())
+        remaining_raster_bytes(self.remaining_bytes, bytes).map(|_| ())
     }
 
     fn reserve(&mut self, bytes: usize) -> Result<(), PaintError> {
-        self.check_budget(bytes)?;
-        self.remaining_bytes -= bytes;
+        self.remaining_bytes = remaining_raster_bytes(self.remaining_bytes, bytes)?;
         Ok(())
     }
 }

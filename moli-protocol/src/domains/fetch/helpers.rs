@@ -10,7 +10,6 @@ use crate::conn::{
     PendingSubresourceFetchResponseRequest,
 };
 use crate::domains::network;
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use http::header::{HeaderName, HeaderValue};
 use moli_cookie_jar::StoredCookieQueryReport;
 use moli_core::page::{
@@ -109,7 +108,7 @@ pub(crate) fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, ()> {
     while compact.len() % 4 != 0 {
         compact.push(b'=');
     }
-    BASE64_STANDARD.decode(compact).map_err(|_| ())
+    moli_base64::decode(compact).map_err(|_| ())
 }
 
 #[cfg(test)]
@@ -447,7 +446,7 @@ pub(crate) fn request_auth_for_challenge(
 #[cfg(test)]
 pub(crate) fn encode_basic_auth(username: &str, password: &str) -> String {
     let input = format!("{username}:{password}");
-    BASE64_STANDARD.encode(input)
+    moli_base64::encode(input)
 }
 
 pub(crate) fn request_paused_background_event(

@@ -63,15 +63,40 @@ impl ImageDecodeMetadata {
     }
 }
 
-/// A fresh slot belongs to one response version. Only a hit on that exact
-/// memory-cache entry can obtain another handle. The last consumer releases
-/// the decoded bytes even if the encoded response stays cached.
+/// One in-flight decode or weak result. The memory cache scopes its slot to
+/// a response version. A coordinator can also key a slot by verified input
+/// after all consumers have passed their own Fetch checks.
 #[derive(Clone, Default, Debug)]
 pub(crate) struct SharedImageDecode(Arc<tokio::sync::Mutex<Weak<DecodedImage>>>);
 
 pub(crate) struct DecodedImage {
     pub(crate) content: DecodedImageContent,
-    pub(crate) permit: ImageDecodedBytesPermit,
+    permit: ImageDecodedBytesPermit,
+}
+
+impl DecodedImage {
+    pub(crate) fn new(content: DecodedImageContent, permit: ImageDecodedBytesPermit) -> Self {
+        Self { content, permit }
+    }
+
+    fn matches(&self, metadata: ImageDecodeMetadata, svg_base_url: Option<&url::Url>) -> bool {
+        match (&self.content, metadata) {
+            (DecodedImageContent::Raster(_), ImageDecodeMetadata::Raster(_)) => true,
+            (DecodedImageContent::Svg { base_url, .. }, ImageDecodeMetadata::Svg(_)) => {
+                base_url.as_deref() == svg_base_url
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Drop for DecodedImage {
+    fn drop(&mut self) {
+        match &self.content {
+            DecodedImageContent::Raster(pixels) => self.permit.retire_with(pixels),
+            DecodedImageContent::Svg { document, .. } => self.permit.retire_with(document),
+        }
+    }
 }
 
 pub(crate) enum DecodedImageContent {
@@ -83,6 +108,10 @@ pub(crate) enum DecodedImageContent {
 }
 
 impl SharedImageDecode {
+    pub(crate) fn in_use(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+
     /// Serialize only work on this representation. Waiting consumers never
     /// take a decoder permit or hold the renderer cache lock.
     pub(crate) async fn get_or_decode(
@@ -95,13 +124,7 @@ impl SharedImageDecode {
         let mut slot = self.0.lock().await;
         if let Some(decoded) = slot.upgrade()
             && decoded.permit.belongs_to(budget)
-            && match (&decoded.content, metadata) {
-                (DecodedImageContent::Raster(_), ImageDecodeMetadata::Raster(_)) => true,
-                (DecodedImageContent::Svg { base_url, .. }, ImageDecodeMetadata::Svg(_)) => {
-                    base_url.as_deref() == svg_base_url
-                }
-                _ => false,
-            }
+            && decoded.matches(metadata, svg_base_url)
         {
             return Ok(decoded);
         }

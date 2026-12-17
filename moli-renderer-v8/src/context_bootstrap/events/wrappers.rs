@@ -32,9 +32,8 @@ impl AttributeProjection {
     fn for_property(property: &str) -> Self {
         match property {
             "target" | "srcElement" | "currentTarget" => Self::Target,
-            "signal" | "formData" | "sourceElement" | "relatedTarget" | "submitter" | "source" => {
-                Self::PlatformObject
-            }
+            "signal" | "formData" | "sourceElement" | "relatedTarget" | "submitter" | "source"
+            | "view" => Self::PlatformObject,
             "from" => Self::NavigationEntry,
             "destination" => Self::NavigationDestination,
             // Arbitrary JS payloads have their own value access semantics;
@@ -231,23 +230,28 @@ fn bind_attribute<'s>(
         let field = property.to_rust_string_lossy(scope);
         let getter = match AttributeProjection::for_property(&field) {
             AttributeProjection::Value => v8::Function::builder(event_attribute_getter::<0>)
+                .constructor_behavior(v8::ConstructorBehavior::Throw)
                 .data(property)
                 .build(scope),
             AttributeProjection::Target => v8::Function::builder(event_attribute_getter::<1>)
+                .constructor_behavior(v8::ConstructorBehavior::Throw)
                 .data(property)
                 .build(scope),
             AttributeProjection::PlatformObject => {
                 v8::Function::builder(event_attribute_getter::<2>)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(property)
                     .build(scope)
             }
             AttributeProjection::NavigationEntry => {
                 v8::Function::builder(event_attribute_getter::<3>)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(property)
                     .build(scope)
             }
             AttributeProjection::NavigationDestination => {
                 v8::Function::builder(event_attribute_getter::<4>)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .data(property)
                     .build(scope)
             }

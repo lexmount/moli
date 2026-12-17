@@ -49,3 +49,35 @@ fn audio_param_native_receivers_reject_forgery_before_conversion_in_the_callee_r
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn audio_param_automation_converts_finite_times_before_scheduling() {
+    let mut vm = new_storage_html_test_vm("https://finite-audio-times.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const param = new OfflineAudioContext(1, 8, 8000).createGain().gain;
+            for (const method of ['setValueAtTime', 'linearRampToValueAtTime']) {
+                for (const time of [NaN, Infinity, -Infinity, -1]) {
+                    const order = [];
+                    const valueArg = { valueOf() { order.push('value'); return 0.25; } };
+                    const timeArg = { valueOf() { order.push('time'); return time; } };
+                    try {
+                        param[method](valueArg, timeArg);
+                        return method + ' accepted ' + time;
+                    } catch (e) {
+                        const expected = time === -1 ? RangeError : TypeError;
+                        if (!(e instanceof expected)) return method + ' ' + time + ' ' + e.name;
+                    }
+                    if (order.join() !== 'value,time') return method + ' ' + order;
+                }
+                if (param[method](1, 0) !== param) return method + ' lost chaining';
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

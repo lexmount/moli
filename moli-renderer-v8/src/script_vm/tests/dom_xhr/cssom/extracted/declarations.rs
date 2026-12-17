@@ -381,6 +381,35 @@ fn inline_style_base_side_table_moves_with_adopted_element_owner_document() {
     );
 }
 #[test]
+fn borrowed_inline_styles_use_the_element_realm_on_first_access() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-inline-styles-use-the-element-realm-on-first-access.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          document.body.innerHTML = '<iframe></iframe>';
+          const frame = document.querySelector('iframe').contentWindow;
+          for (const [caller, owner] of [[window, frame], [frame, window]]) {
+            const get = Object.getOwnPropertyDescriptor(caller.HTMLElement.prototype, 'style').get;
+            for (const doc of [owner.document, owner.document.implementation.createHTMLDocument('')]) {
+              const element = doc.createElement('div');
+              element.setAttribute('style', 'color: red');
+              const style = get.call(element);
+              if (!(style instanceof owner.CSSStyleDeclaration) || style !== element.style ||
+                  style.color !== 'red') return false;
+              style.setProperty('color', 'green');
+              if (element.getAttribute('style') !== 'color: green;') return false;
+              element.setAttribute('style', 'color: blue');
+              if (style.color !== 'blue' || style !== get.call(element)) return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn live_inline_style_round_trips_escaped_custom_property_names() {
     let mut vm = new_storage_test_vm("https://css-custom-property-names.test/");
 
@@ -3221,4 +3250,100 @@ fn inline_cssom_uses_the_null_namespace_style_attribute() {
         )
         .expect("write inline CSS without changing a same-named attribute");
     assert_eq!(result, "true");
+}
+
+#[test]
+fn borrowed_rule_style_getters_keep_the_parent_rule_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-rule-style-getters-keep-the-parent-rule-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          const get = (type, key, receiver) => Object.getOwnPropertyDescriptor(type.prototype, key).get.call(receiver);
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const sheet = new owner.CSSStyleSheet();
+            sheet.replaceSync('div { color: red } @font-face { font-family: Example; src: local(Example) } @page { margin: 2px }');
+            const cases = [
+              [caller.CSSStyleRule, 'color', 'green'],
+              [caller.CSSFontFaceRule, 'font-style', 'italic'],
+              [caller.CSSPageRule, 'margin-top', '8px']
+            ];
+            for (const [i, [type, name, value]] of cases.entries()) {
+              const rule = sheet.cssRules[i];
+              const declaration = get(type, 'style', rule);
+              if (!(declaration instanceof owner.CSSStyleDeclaration) || declaration !== rule.style) return false;
+              declaration.setProperty(name, value);
+              if (rule.style.getPropertyValue(name) !== value) return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn page_break_aliases_share_canonical_storage_and_validate_legacy_keywords() {
+    let mut vm = new_storage_html_test_vm("https://break-legacy-aliases.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const style = document.createElement('div').style;
+            for (const suffix of ['before', 'after', 'inside']) {
+                const canonical = 'break-' + suffix;
+                const alias = 'page-' + canonical;
+                const pairs = [['auto', 'auto'], ['avoid', 'avoid']];
+                if (suffix !== 'inside') pairs.push(['always', 'page'], ['left', 'left'], ['right', 'right']);
+                for (const [legacy, modern] of pairs) {
+                    style.setProperty(alias, legacy, 'important');
+                    if (style.getPropertyValue(canonical) !== modern ||
+                        style.getPropertyValue(alias) !== legacy ||
+                        style.getPropertyPriority(canonical) !== 'important' ||
+                        style.length !== 1) return 'forward ' + suffix + ' ' + legacy;
+                    style.setProperty(alias, 'avoid-column');
+                    if (style.getPropertyValue(canonical) !== modern ||
+                        style.getPropertyPriority(alias) !== 'important') return 'invalid write';
+                    style.removeProperty(canonical);
+                    if (style.length || style.getPropertyValue(alias)) return 'canonical removal';
+                    style.setProperty(canonical, modern);
+                    if (style.getPropertyValue(alias) !== legacy) return 'reverse ' + modern;
+                    style.removeProperty(alias);
+                    if (style.length || style.getPropertyValue(canonical)) return 'alias removal';
+                }
+            }
+            style.setProperty('page-break-inside', 'always');
+            return style.length ? 'invalid inside' : 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn inline_style_writes_do_not_replace_a_namespaced_style_attribute() {
+    let mut vm = new_storage_html_test_vm("https://inline-style-namespace.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const ns = 'urn:other';
+            const el = document.body.appendChild(document.createElement('span'));
+            el.setAttributeNS(ns, 'style', 'color: red');
+            const style = el.style;
+            if (style.length || el.hasAttributeNS(null, 'style')) return 'foreign declaration';
+            const observer = new MutationObserver(() => {});
+            observer.observe(el, {attributes: true, attributeOldValue: true});
+            style.setProperty('color', 'green');
+            if (el.getAttributeNS(null,'style') !== 'color: green;' ||
+                el.getAttributeNS(ns,'style') !== 'color: red') return 'write';
+            el.setAttributeNS(ns, 'style', 'color: blue');
+            if (el.style !== style || style.color !== 'green' ||
+                getComputedStyle(el).color !== 'rgb(0, 128, 0)') return 'foreign mutation';
+            el.removeAttributeNS(null,'style');
+            if (style.length || el.getAttributeNS(ns,'style') !== 'color: blue') return 'removal';
+            const records = observer.takeRecords().map(r => [r.attributeNamespace,r.attributeName,r.oldValue]);
+            observer.disconnect();
+            return JSON.stringify(records) === JSON.stringify([
+                [null,'style',null], [ns,'style','color: red'], [null,'style','color: green;']
+            ]) ? 'ok' : JSON.stringify(records);
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
 }

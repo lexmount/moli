@@ -158,6 +158,7 @@ pub struct ElementControlState {
     style_children_parsing: bool,
     link_created_by_parser: bool,
     link_explicitly_enabled: bool,
+    selection_revision: u64,
     selection_start: Option<u32>,
     selection_end: Option<u32>,
     selection_direction: Option<SelectionDirection>,
@@ -176,6 +177,8 @@ pub struct ElementControlState {
     media_network_state: Option<u32>,
     media_error_code: Option<u32>,
     image_load_dispatched: bool,
+    pub(super) image_source_selection_started: bool,
+    pub(super) image_fallback: bool,
     cryptographic_nonce: Option<String>,
     scroll_top: Option<f64>,
     scroll_left: Option<f64>,
@@ -437,6 +440,10 @@ impl ElementControlState {
 
     pub fn link_created_by_parser(&self) -> bool {
         self.link_created_by_parser
+    }
+
+    pub(super) fn selection_revision(&self) -> u64 {
+        self.selection_revision
     }
 
     pub fn selection_start(&self) -> Option<u32> {
@@ -781,6 +788,7 @@ impl ElementControlState {
         self.selection_start = Some(start);
         self.selection_end = Some(end);
         self.selection_direction = Some(direction);
+        self.selection_revision = self.selection_revision.wrapping_add(1);
         true
     }
 
@@ -792,6 +800,7 @@ impl ElementControlState {
         if self.selection_end.is_none_or(|end| end < start) {
             self.selection_end = Some(start);
         }
+        self.selection_revision = self.selection_revision.wrapping_add(1);
         true
     }
 
@@ -801,6 +810,7 @@ impl ElementControlState {
             return false;
         }
         self.selection_direction = Some(direction);
+        self.selection_revision = self.selection_revision.wrapping_add(1);
         true
     }
 
@@ -812,6 +822,7 @@ impl ElementControlState {
         if self.selection_start.is_none_or(|start| start > end) {
             self.selection_start = Some(end);
         }
+        self.selection_revision = self.selection_revision.wrapping_add(1);
         true
     }
 

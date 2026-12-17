@@ -1134,7 +1134,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                         to_content: placement.inverse()?,
                     }))
                 }),
-            snapshot: layout.snapshot,
+            snapshot: Some(layout.snapshot),
             opacity: computed.clone_opacity(),
             blend: svg_blend_mode(computed),
         };

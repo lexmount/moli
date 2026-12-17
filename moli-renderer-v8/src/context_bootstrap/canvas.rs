@@ -18,12 +18,10 @@ pub(crate) use moli_webapi::canvas_context_values::{
     build_offscreen_canvas_object, offscreen_canvas_constructor_callback,
 };
 
-/// Composite operations recognised by the HTML Canvas 2D spec.
-///
-/// Setters that receive any other value (including legacy aliases such as
-/// `darker`, `clear`, `highlight`, capitalised variants, and unknown strings)
-/// must silently leave the current value unchanged per the spec.
+/// Composite operations accepted by the 2D context. Unrecognized or
+/// differently capitalized keywords leave the current value unchanged.
 pub(crate) const VALID_GLOBAL_COMPOSITE_OPERATIONS: &[&str] = &[
+    "clear",
     "source-over",
     "source-in",
     "source-out",
@@ -104,8 +102,9 @@ pub(crate) use backing_store::{
     reset_html_canvas_backing_store_for_dimension_assignment,
 };
 pub(crate) use context2d::{
-    canvas_context_begin_path_callback, canvas_context_create_image_data_callback,
-    canvas_context_create_linear_gradient_callback, canvas_context_draw_image_callback,
+    canvas_context_begin_path_callback, canvas_context_create_conic_gradient_callback,
+    canvas_context_create_image_data_callback, canvas_context_create_linear_gradient_callback,
+    canvas_context_create_radial_gradient_callback, canvas_context_draw_image_callback,
     canvas_context_fill_callback, canvas_context_fill_style_getter_callback,
     canvas_context_fill_style_setter_callback, canvas_context_fill_text_callback,
     canvas_context_font_getter_callback, canvas_context_font_setter_callback,

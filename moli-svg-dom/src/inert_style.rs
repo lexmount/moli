@@ -59,7 +59,7 @@ impl ImageStylesheets {
             .filter_map(|&node| {
                 let element = host.element(node)?;
                 if !(element.is_svg_element("style") || element.is_html_element("style"))
-                    || element.attribute_ns("", "type").is_some_and(|value| {
+                    || element.attribute("type").is_some_and(|value| {
                         !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("text/css")
                     })
                 {
@@ -70,7 +70,7 @@ impl ImageStylesheets {
                     lock,
                     base,
                     &text,
-                    element.attribute_ns("", "media").unwrap_or(""),
+                    element.attribute("media").unwrap_or(""),
                     Origin::Author,
                 ))
             })
@@ -80,7 +80,7 @@ impl ImageStylesheets {
             .dom()
             .nodes()
             .filter_map(|node| {
-                let raw = node.as_element()?.attribute_ns("", "style")?;
+                let raw = node.as_element()?.attribute("style")?;
                 let declarations = parse_style_attribute(
                     raw,
                     &base,

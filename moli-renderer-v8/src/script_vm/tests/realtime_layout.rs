@@ -2,7 +2,10 @@ use super::*;
 use moli_page_types::LayoutPolicy;
 
 mod arena_identity;
+#[cfg(feature = "devtools")]
+mod hover_controls;
 mod inline_compaction;
+mod subgrid;
 #[cfg(feature = "devtools")]
 mod svg_queries;
 mod viewport_reuse;
@@ -14,33 +17,167 @@ fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
 }
 
 #[test]
-fn auto_checkbox_accent_tracks_stylo_accent_color_across_preference_changes() {
+fn closed_details_keep_charts_measurable_but_hide_them_when_switching_summaries() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+          body { margin: 0 }
+          summary { display: block; height: 20px }
+          picture, img { display: block; width: 100px; height: 80px }
+        </style>
+        <details name="chart" open>
+          <summary><strong>Live</strong></summary>
+          <picture><img id="live"></picture>
+        </details>
+        <details name="chart">
+          <summary>Saved</summary>
+          <picture><img id="saved"></picture>
+        </details>
+        <div id="after" style="height:100px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+          const [a, b] = document.querySelectorAll('summary');
+          const [live, saved] = document.querySelectorAll('img');
+          const read = () => [
+            live.getClientRects().length, saved.getClientRects().length,
+            +live.checkVisibility(), +saved.checkVisibility(),
+            b.getBoundingClientRect().top, document.getElementById('after').offsetTop,
+            document.elementFromPoint(10, 60).id
+          ].join('/');
+          const initial = read();
+          b.click();
+          const switched = read();
+          b.click();
+          const closed = read();
+          a.querySelector('strong').click();
+          return [initial, switched, closed, read()].join(',');
+        })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "1/1/1/0/100/120/live,1/1/0/1/20/120/saved,1/1/0/0/20/40/after,1/1/1/0/100/120/live"
+    );
+}
+
+#[test]
+fn closed_details_follow_the_first_direct_summary_after_mutations() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <details>text<div><summary>Nested</summary></div>
+          <summary><span>First</span></summary><summary>Second</summary>
+        </details>"#,
+    );
+    let result = vm
+        .eval(
+            r#"(() => {
+          const details = document.querySelector('details');
+          const [nested, first, second] = details.querySelectorAll('summary');
+          const read = () => [nested, first, first.firstElementChild, second]
+            .map(e => e.checkVisibility() ? 1 : 0).join('');
+          const initial = read();
+          details.insertBefore(second, first);
+          const moved = read();
+          details.open = true;
+          const openedText = nested.innerText;
+          const opened = read();
+          details.open = false;
+          return [initial, moved, openedText, opened, read()].join(',');
+        })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "0110,0001,Nested,1111,0001");
+}
+
+#[test]
+fn native_controls_scale_fixed_metrics_with_effective_css_zoom() {
+    use moli_layout::{PaintFragment, PaintShape, PaintViewport};
+
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+            body { margin: 0 }
+            input { display: block; appearance: auto; margin: 0; accent-color: red }
+        </style>
+        <input type=checkbox checked style="width:2px;height:2px;zoom:2">
+        <input type=checkbox checked style="width:13px;height:13px;zoom:2">
+        <input type=checkbox checked style="width:26px;height:26px">
+        <div style="zoom:2"><input type=radio checked style="width:10px;height:10px"></div>"#,
+    );
+    let snapshot = vm
+        .screenshot_layout_snapshot(PaintViewport::new(100, 100, 1.0))
+        .unwrap()
+        .unwrap();
+    let mut rounded = Vec::new();
+    let mut ticks = Vec::new();
+    for fragment in &snapshot.fragments {
+        match fragment {
+            PaintFragment::Fill {
+                shape: PaintShape::RoundedRect { rect, radii },
+                ..
+            } => rounded.push((rect.width, radii.top_left.x)),
+            PaintFragment::Stroke(stroke) => ticks.push(stroke.width),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        rounded,
+        [
+            // Same painted size, different CSS zoom and corner radii.
+            (26.0, 4.0),
+            (26.0, 2.0),
+            // Ancestor zoom gives the radio a 2px border and a proportional dot.
+            (20.0, 10.0),
+            (16.0, 8.0),
+            (12.0, 6.0),
+        ]
+    );
+    assert_eq!(ticks, [26.0 * 0.16; 2]);
+
+    // The 2px checkbox stays a solid square after zoom.
+    let image = moli_paint::raster_snapshot(&snapshot).unwrap();
+    for row in image.rgba.chunks_exact(image.width as usize * 4).take(4) {
+        let (pixels, _) = row.as_chunks::<4>();
+        assert_eq!(pixels[..4], [[255, 0, 0, 255]; 4]);
+    }
+}
+
+#[test]
+fn native_and_css_accents_follow_the_used_scheme_across_preference_changes() {
     let mut vm = realtime_vm(concat!(
         "<!doctype html><meta name=color-scheme content='light dark'>",
-        "<style>input{width:16px;height:16px}</style>",
+        "<style>body{display:flex;margin:0}input,div{width:24px;height:24px;margin:0}</style>",
         "<input type=checkbox checked style='accent-color:auto'>",
         "<input type=checkbox checked style='accent-color:AccentColor'>",
         "<input type=checkbox checked style='color-scheme:light'>",
+        "<div style='background:AccentColor'></div>",
     ));
-    let viewport = moli_layout::PaintViewport::new(200, 80, 1.0);
+    let viewport = moli_layout::PaintViewport::new(96, 24, 1.0);
     for preference in ["light", "dark", "light"] {
         vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
             color_scheme: Some(preference.into()),
             ..Default::default()
         });
         let snapshot = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
-        let faces: Vec<_> = snapshot
-            .fragments
-            .iter()
-            .filter_map(|fragment| fragment.solid_fill())
-            .filter(|(rect, _, _)| rect.width == 16.0 && rect.height == 16.0)
-            .map(|(_, color, _)| color)
-            .collect();
-        let [auto, system, light] = faces.as_slice() else {
-            panic!("expected three checkbox faces, got {faces:?}");
+        let image = moli_paint::raster_snapshot(&snapshot).unwrap();
+        // Sample above the ticks. The swatch can paint before the inputs.
+        let [auto, system, light, swatch] = [12, 36, 60, 84].map(|x| {
+            let start = ((4 * image.width + x) * 4) as usize;
+            <[u8; 4]>::try_from(&image.rgba[start..start + 4]).unwrap()
+        });
+        // In Chromium, the dark native auto accent differs from the CSS
+        // AccentColor keyword. Only an explicit keyword follows the swatch.
+        assert_eq!(system, swatch, "{preference}");
+        let blue = [0, 117, 255, 255];
+        let expected = if preference == "dark" {
+            [153, 200, 255, 255]
+        } else {
+            blue
         };
-        assert_eq!(auto, system, "{preference}");
-        assert_eq!(auto == light, preference == "light", "{preference}");
+        assert_eq!(auto, expected, "{preference}");
+        assert_eq!(light, blue, "{preference}");
     }
 }
 
@@ -49,6 +186,9 @@ fn auto_checkbox_accent_tracks_stylo_accent_color_across_preference_changes() {
 async fn transparent_checkbox_accents_follow_the_used_color_scheme() {
     use moli_layout::{LayoutFlushReason, PaintCaptureRequest, PaintColor, PaintFragment};
 
+    // Chromium uses the dark control surface for a check on a white face.
+    let gray = 59.0 / 255.0;
+    let dark_mark = PaintColor::new(gray, gray, gray, 1.0);
     tokio::task::LocalSet::new()
         .run_until(async {
             let mut vm = realtime_vm(concat!(
@@ -79,31 +219,28 @@ async fn transparent_checkbox_accents_follow_the_used_color_scheme() {
                 })
                 .collect::<Vec<_>>()
             };
-            assert_eq!(
-                ticks(&mut vm),
-                [PaintColor::WHITE, PaintColor::BLACK, PaintColor::BLACK]
-            );
+            assert_eq!(ticks(&mut vm), [PaintColor::WHITE, dark_mark, dark_mark]);
             vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
                 color_scheme: Some("dark".into()),
                 ..Default::default()
             });
             assert_eq!(
                 ticks(&mut vm),
-                [PaintColor::WHITE, PaintColor::WHITE, PaintColor::BLACK]
+                [PaintColor::WHITE, PaintColor::WHITE, dark_mark]
             );
             // Repaint the same retained document without an intervening style read.
             for (edit, expected) in [
-                ("content = 'light'", PaintColor::BLACK),
+                ("content = 'light'", dark_mark),
                 ("content = 'dark'", PaintColor::WHITE),
-                ("name = 'description'", PaintColor::BLACK),
+                ("name = 'description'", dark_mark),
                 ("name = 'color-scheme'", PaintColor::WHITE),
-                ("removeAttribute('content')", PaintColor::BLACK),
+                ("removeAttribute('content')", dark_mark),
             ] {
                 vm.eval(&format!("document.querySelector('meta').{edit}"))
                     .unwrap();
                 assert_eq!(
                     ticks(&mut vm),
-                    [expected, PaintColor::WHITE, PaintColor::BLACK],
+                    [expected, PaintColor::WHITE, dark_mark],
                     "{edit}"
                 );
             }
@@ -919,6 +1056,114 @@ fn realtime_rebreaks_a_resized_paragraph_and_reshapes_after_a_font_change() {
             .unwrap();
         assert_eq!(Some(&retained), fresh.paint_snapshot(), "{edit}");
     }
+}
+
+#[test]
+fn nested_flex_title_only_truncates_when_its_container_is_too_narrow() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+          body { margin: 0; font: 14px/20px monospace }
+          a { display: flex; width: 272px }
+          i { flex: none; width: 16px }
+          .info { min-width: 0; margin-left: 8px }
+          .row { display: flex; min-width: 0 }
+          .title { flex: 1 1 0; min-width: 0; margin-right: 8px;
+                   white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+          .badge { flex: none; width: 48px }
+        </style>
+        <a><i></i><div class="info">
+          <div class="row"><span class="title">Moli v1.1.32</span><span class="badge">Latest</span></div>
+          <small>2 days ago</small>
+        </div></a>
+        <span id="natural">Moli v1.1.32</span>"#,
+    );
+    let geometry = r#"(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const title = rect('.title'), badge = rect('.badge');
+        return JSON.stringify([title.width, badge.left - title.right, badge.width]);
+    })()"#;
+    let natural: f64 = vm
+        .eval("document.querySelector('#natural').getBoundingClientRect().width")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let wide = vm.eval(geometry).unwrap();
+    let [width, gap, badge]: [f64; 3] = serde_json::from_str(&wide).unwrap();
+    assert!(
+        natural > 20.0 && (width - natural).abs() <= 0.05,
+        "{wide} vs {natural}"
+    );
+    assert_eq!([gap, badge], [8.0, 48.0]);
+
+    vm.eval("document.querySelector('a').style.width = '100px'")
+        .unwrap();
+    assert_eq!(vm.eval(geometry).unwrap(), "[20,8,48]");
+    vm.eval("document.querySelector('a').style.width = ''")
+        .unwrap();
+    assert_eq!(vm.eval(geometry).unwrap(), wide);
+}
+
+#[test]
+fn floats_wrap_at_the_header_width_when_it_overflows_a_narrow_viewport() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+            body { margin: 0 }
+            section { display: flow-root; width: 390px }
+            header { width: 1280px; margin-left: 18px }
+            header::after { content: ''; display: block; clear: both }
+            #logo { float: left; width: 590px; height: 149px }
+            #search { float: right; width: 410px; height: 115px }
+        </style>
+        <section><header><div id=logo></div><div id=search></div></header></section>"#,
+    );
+    let geometry = r#"(() => {
+        const header = document.querySelector('header');
+        const rect = header.lastElementChild.getBoundingClientRect();
+        return JSON.stringify([rect.left, rect.top, header.offsetHeight]);
+    })()"#;
+    assert_eq!(vm.eval(geometry).unwrap(), "[888,0,149]");
+    vm.eval("document.querySelector('header').style.width = '999px'")
+        .unwrap();
+    assert_eq!(vm.eval(geometry).unwrap(), "[607,149,264]");
+    vm.eval("document.querySelector('header').style.width = '1000px'")
+        .unwrap();
+    assert_eq!(vm.eval(geometry).unwrap(), "[608,0,149]");
+}
+
+#[test]
+fn cleared_list_stays_below_the_heading_when_an_earlier_float_shrinks() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+            body { margin: 0 }
+            section { display: flow-root; width: 809px }
+            #earlier { float: left; width: 20px; height: 20px }
+            header { height: 60px }
+            #directory { clear: both; min-height: 100px }
+            #directory::after { content: ''; display: block; clear: both }
+            ul { margin: 9px 0 0; padding: 0; list-style: none }
+            li { float: left; width: 50%; height: 40px }
+        </style>
+        <section>
+            <div id=earlier></div><header></header>
+            <div id=directory><ul><li></li><li></li><li></li><li></li></ul></div>
+        </section>"#,
+    );
+    let geometry = r#"JSON.stringify(Array.from(document.querySelectorAll('li'), item => {
+        const rect = item.getBoundingClientRect();
+        return [rect.left, rect.top];
+    }))"#;
+    let below_heading = "[[0,69],[404.5,69],[0,109],[404.5,109]]";
+    assert_eq!(vm.eval(geometry).unwrap(), below_heading);
+    vm.eval("earlier.style.height = '100px'").unwrap();
+    assert_eq!(
+        vm.eval(geometry).unwrap(),
+        "[[0,100],[404.5,100],[0,140],[404.5,140]]"
+    );
+    vm.eval("earlier.style.height = '20px'").unwrap();
+    assert_eq!(vm.eval(geometry).unwrap(), below_heading);
 }
 
 #[test]
@@ -2078,6 +2323,119 @@ async fn realtime_scroll_reuses_layout_for_paint_only_hover_damage() {
             paint(&mut vm);
             assert_eq!(vm.eval("String(resize.offsetWidth)").unwrap(), "160");
             assert_eq!(vm.layout_pass_observability_for_test().1, publications + 1);
+        })
+        .await;
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_table_hover_repaints_rows_and_links_while_scrolling() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0; height:2000px }
+                    table { border-spacing:0; width:300px }
+                    td { height:40px; padding:0 }
+                    tr:hover { background-color:lime }
+                    a { color:black; text-decoration:none; font:16px/40px monospace }
+                    a:hover { color:blue; text-decoration:underline }
+                    #shift a { display:block; transform:translateX(1px) }
+                    #shift a:hover { transform:translateX(20px) }
+                    #far a { text-underline-offset:60px }
+                    #collapsed { border:2px solid red }
+                    #collapsed:hover { border-color:blue }
+                    #resize:hover { height:80px }
+                </style><table>
+                    <tr id=first><td><a>first file</a></td></tr>
+                    <tr id=second><td><a>second file</a></td></tr>
+                    <tr id=shift><td><a>moving file</a></td></tr>
+                    <tr id=far><td><a>offset</a></td></tr>
+                    <tr id=resize><td>resize</td></tr>
+                </table><table style="border-collapse:collapse">
+                    <tr id=collapsed><td>collapsed borders</td></tr>
+                </table>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let document = host.borrow().document_handle();
+            let viewport = host.borrow().layout_viewport_for_document(document);
+            let session = crate::runtime::RendererScreencastPaintSession::default();
+            let paint = |vm: &mut StandaloneScriptVmHarness| {
+                vm.paint_current_screen_layout(
+                    Some(&session),
+                    viewport,
+                    moli_layout::PaintCaptureRequest::viewport(),
+                    moli_layout::LayoutFlushReason::RenderingOpportunity,
+                )
+                .unwrap()
+                .unwrap()
+            };
+            paint(&mut vm);
+            for (scroll, x, expected, needs_layout) in [
+                (0, 270., "first", false),
+                (40, 270., "second", false),
+                (40, 10., "second", false),
+                (0, 10., "first", false),
+                (0, 270., "first", false),
+                (80, 10., "shift", false),
+                (120, 10., "far", true),
+                (120, 270., "far", true),
+                (200, 270., "collapsed", true),
+                (160, 270., "resize", true),
+            ] {
+                let builds = vm.layout_pass_observability_for_test().1;
+                vm.eval(&format!("scrollTo(0,{scroll})")).unwrap();
+                let hit = vm.mouse_input_surface_hit(x, 20., "mousemove").unwrap();
+                assert!(
+                    host.borrow_mut().set_hovered_element_for_input(hit.target),
+                    "scroll={scroll} x={x}"
+                );
+                if expected == "second" && x == 10. {
+                    vm.eval("getComputedStyle(second.querySelector('a')).color")
+                        .unwrap();
+                    assert_eq!(
+                        host.borrow().observed_screen_style_damage_for_test(),
+                        style::servo::restyle_damage::ServoRestyleDamage::REPAINT,
+                    );
+                }
+                let snapshot = paint(&mut vm);
+                assert_eq!(
+                    vm.layout_pass_observability_for_test().1,
+                    builds + u64::from(needs_layout),
+                    "scroll={scroll} x={x}"
+                );
+                assert_eq!(
+                    vm.eval("document.querySelector('tr:hover').id").unwrap(),
+                    expected
+                );
+                assert_eq!(
+                    vm.eval("!!document.querySelector('a:hover')").unwrap(),
+                    (x == 10.).to_string()
+                );
+                if expected == "shift" {
+                    assert_eq!(
+                        vm.eval("document.querySelector('#shift a').getBoundingClientRect().left")
+                            .unwrap(),
+                        "20"
+                    );
+                }
+                let fresh = host
+                    .borrow()
+                    .build_layout_pass_for_document(
+                        document,
+                        moli_layout::LayoutPassRequest::with_paint(
+                            viewport,
+                            moli_layout::LayoutFlushReason::Screenshot,
+                        ),
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    Some(&snapshot),
+                    fresh.paint_snapshot(),
+                    "scroll={scroll} x={x}"
+                );
+            }
         })
         .await;
 }

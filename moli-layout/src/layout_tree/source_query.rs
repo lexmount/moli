@@ -150,6 +150,12 @@ where
         self.source_view(source).principal_box()
     }
 
+    /// HTML image principals and their outer SVG viewport, if any.
+    pub fn image_box_sources(&self) -> impl Iterator<Item = (N, Option<N>)> + '_ {
+        self.css_layout_trees()
+            .flat_map(|(tree, root)| tree.image_sources.iter().map(move |&source| (source, root)))
+    }
+
     pub(super) fn local_principal_box_for_source(&self, source: N) -> Option<&FrozenLayoutBox<N>> {
         self.boxes
             .iter()
@@ -208,7 +214,7 @@ where
     /// the frozen tree, and no DOM or style input is consulted.
     pub fn used_sizes(&self) -> impl Iterator<Item = (N, LayoutUsedSize)> + '_ {
         self.css_layout_trees()
-            .flat_map(|tree| tree.boxes.iter())
+            .flat_map(|(tree, _)| tree.boxes.iter())
             .filter_map(|layout_box| Some((layout_box.principal_source?, layout_box.used_size()?)))
     }
 

@@ -14,7 +14,7 @@ use super::{
     construct_interest_event, dispatch_popover_show_events, dispatch_public_event,
     resolved_reflected_element_attribute_handle,
 };
-use super::{element_attribute, label_control_handle, label_receives_programmatic_focus};
+use super::{label_control_handle, label_receives_programmatic_focus};
 use crate::document_runtime::DomHandle;
 #[cfg(feature = "devtools")]
 use crate::runtime::RendererDomFocusOutcome;
@@ -337,15 +337,12 @@ pub(super) fn focus_dialog_autofocus_target(
     dialog: DomHandle,
 ) {
     let runtime = unsafe { &mut *runtime_ptr };
-    if !runtime.dom_host().is_connected(dialog)
-        || !runtime.dom_host().has_attribute_ns(dialog, None, "open")
+    if !runtime.dom_host().is_connected(dialog) || !runtime.dom_host().has_attribute(dialog, "open")
     {
         return;
     }
-    let dialog_autofocus = runtime
-        .dom_host()
-        .has_attribute_ns(dialog, None, "autofocus")
-        && is_focusable(runtime, dialog);
+    let dialog_autofocus =
+        runtime.dom_host().has_attribute(dialog, "autofocus") && is_focusable(runtime, dialog);
     let selected = if dialog_autofocus {
         Some(dialog)
     } else {
@@ -1401,7 +1398,9 @@ fn access_key_target(
     stack.reverse();
     while let Some(handle) = stack.pop() {
         if runtime.dom_host().is_connected(handle)
-            && element_attribute(runtime, handle, "accesskey")
+            && runtime
+                .dom_host()
+                .get_attribute(handle, "accesskey")
                 .is_some_and(|value| access_key_attribute_matches(&value, &needle))
         {
             return Some(handle);

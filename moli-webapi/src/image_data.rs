@@ -83,7 +83,7 @@ pub struct ImageDataClonePayload {
 )]
 #[webidl(name = "PredefinedColorSpace", parse_with = Self::parse)]
 #[strum(serialize_all = "lowercase")]
-enum ImageDataColorSpace {
+pub(crate) enum ImageDataColorSpace {
     Srgb,
     #[strum(serialize = "display-p3")]
     DisplayP3,

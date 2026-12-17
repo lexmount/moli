@@ -233,6 +233,69 @@ fn synthetic_clicks_match_pointer_identity_across_realms_and_adoption() {
 }
 
 #[test]
+fn native_click_projects_target_document_events_into_isolated_listener_worlds() {
+    let mut vm = new_storage_html_test_vm("https://native-click-worlds.test/");
+    vm.eval("document.body.innerHTML='<button id=target>click</button>'; 'ready'")
+        .unwrap();
+    let isolated = vm.create_isolated_world("native-click", false).unwrap();
+    let observe = r#"
+        globalThis.nativeClickRows=[];
+        const Ui=UIEvent, Mouse=MouseEvent, Pointer=PointerEvent, target=document.getElementById('target');
+        target.addEventListener('click',event=>nativeClickRows.push({
+            ui:event instanceof Ui,mouse:event instanceof Mouse,view:event.view===window,
+            pointer:event instanceof Pointer,pointerId:event.pointerId===-1,
+            pointerType:event.pointerType==='',primary:event.isPrimary===false,
+            offsets:event.offsetX===0 && event.offsetY===0,detail:event.detail===0,
+            target:event.target===target,current:event.currentTarget===target,
+            currentEvent:window.event===event,trusted:event.isTrusted===false}));
+        'ready'
+    "#;
+    vm.eval(observe).unwrap();
+    vm.eval_in_isolated_context(isolated, observe).unwrap();
+    vm.eval("target.click(); 'clicked'").unwrap();
+    vm.eval_in_isolated_context(isolated, "target.click(); 'clicked'")
+        .unwrap();
+    for result in [
+        vm.eval("JSON.stringify(nativeClickRows)").unwrap(),
+        vm.eval_in_isolated_context(isolated, "JSON.stringify(nativeClickRows)")
+            .unwrap(),
+    ] {
+        let rows: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 2, "{rows}");
+        for row in rows.as_array().unwrap() {
+            for (field, value) in row.as_object().unwrap() {
+                assert_eq!(value, true, "{field}: {row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn native_click_materialization_preserves_unread_author_pointer_binding() {
+    let mut vm = new_storage_html_test_vm("https://native-click-lazy.test/");
+    assert_eq!(
+        vm.eval(r#"(() => {
+            const target=document.body.appendChild(document.createElement('button'));
+            let captured, reads=0;
+            const getter=()=>{reads++;throw Error('author PointerEvent');};
+            Object.defineProperty(globalThis,'PointerEvent',{configurable:false,get:getter});
+            target.addEventListener('click',event=>captured=event);
+            target.click();
+            const binding=Object.getOwnPropertyDescriptor(globalThis,'PointerEvent');
+            const noPosition=captured.offsetX===0 && captured.offsetY===0;
+            captured.initMouseEvent('probe',false,false,null,0,0,0,31,42,false,false,false,false,0,null);
+            const author=new MouseEvent('probe',{clientX:31,clientY:42});
+            return reads===0 && binding.get===getter && !binding.configurable &&
+                Object.prototype.toString.call(captured)==='[object PointerEvent]' &&
+                captured.pointerId===-1 && captured.pointerType==='' && !captured.isTrusted &&
+                noPosition && captured.offsetX===31 && captured.offsetY===42 &&
+                captured.clientX===31 && captured.clientY===42 && author.offsetX===31 && author.offsetY===42;
+        })()"#).unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn element_click_prevents_reentry_after_adoption() {
     let mut vm = new_storage_html_test_vm("https://click-reentry.test/");
     let result = vm
@@ -266,6 +329,41 @@ fn element_click_prevents_reentry_after_adoption() {
         .expect("click reentry probe should evaluate");
 
     assert_eq!(result, "target,clone,target,target");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn access_key_lookup_ignores_namespaced_attributes_in_tree_order() {
+    let mut vm = new_storage_html_test_vm("https://access-key-attribute.test/");
+    vm.eval(
+        r#"
+        const first = document.body.appendChild(document.createElement('button'));
+        const second = document.body.appendChild(document.createElement('button'));
+        first.setAttributeNS('urn:other', 'accesskey', 'g');
+        second.setAttribute('accesskey', 'g');
+        globalThis.clicked = [];
+        first.onclick = () => clicked.push('first');
+        second.onclick = () => clicked.push('second');
+    "#,
+    )
+    .unwrap();
+    let modifiers = if cfg!(target_os = "macos") { 3 } else { 1 };
+    for (mutation, target) in [
+        ("", "second"),
+        ("first.setAttributeNS(null, 'accesskey', 'g')", "first"),
+        ("first.removeAttributeNS(null, 'accesskey')", "second"),
+    ] {
+        vm.eval(mutation).unwrap();
+        vm.dispatch_key_event("keydown", "g", "KeyG", "", modifiers, false, false)
+            .unwrap();
+        vm.dispatch_key_event("keyup", "g", "KeyG", "", modifiers, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("clicked.splice(0).join(',')").unwrap(),
+            target,
+            "{mutation}"
+        );
+    }
 }
 
 #[cfg(feature = "devtools")]

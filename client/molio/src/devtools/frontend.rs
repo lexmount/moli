@@ -13,13 +13,13 @@ use axum::{
     routing::get,
 };
 use clap::ValueEnum;
-use moli_core::runtime::{Browser, BrowserConfig};
+use moli_core::runtime::Browser;
 use moli_protocol_server::protocol_server::desktop::DesktopDevTools;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::{Action, DockSide, Update, assets};
+use super::{DockSide, Update, assets};
 
 pub struct FrontendPage {
     target: String,
@@ -32,12 +32,12 @@ impl FrontendPage {
         &self,
         tools: &mut DesktopDevTools,
         context: &mut Option<Browser>,
-        config: &BrowserConfig,
+        inspected: &Browser,
     ) -> anyhow::Result<(Browser, String)> {
         let addr = tools.listen(None).await?;
         let browser = match context {
             Some(browser) => browser,
-            None => context.insert(Browser::new(config.clone())?),
+            None => context.insert(inspected.new_inspector_browser()?),
         };
         let platform = if cfg!(target_os = "macos") {
             "mac"
@@ -61,24 +61,21 @@ impl FrontendPage {
 pub struct Frontends(Arc<Mutex<HashMap<String, Bridge>>>);
 
 struct Bridge {
-    commands: mpsc::Receiver<Action>,
+    commands: mpsc::Receiver<String>,
     updates: mpsc::Sender<Update>,
 }
 
 pub struct Frontend {
     key: String,
     pending: Frontends,
-    pub(super) actions: mpsc::Sender<Action>,
+    pub(super) actions: mpsc::Sender<String>,
     pub(super) updates: mpsc::Receiver<Update>,
 }
 
 impl Frontends {
     pub fn router(&self) -> Router {
         Router::new()
-            .route(
-                "/molio.html",
-                get(async || axum::response::Html(include_str!("molio.html"))),
-            )
+            .route("/molio.html", get(assets::desktop_entry))
             .route(
                 "/molio.js",
                 get(async || {
@@ -149,11 +146,7 @@ impl Bridge {
         loop {
             tokio::select! {
                 command = self.commands.recv() => {
-                    let action = match command {
-                        Some(Action::InspectElement) => "elements.toggle-element-search",
-                        Some(Action::ToggleDock) => "main.toggle-dock",
-                        _ => break,
-                    };
+                    let Some(action) = command else { break };
                     if socket.send(Message::Text(action.into())).await.is_err() { break; }
                 }
                 next = socket.recv() => match next {

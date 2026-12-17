@@ -3,10 +3,11 @@ use std::sync::{Arc, LazyLock};
 use std::thread;
 
 use anyhow::{Context, Result};
+use moli_paint::RasterCache;
 use parking_lot::{Condvar, Mutex};
 use tokio::sync::oneshot;
 
-type RasterJob = Box<dyn FnOnce() + Send>;
+type RasterJob = Box<dyn FnOnce(&mut RasterCache) + Send>;
 
 static RASTER_WORKER: LazyLock<Arc<RasterWorker>> = LazyLock::new(Arc::default);
 
@@ -41,12 +42,12 @@ impl Default for RendererRasterStream {
 impl RendererRasterStream {
     pub fn submit<T: Send + 'static>(
         &self,
-        raster: impl FnOnce() -> T + Send + 'static,
+        raster: impl FnOnce(&mut RasterCache) -> T + Send + 'static,
     ) -> Result<oneshot::Receiver<T>> {
         let (result, receiver) = oneshot::channel();
-        let job: RasterJob = Box::new(move || {
+        let job: RasterJob = Box::new(move |cache| {
             if !result.is_closed() {
-                let _ = result.send(raster());
+                let _ = result.send(raster(cache));
             }
         });
         let replaced = {
@@ -122,8 +123,11 @@ impl RasterWorker {
     }
 
     fn run(&self) {
+        // All streams share a single pixel budget. Keep it on this thread
+        // so neither cache access nor releasing pixels needs the queue lock.
+        let mut cache = RasterCache::default();
         while let Some(job) = self.next_job() {
-            job();
+            job(&mut cache);
         }
     }
 }
@@ -145,7 +149,7 @@ mod tests {
         let (entered, wait_for_entry) = mpsc::channel();
         let (release, wait_for_release) = mpsc::channel();
         let active = first
-            .submit(move || {
+            .submit(move |_| {
                 assert_eq!(thread::current().name(), Some("moli-raster"));
                 entered.send(()).unwrap();
                 wait_for_release
@@ -154,15 +158,15 @@ mod tests {
             })
             .unwrap();
         wait_for_entry.recv_timeout(Duration::from_secs(5)).unwrap();
-        let stale = first.submit(|| panic!("superseded job ran")).unwrap();
+        let stale = first.submit(|_| panic!("superseded job ran")).unwrap();
         let (completed, completion_order) = mpsc::channel();
         let other = second
             .submit({
                 let completed = completed.clone();
-                move || completed.send(2).unwrap()
+                move |_| completed.send(2).unwrap()
             })
             .unwrap();
-        let latest = first.submit(move || completed.send(1).unwrap()).unwrap();
+        let latest = first.submit(move |_| completed.send(1).unwrap()).unwrap();
         assert!(stale.blocking_recv().is_err());
         assert_eq!(worker.queue.lock().pending.len(), 2);
 
@@ -181,7 +185,7 @@ mod tests {
         let (entered, wait_for_entry) = mpsc::channel();
         let (release, wait_for_release) = mpsc::channel();
         let active = active_stream
-            .submit(move || {
+            .submit(move |_| {
                 entered.send(()).unwrap();
                 wait_for_release
                     .recv_timeout(Duration::from_secs(5))
@@ -189,7 +193,9 @@ mod tests {
             })
             .unwrap();
         wait_for_entry.recv_timeout(Duration::from_secs(5)).unwrap();
-        let pending = retired_stream.submit(|| panic!("retired job ran")).unwrap();
+        let pending = retired_stream
+            .submit(|_| panic!("retired job ran"))
+            .unwrap();
         drop(retired_stream);
         assert!(pending.blocking_recv().is_err());
         assert!(worker.queue.lock().pending.is_empty());

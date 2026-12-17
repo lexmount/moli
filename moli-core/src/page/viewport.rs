@@ -1,9 +1,10 @@
 use anyhow::Result;
 use moli_page_types::ViewportSurface;
 use moli_renderer_v8::{
-    RendererDevToolsPageReply, RendererPageNavigationState, RendererViewportCursor,
-    RendererViewportFrame, RendererViewportPointerInput, RendererViewportSubscription,
-    RendererViewportWheelInput,
+    RendererDevToolsPageReply, RendererPageNavigationState, RendererViewportClipboard,
+    RendererViewportClipboardAction, RendererViewportClipboardReply,
+    RendererViewportClipboardResult, RendererViewportCursor, RendererViewportFrame,
+    RendererViewportPointerInput, RendererViewportSubscription, RendererViewportWheelInput,
 };
 use std::sync::Arc;
 use tokio::sync::{Notify, watch};
@@ -84,6 +85,23 @@ impl Page {
         self.handle.enqueue_viewport_wheel(input)
     }
 
+    pub async fn dispatch_viewport_pinch(
+        &mut self,
+        document: crate::RendererDocumentLifecycleIdentity,
+        viewport_revision: u64,
+        pinch: crate::RendererViewportPinch,
+    ) -> Result<()> {
+        self.dispatch_unit_page_command_async(
+            RendererPageCommand::DispatchViewportPinch {
+                document,
+                viewport_revision,
+                pinch,
+            },
+            "dispatch viewport pinch",
+        )
+        .await
+    }
+
     pub async fn viewport_selected_text(
         &mut self,
         document: crate::RendererDocumentLifecycleIdentity,
@@ -97,18 +115,83 @@ impl Page {
         }
     }
 
-    /// Dispatch the user's copy command and return the text to write to the system clipboard.
+    /// Complete the shortcut, clipboard action and editor checkpoint on the page owner.
+    pub async fn dispatch_viewport_clipboard(
+        &mut self,
+        input: RendererViewportClipboard,
+    ) -> Result<RendererViewportClipboardReply> {
+        match self
+            .dispatch_page_command_async(RendererPageCommand::DispatchViewportClipboard(input))
+            .await?
+        {
+            RendererPageReply::ViewportClipboard(reply) => Ok(*reply),
+            _ => anyhow::bail!("unexpected viewport clipboard reply"),
+        }
+    }
+
     pub async fn copy_viewport_selection(
         &mut self,
         document: crate::RendererDocumentLifecycleIdentity,
     ) -> Result<Option<String>> {
-        match self
-            .dispatch_page_command_async(RendererPageCommand::CopyViewportSelection(document))
-            .await?
-        {
-            RendererPageReply::OptionalString(text) => Ok(text),
-            _ => anyhow::bail!("unexpected viewport copy reply"),
-        }
+        self.write_viewport_clipboard(document, RendererViewportClipboardAction::Copy, None)
+            .await
+    }
+
+    pub async fn cut_viewport_selection(
+        &mut self,
+        document: crate::RendererDocumentLifecycleIdentity,
+    ) -> Result<Option<String>> {
+        self.cut_viewport_selection_with_sequence(document, None)
+            .await
+    }
+
+    pub async fn cut_viewport_selection_with_sequence(
+        &mut self,
+        document: crate::RendererDocumentLifecycleIdentity,
+        sequence: Option<u64>,
+    ) -> Result<Option<String>> {
+        self.write_viewport_clipboard(document, RendererViewportClipboardAction::Cut, sequence)
+            .await
+    }
+
+    async fn write_viewport_clipboard(
+        &mut self,
+        document: crate::RendererDocumentLifecycleIdentity,
+        action: RendererViewportClipboardAction,
+        sequence: Option<u64>,
+    ) -> Result<Option<String>> {
+        let reply = self
+            .dispatch_viewport_clipboard(RendererViewportClipboard {
+                document,
+                action,
+                sequence,
+                source: Default::default(),
+            })
+            .await?;
+        Ok(match reply.result {
+            RendererViewportClipboardResult::Write(text) => text,
+            _ => None,
+        })
+    }
+
+    pub async fn paste_viewport_text(
+        &mut self,
+        document: crate::RendererDocumentLifecycleIdentity,
+        text: Option<String>,
+        sequence: Option<u64>,
+    ) -> Result<bool> {
+        let reply = self
+            .dispatch_viewport_clipboard(RendererViewportClipboard {
+                document,
+                action: RendererViewportClipboardAction::Paste(text),
+                sequence,
+                source: Default::default(),
+            })
+            .await?;
+        Ok(matches!(
+            reply.result,
+            RendererViewportClipboardResult::Paste(true)
+        ))
     }
 
     pub async fn drop_viewport_files(
@@ -163,6 +246,15 @@ impl Page {
         self.start_page_command(RendererPageCommand::NavigateViewport(target))
     }
 
+    /// Open a link or image in a fresh tab with its source Document's request context.
+    pub fn start_viewport_resource_navigation(
+        &self,
+        url: url::Url,
+        initiator: super::RendererNavigationInitiator,
+    ) -> Result<PendingPageCommand> {
+        self.start_page_command(RendererPageCommand::OpenViewportResource { url, initiator })
+    }
+
     pub fn finish_viewport_navigation(&mut self, completion: CompletedPageCommand) -> Result<bool> {
         match self.finish_page_command(completion) {
             RendererPageReply::ViewportNavigation(navigated) => Ok(navigated),
@@ -170,14 +262,13 @@ impl Page {
         }
     }
 
+    pub fn start_viewport_history_traversal(&self, delta: i64) -> Result<PendingPageCommand> {
+        self.start_page_command(RendererPageCommand::TraverseViewportHistory(delta))
+    }
+
     pub async fn traverse_viewport_history(&mut self, delta: i64) -> Result<bool> {
-        let reply = self
-            .dispatch_page_command_async(RendererPageCommand::TraverseViewportHistory(delta))
-            .await?;
-        let RendererPageReply::ViewportNavigation(traversed) = reply else {
-            anyhow::bail!("unexpected viewport history traversal reply");
-        };
-        Ok(traversed)
+        let pending = self.start_viewport_history_traversal(delta)?;
+        self.finish_viewport_navigation(pending.wait().await?)
     }
 
     /// Watch committed navigation state across Document replacements and visibility changes.

@@ -2,6 +2,7 @@ mod accessors;
 mod font_faces;
 mod projection;
 mod shared;
+pub(crate) use shared::FONTS_SLOT as DOCUMENT_FONTS_SLOT;
 mod style_sheets;
 #[cfg(test)]
 pub(crate) use font_faces::take_owner_font_face_projection_count_for_test;
@@ -14,7 +15,6 @@ pub(in crate::native_bridge) use accessors::{
     replace_adopted_style_sheets_array_contents,
 };
 pub(crate) use accessors::{
-    install_adopted_style_sheets_array_primordials,
     node_document_adopted_style_sheets_getter_function,
     node_document_adopted_style_sheets_setter_function, node_document_style_sheets_getter_function,
 };

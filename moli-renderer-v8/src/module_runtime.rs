@@ -88,8 +88,44 @@ pub(crate) use host_callbacks::{
 pub(crate) use wasm_synthetic::{
     WasmDependencyModuleMessages, ensure_wasm_dependency_module_namespace_ready,
     evaluate_wasm_synthetic_module, preserve_current_v8_module_exception, throw_wasm_link_error,
-    throw_wasm_synthetic_module_error, wasm_dependency_export_value,
+    wasm_dependency_export_value,
 };
+
+pub(crate) fn throw_synthetic_module_error<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    message: &str,
+) -> Option<v8::Local<'s, v8::Promise>> {
+    crate::util::throw_type_error(scope, message);
+    None
+}
+
+pub(crate) fn set_synthetic_default_export<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    module: v8::Local<'s, v8::Module>,
+    value: v8::Local<'s, v8::Value>,
+) -> Option<v8::Local<'s, v8::Promise>> {
+    let export_name = crate::util::v8str(scope, "default");
+    if module
+        .set_synthetic_module_export(scope, export_name, value)
+        .is_none_or(|ok| !ok)
+    {
+        return throw_synthetic_module_error(
+            scope,
+            "failed to set synthetic module default export",
+        );
+    }
+    completed_synthetic_module_evaluation(scope)
+}
+
+/// V8 requires a fulfilled promise even for synchronous synthetic modules.
+fn completed_synthetic_module_evaluation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Promise>> {
+    let resolver = v8::PromiseResolver::new(scope)?;
+    let value = v8::undefined(scope);
+    resolver.resolve(scope, value.into())?;
+    Some(resolver.get_promise(scope))
+}
 
 pub(crate) fn module_identity_hash_from_v8_module(
     module: v8::Local<'_, v8::Module>,

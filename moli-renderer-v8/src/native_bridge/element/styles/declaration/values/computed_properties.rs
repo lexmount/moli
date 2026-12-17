@@ -2041,7 +2041,6 @@ fn shadow_tree_inherited_value_for_initial_stylo_value(
 ) -> Option<String> {
     let initial = match property {
         "color" => "rgb(0, 0, 0)",
-        "font-size" => "16px",
         _ => return None,
     };
     if resolution

@@ -86,10 +86,12 @@ pub(crate) fn install_simple_event_target_handlers<'s>(
     for property in properties {
         let data = v8str(scope, property).into();
         let getter = v8::Function::builder_raw(getter)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
             .data(data)
             .build(scope)
             .expect("event handler getter");
         let setter = v8::Function::builder_raw(setter)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
             .data(data)
             .length(1)
             .build(scope)

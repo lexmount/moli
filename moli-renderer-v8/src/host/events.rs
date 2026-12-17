@@ -381,7 +381,7 @@ fn invoke_listener_phase<'s>(
                     };
                     registered
                 }
-                ListenerKind::Handler(HandlerValue::Compiling) => continue,
+                ListenerKind::Handler(HandlerValue::Null) => continue,
                 ListenerKind::Handler(HandlerValue::Compiled(id)) | ListenerKind::Listener(id) => {
                     id
                 }

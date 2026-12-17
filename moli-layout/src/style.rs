@@ -460,7 +460,7 @@ impl ResolvedLayoutTransform {
 }
 
 mod numeric;
-pub(crate) use numeric::{LayoutStyleView, NumericStyle};
+pub(crate) use numeric::{GridTrackList, GridTracks, LayoutStyleView, NumericStyle};
 
 /// Owned style input for one pass-local layout box.
 #[derive(Clone)]
@@ -1326,40 +1326,6 @@ impl ResolvedLayoutStyle {
         self.text_color
     }
 
-    /// The native control's accent and the contrasting color drawn over it.
-    pub(crate) fn accent_colors(
-        &self,
-        scheme: crate::LayoutColorScheme,
-    ) -> (PaintColor, PaintColor) {
-        use style::color::AbsoluteColor;
-        use style::values::{computed::Color, generics::color::ColorOrAuto};
-
-        let computed = self.stylo_computed_values();
-        let schemes = computed
-            .map(|values| values.get_inherited_ui().color_scheme_bits())
-            .unwrap_or_default();
-        if let Some(computed) = computed
-            && let ColorOrAuto::Color(color) = &computed.get_inherited_ui().accent_color
-        {
-            let accent = color.resolve_to_absolute(&computed.clone_color());
-            // CSS UI 4 requires an opaque accent over the system Canvas before
-            // contrast selection, regardless of the authored page background.
-            let accent = if accent.alpha < 1.0 {
-                let canvas = scheme.canvas(schemes);
-                let [r, g, b, alpha] = *accent.to_color_space(ColorSpace::Srgb).raw_components();
-                let over = |c: f32| c.clamp(0.0, 1.0) * alpha + canvas * (1.0 - alpha);
-                AbsoluteColor::new(ColorSpace::Srgb, over(r), over(g), over(b), 1.0)
-            } else {
-                accent
-            };
-            return (
-                absolute_paint_color(accent),
-                absolute_paint_color(Color::resolve_contrast_color(&accent)),
-            );
-        }
-        scheme.auto_accent_colors(schemes)
-    }
-
     pub(crate) fn caret_color(&self) -> PaintColor {
         use style::values::generics::color::ColorOrAuto;
         let Some(computed) = self.stylo_computed_values() else {
@@ -1514,6 +1480,25 @@ impl ResolvedLayoutStyle {
 
     pub(crate) fn has_deferred_grid_template_mode(&self) -> bool {
         self.grid_template_mode_deferred
+    }
+
+    pub(crate) fn subgrid_axes(&self) -> Option<Size<bool>> {
+        if !self.grid_template_mode_deferred
+            || !self.display().is_grid_container()
+            || !self.uses_horizontal_writing_mode()
+        {
+            return None;
+        }
+        let position = self.stylo_computed_values()?.get_position();
+        let width = matches!(
+            position.grid_template_columns,
+            GenericGridTemplateComponent::Subgrid(_)
+        );
+        let height = matches!(
+            position.grid_template_rows,
+            GenericGridTemplateComponent::Subgrid(_)
+        );
+        (width || height).then_some(Size { width, height })
     }
 
     pub(crate) fn has_auto_inset_axis(&self) -> bool {
@@ -1724,6 +1709,16 @@ impl ResolvedLayoutStyle {
 
     pub(crate) fn clips_overflow(&self) -> bool {
         self.overflow_clips
+    }
+
+    /// Keep a collapsed details subtree measurable without letting it
+    /// contribute to the block size, paint or hit testing of the disclosure.
+    pub fn collapse_details_content(&mut self) {
+        let mode = self.writing_mode();
+        let mut size = mode.to_logical(self.numeric().size());
+        size.block_size = taffy::Dimension::length(0.0);
+        self.numeric.set_size(mode.to_physical(size));
+        self.prepare_element_overflow([LayoutOverflowMode::Clip; 2]);
     }
 
     /// The native listbox scrolls along its block axis by default.
@@ -2117,8 +2112,18 @@ impl ResolvedLayoutStyle {
         &self,
         natural_ratio: Option<f32>,
     ) -> Option<ResolvedAspectRatio> {
-        self.preferred_aspect_ratio
-            .resolve(natural_ratio, self.numeric().box_sizing())
+        let numeric = self.numeric();
+        let ratio = self
+            .preferred_aspect_ratio
+            .resolve(natural_ratio, numeric.box_sizing())?;
+        // Grid resolves columns before rows. A stretched column can supply
+        // the width for an auto height, but ratio transfer must never replace
+        // a shared track span with a size derived from the opposite axis.
+        let shared = numeric.inherited_axes();
+        if shared.height || (shared.width && !numeric.size().height.is_auto()) {
+            return None;
+        }
+        Some(ratio)
     }
 
     pub(crate) fn mark_intrinsic_form_control_container(&mut self) {

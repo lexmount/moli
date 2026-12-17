@@ -9,6 +9,15 @@ use crate::{
     allocation::{AllocationState, Extent, find_free_chunk, release_chunk},
 };
 
+#[test]
+fn explicit_pool_directory_never_falls_back_to_system_temp() -> io::Result<()> {
+    let parent = tempfile::tempdir()?;
+    let missing = parent.path().join("missing");
+    assert!(DiskPool::new_in(&missing, None).is_err());
+    assert!(!missing.exists());
+    Ok(())
+}
+
 fn store(pool: &DiskPool, bytes: &[u8]) -> DiskData {
     pool.store(bytes)
         .expect("disk write should succeed")

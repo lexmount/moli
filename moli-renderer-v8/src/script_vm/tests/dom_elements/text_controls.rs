@@ -1394,6 +1394,39 @@ const deleted = document.execCommand('delete');
 }
 
 #[test]
+fn text_control_edits_obey_only_the_html_readonly_attribute() {
+    let mut vm = new_storage_html_test_vm(
+        "https://text-control-edits-obey-only-the-html-readonly-attribute.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          for (const tag of ["input", "textarea"]) {
+            const field = document.createElement(tag);
+            document.body.append(field);
+            field.setAttributeNS("urn:other", "readonly", "");
+            field.focus();
+            let edits = 0;
+            field.addEventListener("input", () => edits++);
+            if (field.readOnly || !document.execCommand("insertText", false, "A") ||
+                field.value !== "A" || edits !== 1) return false;
+            field.setAttributeNS(null, "readonly", "");
+            if (!field.readOnly || document.execCommand("insertText", false, "B") ||
+                field.value !== "A" || edits !== 1) return false;
+            field.removeAttributeNS(null, "readonly");
+            if (!document.execCommand("insertText", false, "C") ||
+                field.value !== "AC" || edits !== 2) return false;
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_insert_text_enforces_maxlength_in_utf16_units() {
     let mut vm = new_storage_test_vm("https://exec-command-insert-text-maxlength.test/");
 
@@ -1442,6 +1475,78 @@ fn exec_command_insert_text_enforces_maxlength_in_utf16_units() {
         result,
         r#"{"returned":true,"value":"👨‍👩‍👧‍","valueLength":9,"selectionStart":9,"selectionEnd":9,"events":["input"],"lineReturned":true,"lineValue":"A B","rangeValue":"AxB","rangeSelection":[2,2]}"#
     );
+}
+
+#[test]
+fn text_editing_commands_skip_picker_inputs() {
+    let mut vm = new_storage_html_test_vm("https://text-editing-commands-skip-picker-inputs.test/");
+    let result = vm.eval(r#"
+        (() => {
+          for (const type of ['range', 'file', 'color', 'date', 'month', 'week', 'time', 'datetime-local']) {
+            const field = document.createElement('input');
+            field.type = type;
+            document.body.append(field);
+            field.focus();
+            const original = field.value;
+            let events = 0;
+            field.oninput = field.onbeforeinput = () => ++events;
+            for (const command of ['insertText', 'delete', 'forwardDelete']) {
+              if (document.queryCommandEnabled(command) || document.execCommand(command, false, '3')) return false;
+            }
+            if (events || field.value !== original) return false;
+            field.remove();
+          }
+          for (const type of ['number', 'email', 'text']) {
+            const field = document.createElement('input');
+            field.type = type;
+            document.body.append(field);
+            field.focus();
+            if (!document.execCommand('insertText', false, '3') || field.value !== '3') return false;
+            field.remove();
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn exec_command_delete_reports_direction_in_text_controls() {
+    let mut vm = new_parsed_test_vm(
+        "https://control-delete-events.test/",
+        "<!doctype html><input><input type=password><textarea></textarea>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        [...document.querySelectorAll("input, textarea")].map(control => {
+          const events = [];
+          control.onbeforeinput = () => events.push("beforeinput");
+          control.oninput = event => {
+            if (!(event instanceof InputEvent) || event.target !== control ||
+                !event.bubbles || !event.composed || event.cancelable ||
+                event.data !== null || event.getTargetRanges().length)
+              throw new Error("Unexpected input event");
+            events.push([event.inputType, control.value, control.selectionStart,
+                         control.selectionEnd].join("/"));
+          };
+          control.focus();
+          control.value = "a😀bc";
+          control.setSelectionRange(3, 3);
+          document.execCommand("delete");
+          control.setSelectionRange(1, 2, "backward");
+          document.execCommand("forwardDelete");
+          control.setSelectionRange(0, 0);
+          document.execCommand("delete");
+          control.setSelectionRange(2, 2);
+          document.execCommand("forwardDelete");
+          return events.join("|");
+        }).join(",")
+    "#,
+        )
+        .unwrap();
+    let expected = "deleteContentBackward/abc/1/1|deleteContentForward/ac/1/1";
+    assert_eq!(result, [expected; 3].join(","));
 }
 
 #[test]

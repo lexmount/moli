@@ -2751,6 +2751,56 @@ fn page_context_teardown_preserves_finalizers_for_retained_native_objects() {
         "final isolate release must drop the native host"
     );
 }
+
+#[test]
+fn embedded_documents_wait_for_rendered_owners_but_iframes_load_while_hidden() {
+    let mut vm = new_storage_html_test_vm("https://embedded-document-loading.test/");
+    vm.exec_runtime_turn(
+        r#"
+        document.body.innerHTML = `
+          <style>.suppressed { display: none }</style>
+          <div id="container" class="suppressed">
+            <object id="item" data="/initial.html"></object>
+            <iframe id="child"></iframe>
+          </div>
+          <div style="content-visibility:hidden">
+            <embed id="plugin" class="suppressed" src="/embed.html">
+            <embed id="skipped" src="/skipped.html">
+          </div>
+          <object style="visibility:hidden" data="/invisible.html"></object>
+          <embed style="opacity:0" src="/transparent.html">`;
+        skipped.focus();
+        window.owners = () => [window.length, !!item.contentDocument, !!child.contentDocument].join();
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("owners()").unwrap(), "4,false,true");
+
+    vm.exec_runtime_turn(
+        "item.data = '/replacement.html'; plugin.src = '/new.html';",
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("owners()").unwrap(), "4,false,true");
+    vm.exec_runtime_turn(
+        "container.className = ''; plugin.className = ''; plugin.focus();",
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("owners()").unwrap(), "6,true,true");
+
+    vm.exec_runtime_turn(
+        "window.original = item.contentDocument; container.className = 'suppressed';",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("item.contentDocument === original").unwrap(),
+        "true"
+    );
+}
+
 #[test]
 fn embedded_frame_owners_create_child_contexts_only_for_document_content() {
     let mut vm = new_storage_html_test_vm("https://embedded-frame-owner-selection.test/");

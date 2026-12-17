@@ -1,6 +1,7 @@
+mod context_menu;
 mod devtools;
 
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui::{
     App, Context, Entity, FontWeight, MouseButton, Render, ScrollHandle, SharedString,
@@ -62,6 +63,12 @@ struct Tab {
 }
 
 impl Tab {
+    fn send(&self, command: TabCommand) {
+        if let Some(connection) = &self.connection {
+            let _ = connection.commands.send(command);
+        }
+    }
+
     fn title(&self) -> String {
         if self.connection.is_none() {
             return "Downloads".to_owned();
@@ -123,10 +130,10 @@ impl Render for DraggedTab {
     }
 }
 
-#[derive(PartialEq, Eq)]
 enum Popup {
     Menu,
     Site,
+    Context(context_menu::ContextMenu),
 }
 
 pub struct BrowserWindow {
@@ -138,8 +145,9 @@ pub struct BrowserWindow {
     devtools_side: crate::devtools::DockSide,
     active: TabId,
     next_id: TabId,
-    closed: Vec<Option<String>>,
+    closed: Vec<Option<url::Url>>,
     popup: Option<Popup>,
+    menu_keys: HashSet<context_menu::MenuKey>,
     displayed_address: String,
     tab_scroll: ScrollHandle,
     _address_events: Subscription,
@@ -166,6 +174,16 @@ impl BrowserWindow {
         let address = cx.new(Address::new);
         let address_updates = cx.observe(&address, |_, _, cx| cx.notify());
         let surface = cx.new(|cx| MoliSurface::new(window, cx));
+        cx.subscribe_in(&surface, window, |browser, _, request, _, cx| {
+            browser.show_page_menu(request, cx);
+        })
+        .detach();
+        cx.observe_window_activation(window, |browser, window, cx| {
+            if !window.is_window_active() {
+                browser.dismiss_context_menu(cx);
+            }
+        })
+        .detach();
         let downloads = cx.new(|cx| DownloadsPage::new(host.downloads.clone(), cx));
         cx.spawn_in(window, async move |view, cx| {
             while let Some(event) = host_events.recv().await {
@@ -205,12 +223,20 @@ impl BrowserWindow {
             next_id: 1,
             closed: Vec::new(),
             popup: None,
+            menu_keys: HashSet::new(),
             displayed_address: String::new(),
             tab_scroll: ScrollHandle::new(),
             _address_events: address_events,
             _address_updates: address_updates,
         };
-        view.add_tab(initial_url, window, cx);
+        if initial_url
+            .as_deref()
+            .is_some_and(download_page::is_downloads_url)
+        {
+            view.show_downloads(window, cx);
+        } else {
+            view.add_tab(initial_url.as_deref().and_then(address_target), window, cx);
+        }
         view
     }
 
@@ -219,13 +245,16 @@ impl BrowserWindow {
     }
 
     fn send(&self, command: TabCommand) {
-        if let Some(connection) = self.current().and_then(|tab| tab.connection.as_ref()) {
-            let _ = connection.commands.send(command);
+        if let Some(tab) = self.current() {
+            tab.send(command);
         }
     }
 
-    fn add_tab(&mut self, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if url.as_deref().is_some_and(download_page::is_downloads_url) {
+    fn add_tab(&mut self, url: Option<url::Url>, window: &mut Window, cx: &mut Context<Self>) {
+        if url
+            .as_ref()
+            .is_some_and(|url| download_page::is_downloads_url(url.as_str()))
+        {
             self.show_downloads(window, cx);
             return;
         }
@@ -244,7 +273,7 @@ impl BrowserWindow {
             cx,
         );
         if let Some(url) = url {
-            self.open_address(&url, window, cx);
+            self.navigate_to(url, window, cx);
         }
     }
 
@@ -485,6 +514,7 @@ impl BrowserWindow {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
+        self.dismiss_context_menu_for_tab(id, cx);
         let mut tab = self.tabs.remove(index);
         if let Some(mut tools) = tab.tools.take() {
             tools.close_window(cx);
@@ -505,9 +535,9 @@ impl BrowserWindow {
                         .borrow()
                         .navigation
                         .as_ref()
-                        .map(|navigation| navigation.url.to_string())
+                        .map(|navigation| navigation.url.clone())
                 })
-                .unwrap_or_else(|| tab.url().to_owned())
+                .unwrap_or_else(|| url::Url::parse(tab.url()).expect("resolved tab URL"))
         });
         self.closed.push(url);
         if self.closed.len() > 20 {
@@ -559,6 +589,7 @@ impl BrowserWindow {
             return;
         };
         let document_changed = tab.state.document != state.document;
+        let entered_error = tab.state.error.is_none() && state.error.is_some();
         if state.navigation != tab.state.navigation
             && let Some(navigation) = state.navigation.as_ref()
         {
@@ -574,7 +605,7 @@ impl BrowserWindow {
             self.surface.update(cx, |surface, cx| {
                 surface.update_editor(document, editor, ack, window, cx)
             });
-            if document_changed {
+            if document_changed || entered_error {
                 self.surface
                     .update(cx, |surface, cx| surface.clear_frame(window, cx));
             }
@@ -584,6 +615,10 @@ impl BrowserWindow {
                 |tab| format!("{} · molio", tab.title()),
             );
             window.set_window_title(&title);
+        }
+        // A foreground commit must leave a background tab's menu alone.
+        if document_changed || entered_error {
+            self.dismiss_context_menu_for_tab(id, cx);
         }
         cx.notify();
     }
@@ -605,14 +640,18 @@ impl BrowserWindow {
             self.show_downloads(window, cx);
             return;
         }
-        if let Some(url) = address_target(text)
-            && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == self.active)
-        {
-            let url = url.to_string();
+        if let Some(url) = address_target(text) {
+            self.navigate_to(url, window, cx);
+        }
+    }
+
+    fn navigate_to(&mut self, url: url::Url, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == self.active) {
             if tab.connection.is_none() {
                 self.add_tab(Some(url), window, cx);
                 return;
             }
+            let url = url.to_string();
             tab.show_new_tab_page = false;
             self.displayed_address.clone_from(&url);
             self.address
@@ -664,17 +703,24 @@ impl BrowserWindow {
             LEVELS[(index as i32 + step).clamp(0, LEVELS.len() as i32 - 1) as usize]
         };
         let zoom = tab.zoom;
-        self.surface
-            .update(cx, |surface, cx| surface.set_zoom(zoom, cx));
+        self.surface.update(cx, |surface, cx| {
+            if step == 0 {
+                surface.reset_pinch_zoom();
+            }
+            surface.set_zoom(zoom, cx);
+        });
         cx.notify();
     }
 
     fn toggle_popup(&mut self, popup: Popup, cx: &mut Context<Self>) {
-        self.popup = if self.popup.as_ref() == Some(&popup) {
-            None
-        } else {
-            Some(popup)
-        };
+        self.popup =
+            if self.popup.as_ref().is_some_and(|active| {
+                std::mem::discriminant(active) == std::mem::discriminant(&popup)
+            }) {
+                None
+            } else {
+                Some(popup)
+            };
         cx.notify();
     }
 
@@ -687,6 +733,7 @@ impl BrowserWindow {
             let busy = tab.state.loading;
             div()
                 .id(("tab", id as usize))
+                .debug_selector(|| format!("tab-{id}"))
                 .h(px(34.))
                 .max_w(px(208.))
                 .min_w(px(108.))
@@ -704,6 +751,12 @@ impl BrowserWindow {
                     style.bg(if active { colors.toolbar } else { colors.hover })
                 })
                 .on_click(cx.listener(move |view, _, window, cx| view.select_tab(id, window, cx)))
+                .on_mouse_up(
+                    MouseButton::Right,
+                    cx.listener(move |view, event: &gpui::MouseUpEvent, _, cx| {
+                        view.show_tab_menu(id, event.position, cx);
+                    }),
+                )
                 .on_mouse_up(
                     MouseButton::Middle,
                     cx.listener(move |view, _, window, cx| view.close_tab(id, window, cx)),
@@ -861,6 +914,7 @@ impl BrowserWindow {
             .child(
                 div()
                     .id("address-field")
+                    .debug_selector(|| "address-field".into())
                     .ml_1()
                     .flex_1()
                     .flex()
@@ -877,6 +931,12 @@ impl BrowserWindow {
                     })
                     .bg(colors.field)
                     .pr_2()
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(|view, event: &gpui::MouseUpEvent, window, cx| {
+                            view.show_address_menu(event.position, window, cx);
+                        }),
+                    )
                     .child(
                         site_info.on_click(
                             cx.listener(|view, _, _, cx| view.toggle_popup(Popup::Site, cx)),
@@ -898,6 +958,9 @@ impl BrowserWindow {
 
     fn popup(&self, colors: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let active = self.popup.as_ref()?;
+        if matches!(active, Popup::Context(_)) {
+            return None;
+        }
         let panel = div()
             .id("browser-popup")
             .absolute()
@@ -913,7 +976,7 @@ impl BrowserWindow {
                 view.popup = None;
                 cx.notify();
             }));
-        if *active == Popup::Site {
+        if matches!(active, Popup::Site) {
             let url = self.current().map_or("about:blank", Tab::address_url);
             let origin = url::Url::parse(url)
                 .ok()
@@ -1112,6 +1175,7 @@ impl Render for BrowserWindow {
             surface.child(
                 div()
                     .absolute()
+                    .occlude()
                     .inset_0()
                     .bg(colors.toolbar)
                     .flex()
@@ -1183,6 +1247,15 @@ impl Render for BrowserWindow {
             .flex_col()
             .text_color(colors.text)
             .bg(colors.toolbar)
+            .capture_any_mouse_down(cx.listener(|browser, _, _, cx| {
+                // A slow page contextmenu handler may still be running when
+                // the next press lands on the tab strip or address bar.
+                browser
+                    .surface
+                    .update(cx, |surface, _| surface.cancel_pending_menu());
+            }))
+            .capture_key_down(cx.listener(Self::context_menu_key_down))
+            .capture_key_up(cx.listener(Self::context_menu_key_up))
             .on_action(cx.listener(|view, _: &NewTab, window, cx| view.add_tab(None, window, cx)))
             .on_action(
                 cx.listener(|view, _: &CloseTab, window, cx| {
@@ -1220,6 +1293,7 @@ impl Render for BrowserWindow {
             .child(surface)
             .children(self.address_suggestions(colors, window, cx))
             .children(self.popup(colors, cx))
+            .children(self.context_menu(colors, window, cx))
     }
 }
 
@@ -1346,12 +1420,12 @@ mod tests {
 
     use super::*;
 
-    fn html_url(html: &str) -> String {
+    pub(super) fn html_url(html: &str) -> String {
         let html: String = url::form_urlencoded::byte_serialize(html.as_bytes()).collect();
         format!("data:text/html,{}", html.replace('+', "%20"))
     }
 
-    fn wait_for_browser(
+    pub(super) fn wait_for_browser(
         browser: &WindowHandle<BrowserWindow>,
         cx: &mut VisualTestContext,
         message: &str,
@@ -1366,6 +1440,80 @@ mod tests {
             anyhow::ensure!(Instant::now() < deadline, "{message}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn trackpad_pinch_uses_the_page_origin_and_reset_zoom_shortcut() -> anyhow::Result<()> {
+        use gpui::{PinchEvent, TouchPhase, point};
+
+        let (host, events) = BrowserHost::start(None, Some(60), None)?;
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let url = html_url(
+            r#"<!doctype html><title>1,0,0</title><p>Pinch here</p>
+            <script>
+            visualViewport.onresize = () => {
+                document.title = [visualViewport.scale, Math.round(visualViewport.offsetLeft),
+                    Math.round(visualViewport.offsetTop)].join(',');
+            };
+            </script>"#,
+        );
+        let browser = app.open_window(size(px(640.), px(480.)), |window, cx| {
+            BrowserWindow::new(
+                Rc::new(host),
+                events,
+                Some(url),
+                Default::default(),
+                window,
+                cx,
+            )
+        });
+        let mut cx = VisualTestContext::from_window(browser.into(), &app);
+        cx.update(|window, _| window.activate());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        wait_for_browser(&browser, &mut cx, "no initial page", |browser| {
+            browser.current().is_some_and(|tab| {
+                tab.title() == "1,0,0"
+                    && tab.connection.as_ref().unwrap().viewport.read(|frame| {
+                        Some(frame.document) == tab.state.document && frame.pixels.is_some()
+                    }) == Some(true)
+            })
+        })?;
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+        let position = origin + point(px(120.), px(80.));
+        for (phase, delta, at) in [
+            (TouchPhase::Started, 0., position),
+            (TouchPhase::Moved, 1., position),
+            (TouchPhase::Ended, 0., point(px(20.), px(10.))),
+            // The previous gesture ended over the toolbar.
+            (TouchPhase::Moved, 0.5, position),
+        ] {
+            cx.simulate_event(PinchEvent {
+                position: at,
+                delta,
+                modifiers: Default::default(),
+                phase,
+            });
+        }
+        wait_for_browser(
+            &browser,
+            &mut cx,
+            "pinch did not zoom around the cursor",
+            |view| {
+                view.current()
+                    .is_some_and(|tab| tab.zoom == 1. && tab.title() == "2,60,40")
+            },
+        )?;
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-0"
+        } else {
+            "ctrl-0"
+        });
+        wait_for_browser(&browser, &mut cx, "pinch was not reset", |view| {
+            view.current().is_some_and(|tab| tab.title() == "1,0,0")
+        })
     }
 
     #[test]
@@ -1473,6 +1621,12 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("new-tab-page").is_some());
 
+        wait_for_browser(&browser, &mut cx, "initial tab was not ready", |browser| {
+            browser
+                .current()
+                .is_some_and(|tab| tab.state.document.is_some())
+        })?;
+
         let html = r#"<script>
             const report = window.open("", "report");
             report.document.title = "Invoice";
@@ -1485,10 +1639,21 @@ mod tests {
 
         wait_for_browser(&browser, &mut cx, "invoice popup did not open", |browser| {
             browser.tabs.len() == 2
-                && browser
-                    .current()
-                    .is_some_and(|tab| tab.url() == "about:blank" && tab.title() == "Invoice")
         })?;
+        // The adopted popup publishes its document state after the tab exists.
+        wait_for_browser(
+            &browser,
+            &mut cx,
+            "invoice content did not arrive",
+            |browser| {
+                browser.tabs.len() == 2
+                    && browser.current().is_some_and(|tab| {
+                        tab.id == browser.tabs[1].id
+                            && tab.url() == "about:blank"
+                            && tab.title() == "Invoice"
+                    })
+            },
+        )?;
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("new-tab-page").is_none());

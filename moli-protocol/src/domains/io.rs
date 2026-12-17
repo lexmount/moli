@@ -2,7 +2,6 @@
 use crate::conn::IoStreamState;
 use anyhow::Result;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use chromiumoxide_cdp::cdp::browser_protocol::io::{CloseParams, ReadParams, ResolveBlobParams};
 use moli_core::page::{CompletedPageCommand, PendingPageCommand};
 use serde_json::json;
@@ -362,7 +361,7 @@ pub(crate) fn read_output_value(chunk: &[u8], eof: bool) -> serde_json::Value {
 }
 
 fn encode_base64(bytes: &[u8]) -> String {
-    BASE64_STANDARD.encode(bytes)
+    moli_base64::encode(bytes)
 }
 
 fn optional_i64_to_usize(value: Option<i64>) -> Option<Option<usize>> {

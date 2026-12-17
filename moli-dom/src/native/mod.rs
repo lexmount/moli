@@ -2188,9 +2188,20 @@ mod tests {
         assert!(host.append_child(shadow_host, child));
 
         assert_eq!(host.assigned_slot_for_node(child), Some(slot));
-        assert!(host.set_attribute_ns(slot, None, None, "name", "named"));
+        let renamed = host.set_attribute_ns_effects(slot, None, None, "name", "name", "named");
+        assert_eq!(renamed.slots().changed_slots(), &[slot]);
         assert_eq!(host.assigned_slot_for_node(child), None);
-        assert!(host.set_attribute_ns(child, None, None, "slot", "named"));
+        let assigned = host.set_attribute_ns_effects(child, None, None, "slot", "slot", "named");
+        assert_eq!(assigned.slots().changed_slots(), &[slot]);
+        assert_eq!(host.assigned_slot_for_node(child), Some(slot));
+
+        let foreign = host.remove_attribute_ns_effects(child, namespace, "slot");
+        assert!(foreign.slots().changed_slots().is_empty());
+        let removed = host.remove_attribute_ns_effects(child, None, "slot");
+        assert_eq!(removed.slots().changed_slots(), &[slot]);
+        assert_eq!(host.assigned_slot_for_node(child), None);
+        let restored = host.remove_attribute_ns_effects(slot, None, "name");
+        assert_eq!(restored.slots().changed_slots(), &[slot]);
         assert_eq!(host.assigned_slot_for_node(child), Some(slot));
     }
 

@@ -1,4 +1,4 @@
-use std::{fmt, io, sync::Arc};
+use std::{fmt, io, path::Path, sync::Arc};
 
 use parking_lot::Mutex;
 
@@ -36,7 +36,12 @@ impl DiskPool {
     /// `max_capacity` limits the high-water file footprint. Released extents
     /// remain reusable within that limit, matching Blink's allocator.
     pub fn new(max_capacity: Option<u64>) -> io::Result<Self> {
-        let file = tempfile::tempfile()?;
+        Self::new_in(tempfile::env::temp_dir(), max_capacity)
+    }
+
+    /// Creates the anonymous backing file in the supplied directory.
+    pub fn new_in(directory: impl AsRef<Path>, max_capacity: Option<u64>) -> io::Result<Self> {
+        let file = tempfile::tempfile_in(directory)?;
         Ok(Self {
             inner: Arc::new(DiskPoolInner {
                 file: PoolFile::new(file),

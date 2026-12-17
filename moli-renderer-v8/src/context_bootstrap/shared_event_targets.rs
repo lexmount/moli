@@ -215,10 +215,12 @@ pub(super) fn install_handlers<'s>(
         }
         let data = v8::Integer::new(scope, index as i32);
         let getter = v8::Function::builder(handler_getter)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
             .data(data.into())
             .build(scope)
             .unwrap();
         let setter = v8::Function::builder(handler_setter)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
             .data(data.into())
             .build(scope)
             .unwrap();

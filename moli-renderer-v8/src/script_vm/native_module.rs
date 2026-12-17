@@ -53,8 +53,8 @@ use crate::module_runtime::{
     WasmDependencyModuleMessages, WasmImportRecord, WasmModuleRecord,
     ensure_wasm_dependency_module_namespace_ready, evaluate_wasm_synthetic_module,
     module_identity_hash_from_v8_module, preserve_current_v8_module_exception,
-    resolve_static_module_callback, resolve_static_source_callback, throw_wasm_link_error,
-    wasm_dependency_export_value,
+    resolve_static_module_callback, resolve_static_source_callback, set_synthetic_default_export,
+    throw_synthetic_module_error, throw_wasm_link_error, wasm_dependency_export_value,
 };
 use crate::module_script_continuation::{
     MainParserDeferredClassicSourceLoadCompletion, MainParserDocumentOwner,
@@ -855,7 +855,7 @@ fn get_i64_reaction_data_slot<'s>(
 fn synthetic_text_module_evaluation_steps<'s>(
     context: v8::Local<'s, v8::Context>,
     module: v8::Local<'s, v8::Module>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> Option<v8::Local<'s, v8::Promise>> {
     v8::callback_scope!(unsafe scope, context);
     let Some(record) =
         crate::module_runtime::SyntheticTextModuleSource::for_module(context, module)
@@ -878,7 +878,7 @@ fn synthetic_text_module_evaluation_steps<'s>(
 fn wasm_synthetic_module_evaluation_steps<'s>(
     context: v8::Local<'s, v8::Context>,
     module: v8::Local<'s, v8::Module>,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> Option<v8::Local<'s, v8::Promise>> {
     v8::callback_scope!(unsafe scope, context);
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return throw_synthetic_module_error(scope, "synthetic module host is not available");
@@ -898,7 +898,7 @@ fn evaluate_json_synthetic_module<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     module: v8::Local<'s, v8::Module>,
     source: &str,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> Option<v8::Local<'s, v8::Promise>> {
     let Some(json_source) = v8_string(scope, source) else {
         return throw_synthetic_module_error(scope, "failed to allocate JSON module source");
     };
@@ -911,31 +911,13 @@ fn evaluate_css_synthetic_module<'s>(
     module: v8::Local<'s, v8::Module>,
     url: &str,
     source: &str,
-) -> Option<v8::Local<'s, v8::Value>> {
+) -> Option<v8::Local<'s, v8::Promise>> {
     let Some(sheet) =
         crate::native_bridge::element::css_module_sheet_for_url(scope, url, Some(source))
     else {
         return throw_synthetic_module_error(scope, "failed to create CSS module sheet");
     };
     set_synthetic_default_export(scope, module, sheet.into())
-}
-
-fn set_synthetic_default_export<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    module: v8::Local<'s, v8::Module>,
-    value: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let export_name = v8str(scope, "default");
-    if module
-        .set_synthetic_module_export(scope, export_name, value)
-        .is_none_or(|ok| !ok)
-    {
-        return throw_synthetic_module_error(
-            scope,
-            "failed to set synthetic module default export",
-        );
-    }
-    Some(v8::undefined(scope).into())
 }
 
 fn wasm_import_value<'s>(
@@ -1026,16 +1008,6 @@ fn ensure_dependency_module_namespace_ready<'s>(
             pending: "module dependency evaluation is pending",
         },
     )
-}
-
-fn throw_synthetic_module_error<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    message: &str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let message = v8_string(scope, message)?;
-    let exception = v8::Exception::type_error(scope, message);
-    scope.throw_exception(exception);
-    None
 }
 
 fn canonical_native_module_instantiate_error(exception: &str, graph_urls: &[Url]) -> String {

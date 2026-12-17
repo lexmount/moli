@@ -6,9 +6,7 @@ pub(super) use crate::webidl::dom_string_property_value as property_dom_string_v
 
 use super::super::node::{node_is_element, node_runtime_and_handle_from_object_or_detached};
 use super::{
-    remove_live_element_attribute_appending_to_current_reaction_queue,
     remove_live_element_attribute_ns_appending_to_current_reaction_queue,
-    set_live_element_attribute_appending_to_current_reaction_queue,
     set_live_element_attribute_ns_appending_to_current_reaction_queue,
 };
 
@@ -269,6 +267,11 @@ pub(super) enum DomStringReflection {
     TableWidth,
     TrackLabel,
     UlType,
+    SvgAnchorDownload,
+    SvgAnchorRel,
+    SvgAnchorHreflang,
+    SvgAnchorType,
+    SvgAnchorReferrerPolicy,
     SvgMarkerOrient,
     Count,
 }
@@ -833,6 +836,26 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
             DomStringReflectionDescriptor::new("HTMLUListElement", "type", "type"),
         ),
         (
+            DomStringReflection::SvgAnchorDownload,
+            DomStringReflectionDescriptor::new("SVGAElement", "download", "download"),
+        ),
+        (
+            DomStringReflection::SvgAnchorRel,
+            DomStringReflectionDescriptor::new("SVGAElement", "rel", "rel"),
+        ),
+        (
+            DomStringReflection::SvgAnchorHreflang,
+            DomStringReflectionDescriptor::new("SVGAElement", "hreflang", "hreflang"),
+        ),
+        (
+            DomStringReflection::SvgAnchorType,
+            DomStringReflectionDescriptor::new("SVGAElement", "type", "type"),
+        ),
+        (
+            DomStringReflection::SvgAnchorReferrerPolicy,
+            DomStringReflectionDescriptor::new("SVGAElement", "referrerpolicy", "referrerPolicy"),
+        ),
+        (
             DomStringReflection::SvgMarkerOrient,
             DomStringReflectionDescriptor::new("SVGMarkerElement", "orient", "orient"),
         ),
@@ -870,6 +893,7 @@ pub(super) enum UsvStringReflection {
     ModCite,
     ObjectCodeBase,
     ObjectData,
+    SvgAnchorPing,
     QuoteCite,
     Count,
 }
@@ -902,6 +926,10 @@ const USV_STRING_REFLECTION_DESCRIPTORS: &[(UsvStringReflection, ReflectedAttrib
     (
         UsvStringReflection::ObjectData,
         ReflectedAttributeDescriptor::new("HTMLObjectElement", "data", "data"),
+    ),
+    (
+        UsvStringReflection::SvgAnchorPing,
+        ReflectedAttributeDescriptor::new("SVGAElement", "ping", "ping"),
     ),
     (
         UsvStringReflection::QuoteCite,
@@ -1166,21 +1194,6 @@ impl CrossOriginReflection {
 
 impl_reflection_callback_data!(CrossOriginReflection);
 
-// IDL reflection identifies the content attribute by local name in the null
-// namespace. A qualified-name lookup can instead match an unprefixed foreign
-// attribute, even when the element also has a local attribute with that name.
-fn qualified_name_matches_foreign_attribute(
-    runtime: &super::super::PageScriptHost,
-    handle: DomHandle,
-    name: &str,
-) -> bool {
-    runtime
-        .dom_host()
-        .dom()
-        .find_attribute(handle, name)
-        .is_some_and(|attr| !attr.namespace().is_empty())
-}
-
 pub(in crate::native_bridge) fn set_reflected_attribute(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut super::super::PageScriptHost,
@@ -1188,28 +1201,7 @@ pub(in crate::native_bridge) fn set_reflected_attribute(
     name: &str,
     value: &str,
 ) {
-    custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        if qualified_name_matches_foreign_attribute(unsafe { &*runtime_ptr }, handle, name) {
-            let _ = set_live_element_attribute_ns_appending_to_current_reaction_queue(
-                scope,
-                runtime_ptr,
-                handle,
-                None,
-                None,
-                name,
-                name,
-                value,
-            );
-            return;
-        }
-        let _ = set_live_element_attribute_appending_to_current_reaction_queue(
-            scope,
-            runtime_ptr,
-            handle,
-            name,
-            value,
-        );
-    });
+    mutate_reflected_attribute(scope, runtime_ptr, handle, name, Some(value));
 }
 
 pub(super) fn remove_reflected_attribute(
@@ -1218,23 +1210,47 @@ pub(super) fn remove_reflected_attribute(
     handle: DomHandle,
     name: &str,
 ) {
+    mutate_reflected_attribute(scope, runtime_ptr, handle, name, None);
+}
+
+fn mutate_reflected_attribute(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut super::super::PageScriptHost,
+    handle: DomHandle,
+    name: &str,
+    value: Option<&str>,
+) {
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        if qualified_name_matches_foreign_attribute(unsafe { &*runtime_ptr }, handle, name) {
-            let _ = remove_live_element_attribute_ns_appending_to_current_reaction_queue(
+        // Reflection always targets the null namespace, even when a foreign
+        // attribute with the same qualified name comes first.
+        let changed = match value {
+            Some(value) => set_live_element_attribute_ns_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                handle,
+                None,
+                None,
+                name,
+                name,
+                value,
+            ),
+            None => remove_live_element_attribute_ns_appending_to_current_reaction_queue(
                 scope,
                 runtime_ptr,
                 handle,
                 None,
                 name,
+            ),
+        };
+        if changed {
+            unsafe { &mut *runtime_ptr }.did_change_reflected_attribute(
+                scope,
+                runtime_ptr,
+                handle,
+                name,
+                value.is_none(),
             );
-            return;
         }
-        let _ = remove_live_element_attribute_appending_to_current_reaction_queue(
-            scope,
-            runtime_ptr,
-            handle,
-            name,
-        );
     });
 }
 
@@ -1341,7 +1357,7 @@ pub(super) fn attribute_property_getter_from_object_or_detached<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, name)
+        .get_attribute(handle, name)
         .unwrap_or_default();
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
@@ -1361,7 +1377,7 @@ pub(super) fn nullable_attribute_property_getter_from_object_or_detached<'s>(
     };
     let Some(value) = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, name)
+        .get_attribute(handle, name)
     else {
         rv.set_null();
         return;
@@ -1433,7 +1449,7 @@ pub(super) fn boolean_attribute_property_getter_from_object_or_detached<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .has_attribute_ns(handle, None, name),
+            .has_attribute(handle, name),
     );
 }
 

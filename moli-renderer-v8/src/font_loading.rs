@@ -70,6 +70,9 @@ pub(crate) struct FontSourceResource {
     source_key: Option<String>,
     sources: std::vec::IntoIter<CssFontSource>,
     state: LoadState,
+    /// The declaring stylesheet for `@font-face` sources (the request's
+    /// Referer); `None` for script-constructed faces.
+    stylesheet_url: Option<url::Url>,
 }
 
 impl FontSourceResource {
@@ -78,7 +81,16 @@ impl FontSourceResource {
             sources: sources.into_iter(),
             source_key,
             state: LoadState::Unloaded,
+            stylesheet_url: None,
         }))
+    }
+
+    pub(crate) fn with_stylesheet_url(
+        source: FontSourceLoad,
+        url: Option<url::Url>,
+    ) -> FontSourceLoad {
+        source.borrow_mut().stylesheet_url = url;
+        source
     }
 }
 
@@ -133,6 +145,10 @@ impl FontFaceResource {
 
     pub(crate) fn descriptor(&self) -> &Arc<WebFontFace> {
         &self.descriptor
+    }
+
+    pub(crate) fn stylesheet_url(&self) -> Option<url::Url> {
+        self.source.borrow().stylesheet_url.clone()
     }
 
     pub(crate) fn shares_source(&self, other: &Self) -> bool {

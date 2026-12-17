@@ -364,6 +364,30 @@ fn detached_simple_control_accessors_reject_incompatible_receivers() {
 }
 
 #[test]
+fn popover_getter_tracks_the_unqualified_attribute() {
+    let mut vm = new_parsed_test_vm(
+        "https://popover-attribute-state.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const panel = document.createElement('div');
+          panel.setAttributeNS('urn:other', 'popover', 'auto');
+          if (panel.popover !== null) return false;
+          panel.popover = 'MANUAL';
+          if (panel.popover !== 'manual') return false;
+          panel.popover = null;
+          return panel.popover === null && panel.getAttributeNS('urn:other', 'popover') === 'auto';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn detached_popover_accessor_uses_html_element_prototype() {
     let mut vm = new_storage_test_vm("https://detached-popover-prototype.test/");
 
@@ -413,6 +437,29 @@ fn detached_popover_accessor_uses_html_element_prototype() {
         .expect("detached popover prototype accessor should evaluate");
 
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn invoker_target_reflection_and_click_ignore_foreign_target_attributes() {
+    let mut vm = new_parsed_test_vm("https://invoker.test/", "<!doctype html><body>");
+    let result = vm.eval(r#"
+        (() => {
+          const panel = document.createElement('div');
+          panel.id = 'panel';
+          panel.popover = 'manual';
+          const button = document.createElement('button');
+          button.type = 'button';
+          document.body.append(panel, button);
+          button.setAttributeNS('urn:other', 'popovertarget', 'panel');
+          button.setAttributeNS('urn:other', 'commandfor', 'panel');
+          button.click();
+          if (button.popoverTargetElement || button.commandForElement || panel.matches(':popover-open')) return false;
+          button.setAttributeNS(null, 'popovertarget', 'panel');
+          button.click();
+          return button.popoverTargetElement === panel && panel.matches(':popover-open');
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]

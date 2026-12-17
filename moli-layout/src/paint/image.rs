@@ -32,10 +32,10 @@ pub(super) fn project_replaced_image<N>(
     N: Copy + Debug + Eq + Hash,
 {
     let layout_box = &projection.world.boxes[id];
-    let Some(kind) = layout_box
-        .element_semantics()
-        .and_then(|semantics| semantics.replaced)
-    else {
+    let Some(semantics) = layout_box.element_semantics() else {
+        return;
+    };
+    let Some(kind) = semantics.replaced else {
         return;
     };
     if !matches!(
@@ -49,7 +49,7 @@ pub(super) fn project_replaced_image<N>(
     }
     let Some(resource) = projection.replaced_image(id) else {
         match kind {
-            LayoutReplacedKind::Image => {
+            LayoutReplacedKind::Image if !semantics.metadata.image_has_request => {
                 project_unavailable_image(projection, id, paint_space, snapshot)
             }
             LayoutReplacedKind::Svg if include_placeholder => {

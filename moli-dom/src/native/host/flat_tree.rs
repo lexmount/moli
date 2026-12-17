@@ -65,9 +65,7 @@ impl DomHost {
                 self.is_connected(*handle)
                     && self.owner_document_handle(*handle) == Some(document)
                     && self.element(*handle).is_some_and(|element| {
-                        element.is_html_element("dialog")
-                            && element.dialog_modal()
-                            && element.has_attribute("open")
+                        element.is_html_element("dialog") && element.dialog_modal()
                     })
             })
     }

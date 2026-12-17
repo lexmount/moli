@@ -97,9 +97,12 @@ impl DocumentWebFontState {
             .get(resource.resource_key())
             .and_then(Weak::upgrade)
             .unwrap_or_else(|| {
-                let source = FontSourceResource::new(
-                    resource.sources().to_vec(),
-                    Some(resource.resource_key().to_owned()),
+                let source = FontSourceResource::with_stylesheet_url(
+                    FontSourceResource::new(
+                        resource.sources().to_vec(),
+                        Some(resource.resource_key().to_owned()),
+                    ),
+                    resource.stylesheet_url().cloned(),
                 );
                 self.sources
                     .insert(resource.resource_key().to_owned(), Rc::downgrade(&source));

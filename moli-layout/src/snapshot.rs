@@ -43,6 +43,29 @@ impl PaintColor {
         }
     }
 
+    fn relative_luminance(self) -> f32 {
+        let linear = |channel: f32| {
+            let channel = channel.clamp(0.0, 1.0);
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(self.red) + 0.7152 * linear(self.green) + 0.0722 * linear(self.blue)
+    }
+
+    /// Returns the WCAG contrast ratio of two sRGB colors, ignoring alpha.
+    pub fn contrast_ratio(self, other: Self) -> f32 {
+        let first = self.relative_luminance() + 0.05;
+        let second = other.relative_luminance() + 0.05;
+        if first > second {
+            first / second
+        } else {
+            second / first
+        }
+    }
+
     /// Returns the four straight-alpha sRGB components in RGBA order.
     pub const fn components(self) -> [f32; 4] {
         [self.red, self.green, self.blue, self.alpha]

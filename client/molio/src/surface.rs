@@ -4,26 +4,67 @@ use gpui::{
     App, BgraImage, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase,
     ElementInputHandler, EntityInputHandler, ExternalPaths, FocusHandle, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, ScrollWheelEvent, Subscription, TouchPhase, UTF16Selection, Window, canvas, div,
-    point, prelude::*, px, rgb, size,
+    PinchEvent, Pixels, Point, ScrollWheelEvent, Subscription, TouchPhase, UTF16Selection, Window,
+    canvas, div, point, prelude::*, px, rgb, size,
 };
 use moli_core::{
-    RendererDocumentLifecycleIdentity, RendererViewportCursorKind, RendererViewportEditAction,
-    RendererViewportEditor, RendererViewportPointerInput, RendererViewportWheelInput,
+    RendererDocumentLifecycleIdentity, RendererViewportClipboard,
+    RendererViewportClipboardSource as ClipboardSource, RendererViewportCursorKind,
+    RendererViewportEdit, RendererViewportEditAction, RendererViewportEditor,
+    RendererViewportPinch, RendererViewportPointerInput, RendererViewportWheelInput,
     RendererViewportWheelPhase,
     page::{VIEWPORT_BAND_HEIGHT, ViewportFrameRef, ViewportOutput},
     protocol_types::{DocumentActivity, ViewportSurface},
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::host::{KeyInput, TabCommand};
-use crate::text_input::MoliTextInputBridge;
+use crate::host::{ClipboardAction, KeyInput, MenuEditor, PageMenu, TabCommand};
+use crate::text_input::{EditCommand, MoliTextInputBridge};
+
+pub struct ContextMenuRequest {
+    pub position: Point<Pixels>,
+    pub menu: PageMenu,
+}
+
+impl gpui::EventEmitter<ContextMenuRequest> for MoliSurface {}
 
 #[derive(Clone, Copy)]
 struct WheelRoute {
     document: RendererDocumentLifecycleIdentity,
     viewport_revision: u64,
     phased: bool,
+}
+
+struct PinchGesture {
+    document: RendererDocumentLifecycleIdentity,
+    viewport_revision: u64,
+    first: bool,
+    #[cfg(target_os = "linux")]
+    scale: f64,
+}
+
+impl PinchGesture {
+    fn scale_delta(&mut self, delta: f32) -> Option<f64> {
+        if !delta.is_finite() || delta == 0. {
+            return None;
+        }
+        // GPUI's Wayland and X11 backends report differences of absolute
+        // scales. AppKit and Direct Manipulation report relative changes.
+        #[cfg(target_os = "linux")]
+        {
+            let next = self.scale + f64::from(delta);
+            if next <= 0. {
+                return None;
+            }
+            let factor = next / self.scale;
+            self.scale = next;
+            Some(factor)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            (delta > -1.).then_some(1. + f64::from(delta))
+        }
+    }
 }
 
 pub struct MoliSurface {
@@ -38,11 +79,13 @@ pub struct MoliSurface {
     revision: u64,
     zoom: f64,
     buttons: i32,
+    pending_menu: Option<gpui::Task<()>>,
     pointer_over: bool,
     image: Option<ViewportImage>,
     document: Option<RendererDocumentLifecycleIdentity>,
     presented: Option<(RendererDocumentLifecycleIdentity, u64)>,
     wheel_route: Option<WheelRoute>,
+    pinch: Option<PinchGesture>,
     text_input: MoliTextInputBridge,
     _subscriptions: Vec<Subscription>,
 }
@@ -190,11 +233,13 @@ impl MoliSurface {
             revision: 0,
             zoom: 1.,
             buttons: 0,
+            pending_menu: None,
             pointer_over: false,
             image: None,
             document: None,
             presented: None,
             wheel_route: None,
+            pinch: None,
             text_input: MoliTextInputBridge::default(),
             _subscriptions: subscriptions,
         }
@@ -209,6 +254,7 @@ impl MoliSurface {
             if !window.is_window_active() {
                 surface.finish_composition();
                 surface.cancel_wheel();
+                surface.finish_pinch();
             }
             surface.sync_activity(window);
         });
@@ -288,9 +334,22 @@ impl MoliSurface {
         cx.notify();
     }
 
+    pub fn reset_pinch_zoom(&mut self) {
+        self.finish_pinch();
+        if let Some(document) = self.document {
+            self.send(TabCommand::Pinch {
+                document,
+                viewport_revision: self.revision,
+                pinch: RendererViewportPinch::Reset,
+            });
+        }
+    }
+
     pub fn clear_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_menu = None;
         self.cancel_pointer();
         self.cancel_wheel();
+        self.finish_pinch();
         self.presented = None;
         self.drop_image(window);
         cx.notify();
@@ -439,6 +498,9 @@ impl MoliSurface {
             true,
         );
         if self.activity != Some(activity) {
+            if !activity.focused {
+                self.pending_menu = None;
+            }
             self.activity = Some(activity);
             self.send(TabCommand::Activity(activity));
         }
@@ -491,6 +553,7 @@ impl MoliSurface {
         }
         if self.viewport != Some(surface) {
             self.cancel_pointer();
+            self.finish_pinch();
             self.viewport = Some(surface);
             self.revision += 1;
             self.presented = None;
@@ -551,13 +614,18 @@ impl MoliSurface {
         }
     }
 
+    pub fn cancel_pending_menu(&mut self) {
+        self.pending_menu = None;
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_pending_menu();
         self.focus_page(window, cx);
         self.sync_activity(window);
         if let Some((document, position)) = self.viewport_input_position(event.position) {
             let (button, mask) = mouse_button(event.button);
             self.buttons |= mask;
-            self.send(TabCommand::Pointer(RendererViewportPointerInput {
+            self.send(TabCommand::pointer(RendererViewportPointerInput {
                 document,
                 viewport_revision: self.revision,
                 event: "mousedown",
@@ -570,14 +638,14 @@ impl MoliSurface {
         }
     }
 
-    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (button, mask) = mouse_button(event.button);
         if self.buttons & mask == 0 {
             return;
         }
         if let Some((document, position)) = self.viewport_input_position(event.position) {
             self.buttons &= !mask;
-            self.send(TabCommand::Pointer(RendererViewportPointerInput {
+            let input = RendererViewportPointerInput {
                 document,
                 viewport_revision: self.revision,
                 event: "mouseup",
@@ -586,7 +654,34 @@ impl MoliSurface {
                 buttons: self.buttons,
                 click_count: event.click_count as i32,
                 modifiers: modifiers(event.modifiers),
-            }));
+            };
+            let context_menu = if event.button == MouseButton::Right
+                && self
+                    .bounds
+                    .is_some_and(|bounds| bounds.contains(&event.position))
+            {
+                let position = event.position;
+                let (reply, result) = oneshot::channel();
+                self.pending_menu = Some(cx.spawn(async move |surface, cx| {
+                    if let Ok(menu) = result.await {
+                        let _ = surface.update(cx, |surface, cx| {
+                            if surface.document == Some(document)
+                                && surface.revision == input.viewport_revision
+                                && surface.activity.is_some_and(|activity| activity.focused)
+                            {
+                                cx.emit(ContextMenuRequest { position, menu });
+                            }
+                        });
+                    }
+                }));
+                Some(reply)
+            } else {
+                None
+            };
+            self.send(TabCommand::Pointer {
+                input,
+                context_menu,
+            });
         } else {
             self.cancel_pointer();
         }
@@ -595,7 +690,7 @@ impl MoliSurface {
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
         self.pointer_over = true;
         if let Some((document, position)) = self.viewport_input_position(event.position) {
-            self.send(TabCommand::Pointer(RendererViewportPointerInput {
+            self.send(TabCommand::pointer(RendererViewportPointerInput {
                 document,
                 viewport_revision: self.revision,
                 event: "mousemove",
@@ -608,7 +703,68 @@ impl MoliSurface {
         }
     }
 
+    fn pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.phase == TouchPhase::Started {
+            self.finish_pinch();
+            let Some((document, _)) = self.viewport_input_position(event.position) else {
+                return;
+            };
+            self.cancel_pending_menu();
+            self.cancel_wheel();
+            self.pinch = Some(PinchGesture {
+                document,
+                viewport_revision: self.revision,
+                first: true,
+                #[cfg(target_os = "linux")]
+                scale: 1.,
+            });
+        }
+        if self.pinch.is_some() {
+            self.update_pinch(event);
+            cx.stop_propagation();
+        }
+    }
+
+    fn update_pinch(&mut self, event: &PinchEvent) {
+        let Some((document, position)) = self.viewport_input_position(event.position) else {
+            return;
+        };
+        let Some(gesture) = &mut self.pinch else {
+            return;
+        };
+        if gesture.document != document || gesture.viewport_revision != self.revision {
+            return;
+        }
+        let Some(scale_delta) = gesture.scale_delta(event.delta) else {
+            return;
+        };
+        let first = std::mem::take(&mut gesture.first);
+        self.send(TabCommand::Pinch {
+            document,
+            viewport_revision: self.revision,
+            pinch: RendererViewportPinch::Update {
+                position,
+                scale_delta,
+                modifiers: modifiers(event.modifiers),
+                first,
+            },
+        });
+    }
+
+    fn finish_pinch(&mut self) {
+        if let Some(gesture) = self.pinch.take()
+            && !gesture.first
+        {
+            self.send(TabCommand::Pinch {
+                document: gesture.document,
+                viewport_revision: gesture.viewport_revision,
+                pinch: RendererViewportPinch::End,
+            });
+        }
+    }
+
     fn wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pending_menu = None;
         use RendererViewportWheelPhase as Phase;
         let Some((document, position)) = self.viewport_input_position(event.position) else {
             return;
@@ -626,6 +782,7 @@ impl MoliSurface {
             TouchPhase::Moved => Phase::Unspecified,
             TouchPhase::Ended | TouchPhase::Cancelled => return,
         };
+        self.finish_pinch();
         let route = WheelRoute {
             document,
             viewport_revision: self.revision,
@@ -702,7 +859,100 @@ impl MoliSurface {
         }
     }
 
+    fn clipboard(
+        &mut self,
+        document: RendererDocumentLifecycleIdentity,
+        source: ClipboardSource,
+        action: ClipboardAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sequence = match source {
+            ClipboardSource::Shortcut { .. } => self.text_input.clipboard(&action),
+            ClipboardSource::Editor { .. } => Some(self.text_input.menu_sequence()),
+            ClipboardSource::Selection(_) | ClipboardSource::Direct => None,
+        };
+        let reply = if matches!(action, ClipboardAction::Paste(_)) {
+            None
+        } else {
+            let (reply, text) = oneshot::channel::<Option<String>>();
+            cx.spawn_in(window, async move |_, cx| {
+                if let Ok(Some(text)) = text.await {
+                    let _ =
+                        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+                }
+            })
+            .detach();
+            Some(reply)
+        };
+        self.send(TabCommand::Clipboard {
+            input: RendererViewportClipboard {
+                document,
+                source,
+                action,
+                sequence,
+            },
+            reply,
+        });
+    }
+
+    pub fn copy_selection(
+        &mut self,
+        target: moli_core::RendererViewportCopyTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(document) = self.document {
+            self.clipboard(
+                document,
+                ClipboardSource::Selection(target),
+                ClipboardAction::Copy,
+                window,
+                cx,
+            );
+        }
+    }
+
+    pub fn edit_command(
+        &mut self,
+        command: EditCommand,
+        editor: MenuEditor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let action = match command {
+            EditCommand::Copy => ClipboardAction::Copy,
+            EditCommand::Cut => ClipboardAction::Cut,
+            EditCommand::Paste => {
+                ClipboardAction::Paste(cx.read_from_clipboard().and_then(|item| item.text()))
+            }
+            EditCommand::SelectAll => {
+                let sequence = self.text_input.menu_sequence();
+                self.send(TabCommand::Edit(RendererViewportEdit {
+                    document: editor.document,
+                    target: editor.target,
+                    revision: editor.revision,
+                    sequence,
+                    previous: None,
+                    action: RendererViewportEditAction::SelectAll,
+                }));
+                return;
+            }
+        };
+        self.clipboard(
+            editor.document,
+            ClipboardSource::Editor {
+                target: editor.target,
+                revision: editor.revision,
+            },
+            action,
+            window,
+            cx,
+        );
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_menu = None;
         let composing = self
             .text_input
             .editor()
@@ -724,33 +974,19 @@ impl MoliSurface {
             event.keystroke.modifiers.control
         };
         if primary && !event.keystroke.modifiers.alt {
-            match (event.keystroke.key.as_str(), self.document) {
-                ("c" | "x", Some(document)) => {
-                    let (reply, text) = oneshot::channel();
-                    if event.keystroke.key == "x" {
-                        self.apply_text_edit(RendererViewportEditAction::Cut { reply });
-                    } else {
-                        self.send(TabCommand::Copy { document, reply });
-                    }
-                    cx.spawn_in(window, async move |_, cx| {
-                        if let Ok(Some(text)) = text.await {
-                            let _ = cx.update(|_, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text))
-                            });
-                        }
-                    })
-                    .detach();
-                }
-                ("v", _) if self.text_input.editor().is_some() => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.apply_text_edit(RendererViewportEditAction::Paste { text });
-                    }
-                }
-                _ => {
-                    self.key("keydown", &event.keystroke, event.is_held, None);
-                    return;
-                }
-            }
+            let (Some(document), shortcut @ ("c" | "x" | "v")) =
+                (self.document, event.keystroke.key.as_str())
+            else {
+                self.key("keydown", &event.keystroke, event.is_held, None);
+                return;
+            };
+            let action = match shortcut {
+                "c" => ClipboardAction::Copy,
+                "x" => ClipboardAction::Cut,
+                _ => ClipboardAction::Paste(cx.read_from_clipboard().and_then(|item| item.text())),
+            };
+            let key = viewport_key_input("keydown", &event.keystroke, event.is_held, None);
+            self.clipboard(document, key.clipboard_shortcut(), action, window, cx);
             cx.stop_propagation();
             window.prevent_default();
             return;
@@ -795,15 +1031,9 @@ impl MoliSurface {
     }
 
     fn key(&self, event: &'static str, keystroke: &Keystroke, repeat: bool, text: Option<&str>) {
-        let (key, code) = dom_key(keystroke);
-        self.send(TabCommand::Key(KeyInput {
-            event,
-            key,
-            code,
-            text: text.map(str::to_owned),
-            repeat,
-            modifiers: modifiers(keystroke.modifiers),
-        }));
+        self.send(TabCommand::Key(viewport_key_input(
+            event, keystroke, repeat, text,
+        )));
     }
 }
 
@@ -825,6 +1055,7 @@ impl Render for MoliSurface {
         let releasing = surface.clone();
         let mut content = div()
             .id("moli-surface")
+            .debug_selector(|| "moli-surface".into())
             .relative()
             .size_full()
             .overflow_hidden()
@@ -859,6 +1090,7 @@ impl Render for MoliSurface {
                 }
             })
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_pinch(cx.listener(Self::pinch))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .on_drop(cx.listener(Self::drop_files))
             .on_key_down(cx.listener(Self::key_down))
@@ -871,8 +1103,27 @@ impl Render for MoliSurface {
                 |_, _, _| (),
                 move |bounds, (), window, cx| {
                     let wheel_surface = surface.downgrade();
+                    let pinch_surface = surface.downgrade();
                     // End and Cancel still belong to this viewport when the
                     // pointer or the last painted frame leaves its hitbox.
+                    window.on_mouse_event(move |event: &PinchEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture
+                            && matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled)
+                            && let Some(surface) = pinch_surface.upgrade()
+                            && surface.read(cx).pinch.is_some()
+                        {
+                            surface.update(cx, |surface, _| {
+                                if event.phase == TouchPhase::Ended
+                                    && surface
+                                        .bounds
+                                        .is_some_and(|bounds| bounds.contains(&event.position))
+                                {
+                                    surface.update_pinch(event);
+                                }
+                                surface.finish_pinch();
+                            });
+                        }
+                    });
                     window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture
                             && matches!(
@@ -1062,6 +1313,23 @@ pub(crate) fn mouse_button(button: MouseButton) -> (i32, i32) {
     }
 }
 
+pub(crate) fn viewport_key_input(
+    event: &'static str,
+    keystroke: &Keystroke,
+    repeat: bool,
+    text: Option<&str>,
+) -> KeyInput {
+    let (key, code) = dom_key(keystroke);
+    KeyInput {
+        event,
+        key,
+        code,
+        text: text.map(str::to_owned),
+        repeat,
+        modifiers: modifiers(keystroke.modifiers),
+    }
+}
+
 pub(crate) fn modifiers(modifiers: Modifiers) -> u8 {
     u8::from(modifiers.alt)
         | u8::from(modifiers.control) << 1
@@ -1149,6 +1417,86 @@ mod tests {
                 (code.clone(), code)
             );
         }
+    }
+
+    #[test]
+    fn cut_during_preedit_keeps_escape_routed_to_composition_cancel() -> anyhow::Result<()> {
+        check_preedit_shortcut("x")
+    }
+
+    #[test]
+    fn copy_during_preedit_keeps_escape_routed_to_cancel() -> anyhow::Result<()> {
+        check_preedit_shortcut("c")
+    }
+
+    #[test]
+    fn empty_paste_during_preedit_keeps_escape_routed_to_cancel() -> anyhow::Result<()> {
+        check_preedit_shortcut("v")
+    }
+
+    fn check_preedit_shortcut(key: &str) -> anyhow::Result<()> {
+        let mut app = TestAppContext::single();
+        let handle = app.open_window(size(px(160.), px(120.)), MoliSurface::new);
+        let mut cx = VisualTestContext::from_window(handle.into(), &app);
+        let (commands, mut received) = mpsc::unbounded_channel();
+        let editor = RendererViewportEditor {
+            target: 1,
+            revision: 1,
+            text: "ni".into(),
+            password: false,
+            text_start: 0,
+            has_selection: true,
+            selection: 0..2,
+            reversed: false,
+            marked: Some(0..2),
+            caret_rect: None,
+            mark_rects: Vec::new(),
+        };
+        handle.update(&mut cx, |surface, window, cx| {
+            surface.commands = Some(commands);
+            surface.focus_page(window, cx);
+            surface.document = Some(test_document());
+            surface
+                .text_input
+                .refresh(surface.document, Some(editor.clone()), None);
+        })?;
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        cx.simulate_keystrokes(&format!("{modifier}-{key}"));
+        handle.update(&mut cx, |surface, _, _| {
+            assert_eq!(surface.text_input.editor(), Some(&editor));
+        })?;
+        // Escape can arrive before the renderer acknowledges the shortcut.
+        cx.simulate_keystrokes("escape");
+        let mut commands = std::iter::from_fn(|| received.try_recv().ok());
+        let sequence = commands.find_map(|command| match command {
+            TabCommand::Clipboard {
+                input:
+                    RendererViewportClipboard {
+                        action, sequence, ..
+                    },
+                ..
+            } => {
+                assert!(matches!(
+                    (key, action),
+                    ("c", ClipboardAction::Copy)
+                        | ("x", ClipboardAction::Cut)
+                        | ("v", ClipboardAction::Paste(None))
+                ));
+                sequence
+            }
+            _ => None,
+        });
+        assert!(sequence.is_some());
+        assert!(commands.any(|command| matches!(command, TabCommand::Edit(edit)
+            if edit.previous == sequence && matches!(edit.action, RendererViewportEditAction::Cancel)
+        )));
+        Ok(())
     }
 
     #[test]

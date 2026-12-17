@@ -39,7 +39,7 @@ pub(in crate::native_bridge::element) fn track_kind_getter_function<'s>(
     };
     let kind = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "kind")
+        .get_attribute(handle, "kind")
         .map(|value| canonical_track_kind(&value).to_owned())
         .unwrap_or_else(|| "subtitles".to_owned());
     if let Some(kind) = v8_string(scope, &kind) {

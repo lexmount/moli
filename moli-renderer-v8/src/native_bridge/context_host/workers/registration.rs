@@ -555,6 +555,7 @@ impl PageScriptHost {
             network_offline: self.network_offline(),
             blocked_url_patterns: self.blocked_url_patterns().to_vec(),
             network_partition_key,
+            hardware_concurrency_override: self.navigator_overrides().queries.hardware_concurrency,
         };
         let mut spawn_options = WorkerSpawnOptions::with_source_and_request_client(
             script_source,

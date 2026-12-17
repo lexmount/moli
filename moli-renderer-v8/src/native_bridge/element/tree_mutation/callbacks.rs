@@ -187,68 +187,6 @@ pub(in crate::native_bridge) fn node_insert_adjacent_text_callback<'s>(
     rv.set_undefined();
 }
 
-pub(in crate::native_bridge) fn node_insert_adjacent_node_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok((runtime_ptr, target)) = node_runtime_and_handle_from_args_or_detached(scope, &args)
-    else {
-        rv.set_bool(false);
-        return;
-    };
-    let Some(position) = args
-        .get(0)
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-    else {
-        rv.set_bool(false);
-        return;
-    };
-    let Some(position) = parse_insert_adjacent_position_or_throw(scope, &position) else {
-        return;
-    };
-    let needs_parent = matches!(
-        position,
-        InsertAdjacentPosition::BeforeBegin | InsertAdjacentPosition::AfterEnd
-    );
-    if needs_parent
-        && unsafe { &*runtime_ptr }
-            .dom_host()
-            .node(target)
-            .and_then(Node::parent_node)
-            .is_none()
-    {
-        rv.set_bool(false);
-        return;
-    }
-    if needs_parent
-        && unsafe { &*runtime_ptr }
-            .dom_host()
-            .node(target)
-            .and_then(Node::parent_node)
-            .and_then(|parent| unsafe { &*runtime_ptr }.dom_host().node(parent))
-            .and_then(Node::as_document)
-            .is_some()
-    {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-        return;
-    }
-    let document_handle =
-        insert_adjacent_document_handle(unsafe { &*runtime_ptr }, target, position);
-    let Some(handle) =
-        node_or_foreign_arg_handle_allow_detached(scope, runtime_ptr, document_handle, args.get(1))
-    else {
-        rv.set_bool(false);
-        return;
-    };
-    if !insert_adjacent_handle(scope, runtime_ptr, target, position, handle) {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-        return;
-    }
-    rv.set_bool(true);
-}
-
 pub(in crate::native_bridge) fn node_insert_adjacent_html_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

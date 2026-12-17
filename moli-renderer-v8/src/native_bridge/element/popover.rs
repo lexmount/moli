@@ -5,7 +5,6 @@ use crate::page_task_queue::{
     RendererPageElementToggleEventKind, RendererPageElementToggleEventState,
 };
 use crate::util::{node_wrapper_from_handle, throw_type_error, v8_string, v8str};
-use dom::ElementState as StyloElementState;
 
 use super::super::node::{
     node_is_element, node_runtime_and_handle_from_args_or_detached,
@@ -15,8 +14,7 @@ use super::super::throw_dom_exception;
 use super::focus::{focus_element, is_focusable, update_focus};
 use super::toggle_event::queue_element_toggle_event;
 use super::{
-    PageScriptHost, dispatch_public_event, element_attribute, remove_reflected_attribute,
-    set_reflected_attribute,
+    PageScriptHost, dispatch_public_event, remove_reflected_attribute, set_reflected_attribute,
 };
 
 pub(super) fn effective_popover_state(
@@ -24,7 +22,7 @@ pub(super) fn effective_popover_state(
     handle: DomHandle,
 ) -> Option<&'static str> {
     let element = runtime.dom_host().node(handle).and_then(Node::as_element)?;
-    element.popover_state_for_attribute(element.attribute_ns("", "popover"))
+    element.popover_state_for_attribute(element.attribute("popover"))
 }
 
 fn is_manual_popover(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -155,12 +153,7 @@ fn set_popover_open_state(
     let effects = runtime.dom_host_mut().set_popover_open(handle, open);
     if effects.did_change() {
         runtime.note_focus_state_changes(effects.style().focus_state_changes());
-        runtime.note_element_state_style_activity_with_old_state(
-            handle,
-            StyloElementState::POPOVER_OPEN,
-            old_style_state,
-        );
-        runtime.invalidate_layout_after_interaction_state_change();
+        runtime.note_popover_open_change(handle, old_style_state);
         if open {
             autofocus_popover_descendant(scope, runtime_ptr, handle);
         } else if !is_manual_popover(unsafe { &*runtime_ptr }, handle) {
@@ -373,7 +366,10 @@ pub(in crate::native_bridge) fn node_popover_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    let Some(value) = element_attribute(unsafe { &*runtime_ptr }, handle, "popover") else {
+    let Some(value) = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute(handle, "popover")
+    else {
         rv.set_null();
         return;
     };
@@ -488,17 +484,28 @@ pub(in crate::native_bridge) fn node_toggle_popover_callback<'s>(
     rv.set_bool(opened);
 }
 
+pub(super) fn popover_target_action(runtime: &PageScriptHost, invoker: DomHandle) -> &'static str {
+    match runtime
+        .dom_host()
+        .get_attribute(invoker, "popovertargetaction")
+        .as_deref()
+    {
+        Some(value) if value.eq_ignore_ascii_case("show") => "show",
+        Some(value) if value.eq_ignore_ascii_case("hide") => "hide",
+        _ => "toggle",
+    }
+}
+
 pub(crate) fn perform_popover_invoker_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     invoker: DomHandle,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    let Some(target_id) = element_attribute(runtime, invoker, "popovertarget") else {
+    let Some(target_id) = runtime.dom_host().get_attribute(invoker, "popovertarget") else {
         return false;
     };
-    let action = element_attribute(runtime, invoker, "popovertargetaction")
-        .map_or_else(|| "toggle".to_owned(), |value| value.to_ascii_lowercase());
+    let action = popover_target_action(runtime, invoker);
     if target_id.is_empty() {
         return false;
     }
@@ -508,7 +515,7 @@ pub(crate) fn perform_popover_invoker_default_action(
     if effective_popover_state(runtime, target).is_none() {
         return false;
     }
-    apply_popover_invoker_action(scope, runtime_ptr, invoker, target, &action);
+    apply_popover_invoker_action(scope, runtime_ptr, invoker, target, action);
     true
 }
 

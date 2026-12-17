@@ -298,6 +298,16 @@ impl ScriptVm {
         self._context_host.borrow().viewport_surface()
     }
 
+    #[cfg(feature = "molio")]
+    pub(crate) fn pinch_zoom(&self) -> crate::native_bridge::PinchZoom {
+        self._context_host.borrow().pinch_zoom()
+    }
+
+    #[cfg(feature = "molio")]
+    pub(crate) fn reset_pinch_zoom(&self) {
+        self._context_host.borrow().reset_pinch_zoom();
+    }
+
     pub(crate) fn set_viewport_surface(
         &mut self,
         viewport_surface: Option<crate::protocol_types::ViewportSurface>,

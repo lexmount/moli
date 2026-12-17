@@ -305,6 +305,10 @@ impl BrowserContextStoragePartitionHandles {
         self.owner.configure_http_cache(fetch);
     }
 
+    pub(crate) fn owner(&self) -> &std::sync::Arc<StoragePartitionState> {
+        &self.owner
+    }
+
     pub(crate) fn temporary() -> anyhow::Result<Self> {
         let owner = std::sync::Arc::new(StoragePartitionState::open(None)?);
         Ok(Self::from_storage_partition(&owner))
@@ -488,11 +492,16 @@ impl BrowserContext {
 
     pub(crate) fn new_ephemeral(
         id: String,
+        initial_partition: &StoragePartitionState,
         mut fetch: moli_fetch::FetchConfig,
         debugger_enabled: bool,
     ) -> Result<Self, String> {
-        let partition = BrowserContextStoragePartitionHandles::temporary()
+        let owner = initial_partition
+            .new_ephemeral_partition()
             .map_err(|error| format!("{error:#}"))?;
+        let partition = BrowserContextStoragePartitionHandles::from_storage_partition(
+            &std::sync::Arc::new(owner),
+        );
         partition.configure_http_cache(&mut fetch);
         let identity = BrowserContextStoragePartitionIdentity::ephemeral(&id);
         Ok(Self::new_with_storage_partition_identity(
@@ -526,9 +535,15 @@ impl BrowserContext {
         http_cache: Option<moli_fetch::HttpCacheStore>,
         debugger_enabled: bool,
     ) -> Self {
+        let resources = moli_core::network::BrowserResourceRuntimeOwner::with_disk_pool(
+            &moli_fetch::FetchConfig::default(),
+            moli_cookie_jar::new_shared_browser_cookie_store(),
+            partition.owner.disk_pool(),
+        );
         let renderer_runtime_owner =
-            RendererBrowserContextRuntime::new_with_service_worker_resource_store(
+            RendererBrowserContextRuntime::new_owned_with_service_worker_resource_store_and_browser_resource_runtime(
                 partition.owner.renderer_service_worker_storage(),
+                resources,
                 debugger_enabled,
             );
         Self::with_renderer_context(
@@ -677,6 +692,10 @@ impl BrowserContext {
         target_id: &str,
     ) -> Option<&mut NavigationEngine> {
         self.page_target_mut(target_id)?.navigation_engine_mut()
+    }
+
+    pub(crate) fn disk_pool(&self) -> Option<moli_disk_pool::DiskPool> {
+        self.storage_partition.handles.owner.disk_pool()
     }
 
     pub(crate) fn storage_partition_id(&self) -> &str {

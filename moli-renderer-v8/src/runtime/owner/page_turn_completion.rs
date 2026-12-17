@@ -135,9 +135,12 @@ impl RendererOwnerHandle {
             }
             | RenderRuntimeTurn::WaitLivePageSubresourceResponse { .. }
             | RenderRuntimeTurn::WaitLivePageChildFrameLifecycle { .. }
+            | RenderRuntimeTurn::LocationNavigationReady { .. }
             | RenderRuntimeTurn::ClaimLivePageTopLevelNavigationHandoff { .. } => {}
-            RenderRuntimeTurn::CompleteBackgroundLocationNavigation { .. } => {}
-            RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
+            RenderRuntimeTurn::CompleteLocationNavigation {
+                token, completion, ..
+            }
+            | RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
                 token,
                 completion,
                 ..
@@ -356,6 +359,62 @@ impl RendererOwnerHandle {
         completion: LivePagePendingNavigationCompletion,
     ) -> RenderRuntimeDispatchOutcome {
         entry.settle_renderer_navigation_follow(true);
+        self.finish_navigation_observer(token, entry, completion)
+            .await
+    }
+
+    pub(super) async fn finish_cancelled_navigation_observer(
+        &self,
+        token: RendererPageToken,
+        entry: LivePageEntry,
+        key: Option<LocationNavigationKey>,
+        completion: LivePagePendingNavigationCompletion,
+    ) -> RenderRuntimeDispatchOutcome {
+        match completion {
+            LivePagePendingNavigationCompletion::Background
+            | LivePagePendingNavigationCompletion::PublishedPageCreation { .. } => {
+                self.restore_live_page_entry(token, entry);
+                RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()))
+            }
+            LivePagePendingNavigationCompletion::CompletePageReplacement { .. }
+                if key.is_none_or(|key| {
+                    entry.page_vm().document_lifecycle.identity() != key.document
+                }) =>
+            {
+                self.restore_live_page_entry(token, entry);
+                Err(RendererPageReplacementError::document_preserved(anyhow!(
+                    "navigation superseded by a new Document"
+                ))
+                .into())
+                .into()
+            }
+            #[cfg(feature = "molio")]
+            LivePagePendingNavigationCompletion::ReplyWithSnapshot {
+                reply,
+                capture_policy,
+            } if matches!(*reply, RendererPageReply::ViewportNavigation(_)) => {
+                self.finish_live_page_entry_with_page_state_and_continuation(
+                    token,
+                    entry,
+                    RendererPageReply::ViewportNavigation(false),
+                    None,
+                    None,
+                    capture_policy,
+                )
+                .await
+            }
+            // Evaluation retains its typed result. Page creation and wait
+            // observers resume independently of the superseding request.
+            other => self.finish_navigation_observer(token, entry, other).await,
+        }
+    }
+
+    async fn finish_navigation_observer(
+        &self,
+        token: RendererPageToken,
+        entry: LivePageEntry,
+        completion: LivePagePendingNavigationCompletion,
+    ) -> RenderRuntimeDispatchOutcome {
         match completion {
             LivePagePendingNavigationCompletion::Background
             | LivePagePendingNavigationCompletion::PublishedPageCreation { .. } => {
@@ -562,13 +621,12 @@ impl RendererOwnerHandle {
         follow_count: usize,
         completion: LivePagePendingNavigationCompletion,
     ) -> RenderRuntimeDispatchOutcome {
-        if follow_count == 0 {
-            entry.begin_renderer_navigation_follow();
-        }
+        let expected = entry.queue_navigation_follow_step();
         self.restore_live_page_entry(token, entry);
         RenderRuntimeDispatchOutcome::ContinueNextTurn(Box::new(
             RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
                 token,
+                expected,
                 stage,
                 follow_count,
                 completion,

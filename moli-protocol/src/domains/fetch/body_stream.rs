@@ -5,7 +5,6 @@ use crate::conn::{
     PendingDocumentBodyRead, PendingProtocolSchedulerWork, PreparedCommandWorkflow,
 };
 use crate::domains::command_output::CommandOutputPlan;
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::json;
 use tokio::sync::oneshot;
 
@@ -244,7 +243,7 @@ fn response_body_result(bytes: Vec<u8>) -> serde_json::Value {
 }
 
 fn encode_response_body(bytes: Vec<u8>) -> (String, bool) {
-    (BASE64_STANDARD.encode(bytes), true)
+    (moli_base64::encode(bytes), true)
 }
 
 #[derive(Debug, thiserror::Error)]

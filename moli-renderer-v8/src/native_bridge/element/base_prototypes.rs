@@ -304,12 +304,6 @@ pub(super) struct ExtendedElementPrototypeMethodsDeclaration {
         callback = node_insert_adjacent_html_callback
     )]
     insert_adjacent_html: (),
-    #[webapi(
-        method = "__moliInsertAdjacentNode",
-        length = 0,
-        callback = node_insert_adjacent_node_callback
-    )]
-    moli_insert_adjacent_node: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -1032,6 +1026,7 @@ pub(super) fn install_html_align_template_binding<'s>(
     interface: ElementReflectionInterface,
 ) {
     let getter = v8::FunctionTemplate::builder(html_align_getter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .length(0)
         .build(scope);
     getter.set_class_name(v8str(scope, "get align"));
@@ -1039,6 +1034,7 @@ pub(super) fn install_html_align_template_binding<'s>(
         .to_v8_template_value(scope)
         .expect("Element reflection interface must convert to V8 template data");
     let setter = v8::FunctionTemplate::builder(html_align_setter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .data(setter_data)
         .length(1)
         .build(scope);

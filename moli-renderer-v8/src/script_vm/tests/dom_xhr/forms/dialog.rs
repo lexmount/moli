@@ -16,6 +16,39 @@ fn press_dialog_escape(vm: &mut ScriptVm) {
 }
 
 #[test]
+fn dialog_submission_uses_the_html_submitter_value_and_preserves_a_missing_result() {
+    let mut vm = new_storage_html_test_vm(
+        "https://dialog-submission-uses-the-html-submitter-value-and-preserves-a-missing-result.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          return ["button", "input"].every(tag => {
+            const dialog = document.createElement("dialog");
+            dialog.innerHTML = '<form method="dialog"></form>';
+            document.body.append(dialog);
+            const submitter = document.createElement(tag);
+            submitter.type = "submit";
+            dialog.firstChild.append(submitter);
+            submitter.setAttributeNS("urn:other", "value", "foreign");
+            dialog.returnValue = "previous";
+            dialog.show();
+            submitter.click();
+            if (dialog.open || dialog.returnValue !== "previous") return false;
+            submitter.setAttributeNS(null, "value", "accepted");
+            dialog.show();
+            dialog.firstChild.requestSubmit(submitter);
+            return !dialog.open && dialog.returnValue === "accepted";
+          });
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn dialog_show_methods_enforce_requested_state_and_active_document() {
     let mut vm = new_storage_test_vm("https://dialog-requested-state.test/");
 
@@ -910,4 +943,55 @@ fn dialog_closed_by_reflects_the_computed_state_and_keeps_raw_attribute_values()
         result,
         "none|ANY|any|none|closerequest|none|closerequest|none"
     );
+}
+
+#[test]
+fn dialog_open_reflection_preserves_modality_until_close_or_removal() {
+    let mut vm = new_parsed_test_vm(
+        "https://dialog-open-reflection.test/",
+        "<!doctype html><button>Outside</button><dialog><input autofocus></dialog>",
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const dialog = document.querySelector('dialog');
+  const outside = document.querySelector('button');
+  const isModal = () => {
+    outside.focus();
+    return dialog.matches(':modal') && dialog.closedBy === 'closerequest' &&
+      document.activeElement !== outside;
+  };
+  const isModeless = () => {
+    outside.focus();
+    return !dialog.matches(':modal') && dialog.closedBy === 'none' &&
+      document.activeElement === outside;
+  };
+
+  dialog.showModal();
+  dialog.open = true;
+  if (!isModal()) return 'repeated write';
+  dialog.open = false;
+  if (dialog.open || !isModal()) return 'hidden';
+  dialog.close();
+  if (!isModal()) return 'close without open';
+  dialog.open = true;
+  if (!isModal()) return 'restored';
+  dialog.close();
+  if (dialog.open || !isModeless()) return 'closed';
+
+  dialog.showModal();
+  dialog.removeAttribute('open');
+  dialog.show();
+  if (!dialog.open || !isModal()) return 'shown again';
+  dialog.remove();
+  document.body.append(dialog);
+  if (!dialog.open || !isModeless()) return 'reconnected';
+  return 'ok';
+})()
+"#,
+        )
+        .expect("dialog state should be observable after changing open");
+    assert_eq!(result, "ok");
 }

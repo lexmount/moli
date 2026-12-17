@@ -31,7 +31,7 @@ fn template_shadow_root_mode_for_object<'s>(
     let runtime = unsafe { &*runtime_ptr };
     let value = runtime
         .dom_host()
-        .get_attribute_ns(handle, None, "shadowrootmode")
+        .get_attribute(handle, "shadowrootmode")
         .as_deref()
         .and_then(template_shadow_root_mode_value)
         .unwrap_or("");
@@ -55,7 +55,7 @@ fn template_shadow_root_slot_assignment_for_object<'s>(
     let runtime = unsafe { &*runtime_ptr };
     let value = runtime
         .dom_host()
-        .get_attribute_ns(handle, None, "shadowrootslotassignment")
+        .get_attribute(handle, "shadowrootslotassignment")
         .filter(|value| value.eq_ignore_ascii_case("manual"))
         .map(|_| "manual")
         .unwrap_or("named");
@@ -79,7 +79,7 @@ fn template_shadow_root_adopted_style_sheets_for_object<'s>(
     let runtime = unsafe { &*runtime_ptr };
     let value = runtime
         .dom_host()
-        .get_attribute_ns(handle, None, "shadowrootadoptedstylesheets")
+        .get_attribute(handle, "shadowrootadoptedstylesheets")
         .unwrap_or_default();
     let Some(value) = v8_string(scope, &value) else {
         rv.set_undefined();
@@ -101,7 +101,7 @@ fn template_shadow_root_custom_element_registry_for_object<'s>(
     let runtime = unsafe { &*runtime_ptr };
     let value = runtime
         .dom_host()
-        .get_attribute_ns(handle, None, "shadowrootcustomelementregistry")
+        .get_attribute(handle, "shadowrootcustomelementregistry")
         .unwrap_or_default();
     let Some(value) = v8_string(scope, &value) else {
         rv.set_undefined();
@@ -124,7 +124,7 @@ fn template_shadow_root_boolean_for_object<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .get_attribute_ns(handle, None, name)
+            .get_attribute(handle, name)
             .is_some(),
     );
 }

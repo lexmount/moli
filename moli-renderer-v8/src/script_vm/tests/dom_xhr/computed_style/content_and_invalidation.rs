@@ -304,7 +304,7 @@ body { font: 16px/1.5 sans-serif; }
 
     assert_eq!(
         result,
-        "24px|700|19.92px|19.92px|32px|700|21.44px|21.44px|24px|700|19.92px|19.92px|16px|16px|700|underline|pointer|13.3281px"
+        "24px|700|19.92px|19.92px|32px|700|21.44px|21.44px|24px|700|19.92px|19.92px|16px|16px|700|underline|pointer|13.3333px"
     );
 }
 
@@ -661,6 +661,9 @@ dialog:modal + span { color: rgb(4, 5, 6); }
   values.push(read());
   dialog.removeAttribute('open');
   values.push(read());
+  dialog.open = true;
+  dialog.close();
+  values.push(read());
   return values.join('|');
 })()
 "#,
@@ -669,7 +672,7 @@ dialog:modal + span { color: rgb(4, 5, 6); }
 
     assert_eq!(
         result,
-        "hidden,rgb(1, 2, 3)|visible,rgb(4, 5, 6)|hidden,rgb(1, 2, 3)|hidden,rgb(4, 5, 6)|hidden,rgb(1, 2, 3)"
+        "hidden,rgb(1, 2, 3)|visible,rgb(4, 5, 6)|hidden,rgb(1, 2, 3)|hidden,rgb(4, 5, 6)|hidden,rgb(4, 5, 6)|hidden,rgb(1, 2, 3)"
     );
 }
 

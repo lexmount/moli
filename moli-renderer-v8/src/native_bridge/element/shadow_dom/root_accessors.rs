@@ -719,6 +719,10 @@ fn get_shadow_root_style_sheets_for_receiver<'s>(
         rv.set_undefined();
         return;
     }
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, receiver) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let holder = receiver;
     let slot = v8str(scope, SHADOW_ROOT_STYLE_SHEETS_SLOT);
     if let Some(existing) = holder.get(scope, slot.into())

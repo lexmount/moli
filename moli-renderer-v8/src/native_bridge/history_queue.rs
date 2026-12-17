@@ -387,6 +387,28 @@ impl PageScriptHost {
             .pending_history_traversal_target_index(target)
     }
 
+    /// Only rebase work still waiting for admission. Already resolved plans
+    /// must fail the model's revision check if a participant disappears.
+    pub(crate) fn rebase_pending_history_traversals(
+        &mut self,
+        removed: &[moli_session_history::RemovedSessionHistoryStep],
+    ) {
+        for queued in &mut self.history_queue.pending_history_traversal_tasks {
+            let target = match &mut queued.action {
+                PendingHistoryTraversalAction::SameDocument(pending) => &mut pending.joint_step,
+                PendingHistoryTraversalAction::ChildCrossDocument(pending) => {
+                    &mut pending.seed.session_history.target_step
+                }
+            };
+            // Step IDs are unique across the main traversable and popups.
+            if let Some(target) = target
+                && let Some(step) = removed.iter().find(|step| step.step == *target)
+            {
+                *target = step.predecessor;
+            }
+        }
+    }
+
     pub(crate) fn pending_joint_history_step(
         &self,
         history: &moli_session_history::JointSessionHistory,
@@ -402,7 +424,7 @@ impl PageScriptHost {
                         pending.seed.session_history.target_step
                     }
                 }?;
-                history.entries_at(step).map(|_| step)
+                history.contains_step(step).then_some(step)
             })
     }
 

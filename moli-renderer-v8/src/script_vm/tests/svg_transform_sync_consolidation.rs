@@ -26,3 +26,30 @@ fn svg_transform_sync_retains_members_and_reflects_windowless_mutations() {
  return 'ok';
 })()"#).expect("native binding regression"), "ok");
 }
+
+#[test]
+fn svg_clip_path_transform_reflects_the_attribute_and_rejects_graphics_receivers() {
+    let mut vm = new_storage_html_test_vm("https://svg-clip-path-transform.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const svg = name => document.createElementNS('http://www.w3.org/2000/svg', name);
+            const clip = svg('clipPath');
+            clip.setAttribute('transform', 'translate(3 5) scale(2)');
+            const transform = clip.transform;
+            if (!(transform instanceof SVGAnimatedTransformList)) return 'missing transform';
+            if (transform !== clip.transform || transform.baseVal.numberOfItems !== 2) return 'identity';
+            if (transform.animVal.getItem(0).matrix.f !== 5) return 'translation';
+            transform.baseVal.clear();
+            if (clip.getAttribute('transform')) return 'clear';
+            const get = Object.getOwnPropertyDescriptor(SVGClipPathElement.prototype, 'transform').get;
+            try {
+                get.call(svg('g'));
+                return 'accepted a graphics element';
+            } catch (error) {
+                if (!(error instanceof TypeError)) throw error;
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}

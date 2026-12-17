@@ -103,7 +103,7 @@ fn select_boolean_attribute_getter<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .has_attribute_ns(handle, None, attribute),
+            .has_attribute(handle, attribute),
     );
 }
 
@@ -873,7 +873,7 @@ pub(in crate::native_bridge) fn select_size_getter_function<'s>(
     };
     let size = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "size")
+        .get_attribute(handle, "size")
         .map(|value| parse_non_negative_integer_prefix(&value))
         .unwrap_or(0);
     rv.set_int32(size);

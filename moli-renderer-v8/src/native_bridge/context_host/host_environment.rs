@@ -905,6 +905,8 @@ impl PageScriptHost {
         }
         let children = self.snapshot_child_viewports();
         self.install_viewport_surface(surface);
+        #[cfg(feature = "molio")]
+        self.constrain_pinch_zoom();
         self.sample_root_viewport_change(previous, children);
         true
     }
@@ -2104,6 +2106,23 @@ impl PageScriptHost {
         self.invalidate_style_for_element_state_change(element, state, old_state);
     }
 
+    pub(crate) fn note_popover_open_change(
+        &mut self,
+        element: DomHandle,
+        old_state: Option<StyloElementState>,
+    ) {
+        // set_popover_open already advanced the document revision and recorded
+        // the changed element. Keep that path for the next layout, along with
+        // the other elements affected by :popover-open selectors.
+        self.invalidate_style_for_element_state_change(
+            element,
+            StyloElementState::POPOVER_OPEN,
+            old_state,
+        );
+        self.invalidate_layout_projection();
+        self.request_realtime_rendering_opportunity();
+    }
+
     fn invalidate_style_for_element_state_change(
         &mut self,
         element: DomHandle,
@@ -2121,10 +2140,39 @@ impl PageScriptHost {
 
     #[cfg(feature = "devtools")]
     pub(crate) fn set_hovered_element_for_input(&mut self, hit: Option<DomHandle>) -> bool {
+        if self.update_hover_chain(hit).is_none() {
+            return false;
+        }
+        self.request_realtime_rendering_opportunity();
+        true
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn set_stationary_hover(&mut self, hit: Option<DomHandle>) {
+        let Some(changed) = self.update_hover_chain(hit) else {
+            return;
+        };
+        // The frame already published the new geometry. A different row
+        // under the cursor needs another frame only if :hover affects style.
+        let documents = changed
+            .into_iter()
+            .filter_map(|node| self.dom_host().owner_document_handle(node))
+            .collect::<HashSet<_>>();
+        for document in documents {
+            self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
+            if self.style_engine.has_screen_style_invalidation(document) {
+                self.request_realtime_rendering_opportunity();
+                break;
+            }
+        }
+    }
+
+    #[cfg(feature = "devtools")]
+    fn update_hover_chain(&mut self, hit: Option<DomHandle>) -> Option<Vec<DomHandle>> {
         let next = hover_chain_for_input_hit(self, hit);
         let previous = self.dom_host().hovered_element_handles();
         if previous == next {
-            return false;
+            return None;
         }
         let changed = previous
             .iter()
@@ -2137,7 +2185,7 @@ impl PageScriptHost {
             .map(|handle| (*handle, self.retained_current_element_state(*handle)))
             .collect::<Vec<_>>();
         if !self.dom_host().set_hovered_element_handles(next) {
-            return false;
+            return None;
         }
         for (handle, old_state) in old_states {
             self.invalidate_style_for_element_state_change(
@@ -2149,8 +2197,7 @@ impl PageScriptHost {
         // Keep the published layout available while Stylo classifies the
         // hover damage. Repaint-only changes can reuse its numeric geometry.
         self.invalidate_layout_projection();
-        self.request_realtime_rendering_opportunity();
-        true
+        Some(changed)
     }
 
     pub(crate) fn note_custom_state_style_activity(
@@ -2712,7 +2759,7 @@ impl PageScriptHost {
     ) -> Option<&crate::css_style::CssomStyleAttribute> {
         self.dom_host()
             .dom()
-            .find_attribute_ns(handle, None, "style")?
+            .find_attribute(handle, "style")?
             .cssom_style()
     }
 

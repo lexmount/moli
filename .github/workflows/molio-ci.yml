@@ -6,6 +6,7 @@ on:
     paths: &build_paths
       - client/**
       - moli-*/**
+      - multi-media/**
       - '!moli-benchmark/**'
       - '!moli-*-smoke/**'
       - '!moli-playground/**'
@@ -40,7 +41,7 @@ jobs:
   linux:
     name: molio Linux
     runs-on: ubuntu-latest
-    container: rust:1.100.0-bookworm
+    container: public.ecr.aws/docker/library/rust:1.100.0-bookworm
     timeout-minutes: 45
     steps:
       - name: Checkout repository

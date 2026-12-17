@@ -9,6 +9,21 @@ runs:
         set -euo pipefail
         dpkg --add-architecture armhf
         apt-get update --error-on=any
+
+        # Bookworm security updates can reach the two architectures at different
+        # times. Both copies of linux-libc-dev must have the same version.
+        host_arch="$(dpkg --print-architecture)"
+        header_versions() {
+          apt-cache madison "linux-libc-dev:$1" | awk '{print $3}' | sort -u
+        }
+        headers="$(
+          comm -12 <(header_versions "$host_arch") <(header_versions armhf) | sort -V | tail -n 1
+        )"
+        : "${headers:?No common linux-libc-dev version for $host_arch and armhf}"
+        # The image may already have newer host headers. Limit any downgrade to this pair.
+        apt-get install --yes --no-install-recommends --no-remove --allow-downgrades \
+          "linux-libc-dev:$host_arch=$headers" "linux-libc-dev:armhf=$headers"
+
         # V8 runs 32-bit x86 host tools while cross-compiling ARMv7.
         apt-get install --yes --no-install-recommends \
           binutils cmake g++-arm-linux-gnueabihf libc6-dev-armhf-cross \
@@ -35,7 +50,7 @@ runs:
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: target/linux-armv7-v8/artifacts
-        key: linux-armv7-v8-bookworm-${{ hashFiles('rust-toolchain', 'scripts/build-linux-armv7-v8.sh', 'vendor/v8-*/src/**', '.github/actions/setup-linux-armv7/action.yml') }}
+        key: linux-armv7-v8-bookworm-${{ hashFiles('rust-toolchain', 'scripts/build-linux-armv7-v8.sh', 'scripts/v8-version.sh', 'vendor/v8-*/src/**', '.github/actions/setup-linux-armv7/action.yml') }}
 
     - name: Build ARMv7 V8
       if: steps.v8-cache.outputs.cache-hit != 'true'

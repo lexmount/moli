@@ -1431,6 +1431,8 @@ struct SvgSvgElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGClipPathElement, enumerable)]
 struct SvgClipPathElementPrototypeAccessorsDeclaration {
+    #[webapi(accessor_property = "transform", getter = svg_graphics_transform_getter)]
+    transform: (),
     #[webapi(
         accessor_property = "clipPathUnits",
         getter = svg_element_animated_enumeration_getter,
@@ -1828,6 +1830,13 @@ struct SvgMarkerElementPrototypeAccessorsDeclaration {
         getter = svg_marker_orient_angle_getter
     )]
     orient_angle: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
+struct SvgAElementTargetAccessorsDeclaration {
+    #[webapi(accessor_property = "target", getter = svg_a_target_getter)]
+    target: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -2352,7 +2361,13 @@ pub(super) fn install_svg_element_accessor_bindings<'s>(
                 scope, prototype,
             );
         }
-        "SVGAElement" | "SVGScriptElement" => {
+        "SVGAElement" => {
+            SvgUriReferencePrototypeAccessorsDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+            SvgAElementTargetAccessorsDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "SVGScriptElement" => {
             SvgUriReferencePrototypeAccessorsDeclaration::initialize_prototype_template(
                 scope, prototype,
             );

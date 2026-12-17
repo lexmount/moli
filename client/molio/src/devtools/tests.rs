@@ -5,18 +5,19 @@ use std::{
 };
 
 use anyhow::Context as _;
-use gpui::{Keystroke, TestAppContext, VisualTestContext, px, size};
+use gpui::{Keystroke, TestAppContext, VisualTestContext, WindowAppearance, px, size};
 use moli_core::{
-    RendererViewportEdit, RendererViewportEditAction,
+    RendererViewportClipboard, RendererViewportEditAction,
     protocol_types::{DocumentActivity, ViewportSurface},
 };
 use tokio::sync::oneshot;
 
-use super::{Action, DockSide, Event, Pane, Result, Update};
+use super::{DockSide, Event, Pane, Result, Update};
 use crate::{
     browser::{self, BrowserWindow},
-    host::{BrowserHost, KeyInput, TabCommand},
-    surface::{dom_key, modifiers},
+    host::{BrowserHost, ClipboardAction, KeyInput, TabCommand, TabConnection},
+    surface::{dom_key, modifiers, viewport_key_input},
+    text_input::MoliTextInputBridge,
 };
 
 fn wait_for(
@@ -40,7 +41,15 @@ fn wait_for(
 // widget. No installed browser, test-only script injection or fixed sleeps.
 #[test]
 fn docked_frontend_runs_on_a_private_moli_surface() -> Result<()> {
-    let (host, events) = BrowserHost::start(None, Some(60), None)?;
+    let profile = tempfile::tempdir()?;
+    let (host, events) = BrowserHost::start(Some(profile.path().to_owned()), Some(60), None)?;
+    let partitions = || {
+        std::fs::read_dir(profile.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with("moli-storage-"))
+            .count()
+    };
     let mut app = TestAppContext::single();
     app.update(browser::bind_keys);
     let (created, panes) = std::sync::mpsc::channel();
@@ -60,6 +69,7 @@ fn docked_frontend_runs_on_a_private_moli_surface() -> Result<()> {
     wait_for(&mut cx, "inspected tab", |cx| {
         cx.window_title().as_deref() == Some("Inspect · molio")
     })?;
+    let before = partitions();
     cx.simulate_keystrokes("f12");
     let pane = panes.try_recv()?;
     let events = Rc::new(RefCell::new((None, None)));
@@ -76,6 +86,11 @@ fn docked_frontend_runs_on_a_private_moli_surface() -> Result<()> {
         dock == Some(DockSide::Right)
             && slot.is_some_and(|s| s.x == 0 && s.width > 0 && s.width < 1200)
     })?;
+    assert_eq!(
+        partitions(),
+        before + 1,
+        "the inspector owns a private partition under the profile"
+    );
     assert!(pane.update_in(&mut cx, |view, window, _| view.focus.is_focused(window)));
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
@@ -103,9 +118,10 @@ fn docked_frontend_runs_on_a_private_moli_surface() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
-    let (host, _events) = BrowserHost::start(None, Some(60), None)?;
+async fn open_undocked(
+    host: &BrowserHost,
+    appearance: WindowAppearance,
+) -> Result<(TabConnection, TabConnection, super::Frontend)> {
     let mut tab = host.open_tab()?;
     tab.commands
         .send(TabCommand::Navigate(Some(
@@ -124,13 +140,16 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     .target_id
     .clone()
     .unwrap();
-    let (mut pane, mut frontend) = host.open_devtools(target, DockSide::Undocked)?;
+    let (pane, frontend) = host.open_devtools(target, DockSide::Undocked, appearance)?;
+    let size = super::UNDOCKED_SIZE.map(u32::from);
     for command in [
         TabCommand::Activity(DocumentActivity::new(true, true)),
         TabCommand::Viewport {
             surface: ViewportSurface {
-                inner_width: 1200,
-                inner_height: 800,
+                inner_width: size.width,
+                inner_height: size.height,
+                outer_width: size.width,
+                outer_height: size.height,
                 ..ViewportSurface::default()
             },
             revision: 1,
@@ -141,12 +160,60 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
             .send(command)
             .map_err(|_| anyhow::anyhow!("lost inspector"))?;
     }
+    Ok((tab, pane, frontend))
+}
+
+#[tokio::test]
+async fn frontend_follows_window_appearance_at_startup_and_while_open() -> Result<()> {
+    let (host, _events) = BrowserHost::start(None, Some(60), None)?;
+    let (_tab, pane, _frontend) = open_undocked(&host, WindowAppearance::Dark).await?;
+    let mut frames = pane.viewport.subscribe();
+    // Read the empty area of the Elements panel in the actual BGRA surface.
+    // These are the pinned theme's container colors, distinct from the initial
+    // startup background, so a blank frame cannot satisfy the check.
+    let sample = || {
+        pane.viewport
+            .read(|frame| {
+                let middle = frame.layout.height / 2 * frame.layout.width + frame.layout.width / 4;
+                let offset = 4 * middle as usize;
+                frame
+                    .pixels
+                    .map(|pixels| pixels[offset..offset + 4].to_vec())
+            })
+            .flatten()
+    };
+    for (change, expected) in [
+        (None, [40, 40, 40, 255]),
+        (Some(WindowAppearance::VibrantLight), [251, 252, 253, 255]),
+        (Some(WindowAppearance::VibrantDark), [40, 40, 40, 255]),
+    ] {
+        if let Some(appearance) = change {
+            pane.commands
+                .send(TabCommand::DevToolsAppearance(appearance))
+                .map_err(|_| anyhow::anyhow!("lost inspector"))?;
+        }
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while sample().as_deref() != Some(&expected) {
+                frames.changed().await?;
+            }
+            Ok::<_, tokio::sync::watch::error::RecvError>(())
+        })
+        .await
+        .with_context(|| format!("expected {expected:?}, saw {:?}", sample()))??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
+    let (host, _events) = BrowserHost::start(None, Some(60), None)?;
+    let (_tab, mut pane, mut frontend) = open_undocked(&host, WindowAppearance::Light).await?;
     // The pinned frontend alternates between the current and previous side.
     // Opening its own device-mode popup here would split the editor's
     // ShadowRoot selection from the selection used for keyboard input.
     for (i, undocked) in [true, false, true, false].into_iter().enumerate() {
         if i > 0 {
-            frontend.actions.send(Action::ToggleDock).await?;
+            frontend.actions.send("main.toggle-dock".into()).await?;
         }
         let side = tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(update) = frontend.updates.recv().await {
@@ -178,6 +245,42 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         }
         Ok(())
     };
+    // In hosted mode zoom belongs to the embedder. Check the bridge after
+    // redocking, when the inspector and the page share a window.
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    for (command, expected) in [
+        ("=", 1.1),
+        ("0", 1.0),
+        ("-", 0.9),
+        ("0", 1.0),
+        ("main.zoom-in", 1.1),
+        ("main.zoom-reset", 1.0),
+        ("main.zoom-out", 0.9),
+        ("main.zoom-reset", 1.0),
+    ] {
+        if command.starts_with("main.") {
+            // Invoke the same registered actions as the Command Menu,
+            // independently of keyboard bindings and its async search UI.
+            frontend.actions.send(command.into()).await?;
+        } else {
+            press(&format!("{modifier}-{command}"))?;
+        }
+        let zoom = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(update) = frontend.updates.recv().await {
+                if let Update::Zoom(zoom) = update {
+                    return Some(zoom);
+                }
+            }
+            None
+        })
+        .await
+        .with_context(|| format!("waiting for inspector zoom via {command}"))?;
+        assert_eq!(zoom, Some(expected));
+    }
     press("escape")?;
     tokio::time::timeout(
         Duration::from_secs(15),
@@ -205,22 +308,9 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     // serialize the logical document, including blank lines and whitespace.
     let document = pane.state.borrow().document.context("frontend document")?;
     let mut updates = pane.state.clone();
-    let mut edit = async |sequence, action| -> Result<_> {
-        let editor = pane
-            .state
-            .borrow()
-            .editor
-            .clone()
-            .context("Console editor")?;
+    let mut send = async |command, sequence| -> Result<_> {
         pane.commands
-            .send(TabCommand::Edit(RendererViewportEdit {
-                document,
-                target: editor.target,
-                revision: editor.revision,
-                sequence,
-                previous: None,
-                action,
-            }))
+            .send(command)
             .map_err(|_| anyhow::anyhow!("lost inspector"))?;
         let state = tokio::time::timeout(
             Duration::from_secs(5),
@@ -229,16 +319,24 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         .await??;
         state.editor.clone().context("editor after edit")
     };
+    let mut input = MoliTextInputBridge::default();
+    let refresh = |input: &mut MoliTextInputBridge| {
+        let state = pane.state.borrow();
+        input.refresh(state.document, state.editor.clone(), state.editor_ack);
+    };
     let suffix = "\n\n\"two  spaces\"\n'😀'";
     let expected = format!("{command}{suffix}");
-    edit(
-        1,
-        RendererViewportEditAction::Commit {
+    refresh(&mut input);
+    let edit = input
+        .edit(RendererViewportEditAction::Commit {
             range: None,
             text: suffix.into(),
-        },
-    )
-    .await?;
+        })
+        .context("Console editor")?;
+    let sequence = edit.sequence;
+    send(TabCommand::Edit(edit), sequence).await?;
+    let mut frames = pane.viewport.subscribe();
+    let before = pane.viewport.read(|frame| frame.sequence);
     press(if cfg!(target_os = "macos") {
         "cmd-a"
     } else {
@@ -247,23 +345,60 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     let mut selection = pane.state.clone();
     tokio::time::timeout(
         Duration::from_secs(5),
-        selection.wait_for(|s| s.editor.as_ref().is_some_and(|e| !e.selection.is_empty())),
+        selection.wait_for(|s| {
+            s.editor.as_ref().is_some_and(|e| {
+                e.selection == (0..e.text.encode_utf16().count()) && !e.text.is_empty()
+            })
+        }),
     )
     .await??;
-    let (reply, text) = oneshot::channel();
-    pane.commands
-        .send(TabCommand::Copy { document, reply })
-        .map_err(|_| anyhow::anyhow!("lost inspector"))?;
-    let copied = tokio::time::timeout(Duration::from_secs(5), text).await??;
+
+    // Key dispatch publishes the native range before CodeMirror receives
+    // selectionchange. Wait for the selection to be presented before copying.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        frames.wait_for(|_| {
+            pane.viewport
+                .read(|frame| frame.document == document && Some(frame.sequence) > before)
+                == Some(true)
+        }),
+    )
+    .await
+    .context("presenting the Console selection")??;
+    let mut clipboard = async |key: &str, action| -> Result<_> {
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let stroke = Keystroke::parse(&format!("{modifier}-{key}"))?;
+        refresh(&mut input);
+        let sequence = input.clipboard(&action).context("clipboard sequence")?;
+        let (reply, text) = oneshot::channel();
+        let editor = send(
+            TabCommand::Clipboard {
+                input: RendererViewportClipboard {
+                    document,
+                    source: viewport_key_input("keydown", &stroke, false, None)
+                        .clipboard_shortcut(),
+                    action,
+                    sequence: Some(sequence),
+                },
+                reply: Some(reply),
+            },
+            sequence,
+        )
+        .await?;
+        Ok((editor, text.await.ok().flatten()))
+    };
+    let (_, copied) = clipboard("c", ClipboardAction::Copy).await?;
     assert_eq!(copied.as_ref(), Some(&expected));
-    let (reply, text) = oneshot::channel();
-    let empty = edit(2, RendererViewportEditAction::Cut { reply }).await?;
-    let cut = text.await?.context("cut text")?;
-    assert_eq!(cut, expected);
+    let (empty, cut) = clipboard("x", ClipboardAction::Cut).await?;
+    assert_eq!(cut.as_ref(), Some(&expected));
     assert!(empty.text.is_empty());
     // In a fresh profile DevTools cancels the first paste to display its
     // warning. The browser must respect that cancellation in an empty editor.
-    let after = edit(3, RendererViewportEditAction::Paste { text: cut }).await?;
+    let (after, _) = clipboard("v", ClipboardAction::Paste(cut)).await?;
     assert!(after.text.is_empty());
     Ok(())
 }

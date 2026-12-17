@@ -1,9 +1,9 @@
 use std::{collections::HashMap, fmt::Debug, hash::Hash, mem::size_of, num::NonZeroU32};
 
 use crate::{
-    FrozenLayoutBox, LayoutBoxGeometry, LayoutError, LayoutOutputBoxId, LayoutPoint,
-    LayoutScrollExtent, LayoutScrollbarGeometry, LayoutWorld, PaintPixelGrid,
-    layout_tree::LayoutScrollbarControls, style::ResolvedLayoutTransform,
+    FrozenLayoutBox, LayoutError, LayoutOutputBoxId, LayoutPoint, LayoutScrollExtent,
+    LayoutScrollbarGeometry, LayoutWorld, PaintPixelGrid, layout_tree::LayoutScrollbarControls,
+    style::ResolvedLayoutTransform,
 };
 
 use super::{
@@ -132,8 +132,7 @@ impl LocalScrollSpaces {
 impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
     pub(super) fn new(
         world: &LayoutWorld<N>,
-        boxes: &[LayoutBoxGeometry],
-        extents: &[LayoutScrollExtent],
+        boxes: &[FrozenLayoutBox<N>],
         placement: impl Fn(usize) -> Result<(BoxPlacement, Option<StickyConstraints>), LayoutError>,
     ) -> Result<Self, LayoutError> {
         let mut projection = Self {
@@ -150,7 +149,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             if let Some(constraints) = constraints {
                 projection.sticky.insert(index, constraints);
             }
-            if extents[index].is_scroll_container
+            if boxes[index].scroll_extent.is_scroll_container
                 && let Some(source) = world.boxes[index].source()
             {
                 projection
@@ -161,7 +160,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
         if !projection.sticky.is_empty() {
             projection.layout_origins = boxes
                 .iter()
-                .map(|geometry| geometry.layout_origin_in_document)
+                .map(|item| item.geometry.layout_origin_in_document)
                 .collect();
         }
         Ok(projection)
@@ -171,7 +170,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
         &mut self,
         world: &LayoutWorld<N>,
         viewport_scroll: LayoutPoint,
-        extents: &[LayoutScrollExtent],
+        boxes: &[FrozenLayoutBox<N>],
         paint_grid: Option<PaintPixelGrid>,
     ) -> Result<ResolvedCoordinates, LayoutError> {
         let mut local = (self.sticky.is_empty()
@@ -184,12 +183,12 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             paint_grid,
             |index| Ok(self.placement(index)),
             |id| {
-                let extent = &extents[id.index()];
+                let extent = &boxes[id.index()].scroll_extent;
                 extent.is_scroll_container.then_some(extent.applied_offset)
             },
             |index, parent| {
                 if let Some(local) = &mut local {
-                    let extent = &extents[index];
+                    let extent = &boxes[index].scroll_extent;
                     let owns_space = index != self.root.index()
                         && extent.is_scroll_container
                         && world.boxes[index].source().is_some();

@@ -19,7 +19,7 @@ pub(in crate::native_bridge::element) fn resolve_url_like_attribute(
             .is_some_and(|element| element.is_html_element("base"))
     {
         let base = url_base_for_handle(runtime, handle);
-        let Some(value) = runtime.dom_host().get_attribute_ns(handle, None, name) else {
+        let Some(value) = runtime.dom_host().get_attribute(handle, name) else {
             return base.to_string();
         };
         return parse_url_with_document_query_encoding(runtime, handle, &base, &value)
@@ -27,7 +27,7 @@ pub(in crate::native_bridge::element) fn resolve_url_like_attribute(
             .unwrap_or(value);
     }
 
-    let Some(value) = runtime.dom_host().get_attribute_ns(handle, None, name) else {
+    let Some(value) = runtime.dom_host().get_attribute(handle, name) else {
         return String::new();
     };
     let base = url_base_for_handle(runtime, handle);
@@ -41,7 +41,7 @@ pub(in crate::native_bridge::element) fn parsed_url_like_attribute(
     handle: DomHandle,
     name: &str,
 ) -> Option<Url> {
-    let value = runtime.dom_host().get_attribute_ns(handle, None, name)?;
+    let value = runtime.dom_host().get_attribute(handle, name)?;
     parsed_url_attribute_value(runtime, handle, &value)
 }
 

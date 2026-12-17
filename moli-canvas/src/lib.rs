@@ -1,11 +1,16 @@
 mod blit;
+mod composite;
 mod encode;
 mod pixel;
 mod rect;
 mod text;
 mod types;
 
-pub use blit::{blit_draw_image, blit_draw_image_filtered, blit_image_data, extract_image_data};
+pub use blit::{
+    blit_draw_image, blit_draw_image_composited, blit_draw_image_filtered, blit_image_data,
+    extract_image_data,
+};
+pub use composite::CompositeOperation;
 pub use encode::{
     data_image_intrinsic_dimensions, data_image_rgba8_pixels, decode_raster_data_url,
     encode_data_url, encode_jpeg_data_url, encode_jpeg_rgba8, image_dimensions_from_bytes,
@@ -19,8 +24,8 @@ pub use rect::{
     clear_transformed_rect, css_named_color_rgb, normalize_rect, paint_rect, serialize_srgb_color,
 };
 pub use text::{
-    TextBaseline, draw_text, draw_text_with_baseline, measure_text_vertical_bounds,
-    measure_text_width,
+    TextBaseline, draw_text, draw_text_composited, draw_text_with_baseline,
+    measure_text_vertical_bounds, measure_text_width,
 };
 pub use types::{
     CanvasRect, DEFAULT_FONT, DrawImageBlit, ImageDataRect, MAX_RGBA8_BYTE_LENGTH, Rgba8Rect,

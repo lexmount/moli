@@ -2,6 +2,7 @@ use dom::ElementState as StyloElementState;
 
 use crate::{
     document_runtime::DomHandle,
+    dom_presentation::is_details_content_child,
     page_task_queue::{
         RendererPageElementToggleEventKind, RendererPageElementToggleEventState,
         RendererPageUserInteractionEventKind,
@@ -69,7 +70,7 @@ pub(crate) fn queue_parser_details_toggle_event(
 ) {
     let runtime = unsafe { &*runtime_ptr };
     if runtime.dom_host().is_html_element_named(handle, "details")
-        && runtime.dom_host().has_attribute_ns(handle, None, "open")
+        && runtime.dom_host().has_attribute(handle, "open")
     {
         queue_element_toggle_event(
             scope,
@@ -109,26 +110,31 @@ pub(super) fn main_summary_child(
     runtime.dom_host().dom().main_summary_child(details)
 }
 
-pub(super) fn closed_details_child_participates(
-    runtime: &PageScriptHost,
+pub(super) fn details_child_participates(
+    scope: &mut super::StyleObservation<'_>,
     details: DomHandle,
     child: DomHandle,
 ) -> bool {
-    if !runtime.dom_host().is_html_element_named(details, "details")
-        || runtime.dom_host().has_attribute_ns(details, None, "open")
-    {
+    let host = scope.runtime().dom_host();
+    if !is_details_content_child(host, details, child) {
         return true;
     }
-    main_summary_child(runtime, details) == Some(child)
+    let Some(content) = scope
+        .read(details)
+        .pseudo_computed_values("details-content")
+    else {
+        return host.has_attribute(details, "open");
+    };
+    !content.clone_display().is_none() && !crate::style_engine::hides_contents(&content)
 }
 
-pub(super) fn node_is_hidden_by_closed_details(
-    runtime: &PageScriptHost,
+pub(super) fn node_is_hidden_by_details(
+    scope: &mut super::StyleObservation<'_>,
     handle: DomHandle,
 ) -> bool {
     let mut branch = handle;
-    while let Some(parent) = runtime.dom_host().parent_node(branch) {
-        if !closed_details_child_participates(runtime, parent, branch) {
+    while let Some(parent) = scope.runtime().dom_host().parent_node(branch) {
+        if !details_child_participates(scope, parent, branch) {
             return true;
         }
         branch = parent;
@@ -143,9 +149,8 @@ pub(super) fn closed_details_ancestors_to_reveal(
     let mut ancestors = Vec::new();
     let mut branch = target;
     while let Some(parent) = details_reveal_flat_tree_parent(runtime, branch) {
-        if runtime.dom_host().is_html_element_named(parent, "details")
-            && !runtime.dom_host().has_attribute_ns(parent, None, "open")
-            && main_summary_child(runtime, parent) != Some(branch)
+        if is_details_content_child(runtime.dom_host(), parent, branch)
+            && !runtime.dom_host().has_attribute(parent, "open")
         {
             ancestors.push(parent);
         }
@@ -213,7 +218,7 @@ pub(super) fn perform_summary_click_default_action(
     let Some(details) = main_summary_details_handle(runtime, handle) else {
         return true;
     };
-    let was_open = runtime.dom_host().has_attribute_ns(details, None, "open");
+    let was_open = runtime.dom_host().has_attribute(details, "open");
     unsafe { &mut *runtime_ptr }
         .set_reflected_boolean_attribute_appending_to_current_reaction_queue(
             scope,
@@ -245,35 +250,16 @@ fn dialog_boolean_attribute_getter<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .has_attribute_ns(handle, None, name),
+            .has_attribute(handle, name),
     );
 }
 
-fn dialog_set_open_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    open: bool,
-    modal: bool,
-) {
-    let Ok((runtime_ptr, handle)) = dialog_runtime_and_handle_from_object(scope, object) else {
-        return;
-    };
-    dialog_set_open_state_for_handle(scope, runtime_ptr, handle, open, modal);
-}
-
-fn dialog_set_open_state_for_handle(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
-    open: bool,
-    modal: bool,
-) {
-    set_reflected_boolean_attribute(scope, runtime_ptr, handle, "open", open);
+fn set_dialog_modal_state(runtime_ptr: *mut PageScriptHost, handle: DomHandle, modal: bool) {
     let runtime = unsafe { &mut *runtime_ptr };
     let old_state = runtime.retained_current_element_state(handle);
     let effects = runtime
         .dom_host_mut()
-        .set_dialog_modal_effects(handle, open && modal);
+        .set_dialog_modal_effects(handle, modal);
     if effects.did_change() {
         runtime.note_focus_state_changes(effects.style().focus_state_changes());
         runtime.note_element_state_style_activity_with_old_state(
@@ -301,9 +287,7 @@ enum DialogClosedBy {
 
 impl DialogClosedBy {
     fn for_dialog(runtime: &PageScriptHost, handle: DomHandle) -> Self {
-        let value = runtime
-            .dom_host()
-            .get_attribute_ns(handle, None, "closedby");
+        let value = runtime.dom_host().get_attribute(handle, "closedby");
         match value.as_deref() {
             Some(value) if value.eq_ignore_ascii_case("any") => Self::Any,
             Some(value) if value.eq_ignore_ascii_case("closerequest") => Self::CloseRequest,
@@ -364,7 +348,7 @@ pub(super) fn details_open_getter_function<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .has_attribute_ns(handle, None, "open"),
+            .has_attribute(handle, "open"),
     );
 }
 
@@ -402,7 +386,18 @@ pub(super) fn dialog_open_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    dialog_set_open_state(scope, args.this(), args.get(0).boolean_value(scope), false);
+    let Ok((runtime_ptr, handle)) = dialog_runtime_and_handle_from_object(scope, args.this())
+    else {
+        return;
+    };
+    // Reflecting open does not run the dialog's show or close steps.
+    set_reflected_boolean_attribute(
+        scope,
+        runtime_ptr,
+        handle,
+        "open",
+        args.get(0).boolean_value(scope),
+    );
     rv.set_undefined();
 }
 
@@ -460,7 +455,7 @@ pub(super) fn dialog_show_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if runtime.dom_host().has_attribute_ns(handle, None, "open") {
+    if runtime.dom_host().has_attribute(handle, "open") {
         if dialog_is_modal(runtime, handle) {
             throw_dom_exception(
                 scope,
@@ -471,7 +466,7 @@ pub(super) fn dialog_show_callback<'s>(
         }
         return;
     }
-    dialog_set_open_state_for_handle(scope, runtime_ptr, handle, true, false);
+    set_reflected_boolean_attribute(scope, runtime_ptr, handle, "open", true);
     close_open_auto_popovers(scope, runtime_ptr, handle, None);
     focus_dialog_autofocus_target(scope, runtime_ptr, handle);
 }
@@ -486,7 +481,7 @@ pub(super) fn dialog_show_modal_callback<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    if runtime.dom_host().has_attribute_ns(handle, None, "open") {
+    if runtime.dom_host().has_attribute(handle, "open") {
         if !dialog_is_modal(runtime, handle) {
             throw_dom_exception(
                 scope,
@@ -506,7 +501,8 @@ pub(super) fn dialog_show_modal_callback<'s>(
         );
         return;
     }
-    dialog_set_open_state_for_handle(scope, runtime_ptr, handle, true, true);
+    set_reflected_boolean_attribute(scope, runtime_ptr, handle, "open", true);
+    set_dialog_modal_state(runtime_ptr, handle, true);
     close_open_auto_popovers(scope, runtime_ptr, handle, None);
     focus_dialog_autofocus_target(scope, runtime_ptr, handle);
 }
@@ -534,12 +530,13 @@ pub(in crate::native_bridge::element) fn close_dialog_element(
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     if !runtime.dom_host().is_html_element_named(handle, "dialog")
-        || !runtime.dom_host().has_attribute_ns(handle, None, "open")
+        || !runtime.dom_host().has_attribute(handle, "open")
     {
         return false;
     }
 
-    dialog_set_open_state_for_handle(scope, runtime_ptr, handle, false, false);
+    set_reflected_boolean_attribute(scope, runtime_ptr, handle, "open", false);
+    set_dialog_modal_state(runtime_ptr, handle, false);
     let runtime = unsafe { &mut *runtime_ptr };
     if let Some(return_value) = return_value {
         let _ = runtime

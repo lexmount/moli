@@ -9,6 +9,156 @@ fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
 }
 
 #[test]
+fn fractional_font_sizes_survive_cssom_and_relative_inheritance() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><div style="font-size:12px">
+        <span id=tick style="font-size:80%"><i id=label style="font-size:1.25em">1 s</i></span>
+        </div>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify([getComputedStyle(tick).fontSize, getComputedStyle(label).fontSize])"
+        )
+        .unwrap(),
+        r#"["9.6px","12px"]"#
+    );
+}
+
+#[test]
+fn shadow_styles_can_explicitly_resolve_to_initial_font_size() {
+    let mut vm = realtime_vm("<!doctype html><body>");
+    let result = vm.eval(r#"
+(() => {
+  const host = document.createElement('div');
+  host.style.cssText = 'font: 12px system-ui; --heading: 16px';
+  document.body.append(host);
+  const root = host.attachShadow({mode:'open'});
+  root.innerHTML = '<style>h2 { font-size:var(--heading) }</style><h2>Local metrics</h2><span>Hint</span>';
+  const heading = getComputedStyle(root.querySelector('h2'));
+  const hint = getComputedStyle(root.querySelector('span'));
+  const read = () => [heading.fontSize, hint.fontSize];
+  const before = read();
+  host.style.fontSize = '20px';
+  return JSON.stringify([before,read()]);
+})()
+"#).unwrap();
+    assert_eq!(result, r#"[["16px","12px"],["16px","20px"]]"#);
+}
+
+#[test]
+fn translucent_native_accents_composite_over_the_system_canvas_before_contrast() {
+    let mut markup = String::from(
+        r#"<!doctype html><style>
+          body { background:magenta; margin:0 }
+          div { display:flex }
+          input, span { width:24px; height:24px; margin:0 }
+          span { background:Canvas }
+        </style>"#,
+    );
+    for scheme in ["light", "dark"] {
+        write!(markup, "<div style='color-scheme:{scheme}'><span></span>").unwrap();
+        for accent in ["transparent", "Canvas", "rgb(255 0 0 / 50%)"] {
+            for kind in ["checkbox", "radio"] {
+                write!(
+                    markup,
+                    "<input type={kind} checked style='accent-color:{accent}'>"
+                )
+                .unwrap();
+            }
+        }
+        markup.push_str("</div>");
+    }
+    let mut vm = realtime_vm(&markup);
+    let snapshot = vm
+        .screenshot_layout_snapshot(moli_layout::PaintViewport::new(168, 48, 1.0))
+        .unwrap()
+        .unwrap();
+    let image = moli_paint::raster_snapshot(&snapshot).unwrap();
+    let pixel = |x: usize, y: usize| {
+        let start = (y * image.width as usize + x) * 4;
+        <[u8; 4]>::try_from(&image.rgba[start..start + 4]).unwrap()
+    };
+    for (y, mark) in [(0, [59, 59, 59, 255]), (24, [255; 4])] {
+        // Use the rendered CSS Canvas swatch, including for the 128/255 red blend.
+        let canvas = pixel(12, y + 12);
+        let [r, g, b, _] = canvas.map(|v| ((u16::from(v) * 127 + 127) / 255) as u8);
+        let half_red = [128 + r, g, b, 255];
+        for (x, face) in [(24, canvas), (72, canvas), (120, half_red)] {
+            assert_eq!(pixel(x + 12, y + 4), face, "checkbox at {x},{y}");
+            assert_eq!(pixel(x + 10, y + 16), mark, "checkmark at {x},{y}");
+            assert_eq!(pixel(x + 36, y + 12), face, "radio at {x},{y}");
+            assert_eq!(pixel(x + 27, y + 12), mark, "radio ring at {x},{y}");
+        }
+    }
+}
+
+#[test]
+fn native_controls_use_resolved_color_scheme_and_authored_accent() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+        body { margin: 0; display: flex; color-scheme: light dark; color: red }
+        input { margin: 0; width: 24px; height: 24px }
+        </style>
+        <input type=checkbox><input type=checkbox checked>
+        <input type=radio checked><input type=radio checked style="accent-color: lime">
+        <input type=checkbox style="color-scheme: light"><input type=checkbox checked disabled>"#,
+    );
+    let render = |vm: &mut StandaloneScriptVmHarness| {
+        let snapshot = vm
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(144, 24, 1.0))
+            .unwrap()
+            .unwrap();
+        let image = moli_paint::raster_snapshot(&snapshot).unwrap();
+        let pixel = |x, y| {
+            let index = ((y * image.width + x) * 4) as usize;
+            <[u8; 4]>::try_from(&image.rgba[index..index + 4]).unwrap()
+        };
+        [
+            pixel(12, 12),
+            pixel(36, 4),
+            pixel(60, 12),
+            pixel(84, 12),
+            pixel(75, 12), // Contrasting inner ring around the lime accent.
+            pixel(108, 12),
+            pixel(132, 4),
+        ]
+    };
+    let white = [255; 4];
+    let blue = [0, 117, 255, 255];
+    let lime = [0, 255, 0, 255];
+    let dark_surface = [59, 59, 59, 255];
+    let light = [
+        white,
+        blue,
+        blue,
+        lime,
+        dark_surface,
+        white,
+        [209, 209, 209, 255],
+    ];
+    assert_eq!(render(&mut vm), light);
+    vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
+        color_scheme: Some("dark".to_owned()),
+        ..Default::default()
+    });
+    let blue = [153, 200, 255, 255];
+    assert_eq!(
+        render(&mut vm),
+        [
+            dark_surface,
+            blue,
+            blue,
+            lime,
+            dark_surface,
+            white,
+            [117, 117, 117, 255]
+        ]
+    );
+    vm.set_emulated_media(&Default::default());
+    assert_eq!(render(&mut vm), light);
+}
+
+#[test]
 fn realtime_cssom_retained_declaration_reads_current_used_sizes() {
     let mut vm = realtime_vm(
         "<!doctype html><div id=container style='width:200px'><div id=target style='width:50%;height:10px'></div></div>",

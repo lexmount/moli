@@ -27,10 +27,11 @@ use crate::{
 
 mod listbox;
 mod retained;
-use retained::{RestyledChildren, RetainedBoxes, can_refresh_box};
 pub(crate) use retained::{
-    can_retain_root, refresh_relayout_scope, select_relayout_scope, update_layout_world,
+    BoxScope, InlineScope, can_retain_root, inline_update_scope, refresh_box_scope,
+    select_relayout_scope, update_layout_world,
 };
+use retained::{RestyledChildren, RetainedBoxes, can_refresh_box};
 
 mod image_fallback;
 
@@ -230,6 +231,9 @@ where
         let root_box = world.root();
         if root_generates_principal_box {
             world.map_source(source_root, root_box);
+            if root_semantics.is_html_element("img") {
+                world.image_box_changes.attached.push(source_root);
+            }
         }
         self.seen_sources.insert(source_root, source_root);
 
@@ -653,6 +657,11 @@ where
         previous: Option<LayoutBoxId>,
         children: &mut ChildBoxes,
     ) -> Result<(), LayoutError> {
+        // Replacing an image leaf in place (e.g. after a decode) keeps
+        // its binding. A different structural parent may need a new one.
+        if previous.is_none() && semantics.is_html_element("img") {
+            world.image_box_changes.attached.push(node);
+        }
         let kind = principal_kind(&semantics, &style);
         let policy = semantics
             .category
@@ -869,14 +878,63 @@ where
                 .boxes
                 .extend(self.build_pseudo(world, node, LayoutPseudo::Before, before)?);
         }
-        for child in self.checked_flat_children(node)? {
-            self.build_source_node(world, child, stream, children)?;
+        let nodes = self.checked_flat_children(node)?;
+        if !nodes.is_empty()
+            && let Some(slots) = self.styles.details_slots(node)
+        {
+            self.build_details_children(world, node, stream, children, nodes, slots)?;
+        } else {
+            for child in nodes {
+                self.build_source_node(world, child, stream, children)?;
+            }
         }
         if stream.listbox_children.is_none() {
             children
                 .boxes
                 .extend(self.build_pseudo(world, node, LayoutPseudo::After, after)?);
         }
+        Ok(())
+    }
+
+    fn build_details_children(
+        &mut self,
+        world: &mut LayoutWorld<S::NodeId>,
+        owner: S::NodeId,
+        stream: ChildStream<'_>,
+        children: &mut ChildBoxes,
+        mut nodes: Vec<S::NodeId>,
+        slots: crate::LayoutDetailsSlots<S::NodeId>,
+    ) -> Result<(), LayoutError> {
+        // Only the first direct summary is outside ::details-content.
+        if let Some(summary) = slots.summary
+            && let Some(index) = nodes.iter().position(|&child| child == summary)
+        {
+            self.build_source_node(world, nodes.remove(index), stream, children)?;
+        }
+        let style = slots.content.into_style();
+        match style.display() {
+            LayoutDisplay::None => return Ok(()),
+            LayoutDisplay::Contents => {
+                for child in nodes {
+                    self.build_source_node(world, child, stream, children)?;
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let id = self.allocate_pseudo_box(world, owner, LayoutPseudo::DetailsContent, &style);
+        let mut contents = ChildBoxes::default();
+        for child in nodes {
+            self.build_source_node(world, child, ChildStream::principal(id), &mut contents)?;
+        }
+        children.boxes.extend(self.attach_children(
+            world,
+            id,
+            owner,
+            &style,
+            contents.boxes,
+            false,
+        )?);
         Ok(())
     }
 
@@ -962,10 +1020,23 @@ where
             return Ok(vec![child]);
         }
 
+        let id = self.allocate_pseudo_box(world, owner, pseudo, &style);
+        let children = generated_child.into_iter().collect();
+        self.attach_children(world, id, owner, &style, children, false)
+    }
+
+    fn allocate_pseudo_box(
+        &mut self,
+        world: &mut LayoutWorld<S::NodeId>,
+        owner: S::NodeId,
+        pseudo: LayoutPseudo,
+        style: &ResolvedLayoutStyle,
+    ) -> LayoutBoxId {
         let kind = match pseudo {
             LayoutPseudo::Marker => LayoutBoxKind::PseudoMarker,
             LayoutPseudo::Before => LayoutBoxKind::PseudoBefore,
             LayoutPseudo::After => LayoutBoxKind::PseudoAfter,
+            LayoutPseudo::DetailsContent => box_kind_for_display(style.display()),
         };
         let mut layout_box = LayoutWorld::new_box(
             None,
@@ -979,16 +1050,14 @@ where
             style.clone(),
             None,
         );
-        self.collect_css_images(owner, &style);
+        self.collect_css_images(owner, style);
         if style.has_unsupported_generated_content() {
             push_diagnostic(
                 &mut layout_box.capability_diagnostics,
                 LayoutCapabilityDiagnostic::GeneratedContentUnsupported,
             );
         }
-        let id = world.allocate(layout_box);
-        let children = generated_child.into_iter().collect();
-        self.attach_children(world, id, owner, &style, children, false)
+        world.allocate(layout_box)
     }
 
     fn allocate_generated_text(
@@ -1603,11 +1672,9 @@ where
     }
 
     fn is_block_in_flow(&self, world: &LayoutWorld<S::NodeId>, id: LayoutBoxId) -> bool {
-        world.box_by_id(id).is_some_and(|layout_box| {
-            !layout_box.style.is_out_of_flow()
-                && !layout_box.kind.is_text()
-                && !layout_box.style.display().is_inline_level()
-        })
+        world
+            .box_by_id(id)
+            .is_some_and(|layout_box| layout_box.is_block_in_flow())
     }
 
     fn is_ignorable_whitespace_text(
@@ -1779,7 +1846,11 @@ fn principal_kind(
     if semantics.is_replaced() {
         return LayoutBoxKind::Replaced;
     }
-    match style.display() {
+    box_kind_for_display(style.display())
+}
+
+fn box_kind_for_display(display: LayoutDisplay) -> LayoutBoxKind {
+    match display {
         LayoutDisplay::None | LayoutDisplay::Contents | LayoutDisplay::Block => {
             LayoutBoxKind::PrincipalBlock
         }

@@ -49,6 +49,7 @@ impl PageVm {
         &mut self,
         viewport_surface: Option<crate::protocol_types::ViewportSurface>,
     ) -> anyhow::Result<()> {
+        let viewport_surface = self.viewport_frames.resolve_surface(viewport_surface);
         self.apply_document_setting(DocumentSetting::ViewportSurface(viewport_surface))
     }
 

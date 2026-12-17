@@ -11,6 +11,7 @@ mod icons;
 mod palette;
 mod surface;
 mod text_input;
+mod touch;
 mod viewport_edit_sequence;
 
 use std::{future, rc::Rc};

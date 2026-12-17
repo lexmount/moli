@@ -8,7 +8,7 @@ edition = "2024"
 anyhow = "1"
 hickory-proto = "0.26.4"
 crossbeam-channel = "0.5.15"
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 
 [lints]
 workspace = true

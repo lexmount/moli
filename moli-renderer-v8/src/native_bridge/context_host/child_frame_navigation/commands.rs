@@ -6,6 +6,14 @@ use crate::document_runtime::DomHandle;
 use url::Url;
 
 impl PageScriptHost {
+    fn child_navigation_target_url(&self, handle: DomHandle, resolved_url: &str) -> Option<Url> {
+        self.child_browsing_contexts.get(&handle)?;
+        let url = Url::parse(resolved_url).ok()?;
+        // Queuing a replacement aborts the active parser and updates pending
+        // history. A URL we cannot load must leave both untouched.
+        self.child_navigation_url_is_handled(&url).then_some(url)
+    }
+
     pub(crate) fn navigate_child_browsing_context_to_url(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -42,10 +50,7 @@ impl PageScriptHost {
         browser_initiated: bool,
     ) -> bool {
         let download_policy = self.capture_child_navigation_download_policy(scope, handle);
-        if !self.child_browsing_contexts.contains_key(&handle) {
-            return false;
-        }
-        let Some(url) = Url::parse(resolved_url).ok() else {
+        let Some(url) = self.child_navigation_target_url(handle, resolved_url) else {
             return false;
         };
         if url.scheme() == "file" {
@@ -123,10 +128,7 @@ impl PageScriptHost {
         replace_current: bool,
     ) -> bool {
         let download_policy = self.capture_child_navigation_download_policy(scope, handle);
-        if !self.child_browsing_contexts.contains_key(&handle) {
-            return false;
-        }
-        let Some(url) = Url::parse(resolved_url).ok() else {
+        let Some(url) = self.child_navigation_target_url(handle, resolved_url) else {
             return false;
         };
         self.reject_replaced_service_worker_child_client_navigation(
@@ -147,10 +149,7 @@ impl PageScriptHost {
         resolved_url: &str,
     ) -> bool {
         let download_policy = self.capture_child_navigation_download_policy(scope, handle);
-        if !self.child_browsing_contexts.contains_key(&handle) {
-            return false;
-        }
-        let Some(url) = Url::parse(resolved_url).ok() else {
+        let Some(url) = self.child_navigation_target_url(handle, resolved_url) else {
             return false;
         };
         let queued = self.queue_child_browsing_context_navigation_to_url(handle, &url);
@@ -184,10 +183,7 @@ impl PageScriptHost {
         entry_seed: NavigationHistoryEntrySeed,
     ) -> bool {
         let download_policy = self.capture_child_navigation_download_policy(scope, handle);
-        if !self.child_browsing_contexts.contains_key(&handle) {
-            return false;
-        }
-        let Some(url) = Url::parse(resolved_url).ok() else {
+        let Some(url) = self.child_navigation_target_url(handle, resolved_url) else {
             return false;
         };
         if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
@@ -233,10 +229,7 @@ impl PageScriptHost {
         resolved_url: &str,
     ) -> bool {
         let download_policy = self.capture_child_navigation_download_policy(scope, handle);
-        if !self.child_browsing_contexts.contains_key(&handle) {
-            return false;
-        }
-        let Some(url) = Url::parse(resolved_url).ok() else {
+        let Some(url) = self.child_navigation_target_url(handle, resolved_url) else {
             return false;
         };
         if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {

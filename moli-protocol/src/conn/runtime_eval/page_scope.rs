@@ -40,6 +40,10 @@ impl RuntimePageScope {
         self.route.target_id.as_deref()
     }
 
+    pub(crate) fn browser_context_id(&self) -> &str {
+        self.page.page_owner().browser_context_id()
+    }
+
     pub(crate) fn host_scope(&self) -> ProtocolPageHostScope {
         self.route.host.clone()
     }

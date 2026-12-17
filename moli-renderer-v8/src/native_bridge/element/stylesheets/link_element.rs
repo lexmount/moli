@@ -17,7 +17,7 @@ pub(in crate::native_bridge) fn link_disabled_getter_function<'s>(
             scope,
             (unsafe { &*runtime_ptr })
                 .dom_host()
-                .has_attribute_ns(handle, None, "disabled"),
+                .has_attribute(handle, "disabled"),
         )
         .into(),
     );

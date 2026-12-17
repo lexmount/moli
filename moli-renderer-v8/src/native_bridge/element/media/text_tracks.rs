@@ -576,6 +576,8 @@ fn ensure_track_element_text_track<'s>(
         .unwrap_or_else(|| "subtitles".to_owned());
     let label = element_attribute(runtime, handle, "label").unwrap_or_default();
     let language = element_attribute(runtime, handle, "srclang").unwrap_or_default();
+    let context = crate::native_bridge::node_relevant_context(scope, wrapper)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
     let track = make_text_track(
         scope,
         &kind,
@@ -616,6 +618,8 @@ fn media_text_track_list<'s>(
     {
         return Some(list);
     }
+    let context = crate::native_bridge::node_relevant_context(scope, media)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
     let list = make_text_track_list(scope)?;
     set_private_value(scope, media, TEXT_TRACKS_CACHE_SLOT, list.into());
     Some(list)
@@ -644,6 +648,10 @@ pub(in crate::native_bridge) fn media_add_text_track_callback<'s>(
     }
     let label = optional_callback_string(scope, &args, 1);
     let language = optional_callback_string(scope, &args, 2);
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let Some(track) = make_text_track(
         scope,
         &kind,
@@ -658,8 +666,13 @@ pub(in crate::native_bridge) fn media_add_text_track_callback<'s>(
     };
     let media = args.this();
     let manual = manual_text_track_array(scope, media);
-    let index = manual.length();
-    let _ = manual.set_index(scope, index, track.into());
+    // Adding a manual track must not invoke an inherited numeric setter.
+    let Some(index) = crate::util::v8_string(scope, &manual.length().to_string()) else {
+        return;
+    };
+    if manual.create_data_property(scope, index.into(), track.into()) != Some(true) {
+        return;
+    }
     if let Some(list) = get_private_value(scope, media, TEXT_TRACKS_CACHE_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {

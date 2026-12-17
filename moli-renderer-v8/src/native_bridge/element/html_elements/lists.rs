@@ -122,7 +122,7 @@ pub(in crate::native_bridge::element) fn ol_type_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "type")
+        .get_attribute(handle, "type")
         .unwrap_or_default();
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
@@ -268,7 +268,7 @@ fn boolean_attribute_getter<'s>(
     rv.set_bool(
         (unsafe { &*runtime_ptr })
             .dom_host()
-            .has_attribute_ns(handle, None, attribute),
+            .has_attribute(handle, attribute),
     );
 }
 

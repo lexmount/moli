@@ -28,8 +28,15 @@ impl RenderingEventPhase {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum RenderingEvent {
-    DocumentScroll { end: bool },
-    ElementScroll { element: DomHandle, end: bool },
+    #[cfg(feature = "molio")]
+    VisualViewportScroll,
+    DocumentScroll {
+        end: bool,
+    },
+    ElementScroll {
+        element: DomHandle,
+        end: bool,
+    },
     PostParseAutofocus,
     AnimationStartScan(EventTargetHandle),
     FullscreenError(DomHandle),
@@ -38,6 +45,8 @@ pub(super) enum RenderingEvent {
 impl RenderingEvent {
     fn phase(self) -> RenderingEventPhase {
         match self {
+            #[cfg(feature = "molio")]
+            Self::VisualViewportScroll => RenderingEventPhase::Scroll,
             Self::DocumentScroll { .. } | Self::ElementScroll { .. } => RenderingEventPhase::Scroll,
             Self::PostParseAutofocus => RenderingEventPhase::Autofocus,
             Self::AnimationStartScan(_) => RenderingEventPhase::Animation,
@@ -197,6 +206,13 @@ impl PageScriptHost {
         let document = resolved.document_handle;
         let scroll_name = |end| if end { "scrollend" } else { "scroll" };
         let dispatched = match event.payload {
+            #[cfg(feature = "molio")]
+            RenderingEvent::VisualViewportScroll => {
+                let window = resolved.context.global(scope);
+                crate::context_bootstrap::dispatch_window_visual_viewport_event(
+                    scope, window, "scroll",
+                )
+            }
             RenderingEvent::DocumentScroll { end } => {
                 crate::window_host::dispatch_document_event_for_handle(
                     scope,

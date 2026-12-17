@@ -1,4 +1,6 @@
-use super::super::detached_objects::DetachedNamespaceAttributeRecordDeclaration;
+use super::super::detached_objects::{
+    DetachedNamespaceAttributeRecordDeclaration, detached_native_element_runtime_and_handle,
+};
 use super::*;
 use crate::custom_elements;
 use crate::util::context_host_ptr_from_global_bridge;
@@ -35,11 +37,13 @@ pub(in crate::native_bridge) fn bridge_detached_get_attribute_callback<'a>(
         return;
     };
     let normalized = detached_attribute_name(scope, element, &name);
-    if let Some(has_attribute) = read_detached_native_has_attribute(scope, element, &normalized) {
-        if has_attribute
-            && let Some(value) = read_detached_native_attribute(scope, element, &normalized)
+    if let Some((runtime_ptr, handle)) = detached_native_element_runtime_and_handle(scope, element)
+    {
+        if let Some(value) = unsafe { &*runtime_ptr }
+            .dom_host()
+            .attribute_by_qualified_name(handle, &normalized)
         {
-            set_string_return_value(scope, &mut rv, &value);
+            set_string_return_value(scope, &mut rv, value);
         } else {
             rv.set_null();
         }
@@ -122,6 +126,19 @@ pub(in crate::native_bridge) fn bridge_detached_get_attribute_names_callback<'a>
     }
 }
 
+fn has_detached_qualified_attribute<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    element: v8::Local<'s, v8::Object>,
+    name: &str,
+) -> Option<bool> {
+    let (runtime_ptr, handle) = detached_native_element_runtime_and_handle(scope, element)?;
+    Some(
+        unsafe { &*runtime_ptr }
+            .dom_host()
+            .has_attribute_by_qualified_name(handle, name),
+    )
+}
+
 pub(in crate::native_bridge) fn bridge_detached_has_attribute_callback<'a>(
     scope: &mut v8::PinScope<'a, '_>,
     args: v8::FunctionCallbackArguments<'a>,
@@ -136,7 +153,7 @@ pub(in crate::native_bridge) fn bridge_detached_has_attribute_callback<'a>(
         return;
     };
     let normalized = detached_attribute_name(scope, element, &name);
-    if let Some(has_attribute) = read_detached_native_has_attribute(scope, element, &normalized) {
+    if let Some(has_attribute) = has_detached_qualified_attribute(scope, element, &normalized) {
         rv.set(v8::Boolean::new(scope, has_attribute).into());
         return;
     }
@@ -231,7 +248,7 @@ pub(in crate::native_bridge) fn bridge_detached_set_attribute_callback<'a>(
     };
     with_detached_surface_attribute_reaction_scope(scope, args.this(), element, |scope| {
         if let Some(has_native_attribute) =
-            read_detached_native_has_attribute(scope, element, &normalized)
+            has_detached_qualified_attribute(scope, element, &normalized)
         {
             if has_native_attribute {
                 clear_matching_namespace_attr_cache_by_name(scope, element, &normalized);
@@ -390,7 +407,7 @@ pub(in crate::native_bridge) fn bridge_detached_remove_attribute_callback<'a>(
     let normalized = detached_attribute_name(scope, element, &name);
     with_detached_surface_attribute_reaction_scope(scope, args.this(), element, |scope| {
         if let Some(has_native_attribute) =
-            read_detached_native_has_attribute(scope, element, &normalized)
+            has_detached_qualified_attribute(scope, element, &normalized)
         {
             if has_native_attribute {
                 let removed = sync_detached_surface_remove_attribute(
@@ -512,8 +529,8 @@ fn sync_detached_surface_set_attribute<'s>(
     let (runtime_ptr, handle) = detached_surface_runtime_and_handle(scope, bridge, element)?;
     let old_value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute(handle, name);
-    let clears_iframe_context = old_value.as_deref() != Some(value)
+        .attribute_by_qualified_name(handle, name);
+    let clears_iframe_context = old_value != Some(value)
         && detached_iframe_navigation_attribute_changed(runtime_ptr, handle, name);
     if clears_iframe_context {
         clear_detached_iframe_cached_context(scope, element);
@@ -561,7 +578,7 @@ fn sync_detached_surface_remove_attribute<'s>(
     let (runtime_ptr, handle) = detached_surface_runtime_and_handle(scope, bridge, element)?;
     let old_value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute(handle, name);
+        .attribute_by_qualified_name(handle, name);
     let had_attribute = old_value.is_some();
     let clears_iframe_context =
         had_attribute && detached_iframe_navigation_attribute_changed(runtime_ptr, handle, name);

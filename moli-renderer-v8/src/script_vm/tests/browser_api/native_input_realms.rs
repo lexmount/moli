@@ -374,6 +374,34 @@ fn native_mouse_boundary_and_wheel_events_use_target_document_intrinsics() {
 }
 
 #[test]
+fn contextmenu_does_not_follow_a_right_press_into_another_document() {
+    let mut vm = new_storage_html_test_vm("https://context-menu-target.test/");
+    vm.eval(
+        r#"
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;left:100px;top:0;width:150px;height:80px;border:0';
+        document.body.appendChild(frame);
+        window.events = [];
+        for (const [doc, name] of [[document, 'parent'], [frame.contentDocument, 'child']]) {
+            for (const type of ['mousedown', 'mouseup', 'contextmenu']) {
+                doc.addEventListener(type, () => events.push(name + ' ' + type));
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    publish_layout_for_test(&mut vm);
+    vm.dispatch_mouse_event_at_point(20.0, 20.0, "mousedown", 2, Some(2), 0.0, 0.0)
+        .unwrap();
+    vm.dispatch_mouse_event_at_point(120.0, 20.0, "mouseup", 2, Some(0), 0.0, 0.0)
+        .unwrap();
+    assert_eq!(
+        vm.eval("events.join(',')").unwrap(),
+        "parent mousedown,child mouseup"
+    );
+}
+
+#[test]
 fn native_mouse_release_followups_use_target_document_intrinsics() {
     for poison in ["ordinary", "deleted", "replaced", "getter"] {
         for (button, buttons, followup, click_count) in [
@@ -448,6 +476,45 @@ fn native_mouse_release_followups_use_target_document_intrinsics() {
             );
             assert_eq!(vm.eval("releaseConstructorReads").unwrap(), "0");
         }
+    }
+}
+
+#[test]
+fn mouse_which_tracks_the_held_button_during_editor_drags() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-which.test/",
+        "<!doctype html><div style='position:fixed;inset:0'></div>",
+    );
+    vm.eval(
+        r#"
+          const events = [];
+          for (const type of ['mousedown', 'mousemove', 'mouseup']) {
+            document.addEventListener(type, e => {
+              events.push([type, e.button, e.buttons, e.which].join('/'));
+            }, true);
+          }
+        "#,
+    )
+    .unwrap();
+
+    // molio reports no changed button on moves. Editors such as Ace end the
+    // drag as soon as a captured mousemove reports which == 0.
+    for (button, mask, which) in [(0, 1, 1), (1, 4, 2), (2, 2, 3)] {
+        for (x, event, changed, held) in [
+            (10.0, "mousemove", -1, 0),
+            (10.0, "mousedown", button, mask),
+            (30.0, "mousemove", -1, mask),
+            (50.0, "mouseup", button, 0),
+        ] {
+            vm.dispatch_mouse_event_at_point(x, 20.0, event, changed, Some(held), 0.0, 0.0)
+                .unwrap();
+        }
+        assert_eq!(
+            vm.eval("events.splice(0).join(',')").unwrap(),
+            format!(
+                "mousemove/0/0/0,mousedown/{button}/{mask}/{which},mousemove/0/{mask}/{which},mouseup/{button}/0/{which}"
+            )
+        );
     }
 }
 

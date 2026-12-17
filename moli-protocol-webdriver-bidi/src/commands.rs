@@ -1,4 +1,3 @@
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use moli_protocol::automation::{
     AutomationCommand, DevToolsActivateTargetCommand, DevToolsAddNetworkDataCollectorCommand,
     DevToolsAddNetworkInterceptCommand, DevToolsAddPreloadScriptCommand,
@@ -1192,7 +1191,7 @@ fn required_network_bytes(value: &Value, field: &str) -> Result<Vec<u8>, BidiErr
     let raw = required_object_string(value, "value")?;
     match type_name {
         "string" => Ok(raw.as_bytes().to_vec()),
-        "base64" => BASE64_STANDARD.decode(raw).map_err(|_| {
+        "base64" => moli_base64::decode(raw).map_err(|_| {
             BidiError::new(
                 BidiErrorCode::InvalidArgument,
                 format!("{field} base64 value is invalid"),
@@ -3106,7 +3105,7 @@ pub(crate) fn required_network_bytes_value(
     match type_name {
         "string" => Ok(raw.to_owned()),
         "base64" => {
-            let bytes = BASE64_STANDARD.decode(raw).map_err(|_| {
+            let bytes = moli_base64::decode(raw).map_err(|_| {
                 BidiError::new(
                     BidiErrorCode::InvalidArgument,
                     format!("{field} base64 value is invalid"),

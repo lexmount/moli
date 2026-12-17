@@ -106,8 +106,10 @@ pub(super) fn html_referrer_policy_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    let value =
-        element_attribute(unsafe { &*runtime_ptr }, handle, "referrerpolicy").unwrap_or_default();
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute(handle, "referrerpolicy")
+        .unwrap_or_default();
     let Some(value) = v8_string(scope, canonical_referrer_policy_value(&value)) else {
         rv.set_null();
         return;
@@ -130,7 +132,10 @@ fn html_cross_origin_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    match element_attribute(unsafe { &*runtime_ptr }, handle, "crossorigin") {
+    match unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute(handle, "crossorigin")
+    {
         Some(value) => {
             let Some(value) = v8_string(scope, canonical_cross_origin_value(&value)) else {
                 rv.set_null();
@@ -193,7 +198,7 @@ fn html_loading_getter_function<'s>(
     }
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "loading")
+        .get_attribute(handle, "loading")
         .unwrap_or_default();
     let Some(value) = v8_string(scope, canonical_loading_value(&value)) else {
         rv.set_null();
@@ -215,7 +220,7 @@ fn image_loading_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "loading")
+        .get_attribute(handle, "loading")
         .unwrap_or_else(|| "eager".to_owned());
     let Some(value) = v8_string(scope, &value) else {
         rv.set_empty_string();
@@ -1261,7 +1266,7 @@ fn iframe_srcdoc_getter_function<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute_ns(handle, None, "srcdoc")
+        .get_attribute(handle, "srcdoc")
         .unwrap_or_default();
     match v8_string(scope, &value) {
         Some(value) => rv.set(value.into()),
@@ -2337,7 +2342,10 @@ fn svg_style_dom_string_getter_function<'s>(
     else {
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, attribute).unwrap_or_default();
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute(handle, attribute)
+        .unwrap_or_default();
     set_element_string_return_value(scope, &mut rv, &value);
 }
 
@@ -2588,6 +2596,7 @@ pub(super) fn install_html_rel_template_bindings<'s>(
     interface: ElementReflectionInterface,
 ) {
     let getter = v8::FunctionTemplate::builder(html_rel_getter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .length(0)
         .build(scope);
     getter.set_class_name(v8str(scope, "get rel"));
@@ -2595,6 +2604,7 @@ pub(super) fn install_html_rel_template_bindings<'s>(
         .to_v8_template_value(scope)
         .expect("Element reflection interface must convert to V8 template data");
     let setter = v8::FunctionTemplate::builder(html_rel_setter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .data(setter_data)
         .length(1)
         .build(scope);
@@ -2607,6 +2617,7 @@ pub(super) fn install_html_rel_template_bindings<'s>(
     );
 
     let getter = v8::FunctionTemplate::builder(html_rel_list_getter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .length(0)
         .build(scope);
     getter.set_class_name(v8str(scope, "get relList"));
@@ -2614,6 +2625,7 @@ pub(super) fn install_html_rel_template_bindings<'s>(
         .to_v8_template_value(scope)
         .expect("Element reflection interface must convert to V8 template data");
     let setter = v8::FunctionTemplate::builder(html_rel_list_setter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .data(setter_data)
         .length(1)
         .build(scope);
@@ -2632,6 +2644,7 @@ pub(super) fn install_html_name_template_binding<'s>(
     interface: ElementReflectionInterface,
 ) {
     let getter = v8::FunctionTemplate::builder(html_name_getter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .length(0)
         .build(scope);
     getter.set_class_name(v8str(scope, "get name"));
@@ -2639,6 +2652,7 @@ pub(super) fn install_html_name_template_binding<'s>(
         .to_v8_template_value(scope)
         .expect("Element reflection interface must convert to V8 template data");
     let setter = v8::FunctionTemplate::builder(html_name_setter_function)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
         .data(setter_data)
         .length(1)
         .build(scope);
@@ -2669,6 +2683,53 @@ pub(super) const HTML_NAME_REFLECTION_INTERFACES: &[ElementReflectionInterface] 
     ElementReflectionInterface::HtmlSelectElement,
     ElementReflectionInterface::HtmlTextAreaElement,
 ];
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
+pub(super) struct SvgAElementPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "download",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::SvgAnchorDownload
+    )]
+    download: (),
+    #[webapi(
+        accessor_property = "rel",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::SvgAnchorRel
+    )]
+    rel: (),
+    #[webapi(
+        accessor_property = "hreflang",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::SvgAnchorHreflang
+    )]
+    hreflang: (),
+    #[webapi(
+        accessor_property = "type",
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::SvgAnchorType
+    )]
+    r#type: (),
+    #[webapi(
+        accessor_property = "referrerPolicy",
+        getter = html_referrer_policy_getter_function,
+        setter = dom_string_reflection_setter_function,
+        setter_data = DomStringReflection::SvgAnchorReferrerPolicy
+    )]
+    referrer_policy: (),
+    #[webapi(
+        accessor_property,
+        getter = html_ping_getter_function,
+        setter = html_ping_setter_function,
+        setter_data = UsvStringReflection::SvgAnchorPing
+    )]
+    ping: (),
+}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGMarkerElement, enumerable)]

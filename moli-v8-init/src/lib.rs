@@ -24,10 +24,14 @@ pub fn ensure_v8_initialized_with_flags(
         if let Some(flags) = flags {
             v8::V8::set_flags_from_string(flags);
         }
-        // OHOS shell processes and iPhoneOS devices run Wasm through DrumBrake.
+        // OHOS shell processes and arm64 iOS targets run Wasm through DrumBrake.
         #[cfg(any(
             target_env = "ohos",
-            all(target_os = "ios", target_arch = "aarch64", target_abi = "")
+            all(
+                target_os = "ios",
+                target_arch = "aarch64",
+                any(target_abi = "", target_abi = "sim")
+            )
         ))]
         v8::V8::set_flags_from_string("--jitless --wasm-jitless");
         let platform = create_platform();

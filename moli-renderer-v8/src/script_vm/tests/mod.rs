@@ -30,6 +30,8 @@ mod native_drag_pointer_suppression;
 #[cfg(feature = "devtools")]
 mod native_drag_source_events;
 mod picture_in_picture_interfaces;
+#[cfg(feature = "devtools")]
+mod stationary_pointer;
 mod touch_native_receivers;
 #[cfg(feature = "devtools")]
 mod touch_snapshot;
@@ -2459,12 +2461,14 @@ mod video_codecs_shell;
 
 mod idb_database_native_receivers;
 
+mod internal_state_visibility;
 mod video_color_space;
 mod wave_shaper_interfaces;
 mod web_lock_interface_exposure_interfaces;
 mod webgl_interfaces;
 mod webidl_collections;
 mod webidl_fetch;
+mod webidl_function_shape;
 
 mod idb_object_store_native_receivers;
 

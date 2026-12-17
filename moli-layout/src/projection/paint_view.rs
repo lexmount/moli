@@ -3,8 +3,7 @@ use std::{borrow::Cow, fmt::Debug, hash::Hash, ops::Range};
 use crate::{
     FrozenLayoutBox, FrozenLayoutTree, InlineSvgImageLookup, LayoutBoxGeometry, LayoutBoxId,
     LayoutClipChainId, LayoutClipNode, LayoutFragment, LayoutFragmentId, LayoutImageResource,
-    LayoutReplacedKind, LayoutScrollExtent, LayoutViewport, LayoutWorld, PaintDiagnostic,
-    SvgLayoutLookup,
+    LayoutReplacedKind, LayoutViewport, LayoutWorld, PaintDiagnostic, SvgLayoutLookup,
     layout_tree::{LayoutScrollbarControls, PublishedSvgLayouts},
     source::{CssImageLookup, LiveReplacedImageLookup},
     stacking::PaintOrderEvent,
@@ -28,18 +27,9 @@ pub(crate) struct PaintMetadata {
     pub(crate) events: Vec<PaintOrderEvent>,
 }
 
-enum PaintGeometry<'a, N> {
-    LayoutPass {
-        boxes: &'a [LayoutBoxGeometry],
-        scroll_extents: &'a [LayoutScrollExtent],
-        scrollbar_controls: &'a [LayoutScrollbarControls],
-        transforms: &'a [ResolvedLayoutTransform],
-    },
-    Published {
-        boxes: &'a [FrozenLayoutBox<N>],
-        scrollbar_controls: &'a [LayoutScrollbarControls],
-        scroll: &'a ScrollProjection<N>,
-    },
+enum PaintTransforms<'a, N> {
+    LayoutPass(&'a [ResolvedLayoutTransform]),
+    Published(&'a ScrollProjection<N>),
 }
 
 pub(super) struct InlineSvgPaint<'a, N: Copy + Debug + Eq + Hash> {
@@ -64,7 +54,9 @@ where
     pub(crate) css_images: &'a CssImageLookup<'a>,
     live_replaced_images: &'a LiveReplacedImageLookup<'a, N>,
     inline_svg: Option<InlineSvgPaint<'a, N>>,
-    geometry: PaintGeometry<'a, N>,
+    boxes: &'a [FrozenLayoutBox<N>],
+    scrollbar_controls: &'a [LayoutScrollbarControls],
+    transforms: PaintTransforms<'a, N>,
 }
 
 impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
@@ -85,12 +77,9 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
             css_images,
             live_replaced_images,
             inline_svg,
-            geometry: PaintGeometry::LayoutPass {
-                boxes: &pass.boxes,
-                scroll_extents: &pass.scroll_extents,
-                scrollbar_controls: &pass.scrollbar_controls,
-                transforms: &pass.resolved_transforms,
-            },
+            boxes: &pass.boxes,
+            scrollbar_controls: &pass.scrollbar_controls,
+            transforms: PaintTransforms::LayoutPass(&pass.resolved_transforms),
         }
     }
 
@@ -115,11 +104,9 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
             css_images,
             live_replaced_images,
             inline_svg: Some(inline_svg),
-            geometry: PaintGeometry::Published {
-                boxes: &tree.boxes,
-                scrollbar_controls: &tree.scrollbar_controls,
-                scroll,
-            },
+            boxes: &tree.boxes,
+            scrollbar_controls: &tree.scrollbar_controls,
+            transforms: PaintTransforms::Published(scroll),
         }
     }
 
@@ -148,11 +135,14 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
                         if layout.input.is_none() {
                             layout.input = svg
                                 .frozen
-                                .and_then(|frozen| match &self.geometry {
-                                    PaintGeometry::LayoutPass { .. } => frozen.result(source),
-                                    PaintGeometry::Published { boxes, .. } => {
+                                .and_then(|frozen| match self.transforms {
+                                    PaintTransforms::LayoutPass(_) => frozen.result(source),
+                                    PaintTransforms::Published(_) => {
                                         let owner = self.world.output_id(id);
-                                        frozen.at(boxes[owner.index()].svg_layout?).result.as_ref()
+                                        frozen
+                                            .at(self.boxes[owner.index()].svg_layout?)
+                                            .result
+                                            .as_ref()
                                     }
                                 })
                                 .cloned();
@@ -182,26 +172,12 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
     }
 
     pub(crate) fn geometry(&self, index: usize) -> &LayoutBoxGeometry {
-        match self.geometry {
-            PaintGeometry::LayoutPass { boxes, .. } => &boxes[index],
-            PaintGeometry::Published { boxes, .. } => &boxes[index].geometry,
-        }
+        &self.boxes[index].geometry
     }
 
     pub(crate) fn scrollbar_controls(&self, index: usize) -> Option<&LayoutScrollbarControls> {
-        let (extent, controls) = match self.geometry {
-            PaintGeometry::LayoutPass {
-                scroll_extents,
-                scrollbar_controls,
-                ..
-            } => (&scroll_extents[index], scrollbar_controls),
-            PaintGeometry::Published {
-                boxes,
-                scrollbar_controls,
-                ..
-            } => (&boxes[index].scroll_extent, scrollbar_controls),
-        };
-        controls.get(extent.scrollbar_controls_index()?)
+        self.scrollbar_controls
+            .get(self.boxes[index].scroll_extent.scrollbar_controls_index()?)
     }
 
     pub(crate) fn inline_fragments(&self, id: LayoutBoxId) -> &[LayoutFragment] {
@@ -211,13 +187,10 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
     }
 
     pub(crate) fn resolved_transform_has_unsupported_3d(&self, id: LayoutBoxId) -> bool {
-        match self.geometry {
-            PaintGeometry::LayoutPass { transforms, .. } => {
-                transforms[self.world.boxes.index_of(id)]
-            }
-            PaintGeometry::Published { scroll, .. } => {
-                scroll.resolved_transform(self.world.boxes.index_of(id))
-            }
+        let index = self.world.boxes.index_of(id);
+        match self.transforms {
+            PaintTransforms::LayoutPass(transforms) => transforms[index],
+            PaintTransforms::Published(scroll) => scroll.resolved_transform(index),
         }
         .has_unsupported_3d
     }

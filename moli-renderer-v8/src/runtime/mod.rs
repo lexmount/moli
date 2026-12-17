@@ -453,11 +453,14 @@ pub(crate) use self::page_surface::{
 };
 #[cfg(feature = "molio")]
 pub use self::page_viewport::{
-    RendererPageNavigationState, RendererViewportCursor, RendererViewportCursorKind,
-    RendererViewportEdit, RendererViewportEditAction, RendererViewportEditReply,
-    RendererViewportEditor, RendererViewportFrame, RendererViewportNavigation,
-    RendererViewportPointerInput, RendererViewportState, RendererViewportSubscription,
-    RendererViewportWheelInput, RendererViewportWheelPhase,
+    RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
+    RendererViewportClipboardReply, RendererViewportClipboardResult,
+    RendererViewportClipboardSource, RendererViewportContextMenu, RendererViewportCopyTarget,
+    RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
+    RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
+    RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
+    RendererViewportPinch, RendererViewportPointerInput, RendererViewportState,
+    RendererViewportSubscription, RendererViewportWheelInput, RendererViewportWheelPhase,
 };
 pub(crate) use self::page_vm::PageVm;
 use self::page_vm::PageVmDropTracker;

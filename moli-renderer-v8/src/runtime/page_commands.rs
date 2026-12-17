@@ -369,25 +369,33 @@ impl PageVm {
                 .dispatch_viewport_wheel(input)
                 .map(|()| RendererPageReply::Unit),
             #[cfg(feature = "molio")]
-            RendererPageCommand::SetViewportPointerPosition { viewport_revision, position } => {
-                self.set_viewport_pointer_position(viewport_revision, position);
-                Ok(RendererPageReply::Unit)
-            }
+            RendererPageCommand::DispatchViewportPinch { document, viewport_revision, pinch } => self
+                .dispatch_viewport_pinch(document, viewport_revision, pinch)
+                .map(|()| RendererPageReply::Unit),
+            #[cfg(feature = "molio")]
+            RendererPageCommand::SetViewportPointerPosition { viewport_revision, position } => self
+                .set_viewport_pointer_position(viewport_revision, position)
+                .map(|()| RendererPageReply::Unit),
             #[cfg(feature = "molio")]
             RendererPageCommand::NavigateViewport(target) => self
                 .vm_mut()
                 .navigate_top_level_from_browser(target)
                 .map(RendererPageReply::ViewportNavigation),
             #[cfg(feature = "molio")]
+            RendererPageCommand::OpenViewportResource { url, initiator } => self
+                .vm_mut()
+                .open_viewport_resource(url, initiator)
+                .map(RendererPageReply::ViewportNavigation),
+            #[cfg(feature = "molio")]
             RendererPageCommand::ReadViewportEditor => Ok(RendererPageReply::ViewportEditor(self.read_viewport_state())),
             #[cfg(feature = "molio")]
             RendererPageCommand::ReadViewportSelection(document) => self
-                .read_viewport_selection(document, false)
+                .read_viewport_selection(document)
                 .map(RendererPageReply::OptionalString),
             #[cfg(feature = "molio")]
-            RendererPageCommand::CopyViewportSelection(document) => self
-                .read_viewport_selection(document, true)
-                .map(RendererPageReply::OptionalString),
+            RendererPageCommand::DispatchViewportClipboard(input) => self
+                .dispatch_viewport_clipboard(input)
+                .map(|reply| RendererPageReply::ViewportClipboard(Box::new(reply))),
             #[cfg(feature = "molio")]
             RendererPageCommand::ApplyViewportEdit(edit) => self.apply_viewport_edit(edit).map(RendererPageReply::ViewportEdit),
             #[cfg(feature = "molio")]
@@ -451,6 +459,7 @@ fn renderer_page_command_action_barrier(
         #[cfg(feature = "molio")]
         RendererPageCommand::WakeViewportFrames
         | RendererPageCommand::DispatchViewportWheel(_)
+        | RendererPageCommand::DispatchViewportPinch { .. }
         | RendererPageCommand::SetViewportPointerPosition { .. } => None,
         _ => Some(moli_action_window::ActionBarrier::Explicit),
     }

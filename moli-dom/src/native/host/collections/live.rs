@@ -77,7 +77,7 @@ impl DomHost {
                         .and_then(Node::as_element)
                         .is_some_and(|element| {
                             (element.is_html_element("a") || element.is_html_element("area"))
-                                && element.has_attribute_ns("", "href")
+                                && element.has_attribute("href")
                         })
                 })
             }
@@ -86,7 +86,7 @@ impl DomHost {
                     self.node(handle)
                         .and_then(Node::as_element)
                         .is_some_and(|element| {
-                            element.is_html_element("a") && element.has_attribute_ns("", "name")
+                            element.is_html_element("a") && element.has_attribute("name")
                         })
                 })
             }

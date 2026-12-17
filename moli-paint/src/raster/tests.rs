@@ -664,7 +664,7 @@ fn spaced_image_tiles_share_the_fractional_device_grid() {
     }
 }
 
-fn native_svg_scene(
+pub(super) fn native_svg_scene(
     source: &[u8],
     width: f32,
     height: f32,
@@ -722,6 +722,265 @@ fn repeated_device_aligned_svg_images_keep_the_same_pixels() {
     let actual = render(true);
     let expected = render(false);
     assert!(actual.rgba == expected.rgba);
+}
+
+#[test]
+fn svg_pattern_repeats_a_single_clipped_period_with_transparent_spacing() {
+    use anyrender::{Paint, recording::RenderCommand};
+    use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
+
+    let svg = native_svg_scene(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+            <rect width="2" height="4" fill="red"/><rect x="2" width="2" height="2" fill="blue"/>
+            <circle cx="3" cy="3" r="0.875" fill="lime" fill-opacity="0.5"/>
+        </svg>"##,
+        4.0,
+        4.0,
+    );
+    let full = PaintRect::new(0.0, 0.0, 4.0, 4.0);
+    let aligned = PaintTileAxis::new(-1.0, 4.0, 4.0, 5);
+    let shift = PaintTransform2D::translation(0.5, 0.0);
+    let identity = PaintTransform2D::IDENTITY;
+    let gaps = PaintTileAxis::new(-1.0, 4.0, 5.0, 4);
+    let partial_gap = PaintTileAxis::new(-1.0, 4.0, 20.0, 2);
+    let uneven = PaintTileAxis::new(-1.0, 3.5, 3.5, 5);
+    let varying_gap = PaintTileAxis::new(-1.0, 4.0, 5.5, 4);
+    let slice = PaintRect::new(1.0, 0.0, 2.0, 4.0);
+    for (dpr, x, source_rect, transform, repeat) in [
+        (1.0, aligned, full, identity, true),
+        (2.0, aligned, full, shift, true),
+        (1.0, aligned, full, shift, false),
+        (1.0, uneven, full, identity, false),
+        (1.0, varying_gap, full, identity, false),
+        (1.0, gaps, full, identity, true),
+        (1.0, partial_gap, full, identity, true),
+        (1.0, aligned, slice, identity, true),
+        (2.0, gaps, slice, shift, true),
+    ] {
+        let mut snapshot = snapshot(18, 12, dpr);
+        let id = snapshot.add_svg_image(svg.clone());
+        snapshot.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+            source: PaintTileSource::Svg(id, LayoutSize::new(4.0, 4.0)),
+            source_rect,
+            grid: PaintTileGrid {
+                x,
+                y: PaintTileAxis::new(-2.0, 4.0, 4.0, 3),
+                coverage: PaintRect::new(1.0, 1.0, 15.0, 10.0),
+                snap_tiles: true,
+            },
+            transform,
+        })));
+        let (layout, _) = validated_snapshot_layout(&snapshot).unwrap();
+        let mut scene = anyrender::Scene::new();
+        paint_fragment_stream(
+            &mut scene,
+            &snapshot,
+            &snapshot.fragments,
+            dpr.into(),
+            layout.bounds(),
+            &mut RasterCache::default().resources(layout.byte_len),
+        )
+        .unwrap();
+        let one_image = matches!(scene.commands.as_slice(),
+            [RenderCommand::Fill(fill)] if matches!(fill.brush, Paint::Image(_)));
+        assert_eq!(
+            one_image, repeat,
+            "{dpr}x {x:?} {source_rect:?} {transform:?}"
+        );
+        let mut pixels = vec![0; layout.byte_len];
+        render_snapshot(&snapshot, layout, &mut pixels).unwrap();
+        assert!(
+            pixels == raster_with_vector_resources(&snapshot),
+            "{dpr}x {x:?} {source_rect:?} {transform:?}"
+        );
+    }
+}
+
+fn filtered_svg_pattern() -> PaintSnapshot {
+    use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
+
+    let svg = native_svg_scene(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="512">
+            <filter id="offset" filterUnits="userSpaceOnUse" x="0" y="0" width="1536" height="512">
+                <feOffset dx="1"/>
+            </filter>
+            <rect x="30" width="1" height="512" filter="url(#offset)"/>
+            <circle cx="75" cy="50" r="20.5" fill="red" fill-opacity="0.5"/>
+        </svg>"##,
+        1536.0,
+        512.0,
+    );
+    assert!(svg.requires_raster_tiles());
+    let mut frame = snapshot(1920, 1080, 1.0);
+    let id = frame.add_svg_image(svg);
+    frame.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+        source: PaintTileSource::Svg(id, LayoutSize::new(1536.0, 512.0)),
+        source_rect: PaintRect::new(0.0, 0.0, 1536.0, 512.0),
+        grid: PaintTileGrid {
+            x: PaintTileAxis::new(0.0, 1536.0, 1536.0, 2),
+            y: PaintTileAxis::new(0.0, 512.0, 512.0, 3),
+            coverage: PaintRect::new(0.0, 0.0, 1920.0, 1080.0),
+            snap_tiles: true,
+        },
+        transform: PaintTransform2D::IDENTITY,
+    })));
+
+    frame
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn svg_pattern_filtered_band_matches_full_paint_with_a_cold_or_warm_cache() {
+    let mut frame = filtered_svg_pattern();
+    let mut warm = RasterCache::default();
+    let full = warm.raster_snapshot(&frame).unwrap();
+    assert_eq!(pixel(&full, 31, 100), [0, 0, 0, 255]);
+    for (state, cache) in [("warm", &mut warm), ("cold", &mut RasterCache::default())] {
+        let mut pixels = full.rgba.clone();
+        cache
+            .raster_rows_into(&frame, &mut pixels, RasterPixelFormat::Rgba8, 0..256)
+            .unwrap();
+        assert!(
+            pixels == full.rgba,
+            "band changed pixels with a {state} cache"
+        );
+    }
+
+    // A genuinely small capture can use the bounded fallback. A tile left
+    // over from the larger surface must not change its sampling.
+    frame.surface = PaintCaptureSurface::new(64.0, 64.0, 1.0);
+    let small = raster_snapshot(&frame).unwrap();
+    assert!(warm.raster_snapshot(&frame).unwrap().rgba == small.rgba);
+}
+
+fn filtered_svg_pattern_with_full_cache() -> PaintSnapshot {
+    let mut frame = filtered_svg_pattern();
+    let pattern = frame.fragments.pop().unwrap();
+    // These images occupy the cache during a full paint but are culled
+    // when painting just the top band.
+    let image = frame.add_svg_image(native_svg_scene(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>"#,
+        1.0,
+        1.0,
+    ));
+    for width in 1..=svg_image::MAX_ENTRIES {
+        frame.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
+            image,
+            destination: PaintRect::new(0.0, 900.0, width as f32, 1.0),
+            transform: PaintTransform2D::IDENTITY,
+        }));
+    }
+    frame.push_fragment(pattern);
+    frame
+}
+
+#[test]
+fn svg_pattern_reports_exhausted_transient_budget_when_the_cache_is_full() {
+    let frame = filtered_svg_pattern_with_full_cache();
+    let (layout, _) = validated_snapshot_layout(&frame).unwrap();
+    let mut cache = RasterCache::default();
+    let mut resources = cache.resources(layout.byte_len);
+    // Leave one byte less than the chosen period without allocating a full
+    // frame's worth of temporary images in this test.
+    let period_bytes = 1536 * 512 * 4;
+    resources.remaining_bytes = period_bytes - 1;
+    assert_eq!(
+        paint_snapshot_contents(
+            &mut anyrender::Scene::new(),
+            &frame,
+            layout.bounds(),
+            &mut resources
+        ),
+        Err(PaintError::TransientRasterBudgetExceeded {
+            required_bytes: MAX_TRANSIENT_RASTER_BYTES + 1,
+            max_bytes: MAX_TRANSIENT_RASTER_BYTES,
+        })
+    );
+    assert_eq!(resources.remaining_bytes, period_bytes - 1);
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn svg_pattern_band_matches_full_paint_when_earlier_images_fill_the_cache() {
+    let frame = filtered_svg_pattern_with_full_cache();
+    let mut cache = RasterCache::default();
+    let full = cache.raster_snapshot(&frame).unwrap();
+    assert_eq!(pixel(&full, 31, 100), [0, 0, 0, 255]);
+    let mut pixels = full.rgba.clone();
+    cache
+        .raster_rows_into(&frame, &mut pixels, RasterPixelFormat::Rgba8, 0..256)
+        .unwrap();
+    assert!(pixels == full.rgba);
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn raster_cache_shares_multiple_patterns_across_frames_but_keys_crops_and_sizes() {
+    use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
+
+    let make_scene = || {
+        native_svg_scene(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+                <rect width="2" height="4" fill="red"/>
+            </svg>"#,
+            4.0,
+            4.0,
+        )
+    };
+    let mut cache = RasterCache::default();
+    let mut pixels = vec![0; 16 * 8 * 4];
+    let mut paint = |svg, size, phase, crop| {
+        let mut frame = snapshot(16, 8, 1.0);
+        let id = frame.add_svg_image(svg);
+        frame.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+            source: PaintTileSource::Svg(id, LayoutSize::new(4.0, 4.0)),
+            source_rect: PaintRect::new(crop, 0.0, 2.0, 4.0),
+            grid: PaintTileGrid {
+                x: PaintTileAxis::new(phase, size, size, 5),
+                y: PaintTileAxis::new(0.0, 4.0, 4.0, 2),
+                coverage: PaintRect::new(0.0, 0.0, 16.0, 8.0),
+                snap_tiles: true,
+            },
+            transform: PaintTransform2D::IDENTITY,
+        })));
+        let full = cache.raster_snapshot(&frame).unwrap();
+        let image = cache.last_image();
+        cache
+            .raster_rows_into(&frame, &mut pixels, RasterPixelFormat::Rgba8, 0..8)
+            .unwrap();
+        assert_eq!(pixels, full.rgba);
+        assert!(image.ptr_eq(&cache.last_image()));
+        assert_eq!(
+            pixel(&full, 0, 0),
+            if crop == 0.0 {
+                [255, 0, 0, 255]
+            } else {
+                [255; 4]
+            }
+        );
+        image
+    };
+
+    let a = make_scene();
+    let b = make_scene();
+    let first = paint(a.clone(), 4.0, 0.0, 0.0);
+    let other = paint(b.clone(), 4.0, 0.0, 0.0);
+    assert!(!first.ptr_eq(&other));
+    assert!(first.ptr_eq(&paint(a.clone(), 4.0, -1.0, 0.0)));
+    let crop = paint(a.clone(), 4.0, 0.0, 2.0);
+    assert!(!first.ptr_eq(&crop));
+    let resized = paint(a.clone(), 8.0, 0.0, 0.0);
+    assert_eq!(resized.upgrade().unwrap().width, 8);
+    let weak_scene = Arc::downgrade(&a);
+    drop(a);
+    assert!(weak_scene.upgrade().is_none());
+    assert!(other.ptr_eq(&paint(b, 4.0, -2.0, 0.0)));
+    for stale in [first, resized, crop] {
+        assert!(stale.upgrade().is_none());
+    }
+    assert!(other.upgrade().is_some());
+    drop(cache);
+    assert!(other.upgrade().is_none());
 }
 
 #[test]
@@ -937,7 +1196,7 @@ fn repeated_small_rounded_borders_match_strokes_with_scroll_and_clipping() {
 
     assert_eq!(
         raster_snapshot(&snapshot).unwrap().rgba,
-        raster_with_border_strokes(&snapshot),
+        raster_with_vector_resources(&snapshot),
     );
 }
 
@@ -972,7 +1231,7 @@ fn clipped_large_rounded_borders_match_strokes() {
         });
         snapshot.push_fragment(PaintFragment::PopLayer);
 
-        let strokes = raster_with_border_strokes(&snapshot);
+        let strokes = raster_with_vector_resources(&snapshot);
         assert!(
             strokes
                 .as_chunks::<4>()
@@ -988,7 +1247,7 @@ fn clipped_large_rounded_borders_match_strokes() {
     }
 }
 
-fn raster_with_border_strokes(snapshot: &PaintSnapshot) -> Vec<u8> {
+fn raster_with_vector_resources(snapshot: &PaintSnapshot) -> Vec<u8> {
     let (layout, _) = validated_snapshot_layout(snapshot).unwrap();
     let mut pixels = vec![0; layout.byte_len];
     render_snapshot_with_resources(

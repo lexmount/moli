@@ -118,10 +118,23 @@ async fn load_followed_location_navigation(
         FollowedNavigationSource::Captured(initiator) => Some(initiator),
         _ => None,
     };
-    if let Some(response) = about_blank_navigation_response(&url)
-        .map(Ok)
-        .or_else(|| crate::network_host::local_url_response_result(&url, &request_method))
-    {
+    // A blob may read a file synchronously and data URLs can require
+    // substantial decoding. The local task still shares the owner thread.
+    let (url, request_method, local) = match url.scheme() {
+        "blob" | "data" => {
+            tokio::task::spawn_blocking(move || {
+                let response =
+                    crate::network_host::local_url_response_result(&url, &request_method);
+                (url, request_method, response)
+            })
+            .await?
+        }
+        _ => {
+            let response = about_blank_navigation_response(&url).map(Ok);
+            (url, request_method, response)
+        }
+    };
+    if let Some(response) = local {
         let response = response?;
         if matches!(response.status, 204 | 205) {
             return Ok(LoadedFollowedLocationNavigation::NoDocument);
@@ -170,7 +183,12 @@ async fn load_followed_location_navigation(
     .map_err(|error| anyhow!("failed to build location navigation request: {error}"))?;
     let referrer_request = initiator.map(|source| (source, request.clone()));
     let file_navigation = (url.scheme() == "file").then(|| {
-        NavigationResourceLoader::new(loader.clone(), url.clone(), loader.resource_task_runner())
+        NavigationResourceLoader::new_with_cancel_handle(
+            loader.clone(),
+            url.clone(),
+            loader.resource_task_runner(),
+            cancel.clone(),
+        )
     });
     let resource = match &file_navigation {
         Some(navigation) => NavigationMainResource {
@@ -201,7 +219,9 @@ async fn load_followed_location_navigation(
     let response = resource.fetch_result.response();
     if matches!(response.status, 204 | 205) {
         let mut response = resource.fetch_result.into_response();
-        while response.next_chunk().await.is_some() {}
+        while response.next_chunk().await.is_some() {
+            tokio::task::consume_budget().await;
+        }
         response.finish().await?;
         return Ok(LoadedFollowedLocationNavigation::NoDocument);
     }
@@ -221,6 +241,7 @@ async fn load_followed_location_navigation(
             let mut body = Vec::new();
             while let Some(chunk) = response.next_chunk().await {
                 body.extend_from_slice(&chunk);
+                tokio::task::consume_budget().await;
             }
             response.finish().await?;
             (std::mem::take(&mut response.headers), body.into())
@@ -703,6 +724,15 @@ pub(in crate::runtime) enum PageVmDocumentCommitPreparation {
     Prepared(Box<PageVmPreparedFollowedNavigationCommit>),
 }
 
+mod loading;
+pub(in crate::runtime) use loading::InFlightLocationNavigation;
+
+pub(in crate::runtime) enum LocationNavigationStep {
+    NoRequest,
+    Javascript(Box<PendingLocationNavigation>),
+    Load(Box<PageVmFollowedNavigationRequest>),
+}
+
 /// The pre-commit request and history seed. It owns no PageVm or V8 scope.
 pub(in crate::runtime) struct PageVmFollowedNavigationRequest {
     pending: PendingLocationNavigation,
@@ -712,56 +742,69 @@ pub(in crate::runtime) struct PageVmFollowedNavigationRequest {
 }
 
 impl PageVmFollowedNavigationRequest {
-    pub(in crate::runtime) fn handoff(
-        &self,
-    ) -> crate::page_task_queue::RendererTopLevelNavigationHandoff {
-        self.pending.handoff
-    }
-
-    pub(in crate::runtime) fn fetch(
-        &self,
+    /// Move the transport inputs once. Only the metadata needed to commit
+    /// or cancel stays on the Page, including the original worker request.
+    fn into_fetch(
+        self,
         loader: ResourceRequestClient,
         runtime: RendererBrowserContextRuntime,
         cancel: FetchCancelHandle,
-    ) -> impl Future<Output = Result<LoadedFollowedLocationNavigation>> + use<> {
-        let source = if let Some(initiator) = &self.pending.navigation_initiator {
-            FollowedNavigationSource::Captured(initiator.clone())
-        } else if self.pending.from_browser_ui {
+    ) -> (
+        FollowedNavigationContinuation,
+        impl Future<Output = Result<LoadedFollowedLocationNavigation>>,
+    ) {
+        let Self {
+            pending,
+            initiator_url,
+            stage,
+            stream_downloads,
+        } = self;
+        let source = if let Some(initiator) = pending.navigation_initiator {
+            FollowedNavigationSource::Captured(initiator)
+        } else if pending.from_browser_ui {
             FollowedNavigationSource::BrowserUi
         } else {
-            FollowedNavigationSource::Document(self.initiator_url.clone())
+            FollowedNavigationSource::Document(initiator_url.clone())
         };
-        let url = self.pending.url.clone();
-        let method = self.pending.request_method.clone();
-        let body = self.pending.request_body.clone();
-        let headers = self.pending.request_headers.clone();
-        let kind = self.pending.browser_navigation_kind;
-        let stream_downloads = self.stream_downloads;
-        async move {
+        let continuation = FollowedNavigationContinuation {
+            initiator_url,
+            navigation_handoff: pending.handoff,
+            initial_document_environment: pending.initial_document_environment,
+            navigation_bootstrap_entry: pending.entry_seed,
+            service_worker_client_navigate: pending.service_worker_client_navigate,
+            web_mcp_invocation: pending.web_mcp_invocation,
+            stage,
+        };
+        let fetch = async move {
             load_followed_location_navigation(
                 &loader,
                 &runtime,
                 source,
-                url,
-                method,
-                body,
-                headers,
-                kind,
+                pending.url,
+                pending.request_method,
+                pending.request_body,
+                pending.request_headers,
+                pending.browser_navigation_kind,
                 stream_downloads,
                 cancel,
             )
             .await
-        }
+        };
+        (continuation, fetch)
     }
 }
 
 pub(in crate::runtime) struct PageVmPreparedFollowedNavigationCommit {
+    continuation: FollowedNavigationContinuation,
+    loaded: LoadedFollowedLocationNavigation,
+    reserved_service_worker_client_id: Option<crate::service_worker_runtime::ServiceWorkerClientId>,
+}
+
+struct FollowedNavigationContinuation {
     initiator_url: Url,
     navigation_handoff: crate::page_task_queue::RendererTopLevelNavigationHandoff,
-    loaded: LoadedFollowedLocationNavigation,
     initial_document_environment: Option<RendererCapturedDocumentEnvironment>,
     navigation_bootstrap_entry: Option<crate::native_bridge::NavigationHistoryEntrySeed>,
-    reserved_service_worker_client_id: Option<crate::service_worker_runtime::ServiceWorkerClientId>,
     service_worker_client_navigate: Option<crate::types::ServiceWorkerClientNavigateContinuation>,
     web_mcp_invocation: Option<moli_page_types::RendererWebMcpNavigation>,
     stage: PageVmInitStage,
@@ -960,11 +1003,28 @@ impl PageVm {
         pending_document_lifecycle_turn: &mut Option<PendingDocumentLifecycleTurn>,
         stage: PageVmInitStage,
     ) -> Result<PageVmFollowNavigationTurnOutcome> {
-        let preparation = Box::pin(self.prepare_pending_location_navigation_one_turn_async(
-            pending_document_lifecycle_turn,
-            stage,
-        ))
-        .await?;
+        // This fixture has no owner loop. Only the test adapter waits inline.
+        let preparation = match self.prepare_location_navigation(stage)? {
+            LocationNavigationStep::NoRequest => {
+                return Ok(PageVmFollowNavigationTurnOutcome::Completed);
+            }
+            LocationNavigationStep::Javascript(pending) => {
+                Box::pin(self.follow_javascript_navigation(
+                    *pending,
+                    pending_document_lifecycle_turn,
+                    stage,
+                ))
+                .await?
+            }
+            LocationNavigationStep::Load(request) => {
+                let (continuation, fetch) = request.into_fetch(
+                    self.request_client.clone(),
+                    self.runtime_hooks.browser_context_runtime.clone(),
+                    FetchCancelHandle::new(),
+                );
+                self.finish_followed_document_navigation(continuation, Box::pin(fetch).await)?
+            }
+        };
         match preparation {
             PageVmDocumentCommitPreparation::Uncommitted(outcome) => Ok(*outcome),
             PageVmDocumentCommitPreparation::Prepared(prepared) => {
@@ -977,40 +1037,35 @@ impl PageVm {
         }
     }
 
-    pub(in crate::runtime) async fn prepare_pending_location_navigation_document_commit_one_turn_async(
+    /// Claim the request once, before releasing the Page to the owner. There
+    /// is deliberately no in-turn fallback that can wait for a Document.
+    pub(in crate::runtime) fn prepare_location_navigation(
         &mut self,
-        pending_document_lifecycle_turn: &mut Option<PendingDocumentLifecycleTurn>,
         stage: PageVmInitStage,
-    ) -> Result<PageVmDocumentCommitPreparation> {
-        self.prepare_pending_location_navigation_one_turn_async(
-            pending_document_lifecycle_turn,
-            stage,
-        )
-        .await
+    ) -> Result<LocationNavigationStep> {
+        let Some(pending) = self.vm_mut().take_pending_location_navigation_with_seed() else {
+            return Ok(LocationNavigationStep::NoRequest);
+        };
+        match pending.kind() {
+            PendingLocationNavigationKind::JavascriptUrl => {
+                Ok(LocationNavigationStep::Javascript(Box::new(pending)))
+            }
+            PendingLocationNavigationKind::Document => {
+                let source = self.vm().document_runtime.document_url().clone();
+                self.vm_mut()
+                    .restore_top_level_location_runtime_state(&source);
+                let request = self.prepare_followed_document_navigation(pending, stage)?;
+                Ok(LocationNavigationStep::Load(Box::new(request)))
+            }
+        }
     }
 
-    async fn prepare_pending_location_navigation_one_turn_async(
+    pub(in crate::runtime) async fn follow_javascript_navigation(
         &mut self,
+        pending: PendingLocationNavigation,
         pending_document_lifecycle_turn: &mut Option<PendingDocumentLifecycleTurn>,
         stage: PageVmInitStage,
     ) -> Result<PageVmDocumentCommitPreparation> {
-        let Some(pending) = self.vm_mut().take_pending_location_navigation_with_seed() else {
-            return Ok(PageVmDocumentCommitPreparation::Uncommitted(Box::new(
-                PageVmFollowNavigationTurnOutcome::Completed,
-            )));
-        };
-        if pending.kind() == PendingLocationNavigationKind::Document {
-            let request = self.prepare_followed_document_navigation(pending, stage)?;
-            let loaded = request
-                .fetch(
-                    self.request_client.clone(),
-                    self.runtime_hooks.browser_context_runtime.clone(),
-                    FetchCancelHandle::new(),
-                )
-                .await;
-            return self.finish_followed_document_navigation(request, loaded);
-        }
-
         let initiator_url = self.vm().document_runtime.document_url().clone();
         let url = pending.url;
         let service_worker_client_navigate = pending.service_worker_client_navigate;
@@ -1059,26 +1114,31 @@ impl PageVm {
         outcome.map(|outcome| PageVmDocumentCommitPreparation::Uncommitted(Box::new(outcome)))
     }
 
-    pub(in crate::runtime) fn prepare_background_followed_document_navigation(
-        &mut self,
-        stage: PageVmInitStage,
-    ) -> Result<Option<PageVmFollowedNavigationRequest>> {
-        let Some(pending) = self.vm_mut().take_background_document_location_navigation() else {
-            return Ok(None);
-        };
-        self.prepare_followed_document_navigation(pending, stage)
-            .map(Some)
-    }
-
     fn prepare_followed_document_navigation(
         &mut self,
         mut pending: PendingLocationNavigation,
         stage: PageVmInitStage,
     ) -> Result<PageVmFollowedNavigationRequest> {
         if let (None, Some(mutation)) = (&pending.entry_seed, pending.history_mutation) {
-            pending.entry_seed = self
+            pending.entry_seed = match self
                 .vm_mut()
-                .capture_top_level_navigation_history(&pending.url, mutation)?;
+                .capture_top_level_navigation_history(&pending.url, mutation)
+            {
+                Ok(seed) => seed,
+                Err(error) => {
+                    if let Some(invocation) = pending.web_mcp_invocation {
+                        self.vm_mut().fail_web_mcp_navigation(invocation);
+                    }
+                    if let Some(continuation) = pending.service_worker_client_navigate {
+                        self.vm_mut()
+                            .reject_pending_service_worker_client_navigate_after_follow(
+                                continuation,
+                                format!("Cannot navigate to URL: {error}"),
+                            );
+                    }
+                    return Err(error);
+                }
+            };
         }
         tracing::debug!(?stage, url = %pending.url, "following pending location navigation");
         Ok(PageVmFollowedNavigationRequest {
@@ -1092,84 +1152,61 @@ impl PageVm {
         })
     }
 
-    pub(in crate::runtime) fn finish_followed_document_navigation(
+    fn finish_followed_document_navigation(
         &mut self,
-        request: PageVmFollowedNavigationRequest,
-        mut loaded: Result<LoadedFollowedLocationNavigation>,
+        continuation: FollowedNavigationContinuation,
+        loaded: Result<LoadedFollowedLocationNavigation>,
     ) -> Result<PageVmDocumentCommitPreparation> {
-        let PageVmFollowedNavigationRequest {
-            pending,
-            initiator_url,
-            stage,
-            ..
-        } = request;
-        let fetched_service_worker_client = match &mut loaded {
-            Ok(LoadedFollowedLocationNavigation::StreamingDocument { resource, .. }) => {
-                resource.reserved_service_worker_client.take()
+        let outcome = match loaded {
+            Ok(
+                mut loaded @ (LoadedFollowedLocationNavigation::StreamingDocument { .. }
+                | LoadedFollowedLocationNavigation::ExternalDocument { .. }),
+            ) => {
+                let mut reserved_service_worker_client_id = None;
+                if let LoadedFollowedLocationNavigation::StreamingDocument { resource, .. } =
+                    &mut loaded
+                {
+                    reserved_service_worker_client_id = resource
+                        .reserved_service_worker_client
+                        .take()
+                        .map(|reserved| reserved.release());
+                }
+                return Ok(PageVmDocumentCommitPreparation::Prepared(Box::new(
+                    PageVmPreparedFollowedNavigationCommit {
+                        continuation,
+                        loaded,
+                        reserved_service_worker_client_id,
+                    },
+                )));
             }
-            _ => None,
-        };
-        let reserved_service_worker_client_id =
-            fetched_service_worker_client.map(|reserved| reserved.release());
-        let service_worker_client_navigate = pending.service_worker_client_navigate;
-        let web_mcp_invocation = pending.web_mcp_invocation;
-        let loaded = match loaded {
-            Ok(loaded) => loaded,
             Err(error) => {
-                if let Some(id) = web_mcp_invocation {
+                if let Some(id) = continuation.web_mcp_invocation {
                     self.vm_mut().fail_web_mcp_navigation(id);
                 }
                 self.reject_failed_followed_location_navigation(
-                    &initiator_url,
-                    reserved_service_worker_client_id,
-                    service_worker_client_navigate,
+                    &continuation.initiator_url,
+                    None,
+                    continuation.service_worker_client_navigate,
                     &error,
                 );
                 return Err(error);
             }
-        };
-        let loaded = match loaded {
-            LoadedFollowedLocationNavigation::NoDocument => {
-                if let Some(id) = web_mcp_invocation {
-                    self.vm_mut().fail_web_mcp_navigation(id);
-                }
-                self.abort_followed_navigation_without_document(
-                    &initiator_url,
-                    reserved_service_worker_client_id,
-                    service_worker_client_navigate,
-                );
-                return Ok(PageVmDocumentCommitPreparation::Uncommitted(Box::new(
-                    PageVmFollowNavigationTurnOutcome::Completed,
-                )));
+            Ok(LoadedFollowedLocationNavigation::NoDocument) => {
+                PageVmFollowNavigationTurnOutcome::Completed
             }
-            LoadedFollowedLocationNavigation::Download(download) => {
-                if let Some(id) = web_mcp_invocation {
-                    self.vm_mut().fail_web_mcp_navigation(id);
-                }
-                self.abort_followed_navigation_without_document(
-                    &initiator_url,
-                    reserved_service_worker_client_id,
-                    service_worker_client_navigate,
-                );
-                return Ok(PageVmDocumentCommitPreparation::Uncommitted(Box::new(
-                    PageVmFollowNavigationTurnOutcome::Download(download),
-                )));
+            Ok(LoadedFollowedLocationNavigation::Download(download)) => {
+                PageVmFollowNavigationTurnOutcome::Download(download)
             }
-            loaded @ (LoadedFollowedLocationNavigation::StreamingDocument { .. }
-            | LoadedFollowedLocationNavigation::ExternalDocument { .. }) => loaded,
         };
-        Ok(PageVmDocumentCommitPreparation::Prepared(Box::new(
-            PageVmPreparedFollowedNavigationCommit {
-                initiator_url,
-                navigation_handoff: pending.handoff,
-                loaded,
-                initial_document_environment: pending.initial_document_environment,
-                navigation_bootstrap_entry: pending.entry_seed,
-                reserved_service_worker_client_id,
-                service_worker_client_navigate,
-                web_mcp_invocation,
-                stage,
-            },
+        if let Some(id) = continuation.web_mcp_invocation {
+            self.vm_mut().fail_web_mcp_navigation(id);
+        }
+        self.abort_followed_navigation_without_document(
+            &continuation.initiator_url,
+            continuation.service_worker_client_navigate,
+        );
+        Ok(PageVmDocumentCommitPreparation::Uncommitted(Box::new(
+            outcome,
         )))
     }
 
@@ -1180,14 +1217,17 @@ impl PageVm {
         prepared: PageVmPreparedFollowedNavigationCommit,
     ) -> Result<PageVmFollowNavigationTurnOutcome> {
         let PageVmPreparedFollowedNavigationCommit {
-            initiator_url,
+            continuation:
+                FollowedNavigationContinuation {
+                    initiator_url,
+                    navigation_bootstrap_entry,
+                    service_worker_client_navigate,
+                    web_mcp_invocation,
+                    stage,
+                    ..
+                },
             loaded,
-            navigation_bootstrap_entry,
             reserved_service_worker_client_id,
-            service_worker_client_navigate,
-            web_mcp_invocation,
-            stage,
-            ..
         } = prepared;
         let outcome = match self
             .bootstrap_followed_location_navigation(
@@ -1291,15 +1331,18 @@ impl PageVm {
         prepared: PageVmPreparedFollowedNavigationCommit,
     ) -> Result<PageVmValidatedFollowedNavigationCommit> {
         let PageVmPreparedFollowedNavigationCommit {
-            initiator_url,
-            navigation_handoff,
+            continuation:
+                FollowedNavigationContinuation {
+                    initiator_url,
+                    navigation_handoff,
+                    initial_document_environment,
+                    navigation_bootstrap_entry,
+                    service_worker_client_navigate,
+                    web_mcp_invocation,
+                    stage,
+                },
             loaded,
-            initial_document_environment,
-            navigation_bootstrap_entry,
             reserved_service_worker_client_id,
-            service_worker_client_navigate,
-            web_mcp_invocation,
-            stage,
         } = prepared;
         let env = self.followed_location_navigation_env();
         let mut runtime_hooks = self.runtime_hooks.clone().for_cross_document_commit();
@@ -1398,10 +1441,15 @@ impl PageVm {
 
     pub(in crate::runtime) fn validate_prepared_document_response(
         &mut self,
-        request: crate::runtime::owner::RendererCreateStreamingRawPageRequest,
+        mut request: crate::runtime::owner::RendererCreateStreamingRawPageRequest,
         mut bootstrap: crate::script_vm::RendererDocumentIsolateBootstrap,
         reservation: crate::runtime::owner_local_store::RendererDocumentIsolateReservation,
     ) -> Result<PageVmValidatedFollowedNavigationCommit> {
+        // Resolve the viewport before scripts run. The frame subscription itself
+        // reattaches only after the replacement document has bootstrapped.
+        request.document_settings.viewport_surface = self
+            .viewport_frames
+            .resolve_surface(request.document_settings.viewport_surface);
         request.validate_bootstrap_configuration()?;
         let navigation_bootstrap_entry = match request
             .main_document_commit
@@ -1534,17 +1582,10 @@ impl PageVm {
     fn abort_followed_navigation_without_document(
         &mut self,
         initiator_url: &Url,
-        reserved_service_worker_client_id: Option<
-            crate::service_worker_runtime::ServiceWorkerClientId,
-        >,
         service_worker_client_navigate: Option<
             crate::types::ServiceWorkerClientNavigateContinuation,
         >,
     ) {
-        if let Some(client_id) = reserved_service_worker_client_id {
-            self.vm_mut()
-                .unregister_reserved_service_worker_client_after_navigation_abort(client_id);
-        }
         self.vm_mut()
             .restore_top_level_location_runtime_state(initiator_url);
         if let Some(continuation) = service_worker_client_navigate {

@@ -30,6 +30,34 @@ fn html_reflected_legacy_unsigned_attributes() {
 }
 
 #[test]
+fn meta_reflection_preserves_namespaced_metadata() {
+    let mut vm =
+        new_storage_html_test_vm("https://meta-reflection-preserves-namespaced-metadata.test/");
+    let result = vm.eval(r#"
+        (() => {
+          for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+            for (const [prop, attr] of [['content', 'content'], ['httpEquiv', 'http-equiv']]) {
+              const meta = doc.createElement('meta');
+              meta.setAttributeNS('urn:other', attr, 'foreign');
+              if (meta[prop] !== '') return false;
+              meta[prop] = 'local';
+              if (meta[prop] !== 'local' || meta.getAttributeNS(null, attr) !== 'local') return false;
+              meta.removeAttributeNS(null, attr);
+              if (meta[prop] !== '' || meta.getAttributeNS('urn:other', attr) !== 'foreign') return false;
+              const second = doc.createElement('meta');
+              second[prop] = 'first';
+              second.setAttributeNS('urn:other', attr, 'second');
+              second.removeAttributeNS(null, attr);
+              if (second[prop] !== '') return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn html_media_quote_mod_time_accessors_live_on_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/base/page.html",
@@ -1621,4 +1649,35 @@ fn marquee_number_reflection() {
         )
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
+}
+
+#[test]
+fn ordered_list_numbering_uses_only_html_attributes_in_live_and_windowless_documents() {
+    let mut vm = new_storage_html_test_vm("https://list-number-reflection.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const doc of [document, document.implementation.createHTMLDocument('list')]) {
+                const list = doc.createElement('ol');
+                const item = list.appendChild(doc.createElement('li'));
+                const ns = 'urn:other';
+                list.setAttributeNS(ns, 'start', '12');
+                list.setAttributeNS(ns, 'reversed', 'other');
+                item.setAttributeNS(ns, 'value', '20');
+                if (list.start !== 1 || list.reversed || item.value !== 0) return 'initial';
+                list.start = -2;
+                list.reversed = true;
+                item.value = -5;
+                if (list.start !== -2 || !list.reversed || item.value !== -5) return 'reflected values';
+                if (list.getAttributeNS(ns, 'start') !== '12' || item.getAttributeNS(ns, 'value') !== '20')
+                    return 'numeric collision';
+                list.reversed = false;
+                list.removeAttributeNS(null, 'start');
+                item.removeAttributeNS(null, 'value');
+                if (list.getAttributeNS(ns, 'reversed') !== 'other' || list.start !== 1 ||
+                    list.reversed || item.value !== 0) return 'removal';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
 }

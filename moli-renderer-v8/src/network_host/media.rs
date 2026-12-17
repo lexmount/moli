@@ -119,7 +119,7 @@ pub(crate) fn start_media_element_resource_fetch(
     {
         return Ok(MediaElementResourceFetchStart::PolicySkipped);
     }
-    let prepared = PreparedSubresourceFetch::prepare(
+    let mut prepared = PreparedSubresourceFetch::prepare(
         scope,
         host,
         owner,
@@ -128,6 +128,12 @@ pub(crate) fn start_media_element_resource_fetch(
         request_url,
         options.with_request_modes(request_mode, credentials_mode),
     );
+    // Chromium's media loader always asks for an open-ended byte range, so the
+    // first request carries `Range: bytes=0-` (and therefore
+    // `Accept-Encoding: identity`). The value is CORS-safelisted, so it adds no
+    // preflight. Both answers succeed: 206 with the remaining bytes, or a
+    // server that ignores ranges with 200 and the whole body.
+    prepared.add_request_header("Range", "bytes=0-");
     let internal_id = host
         .record_media_subresource_fetch(
             v8::Global::new(scope, scope.get_current_context()),

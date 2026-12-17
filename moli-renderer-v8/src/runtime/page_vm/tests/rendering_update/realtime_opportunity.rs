@@ -179,6 +179,161 @@ fn realtime_viewport_requests_display_ticks_until_it_is_idle() {
 
 #[cfg(feature = "molio")]
 #[test]
+fn realtime_viewport_repositions_a_stationary_mouse_without_a_dom_move() {
+    use crate::runtime::{RendererViewportPointerInput, RendererViewportSubscription};
+    use tokio::sync::watch;
+
+    async fn assert_hover_settles(
+        page: &mut PageVm,
+        loader: &crate::network::ResourceRequestClient,
+        target: &str,
+        y: i32,
+    ) {
+        run_opportunity(page, loader).await.unwrap();
+        // A :hover style change can request one more frame.
+        if page
+            .next_rendering_opportunity_deadline_for_test()
+            .is_some()
+        {
+            run_opportunity(page, loader).await.unwrap();
+        }
+        assert_eq!(
+            page.vm_mut().eval("events.splice(0).join(' ')").unwrap(),
+            format!("pointerover@{target}:{y} mouseover@{target}:{y}")
+        );
+        assert_eq!(
+            page.vm_mut()
+                .eval("document.querySelector('div:hover').id")
+                .unwrap(),
+            target
+        );
+        assert!(
+            page.next_rendering_opportunity_deadline_for_test()
+                .is_none()
+        );
+    }
+
+    run_page_vm_large_stack_async_test("viewport-stationary-mouse", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/viewport").unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = `<style>body{margin:0}div{height:80px}
+                div:hover{background:red}</style><div id=a></div><div id=b></div>`;
+            window.events = [];
+            for (const type of ['pointerover', 'mouseover', 'pointermove', 'mousemove',
+                                'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+                document.addEventListener(type, e => events.push(e.type + '@' + e.target.id + ':' + e.clientY));
+            }
+        "#).unwrap();
+        let subscribe = |page: &mut PageVm, viewport_revision, initial_pointer_position| {
+            let (updates, frames) = watch::channel(None);
+            page.subscribe_viewport_frames(RendererViewportSubscription {
+                surface: crate::protocol_types::ViewportSurface {
+                    inner_width: 320,
+                    inner_height: 200,
+                    ..Default::default()
+                },
+                viewport_revision,
+                initial_pointer_position,
+                updates,
+                cursor: watch::Sender::new(None),
+                display_tick_requests: watch::Sender::new(None),
+                resource_wake: Default::default(),
+            })
+            .unwrap();
+            frames
+        };
+        let _frames = subscribe(&mut page, 1, Some((20., 100.)));
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("events.length").unwrap(), "0");
+
+        let input = RendererViewportPointerInput {
+            document: page.document_lifecycle.identity(),
+            viewport_revision: 1,
+            position: (20., 20.),
+            event: "mousemove",
+            button: -1,
+            buttons: 0,
+            click_count: 0,
+            modifiers: 0,
+        };
+        assert!(page.dispatch_viewport_pointer(input).unwrap().is_some());
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("events.splice(0).at(-1)").unwrap(),
+            "mousemove@a:20"
+        );
+
+        page.set_viewport_pointer_position(1, Some((20., 100.)))
+            .unwrap();
+        assert_hover_settles(&mut page, &loader, "b", 100).await;
+
+        let _resized = subscribe(&mut page, 2, Some((20., 20.)));
+        // A late position from the old surface must not overwrite the new one.
+        page.set_viewport_pointer_position(1, Some((20., 100.)))
+            .unwrap();
+        assert_hover_settles(&mut page, &loader, "a", 20).await;
+
+        page.set_overlay_inspect_mode(None, Some([[0; 4]; 4]));
+        page.set_viewport_pointer_position(2, Some((20., 100.)))
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("events.length").unwrap(), "0");
+        page.set_overlay_inspect_mode(None, None);
+        assert_hover_settles(&mut page, &loader, "b", 100).await;
+
+        let page_id = page.page_id;
+        page.vm_mut().bind_page_command_output_for_test(page_id);
+        let dispatch = |page: &mut PageVm, event, y, button, buttons| {
+            let input = RendererViewportPointerInput {
+                viewport_revision: 2,
+                position: (20., y),
+                event,
+                button,
+                buttons,
+                click_count: i32::from(button == 0),
+                ..input
+            };
+            assert!(page.dispatch_viewport_pointer(input).unwrap().is_some());
+        };
+        for frame_before_release in [true, false] {
+            dispatch(&mut page, "mousemove", 20., -1, 0);
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut().eval("events.splice(0).at(-1)").unwrap(),
+                "mousemove@a:20"
+            );
+
+            page.set_overlay_inspect_mode(None, Some([[0; 4]; 4]));
+            dispatch(&mut page, "mousemove", 100., -1, 0);
+            dispatch(&mut page, "mousedown", 100., 0, 1);
+            if frame_before_release {
+                run_opportunity(&mut page, &loader).await.unwrap();
+                assert_eq!(
+                    page.vm_mut()
+                        .eval("document.querySelector('div:hover').id")
+                        .unwrap(),
+                    "a"
+                );
+                assert!(
+                    page.next_rendering_opportunity_deadline_for_test()
+                        .is_none()
+                );
+            }
+            // A pick consumes the release even when there is no position change.
+            dispatch(&mut page, "mouseup", 100., 0, 0);
+            assert_hover_settles(&mut page, &loader, "b", 100).await;
+        }
+    });
+}
+
+#[cfg(feature = "molio")]
+#[test]
 fn realtime_history_push_state_leaves_frame_scheduler_idle() {
     run_page_vm_large_stack_async_test("realtime-history-state", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

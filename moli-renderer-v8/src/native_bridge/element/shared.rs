@@ -28,7 +28,7 @@ pub(super) fn element_has_attribute(
     handle: DomHandle,
     name: &str,
 ) -> bool {
-    runtime.dom_host().dom().has_attribute(handle, name)
+    runtime.dom_host().has_attribute(handle, name)
 }
 
 pub(super) fn element_attribute_names(runtime: &PageScriptHost, handle: DomHandle) -> Vec<String> {

@@ -47,6 +47,7 @@ fn stream_body() -> TestStream {
     );
     TestStream {
         body: DocumentBodySource::StreamingRaw {
+            disk_pool: None,
             requested_url: test_url("body"),
             request_method: "GET".to_owned(),
             request_headers: Default::default(),

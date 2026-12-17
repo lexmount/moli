@@ -2,7 +2,6 @@ use std::{fmt::Debug, sync::Arc};
 
 use anyhow::Result;
 #[cfg(feature = "devtools")]
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 #[cfg(feature = "devtools")]
 use moli_encoding::{
     decode_classic_script_source, decode_html_document_with_fallback, decode_text_for_legacy_web,
@@ -244,7 +243,7 @@ fn decode_resource_content(
     if is_text_mime_essence(&mime) {
         return decode_text_for_legacy_web(bytes, response_charset.or(Some("windows-1252")));
     }
-    BASE64_STANDARD.encode(bytes)
+    moli_base64::encode(bytes)
 }
 
 #[cfg(feature = "devtools")]

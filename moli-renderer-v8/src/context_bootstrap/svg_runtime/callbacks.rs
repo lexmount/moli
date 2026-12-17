@@ -5,6 +5,7 @@ use super::*;
 use crate::util::serialize_v8_array;
 use crate::web_api_interfaces;
 use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleObservation};
+use moli_webapi::svg_values::matrix::SvgMatrixOwnerHooks;
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
 const SVG_RECT_ANIMATED_LENGTH_ATTRIBUTES: &[(&str, &str)] = &[
@@ -319,6 +320,14 @@ pub(super) fn svg_element_class_name_getter<'s>(
     svg_animated_string_attribute_getter(scope, args, rv, SVG_ELEMENT_CLASS_NAME_SLOT, "class");
 }
 
+pub(super) fn svg_a_target_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    svg_animated_string_attribute_getter(scope, args, rv, "__moliSvgAAnimatedTarget", "target");
+}
+
 pub(super) fn svg_uri_href_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -397,6 +406,10 @@ pub(super) fn svg_animated_string_attribute_getter<'s>(
         rv.set(value);
         return;
     }
+    let Some(context) = owner.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let value = build_svg_animated_string_for_attribute(scope, owner, attribute);
     set_private_value(scope, owner, slot, value.into());
     rv.set(value.into());
@@ -744,6 +757,8 @@ pub(super) fn svg_marker_set_orient_to_angle_callback<'s>(
     if !require_svg_receiver(scope, angle, "SVGAngle", "setOrientToAngle argument") {
         return;
     }
+    let angle = moli_webapi_declare::web_api_object_target(scope, angle)
+        .expect("validated SVGAngle receiver");
     sync_svg_angle_from_owner_attribute(scope, angle);
     let value = svg_angle_string_slot(scope, angle, SVG_ANGLE_VALUE_AS_STRING_SLOT)
         .unwrap_or_else(|| "0".to_owned());
@@ -909,6 +924,10 @@ pub(super) fn svg_animated_points_getter<'s>(
         );
         return;
     }
+    let Some(context) = owner.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, owner, cache_slot) {
         if let Ok(list) = v8::Local::<v8::Object>::try_from(value) {
             sync_svg_value_list_from_owner_attribute(scope, list, SvgListKind::Point);
@@ -1041,7 +1060,13 @@ pub(super) fn svg_text_positioning_list_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = args.this();
+    let Some(receiver) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
+        return;
+    };
+    let Some(context) = receiver.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, receiver, slot) {
         if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
             sync_svg_animated_value_list_from_owner_attribute(scope, object, receiver, name, kind);
@@ -1253,6 +1278,8 @@ pub(super) fn svg_animated_angle_getter<'s>(
     ) {
         return;
     }
+    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAnimatedAngle receiver");
     let slot = match name {
         "baseVal" => SVG_ANIMATED_ANGLE_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_ANGLE_ANIM_VAL_SLOT,
@@ -1261,9 +1288,7 @@ pub(super) fn svg_animated_angle_getter<'s>(
             return;
         }
     };
-    rv.set(
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into()),
-    );
+    rv.set(get_private_value(scope, angle, slot).unwrap_or_else(|| v8::undefined(scope).into()));
 }
 
 pub(super) fn svg_animated_rect_getter<'s>(
@@ -1473,6 +1498,8 @@ pub(super) fn svg_length_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGLength receiver");
     let Some(name) = callback_data_item(
         scope,
         &args,
@@ -1482,29 +1509,26 @@ pub(super) fn svg_length_getter<'s>(
         rv.set_undefined();
         return;
     };
-    sync_svg_length_from_owner_attribute(scope, args.this());
+    sync_svg_length_from_owner_attribute(scope, length);
     match name {
         "unitType" => {
-            let value = svg_length_number_slot(scope, args.this(), SVG_LENGTH_UNIT_TYPE_SLOT)
+            let value = svg_length_number_slot(scope, length, SVG_LENGTH_UNIT_TYPE_SLOT)
                 .unwrap_or(SVG_LENGTH_TYPE_NUMBER as f64);
             rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
         }
         "value" => {
-            let value = svg_length_value_in_user_units(scope, args.this());
+            let value = svg_length_value_in_user_units(scope, length);
             rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
         }
         "valueInSpecifiedUnits" => {
-            let value = svg_length_number_slot(
-                scope,
-                args.this(),
-                SVG_LENGTH_VALUE_IN_SPECIFIED_UNITS_SLOT,
-            )
-            .unwrap_or(0.0);
+            let value =
+                svg_length_number_slot(scope, length, SVG_LENGTH_VALUE_IN_SPECIFIED_UNITS_SLOT)
+                    .unwrap_or(0.0);
             rv.set(v8::Number::new(scope, f64::from(value as f32)).into());
         }
         "valueAsString" => {
             rv.set(
-                get_private_value(scope, args.this(), SVG_LENGTH_VALUE_AS_STRING_SLOT)
+                get_private_value(scope, length, SVG_LENGTH_VALUE_AS_STRING_SLOT)
                     .unwrap_or_else(|| v8str(scope, "0").into()),
             );
         }
@@ -1529,26 +1553,27 @@ pub(super) fn svg_angle_getter<'s>(
     if !require_svg_receiver(scope, args.this(), "SVGAngle", &format!("{name} getter")) {
         return;
     }
-    sync_svg_angle_from_owner_attribute(scope, args.this());
+    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAngle receiver");
+    sync_svg_angle_from_owner_attribute(scope, angle);
     match name {
         "unitType" => {
-            let value = svg_angle_number_slot(scope, args.this(), SVG_ANGLE_UNIT_TYPE_SLOT)
+            let value = svg_angle_number_slot(scope, angle, SVG_ANGLE_UNIT_TYPE_SLOT)
                 .unwrap_or(SVG_ANGLE_TYPE_UNSPECIFIED as f64);
             rv.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
         }
         "value" => {
-            let value =
-                svg_angle_number_slot(scope, args.this(), SVG_ANGLE_VALUE_SLOT).unwrap_or(0.0);
+            let value = svg_angle_number_slot(scope, angle, SVG_ANGLE_VALUE_SLOT).unwrap_or(0.0);
             rv.set(v8::Number::new(scope, value).into());
         }
         "valueInSpecifiedUnits" => {
             let value =
-                svg_angle_number_slot(scope, args.this(), SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT)
+                svg_angle_number_slot(scope, angle, SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT)
                     .unwrap_or(0.0);
             rv.set(v8::Number::new(scope, value).into());
         }
         "valueAsString" => rv.set(
-            get_private_value(scope, args.this(), SVG_ANGLE_VALUE_AS_STRING_SLOT)
+            get_private_value(scope, angle, SVG_ANGLE_VALUE_AS_STRING_SLOT)
                 .unwrap_or_else(|| v8str(scope, "0").into()),
         ),
         _ => rv.set_undefined(),
@@ -1571,7 +1596,9 @@ pub(super) fn svg_angle_setter<'s>(
     if !require_svg_receiver(scope, args.this(), "SVGAngle", &format!("{name} setter")) {
         return;
     }
-    if svg_angle_is_read_only(scope, args.this()) {
+    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAngle receiver");
+    if svg_angle_is_read_only(scope, angle) {
         throw_dom_exception(
             scope,
             "NoModificationAllowedError",
@@ -1580,7 +1607,7 @@ pub(super) fn svg_angle_setter<'s>(
         );
         return;
     }
-    sync_svg_angle_from_owner_attribute(scope, args.this());
+    sync_svg_angle_from_owner_attribute(scope, angle);
     match name {
         "value" | "valueInSpecifiedUnits" => {
             let value = match webidl::convert::<webidl::Double>(
@@ -1595,9 +1622,9 @@ pub(super) fn svg_angle_setter<'s>(
                 }
             };
             if name == "value" {
-                set_svg_angle_value_degrees(scope, args.this(), value);
+                set_svg_angle_value_degrees(scope, angle, value);
             } else {
-                set_svg_angle_value_in_specified_units(scope, args.this(), value);
+                set_svg_angle_value_in_specified_units(scope, angle, value);
             }
         }
         "valueAsString" => {
@@ -1616,11 +1643,11 @@ pub(super) fn svg_angle_setter<'s>(
                 throw_dom_exception(scope, "SyntaxError", 12, "Invalid SVG angle value.");
                 return;
             };
-            set_svg_angle_parsed_value(scope, args.this(), &parsed);
+            set_svg_angle_parsed_value(scope, angle, &parsed);
         }
         _ => return,
     }
-    reflect_svg_angle_to_owner_attribute(scope, args.this());
+    reflect_svg_angle_to_owner_attribute(scope, angle);
 }
 
 pub(super) fn svg_length_setter<'s>(
@@ -1628,6 +1655,8 @@ pub(super) fn svg_length_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGLength receiver");
     let Some(name) = callback_data_item(
         scope,
         &args,
@@ -1649,17 +1678,17 @@ pub(super) fn svg_length_setter<'s>(
                     return;
                 }
             };
-            if !require_writable_svg_length(scope, args.this()) {
+            sync_svg_length_from_owner_attribute(scope, length);
+            if !require_writable_svg_length(scope, length) {
                 return;
             }
-            sync_svg_length_from_owner_attribute(scope, args.this());
             if name == "value" {
-                set_svg_length_value_in_user_units(scope, args.this(), value);
+                set_svg_length_value_in_user_units(scope, length, value);
             } else {
-                set_svg_length_value_in_specified_units(scope, args.this(), value);
+                set_svg_length_value_in_specified_units(scope, length, value);
             }
-            reflect_svg_length_to_owner_attribute(scope, args.this());
-            reflect_svg_value_list_item_to_owner_list(scope, args.this(), SvgListKind::Length);
+            reflect_svg_length_to_owner_attribute(scope, length);
+            reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
         }
         "valueAsString" => {
             let string_value = match webidl::convert::<webidl::DomString>(
@@ -1673,16 +1702,17 @@ pub(super) fn svg_length_setter<'s>(
                     return;
                 }
             };
-            if !require_writable_svg_length(scope, args.this()) {
+            sync_svg_length_from_owner_attribute(scope, length);
+            if !require_writable_svg_length(scope, length) {
                 return;
             }
             let Some(parsed) = parse_svg_length_value(&string_value) else {
                 throw_dom_exception(scope, "SyntaxError", 12, "Invalid SVG length value.");
                 return;
             };
-            set_svg_length_parsed_value(scope, args.this(), parsed);
-            reflect_svg_length_to_owner_attribute(scope, args.this());
-            reflect_svg_value_list_item_to_owner_list(scope, args.this(), SvgListKind::Length);
+            set_svg_length_parsed_value(scope, length, parsed);
+            reflect_svg_length_to_owner_attribute(scope, length);
+            reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
         }
         _ => {}
     }
@@ -2853,10 +2883,13 @@ pub(super) fn svg_value_list_append_item_callback<'s>(
 fn svg_value_list_intercepted_items<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
-) -> Option<(SvgListKind, v8::Local<'s, v8::Array>)> {
+) -> Option<v8::Local<'s, v8::Array>> {
+    if web_api_interfaces::SVGTransformList::is_instance(scope, list) {
+        return Some(svg_transform_list_items(scope, list));
+    }
     let kind = svg_value_list_kind(scope, list)?;
     sync_svg_value_list_from_owner_attribute(scope, list, kind);
-    Some((kind, svg_value_list_items(scope, list, kind)))
+    Some(svg_value_list_items(scope, list, kind))
 }
 
 fn svg_value_list_indexed_getter<'s>(
@@ -2866,7 +2899,6 @@ fn svg_value_list_indexed_getter<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
     let Some(value) = svg_value_list_intercepted_items(scope, args.holder())
-        .map(|(_, items)| items)
         .filter(|items| index < items.length())
         .and_then(|items| items.get_index(scope, index))
     else {
@@ -2884,6 +2916,27 @@ fn svg_value_list_indexed_setter<'s>(
     _rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
     let list = args.holder();
+    if web_api_interfaces::SVGTransformList::is_instance(scope, list) {
+        let Some(item) = svg_transform_value_or_throw(scope, value) else {
+            return v8::Intercepted::kYes;
+        };
+        if svg_value_list_is_read_only(scope, list) {
+            throw_dom_exception(
+                scope,
+                "NoModificationAllowedError",
+                7,
+                "The SVG transform list is read-only.",
+            );
+            return v8::Intercepted::kYes;
+        }
+        let items = svg_transform_list_items(scope, list);
+        if index >= items.length() {
+            webidl::throw_index_size_error(scope);
+            return v8::Intercepted::kYes;
+        }
+        replace_svg_transform_item(scope, list, items, index, item);
+        return v8::Intercepted::kYes;
+    }
     let Some(kind) = svg_value_list_kind(scope, list) else {
         return v8::Intercepted::kNo;
     };
@@ -2915,7 +2968,7 @@ fn svg_value_list_indexed_query<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    let Some((_, items)) = svg_value_list_intercepted_items(scope, args.holder()) else {
+    let Some(items) = svg_value_list_intercepted_items(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
     if index >= items.length() {
@@ -2931,7 +2984,7 @@ fn svg_value_list_indexed_deleter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
-    let Some((_, items)) = svg_value_list_intercepted_items(scope, args.holder()) else {
+    let Some(items) = svg_value_list_intercepted_items(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
     if index >= items.length() {
@@ -2966,7 +3019,7 @@ fn svg_value_list_indexed_enumerator<'s>(
     mut rv: v8::ReturnValue<'_, v8::Array>,
 ) {
     let length = svg_value_list_intercepted_items(scope, args.holder())
-        .map(|(_, items)| items.length())
+        .map(|items| items.length())
         .unwrap_or(0);
     let keys = (0..length)
         .map(|index| v8::Integer::new_from_unsigned(scope, index).into())
@@ -2981,7 +3034,6 @@ fn svg_value_list_indexed_descriptor<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
     let Some(value) = svg_value_list_intercepted_items(scope, args.holder())
-        .map(|(_, items)| items)
         .filter(|items| index < items.length())
         .and_then(|items| items.get_index(scope, index))
     else {
@@ -3095,18 +3147,26 @@ pub(super) fn svg_transform_list_replace_item_callback<'s>(
     let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
         return;
     };
+    replace_svg_transform_item(scope, args.this(), items, parsed.index, item);
+    rv.set(item.into());
+}
+
+fn replace_svg_transform_item<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+    items: v8::Local<'s, v8::Array>,
+    index: u32,
+    item: v8::Local<'s, v8::Object>,
+) {
     if let Some(replaced) = items
-        .get_index(scope, parsed.index)
+        .get_index(scope, index)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
         clear_svg_transform_item_owner_list(scope, replaced);
     }
-    if parsed.index < items.length() {
-        let _ = items.set_index(scope, parsed.index, item.into());
-        set_svg_transform_item_owner_list(scope, item, args.this());
-    }
-    reflect_svg_transform_list_to_owner_attribute(scope, args.this());
-    rv.set(item.into());
+    let _ = items.set_index(scope, index, item.into());
+    set_svg_transform_item_owner_list(scope, item, list);
+    reflect_svg_transform_list_to_owner_attribute(scope, list);
 }
 
 pub(super) fn svg_transform_list_remove_item_callback<'s>(
@@ -3150,6 +3210,8 @@ pub(super) fn svg_transform_list_create_transform_from_matrix_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let list = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("SVGTransformList receiver validated by WebIDL");
     let Some(components) = svg_dom_matrix_2d_init_arg(
         scope,
         &args,
@@ -3157,6 +3219,10 @@ pub(super) fn svg_transform_list_create_transform_from_matrix_callback<'s>(
     ) else {
         return;
     };
+    let context = list
+        .get_creation_context(scope)
+        .expect("native SVG list has an owner realm");
+    let scope = &mut v8::ContextScope::new(scope, context);
     rv.set(build_svg_transform(scope, SvgTransform::matrix(components)).into());
 }
 
@@ -3173,6 +3239,12 @@ pub(super) fn svg_transform_list_consolidate_callback<'s>(
     let product =
         svg_geometry::consolidate_transform_matrices(svg_transform_list_components(scope, items))
             .unwrap_or_else(SvgMatrixComponents::identity);
+    let list = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGTransformList receiver");
+    let context = list
+        .get_creation_context(scope)
+        .expect("native SVG list has an owner realm");
+    let scope = &mut v8::ContextScope::new(scope, context);
     let transform = build_svg_transform(scope, SvgTransform::matrix(product));
     let Some(consolidated_items) = serialize_v8_array(scope, [transform]) else {
         return;
@@ -3209,12 +3281,64 @@ pub(super) fn svg_transform_getter<'s>(
             let value = svg_number_slot(scope, transform, SVG_TRANSFORM_ANGLE_SLOT).unwrap_or(0.0);
             rv.set(v8::Number::new(scope, value).into());
         }
-        "matrix" => rv.set(
-            get_private_value(scope, transform, SVG_TRANSFORM_MATRIX_SLOT)
-                .unwrap_or_else(|| build_svg_matrix(scope, SvgMatrixComponents::identity()).into()),
-        ),
+        "matrix" => {
+            if let Some(matrix) = get_private_value(scope, transform, SVG_TRANSFORM_MATRIX_SLOT) {
+                rv.set(matrix);
+            }
+        }
         _ => rv.set_undefined(),
     }
+}
+
+pub(super) const TRANSFORM_MATRIX_OWNER_HOOKS: SvgMatrixOwnerHooks = SvgMatrixOwnerHooks {
+    can_write: prepare_transform_matrix_write,
+    commit_write: commit_transform_matrix_write,
+};
+
+fn prepare_transform_matrix_write<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    transform: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(list) = get_private_value(scope, transform, SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    else {
+        return true;
+    };
+    if svg_value_list_is_read_only(scope, list) {
+        throw_dom_exception(
+            scope,
+            "NoModificationAllowedError",
+            7,
+            "The SVG transform is read-only.",
+        );
+        return false;
+    }
+    // A conversion hook may have replaced the attribute before the write.
+    if let Some(owner) = get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ELEMENT_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        && let Some(attribute) =
+            get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ATTRIBUTE_SLOT)
+                .and_then(|value| value.to_string(scope))
+                .map(|value| value.to_rust_string_lossy(scope))
+    {
+        let raw = svg_owner_attribute_value(scope, owner, &attribute);
+        let value = raw.as_deref().unwrap_or_default();
+        if svg_transform_list_synced_attribute_value(scope, list).as_deref() != Some(value) {
+            let items = build_svg_transform_list_items_from_attribute(scope, raw.as_deref());
+            set_svg_transform_list_items(scope, list, items);
+            set_svg_transform_list_synced_attribute_value(scope, list, value);
+        }
+    }
+    true
+}
+
+fn commit_transform_matrix_write<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    transform: v8::Local<'s, v8::Object>,
+    components: SvgMatrixComponents,
+) {
+    set_svg_transform_state(scope, transform, SvgTransform::matrix(components));
+    reflect_svg_transform_item_to_owner_list(scope, transform);
 }
 
 pub(super) fn svg_transform_set_matrix_callback<'s>(
@@ -3486,11 +3610,14 @@ pub(super) fn svg_length_new_value_specified_units_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGLength receiver");
     let Some(parsed) = webidl::parse_args::<SvgLengthNewValueSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
     };
-    if !require_writable_svg_length(scope, args.this()) {
+    sync_svg_length_from_owner_attribute(scope, length);
+    if !require_writable_svg_length(scope, length) {
         return;
     }
     if !svg_length_unit_type_is_supported(parsed.unit_type as u32) {
@@ -3502,9 +3629,9 @@ pub(super) fn svg_length_new_value_specified_units_callback<'s>(
         );
         return;
     }
-    set_svg_length_numeric_value(scope, args.this(), parsed.value, parsed.unit_type as u32);
-    reflect_svg_length_to_owner_attribute(scope, args.this());
-    reflect_svg_value_list_item_to_owner_list(scope, args.this(), SvgListKind::Length);
+    set_svg_length_numeric_value(scope, length, parsed.value, parsed.unit_type as u32);
+    reflect_svg_length_to_owner_attribute(scope, length);
+    reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
     rv.set_undefined();
 }
 
@@ -3516,7 +3643,9 @@ pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
     if !require_svg_receiver(scope, args.this(), "SVGAngle", "newValueSpecifiedUnits") {
         return;
     }
-    if svg_angle_is_read_only(scope, args.this()) {
+    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAngle receiver");
+    if svg_angle_is_read_only(scope, angle) {
         throw_dom_exception(
             scope,
             "NoModificationAllowedError",
@@ -3529,7 +3658,7 @@ pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
     else {
         return;
     };
-    if !set_svg_angle_new_value(scope, args.this(), parsed.unit_type as u32, parsed.value) {
+    if !set_svg_angle_new_value(scope, angle, parsed.unit_type as u32, parsed.value) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3538,7 +3667,7 @@ pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
         );
         return;
     }
-    reflect_svg_angle_to_owner_attribute(scope, args.this());
+    reflect_svg_angle_to_owner_attribute(scope, angle);
     rv.set_undefined();
 }
 
@@ -3547,14 +3676,16 @@ pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGLength receiver");
     let Some(parsed) = webidl::parse_args::<SvgLengthConvertToSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
     };
-    if !require_writable_svg_length(scope, args.this()) {
+    sync_svg_length_from_owner_attribute(scope, length);
+    if !require_writable_svg_length(scope, length) {
         return;
     }
-    sync_svg_length_from_owner_attribute(scope, args.this());
     if !svg_length_unit_type_is_supported(parsed.unit_type as u32) {
         throw_dom_exception(
             scope,
@@ -3564,7 +3695,7 @@ pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
         );
         return;
     }
-    if !convert_svg_length_to_unit(scope, args.this(), parsed.unit_type as u32) {
+    if !convert_svg_length_to_unit(scope, length, parsed.unit_type as u32) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3573,8 +3704,8 @@ pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
         );
         return;
     }
-    reflect_svg_length_to_owner_attribute(scope, args.this());
-    reflect_svg_value_list_item_to_owner_list(scope, args.this(), SvgListKind::Length);
+    reflect_svg_length_to_owner_attribute(scope, length);
+    reflect_svg_value_list_item_to_owner_list(scope, length, SvgListKind::Length);
     rv.set_undefined();
 }
 
@@ -3590,7 +3721,9 @@ pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
     if !require_svg_receiver(scope, args.this(), "SVGAngle", "convertToSpecifiedUnits") {
         return;
     }
-    if svg_angle_is_read_only(scope, args.this()) {
+    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAngle receiver");
+    if svg_angle_is_read_only(scope, angle) {
         throw_dom_exception(
             scope,
             "NoModificationAllowedError",
@@ -3599,12 +3732,12 @@ pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
         );
         return;
     }
-    sync_svg_angle_from_owner_attribute(scope, args.this());
+    sync_svg_angle_from_owner_attribute(scope, angle);
     let Some(parsed) = webidl::parse_args::<SvgAngleConvertToSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
     };
-    if !convert_svg_angle_to_unit(scope, args.this(), parsed.unit_type as u32) {
+    if !convert_svg_angle_to_unit(scope, angle, parsed.unit_type as u32) {
         throw_dom_exception(
             scope,
             "NotSupportedError",
@@ -3613,7 +3746,7 @@ pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
         );
         return;
     }
-    reflect_svg_angle_to_owner_attribute(scope, args.this());
+    reflect_svg_angle_to_owner_attribute(scope, angle);
     rv.set_undefined();
 }
 

@@ -180,6 +180,7 @@ pub(crate) fn answer_query(
                 LayoutCaretPosition {
                     source,
                     utf16_offset: None,
+                    at_source_start: false,
                     rect: model
                         .map(|model| model.border)
                         .unwrap_or_else(|| quad_from_client_rect(zero_client_rect())),

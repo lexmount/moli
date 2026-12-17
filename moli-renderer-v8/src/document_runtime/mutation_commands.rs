@@ -873,12 +873,7 @@ impl DocumentRuntime {
         reaction_policy: AttributeChangedReactionPolicy,
     ) -> bool {
         let started = dom_binding_timing_started();
-        if self
-            .dom_host
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute(name))
-        {
+        if self.dom_host.has_attribute_by_qualified_name(handle, name) {
             unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
         }
         let state = style_state_impact_for_attribute_mutation(&self.dom_host, handle, None, name);
@@ -888,24 +883,13 @@ impl DocumentRuntime {
         );
         let attr_target = self
             .dom_host
-            .normalized_attribute_name(handle, name)
-            .and_then(|name| {
-                self.dom_host
-                    .node(handle)
-                    .and_then(Node::as_element)
-                    .and_then(|element| {
-                        element
-                            .attributes()
-                            .iter()
-                            .find(|attribute| attribute.name_matches(&name))
-                    })
-                    .map(|attribute| {
-                        (
-                            (!attribute.namespace().is_empty())
-                                .then(|| attribute.namespace().to_owned()),
-                            attribute.local_name().to_owned(),
-                        )
-                    })
+            .dom()
+            .find_attribute_by_qualified_name(handle, name)
+            .map(|attribute| {
+                (
+                    (!attribute.namespace().is_empty()).then(|| attribute.namespace().to_owned()),
+                    attribute.local_name().to_owned(),
+                )
             });
         if let Some((namespace, local_name)) = &attr_target {
             crate::native_bridge::document::detach_cached_attr_for_removal(
@@ -1306,32 +1290,11 @@ impl DocumentRuntime {
         name: &str,
         enabled: bool,
     ) -> bool {
-        self.set_boolean_attribute_with_reaction_policy(
-            scope,
-            host_ptr,
-            handle,
-            name,
-            enabled,
-            AttributeChangedReactionPolicy::DispatchNow,
-        )
-    }
-
-    pub(crate) fn set_boolean_attribute_appending_to_current_reaction_queue(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        handle: DomHandle,
-        name: &str,
-        enabled: bool,
-    ) -> bool {
-        self.set_boolean_attribute_with_reaction_policy(
-            scope,
-            host_ptr,
-            handle,
-            name,
-            enabled,
-            AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
-        )
+        if enabled {
+            self.set_attribute(scope, host_ptr, handle, name, "")
+        } else {
+            self.remove_attribute(scope, host_ptr, handle, name)
+        }
     }
 
     pub(crate) fn set_reflected_boolean_attribute_appending_to_current_reaction_queue(
@@ -1352,40 +1315,20 @@ impl DocumentRuntime {
             )
         };
         if changed {
-            self.dispatch_custom_element_form_state_attribute_change(scope, host_ptr, handle, name);
-            Self::apply_frame_owner_attribute_mutation_followup(
-                scope, host_ptr, handle, name, !enabled,
-            );
+            self.did_change_reflected_attribute(scope, host_ptr, handle, name, !enabled);
         }
     }
 
-    fn set_boolean_attribute_with_reaction_policy(
+    pub(crate) fn did_change_reflected_attribute(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
         name: &str,
-        enabled: bool,
-        reaction_policy: AttributeChangedReactionPolicy,
-    ) -> bool {
-        if enabled {
-            self.set_attribute_with_reaction_policy(
-                scope,
-                host_ptr,
-                handle,
-                name,
-                "",
-                reaction_policy,
-            )
-        } else {
-            self.remove_attribute_with_reaction_policy(
-                scope,
-                host_ptr,
-                handle,
-                name,
-                reaction_policy,
-            )
-        }
+        removed: bool,
+    ) {
+        self.dispatch_custom_element_form_state_attribute_change(scope, host_ptr, handle, name);
+        Self::apply_frame_owner_attribute_mutation_followup(scope, host_ptr, handle, name, removed);
     }
 
     fn note_attribute_state_style_activity_if_needed(

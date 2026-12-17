@@ -428,6 +428,12 @@ impl Default for ViewportLayoutState {
 }
 
 impl<N> LayoutBox<N> {
+    pub(crate) fn is_block_in_flow(&self) -> bool {
+        !self.style.is_out_of_flow()
+            && !self.kind.is_text()
+            && !self.style.display().is_inline_level()
+    }
+
     pub(crate) fn size_query_axes(&self) -> Option<Size<bool>> {
         use style::values::specified::box_::ContainerType;
 
@@ -585,6 +591,9 @@ where
     /// Native track positions and names read by Taffy's out-of-flow pass.
     pub(crate) native_grid_details: HashMap<LayoutBoxId, DetailedLayoutInfo<Atom>>,
     pub(crate) source_mapping: HashMap<N, LayoutBoxId>,
+    pub(crate) image_box_changes: crate::ImageBoxChanges<N>,
+    /// Password shadows share their mask offsets between selection and projection.
+    pub(crate) password_offsets: HashMap<N, crate::form::PasswordOffsetMap>,
     /// Ordered contributions used by scrolling and print-link queries.
     pub(crate) display_contents_mapping: HashMap<N, Vec<LayoutBoxId>>,
     pub(crate) root: LayoutBoxId,
@@ -593,7 +602,6 @@ where
     pub(crate) root_is_document_element: bool,
     pub(crate) quirks_mode: style::context::QuirksMode,
     pub(crate) environment: crate::LayoutEnvironment,
-    pub(crate) color_scheme: crate::LayoutColorScheme,
     pub(crate) viewport_scroll_policy: ViewportScrollPolicy,
     pub(crate) viewport_layout: ViewportLayoutState,
     pub(crate) numeric_tree: Option<crate::taffy_tree::NumericTree>,
@@ -910,12 +918,13 @@ where
             grid_layout_outputs: HashMap::new(),
             native_grid_details: HashMap::new(),
             source_mapping: HashMap::new(),
+            image_box_changes: crate::ImageBoxChanges::new(true),
+            password_offsets: HashMap::new(),
             display_contents_mapping: HashMap::new(),
             root,
             root_is_document_element,
             quirks_mode: style::context::QuirksMode::NoQuirks,
             environment: crate::LayoutEnvironment::default(),
-            color_scheme: crate::LayoutColorScheme::default(),
             viewport_scroll_policy: ViewportScrollPolicy::default(),
             viewport_layout: ViewportLayoutState::default(),
             numeric_tree: None,
@@ -1391,7 +1400,24 @@ where
         }
         let started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);
         self.numeric_tree = None;
-        self.boxes.retain(|id| live.contains_key(id));
+        self.source_mapping.retain(|_, id| live.contains_key(*id));
+        self.boxes.retain(|id, item| {
+            if live.contains_key(id) {
+                return true;
+            }
+            // A rebuilt principal can already have a different live ID.
+            if let Some(node) = item.source
+                && let Some(element) = item.element_semantics()
+                && !self.source_mapping.contains_key(&node)
+            {
+                if element.is_html_element("img") {
+                    self.image_box_changes.detached.push(node);
+                } else if element.replaced == Some(crate::LayoutReplacedKind::Svg) {
+                    self.image_box_changes.removed_svg_viewport = true;
+                }
+            }
+            false
+        });
         self.inline_static_positions
             .retain(|id, position| live.contains_key(*id) && live.contains_key(position.owner));
         self.inline_containing_edges
@@ -1421,7 +1447,6 @@ where
                     .is_some_and(|b| b.inline_layout.is_some())
             });
         }
-        self.source_mapping.retain(|_, id| live.contains_key(*id));
         self.display_contents_mapping.retain(|_, ids| {
             ids.retain(|id| live.contains_key(*id));
             !ids.is_empty()

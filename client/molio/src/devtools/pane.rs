@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 use super::{Action, Event, Frontend, Update};
 use crate::{
     browser::{InspectElement, ToggleDevTools, ToggleDevToolsDock},
-    host::TabConnection,
+    host::{TabCommand, TabConnection},
     surface::MoliSurface,
 };
 
@@ -13,7 +13,8 @@ pub struct Pane {
     surface: Entity<MoliSurface>,
     connection: TabConnection,
     window: Option<AnyWindowHandle>,
-    actions: mpsc::Sender<Action>,
+    appearance: gpui::Subscription,
+    actions: mpsc::Sender<String>,
     _inbox: gpui::Task<()>,
 }
 
@@ -78,9 +79,21 @@ impl Pane {
             surface,
             connection,
             window: Some(window.window_handle()),
+            appearance: Self::observe_appearance(window, cx),
             actions,
             _inbox: inbox,
         }
+    }
+
+    fn observe_appearance(window: &mut Window, cx: &mut Context<Self>) -> gpui::Subscription {
+        cx.observe_window_appearance(window, |pane, window, _| pane.update_appearance(window))
+    }
+
+    fn update_appearance(&self, window: &Window) {
+        let _ = self
+            .connection
+            .commands
+            .send(TabCommand::DevToolsAppearance(window.appearance()));
     }
 
     pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -90,7 +103,13 @@ impl Pane {
     }
 
     pub fn shortcut(&self, action: Action) {
-        let _ = self.actions.try_send(action);
+        let command = match action {
+            Action::InspectElement => "elements.toggle-element-search".into(),
+            Action::InspectNode(id) => format!("inspect-node:{id}"),
+            Action::ToggleDock => "main.toggle-dock".into(),
+            Action::Toggle => return,
+        };
+        let _ = self.actions.try_send(command);
     }
 }
 
@@ -98,6 +117,10 @@ impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let handle = window.window_handle();
         let rebind = self.window.replace(handle) != Some(handle);
+        if rebind {
+            self.appearance = Self::observe_appearance(window, cx);
+            self.update_appearance(window);
+        }
         let state = self.connection.state.borrow();
         self.surface.update(cx, |surface, cx| {
             if rebind {

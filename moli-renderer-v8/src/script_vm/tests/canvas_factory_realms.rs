@@ -88,3 +88,107 @@ fn canvas_native_dimensions_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn canvas_gradient_factories_use_the_context_realm_after_adoption() {
+    let mut vm = new_storage_html_test_vm("https://canvas-gradient-realm.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const frame = document.createElement('iframe');
+            document.body.append(frame);
+            const child = frame.contentWindow;
+            for (const [owner, caller] of [[window, child], [child, window]]) {
+                const canvas = owner.document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                caller.document.body.append(canvas);
+                const methods = caller.CanvasRenderingContext2D.prototype;
+                const linear = methods.createLinearGradient.call(ctx, 0, 0, 10, 10);
+                const radial = methods.createRadialGradient.call(ctx, 0, 0, 1, 0, 0, 5);
+                for (const gradient of [linear, radial]) {
+                    if (Object.getPrototypeOf(gradient) !== owner.CanvasGradient.prototype) {
+                        return 'wrong gradient prototype';
+                    }
+                    gradient.addColorStop(0.5, 'red');
+                }
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn canvas_conic_gradients_convert_finite_arguments_in_order_and_use_the_owner_realm() {
+    let mut vm = new_storage_html_test_vm("https://canvas-conic-factory.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+            for (const canvas of [child.document.createElement('canvas'), new child.OffscreenCanvas(2, 2)]) {
+                const ctx = canvas.getContext('2d');
+                const proto = canvas instanceof child.OffscreenCanvas
+                    ? OffscreenCanvasRenderingContext2D.prototype
+                    : CanvasRenderingContext2D.prototype;
+                const create = proto.createConicGradient;
+                const log = [];
+                const number = value => ({valueOf() { log.push(value); return value; }});
+                const gradient = create.call(ctx, number(-1), number(2), number(3));
+                if (create.length !== 3 || log.join() !== '-1,2,3') return 'conversion';
+                if (Object.getPrototypeOf(gradient) !== child.CanvasGradient.prototype) return 'realm';
+                gradient.addColorStop(0.5, 'red');
+                if (gradient === ctx.createConicGradient(-1, 2, 3)) return 'identity';
+                for (const args of [[0, 0], [NaN, 0, 0], [0, Infinity, 0], [0, 0, -Infinity]]) {
+                    try { create.apply(ctx, args); return 'accepted bad arguments'; }
+                    catch (e) { if (!(e instanceof TypeError)) return 'wrong exception'; }
+                }
+                try { create.call({}, number(4), 0, 0); return 'receiver'; }
+                catch (e) { if (!(e instanceof TypeError) || log.length !== 3) return 'receiver order'; }
+            }
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn canvas_context_attributes_snapshot_the_first_successful_acquisition() {
+    let mut vm = new_storage_html_test_vm("https://canvas-context-options.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+                const marker = {};
+                try {
+                    canvas.getContext('2d', {get willReadFrequently() { throw marker; }});
+                    return 'did not convert';
+                } catch (error) {
+                    if (error !== marker) return 'conversion exception';
+                }
+                const ctx = canvas.getContext('2d', {willReadFrequently: true});
+                const attrs = ctx.getContextAttributes();
+                if (!attrs.alpha || attrs.colorSpace !== 'srgb' || attrs.desynchronized ||
+                    !attrs.willReadFrequently) return 'acquired attributes';
+                attrs.willReadFrequently = false;
+                canvas.width = 3;
+                if (canvas.getContext('2d', {willReadFrequently: false}) !== ctx)
+                    return 'context identity';
+                const again = ctx.getContextAttributes();
+                if (again === attrs || !again.willReadFrequently) return 'private hint';
+                try {
+                    ctx.getContextAttributes.call({});
+                    return 'receiver';
+                } catch (error) {
+                    if (!(error instanceof TypeError)) return 'receiver exception';
+                }
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

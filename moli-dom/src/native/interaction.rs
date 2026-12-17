@@ -55,13 +55,13 @@ impl Element {
     }
 
     pub fn explicit_tab_index(&self) -> Option<i32> {
-        self.attribute_ns("", "tabindex")
+        self.attribute("tabindex")
             .and_then(parse_html_integer_prefix)
     }
 
     pub fn content_editable_state(&self) -> ContentEditableState {
         let Some(value) = self
-            .attribute_ns("", "contenteditable")
+            .attribute("contenteditable")
             .filter(|_| self.namespace() == HTML_NS)
         else {
             return ContentEditableState::Inherit;
@@ -169,7 +169,7 @@ impl NativeDom {
             .and_then(Node::as_element)
             .is_some_and(|element| {
                 element.supports_disabled()
-                    && (element.has_attribute_ns("", "disabled")
+                    && (element.has_attribute("disabled")
                         || (element.is_html_option() && self.option_is_disabled(node_id))
                         || self.disabled_fieldset_ancestor(node_id).is_some())
             })
@@ -182,7 +182,7 @@ impl NativeDom {
                 .node(parent)
                 .and_then(Node::as_element)
                 .is_some_and(|element| {
-                    element.is_html_fieldset() && element.has_attribute_ns("", "disabled")
+                    element.is_html_fieldset() && element.has_attribute("disabled")
                 })
             {
                 let legend = self

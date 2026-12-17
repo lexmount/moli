@@ -11,7 +11,6 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use moli_core::page::{
     RendererDocumentLifecycleMilestone, RendererElementClickError, RendererElementClickTarget,
 };
@@ -67,8 +66,8 @@ use tracing::warn;
 
 use super::AppState;
 use super::webdriver_files::{
-    downloadable_file_bytes, downloadable_file_zip_base64, selected_files_from_paths,
-    unique_download_directory, uploaded_file_from_base64_zip,
+    create_transfer_directory, downloadable_file_bytes, downloadable_file_zip_base64,
+    selected_files_from_paths, uploaded_file_from_base64_zip,
 };
 
 mod alerts;
@@ -1599,17 +1598,20 @@ pub(super) async fn webdriver_classic_new_session(
         .lock()
         .create_session(page_load_strategy, unhandled_prompt_behavior.clone());
     let download_directory = if downloads_enabled {
-        let directory = unique_download_directory(&session.session_id);
-        if let Err(error) = fs::create_dir_all(&directory) {
-            state
-                .classic_session_registry
-                .lock()
-                .release_session(&session.session_id);
-            return classic_error_into_response(ClassicError::new(
-                ClassicErrorCode::SessionNotCreated,
-                format!("unable to create Selenium download directory: {error}"),
-            ));
-        }
+        let directory =
+            match create_transfer_directory(state.storage_partition.temporary_directory()) {
+                Ok(directory) => directory,
+                Err(error) => {
+                    state
+                        .classic_session_registry
+                        .lock()
+                        .release_session(&session.session_id);
+                    return classic_error_into_response(ClassicError::new(
+                        ClassicErrorCode::SessionNotCreated,
+                        format!("unable to create Selenium download directory: {error}"),
+                    ));
+                }
+            };
         if !state
             .classic_session_registry
             .lock()
@@ -1756,7 +1758,10 @@ pub(super) async fn webdriver_classic_upload_file(
             "missing or invalid 'file'",
         ));
     };
-    let path = match uploaded_file_from_base64_zip(base64_zip, &session_id) {
+    let path = match uploaded_file_from_base64_zip(
+        base64_zip,
+        state.storage_partition.temporary_directory(),
+    ) {
         Ok(path) => path,
         Err(error) => {
             return classic_error_into_response(ClassicError::new(
@@ -2182,7 +2187,7 @@ pub(super) async fn webdriver_classic_take_screenshot(
     let context = classic_top_level_context(&binding);
     match binding.runtime.execute(screenshot_command(&context)).await {
         Ok(AutomationResult::CaptureScreenshot(result)) => {
-            classic_success_into_response(json!(BASE64_STANDARD.encode(result.bytes.as_ref())))
+            classic_success_into_response(json!(moli_base64::encode(result.bytes.as_ref())))
         }
         Ok(_) => classic_error_into_response(ClassicError::new(
             ClassicErrorCode::UnknownError,

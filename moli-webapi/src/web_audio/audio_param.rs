@@ -8,6 +8,8 @@ const PENDING_RENDER_VALUE: &str = "__moliAudioParamPendingRenderValue";
 const MIN_VALUE: &str = "__moliAudioParamMinValue";
 const MAX_VALUE: &str = "__moliAudioParamMaxValue";
 const SCHEDULE: &str = "__moliAudioParamSchedule";
+const HAS_VALUE_CURVES: &str = "__moliAudioParamHasValueCurves";
+const VALUE_CURVE_EVENT: i32 = 4;
 const AUTOMATION_RATE: &str = "__moliAudioParamAutomationRate";
 const FIXED_AUTOMATION_RATE: &str = "__moliAudioParamFixedAutomationRate";
 
@@ -41,6 +43,12 @@ struct AudioParamPrototypeDeclaration {
     automation_rate: (),
     #[webapi(method, length = 2, callback = linear_ramp_to_value_at_time)]
     linear_ramp_to_value_at_time: (),
+    #[webapi(method, length = 2, callback = exponential_ramp_to_value_at_time)]
+    exponential_ramp_to_value_at_time: (),
+    #[webapi(method, length = 3, callback = set_target_at_time)]
+    set_target_at_time: (),
+    #[webapi(method, length = 3, callback = set_value_curve_at_time)]
+    set_value_curve_at_time: (),
     #[webapi(method, length = 1, callback = cancel_scheduled_values)]
     cancel_scheduled_values: (),
     #[webapi(method, length = 1, callback = cancel_and_hold_at_time)]
@@ -155,7 +163,7 @@ fn value_setter<'s>(
 struct SetValueAtTimeArgs {
     #[webidl(required)]
     value: f32,
-    #[webidl(required)]
+    #[webidl(required, converter = "double")]
     start_time: f64,
 }
 
@@ -208,17 +216,35 @@ fn read_events<'s>(
     let mut events = Vec::new();
     if let Some(schedule) = web_audio_array_slot(scope, param, SCHEDULE) {
         for index in 0..schedule.length() {
-            let Some(event) = schedule
-                .get_index(scope, index)
-                .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-            else {
-                continue;
-            };
+            let event = stored_event(scope, schedule, index);
             let kind = match read_event_number(scope, event, 2) as i32 {
                 0 => AutomationKind::SetValue,
                 1 => AutomationKind::LinearRamp {
                     initial_value: read_event_number(scope, event, 3),
                 },
+                2 => AutomationKind::ExponentialRamp {
+                    initial_value: read_event_number(scope, event, 3),
+                },
+                3 => AutomationKind::SetTarget {
+                    time_constant: read_event_number(scope, event, 3) as f32,
+                },
+                VALUE_CURVE_EVENT => {
+                    let samples = event
+                        .get_index(scope, 5)
+                        .and_then(|value| v8::Local::<v8::ArrayBuffer>::try_from(value).ok())
+                        .expect("AudioParam value curve samples");
+                    let store = samples.get_backing_store();
+                    let (bytes, _) = store.as_chunks::<{ size_of::<f32>() }>();
+                    let values = bytes
+                        .iter()
+                        .map(|sample| f32::from_ne_bytes(std::array::from_fn(|i| sample[i].get())))
+                        .collect();
+                    AutomationKind::ValueCurve {
+                        values,
+                        duration: read_event_number(scope, event, 3),
+                        end_time: read_event_number(scope, event, 4),
+                    }
+                }
                 _ => unreachable!("AudioParam automation event kind"),
             };
             events.push(AutomationEvent {
@@ -285,10 +311,7 @@ fn schedule_value<'s>(
     value: f32,
     time: f64,
 ) {
-    if time == 0.0 {
-        set_value(scope, param, value);
-    }
-    schedule_event(
+    if schedule_event(
         scope,
         param,
         AutomationEvent {
@@ -296,7 +319,10 @@ fn schedule_value<'s>(
             value,
             kind: AutomationKind::SetValue,
         },
-    );
+    ) && time == 0.0
+    {
+        set_value(scope, param, value);
+    }
 }
 
 pub(super) fn set_spatial_values<'s, const N: usize>(
@@ -314,7 +340,7 @@ pub(super) fn set_spatial_values<'s, const N: usize>(
 struct LinearRampArgs {
     #[webidl(required)]
     value: f32,
-    #[webidl(required)]
+    #[webidl(required, converter = "double")]
     end_time: f64,
 }
 
@@ -332,7 +358,7 @@ fn linear_ramp_to_value_at_time<'s>(
     }
     let param = args.this();
     let initial_value = web_audio_number_slot(scope, param, VALUE).expect("AudioParam value");
-    schedule_event(
+    if schedule_event(
         scope,
         param,
         AutomationEvent {
@@ -340,8 +366,146 @@ fn linear_ramp_to_value_at_time<'s>(
             value: parsed.value,
             kind: AutomationKind::LinearRamp { initial_value },
         },
-    );
-    rv.set(param.into());
+    ) {
+        rv.set(param.into());
+    }
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioParam.exponentialRampToValueAtTime")]
+struct ExponentialRampArgs {
+    #[webidl(required, converter = "float")]
+    value: f32,
+    #[webidl(required, converter = "double")]
+    end_time: f64,
+}
+
+fn exponential_ramp_to_value_at_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some(parsed) = webidl::parse_args::<ExponentialRampArgs>(scope, &args) else {
+        return;
+    };
+    if parsed.end_time < 0.0 {
+        throw_range_error(scope, "AudioParam end time must not be negative.");
+        return;
+    }
+    if parsed.value == 0.0 {
+        throw_range_error(scope, "An exponential ramp must end at a nonzero value.");
+        return;
+    }
+    let param = args.this();
+    let initial_value = web_audio_number_slot(scope, param, VALUE).expect("AudioParam value");
+    if schedule_event(
+        scope,
+        param,
+        AutomationEvent {
+            time: parsed.end_time,
+            value: parsed.value,
+            kind: AutomationKind::ExponentialRamp { initial_value },
+        },
+    ) {
+        rv.set(param.into());
+    }
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioParam.setTargetAtTime")]
+struct SetTargetArgs {
+    #[webidl(required)]
+    target: f32,
+    #[webidl(required, converter = "double")]
+    start_time: f64,
+    #[webidl(required)]
+    time_constant: f32,
+}
+
+fn set_target_at_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some(parsed) = webidl::parse_args::<SetTargetArgs>(scope, &args) else {
+        return;
+    };
+    if parsed.start_time < 0.0 || parsed.time_constant < 0.0 {
+        throw_range_error(
+            scope,
+            "AudioParam start time and time constant must not be negative.",
+        );
+        return;
+    }
+    let param = args.this();
+    if schedule_event(
+        scope,
+        param,
+        AutomationEvent {
+            time: parsed.start_time,
+            value: parsed.target,
+            kind: AutomationKind::SetTarget {
+                time_constant: parsed.time_constant,
+            },
+        },
+    ) {
+        rv.set(param.into());
+    }
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "AudioParam.setValueCurveAtTime")]
+struct SetValueCurveArgs {
+    #[webidl(required, converter = "raw")]
+    values: webidl::Sequence<webidl::Float>,
+    #[webidl(required, converter = "double")]
+    start_time: f64,
+    #[webidl(required, converter = "double")]
+    duration: f64,
+}
+
+fn set_value_curve_at_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    let Some(parsed) = webidl::parse_args::<SetValueCurveArgs>(scope, &args) else {
+        return;
+    };
+    if parsed.start_time < 0.0 || parsed.duration <= 0.0 {
+        throw_range_error(
+            scope,
+            "An AudioParam curve needs a nonnegative start time and a positive duration.",
+        );
+        return;
+    }
+    if parsed.values.0.len() < 2 {
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "An AudioParam curve needs at least two values.",
+        );
+        return;
+    }
+    let values = parsed.values.0.into_iter().map(|sample| sample.0).collect();
+    let param = args.this();
+    let start_time = parsed.start_time;
+    if schedule_event(
+        scope,
+        param,
+        AutomationEvent {
+            time: start_time,
+            value: 0.0,
+            kind: AutomationKind::ValueCurve {
+                values,
+                duration: parsed.duration,
+                end_time: start_time + parsed.duration,
+            },
+        },
+    ) {
+        rv.set(param.into());
+    }
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -390,8 +554,17 @@ fn cancel_events<'s>(
             parsed.cancel_time,
         );
     } else {
-        events.retain(|event| event.time < parsed.cancel_time);
+        dsp::cancel_scheduled_values(&mut events, parsed.cancel_time);
     }
+    let has_curves = events
+        .iter()
+        .any(|e| matches!(e.kind, AutomationKind::ValueCurve { .. }));
+    set_private_value(
+        scope,
+        param,
+        HAS_VALUE_CURVES,
+        v8::Boolean::new(scope, has_curves).into(),
+    );
     let entries: Vec<_> = events
         .into_iter()
         .map(|event| store_event(scope, event).into())
@@ -405,50 +578,125 @@ fn schedule_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     param: v8::Local<'s, v8::Object>,
     event: AutomationEvent,
-) {
+) -> bool {
+    let curve_end = match event.kind {
+        AutomationKind::ValueCurve { end_time, .. } => Some(end_time),
+        _ => None,
+    };
     let schedule = web_audio_array_slot(scope, param, SCHEDULE).unwrap_or_else(|| {
         let schedule = v8::Array::new(scope, 0);
         set_private_value(scope, param, SCHEDULE, schedule.into());
         schedule
     });
+    let has_curves = get_private_value(scope, param, HAS_VALUE_CURVES)
+        .is_some_and(|value| value.boolean_value(scope));
+    if curve_end.is_some() || has_curves {
+        for index in 0..schedule.length() {
+            let scheduled = stored_event(scope, schedule, index);
+            let start = read_event_number(scope, scheduled, 0);
+            let overlaps_curve = curve_contains_time(scope, scheduled, start, event.time);
+            let curve_overlaps_event =
+                curve_end.is_some_and(|end| event.time < start && start < end);
+            if overlaps_curve || curve_overlaps_event {
+                throw_curve_overlap(scope);
+                return false;
+            }
+        }
+    }
     let mut index = schedule.length();
     if matches!(event.kind, AutomationKind::SetValue)
-        && let Some((last_index, last)) = index.checked_sub(1).and_then(|last_index| {
-            schedule
-                .get_index(scope, last_index)
-                .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-                .map(|last| (last_index, last))
-        })
-        && read_event_number(scope, last, 0) == event.time
-        && read_event_number(scope, last, 2) == 0.0
+        && let Some(last_index) = index.checked_sub(1)
     {
-        // Adjacent steps at the same time collapse to the most recent value.
-        index = last_index;
+        let last = stored_event(scope, schedule, last_index);
+        if read_event_number(scope, last, 0) == event.time
+            && read_event_number(scope, last, 2) == 0.0
+        {
+            // Adjacent steps at the same time collapse to the most recent value.
+            index = last_index;
+        }
     }
     let stored = store_event(scope, event);
     let index = v8::Integer::new_from_unsigned(scope, index)
         .to_string(scope)
         .expect("native array index should stringify");
     let _ = schedule.create_data_property(scope, index.into(), stored.into());
+    if curve_end.is_some() && !has_curves {
+        set_private_value(
+            scope,
+            param,
+            HAS_VALUE_CURVES,
+            v8::Boolean::new(scope, true).into(),
+        );
+    }
+    true
+}
+
+fn curve_contains_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event: v8::Local<'s, v8::Array>,
+    start: f64,
+    time: f64,
+) -> bool {
+    read_event_number(scope, event, 2) as i32 == VALUE_CURVE_EVENT
+        && start <= time
+        && time < read_event_number(scope, event, 4)
+}
+
+fn throw_curve_overlap(scope: &mut v8::PinScope<'_, '_>) {
+    throw_dom_exception(
+        scope,
+        "NotSupportedError",
+        9,
+        "AudioParam automation events cannot overlap a value curve.",
+    );
 }
 
 fn store_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event: AutomationEvent,
 ) -> v8::Local<'s, v8::Array> {
-    let (kind, detail) = match event.kind {
+    let (kind, detail) = match &event.kind {
         AutomationKind::SetValue => (0, 0.0),
-        AutomationKind::LinearRamp { initial_value } => (1, initial_value),
+        AutomationKind::LinearRamp { initial_value } => (1, *initial_value),
+        AutomationKind::SetTarget { time_constant } => (3, f64::from(*time_constant)),
+        AutomationKind::ExponentialRamp { initial_value } => (2, *initial_value),
+        AutomationKind::ValueCurve { duration, .. } => (VALUE_CURVE_EVENT, *duration),
     };
-    v8::Array::new_with_elements(
-        scope,
-        &[
-            v8::Number::new(scope, event.time).into(),
-            v8::Number::new(scope, f64::from(event.value)).into(),
-            v8::Integer::new(scope, kind).into(),
-            v8::Number::new(scope, detail).into(),
-        ],
-    )
+    let fields = [
+        v8::Number::new(scope, event.time).into(),
+        v8::Number::new(scope, f64::from(event.value)).into(),
+        v8::Integer::new(scope, kind).into(),
+        v8::Number::new(scope, detail).into(),
+    ];
+    if let AutomationKind::ValueCurve {
+        values, end_time, ..
+    } = event.kind
+    {
+        let bytes = values
+            .iter()
+            .flat_map(|sample| sample.to_ne_bytes())
+            .collect();
+        let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+        let samples = v8::ArrayBuffer::with_backing_store(scope, &store);
+        let end = v8::Number::new(scope, end_time);
+        let [time, value, kind, duration] = fields;
+        return v8::Array::new_with_elements(
+            scope,
+            &[time, value, kind, duration, end.into(), samples.into()],
+        );
+    }
+    v8::Array::new_with_elements(scope, &fields)
+}
+
+fn stored_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    schedule: v8::Local<'s, v8::Array>,
+    index: u32,
+) -> v8::Local<'s, v8::Array> {
+    schedule
+        .get_index(scope, index)
+        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+        .expect("AudioParam automation event")
 }
 
 fn read_event_number<'s>(

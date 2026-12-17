@@ -222,7 +222,7 @@ pub(crate) fn select_control_data(
 /// preserves an explicitly empty attribute, while the displayed option falls
 /// back to its normalized text.
 pub(crate) fn listbox_item_label(host: &DomHost, node: DomHandle, element: &Element) -> String {
-    let label = element.attribute_ns("", "label").unwrap_or("");
+    let label = element.attribute("label").unwrap_or("");
     if element.is_html_option() {
         if label.is_empty() {
             element.option_text(host.dom(), node)
@@ -247,6 +247,15 @@ pub(crate) fn optional_positive_u16_attribute(
         .ok()
         .filter(|value| *value > 0)
         .map(|value| value.clamp(u32::from(minimum), u32::from(maximum)) as u16)
+}
+
+pub(crate) fn is_details_content_child(
+    host: &DomHost,
+    parent: DomHandle,
+    child: DomHandle,
+) -> bool {
+    host.is_html_element_named(parent, "details")
+        && host.dom().main_summary_child(parent) != Some(child)
 }
 
 pub(crate) fn flat_children(host: &DomHost, root: DomHandle, node: DomHandle) -> Vec<DomHandle> {

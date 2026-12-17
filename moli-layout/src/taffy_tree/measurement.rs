@@ -16,11 +16,31 @@ pub(crate) type MeasuredSizes = HashMap<LayoutBoxId, Size<f32>>;
 pub(super) struct FullMeasurementTree<'a, N: Copy + Debug + Eq + Hash> {
     world: &'a mut LayoutWorld<N>,
     sizes: Option<&'a mut MeasuredSizes>,
+    grid: Option<&'a mut subgrid::GridProbe>,
 }
 
 impl<'a, N: Copy + Debug + Eq + Hash> FullMeasurementTree<'a, N> {
     pub(super) fn new(world: &'a mut LayoutWorld<N>, sizes: Option<&'a mut MeasuredSizes>) -> Self {
-        Self { world, sizes }
+        Self {
+            world,
+            sizes,
+            grid: None,
+        }
+    }
+
+    fn source(&self, node: NodeId) -> NodeId {
+        self.grid.as_ref().map_or(node, |grid| grid.source(node))
+    }
+
+    pub(super) fn for_grid(
+        world: &'a mut LayoutWorld<N>,
+        grid: &'a mut subgrid::GridProbe,
+    ) -> Self {
+        Self {
+            world,
+            sizes: None,
+            grid: Some(grid),
+        }
     }
 }
 
@@ -40,22 +60,47 @@ pub(super) fn measure_block_subtree<N: Copy + Debug + Eq + Hash>(
     sizes
 }
 
+pub(super) enum MeasurementChildren<'a> {
+    Boxes(ChildIter<'a>),
+    Grid(std::ops::Range<usize>),
+}
+
+impl Iterator for MeasurementChildren<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        match self {
+            Self::Boxes(children) => children.next(),
+            Self::Grid(indices) => indices.next().map(NodeId::from),
+        }
+    }
+}
+
 impl<N: Copy + Debug + Eq + Hash> TraversePartialTree for FullMeasurementTree<'_, N> {
     type ChildIter<'a>
-        = ChildIter<'a>
+        = MeasurementChildren<'a>
     where
         Self: 'a;
 
     fn child_ids(&self, node_id: NodeId) -> Self::ChildIter<'_> {
-        self.world.child_ids(node_id)
+        match &self.grid {
+            Some(grid) => MeasurementChildren::Grid(grid.children()),
+            None => MeasurementChildren::Boxes(self.world.child_ids(node_id)),
+        }
     }
 
     fn child_count(&self, node_id: NodeId) -> usize {
-        self.world.child_count(node_id)
+        match &self.grid {
+            Some(grid) => grid.children().len(),
+            None => self.world.child_count(node_id),
+        }
     }
 
     fn get_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
-        self.world.get_child_id(node_id, index)
+        match &self.grid {
+            Some(grid) => NodeId::from(grid.children().start + index),
+            None => self.world.get_child_id(node_id, index),
+        }
     }
 }
 
@@ -67,19 +112,22 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
     type CustomIdent = Atom;
 
     fn get_core_container_style(&self, node_id: NodeId) -> Self::CoreContainerStyle<'_> {
-        self.world.get_core_container_style(node_id)
+        match &self.grid {
+            Some(grid) => grid.style(node_id),
+            None => self.world.get_core_container_style(node_id),
+        }
     }
 
     fn get_writing_mode(&self, node_id: NodeId) -> taffy::WritingMode {
-        self.world.get_writing_mode(node_id)
+        self.world.get_writing_mode(self.source(node_id))
     }
 
     fn get_parent_writing_mode(&self, node: NodeId) -> taffy::WritingMode {
-        self.world.get_parent_writing_mode(node)
+        self.world.get_parent_writing_mode(self.source(node))
     }
 
     fn get_resolved_aspect_ratio(&self, node_id: NodeId) -> Option<taffy::ResolvedAspectRatio> {
-        self.world.get_resolved_aspect_ratio(node_id)
+        self.world.get_resolved_aspect_ratio(self.source(node_id))
     }
 
     fn resolve_calc_value(&self, value: *const (), basis: f32) -> f32 {
@@ -94,6 +142,13 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
     }
 
     fn compute_child_layout(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        let node_id = self.source(node_id);
+        let mut inputs = inputs;
+        if let Some(grid) = &mut self.grid
+            && !grid.prepare(node_id, &mut inputs)
+        {
+            return LayoutOutput::DEFAULT;
+        }
         if self.world.should_hide(node_id, inputs) {
             return LayoutOutput::HIDDEN;
         }
@@ -118,6 +173,13 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
         node_id: NodeId,
         inputs: LayoutInput,
     ) -> taffy::IntrinsicSizeResult {
+        let node_id = self.source(node_id);
+        let mut inputs = inputs;
+        if let Some(grid) = &mut self.grid
+            && !grid.prepare(node_id, &mut inputs)
+        {
+            return LayoutOutput::DEFAULT.into_intrinsic_size_result();
+        }
         self.world.compute_child_size(node_id, inputs)
     }
 }
@@ -208,12 +270,16 @@ impl<N: Copy + Debug + Eq + Hash> LayoutGridContainer for FullMeasurementTree<'_
         Self: 'a;
 
     fn get_grid_container_style(&self, node_id: NodeId) -> Self::GridContainerStyle<'_> {
-        self.world.get_grid_container_style(node_id)
+        self.get_core_container_style(node_id)
     }
 
     fn get_grid_child_style(&self, node_id: NodeId) -> Self::GridItemStyle<'_> {
-        self.world.get_grid_child_style(node_id)
+        self.get_core_container_style(node_id)
     }
 
-    fn set_detailed_grid_info(&mut self, _: NodeId, _: DetailedGridInfo<Atom>) {}
+    fn set_detailed_grid_info(&mut self, _: NodeId, info: DetailedGridInfo<Atom>) {
+        if let Some(grid) = &mut self.grid {
+            grid.details = Some(info);
+        }
+    }
 }

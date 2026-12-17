@@ -215,7 +215,9 @@ async fn assert_native_objects_released(
 mod bindings;
 mod console;
 mod evaluate;
+mod font_referrer;
 mod inspector;
+mod media_range;
 mod navigation;
 mod objects;
 mod service_worker;

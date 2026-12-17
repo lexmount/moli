@@ -1,5 +1,4 @@
 pub mod body_data;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use encoding_rs::{Encoding, UTF_8};
 use moli_web_mime::{mime_charset, normalize_web_api_mime_type};
 
@@ -64,7 +63,9 @@ pub fn file_reader_data_url(bytes: &[u8], mime_type: &str) -> String {
     } else {
         mime_type
     };
-    format!("data:{mime};base64,{}", STANDARD.encode(bytes))
+    let mut url = format!("data:{mime};base64,");
+    moli_base64::encode_string(bytes, &mut url);
+    url
 }
 
 pub fn file_reader_binary_string(bytes: &[u8]) -> String {

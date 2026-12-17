@@ -1,8 +1,8 @@
 use super::super::window_runtime::{
     build_legacy_storage_quota_object, initialize_service_worker_container,
-    navigator_get_battery_callback, navigator_java_enabled_callback,
-    navigator_permissions_query_callback, navigator_send_beacon_callback,
-    navigator_service_worker_controller_getter_callback,
+    navigator_can_share_callback, navigator_get_battery_callback, navigator_java_enabled_callback,
+    navigator_legacy_get_user_media_callback, navigator_permissions_query_callback,
+    navigator_send_beacon_callback, navigator_service_worker_controller_getter_callback,
     navigator_service_worker_controllerchange_handler_getter_callback,
     navigator_service_worker_controllerchange_handler_setter_callback,
     navigator_service_worker_get_registration_callback,
@@ -11,11 +11,11 @@ use super::super::window_runtime::{
     navigator_service_worker_message_handler_setter_callback,
     navigator_service_worker_messageerror_handler_getter_callback,
     navigator_service_worker_messageerror_handler_setter_callback,
-    navigator_service_worker_register_callback, navigator_storage_estimate_callback,
-    navigator_storage_get_directory_callback, navigator_storage_persist_callback,
-    navigator_storage_persisted_callback, navigator_vibrate_callback,
-    permission_status_name_getter_callback, permission_status_state_getter_callback,
-    service_worker_object_set_owner_scope,
+    navigator_service_worker_register_callback, navigator_share_callback,
+    navigator_storage_estimate_callback, navigator_storage_get_directory_callback,
+    navigator_storage_persist_callback, navigator_storage_persisted_callback,
+    navigator_vibrate_callback, permission_status_name_getter_callback,
+    permission_status_state_getter_callback, service_worker_object_set_owner_scope,
 };
 use super::super::*;
 use super::clipboard::{build_clipboard_object, install_clipboard_template_bindings};
@@ -226,6 +226,20 @@ struct NavigatorPrototypeMethodsDeclaration {
 
     #[webapi(method = "getAutoplayPolicy", enumerable, length = 1, callback = navigator_get_autoplay_policy_callback)]
     get_autoplay_policy: (),
+
+    // Legacy callback form of MediaDevices.getUserMedia, still in Chrome.
+    #[webapi(method, enumerable, length = 3, callback = navigator_legacy_get_user_media_callback)]
+    get_user_media: (),
+
+    #[webapi(method = "webkitGetUserMedia", enumerable, length = 3, callback = navigator_legacy_get_user_media_callback)]
+    webkit_get_user_media: (),
+
+    // Web Share: [SecureContext], removed below for insecure realms.
+    #[webapi(method, enumerable, length = 0, callback = navigator_share_callback, returns_promise)]
+    share: (),
+
+    #[webapi(method, enumerable, length = 0, callback = navigator_can_share_callback)]
+    can_share: (),
 }
 
 #[derive(WebApiObject)]
@@ -287,12 +301,8 @@ struct PermissionStatusPrototypeDeclaration {
 #[webapi(
     interface = web_api_interfaces::NetworkInformation)]
 struct NavigatorConnectionDeclaration {
-    #[webapi(data_property, name = "type", enumerable, value = DEFAULT_CONNECTION_TYPE)]
-    connection_type: (),
-
-    #[webapi(data_property, enumerable, value = DEFAULT_CONNECTION_DOWNLINK_MAX)]
-    downlink_max: (),
-
+    // `type` and `downlinkMax` are installed per platform by
+    // `build_navigator_connection`.
     #[webapi(data_property, enumerable, value = DEFAULT_CONNECTION_EFFECTIVE_TYPE)]
     effective_type: (),
 
@@ -761,6 +771,17 @@ pub(in crate::context_bootstrap) fn navigator_has_sticky_activation<'s>(
         .is_some_and(|(host, owner)| unsafe { &*host }.window_has_been_active(owner))
 }
 
+/// Transient activation of the Window that owns `navigator` (Web Share and
+/// other activation-gated Navigator methods).
+pub(in crate::context_bootstrap) fn navigator_has_transient_activation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    navigator: v8::Local<'s, v8::Object>,
+) -> bool {
+    navigator_runtime_data_object(scope, navigator)
+        .and_then(|backing| user_activation_owner(scope, backing))
+        .is_some_and(|(host, owner)| unsafe { &*host }.window_has_transient_user_activation(owner))
+}
+
 /// Navigator backing objects and their UserActivation wrappers share a Window owner.
 fn user_activation_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -928,6 +949,8 @@ fn filter_navigator_secure_context_exposure<'s>(
         delete_object_property(scope, prototype, "clipboard")?;
         delete_object_property(scope, prototype, "credentials")?;
         delete_object_property(scope, prototype, "mediaDevices")?;
+        delete_object_property(scope, prototype, "share")?;
+        delete_object_property(scope, prototype, "canShare")?;
         delete_object_property(scope, prototype, "storage")?;
         delete_object_property(scope, prototype, "storageBuckets")?;
         delete_object_property(scope, prototype, "serviceWorker")?;
@@ -977,12 +1000,39 @@ fn build_languages_array<'s>(
     Ok(array)
 }
 
+/// Chrome exposes `NetworkInformation.type` and `.downlinkMax` only where its
+/// `NetInfoDownlinkMax` feature is on: Android and ChromeOS. Desktop Chrome on
+/// Windows, macOS and Linux has neither member.
+fn network_information_exposes_type_and_downlink_max(ua_platform: &str) -> bool {
+    matches!(ua_platform, "Android" | "Chrome OS")
+}
+
 fn build_navigator_connection<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    backing: v8::Local<'s, v8::Object>,
 ) -> Result<v8::Local<'s, v8::Object>> {
-    NavigatorConnectionDeclaration::default()
+    let connection = NavigatorConnectionDeclaration::default()
         .bind(scope)
-        .map_err(|error| anyhow!("failed to bind navigator.connection object: {error}"))
+        .map_err(|error| anyhow!("failed to bind navigator.connection object: {error}"))?;
+    let identity = navigator_identity_from_backing(scope, backing);
+    if network_information_exposes_type_and_downlink_max(identity.platform()) {
+        moli_webapi_declare::define_declared_enumerable_data_property(
+            scope,
+            connection,
+            "type",
+            DEFAULT_CONNECTION_TYPE,
+        )
+        .and_then(|()| {
+            moli_webapi_declare::define_declared_enumerable_data_property(
+                scope,
+                connection,
+                "downlinkMax",
+                &DEFAULT_CONNECTION_DOWNLINK_MAX,
+            )
+        })
+        .map_err(|error| anyhow!("failed to define navigator.connection members: {error}"))?;
+    }
+    Ok(connection)
 }
 
 fn build_service_worker_container<'s>(
@@ -1065,7 +1115,7 @@ pub(super) fn build_lazy_navigator_subobject_in_current_realm<'s>(
         NavigatorSubobject::MimeTypes | NavigatorSubobject::Plugins => {
             build_navigator_plugin_collection_subobject(scope, backing, subobject)?
         }
-        NavigatorSubobject::Connection => build_navigator_connection(scope)?.into(),
+        NavigatorSubobject::Connection => build_navigator_connection(scope, backing)?.into(),
         NavigatorSubobject::UserAgentData => {
             let identity = navigator_identity_from_backing(scope, backing);
             build_navigator_ua_data_object(scope, &identity).into()
@@ -1705,4 +1755,25 @@ pub(in crate::context_bootstrap) fn service_worker_container_for_client<'s>(
     ensure_navigator_subobject(scope, backing, NavigatorSubobject::ServiceWorker)
         .ok()
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+}
+
+#[cfg(test)]
+mod network_information_platform_tests {
+    use super::network_information_exposes_type_and_downlink_max;
+
+    #[test]
+    fn type_and_downlink_max_are_exposed_only_on_android_and_chrome_os() {
+        for platform in ["Windows", "macOS", "Linux", ""] {
+            assert!(
+                !network_information_exposes_type_and_downlink_max(platform),
+                "{platform:?}"
+            );
+        }
+        for platform in ["Android", "Chrome OS"] {
+            assert!(
+                network_information_exposes_type_and_downlink_max(platform),
+                "{platform:?}"
+            );
+        }
+    }
 }

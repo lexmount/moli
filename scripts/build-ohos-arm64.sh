@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$repo_root/scripts/v8-version.sh"
 cd "$repo_root"
 target=aarch64-unknown-linux-ohos
 sdk="${OHOS_SDK_NATIVE:-/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/native}"
@@ -11,8 +12,6 @@ if [[ ! -x "$sdk/llvm/bin/$target-clang" || ! -d "$sdk/sysroot" ]]; then
 fi
 sdk="$(cd "$sdk" && pwd)"
 
-v8_version=152.2.0
-v8_crate_sha256=a10fe1a92da5c32c7c7f838ce36c0ccfcfd5edf0865b58bdde820aa64cea9888
 v8_work="${MOLI_OHOS_V8_BUILD_DIR:-$repo_root/target/ohos-v8}"
 v8_artifacts="${MOLI_OHOS_V8_ARTIFACTS:-$v8_work/artifacts}"
 if [[ ! -f "$v8_artifacts/SHA256SUMS" ]]; then

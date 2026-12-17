@@ -244,6 +244,33 @@ fn moving_open_popover_between_documents_clears_internal_open_state() {
     assert_eq!(result, "true|false|true");
 }
 #[test]
+fn popover_autofocus_skips_foreign_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://autofocus-candidates.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const panel = document.createElement('div');
+          panel.popover = 'manual';
+          const first = document.createElement('input');
+          const second = document.createElement('input');
+          first.setAttributeNS('urn:other', 'autofocus', '');
+          second.autofocus = true;
+          panel.append(first, second);
+          document.body.append(panel);
+          panel.showPopover();
+          return document.activeElement === second;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn showing_autofocus_popover_uses_focus_delegation() {
     let mut vm = new_storage_test_vm("https://popover-autofocus-delegates.test/");
 
@@ -1369,6 +1396,42 @@ fn notification_permission_tracks_permission_overrides_and_request_permission() 
         "denied"
     );
     assert_eq!(request_permission_result(&mut insecure_vm), "denied");
+}
+
+#[test]
+fn popover_actions_use_the_same_unqualified_attribute_on_click() {
+    let mut vm = new_storage_html_test_vm(
+        "https://popover-actions-use-the-same-unqualified-attribute-on-click.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          document.body.innerHTML = '<div id="target" popover></div>';
+          const target = document.querySelector('#target');
+          for (const tag of ['button', 'input']) {
+            const button = document.createElement(tag);
+            button.type = 'button';
+            button.setAttribute('popovertarget', target.id);
+            document.body.append(button);
+            button.setAttributeNS('urn:other', 'popovertargetaction', 'hide');
+            if (tag === 'button' && button.popoverTargetAction !== 'toggle') return false;
+            button.click();
+            if (!target.matches(':popover-open')) return false;
+            button.setAttributeNS(null, 'popovertargetaction', 'ShOw');
+            if (tag === 'button' && button.popoverTargetAction !== 'show') return false;
+            button.click();
+            if (!target.matches(':popover-open')) return false;
+            button.setAttributeNS(null, 'popovertargetaction', 'hide');
+            button.click();
+            if (target.matches(':popover-open')) return false;
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]

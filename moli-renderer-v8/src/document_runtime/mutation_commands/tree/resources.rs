@@ -339,7 +339,7 @@ impl DocumentRuntime {
                     .and_then(Node::as_element)
                     .is_some_and(|element| {
                         (element.is_html_element("audio") || element.is_html_element("video"))
-                            && !element.has_attribute_ns("", "src")
+                            && !element.has_attribute("src")
                             && element.media_network_state() == 0
                     })
             {

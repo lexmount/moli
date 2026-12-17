@@ -70,10 +70,13 @@
         assert(new w.PeriodicWave(context, {real: source}) instanceof w.PeriodicWave && order.includes('override'), 'sequence conversion observes overridden typed-array iterator');
       });
       await check(label + '/PeriodicWave/sequences backed by shared or resizable buffers', () => {
-        if (typeof w.SharedArrayBuffer === 'function') {
-          const values = new w.Float32Array(new w.SharedArrayBuffer(8)); values[1] = 1;
-          assert(context.createPeriodicWave(values, values) instanceof w.PeriodicWave, 'shared backing is allowed for iterable sequences');
-        }
+        const memory = new w.WebAssembly.Memory({shared: true, initial: 1, maximum: 1});
+        const real = new w.Float32Array(memory.buffer, 4, 2);
+        const imag = new w.Float32Array(memory.buffer, 12, 2);
+        real[1] = 1;
+        imag[1] = -1;
+        assert(context.createPeriodicWave(real, imag) instanceof w.PeriodicWave, 'factory accepts shared coefficient sequences');
+        assert(new w.PeriodicWave(context, {real, imag}) instanceof w.PeriodicWave, 'dictionary accepts shared coefficient sequences');
         if (typeof w.ArrayBuffer.prototype.resize === 'function') {
           const buffer = new w.ArrayBuffer(8, {maxByteLength: 16}), values = new w.Float32Array(buffer); values[1] = 1;
           assert(new w.PeriodicWave(context, {real: values}) instanceof w.PeriodicWave, 'resizable backing is allowed for iterable sequences');

@@ -325,6 +325,42 @@ fn navigation_runtime_state_ignores_proto_pollution_slots() {
     );
 }
 #[test]
+fn hyperlink_target_lookup_ignores_foreign_attributes() {
+    let mut vm = new_storage_html_test_vm(
+        "https://hyperlink-target-lookup-ignores-foreign-attributes.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          for (const tag of ['a', 'area']) {
+            const events = [];
+            for (const name of ['foreign', 'actual']) {
+              const frame = document.createElement('iframe');
+              frame.name = tag + name;
+              document.body.append(frame);
+              frame.contentWindow.navigation.onnavigate = event => {
+                events.push(name);
+                event.preventDefault();
+              };
+            }
+            const link = document.createElement(tag);
+            link.href = '/next';
+            document.body.append(link);
+            link.setAttributeNS('urn:other', 'target', tag + 'foreign');
+            link.setAttributeNS(null, 'target', tag + 'actual');
+            link.click();
+            if (events.join() !== 'actual') return false;
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn targeted_anchor_click_dispatches_navigate_on_named_child_window() {
     let mut vm = new_storage_html_test_vm("https://targeted-child-navigate.test/page.html");
 
@@ -928,7 +964,7 @@ async fn joint_history_navigation_traverse_uses_nearest_shared_step() {
     );
 }
 #[tokio::test]
-async fn joint_history_pending_cursor_is_shared_and_detached_steps_remain_traversable() {
+async fn joint_history_pending_cursor_is_shared_and_removed_frames_drop_their_steps() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm =
         new_storage_page_task_executor_test_vm_with_loader("https://joint-history.test/", &loader);
@@ -965,7 +1001,10 @@ async fn joint_history_pending_cursor_is_shared_and_detached_steps_remain_traver
             .unwrap(),
         "a1|b0|4|true|true"
     );
-    vm.eval("document.getElementById('a').remove(); document.getElementById('b').remove(); globalThis.pops=0; onpopstate=()=>pops++; history.back(); 'queued'").unwrap();
+    assert_eq!(
+        vm.eval("document.getElementById('a').remove(); document.getElementById('b').remove(); globalThis.pops=0; onpopstate=()=>pops++; history.back(); history.length").unwrap(),
+        "1"
+    );
     vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
         .await
         .unwrap();
@@ -1213,7 +1252,7 @@ async fn top_history_back_ignores_removed_child_joint_history_entry() {
 
     assert_eq!(
         result,
-        "https://removed-child-joint-back.test/page.html|1|0|2|true"
+        "https://removed-child-joint-back.test/page.html|1|0|1|true"
     );
 }
 #[tokio::test]
@@ -3927,4 +3966,100 @@ fn document_named_item_does_not_shadow_legacy_unforgeable_location() {
         result,
         r#"{"whileConnected":[true,true,true],"afterRemoval":true}"#
     );
+}
+
+#[tokio::test]
+async fn iframe_unhandled_initial_src_keeps_the_blank_document() {
+    let loader = static_http_loader([]);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://parent.test/", &loader);
+    vm.exec(
+        r#"
+const frame = document.createElement('iframe');
+frame.src = 'external-app:open';
+document.body.append(frame);
+const original = frame.contentDocument;
+"#,
+        None,
+    )
+    .unwrap();
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("[frame.contentDocument === original, frame.contentWindow.location.href, original.readyState].join('|')").unwrap(),
+        "true|about:blank|complete"
+    );
+}
+
+#[tokio::test]
+async fn iframe_unhandled_scheme_keeps_document_and_history_for_later_navigation() {
+    let server = StaticHttpServer::spawn_with_bodies(vec![
+        r#"<!doctype html><script>location.href = 'external-app:open';</script><p id=tail>parsed</p>"#.to_owned(),
+        "<!doctype html><p>next</p>".to_owned(),
+    ])
+    .await;
+    let loader = static_http_loader([]);
+    let parent = server.base_url().join("parent").unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(parent.as_str(), &loader);
+    vm.exec(
+        r#"
+globalThis.loads = 0;
+const frame = document.createElement('iframe');
+frame.onload = () => ++loads;
+frame.src = '/child#keep';
+document.body.append(frame);
+const child = frame.contentWindow;
+"#,
+        None,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(loads)",
+        "1",
+        "an unhandled navigation during parsing should let the child finish loading",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("child.document.getElementById('tail').textContent")
+            .unwrap(),
+        "parsed"
+    );
+
+    vm.exec(
+        r#"
+const original = child.document;
+const entry = child.navigation.currentEntry;
+const lengthBefore = child.history.length;
+child.location.href = 'external-app:open';
+"#,
+        None,
+    )
+    .unwrap();
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 128)
+        .await
+        .unwrap();
+    assert!(!vm.has_pending_child_navigation_commit_for_test());
+    assert_eq!(
+        vm.eval(
+            r#"[loads, child.document === original, child.location.pathname + child.location.hash,
+                child.navigation.currentEntry === entry, child.history.length - lengthBefore].join('|')"#,
+        )
+        .unwrap(),
+        "1|true|/child#keep|true|0"
+    );
+
+    vm.exec("child.location.href = '/next'", None).unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(loads)",
+        "2",
+        "a later child navigation should load",
+    )
+    .await;
+    assert_eq!(vm.eval("child.location.pathname").unwrap(), "/next");
+    assert_eq!(server.finish_targets().await, vec!["/child", "/next"]);
 }

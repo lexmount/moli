@@ -5,7 +5,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-base64 = "0.22"
+moli-base64 = { path = "../moli-base64" }
 bytes = "1"
 icu_locale_core = { version = "2.3", default-features = false, features = ["alloc"] }
 moli-header-field = { path = "../moli-header-field" }

@@ -2,9 +2,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[cfg(feature = "devtools")]
 use moli_layout::RetainedLayoutWorld;
-use moli_layout::{
-    DocumentLayoutServices, FrozenLayoutTree, LayoutError, LayoutPoint, LayoutViewport,
-};
+use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, LayoutPoint, LayoutViewport};
 
 use super::layout_snapshot::LatestLayoutTreeCache;
 #[cfg(feature = "devtools")]
@@ -254,16 +252,6 @@ impl DocumentLayoutState {
         self.latest_layout.get(document)
     }
 
-    pub(super) fn append_svg_geometry(
-        &mut self,
-        document: DomHandle,
-        root: DomHandle,
-        scenes: crate::layout_renderer::SvgGeometry,
-    ) -> Result<(), LayoutError> {
-        self.latest_layout
-            .append_svg_geometry(document, root, scenes)
-    }
-
     #[cfg(feature = "devtools")]
     pub(super) fn frame_geometry(&self) -> Option<&std::rc::Rc<PublishedFrameGeometry>> {
         self.latest_layout.frame_geometry()
@@ -300,12 +288,13 @@ impl DocumentLayoutState {
             DomHandle,
             style::servo_arc::Arc<style::properties::ComputedValues>,
         )>,
+        resolver: &mut dyn moli_layout::LayoutStyleResolver<DomHandle>,
     ) -> bool {
         self.latest_layout
             .main
             .publication_with_work_mut()
             .and_then(|(_, work)| work)
-            .is_some_and(|retained| retained.update_repaint_styles(styles))
+            .is_some_and(|retained| retained.update_repaint_styles_with_resolver(styles, resolver))
     }
 
     pub(super) fn update_screen_style_projection(

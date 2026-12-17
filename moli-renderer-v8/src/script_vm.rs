@@ -841,11 +841,7 @@ pub(crate) use post_parse::{
 fn input_dispatch_outcome(handled: bool) -> RendererInputDispatchOutcome {
     RendererInputDispatchOutcome {
         handled,
-        wheel: None,
-        triggered_top_level_navigation: false,
-        pending_download: None,
-        pending_file_chooser: None,
-        intercepted_drag: None,
+        ..Default::default()
     }
 }
 
@@ -1005,10 +1001,8 @@ pub(super) struct ScriptVm {
     #[cfg(feature = "devtools")]
     pub(crate) wheel_input: Rc<RefCell<crate::wheel_input::WheelInputController>>,
     pressed_mouse_buttons: i32,
-    hovered_mouse_handle: Option<DomHandle>,
     #[cfg(feature = "devtools")]
     mouse_routed_frame: Option<crate::native_bridge::WindowDocumentTaskTarget>,
-    active_touch_pointer_handles: BTreeMap<i32, DomHandle>,
     active_touch_points: BTreeMap<i32, ActiveTouchPoint>,
     #[cfg(feature = "devtools")]
     touch_tap: Option<TouchTapState>,
@@ -1019,7 +1013,7 @@ pub(super) struct ScriptVm {
     #[cfg(feature = "devtools")]
     active_drag_session: Option<ActiveDragSession>,
     #[cfg(feature = "devtools")]
-    pending_drag_gesture: Option<PendingDragGesture>,
+    primary_mouse_gesture: Option<input_dispatch::PrimaryMouseGesture>,
     promise_reject_dispatch: PromiseRejectDispatchSlot,
     next_internal_runtime_evaluate_call_id: i32,
     pending_internal_runtime_evaluates:
@@ -1132,6 +1126,7 @@ pub(super) struct ActiveDragSession {
 #[derive(Clone, Copy)]
 pub(super) struct PendingDragGesture {
     pub handle: DomHandle,
+    deferred_caret: Option<input_dispatch::PendingSelectionCollapse>,
     position: input_dispatch::InputPosition,
     pub x: f64,
     pub y: f64,
@@ -2571,10 +2566,8 @@ impl ScriptVmDefaultWorldBootstrap {
             #[cfg(feature = "devtools")]
             wheel_input: Default::default(),
             pressed_mouse_buttons: 0,
-            hovered_mouse_handle: None,
             #[cfg(feature = "devtools")]
             mouse_routed_frame: None,
-            active_touch_pointer_handles: BTreeMap::new(),
             active_touch_points: BTreeMap::new(),
             #[cfg(feature = "devtools")]
             touch_tap: None,
@@ -2585,7 +2578,7 @@ impl ScriptVmDefaultWorldBootstrap {
             #[cfg(feature = "devtools")]
             active_drag_session: None,
             #[cfg(feature = "devtools")]
-            pending_drag_gesture: None,
+            primary_mouse_gesture: None,
             promise_reject_dispatch,
             next_internal_runtime_evaluate_call_id: 1,
             pending_internal_runtime_evaluates: HashMap::new(),

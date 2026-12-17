@@ -5,7 +5,9 @@ use super::navigation_window::{
     runtime_top_window_owner, runtime_window_dispatch_scope, window_history_for_holder,
 };
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
-use crate::native_bridge::{NavigationHistoryEntrySeed, OwnerDispatchScope, PageScriptHost};
+use crate::native_bridge::{
+    HistoryBinding, NavigationHistoryEntrySeed, OwnerDispatchScope, PageScriptHost,
+};
 use crate::util::context_host_ptr_from_global_bridge;
 use moli_history::{HistoryEntry, HistoryEntryRef};
 use moli_page_types::SessionHistoryCommit;
@@ -13,12 +15,6 @@ use moli_session_history::{
     JointSessionHistory, NavigationHistoryEntryKey, SessionHistoryContextId, SessionHistoryEntry,
     SessionHistoryPosition, SessionHistoryStepId, SessionHistoryTraversalPlan,
 };
-
-#[derive(Clone, Copy)]
-pub(super) struct HistoryBinding {
-    pub(super) popup: Option<u64>,
-    pub(super) context: SessionHistoryContextId,
-}
 
 pub(super) fn binding<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -29,10 +25,7 @@ pub(super) fn binding<'s>(
     let popup = crate::native_bridge::lightweight_popup_id_from_window(scope, owner)
         .or_else(|| crate::native_bridge::lightweight_popup_id_from_window(scope, top));
     let dispatch = runtime_window_dispatch_scope(scope, owner).unwrap_or(OwnerDispatchScope::Top);
-    HistoryBinding {
-        popup,
-        context: host.session_histories.context(dispatch),
-    }
+    host.session_histories.binding(dispatch, popup)
 }
 
 pub(super) fn entry_reference<'s>(
@@ -72,7 +65,11 @@ pub(super) fn initialize<'s>(
             let parent = host
                 .child_browsing_context_parent_handle(handle)
                 .map_or(OwnerDispatchScope::Top, OwnerDispatchScope::Child);
-            Some(host.session_histories.context(parent))
+            Some(
+                host.session_histories
+                    .binding(parent, binding.popup)
+                    .context,
+            )
         }
         _ => None,
     };

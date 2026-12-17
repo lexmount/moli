@@ -1,25 +1,30 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::frame::FrameHistory;
 use crate::{
     NavigationHistoryEntryKey, SessionHistoryContextId, SessionHistoryEntry,
     SessionHistoryPosition, SessionHistoryStepId,
 };
 use crate::{SessionHistoryContextChange, SessionHistoryRevision, SessionHistoryTraversalPlan};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SessionHistoryStep {
-    id: SessionHistoryStepId,
-    entries: BTreeMap<SessionHistoryContextId, SessionHistoryEntry>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemovedSessionHistoryStep {
+    /// Index before any steps were removed.
+    pub index: usize,
+    pub step: SessionHistoryStepId,
+    /// Closest preceding step that survived the entire removal.
+    pub predecessor: SessionHistoryStepId,
 }
 
-/// Page-owned authority for joint history. No URL, Navigation API index, or
-/// per-Window cached length participates in history bookkeeping.
+/// Each frame owns its entry chain. The traversable owns their commit order
+/// and one cursor, including opaque steps supplied by the browser. Step IDs
+/// survive compaction and never double as indices into a frame's chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JointSessionHistory {
     revision: SessionHistoryRevision,
-    steps: Vec<SessionHistoryStep>,
+    steps: Vec<SessionHistoryStepId>,
     current: usize,
-    parents: BTreeMap<SessionHistoryContextId, SessionHistoryContextId>,
+    frames: BTreeMap<SessionHistoryContextId, FrameHistory>,
 }
 
 impl Default for JointSessionHistory {
@@ -33,13 +38,10 @@ impl JointSessionHistory {
         Self {
             revision: SessionHistoryRevision::allocate(),
             steps: (0..position.length)
-                .map(|_| SessionHistoryStep {
-                    id: SessionHistoryStepId::allocate(),
-                    entries: BTreeMap::new(),
-                })
+                .map(|_| SessionHistoryStepId::allocate())
                 .collect(),
             current: position.index,
-            parents: BTreeMap::new(),
+            frames: BTreeMap::new(),
         }
     }
 
@@ -51,11 +53,11 @@ impl JointSessionHistory {
     }
 
     pub fn current_step(&self) -> SessionHistoryStepId {
-        self.steps[self.current].id
+        self.steps[self.current]
     }
 
     pub fn entry(&self, context: SessionHistoryContextId) -> Option<&SessionHistoryEntry> {
-        self.steps[self.current].entries.get(&context)
+        self.frames.get(&context)?.entry_at(self.current)
     }
 
     /// Attaching an initial document adds no step. Its entry is also active at
@@ -69,34 +71,41 @@ impl JointSessionHistory {
         if self.entry(context).is_some() {
             return;
         }
-        let parent_document =
-            parent.and_then(|parent| self.entry(parent).map(|e| e.document.clone()));
-        if let Some(parent) = parent {
-            self.parents.insert(context, parent);
-        }
-        for (index, step) in self.steps.iter_mut().enumerate() {
-            let same_parent_document =
-                parent
-                    .zip(parent_document.as_ref())
-                    .is_some_and(|(parent, document)| {
-                        step.entries
-                            .get(&parent)
-                            .is_some_and(|e| &e.document == document)
-                    });
-            if index == self.current || same_parent_document {
-                step.entries.entry(context).or_insert_with(|| entry.clone());
+        let length = self.steps.len();
+        let ranges = parent
+            .and_then(|id| self.frames.get(&id))
+            .and_then(|frame| frame.document_ranges(self.current, length));
+        let frame = self.frames.entry(context).or_default();
+        frame.parent = parent;
+        if let Some(ranges) = ranges {
+            for range in ranges {
+                frame.attach(range, &entry, length);
             }
+        } else {
+            frame.attach(self.current..self.current + 1, &entry, length);
         }
     }
 
     pub fn push(&mut self, context: SessionHistoryContextId, entry: SessionHistoryEntry) {
-        let mut next = self.steps[self.current].clone();
-        next.id = SessionHistoryStepId::allocate();
-        self.remove_replaced_document_children(&mut next, context, &entry);
-        next.entries.insert(context, entry);
-        self.steps.truncate(self.current + 1);
-        self.steps.push(next);
-        self.current += 1;
+        let next = self.current + 1;
+        if next < self.steps.len() {
+            self.steps.truncate(next);
+            for frame in self.frames.values_mut() {
+                frame.truncate(next);
+            }
+            self.discard_empty_frames();
+        }
+        if self
+            .entry(context)
+            .is_some_and(|old| old.document != entry.document)
+        {
+            for child in self.descendants(context) {
+                self.frames.get_mut(&child).unwrap().end_document(next);
+            }
+        }
+        self.frames.entry(context).or_default().push(next, entry);
+        self.steps.push(SessionHistoryStepId::allocate());
+        self.current = next;
         self.revision = SessionHistoryRevision::allocate();
     }
 
@@ -104,29 +113,33 @@ impl JointSessionHistory {
         if self.entry(context) == Some(&entry) {
             return;
         }
-        let old_key = self.entry(context).map(|entry| entry.key.clone());
-        let descendants = self.descendants(context);
-        for (index, step) in self.steps.iter_mut().enumerate() {
-            if index == self.current
-                || old_key
-                    .as_ref()
-                    .is_some_and(|key| step.entries.get(&context).is_some_and(|e| &e.key == key))
-            {
-                if step
-                    .entries
-                    .get(&context)
-                    .is_some_and(|old| old.document != entry.document)
-                {
-                    step.entries.retain(|id, _| !descendants.contains(id));
+        let length = self.steps.len();
+        let retired = self
+            .frames
+            .entry(context)
+            .or_default()
+            .replace(self.current, entry, length);
+        if !retired.is_empty() {
+            for child in self.descendants(context) {
+                let frame = self.frames.get_mut(&child).unwrap();
+                for range in &retired {
+                    frame.clear_range(range.clone(), length);
                 }
-                step.entries.insert(context, entry.clone());
             }
         }
         self.revision = SessionHistoryRevision::allocate();
     }
 
+    pub fn contains_step(&self, step: SessionHistoryStepId) -> bool {
+        self.steps.contains(&step)
+    }
+
+    fn index_of(&self, step: SessionHistoryStepId) -> Option<usize> {
+        self.steps.iter().position(|&id| id == step)
+    }
+
     pub fn step_by_delta(&self, delta: i64) -> Option<SessionHistoryStepId> {
-        self.step_by_delta_from(self.current_step(), delta)
+        self.relative_step(self.current, delta)
     }
 
     /// Resolve queued relative work without changing even a temporary cursor.
@@ -135,15 +148,16 @@ impl JointSessionHistory {
         source: SessionHistoryStepId,
         delta: i64,
     ) -> Option<SessionHistoryStepId> {
-        let source = self.steps.iter().position(|step| step.id == source)?;
+        self.relative_step(self.index_of(source)?, delta)
+    }
+
+    fn relative_step(&self, source: usize, delta: i64) -> Option<SessionHistoryStepId> {
         let index = i64::try_from(source).ok()?.checked_add(delta)?;
-        self.steps
-            .get(usize::try_from(index).ok()?)
-            .map(|step| step.id)
+        self.steps.get(usize::try_from(index).ok()?).copied()
     }
 
     pub fn delta_to(&self, target: SessionHistoryStepId) -> Option<i64> {
-        let next = self.steps.iter().position(|step| step.id == target)?;
+        let next = self.index_of(target)?;
         Some(i64::try_from(next).ok()? - i64::try_from(self.current).ok()?)
     }
 
@@ -152,15 +166,12 @@ impl JointSessionHistory {
         context: SessionHistoryContextId,
         key: &NavigationHistoryEntryKey,
     ) -> Vec<usize> {
-        self.steps
-            .iter()
-            .enumerate()
-            .filter_map(|(index, step)| {
-                step.entries
-                    .get(&context)
-                    .is_some_and(|entry| &entry.key == key)
-                    .then_some(index)
-            })
+        let Some(frame) = self.frames.get(&context) else {
+            return Vec::new();
+        };
+        frame
+            .entry_ranges(key, self.steps.len())
+            .flatten()
             .collect()
     }
 
@@ -171,27 +182,29 @@ impl JointSessionHistory {
         context: SessionHistoryContextId,
         key: &NavigationHistoryEntryKey,
     ) -> Option<SessionHistoryStepId> {
-        let matches = |step: &&SessionHistoryStep| {
-            step.entries
-                .get(&context)
-                .is_some_and(|entry| &entry.key == key)
-        };
-        self.steps[..=self.current]
-            .iter()
-            .rev()
-            .find(matches)
-            .or_else(|| self.steps[self.current + 1..].iter().find(matches))
-            .map(|step| step.id)
+        let frame = self.frames.get(&context)?;
+        let mut previous = None;
+        for range in frame.entry_ranges(key, self.steps.len()) {
+            if range.start > self.current {
+                return previous.or(Some(self.steps[range.start]));
+            }
+            previous = Some(self.steps[self.current.min(range.end - 1)]);
+        }
+        previous
     }
 
+    /// Materialize a joint view only when the caller needs all frames.
     pub fn entries_at(
         &self,
         target: SessionHistoryStepId,
-    ) -> Option<&BTreeMap<SessionHistoryContextId, SessionHistoryEntry>> {
-        self.steps
-            .iter()
-            .find(|step| step.id == target)
-            .map(|step| &step.entries)
+    ) -> Option<BTreeMap<SessionHistoryContextId, SessionHistoryEntry>> {
+        let index = self.index_of(target)?;
+        Some(
+            self.frames
+                .iter()
+                .filter_map(|(&context, frame)| Some((context, frame.entry_at(index)?.clone())))
+                .collect(),
+        )
     }
 
     /// Capture the complete joint transition before an adapter runs admission.
@@ -199,56 +212,61 @@ impl JointSessionHistory {
         &self,
         target: SessionHistoryStepId,
     ) -> Option<SessionHistoryTraversalPlan> {
-        let next = self.steps.iter().position(|step| step.id == target)?;
+        let next = self.index_of(target)?;
         let delta = i64::try_from(next).ok()? - i64::try_from(self.current).ok()?;
-        let source = &self.steps[self.current].entries;
-        let destination = &self.steps[next].entries;
-        let contexts = source
-            .keys()
-            .chain(destination.keys())
-            .copied()
-            .collect::<BTreeSet<_>>();
-        let changes = contexts
-            .into_iter()
-            .filter_map(|context| {
-                let from = source.get(&context);
-                let to = destination.get(&context);
-                (from != to).then(|| SessionHistoryContextChange {
+        let mut changes = Vec::new();
+        let mut target_entries = BTreeMap::new();
+        for (&context, frame) in &self.frames {
+            let from = frame.entry_at(self.current);
+            let to = frame.entry_at(next);
+            if from != to {
+                changes.push(SessionHistoryContextChange {
                     context,
                     from: from.cloned(),
                     to: to.cloned(),
-                })
-            })
-            .collect();
+                });
+            }
+            if let Some(entry) = to {
+                target_entries.insert(context, entry.clone());
+            }
+        }
         Some(SessionHistoryTraversalPlan {
             revision: self.revision,
             source_step: self.current_step(),
             target_step: target,
             delta,
             changes,
-            target_entries: destination.clone(),
+            target_entries,
         })
     }
 
     pub fn is_traversal_plan_current(&self, plan: &SessionHistoryTraversalPlan) -> bool {
-        self.revision == plan.revision
-            && self.current_step() == plan.source_step
-            && self
-                .plan_traversal(plan.target_step)
-                .is_some_and(|current| current.changes == plan.changes)
+        self.validated_target(plan).is_some()
+    }
+
+    fn validated_target(&self, plan: &SessionHistoryTraversalPlan) -> Option<usize> {
+        if self.revision != plan.revision || self.current_step() != plan.source_step {
+            return None;
+        }
+        let next = self.index_of(plan.target_step)?;
+        // Compare borrowed transitions in context order. A newly attached
+        // frame present with the same entry at both ends has no transition.
+        let actual = self.frames.iter().filter_map(|(&context, frame)| {
+            let from = frame.entry_at(self.current);
+            let to = frame.entry_at(next);
+            (from != to).then_some((context, from, to))
+        });
+        let expected = plan
+            .changes
+            .iter()
+            .map(|change| (change.context, change.from.as_ref(), change.to.as_ref()));
+        actual.eq(expected).then_some(next)
     }
 
     /// Commit exactly the admitted proposal. A stale plan cannot be repaired
     /// by silently resolving its target again; admission must be restarted.
     pub fn commit_traversal(&mut self, plan: &SessionHistoryTraversalPlan) -> Option<i64> {
-        if !self.is_traversal_plan_current(plan) {
-            return None;
-        }
-        let next = self
-            .steps
-            .iter()
-            .position(|step| step.id == plan.target_step)?;
-        self.current = next;
+        self.current = self.validated_target(plan)?;
         self.revision = SessionHistoryRevision::allocate();
         Some(plan.delta)
     }
@@ -258,69 +276,123 @@ impl JointSessionHistory {
         context: SessionHistoryContextId,
         key: &NavigationHistoryEntryKey,
     ) -> bool {
-        self.steps.iter().any(|step| {
-            step.entries
-                .get(&context)
-                .is_some_and(|entry| &entry.key == key)
-        })
+        self.frames
+            .get(&context)
+            .is_some_and(|frame| frame.entry_ranges(key, self.steps.len()).next().is_some())
     }
 
     pub fn prune_all_but_current(&mut self) {
         if self.steps.len() == 1 {
             return;
         }
-        let current = self.steps[self.current].clone();
-        self.steps = vec![current];
+        for frame in self.frames.values_mut() {
+            frame.keep_only(self.current);
+        }
+        self.discard_empty_frames();
+        self.steps = vec![self.current_step()];
         self.current = 0;
         self.revision = SessionHistoryRevision::allocate();
     }
 
+    /// Temporary detachment removes live projections but preserves the steps
+    /// and the parent links needed if the subtree is later destroyed.
     pub fn detach(&mut self, context: SessionHistoryContextId) {
-        let mut removed = self.descendants(context);
-        removed.push(context);
-        if !self.parents.keys().any(|id| removed.contains(id))
-            && !self
-                .steps
-                .iter()
-                .any(|step| step.entries.keys().any(|id| removed.contains(id)))
-        {
-            return;
+        let descendants = self.descendants(context);
+        for id in descendants.into_iter().chain([context]) {
+            if let Some(frame) = self.frames.get_mut(&id) {
+                frame.detach();
+            }
         }
-        for step in &mut self.steps {
-            step.entries.retain(|id, _| !removed.contains(id));
+        self.discard_empty_frames();
+    }
+
+    /// Only pushes from the destroyed subtree are candidates. A surviving
+    /// frame's change point always keeps its step, even across a replacement.
+    pub fn remove_child_history(
+        &mut self,
+        context: SessionHistoryContextId,
+    ) -> Vec<RemovedSessionHistoryStep> {
+        if context == SessionHistoryContextId::ROOT {
+            return Vec::new();
         }
-        self.parents.retain(|id, _| !removed.contains(id));
+        let mut prune = vec![false; self.steps.len()];
+        let mut changed = false;
+        for id in self.descendants(context).into_iter().chain([context]) {
+            if let Some(frame) = self.frames.get_mut(&id) {
+                changed |= frame.detach();
+                for &index in frame.pushed_steps() {
+                    prune[index] = true;
+                }
+            }
+        }
+        for frame in self.frames.values() {
+            frame.preserve_changes(&mut prune);
+        }
+        let compact = prune.contains(&true);
+        if changed || compact {
+            self.revision = SessionHistoryRevision::allocate();
+        }
+        if !compact {
+            self.discard_empty_frames();
+            return Vec::new();
+        }
+        let mut indices = Vec::with_capacity(self.steps.len());
+        let mut retained = Vec::with_capacity(self.steps.len());
+        let mut removed = Vec::new();
+        for (index, step) in self.steps.drain(..).enumerate() {
+            if prune[index] {
+                removed.push(RemovedSessionHistoryStep {
+                    index,
+                    step,
+                    predecessor: *retained.last().expect("the initial step cannot be pushed"),
+                });
+            } else {
+                retained.push(step);
+            }
+            indices.push(retained.len() - 1);
+        }
+        for frame in self.frames.values_mut() {
+            frame.reindex(&indices, &prune);
+        }
+        self.discard_empty_frames();
+        self.current = indices[self.current];
+        self.steps = retained;
+        removed
     }
 
     fn descendants(&self, context: SessionHistoryContextId) -> Vec<SessionHistoryContextId> {
-        let mut found = vec![context];
+        let mut children = BTreeMap::<_, Vec<_>>::new();
+        for (&id, frame) in &self.frames {
+            if let Some(parent) = frame.parent {
+                children.entry(parent).or_default().push(id);
+            }
+        }
+        let mut descendants = children.remove(&context).unwrap_or_default();
         let mut index = 0;
-        while index < found.len() {
-            let parent = found[index];
-            found.extend(
-                self.parents
-                    .iter()
-                    .filter_map(|(child, candidate)| (*candidate == parent).then_some(*child)),
-            );
+        while index < descendants.len() {
+            if let Some(nested) = children.remove(&descendants[index]) {
+                descendants.extend(nested);
+            }
             index += 1;
         }
-        found.remove(0);
-        found
+        descendants
     }
 
-    fn remove_replaced_document_children(
-        &self,
-        step: &mut SessionHistoryStep,
-        context: SessionHistoryContextId,
-        entry: &SessionHistoryEntry,
-    ) {
-        if step
-            .entries
-            .get(&context)
-            .is_some_and(|old| old.document != entry.document)
-        {
-            let descendants = self.descendants(context);
-            step.entries.retain(|id, _| !descendants.contains(id));
+    /// Keep a detached ancestor only while some remaining chain needs it.
+    fn discard_empty_frames(&mut self) {
+        let mut keep = BTreeSet::new();
+        for (&id, frame) in &self.frames {
+            if frame.can_discard() {
+                continue;
+            }
+            let mut cursor = Some(id);
+            while let Some(id) = cursor {
+                if !keep.insert(id) {
+                    break;
+                }
+                cursor = self.frames.get(&id).and_then(|frame| frame.parent);
+            }
         }
+        self.frames.retain(|id, _| keep.contains(id));
     }
 }

@@ -15,7 +15,7 @@ struct MediaFixture {
 impl MediaFixture {
     async fn new() -> Self {
         let video = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-            "../../../../../moli-video/tests/fixtures/primary-colors-fragmented.mp4"
+            "../../../../../multi-media/moli-video/tests/fixtures/primary-colors-fragmented.mp4"
         ));
         Self::load(&format!(
             r#"
@@ -115,7 +115,7 @@ impl MediaFixture {
     #[cfg(target_os = "macos")]
     fn add_audio_buffer(&mut self) {
         let aac = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-            "../../../../../moli-video/tests/fixtures/aac-fragmented.mp4"
+            "../../../../../multi-media/moli-video/tests/fixtures/aac-fragmented.mp4"
         ));
         self.vm
             .eval(&format!(
@@ -230,7 +230,8 @@ fn delayed_presentation_skips_only_superseded_frames() {
 #[tokio::test]
 async fn video_file_ends_when_the_next_frame_exceeds_its_duration() {
     let mut mp4 =
-        include_bytes!("../../../../../moli-video/tests/fixtures/primary-colors.mp4").to_vec();
+        include_bytes!("../../../../../multi-media/moli-video/tests/fixtures/primary-colors.mp4")
+            .to_vec();
     let header = mp4.windows(4).position(|bytes| bytes == b"mdhd").unwrap() + 4;
     assert_eq!(mp4[header], 0);
     // Use one second of media ticks for the version-0 track duration.

@@ -1,5 +1,6 @@
 //! Initial 2D context values and OffscreenCanvas construction. Drawing and
 //! HTMLCanvasElement write-through remain embedding operations.
+pub mod settings;
 pub mod transform;
 
 use crate::image_data::new_uint8_clamped_array_from_bytes;

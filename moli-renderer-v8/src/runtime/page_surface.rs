@@ -557,6 +557,9 @@ pub use moli_input::WheelDispatchOutcome as RendererWheelDispatchOutcome;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RendererInputDispatchOutcome {
     pub handled: bool,
+    /// Only an uncanceled native contextmenu default action can request browser UI.
+    #[cfg(feature = "molio")]
+    pub context_menu: Option<Box<super::RendererViewportContextMenu>>,
     /// Present once a wheel event was dispatched to a document.
     pub wheel: Option<RendererWheelDispatchOutcome>,
     pub triggered_top_level_navigation: bool,
@@ -5091,6 +5094,12 @@ pub enum RendererPageCommand {
     #[cfg(feature = "molio")]
     DispatchViewportWheel(super::RendererViewportWheelInput),
     #[cfg(feature = "molio")]
+    DispatchViewportPinch {
+        document: RendererDocumentLifecycleIdentity,
+        viewport_revision: u64,
+        pinch: super::RendererViewportPinch,
+    },
+    #[cfg(feature = "molio")]
     SetViewportPointerPosition {
         viewport_revision: u64,
         position: Option<(f64, f64)>,
@@ -5098,13 +5107,18 @@ pub enum RendererPageCommand {
     #[cfg(feature = "molio")]
     NavigateViewport(Option<String>),
     #[cfg(feature = "molio")]
+    OpenViewportResource {
+        url: url::Url,
+        initiator: RendererNavigationInitiator,
+    },
+    #[cfg(feature = "molio")]
     TraverseViewportHistory(i64),
     #[cfg(feature = "molio")]
     ReadViewportEditor,
     #[cfg(feature = "molio")]
     ReadViewportSelection(RendererDocumentLifecycleIdentity),
     #[cfg(feature = "molio")]
-    CopyViewportSelection(RendererDocumentLifecycleIdentity),
+    DispatchViewportClipboard(super::RendererViewportClipboard),
     #[cfg(feature = "molio")]
     ApplyViewportEdit(super::RendererViewportEdit),
     #[cfg(feature = "molio")]
@@ -5374,6 +5388,8 @@ pub enum RendererPageReply {
     ViewportEditor(super::RendererViewportState),
     #[cfg(feature = "molio")]
     ViewportEdit(super::RendererViewportEditReply),
+    #[cfg(feature = "molio")]
+    ViewportClipboard(Box<super::RendererViewportClipboardReply>),
     #[cfg(feature = "devtools")]
     DevTools(RendererDevToolsPageReply),
     ElementClickPreparation(Result<RendererElementClickTarget, RendererElementClickError>),

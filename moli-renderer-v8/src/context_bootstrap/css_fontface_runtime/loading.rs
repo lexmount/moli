@@ -460,7 +460,14 @@ fn advance_sources<'s>(
         let Some(url) = url else {
             break;
         };
-        match crate::network_host::start_font_face_fetch(scope, face, request_context, &url) {
+        let stylesheet_url = load.borrow().stylesheet_url();
+        match crate::network_host::start_font_face_fetch(
+            scope,
+            face,
+            request_context,
+            &url,
+            stylesheet_url.as_ref(),
+        ) {
             Ok(crate::network_host::FontFaceFetchStart::Pending) => return,
             Ok(crate::network_host::FontFaceFetchStart::Local(bytes)) => {
                 let _ = load.borrow_mut().accept_response(Some(&bytes));

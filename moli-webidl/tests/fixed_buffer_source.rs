@@ -34,6 +34,7 @@ fn fixed_buffer_sources_use_native_ranges_and_retain_live_identity() {
         let value = eval(scope, source);
         let native =
             convert::<NonSharedBufferSource>(scope, value, Context::argument("Buffer", 1)).unwrap();
+        assert_eq!(native.byte_length(), expected.len(), "{source}");
         assert_eq!(native.to_vec(scope), expected, "{source}");
     }
     let value = eval(
@@ -103,8 +104,12 @@ fn fixed_buffer_detachment_preserves_native_validation_and_empty_byte_reads() {
         let retained =
             convert::<NonSharedBufferSource>(scope, view.into(), Context::argument("Buffer", 1));
         assert_eq!(retained.is_err(), resizable);
+        if let Ok(ref retained) = retained {
+            assert_eq!(retained.byte_length(), 2);
+        }
         assert_eq!(buffer.detach(None), Some(true));
         if let Ok(retained) = retained {
+            assert_eq!(retained.byte_length(), 0);
             assert!(retained.to_vec(scope).is_empty());
         }
         for value in [buffer.into(), view.into()] {
@@ -113,7 +118,9 @@ fn fixed_buffer_detachment_preserves_native_validation_and_empty_byte_reads() {
             if resizable {
                 assert!(result.is_err());
             } else {
-                assert!(result.unwrap().to_vec(scope).is_empty());
+                let native = result.unwrap();
+                assert_eq!(native.byte_length(), 0);
+                assert!(native.to_vec(scope).is_empty());
             }
         }
     }

@@ -8,10 +8,8 @@
 /node_modules
 /tmp
 /vendor/*
-!/vendor/v8-152.2.0/
-!/vendor/v8-152.2.0/**
-!/vendor/deno_v8-0.3.0/
-!/vendor/deno_v8-0.3.0/**
+!/vendor/v8-158.1.0/
+!/vendor/v8-158.1.0/**
 /.moli
 __pycache__
 *.pyc

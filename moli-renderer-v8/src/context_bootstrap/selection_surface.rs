@@ -236,6 +236,15 @@ pub(crate) fn focus_editing_host_selection(
     }
     let (start, offset) =
         crate::native_bridge::element::initial_contenteditable_caret(host, target);
+    set_editing_host_caret(scope, selection, start, offset);
+}
+
+pub(crate) fn set_editing_host_caret<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    selection: v8::Local<'s, v8::Object>,
+    start: crate::document_runtime::DomHandle,
+    offset: u32,
+) {
     if let Some(node) = crate::util::node_wrapper_from_handle(scope, start)
         && let Some(document) = selection_owner_document(scope, selection)
         && let Some(range) = super::range::new_range_for_document(scope, document)

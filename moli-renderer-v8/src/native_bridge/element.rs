@@ -32,6 +32,10 @@ mod attributes;
 mod canvas;
 mod class_list;
 mod content;
+#[cfg(feature = "molio")]
+mod context_menu;
+#[cfg(feature = "molio")]
+pub(crate) use context_menu::viewport_context_menu;
 mod dataset;
 mod details_dialog;
 mod event_handlers;
@@ -213,7 +217,9 @@ pub(crate) use activation::{
     prepare_legacy_activation_for_dispatched_click, replace_contenteditable_selection,
     scroll_to_document_fragment_target, scroll_to_url_fragment_or_top,
 };
-pub(super) use activation::{input_show_picker_callback, node_click_callback};
+pub(super) use activation::{
+    input_show_picker_callback, node_click_callback, select_show_picker_callback,
+};
 use activation::{
     queue_deferred_named_iframe_target_navigation_from_document,
     queue_deferred_named_iframe_target_request,
@@ -324,6 +330,7 @@ pub(crate) use forms::perform_implicit_submission_from_control;
 pub(crate) use forms::text_control_set_selection_range_with_direction_internal;
 pub(super) use forms::{
     button_command_for_element_getter_function, button_command_for_element_setter_function,
+    button_command_getter_function, button_command_setter_function,
     button_disabled_getter_function, button_disabled_setter_function,
     button_form_action_getter_function, button_form_action_setter_function,
     button_form_enctype_getter_function, button_form_enctype_setter_function,
@@ -436,6 +443,7 @@ pub(crate) use forms::{
 pub(in crate::native_bridge) use forms::{
     resize_select_options, select_add_insertion_point, select_options_resize_target,
 };
+pub(in crate::native_bridge) use rendered_state::can_load_embedded_document;
 use rendered_state::{node_check_visibility_callback, node_current_css_zoom_getter_function};
 
 pub use geometry::ClientRect;
@@ -451,7 +459,7 @@ pub(crate) use geometry::{
     perform_scrollbar_scroll_default_action, perform_wheel_scroll_default_action,
     select_wheel_scroll_target,
 };
-pub(super) use geometry::{element_for_hit_source, live_interaction_target};
+pub(super) use geometry::{element_for_hit_source, live_interaction_target, live_point_target};
 pub(super) use geometry::{
     node_client_height_getter_function, node_client_left_getter_function,
     node_client_top_getter_function, node_client_width_getter_function,
@@ -697,7 +705,7 @@ pub(super) use template_install::{
 };
 pub(super) use tree_mutation::{
     node_insert_adjacent_element_callback, node_insert_adjacent_html_callback,
-    node_insert_adjacent_node_callback, node_insert_adjacent_text_callback,
+    node_insert_adjacent_text_callback,
 };
 pub(in crate::native_bridge) use url_attributes::parse_url_with_document_query_encoding;
 pub(super) use url_attributes::update_iframe_snapshot_navigation;
@@ -958,7 +966,7 @@ fn element_id_getter_function<'s>(
     };
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, "id")
+        .get_attribute(handle, "id")
         .unwrap_or_default();
     set_element_string_return_value(scope, &mut rv, &value);
 }
@@ -994,7 +1002,7 @@ fn element_class_name_getter_function<'s>(
     };
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute_ns(handle, None, "class")
+        .get_attribute(handle, "class")
         .unwrap_or_default();
     set_element_string_return_value(scope, &mut rv, &value);
 }
@@ -1509,6 +1517,7 @@ pub(crate) fn install_element_template_bindings<'s>(
         "HTMLScriptElement" => install!(HtmlScriptElementPrototypeDeclaration),
         "SVGScriptElement" => install!(SvgScriptElementPrototypeDeclaration),
         "SVGImageElement" => install!(SvgImageElementPrototypeDeclaration),
+        "SVGAElement" => install!(SvgAElementPrototypeDeclaration),
         "SVGMarkerElement" => install!(SvgMarkerElementPrototypeDeclaration),
         "HTMLStyleElement" => install!(HtmlStyleElementPrototypeDeclaration),
         "SVGStyleElement" => install!(SvgStyleElementPrototypeDeclaration),

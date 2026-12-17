@@ -86,6 +86,16 @@ pub(super) fn admit_browser_owner_action(
                 crate::conn::TopLevelNavigationOwnerAction::history(page?.clone(), traversal);
             conn.publish_top_level_navigation_owner_action(action, Some(cursor));
         }
+        RendererOwnerAction::ViewportHistoryCommit {
+            source_document,
+            url,
+            commit,
+            position,
+        } => {
+            if conn.target_page_output_residence_is_current(page?) {
+                conn.record_viewport_history_commit(owner, source_document, &url, commit, position);
+            }
+        }
         RendererOwnerAction::SessionHistoryUpdate { update, .. } => {
             page::admit_renderer_session_history_update(conn, owner, page?, &update);
         }

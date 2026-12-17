@@ -8,6 +8,15 @@ use tokio::{
 mod fallback;
 mod resource_cache;
 
+const FOREIGN_OBJECT_IMAGE: &str = r#"
+    document.body.innerHTML = `<svg width="100" height="100">
+        <g><foreignObject width="100" height="100">
+            <img xmlns="http://www.w3.org/1999/xhtml" id="embedded">
+        </foreignObject></g>
+    </svg>`;
+    globalThis.image = document.getElementById('embedded');
+"#;
+
 const ONE_BY_ONE_GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff!\xf9\x04\x01\0\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
 
 #[tokio::test]
@@ -375,7 +384,7 @@ async fn image_fetch_enabled_queues_empty_source_error_after_microtask_checkpoin
         r#"
         (() => {
           __emptySourceImage.addEventListener("error", () => {
-            globalThis.__emptySourceResult = "error";
+            globalThis.__emptySourceResult = ["error", __emptySourceImage.width, __emptySourceImage.height].join("|");
           });
         })()
         "#,
@@ -386,7 +395,7 @@ async fn image_fetch_enabled_queues_empty_source_error_after_microtask_checkpoin
     assert_eq!(
         vm.eval("globalThis.__emptySourceResult")
             .expect("empty image source result should evaluate"),
-        "error"
+        "error|0|0"
     );
 }
 
@@ -772,7 +781,7 @@ async fn image_fetch_disabled_keeps_synthetic_event_without_network_request() {
           (document.body || document.documentElement || document).appendChild(image);
           globalThis.__imageDisabledResult = "pending";
           image.addEventListener("load", () => {
-            globalThis.__imageDisabledResult = "load";
+            globalThis.__imageDisabledResult = ["load", image.width, image.height].join("|");
           });
           image.addEventListener("error", () => {
             globalThis.__imageDisabledResult = "error";
@@ -787,7 +796,7 @@ async fn image_fetch_disabled_keeps_synthetic_event_without_network_request() {
     assert_eq!(
         vm.eval("globalThis.__imageDisabledResult")
             .expect("disabled image result should evaluate"),
-        "load"
+        "load|0|0"
     );
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
@@ -1181,6 +1190,49 @@ async fn image_decode_waits_for_in_flight_pixels_and_reuses_the_ready_resource()
     assert!(
         std::sync::Arc::ptr_eq(&first_pixels, &second_pixels),
         "same exact request must share one decoded RGBA allocation"
+    );
+}
+
+#[test]
+fn image_request_keys_use_content_attributes_and_svg_href_uses_xlink_namespace() {
+    use crate::native_bridge::element::{image_selected_request_key, image_selected_source};
+    use crate::types::{ImageRequestCorsMode, ImageRequestKey};
+
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/",
+        r#"<img id="photo"><svg><image id="icon"/></svg>"#,
+    );
+    vm.eval(
+        r#"
+        const photo = document.getElementById("photo");
+        photo.setAttributeNS("urn:other", "crossorigin", "anonymous");
+        photo.crossOrigin = "use-credentials";
+        photo.src = "photo.png";
+        const icon = document.getElementById("icon");
+        icon.setAttributeNS("urn:other", "href", "other.png");
+        icon.setAttributeNS("http://www.w3.org/1999/xlink", "alt:href", "legacy.png");
+    "#,
+    )
+    .unwrap();
+    let photo = vm.element_handle_by_id_for_test("photo").unwrap();
+    let icon = vm.element_handle_by_id_for_test("icon").unwrap();
+    assert_eq!(
+        image_selected_request_key(&vm._context_host.borrow(), photo),
+        Some(ImageRequestKey::with_density(
+            "https://example.test/photo.png".into(),
+            ImageRequestCorsMode::UseCredentials,
+            1.0
+        ))
+    );
+    assert_eq!(
+        image_selected_source(&vm._context_host.borrow(), icon).as_deref(),
+        Some("legacy.png")
+    );
+    vm.eval(r#"icon.setAttributeNS(null, "href", "local.png")"#)
+        .unwrap();
+    assert_eq!(
+        image_selected_source(&vm._context_host.borrow(), icon).as_deref(),
+        Some("local.png")
     );
 }
 
