@@ -24,8 +24,6 @@ struct AudioParamObjectDeclaration {
     min_value: f64,
     #[webapi(slot = MAX_VALUE)]
     max_value: f64,
-    #[webapi(method, length = 2, callback = audio_param_set_value_at_time_callback)]
-    set_value_at_time: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -41,6 +39,8 @@ struct AudioParamPrototypeDeclaration {
     max_value: (),
     #[webapi(accessor_property, getter = automation_rate_getter, setter = automation_rate_setter)]
     automation_rate: (),
+    #[webapi(method, length = 2, callback = set_value_at_time)]
+    set_value_at_time: (),
     #[webapi(method, length = 2, callback = linear_ramp_to_value_at_time)]
     linear_ramp_to_value_at_time: (),
     #[webapi(method, length = 2, callback = exponential_ramp_to_value_at_time)]
@@ -167,7 +167,7 @@ struct SetValueAtTimeArgs {
     start_time: f64,
 }
 
-fn audio_param_set_value_at_time_callback<'s>(
+fn set_value_at_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
@@ -176,10 +176,6 @@ fn audio_param_set_value_at_time_callback<'s>(
         return;
     };
     let param = args.this();
-    if web_audio_number_slot(scope, param, VALUE).is_none() {
-        throw_type_error(scope, "Illegal invocation: expected an AudioParam.");
-        return;
-    }
     if parsed.start_time < 0.0 {
         throw_range_error(scope, "AudioParam start time must not be negative.");
         return;
