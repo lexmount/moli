@@ -12,7 +12,7 @@ use crate::domains::{
     command_output::{CommandOutputBuffer, CommandOutputPlan},
     network, page,
 };
-use moli_core::page::PendingPageCommand;
+use moli_core::page::{PendingPageCommand, RendererAgentAttachmentId};
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 pub(super) enum FetchCleanupReason {
@@ -50,13 +50,26 @@ pub(super) type CompletedFetchCleanup = FetchCleanupOutput;
 #[derive(Default)]
 pub(in crate::domains) struct FetchCleanupOutput {
     plan: CommandOutputPlan,
-    error: Option<anyhow::Error>,
+    policy_error: Option<(Option<RendererAgentAttachmentId>, anyhow::Error)>,
+    navigation_error: Option<anyhow::Error>,
     terminations: Vec<NavigationTermination>,
 }
 
 impl FetchCleanupOutput {
-    pub(super) fn into_command_plan(mut self) -> CommandOutputPlan {
-        let mut plan = match self.error.take() {
+    pub(super) fn into_command_plan(
+        mut self,
+        current_attachment: Option<RendererAgentAttachmentId>,
+    ) -> CommandOutputPlan {
+        // A replacement may retire the old Inspector with the disable still
+        // queued. Only the policy is carried into the new Document. Failures
+        // to resume a drained navigation must still reach the caller.
+        let policy_error = self.policy_error.filter(|(attachment, _)| {
+            !network::request_policy_transferred(*attachment, current_attachment)
+        });
+        let mut plan = match policy_error
+            .map(|(_, error)| error)
+            .or(self.navigation_error)
+        {
             Some(error) => CommandOutputPlan::error(
                 -32000,
                 format!("failed to clear page fetch interception: {error}"),
@@ -80,9 +93,15 @@ impl FetchCleanupOutput {
         let predecessor = self.plan.take_renderer_output_predecessor();
         events.extend(self.plan.into_background_events(None, None));
         crate::conn::SessionPageUpdateResult {
-            first_error: self.error.map(|error| {
-                error.context("renderer failed Fetch interception disable while disposing session")
-            }),
+            first_error: self
+                .policy_error
+                .map(|(_, error)| error)
+                .or(self.navigation_error)
+                .map(|error| {
+                    error.context(
+                        "renderer failed Fetch interception disable while disposing session",
+                    )
+                }),
             predecessor,
         }
     }
@@ -275,16 +294,16 @@ impl PreparedFetchCleanup {
     async fn wait_policy(&mut self) -> FetchCleanupOutput {
         let mut output = FetchCleanupOutput::default();
         if let Some(policy) = self.policy.take() {
-            let completed = match policy {
-                Ok(pending) => pending.wait().await,
-                Err(error) => Err(error),
+            let (attachment, completed) = match policy {
+                Ok(pending) => (pending.renderer_agent_attachment_id(), pending.wait().await),
+                Err(error) => (None, Err(error)),
             };
             if let Ok(completed) = &completed
                 && let Some(predecessor) = completed.renderer_output_predecessor()
             {
                 output.plan.set_renderer_output_predecessor(predecessor);
             }
-            output.error = completed
+            output.policy_error = completed
                 .and_then(|completed| completed.into_unit_reply())
                 .err()
                 // Cancellation may retire the original native Page before
@@ -299,7 +318,8 @@ impl PreparedFetchCleanup {
                                 | moli_core::RendererPageAccessError::DocumentReplaced
                         )
                     )
-                });
+                })
+                .map(|error| (attachment, error));
         }
         output
     }
@@ -342,7 +362,7 @@ impl PreparedFetchCleanup {
                 match pending.wait_using(driver).await {
                     Ok(events) => output.plan.extend_background_events(events),
                     Err(error) => {
-                        output.error.get_or_insert(error);
+                        output.navigation_error.get_or_insert(error);
                     }
                 }
             }
@@ -718,5 +738,40 @@ impl CompletedSubresourceCleanup {
         }
         plan.extend_background_events(events);
         Some(plan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fetch_disable_only_retires_the_replaced_agents_policy_failure() {
+        let old = Some(RendererAgentAttachmentId::allocate());
+        let new = Some(RendererAgentAttachmentId::allocate());
+        let reply = |dispatched, current, navigation_error| {
+            FetchCleanupOutput {
+                policy_error: Some((dispatched, anyhow::anyhow!("policy failure"))),
+                navigation_error,
+                ..Default::default()
+            }
+            .into_command_plan(current)
+            .into_background_events(Some(1), Some("SID-1"))
+            .into_iter()
+            .next()
+            .unwrap()
+            .into_protocol_message()
+        };
+        assert_eq!(reply(old, new, None)["result"], serde_json::json!({}));
+        for (dispatched, current) in [(old, old), (old, None), (None, new)] {
+            assert_eq!(reply(dispatched, current, None)["error"]["code"], -32000);
+        }
+        let failed = reply(old, new, Some(anyhow::anyhow!("resume failure")));
+        assert!(
+            failed["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("resume failure")
+        );
     }
 }

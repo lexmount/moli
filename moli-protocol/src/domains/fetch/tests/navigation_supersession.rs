@@ -100,7 +100,9 @@ async fn disable_cleanup_reports_policy_failure_while_the_target_resumes_navigat
     let plan = ctx
         .drive_owned_wait(cleanup.wait())
         .await
-        .into_command_plan();
+        .into_command_plan(
+            ctx.with_fixture(|conn| conn.current_renderer_agent_attachment_id_for_owner(&owner)),
+        );
     let messages = plan
         .into_background_events(Some(3), Some("SID-1"))
         .into_iter()

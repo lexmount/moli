@@ -1405,6 +1405,7 @@ enum LateRequestPolicy {
     EnableFetch,
     DisableFetch,
     BlockUrls,
+    RestoreCache,
 }
 
 #[tokio::test]
@@ -1416,6 +1417,7 @@ async fn prepared_document_request_policy_reaches_native_before_commit_projectio
                     LateRequestPolicy::EnableFetch,
                     LateRequestPolicy::DisableFetch,
                     LateRequestPolicy::BlockUrls,
+                    LateRequestPolicy::RestoreCache,
                 ] {
                     verify_unprojected_request_policy(replace_existing, policy).await;
                 }
@@ -1444,6 +1446,14 @@ async fn verify_unprojected_request_policy(replace_existing: bool, policy: LateR
     ctx.process_async(json!({"id": 190, "sessionId": session_id, "method": "Network.enable"}))
         .await;
     ctx.expect_result(190, json!({}), Some(session_id));
+    if policy == LateRequestPolicy::RestoreCache {
+        ctx.process_async(json!({
+            "id": 191, "sessionId": session_id, "method": "Network.setCacheDisabled",
+            "params": {"cacheDisabled": true}
+        }))
+        .await;
+        ctx.expect_result(191, json!({}), Some(session_id));
+    }
     let enable = |conn: &mut CdpConnection| {
         conn.start_enable_fetch_for_owner(
             &CommandOwnerScope::for_session(session_id),
@@ -1525,11 +1535,17 @@ async fn verify_unprojected_request_policy(replace_existing: bool, policy: LateR
                 Some(session_id),
                 vec!["*/policy-probe".into()],
             ),
+            LateRequestPolicy::RestoreCache => {
+                conn.start_set_cache_disabled_for_session_owner(Some(session_id), false)
+            }
         })
-        .unwrap();
-    if let Some(update) = update {
-        update.wait().await.unwrap().into_unit_reply().unwrap();
-    }
+        .unwrap()
+        .expect("policy must reach the admitted Page even before its first projection");
+    assert!(
+        update.renderer_agent_attachment_id().is_none(),
+        "policy must not target the previous Document's Inspector"
+    );
+    update.wait().await.unwrap().into_unit_reply().unwrap();
     let evaluation = native
         .start(moli_core::RendererPageCommand::EvaluateExpression {
             expression: "fetch('/policy-probe').catch(()=>{}); 'scheduled'".into(),
@@ -1599,14 +1615,16 @@ async fn verify_unprojected_request_policy(replace_existing: bool, policy: LateR
                 .into_unit_reply()
                 .unwrap();
         }
-        LateRequestPolicy::DisableFetch | LateRequestPolicy::BlockUrls => {
+        LateRequestPolicy::DisableFetch
+        | LateRequestPolicy::BlockUrls
+        | LateRequestPolicy::RestoreCache => {
             assert!(
                 pauses.is_empty(),
                 "{context}: the policy must not leave interception enabled"
             );
             let expected = match policy {
-                LateRequestPolicy::DisableFetch => "Network emulation offline",
-                _ => "net::ERR_BLOCKED_BY_CLIENT",
+                LateRequestPolicy::BlockUrls => "net::ERR_BLOCKED_BY_CLIENT",
+                _ => "Network emulation offline",
             };
             assert_eq!(
                 failures,

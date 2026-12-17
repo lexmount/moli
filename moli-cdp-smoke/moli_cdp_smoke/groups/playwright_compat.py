@@ -260,6 +260,21 @@ async def _verify_playwright_route_times_sample(state: SmokeState) -> None:
             release.set()
             await navigation
         assert_equal(await page.text_content("body"), "intercepted", "Playwright route times first navigation")
+        # Removing the last route restores caching while this navigation commits.
+        # Probe this document before another navigation can replay the policy.
+        state.fixture_server.reset_request_count("/semantic-cache.js")
+        await page.evaluate("""async () => {
+            for (let i = 0; i < 2; i++) {
+                const response = await fetch('/semantic-cache.js?route-times');
+                if (!response.ok) throw new Error('cache probe failed: ' + response.status);
+                await response.text();
+            }
+        }""")
+        assert_equal(
+            state.fixture_server.request_count("/semantic-cache.js"),
+            1,
+            "Playwright one-shot route restores the document HTTP cache",
+        )
         await page.goto(f"{state.fixture}/playwright-route-times", wait_until="load", timeout=10_000)
         assert_equal(await page.text_content("main"), "server fallback", "Playwright route times second navigation")
         assert_equal(hits, ["once"], "Playwright route times hit count")

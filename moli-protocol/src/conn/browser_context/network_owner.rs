@@ -10,7 +10,7 @@ use crate::domains::network::{
     NetworkBacklogPreferredRequestId, PendingNetworkBacklogDeliverySnapshot,
     TargetNetworkBacklogPreparedDelivery,
 };
-use moli_core::page::PendingPageCommand;
+use moli_core::page::{PendingPageCommand, RendererPageRequestPolicyUpdate};
 use moli_page_types::DevToolsSessionKey;
 
 impl TargetSessionStateMut<'_> {
@@ -185,10 +185,7 @@ impl TargetSessionOwnerMut<'_> {
         self.browser_context
             .start_page_policy_update(
                 &self.target_id,
-                moli_core::page::RendererPageRequestPolicyUpdate::BlockedUrls(
-                    effective_patterns.clone(),
-                ),
-                |page| page.start_set_blocked_url_patterns(&effective_patterns),
+                RendererPageRequestPolicyUpdate::BlockedUrls(effective_patterns),
             )
             .context("failed to update page blocked URLs")
     }
@@ -229,23 +226,22 @@ impl TargetSessionOwnerMut<'_> {
             .context("failed to update page extra HTTP headers")
     }
 
-    fn start_replay_effective_network_request_policy(
-        &mut self,
-    ) -> Result<Option<PendingPageCommand>> {
+    fn start_replay_effective_network_request_policy(&self) -> Result<Option<PendingPageCommand>> {
         let policy = self.effective_policy();
-        let effective_headers =
-            self.effective_extra_headers_for_target_policy(policy.extra_headers().clone());
-        let Some(page) = self.runtime_slot_mut().loaded_page_mut() else {
-            return Ok(None);
-        };
-        page.start_set_network_request_policy(
-            &effective_headers,
-            policy.bypass_service_worker(),
-            policy.cache_disabled(),
-            policy.blocked_url_patterns(),
-        )
-        .map(Some)
-        .context("failed to replay page network request policy")
+        let extra_http_headers = self
+            .browser_context
+            .merged_extra_headers_for_target_policy(policy.extra_headers());
+        self.browser_context
+            .start_page_policy_update(
+                &self.target_id,
+                RendererPageRequestPolicyUpdate::Network {
+                    extra_http_headers,
+                    bypass_service_worker: policy.bypass_service_worker(),
+                    cache_disabled: policy.cache_disabled(),
+                    blocked_url_patterns: policy.blocked_url_patterns().to_vec(),
+                },
+            )
+            .context("failed to replay page network request policy")
     }
 
     fn set_devtools_browser_identity_override(
@@ -675,7 +671,7 @@ impl CdpConnection {
         ) {
             return Ok(None);
         }
-        let Some(mut owner) = self.target_session_owner_mut(session_id) else {
+        let Some(owner) = self.target_session_owner_mut(session_id) else {
             return Err(crate::conn::BrowserContextNotLoaded.into());
         };
         owner.start_replay_effective_network_request_policy()

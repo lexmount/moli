@@ -676,7 +676,9 @@ pub(crate) fn complete_pending_fetch_command(
 ) -> CommandOutputPlan {
     let owner = completed.owner_scope;
     match completed.completed {
-        CompletedFetchCommandOperation::Cleanup(cleanup) => cleanup.into_command_plan(),
+        CompletedFetchCommandOperation::Cleanup(cleanup) => {
+            cleanup.into_command_plan(conn.current_renderer_agent_attachment_id_for_owner(&owner))
+        }
         CompletedFetchCommandOperation::MaterializeResponseBody(read) => read.finish(conn, &owner),
         CompletedFetchCommandOperation::Resource { completed, finish } => {
             complete_resource_fetch_command(conn, &owner, *completed, finish)
