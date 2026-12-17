@@ -344,3 +344,38 @@ fn draw_image_negative_extents_preserve_corner_order() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn stroke_rect_validates_the_whole_rectangle_before_painting() {
+    let mut vm = new_storage_html_test_vm("https://canvas-stroke-rect-input.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(8, 8)]) {
+                const ctx = canvas.getContext('2d');
+                ctx.rect(0, 0, 1, 1);
+                const marker = {};
+                let reads = 0;
+                const value = {valueOf() { reads++; return 2; }};
+                for (const args of [[value], [value, 1], [value, 1, 3]]) {
+                    try { ctx.strokeRect(...args); return 'arity'; }
+                    catch (e) { if (!(e instanceof TypeError) || reads) return 'premature conversion'; }
+                }
+                try {
+                    ctx.strokeRect(NaN, value, value, {valueOf() { throw marker; }});
+                    return 'ignored exception';
+                } catch (e) {
+                    if (e !== marker || reads !== 2) return 'order';
+                }
+                ctx.strokeRect(1, 1, Infinity, 4);
+                if (ctx.getImageData(0, 0, 8, 8).data.some(Boolean)) return 'partial draw';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(2, 2, 4, 4);
+                ctx.fill();
+                const alpha = (x, y) => ctx.getImageData(x, y, 1, 1).data[3];
+                if (!alpha(0, 0) || !alpha(2, 2) || alpha(4, 4)) return 'path or pixels';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
