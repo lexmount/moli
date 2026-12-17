@@ -4062,3 +4062,34 @@ fn indexed_db_declared_methods_have_webidl_operation_descriptors() {
 
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn form_data_snapshots_successful_controls_before_formdata_listener_edits() {
+    let mut vm = new_storage_html_test_vm("https://form-data-entry-list.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const form = document.body.appendChild(document.createElement('form'));
+            form.id = 'form';
+            form.innerHTML = '<fieldset disabled><legend><input name="ok" value="in"></legend><input name="bad" value="no"></fieldset>' +
+                '<select name="multi" multiple><option selected>A</option><optgroup disabled><option selected>B</option></optgroup><option selected>C</option></select>' +
+                '<button name="pick" value="wrong"></button><button name="pick" value="right"></button>';
+            const submitter = form.lastElementChild;
+            const external = document.body.appendChild(document.createElement('input'));
+            external.setAttribute('form',form.id);external.name='ok';external.value='out';
+            const seen=[];
+            form.addEventListener('formdata',e=>{seen.push([...e.formData].join('|'));e.formData.append('hook','appended');});
+            const data = new FormData(form, submitter);
+            form.firstElementChild.disabled=false;
+            submitter.value='later';
+            external.value='mutated';
+            const second = new FormData(form);
+            const firstEntries = 'ok,in|multi,A|multi,C|pick,right|ok,out';
+            const nextEntries = 'ok,in|bad,no|multi,A|multi,C|ok,mutated';
+            if (seen.length !== 2 || seen[0] !== firstEntries || seen[1] !== nextEntries) return JSON.stringify(seen);
+            if ([...data].join('|') !== firstEntries + '|hook,appended') return 'first entries changed';
+            if ([...second].join('|') !== nextEntries + '|hook,appended') return 'second entries';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
