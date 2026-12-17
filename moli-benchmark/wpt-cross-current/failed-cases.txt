@@ -2025,9 +2025,6 @@ html/semantics/popovers/popover-types-with-hints.html
 html/semantics/scripting-1/the-script-element/execution-timing/083.html
 html/semantics/scripting-1/the-script-element/execution-timing/128.html
 html/semantics/scripting-1/the-script-element/execution-timing/137.html
-html/semantics/scripting-1/the-script-element/microtasks/checkpoint-after-window-onerror-module.html
-html/semantics/scripting-1/the-script-element/microtasks/checkpoint-after-window-onerror.html
-html/semantics/scripting-1/the-script-element/microtasks/checkpoint-after-workerglobalscope-onerror.html
 html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/delay-load-event-1.html
 html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/delay-load-event-2.html
 html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/in-order.html
@@ -2048,7 +2045,6 @@ html/syntax/parsing/html5lib_webkit02.html?run_type=write
 html/syntax/parsing/html5lib_webkit02.html?run_type=write_single
 html/syntax/serializing-html-fragments/escaping.html
 html/webappapis/dynamic-markup-insertion/document-write/write-active-document.html
-html/webappapis/scripting/event-loops/microtask_before_prepare_the_script_element-01.html
 html/webappapis/scripting/events/event-handler-all-global-events.html
 html/webappapis/scripting/events/event-handler-attributes-body-window.html
 html/webappapis/scripting/events/event-handler-attributes-frameset-window.html

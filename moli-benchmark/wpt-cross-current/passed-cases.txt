@@ -8491,6 +8491,10 @@ html/semantics/scripting-1/the-script-element/json-module/valid-content-type.htm
 html/semantics/scripting-1/the-script-element/load-error-events-1.html
 html/semantics/scripting-1/the-script-element/load-error-events-2.html
 html/semantics/scripting-1/the-script-element/load-error-events-3.html
+html/semantics/scripting-1/the-script-element/microtasks/checkpoint-after-window-onerror-module.html
+html/semantics/scripting-1/the-script-element/microtasks/checkpoint-after-window-onerror.html
+html/semantics/scripting-1/the-script-element/microtasks/checkpoint-after-workerglobalscope-onerror-module.html
+html/semantics/scripting-1/the-script-element/microtasks/checkpoint-after-workerglobalscope-onerror.html
 html/semantics/scripting-1/the-script-element/microtasks/evaluation-order-1.html
 html/semantics/scripting-1/the-script-element/microtasks/evaluation-order-2.html
 html/semantics/scripting-1/the-script-element/microtasks/evaluation-order-3.html
@@ -9100,6 +9104,7 @@ html/webappapis/dynamic-markup-insertion/the-outerhtml-property/outerhtml-no-par
 html/webappapis/microtask-queuing/queue-microtask-cross-realm-callback-report-exception.html
 html/webappapis/scripting/event-loops/microtask_after_raf.html
 html/webappapis/scripting/event-loops/microtask_after_script.html
+html/webappapis/scripting/event-loops/microtask_before_prepare_the_script_element-01.html
 html/webappapis/scripting/event-loops/new-scroll-event-dispatched-at-next-updating-rendering-time.html
 html/webappapis/scripting/event-loops/task_microtask_ordering.html
 html/webappapis/scripting/event-loops/update-the-rendering-resize-autofocus.html
