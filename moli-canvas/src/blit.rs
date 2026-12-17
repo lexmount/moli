@@ -1,3 +1,4 @@
+use crate::CompositeOperation;
 use crate::pixel::{composite_rgba8_over, copy_rgba8_rect, scale_rgba8};
 use crate::types::{
     DrawImageBlit, ImageDataRect, Rgba8Rect, ScaleFilter, byte_len, surface_matches_len,
@@ -173,6 +174,34 @@ pub fn blit_draw_image_filtered(
     blit: DrawImageBlit,
     filter: ScaleFilter,
 ) {
+    blit_draw_image_composited(
+        pixels,
+        canvas_width,
+        canvas_height,
+        source,
+        source_width,
+        source_height,
+        blit,
+        filter,
+        CompositeOperation::SourceOver,
+        1.0,
+    );
+}
+
+/// Composite the sampled source using the drawing state, including transparent
+/// source outside the destination rectangle for unbounded operators.
+pub fn blit_draw_image_composited(
+    pixels: &mut [u8],
+    canvas_width: u32,
+    canvas_height: u32,
+    source: &[u8],
+    source_width: u32,
+    source_height: u32,
+    blit: DrawImageBlit,
+    filter: ScaleFilter,
+    operation: CompositeOperation,
+    global_alpha: f64,
+) {
     if !surface_matches_len(pixels, canvas_width, canvas_height)
         || !surface_matches_len(source, source_width, source_height)
     {
@@ -182,15 +211,15 @@ pub fn blit_draw_image_filtered(
     let dest_top = blit.dest_y.floor() as i32;
     let dest_right = (blit.dest_x + blit.dest_width).ceil() as i32;
     let dest_bottom = (blit.dest_y + blit.dest_height).ceil() as i32;
-    if dest_left >= dest_right || dest_top >= dest_bottom {
-        return;
-    }
 
     let start_x = dest_left.max(0).min(canvas_width as i32);
     let start_y = dest_top.max(0).min(canvas_height as i32);
     let end_x = dest_right.max(0).min(canvas_width as i32);
     let end_y = dest_bottom.max(0).min(canvas_height as i32);
     if start_x >= end_x || start_y >= end_y {
+        if operation.affects_transparent_source() {
+            pixels.fill(0);
+        }
         return;
     }
 
@@ -236,6 +265,12 @@ pub fn blit_draw_image_filtered(
     let row_bytes = visible_width as usize * 4;
     let source_offset = source_x * 4;
     let dest_offset = start_x as usize * 4;
+    let unbounded = operation.affects_transparent_source();
+    if unbounded {
+        let stride = canvas_width as usize * 4;
+        pixels[..start_y as usize * stride].fill(0);
+        pixels[end_y as usize * stride..].fill(0);
+    }
     let source_rows = source
         .chunks_exact(source_stride as usize * 4)
         .skip(source_y);
@@ -243,9 +278,24 @@ pub fn blit_draw_image_filtered(
         .chunks_exact_mut(canvas_width as usize * 4)
         .skip(start_y as usize);
     for (dest_row, source_row) in dest_rows.zip(source_rows).take(visible_height as usize) {
-        composite_rgba8_over(
-            &mut dest_row[dest_offset..dest_offset + row_bytes],
-            &source_row[source_offset..source_offset + row_bytes],
-        );
+        if unbounded {
+            dest_row[..dest_offset].fill(0);
+            dest_row[dest_offset + row_bytes..].fill(0);
+        }
+        let dst = &mut dest_row[dest_offset..dest_offset + row_bytes];
+        let src = &source_row[source_offset..source_offset + row_bytes];
+        if operation == CompositeOperation::SourceOver && global_alpha == 1.0 {
+            composite_rgba8_over(dst, src);
+            continue;
+        }
+        for (destination, mut sample) in dst
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src.as_chunks::<4>().0.iter().copied())
+        {
+            sample[3] = (f64::from(sample[3]) * global_alpha).round_ties_even() as u8;
+            *destination = operation.apply_rgba8(*destination, sample);
+        }
     }
 }

@@ -4983,3 +4983,50 @@ fn canvas_gradient_add_color_stop_distinguishes_conversion_range_and_syntax_erro
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn draw_image_composites_the_entire_source_with_global_alpha() {
+    let mut vm = new_storage_html_test_vm("https://canvas-draw-image-operators.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const ctx = (w) => {
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = 1;
+                return canvas.getContext('2d');
+            };
+            const source = ctx(1);
+            source.fillStyle = 'red';
+            source.fillRect(0, 0, 1, 1);
+            const target = ctx(3);
+            const pixels = () => Array.from(target.getImageData(0, 0, 3, 1).data).join();
+            target.fillStyle = 'blue';
+            target.fillRect(0, 0, 3, 1);
+            target.globalCompositeOperation = 'copy';
+            target.drawImage(source.canvas, 1, 0);
+            const copy = pixels();
+            target.globalCompositeOperation = 'destination-out';
+            target.drawImage(source.canvas, 1, 0);
+            const out = pixels();
+            target.globalCompositeOperation = 'source-over';
+            target.globalAlpha = 0.5;
+            target.drawImage(source.canvas, 0, 0, 3, 1);
+            const half = pixels();
+            target.globalCompositeOperation = 'destination-in';
+            target.globalAlpha = 1;
+            target.drawImage(source.canvas, 7, 0);
+            const offscreen = pixels();
+            const clear = Array(12).fill(0).join();
+            if (copy !== '0,0,0,0,255,0,0,255,0,0,0,0') return 'copy ' + copy;
+            if (out !== clear) return 'destination-out ' + out;
+            if (half !== '255,0,0,128,255,0,0,128,255,0,0,128') return 'alpha ' + half;
+            if (offscreen !== clear) return 'destination-in ' + offscreen;
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
