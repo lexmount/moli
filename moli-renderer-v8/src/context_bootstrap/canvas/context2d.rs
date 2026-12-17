@@ -2304,43 +2304,32 @@ fn normalized_draw_image_args<'s>(
     source_width: f64,
     source_height: f64,
 ) -> Option<DrawImageBlit> {
-    if args.length() >= 9 {
-        return DrawImageBlit::new(
-            canvas_unrestricted_double_arg(scope, args, 1, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 2, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 3, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 4, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 5, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 6, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 7, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 8, "CanvasRenderingContext2D.drawImage")?,
-        );
-    }
-    if args.length() >= 5 {
-        return DrawImageBlit::new(
-            0.0,
-            0.0,
-            source_width,
-            source_height,
-            canvas_unrestricted_double_arg(scope, args, 1, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 2, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 3, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 4, "CanvasRenderingContext2D.drawImage")?,
-        );
-    }
-    if args.length() >= 3 {
-        return DrawImageBlit::new(
-            0.0,
-            0.0,
-            source_width,
-            source_height,
-            canvas_unrestricted_double_arg(scope, args, 1, "CanvasRenderingContext2D.drawImage")?,
-            canvas_unrestricted_double_arg(scope, args, 2, "CanvasRenderingContext2D.drawImage")?,
-            source_width,
-            source_height,
-        );
-    }
-    None
+    // A negative extent grows the rectangle toward decreasing coordinates.
+    // The pixel order within the resulting rectangle is unchanged.
+    let normalize = |[x, y, w, h]: [f64; 4]| {
+        [
+            if w < 0.0 { x + w } else { x },
+            if h < 0.0 { y + h } else { y },
+            w.abs(),
+            h.abs(),
+        ]
+    };
+    let mut arg = |index| {
+        canvas_unrestricted_double_arg(scope, args, index, "CanvasRenderingContext2D.drawImage")
+    };
+    let full = [0.0, 0.0, source_width, source_height];
+    let (source, dest) = match args.length() {
+        9.. => (
+            [arg(1)?, arg(2)?, arg(3)?, arg(4)?],
+            [arg(5)?, arg(6)?, arg(7)?, arg(8)?],
+        ),
+        5.. => (full, [arg(1)?, arg(2)?, arg(3)?, arg(4)?]),
+        3.. => (full, [arg(1)?, arg(2)?, source_width, source_height]),
+        _ => return None,
+    };
+    let [sx, sy, sw, sh] = normalize(source);
+    let [dx, dy, dw, dh] = normalize(dest);
+    DrawImageBlit::new(sx, sy, sw, sh, dx, dy, dw, dh)
 }
 
 fn blank_image_data(width: u32, height: u32) -> Vec<u8> {
