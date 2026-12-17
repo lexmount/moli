@@ -1743,15 +1743,9 @@ domparsing/XMLSerializer-serializeToString.html
 domparsing/tentative/all-stream-methods-with-trusted-types-no-policy.html
 domparsing/tentative/positional-methods-with-trusted-types.html
 domparsing/tentative/positional-methods.html
-domparsing/tentative/stream-append-html-unsafe.html
-domparsing/tentative/stream-append-html.html
-domparsing/tentative/stream-html-custom-element.html
 domparsing/tentative/stream-html-defer-async-script.html
-domparsing/tentative/stream-html-run-scripts-option.html
 domparsing/tentative/stream-html-sanitizer-safe.html
 domparsing/tentative/stream-html-sanitizer.html
-domparsing/tentative/stream-html-unsafe.html
-domparsing/tentative/stream-html-with-declarative-shadow-root.html
 domparsing/tentative/stream-html-with-trusted-types-error-in-policy.html
 domparsing/tentative/stream-html-with-trusted-types-no-createParserOptions.html
 domparsing/tentative/stream-html-with-trusted-types-no-policy.html
@@ -1759,9 +1753,6 @@ domparsing/tentative/stream-html-with-trusted-types-pass-trusted.html
 domparsing/tentative/stream-html-with-trusted-types-runScripts-cannot-be-turned-on.html
 domparsing/tentative/stream-html-with-trusted-types-runScripts-off.html
 domparsing/tentative/stream-html-with-trusted-types-sanitizer.html
-domparsing/tentative/stream-html.html
-domparsing/tentative/stream-insertion-logic.html
-domparsing/tentative/stream-positional.html
 domxpath/fn-id.html
 editing/event.html
 editing/other/paste_text_with_text_transform.html

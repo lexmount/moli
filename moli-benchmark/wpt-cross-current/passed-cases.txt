@@ -5392,6 +5392,15 @@ domparsing/insert_adjacent_html.html
 domparsing/outerhtml-01.html
 domparsing/outerhtml-02.html
 domparsing/style_attribute_html.html
+domparsing/tentative/stream-append-html-unsafe.html
+domparsing/tentative/stream-append-html.html
+domparsing/tentative/stream-html-custom-element.html
+domparsing/tentative/stream-html-run-scripts-option.html
+domparsing/tentative/stream-html-unsafe.html
+domparsing/tentative/stream-html-with-declarative-shadow-root.html
+domparsing/tentative/stream-html.html
+domparsing/tentative/stream-insertion-logic.html
+domparsing/tentative/stream-positional.html
 domparsing/xml-parse-serialize-roundtrip.html
 domparsing/xmldomparser.html
 domxpath/booleans.html
