@@ -1307,35 +1307,42 @@ pub(crate) fn canvas_context_stroke_callback<'s>(
     rasterize_canvas_fragment(scope, args.this(), canvas, PaintFragment::Stroke(stroke));
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasRenderingContext2D.strokeRect")]
+struct CanvasContextStrokeRectArgs {
+    #[webidl(required, converter = "unrestricted_double")]
+    x: f64,
+    #[webidl(required, converter = "unrestricted_double")]
+    y: f64,
+    #[webidl(required, converter = "unrestricted_double")]
+    width: f64,
+    #[webidl(required, converter = "unrestricted_double")]
+    height: f64,
+}
+
 pub(crate) fn canvas_context_stroke_rect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "strokeRect") {
+    let Some(CanvasContextStrokeRectArgs {
+        x,
+        y,
+        width,
+        height,
+    }) = webidl::parse_args(scope, &args)
+    else {
+        return;
+    };
+    if ![x, y, width, height].into_iter().all(f64::is_finite) {
         return;
     }
-    let Some(canvas) = canvas_owner_from_context(scope, args.this()) else {
+    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated strokeRect binding validates the receiver");
+    let Some(canvas) = canvas_owner_from_context(scope, context) else {
         return;
     };
-    let prefix = "CanvasRenderingContext2D.strokeRect";
-    let Some(x) = canvas_required_unrestricted_double_arg(scope, &args, 0, prefix) else {
-        rv.set_undefined();
-        return;
-    };
-    let Some(y) = canvas_required_unrestricted_double_arg(scope, &args, 1, prefix) else {
-        rv.set_undefined();
-        return;
-    };
-    let Some(width) = canvas_required_unrestricted_double_arg(scope, &args, 2, prefix) else {
-        rv.set_undefined();
-        return;
-    };
-    let Some(height) = canvas_required_unrestricted_double_arg(scope, &args, 3, prefix) else {
-        rv.set_undefined();
-        return;
-    };
-    let path_state = canvas_path_state(scope, args.this());
+    let path_state = canvas_path_state(scope, context);
     // strokeRect must not alter the current default path.
     let path = with_path_state(&path_state, |state| {
         let mut rect_path = super::path::Canvas2dPathState::default();
@@ -1346,9 +1353,8 @@ pub(crate) fn canvas_context_stroke_rect_callback<'s>(
     let Some((path, transform)) = path else {
         return;
     };
-    let stroke = context_stroke(scope, args.this(), path, transform);
-    rasterize_canvas_fragment(scope, args.this(), canvas, PaintFragment::Stroke(stroke));
-    rv.set_undefined();
+    let stroke = context_stroke(scope, context, path, transform);
+    rasterize_canvas_fragment(scope, context, canvas, PaintFragment::Stroke(stroke));
 }
 
 pub(crate) fn canvas_context_line_width_getter_callback<'s>(
