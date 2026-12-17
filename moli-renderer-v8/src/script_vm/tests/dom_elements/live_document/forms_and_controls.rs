@@ -1576,3 +1576,48 @@ fn control_length_limits_ignore_foreign_attributes_before_and_after_reflection()
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn cleared_select_recovers_only_on_dropdown_state_changes() {
+    let mut vm = new_storage_html_test_vm("https://select-empty-resize.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const clear of ['index', 'value']) {
+              const s = document.createElement('select');
+              s.innerHTML = '<option disabled>a</option><option>b</option><option>c</option>';
+              document.body.append(s);
+              function empty() {
+                if (clear === 'index') s.selectedIndex = -1;
+                else s.value = 'missing';
+              }
+              s.size = 3;
+              empty();
+              s.setAttributeNS('urn:test', 't:size', '1');
+              s.title = 'unrelated';
+              if (s.selectedIndex !== -1) return 'unrelated';
+              s.size = 1;
+              if (s.selectedIndex !== 1 || s.value !== 'b') return 'size';
+              s.size = 2;
+              empty();
+              s.removeAttribute('size');
+              if (s.selectedIndex !== 1) return 'remove size';
+              s.multiple = true;
+              empty();
+              s.size = 1;
+              if (s.selectedIndex !== -1) return 'multiple';
+              s.multiple = false;
+              if (s.selectedIndex !== 1) return 'single';
+              s.selectedIndex = 2;
+              s.size = 3;
+              s.size = 1;
+              if (s.value !== 'c') return 'existing';
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
