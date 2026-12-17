@@ -1410,23 +1410,38 @@ fn cli_dump_pdf_preserves_button_backgrounds() -> Result<()> {
 }
 
 #[test]
-fn binary_dump_modes_require_layout() -> Result<()> {
-    for dump in ["screenshot", "screenshot_full", "pdf"] {
-        let output = run_fetch_cli_with_dump_and_args("about:blank", dump, &[])?;
-        assert!(
-            !output.status.success(),
-            "--dump {dump} unexpectedly worked"
-        );
-        assert!(
-            output.stdout.is_empty(),
-            "--dump {dump} wrote partial output"
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains(&format!("--dump {dump} requires --lazy")),
-            "stderr={stderr}"
-        );
+fn binary_dump_modes_require_layout_before_any_request() -> Result<()> {
+    let runtime = fixture_runtime()?;
+    let server = runtime.block_on(RobotsFixtureServer::spawn(
+        StatusCode::OK,
+        ROBOTS_DISALLOWING_PRIVATE,
+    ))?;
+    let url = server.url("/allowed");
+    for dump in ["pdf", "screenshot", "screenshot_full"] {
+        for flag in [None, Some("--fail"), Some("--fail-with-body")] {
+            let mut args = vec!["--obey-robots"];
+            args.extend(flag);
+            let output = run_fetch_cli_with_dump_and_args(&url, dump, &args)?;
+            assert!(
+                !output.status.success(),
+                "--dump {dump} unexpectedly worked"
+            );
+            assert!(
+                output.stdout.is_empty(),
+                "--dump {dump} wrote partial output"
+            );
+            let stderr = clean_output(&output.stderr);
+            assert!(
+                stderr.contains(&format!(
+                    "Reason: --dump {dump} requires --lazy or --realtime"
+                )),
+                "stderr={stderr}"
+            );
+            assert_eq!(server.robots_hits(), 0, "--dump {dump} fetched robots.txt");
+            assert_eq!(server.page_hits(), 0, "--dump {dump} fetched the page");
+        }
     }
+    runtime.block_on(server.shutdown());
     Ok(())
 }
 

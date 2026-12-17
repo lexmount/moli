@@ -9,6 +9,7 @@ mod tests;
 
 use anyhow::{Result, anyhow, bail};
 use moli_core::{
+    LayoutPolicy,
     page::{Page, RendererScreenshotRegion, SubresourceResponseWaitCriteria},
     runtime::{RawDocument, RawDocumentFetchPolicy, RawDocumentPageRequired},
 };
@@ -20,6 +21,25 @@ use crate::{
 };
 
 pub use node_details::summarize_node_details_async;
+
+pub(crate) fn validate_layout(dump: Option<DumpFormat>, policy: LayoutPolicy) -> Result<()> {
+    if policy.uses_real_layout() {
+        return Ok(());
+    }
+    let name = match dump {
+        Some(DumpFormat::Pdf) => "pdf",
+        Some(DumpFormat::Screenshot) => "screenshot",
+        Some(DumpFormat::ScreenshotFull) => "screenshot_full",
+        _ => return Ok(()),
+    };
+    Err(layout_disabled_error(name))
+}
+
+fn layout_disabled_error(dump_mode: &str) -> anyhow::Error {
+    anyhow!(
+        "--dump {dump_mode} requires --lazy or --realtime (MOLI_LAYOUT=true or MOLI_REALTIME=true)"
+    )
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RawDocumentOutputPolicy {
