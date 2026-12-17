@@ -19,7 +19,7 @@ gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/lexmou
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 moli-core = { path = "../../moli-core", features = ["molio", "media-ext"] }
 moli-fetch = { path = "../../moli-fetch", features = ["tls-certificate-exceptions"] }
-moli-image = { path = "../../moli-image" }
+moli-image = { path = "../../multi-media/moli-image" }
 moli-layout = { path = "../../moli-layout" }
 moli-paint = { path = "../../moli-paint" }
 moli-protocol-server = { path = "../../moli-protocol-server", features = ["molio"] }

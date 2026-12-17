@@ -3,7 +3,6 @@ resolver = "3"
 members = [
     "moli",
     "moli-action-window",
-    "moli-audio",
     "moli-base64",
     "moli-bounded-buffer",
     "moli-bounded-json",
@@ -34,7 +33,6 @@ members = [
     "moli-import-map",
     "moli-input",
     "moli-inspector-json",
-    "moli-image",
     "moli-indexeddb",
     "moli-local-executor",
     "moli-layout",
@@ -51,7 +49,6 @@ members = [
     "moli-paint",
     "moli-types/moli-command-types",
     "moli-types/moli-page-types",
-    "moli-parkable-image",
     "moli-process-signal",
     "moli-renderer-v8",
     "moli-robots",
@@ -79,7 +76,6 @@ members = [
     "moli-v8-platform",
     "moli-v8-test-util",
     "moli-v8-util",
-    "moli-video",
     "moli-web-mime",
     "moli-web-storage",
     "moli-web-bot-auth",
@@ -112,7 +108,11 @@ members = [
     "moli-time",
     "moli-trace",
     "moli-http-cache",
-    "moli-wpt-compat"
+    "moli-wpt-compat",
+    "multi-media/moli-audio",
+    "multi-media/moli-image",
+    "multi-media/moli-parkable-image",
+    "multi-media/moli-video",
 ]
 
 [workspace.package]

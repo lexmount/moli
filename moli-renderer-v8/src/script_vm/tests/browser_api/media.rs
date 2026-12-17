@@ -5,7 +5,7 @@ async fn media_cue_state_and_list_updates_ignore_author_getters() {
     use base64::Engine;
 
     let mp4 = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../../moli-video/tests/fixtures/primary-colors.mp4"
+        "../../../../../multi-media/moli-video/tests/fixtures/primary-colors.mp4"
     ));
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -203,7 +203,7 @@ async fn media_report_only_csp_reports_without_blocking_load() {
     use base64::Engine as _;
 
     let mp4 = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../../moli-video/tests/fixtures/primary-colors.mp4"
+        "../../../../../multi-media/moli-video/tests/fixtures/primary-colors.mp4"
     ));
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -362,7 +362,7 @@ async fn media_source_appends_h264_and_paints_the_seeked_frame() {
     use std::time::Duration;
 
     let mp4 = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../../moli-video/tests/fixtures/primary-colors-fragmented.mp4"
+        "../../../../../multi-media/moli-video/tests/fixtures/primary-colors-fragmented.mp4"
     ));
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
@@ -478,15 +478,18 @@ async fn media_source_buffers_h264_and_aac() {
 
     let encode = |bytes| base64::engine::general_purpose::STANDARD.encode(bytes);
     let audio = encode(
-        include_bytes!("../../../../../moli-video/tests/fixtures/aac-fragmented.mp4").as_slice(),
+        include_bytes!("../../../../../multi-media/moli-video/tests/fixtures/aac-fragmented.mp4")
+            .as_slice(),
     );
     let video = encode(
-        include_bytes!("../../../../../moli-video/tests/fixtures/primary-colors-fragmented.mp4")
-            .as_slice(),
+        include_bytes!(
+            "../../../../../multi-media/moli-video/tests/fixtures/primary-colors-fragmented.mp4"
+        )
+        .as_slice(),
     );
     let muxed = encode(
         include_bytes!(
-            "../../../../../moli-video/tests/fixtures/primary-colors-aac-fragmented.mp4"
+            "../../../../../multi-media/moli-video/tests/fixtures/primary-colors-aac-fragmented.mp4"
         )
         .as_slice(),
     );
@@ -1173,7 +1176,7 @@ async fn media_current_time_before_metadata_is_a_default_start_position() {
         .unwrap();
     assert_eq!(initial, "[[-2,false],1,false,0]");
     let audio = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../../moli-video/tests/fixtures/aac-fragmented.mp4"
+        "../../../../../multi-media/moli-video/tests/fixtures/aac-fragmented.mp4"
     ));
     vm.eval(&format!("media.src = 'data:audio/mp4;base64,{audio}'"))
         .unwrap();
@@ -1300,7 +1303,7 @@ async fn media_play_preserves_the_default_start_position_for_deferred_loads() {
     use base64::Engine;
 
     let audio = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../../moli-video/tests/fixtures/aac-fragmented.mp4"
+        "../../../../../multi-media/moli-video/tests/fixtures/aac-fragmented.mp4"
     ));
     for (attribute, value, after_play) in [
         ("preload", "none", "media.load();"),

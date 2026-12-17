@@ -1,7 +1,7 @@
 # moli-disk-pool
 
 Thread-safe storage for multiple resources in one anonymous temporary file.
-Moli shares a pool between [parkable images](../moli-parkable-image/README.md) and generic response bodies.
+Moli shares a pool between [parkable images](../multi-media/moli-parkable-image/README.md) and generic response bodies.
 
 ## What it does
 

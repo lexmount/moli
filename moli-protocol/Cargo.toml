@@ -70,7 +70,7 @@ tokio-tungstenite = { version = "0.28.0", default-features = false, features = [
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 axum = { version = "0.8.6", features = ["ws"] }
 moli-cookie-jar = { path = "../moli-cookie-jar", features = ["test-support"] }
-moli-image = { path = "../moli-image" }
+moli-image = { path = "../multi-media/moli-image" }
 moli-storage-service = { path = "../moli-storage-service", features = ["test-support"] }
 moli-v8-init = { path = "../moli-v8-init" }
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
