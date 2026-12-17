@@ -1319,16 +1319,29 @@ struct InlineStyleSelection {
     elements: Vec<DomHandle>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlineSelectionMode {
+    FirstLeaf,
+    EditingHost,
+    FontSources,
+}
+
 pub(super) fn first_formattable_leaf(
     runtime: &PageScriptHost,
     document: DomHandle,
     host: DomHandle,
     bounds: [Boundary; 2],
 ) -> Option<DomHandle> {
-    InlineStyleSelection::collect(runtime, document, host, bounds, true)?
-        .leaves
-        .first()
-        .copied()
+    InlineStyleSelection::collect(
+        runtime,
+        document,
+        host,
+        bounds,
+        InlineSelectionMode::FirstLeaf,
+    )?
+    .leaves
+    .first()
+    .copied()
 }
 
 fn selected_text_is_formattable(
@@ -1452,7 +1465,13 @@ impl InlineStyleSelection {
         host: DomHandle,
         bounds: [Boundary; 2],
     ) -> Option<Self> {
-        Self::collect(runtime, document, host, bounds, false)
+        Self::collect(
+            runtime,
+            document,
+            host,
+            bounds,
+            InlineSelectionMode::EditingHost,
+        )
     }
 
     fn collect(
@@ -1460,7 +1479,7 @@ impl InlineStyleSelection {
         document: DomHandle,
         host: DomHandle,
         [start, end]: [Boundary; 2],
-        first_leaf_only: bool,
+        mode: InlineSelectionMode,
     ) -> Option<Self> {
         let mut selected = Self::default();
         if start == end {
@@ -1473,16 +1492,33 @@ impl InlineStyleSelection {
         let mut whitespace_neighbors = InlineWhitespaceNeighbors::default();
         let mut pending = dom.child_handles_reversed(host).collect::<Vec<_>>();
         while let Some(handle) = pending.pop() {
-            if first_leaf_only && !selected.leaves.is_empty() {
+            if mode == InlineSelectionMode::FirstLeaf && !selected.leaves.is_empty() {
                 break;
             }
             let Some([first, last]) = selection_overlap(dom, handle, [start, end])? else {
                 continue;
             };
-            if !node_has_rich_editing_host(runtime, document, host, handle) {
+            let fully_selected = first.is_none() && last.is_none();
+            let node = dom.node(handle)?;
+            if mode == InlineSelectionMode::FontSources && !node.is_element() {
                 continue;
             }
-            let node = dom.node(handle)?;
+            // A fully selected non-editable subtree can contain another rich
+            // editor. Clear formatting inside it, leaving the host itself and
+            // any protected ancestors intact. Queries and new wrappers stay
+            // scoped to the original editor.
+            let scan_nested = mode == InlineSelectionMode::FontSources && fully_selected;
+            let editing_host = if scan_nested {
+                dom.dom().contenteditable_editing_host(handle)
+            } else {
+                Some(host)
+            };
+            let editable = editing_host.is_some_and(|editor| {
+                editor != handle && node_has_rich_editing_host(runtime, document, editor, handle)
+            });
+            if !editable && !scan_nested {
+                continue;
+            }
             if is_text(runtime, handle) {
                 let units = node.character_data_value()?.utf16_units();
                 let from = first.map_or(0, |point| point.offset as usize);
@@ -1510,7 +1546,7 @@ impl InlineStyleSelection {
             {
                 continue;
             }
-            if first.is_none() && last.is_none() {
+            if editable && fully_selected {
                 selected.elements.push(handle);
                 if matches!(element.local_name(), "img" | "br") {
                     selected.leaves.push(handle);
@@ -1593,7 +1629,18 @@ impl InlineStyleEdit<'_, '_, '_> {
             _ => None,
         };
         let mut blocked_wrappers = Vec::new();
-        for node in self.selection()?.elements {
+        let sources = if self.change.clears_font_style() {
+            InlineStyleSelection::collect(
+                self.runtime(),
+                self.document,
+                self.host,
+                self.bounds()?,
+                InlineSelectionMode::FontSources,
+            )?
+        } else {
+            self.selection()?
+        };
+        for node in sources.elements {
             if let Some((style, line)) = added_decoration {
                 if self.css || self.is_strike_alias(node) {
                     changed |= self.combine_decorations(node, style, line)?;
@@ -1889,7 +1936,9 @@ impl InlineStyleEdit<'_, '_, '_> {
         let mut changed = false;
         for node in sources {
             let mut outside = self.unselected_children(node)?;
-            if outside.is_empty() {
+            // Restoring formatting on unselected children must never add a
+            // wrapper around protected content.
+            if outside.is_empty() || !self.subtree_is_editable(node) {
                 continue;
             }
             outside.retain(|&child| {
@@ -2389,9 +2438,13 @@ impl InlineStyleEdit<'_, '_, '_> {
         let script_command = self.change.script_position().is_some();
         let replace_font_wrapper =
             self.should_replace_font_wrapper(dom_node) && is_inline_node(self.runtime(), node);
+        // A selected font wrapper can be removed by moving its children
+        // intact, including children which are not themselves editable.
+        let clear_wrapper =
+            self.change.clears_font_style() && is_modifiable_inline_element(element);
         if !self.change.specified(self.runtime(), node)
             || (!value_command && !script_command && !replace_font_wrapper && self.matches(node))
-            || !self.subtree_is_editable(node)
+            || (!clear_wrapper && !self.subtree_is_editable(node))
         {
             return Some(false);
         }
