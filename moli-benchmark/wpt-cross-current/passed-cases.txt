@@ -8060,6 +8060,7 @@ html/semantics/interactive-elements/the-dialog-element/dialog-not-in-tree-crash.
 html/semantics/interactive-elements/the-dialog-element/dialog-open-2.html
 html/semantics/interactive-elements/the-dialog-element/dialog-open-add-closedby-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-open.html
+html/semantics/interactive-elements/the-dialog-element/dialog-overlay.html
 html/semantics/interactive-elements/the-dialog-element/dialog-remove-open-attr-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-2-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-3-crash.html
@@ -8110,6 +8111,7 @@ html/semantics/popovers/popover-hint-reentrant-crash.html
 html/semantics/popovers/popover-light-dismiss-on-scroll.html
 html/semantics/popovers/popover-manual-reentrant-crash.html
 html/semantics/popovers/popover-open-overflow-display-2.html
+html/semantics/popovers/popover-overlay.html
 html/semantics/popovers/popover-removal-2.html
 html/semantics/popovers/popover-removal.html
 html/semantics/popovers/popover-remove-attribute-during-focusing-steps.html
