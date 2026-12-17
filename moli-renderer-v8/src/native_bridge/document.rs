@@ -899,16 +899,58 @@ fn document_title_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let runtime = unsafe { &*runtime_ptr };
-    let title = runtime.dom_host().dom().document_title_for_document(handle);
-    set_document_string_return_value(scope, &mut rv, &title);
+    return_document_title(scope, &mut rv, unsafe { &*runtime_ptr }, handle);
+}
+
+fn return_document_title(
+    scope: &mut v8::PinScope<'_, '_>,
+    rv: &mut v8::ReturnValue<'_, v8::Value>,
+    runtime: &PageScriptHost,
+    document: DomHandle,
+) {
+    use moli_dom::native::NodeType;
+    let host = runtime.dom_host();
+    let Some(title) = host.dom().document_title_element_for_document(document) else {
+        rv.set_empty_string();
+        return;
+    };
+    let mut units = Vec::new();
+    let mut pending_space = false;
+    for child in host.child_handles(title) {
+        if !matches!(
+            host.node(child).map(|node| node.node_type()),
+            Some(NodeType::Text | NodeType::CDataSection)
+        ) {
+            continue;
+        }
+        // Collapse HTML whitespace across adjacent text nodes, leaving other units intact.
+        for unit in runtime
+            .character_data_utf16_units(child)
+            .unwrap_or_default()
+        {
+            if matches!(unit, 0x09 | 0x0A | 0x0C | 0x0D | 0x20) {
+                pending_space = !units.is_empty();
+            } else {
+                if pending_space {
+                    units.push(u16::from(b' '));
+                    pending_space = false;
+                }
+                units.push(unit);
+            }
+        }
+    }
+    if let Some(value) = crate::util::v8_string_from_utf16_units(scope, &units) {
+        rv.set(value.into());
+    } else {
+        rv.set_empty_string();
+    }
 }
 
 pub(in crate::native_bridge) fn set_document_title_for_handle_appending_to_current_reaction_queue(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    title_text: &str,
+    title_text: &moli_dom::native::DomStringValue,
 ) {
     let runtime = unsafe { &mut *runtime_ptr };
     if !node_is_document(runtime, handle) {
@@ -967,7 +1009,7 @@ pub(in crate::native_bridge) fn set_document_title_for_handle_appending_to_curre
         }
     };
 
-    let _ = runtime.set_text_content_appending_to_current_reaction_queue(
+    let _ = runtime.set_text_content_value_appending_to_current_reaction_queue(
         scope,
         runtime_ptr,
         title_handle,
@@ -989,7 +1031,9 @@ fn document_title_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let title_text = value.to_rust_string_lossy(scope);
+    let title_text = moli_dom::native::DomStringValue::from_utf16(
+        crate::util::v8_string_to_u16_string(scope, value).as_slice(),
+    );
 
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
         set_document_title_for_handle_appending_to_current_reaction_queue(
