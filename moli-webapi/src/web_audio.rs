@@ -194,6 +194,14 @@ pub fn install<'s>(
     param_nodes::install(scope, template, interface_name);
     source::install(scope, template, interface_name);
     match interface_name {
+        "BaseAudioContext" => {
+            let prototype = template.prototype_template(scope);
+            context::BaseAudioContextMetadata::initialize_prototype_template(scope, prototype);
+        }
+        "OfflineAudioContext" => {
+            let prototype = template.prototype_template(scope);
+            context::OfflineAudioContextMetadata::initialize_prototype_template(scope, prototype);
+        }
         "AudioBuffer" => buffer::install(scope, template),
         "WaveShaperNode" => wave_shaper::install(scope, template),
         "ConvolverNode" => convolver::install(scope, template),

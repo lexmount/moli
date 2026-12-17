@@ -39,6 +39,7 @@ fn install<'s>(scope: &mut v8::PinScope<'s, '_>) {
         None,
         Default::default(),
     );
+    audio::install(scope, context, "BaseAudioContext");
     audio::install_base_audio_context_node_factories(scope, prototype);
     finish_template(scope, interfaces::BaseAudioContext::DESCRIPTOR, context);
     let realtime = v8::FunctionTemplate::new(scope, realtime_context);
@@ -46,6 +47,7 @@ fn install<'s>(scope: &mut v8::PinScope<'s, '_>) {
     finish_template(scope, interfaces::AudioContext::DESCRIPTOR, realtime);
     let offline = v8::FunctionTemplate::new(scope, offline_context);
     offline.inherit(context);
+    audio::install(scope, offline, "OfflineAudioContext");
     finish_template(scope, interfaces::OfflineAudioContext::DESCRIPTOR, offline);
 
     let node = v8::FunctionTemplate::new(scope, illegal_constructor);

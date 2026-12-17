@@ -90,3 +90,31 @@ fn base_audio_context_getters_report_the_whole_last_render_quantum() {
     .unwrap();
     assert_eq!(vm.eval("renderResult").unwrap(), "ok");
 }
+
+#[test]
+fn audio_context_metadata_is_readonly_and_shared_on_the_owner_prototype() {
+    let mut vm = new_storage_test_vm("https://audio-context-readonly-metadata.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const a = new OfflineAudioContext(1, 257, 8000);
+            const b = new OfflineAudioContext(2, 129, 48000);
+            for (const [owner, key, expected, other] of [
+                [BaseAudioContext, 'sampleRate', 8000, 48000],
+                [BaseAudioContext, 'destination', a.destination, b.destination],
+                [OfflineAudioContext, 'length', 257, 129],
+            ]) {
+                const d = Object.getOwnPropertyDescriptor(owner.prototype, key);
+                if (!d || !d.enumerable || !d.configurable || d.set || Object.hasOwn(a, key)) {
+                    return key + ' descriptor';
+                }
+                if (Reflect.set(a, key, null) || a[key] !== expected || d.get.call(b) !== other) {
+                    return key + ' value';
+                }
+                try { d.get.call({}); return key + ' receiver'; }
+                catch (e) { if (!(e instanceof TypeError)) return e.name; }
+            }
+            return a.destination !== b.destination && a.destination.context === a ? 'ok' : 'destination';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
