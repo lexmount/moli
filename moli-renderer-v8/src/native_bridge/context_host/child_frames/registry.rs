@@ -255,6 +255,13 @@ impl PageScriptHost {
                 let attribute_bootstrap_changed = existing
                     .as_ref()
                     .is_some_and(|entry| entry.attribute_bootstrap_changed(&attribute_bootstrap));
+                // Keep an existing document while hidden. Rediscovery starts
+                // the latest requested navigation once the owner has a box.
+                if (is_new || attribute_bootstrap_changed)
+                    && self.embedded_document_owner_is_undisplayed(handle)
+                {
+                    return None;
+                }
                 let frame_id = existing
                     .as_ref()
                     .map(|entry| entry.frame_id().to_owned())

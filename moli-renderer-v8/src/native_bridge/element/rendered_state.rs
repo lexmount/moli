@@ -147,10 +147,20 @@ fn computed_text_wrap_mode_kind(value: &str) -> ComputedTextWrapModeKind {
 
 /// Computed facts from an element's rendered ancestor path.
 pub(super) struct ElementRenderedState {
-    box_state: ElementBoxState,
+    display_box: ElementBoxState,
+    skipped_by_ancestor: bool,
     target_style: Option<ElementRenderedStyle>,
     has_content_visibility_lock: bool,
     has_zero_opacity: bool,
+}
+
+/// Skipping content under content-visibility does not suspend an embedded
+/// document's load. A display:none subtree still has no owner box.
+pub(in crate::native_bridge) fn can_load_embedded_document(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> bool {
+    ElementRenderedState::read(runtime, handle).display_box == ElementBoxState::Box
 }
 
 impl ElementRenderedState {
@@ -162,13 +172,14 @@ impl ElementRenderedState {
     pub(super) fn read_in_scope(scope: &mut StyleObservation<'_>, handle: DomHandle) -> Self {
         let runtime = scope.runtime();
         let mut state = Self {
-            box_state: ElementBoxState::Box,
+            display_box: ElementBoxState::Box,
+            skipped_by_ancestor: false,
             target_style: None,
             has_content_visibility_lock: false,
             has_zero_opacity: false,
         };
         if super::details_dialog::node_is_hidden_by_details(scope, handle) {
-            state.box_state = ElementBoxState::NoBox;
+            state.display_box = ElementBoxState::NoBox;
             state.has_content_visibility_lock = true;
             return state;
         }
@@ -200,7 +211,7 @@ impl ElementRenderedState {
                 break;
             }
         }
-        state.box_state = ElementBoxState::NoBox;
+        state.display_box = ElementBoxState::NoBox;
         state.has_content_visibility_lock = false;
         state
     }
@@ -209,25 +220,27 @@ impl ElementRenderedState {
         if is_target {
             self.target_style = Some(style);
             if style.display == ComputedDisplayKind::Contents {
-                self.box_state = ElementBoxState::DisplayContents;
+                self.display_box = ElementBoxState::DisplayContents;
             }
         }
         // The outermost suppression determines whether there is an active lock.
         // A display:none subtree cannot create a lock inside itself.
         if style.display == ComputedDisplayKind::None {
-            self.box_state = ElementBoxState::NoBox;
+            self.display_box = ElementBoxState::NoBox;
             self.has_content_visibility_lock = false;
         } else if style.hides_contents {
             self.has_content_visibility_lock = true;
-            if !is_target {
-                self.box_state = ElementBoxState::NoBox;
-            }
+            self.skipped_by_ancestor |= !is_target;
         }
         self.has_zero_opacity |= style.opacity_zero;
     }
 
     pub(super) fn box_state(&self) -> ElementBoxState {
-        self.box_state
+        if self.skipped_by_ancestor {
+            ElementBoxState::NoBox
+        } else {
+            self.display_box
+        }
     }
 
     pub(super) fn has_content_visibility_lock(&self) -> bool {

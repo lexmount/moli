@@ -49,6 +49,12 @@ impl PageScriptHost {
         self.child_frame_owner_element_kind(handle).is_some()
     }
 
+    pub(super) fn embedded_document_owner_is_undisplayed(&self, handle: DomHandle) -> bool {
+        self.child_frame_owner_element_kind(handle)
+            .is_some_and(|kind| !kind.always_hosts_document())
+            && !crate::native_bridge::element::can_load_embedded_document(self, handle)
+    }
+
     fn child_frame_owner_element_kind(
         &self,
         handle: DomHandle,
