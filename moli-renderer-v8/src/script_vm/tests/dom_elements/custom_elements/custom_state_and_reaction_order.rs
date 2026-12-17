@@ -1118,6 +1118,7 @@ fn custom_element_inner_and_outer_text_replacements_enqueue_disconnected_callbac
               return [
                 innerParent.childNodes.length,
                 outerParent.childNodes.length,
+                outerParent.firstChild instanceof Text && outerParent.firstChild.data === "",
                 calls.join("|")
               ].join("||");
             })()
@@ -1127,7 +1128,7 @@ fn custom_element_inner_and_outer_text_replacements_enqueue_disconnected_callbac
 
     assert_eq!(
         result,
-        "0||0||inner:connected|inner:disconnected|outer:connected|outer:disconnected"
+        "0||1||true||inner:connected|inner:disconnected|outer:connected|outer:disconnected"
     );
 }
 

@@ -1900,3 +1900,36 @@ fn detached_document_clones_keep_native_metadata_without_a_synthetic_shell() {
         r#"[[0,"html","BackCompat","BackCompat",true,true,true],[0,"root","CSS1Compat","CSS1Compat",true,true,true]]"#
     );
 }
+
+#[test]
+fn rendered_text_replacements_keep_utf16_and_apply_legacy_null_conversion() {
+    let mut vm = new_storage_html_test_vm("https://rendered-text-domstring.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const value = 'a\ud800b\udc00c';
+            for (const connected of [false, true]) {
+                const parent = document.createElement('div');
+                if (connected) document.body.appendChild(parent);
+                const el = parent.appendChild(document.createElement('b'));
+                const after = parent.appendChild(document.createElement('i'));
+                el.innerText = value;
+                if (el.firstChild.data !== value) return 'inner units';
+                for (const key of ['innerText', 'outerText']) {
+                    try { el[key] = Symbol(); return 'accepted symbol'; }
+                    catch (e) { if (!(e instanceof TypeError)) return e.name; }
+                    if (el.firstChild.data !== value || el.parentNode !== parent) return 'mutation on exception';
+                }
+                el.innerText = null;
+                if (el.firstChild !== null) return 'null innerText';
+                el.outerText = value;
+                if (parent.firstChild.data !== value || parent.firstChild.nextSibling !== after) return 'outer units';
+                parent.firstChild.remove();
+                after.outerText = null;
+                if (parent.childNodes.length !== 1 || parent.firstChild.data !== '') return 'null outerText';
+                parent.remove();
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
