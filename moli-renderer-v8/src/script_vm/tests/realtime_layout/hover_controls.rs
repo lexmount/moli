@@ -122,6 +122,47 @@ fn realtime_hover_controls_popover_keeps_local_damage_and_refreshes_dependent_si
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_respect_float_formatting_boundaries() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for (outside, isolated) in [
+                (r#"<img alt="missing" src="data:image/png;base64,AAAA">"#, true),
+                ("<aside style='display:flow-root'><i></i>wrapped text</aside>", true),
+                ("<aside><i></i>wrapped text</aside>", false),
+            ] {
+                let mut vm = realtime_vm(&format!(
+                    r#"<!doctype html><style>
+                        nav {{ display:flex }}
+                        a {{ display:inline-flex; height:30px }}
+                        #tip {{ position:absolute; width:90px; height:20px; padding:0; border:0 }}
+                        aside {{ width:100px }}
+                        i {{ float:left; width:40px; height:35px; background:red }}
+                    </style><nav><div><a><span>Action</span></a><span popover id=tip>Help</span></div></nav>
+                    {outside}<footer><p>unchanged content</p><p>another line</p></footer>"#
+                ));
+                let session = RendererScreencastPaintSession::default();
+                paint(&mut vm, &session);
+                for (edit, width) in [
+                    ("tip.showPopover()", "90"),
+                    ("tip.hidePopover()", "0"),
+                    ("tip.showPopover()", "90"),
+                ] {
+                    let script = format!("{edit}; tip.getBoundingClientRect().width");
+                    assert_eq!(vm.eval(&script).unwrap(), width);
+                    let snapshot = paint(&mut vm, &session);
+                    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                    assert_eq!(
+                        metrics.retained_numeric_layout_hits > 0,
+                        isolated,
+                        "{outside} {edit} {metrics:?}"
+                    );
+                    check_fresh_paint(&vm, &snapshot, edit);
+                }
+            }
+        }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_repeated_popover_geometry_and_paint_match_fresh() {
     tokio::task::LocalSet::new()
         .run_until(async {
