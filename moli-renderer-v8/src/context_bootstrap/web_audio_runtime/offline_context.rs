@@ -71,7 +71,6 @@ pub(in crate::context_bootstrap) fn constructor<'s>(
     let length = f64::from(options.length);
     let sample_rate = f64::from(options.sample_rate);
     OfflineAudioContextObjectDeclaration::new(
-        0.0,
         length,
         sample_rate,
         length,
@@ -136,13 +135,11 @@ pub(super) fn owner_document_is_active<'s>(
         })
 }
 
-pub(super) fn state_getter<'s>(
+pub(super) fn state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let context = args.this();
+    context: v8::Local<'s, v8::Object>,
+) -> &'static str {
     let closed = !owner_document_is_active(scope, context)
         || get_private_value(scope, context, OFFLINE_AUDIO_RENDERED_SLOT).is_some();
-    rv.set(v8str(scope, if closed { "closed" } else { "suspended" }).into());
+    if closed { "closed" } else { "suspended" }
 }
