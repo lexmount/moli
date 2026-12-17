@@ -1729,7 +1729,6 @@ density-size-correction/density-corrected-image-in-canvas.html
 document-policy/reporting/sync-xhr-reporting.html
 document-policy/required-policy/required-document-policy-nested.html
 dom/events/EventTarget-dispatchEvent.html
-dom/events/scrolling/scroll-event-fired-to-iframe.html
 dom/events/scrolling/scrollend-with-snap-on-fractional-offset.html
 dom/lists/DOMTokenList-coverage-for-attributes.html
 dom/nodes/moveBefore/preserve-render-blocking-script.html
