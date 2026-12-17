@@ -650,3 +650,27 @@ fn string_tree_mutations_keep_code_units_and_document_ownership() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn large_table_span_attributes_saturate_before_applying_element_limits() {
+    let mut vm = new_storage_html_test_vm("https://table-span-overflow.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const [tag, prop, max] of [['col','span',1000],['colgroup','span',1000],['td','colSpan',1000],['th','rowSpan',65534]]) {
+              const node = document.createElement(tag);
+              for (const [raw, expected] of [['2147483648',max], [' +9999999999999999999999px',max], ['-7',1], ['-0',prop === 'rowSpan' ? 0 : 1], [' +23x',23]]) {
+                node.setAttribute(prop,raw);
+                if (node[prop] !== expected || node.getAttribute(prop) !== raw) return tag + raw;
+              }
+              if (prop === 'span') {
+                node.span = -1;
+                if (node.getAttribute('span') !== '1') return 'default';
+                node.span = 2 ** 32 + 4;
+                if (node.span !== 4) return 'wrap';
+              }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
