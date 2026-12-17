@@ -10,6 +10,7 @@ crate-type = ["staticlib"]
 
 [target.'cfg(target_env = "ohos")'.dependencies]
 anyhow = "1.0"
+libloading = "0.8.9"
 moli-core = { path = "../../moli-core", features = ["molio"] }
 moli-fetch = { path = "../../moli-fetch" }
 moli-web-mime = { path = "../../moli-web-mime" }

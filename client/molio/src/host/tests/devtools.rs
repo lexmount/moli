@@ -91,6 +91,61 @@ fn endpoint(profile: &tempfile::TempDir) -> Result<(u16, String)> {
 }
 
 #[tokio::test]
+async fn native_touch_points_reach_the_first_script_and_survive_emulation() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_host(
+        Some(profile.path().to_owned()),
+        profile.path().join("Downloads"),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+        10,
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    navigate(
+        &tab,
+        r#"data:text/html,<title>Touch</title><style>html{background:red}</style>
+        <body><script>
+        const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        window.initialTouch = [navigator.maxTouchPoints, child.navigator.maxTouchPoints,
+            'ontouchstart' in window, 'ontouchstart' in child.HTMLElement.prototype,
+            document.createEvent('TouchEvent') instanceof TouchEvent];
+        </script>"#,
+    )?;
+    show_tab(&mut tab, "Touch", 1, [0, 0, 255, 255]).await?;
+    let target = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client =
+        Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+    assert_eq!(
+        client.eval("window.initialTouch").await?,
+        json!([10, 10, true, true, true])
+    );
+
+    for (params, count) in [
+        (json!({"enabled":true, "maxTouchPoints":3}), 3),
+        (json!({"enabled":false}), 10),
+    ] {
+        client
+            .call("Emulation.setTouchEmulationEnabled", params)
+            .await?;
+        assert_eq!(client.eval("navigator.maxTouchPoints").await?, json!(count));
+        client.reload_displayed_tab(&tab).await?;
+        assert_eq!(
+            client.eval("window.initialTouch").await?,
+            json!([count, count, true, true, true])
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn devtools_reload_keeps_the_displayed_viewport_for_scripts_and_pointer_input() -> Result<()>
 {
     let profile = tempfile::tempdir()?;

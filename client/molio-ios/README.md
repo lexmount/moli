@@ -6,6 +6,9 @@ through the C ABI declared in [Molio.h](Molio.h). The `smoke` feature exposes a
 small JS and Wasm smoke check. The UIKit application and Xcode packaging live
 in the separate Molio iOS repository.
 
+Pages start with `navigator.maxTouchPoints` set to five, following the
+[WebKit iOS default](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/page/Navigator.cpp).
+
 On Apple Silicon with Xcode, Git, Python 3, and curl, run from the Moli root:
 
 ```sh

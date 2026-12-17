@@ -343,6 +343,9 @@ impl Browser {
                 resource_runtime,
                 config.debugger_enabled(),
             );
+        #[cfg(feature = "molio")]
+        let browser_context_owner =
+            browser_context_owner.with_native_max_touch_points(config.native_max_touch_points);
         let browser_context_access = browser_context_owner.owner_access();
         let resource_runtime = browser_context_access
             .current_browser_resource_runtime()

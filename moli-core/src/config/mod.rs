@@ -12,6 +12,8 @@ pub struct BrowserConfig {
     fetch: FetchConfig,
     profile_dir: Option<PathBuf>,
     layout_configuration: LayoutConfiguration,
+    #[cfg(feature = "molio")]
+    pub(crate) native_max_touch_points: u32,
     optional_resource_fetch_mask: OptionalResourceFetchMask,
     subframe_loading_enabled: bool,
     script_execution_disabled: bool,
@@ -29,6 +31,8 @@ impl Default for BrowserConfig {
             fetch: FetchConfig::default(),
             profile_dir: None,
             layout_configuration: LayoutConfiguration::default(),
+            #[cfg(feature = "molio")]
+            native_max_touch_points: 0,
             optional_resource_fetch_mask: OptionalResourceFetchMask::NONE,
             subframe_loading_enabled: true,
             script_execution_disabled: false,
@@ -97,6 +101,14 @@ impl BrowserConfig {
 
     pub fn with_layout_policy(mut self, policy: LayoutPolicy) -> Self {
         self.set_layout_policy(policy);
+        self
+    }
+
+    /// Simultaneous direct touch contacts supported by the host. Used for
+    /// every document unless DevTools is emulating a touch device.
+    #[cfg(feature = "molio")]
+    pub fn with_native_max_touch_points(mut self, count: u32) -> Self {
+        self.native_max_touch_points = count;
         self
     }
 

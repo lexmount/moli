@@ -112,6 +112,8 @@ async fn run_host(
 ) {
     let mut config = BrowserConfig::default()
         .with_layout_policy(LayoutPolicy::Realtime)
+        // WebKit's Navigator::maxTouchPoints reports five on iOS.
+        .with_native_max_touch_points(5)
         .with_optional_resource_fetch_mask(
             OptionalResourceFetchMask::IMAGE | OptionalResourceFetchMask::FONT,
         );
@@ -861,6 +863,19 @@ mod tests {
         })
         .await
         .with_context(|| format!("waiting for a frame with BGRA {color:?}"))?
+    }
+
+    #[tokio::test]
+    async fn ios_touch_capability_is_available_to_the_first_script() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut tab = open_test_tab(
+            &root,
+            "<script>if (navigator.maxTouchPoints === 5 && 'ontouchstart' in window &&
+                document.createEvent('TouchEvent') instanceof TouchEvent)
+                document.documentElement.style.background = 'blue';</script>",
+        )?;
+        wait_for_frame(&mut tab, [255, 0, 0, 255]).await?;
+        Ok(())
     }
 
     #[tokio::test]

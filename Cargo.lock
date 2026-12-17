@@ -6458,6 +6458,8 @@ dependencies = [
  "moli-protocol-server",
  "moli-svg-dom",
  "moli-web-mime",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "parking_lot 0.13.0",
  "rcgen",
  "serde",
@@ -6469,6 +6471,9 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "uuid",
+ "wayland-client",
+ "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]
@@ -6493,6 +6498,7 @@ name = "molio-ohos"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libloading",
  "moli-core",
  "moli-fetch",
  "moli-web-mime",

@@ -34,6 +34,17 @@ unicode-segmentation = "1.12"
 url = "2.5.7"
 uuid = { version = "1.23.1", default-features = false, features = ["v4"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31.15"
+x11rb = { version = "0.13.2", features = ["xinput"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSScreen"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 futures-util = "0.3.31"
 lopdf = { version = "0.45.0", default-features = false }
