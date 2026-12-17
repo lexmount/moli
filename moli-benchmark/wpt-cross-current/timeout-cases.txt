@@ -1,5 +1,4 @@
 clear-site-data/storage.https.html
-content-security-policy/embedded-enforcement/change-csp-attribute-and-history-navigation.html
 content-security-policy/form-action/form-action-self-allowed-target-blank.html
 content-security-policy/frame-src/frame-src-redirect.html
 content-security-policy/inheritance/auxiliary-blank-document.html
@@ -22,6 +21,7 @@ cookiestore/serviceworker_cookieStore_cross_origin.https.sub.html
 css/css-cascade/all-prop-initial-xml.html
 css/css-easing/linear-timing-functions-duplicate-points-crash.html
 css/css-flexbox/inline-flex-column-image-load.html
+css/css-sizing/percentage-height-replaced-content-in-auto-cb.html
 css/css-variables/variable-animation-from-to.html
 css/css-variables/variable-animation-over-transition.html
 css/css-variables/variable-animation-substitute-into-keyframe-shorthand.html
@@ -48,7 +48,7 @@ encrypted-media/media-element-event-handler-attributes.html
 fetch/api/abort/serviceworker-intercepted.https.html
 focus/hasfocus-different-site.html
 focus/hasfocus-same-site.html
-focus/nested-focus-within-iframe-focus-event.html
+html/browsers/browsing-the-web/history-traversal/event-order/before-load-hash.html
 html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-push-navigation.html
 html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-push-with-redirect.html
 html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-reload-navigation.html
@@ -56,7 +56,6 @@ html/browsers/browsing-the-web/history-traversal/pageswap/pageswap-replace-navig
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/resume-timer-on-history-back.html
 html/browsers/browsing-the-web/navigating-across-documents/009.html
 html/browsers/browsing-the-web/navigating-across-documents/replace-before-load/form-submit-popup.html
-html/browsers/browsing-the-web/navigating-across-documents/unknown-protocol-reload-crash.html
 html/browsers/browsing-the-web/unloading-documents/prompt-and-unload-script-closeable.html
 html/browsers/browsing-the-web/unloading-documents/unload/009.html
 html/browsers/history/the-history-interface/joint_session_history/002.html
@@ -72,6 +71,9 @@ html/browsers/the-window-object/open-close/close_noopener_beforeunload.html
 html/browsers/the-window-object/open-close/close_pagehide.html
 html/browsers/the-window-object/open-close/close_unload.html
 html/browsers/the-window-object/open-close/script-closable.html
+html/browsers/windows/auxiliary-browsing-contexts/opener-noopener.html
+html/browsers/windows/auxiliary-browsing-contexts/opener-noreferrer.html
+html/browsers/windows/auxiliary-browsing-contexts/opener-setter.html
 html/cross-origin-opener-policy/coop-same-origin-allow-popups-document-write.html
 html/dom/elements/global-attributes/cdata-dir_auto.html
 html/editing/the-hidden-attribute/beforematch-attribute-removal-001.html
@@ -95,9 +97,9 @@ html/semantics/embedded-content/the-object-element/object-events.html
 html/semantics/forms/form-submission-target/rel-base-target.html
 html/semantics/forms/the-button-element/button-submit-remove-children.html
 html/semantics/links/links-created-by-a-and-area-elements/target_blank_implicit_noopener_base.html
-html/semantics/popovers/popover-document-open.html
 html/semantics/scripting-1/the-script-element/change-src-attr-prepare-a-script.html
 html/semantics/scripting-1/the-script-element/microtasks/checkpoint-after-workerglobalscope-onerror-module.html
+html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-other-document.html
 html/semantics/scripting-1/the-script-element/script-onerror-insertion-point-2.html
 html/webappapis/scripting/event-loops/new-scroll-event-dispatched-at-next-updating-rendering-time.html
 html/webappapis/scripting/events/compile-event-handler-settings-objects.html
@@ -120,6 +122,7 @@ navigation-api/navigate-event/defer/tentative/defer-restore-callback-abort.html
 navigation-api/navigate-event/defer/tentative/defer-same-document.html
 navigation-api/navigate-event/intercept-cross-origin.html
 navigation-api/navigate-event/navigate-form-requestSubmit.html
+navigation-api/navigate-event/navigate-history-back-noop.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-cross-document-before-navigate-event.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-same-document-before-navigate-event.html
 navigation-api/ordering-and-transition/anchor-download-intercept-reject.html?currententrychange
@@ -140,13 +143,11 @@ page-visibility/unload.html
 payment-method-basic-card/apply_the_modifiers.html
 payment-method-basic-card/steps_for_selecting_the_payment_handler.html
 permissions-policy/policy-extends-to-sandbox.html
-permissions-policy/reporting/fullscreen-reporting.html
 permissions-policy/reporting/sync-xhr-report-only.html
 preload/preload-link-cached-stylesheet-different-doc.html
 requestidlecallback/callback-suspended.html
 resource-timing/event-source-timing.html
 resource-timing/input-sequence-of-events.html
-resource-timing/resource_reparenting.html
 resource-timing/tentative/stylesheet-initiated.html
 scroll-to-text-fragment/find-range-from-text-directive-no-reveal.html
 selection/crashtests/selectall-and-find-svg-text-on-selectstart.html
@@ -171,7 +172,6 @@ svg/linking/scripted/href-animate-element.html
 svg/linking/scripted/href-mpath-element.html
 svg/linking/scripted/href-script-element.html
 trusted-types/DOMParser-parseFromString-regression.html
-trusted-types/trusted-types-navigation.html?11-15
 trusted-types/trusted-types-navigation.html?21-25
 trusted-types/trusted-types-navigation.html?26-30
 trusted-types/trusted-types-navigation.html?31-35

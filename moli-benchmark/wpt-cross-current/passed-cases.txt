@@ -64,6 +64,7 @@ IndexedDB/idb-explicit-commit-throw.any.js?moli-wpt-any=window
 IndexedDB/idb-explicit-commit.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idb-explicit-commit.any.js?moli-wpt-any=window
 IndexedDB/idb-partitioned-basic.sub.html
+IndexedDB/idb-partitioned-coverage.sub.html
 IndexedDB/idb-partitioned-persistence.sub.html
 IndexedDB/idb_binary_key_conversion.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idb_binary_key_conversion.any.js?moli-wpt-any=window
@@ -2748,6 +2749,7 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/auto-
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-extra-margin-005.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-with-row-standalone-axis-size-005.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-extra-margin-005.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-extra-margin-006.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-with-column-standalone-axis-size-001.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-with-column-standalone-axis-size-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-with-column-standalone-axis-size-003.html
@@ -2973,10 +2975,14 @@ css/css-grid/stretch-grid-item-checkbox-input.html
 css/css-grid/stretch-grid-item-radio-input.html
 css/css-grid/stretch-grid-item-text-input-overflow.html
 css/css-grid/subgrid/abs-pos-001.html
+css/css-grid/subgrid/abs-pos-002.html
+css/css-grid/subgrid/alignment-in-subgridded-axes-001.html
 css/css-grid/subgrid/alignment-in-subgridded-axes-002.html
 css/css-grid/subgrid/auto-track-sizing-001.html
 css/css-grid/subgrid/auto-track-sizing-002.html
 css/css-grid/subgrid/auto-track-sizing-003.html
+css/css-grid/subgrid/auto-track-sizing-004.html
+css/css-grid/subgrid/contribution-size-flex-tracks-001.html
 css/css-grid/subgrid/crashtests/contain-strict-nested-subgrid.html
 css/css-grid/subgrid/crashtests/contain-strict-subgrid.html
 css/css-grid/subgrid/crashtests/subgrid-reflow-root.html
@@ -2987,19 +2993,43 @@ css/css-grid/subgrid/dynamic-min-content-001.html
 css/css-grid/subgrid/dynamic-min-content-002.html
 css/css-grid/subgrid/dynamic-min-content-003.html
 css/css-grid/subgrid/dynamic-subgridded-item-height.html
+css/css-grid/subgrid/grid-gap-001.html
+css/css-grid/subgrid/grid-gap-004.html
+css/css-grid/subgrid/grid-gap-005.html
+css/css-grid/subgrid/grid-gap-006.html
+css/css-grid/subgrid/grid-gap-010.html
+css/css-grid/subgrid/grid-gap-011.html
+css/css-grid/subgrid/grid-gap-012.html
+css/css-grid/subgrid/grid-gap-larger-001.html
+css/css-grid/subgrid/grid-gap-larger-002.html
+css/css-grid/subgrid/grid-gap-normal-001.html
+css/css-grid/subgrid/grid-gap-smaller-001.html
+css/css-grid/subgrid/grid-template-computed-nogrid.html
 css/css-grid/subgrid/grid-template-invalid.html
+css/css-grid/subgrid/grid-template-valid.html
+css/css-grid/subgrid/independent-formatting-context-fieldset.html
 css/css-grid/subgrid/independent-tracks-from-parent-grid.html
 css/css-grid/subgrid/line-names-002.html
 css/css-grid/subgrid/line-names-003.html
+css/css-grid/subgrid/line-names-004.html
 css/css-grid/subgrid/line-names-007.html
+css/css-grid/subgrid/line-names-009.html
+css/css-grid/subgrid/line-names-011.html
+css/css-grid/subgrid/line-names-012.html
 css/css-grid/subgrid/line-names-013.html
 css/css-grid/subgrid/line-names-014.html
 css/css-grid/subgrid/line-names-015.html
 css/css-grid/subgrid/orthogonal-writing-mode-005.html
 css/css-grid/subgrid/orthogonal-writing-mode-006.html
+css/css-grid/subgrid/overflow-hidden-does-not-prohibit-subgrid.html
 css/css-grid/subgrid/parent-repeat-auto-fit-001.html
 css/css-grid/subgrid/parent-repeat-auto-fit-002.html
 css/css-grid/subgrid/percentage-track-sizing.html
+css/css-grid/subgrid/placement-implicit-001.html
+css/css-grid/subgrid/placement-invalidation-001.html
+css/css-grid/subgrid/repeat-auto-fill-002.html
+css/css-grid/subgrid/repeat-auto-fill-004.html
+css/css-grid/subgrid/repeat-auto-fill-005.html
 css/css-grid/subgrid/repeat-auto-fill-007.html
 css/css-grid/subgrid/standalone-axis-size-001.html
 css/css-grid/subgrid/standalone-axis-size-002.html
@@ -3010,12 +3040,16 @@ css/css-grid/subgrid/standalone-axis-size-006.html
 css/css-grid/subgrid/standalone-axis-size-008.html
 css/css-grid/subgrid/standalone-axis-size-009.html
 css/css-grid/subgrid/sticky-subgrid-item.html
+css/css-grid/subgrid/subgrid-baseline-010.html
 css/css-grid/subgrid/subgrid-baseline-011.html
 css/css-grid/subgrid/subgrid-baseline-012.html
 css/css-grid/subgrid/subgrid-button.html
 css/css-grid/subgrid/subgrid-no-items-on-edges-001.html
+css/css-grid/subgrid/subgrid-no-items-on-edges-002.html
 css/css-grid/subgrid/subgrid-paint-containment-change-crash.html
+css/css-grid/subgrid/writing-directions-001.html
 css/css-grid/subgrid/writing-directions-002.html
+css/css-grid/subgrid/writing-directions-003.html
 css/css-grid/table-grid-item-005.html
 css/css-grid/table-grid-item-dynamic-001.html
 css/css-grid/table-grid-item-dynamic-002.html
@@ -3386,9 +3420,11 @@ css/css-sizing/aspect-ratio/quirks-mode-001.html
 css/css-sizing/aspect-ratio/quirks-mode-002.html
 css/css-sizing/aspect-ratio/replaced-element-001.html
 css/css-sizing/aspect-ratio/replaced-element-002.html
+css/css-sizing/aspect-ratio/replaced-element-004.html
 css/css-sizing/aspect-ratio/replaced-element-007.html
 css/css-sizing/aspect-ratio/replaced-element-008.html
 css/css-sizing/aspect-ratio/replaced-element-009.html
+css/css-sizing/aspect-ratio/replaced-element-010.html
 css/css-sizing/aspect-ratio/replaced-element-011.html
 css/css-sizing/aspect-ratio/replaced-element-012.html
 css/css-sizing/aspect-ratio/replaced-element-013.html
@@ -3529,7 +3565,6 @@ css/css-sizing/parsing/min-height-invalid.html
 css/css-sizing/parsing/min-width-invalid.html
 css/css-sizing/parsing/width-invalid.html
 css/css-sizing/percentage-height-in-flexbox.html
-css/css-sizing/percentage-height-replaced-content-in-auto-cb.html
 css/css-sizing/percentage-min-width.html
 css/css-sizing/replaced-aspect-ratio-intrinsic-size-001.html
 css/css-sizing/replaced-aspect-ratio-intrinsic-size-002.html
@@ -3838,6 +3873,7 @@ css/css-values/typed-arithmetic-different-categories-crash.html
 css/css-values/typed-arithmetic-inside-calc-crash.html
 css/css-values/typed-arithmetic-mixed-units-crash.html
 css/css-values/typed_arithmetic_cycle.html
+css/css-values/update-subpixel-rem-unit.html
 css/css-values/urls/empty.html
 css/css-values/urls/resolve-relative-to-stylesheet.html
 css/css-values/various-values-important.html
@@ -3970,6 +4006,7 @@ css/cssom-view/historical.html
 css/cssom-view/htmlelement-offset-width-001.html
 css/cssom-view/inheritance.html
 css/cssom-view/interrupt-hidden-smooth-scroll.html
+css/cssom-view/matchMedia-display-none-iframe.html
 css/cssom-view/matchMedia.html
 css/cssom-view/negativeMargins.html
 css/cssom-view/offsetParent-block-in-inline.html
@@ -4002,6 +4039,7 @@ css/cssom-view/scroll-no-layout-box.html
 css/cssom-view/scroll-offsets-fractional-zoom.html
 css/cssom-view/scroll-zoom.html
 css/cssom-view/scrollIntoView-align-scrollport-covering-child.html
+css/cssom-view/scrollIntoView-fixed-outside-of-viewport.html
 css/cssom-view/scrollIntoView-horizontal-partially-visible.html
 css/cssom-view/scrollIntoView-horizontal-tb-writing-mode.html
 css/cssom-view/scrollIntoView-inline-image.html
@@ -4100,6 +4138,7 @@ css/cssom/cssom-pagerule.html
 css/cssom/cssom-ruleTypeAndOrder.html
 css/cssom/cssom-setProperty-shorthand.html
 css/cssom/cssstyledeclaration-all-shorthand.html
+css/cssom/cssstyledeclaration-csstext-all-shorthand.html
 css/cssom/cssstyledeclaration-csstext-final-delimiter.html
 css/cssom/cssstyledeclaration-csstext-important.html
 css/cssom/cssstyledeclaration-csstext.html
@@ -4634,6 +4673,7 @@ dom/collections/childnodes-messagechannel-crash.html
 dom/collections/domstringmap-supported-property-names.html
 dom/collections/namednodemap-supported-property-names.html
 dom/eventPathRemoved.html
+dom/events/Body-FrameSet-Event-Handlers.html
 dom/events/CustomEvent.html
 dom/events/Event-cancelBubble.html
 dom/events/Event-constants.html
@@ -4692,7 +4732,6 @@ dom/events/remove-all-listeners.html
 dom/events/replace-event-listener-null-browsing-context-crash.html
 dom/events/scrolling/save-iframe-scroll-offset-when-display-none.html
 dom/events/scrolling/scroll-event-fired-to-element.html
-dom/events/scrolling/scroll-event-fired-to-iframe.html
 dom/events/scrolling/scrollend-event-fired-after-instant-scroll-in-microtask.html
 dom/events/shadow-relatedTarget.html
 dom/events/window-composed-path.html
@@ -6172,6 +6211,7 @@ encoding/legacy-mb-tchinese/big5/big5-decode-cn-big5.html?7001-8000
 encoding/legacy-mb-tchinese/big5/big5-decode-cn-big5.html?8001-9000
 encoding/legacy-mb-tchinese/big5/big5-decode-cn-big5.html?9001-10000
 encoding/legacy-mb-tchinese/big5/big5-decode-csbig5.html?1-1000
+encoding/legacy-mb-tchinese/big5/big5-decode-csbig5.html?10001-11000
 encoding/legacy-mb-tchinese/big5/big5-decode-csbig5.html?1001-2000
 encoding/legacy-mb-tchinese/big5/big5-decode-csbig5.html?11001-12000
 encoding/legacy-mb-tchinese/big5/big5-decode-csbig5.html?12001-13000
@@ -6426,6 +6466,8 @@ encoding/legacy-mb-tchinese/big5/big5-encode-href.html?9001-10000
 encoding/remove-only-one-bom.html
 encoding/sniffing.html
 encoding/streams/stringification-crash.html
+encoding/utf-32-from-win1252.html
+encoding/utf-32.html
 event-timing/supported-types-consistent-with-self.html
 fetch/api/abort/destroyed-context.html
 fetch/api/basic/request-referrer-redirected-worker.html
@@ -6460,6 +6502,9 @@ fetch/content-length/content-length.html
 fetch/nosniff/importscripts.html
 fetch/security/dangling-markup/media.html
 focus/activeelement-after-focusing-different-site-iframe-then-immediately-focusing-back.html
+focus/activeelement-after-focusing-different-site-iframe.html
+focus/activeelement-after-focusing-same-site-iframe-contentwindow.html
+focus/activeelement-after-focusing-same-site-iframe.html
 focus/activeelement-after-immediately-focusing-different-site-iframe-contentwindow.html
 focus/activeelement-after-immediately-focusing-different-site-iframe.html
 focus/activeelement-after-immediately-focusing-same-site-iframe-contentwindow.html
@@ -6477,6 +6522,8 @@ focus/focus-event-after-focusing-iframes.html
 focus/focus-event-after-iframe-gets-focus.html
 focus/focus-sync-when-blur.html
 focus/iframe-activeelement-after-focusing-out-iframes.html
+focus/iframe-focus-with-different-site-intermediate-frame.html
+focus/iframe-focus-with-same-as-top-intermediate-frame.html
 focus/iframe-focuses-parent-different-site.html
 focus/iframe-focuses-parent-same-site.html
 focus/scroll-matches-focus.html
@@ -6509,7 +6556,6 @@ html/browsers/browsing-the-web/history-traversal/event-order/after-load-hash.htm
 html/browsers/browsing-the-web/history-traversal/event-order/after-load-pushState.html
 html/browsers/browsing-the-web/history-traversal/event-order/after-load-replaceState.html
 html/browsers/browsing-the-web/history-traversal/event-order/before-load-hash-twice.html
-html/browsers/browsing-the-web/history-traversal/event-order/before-load-hash.html
 html/browsers/browsing-the-web/history-traversal/event-order/before-load-pushState.html
 html/browsers/browsing-the-web/history-traversal/event-order/before-load-replaceState.html
 html/browsers/browsing-the-web/history-traversal/event-order/pushState-inside-popstate.html
@@ -6585,6 +6631,7 @@ html/browsers/browsing-the-web/navigating-across-documents/source/navigate-child
 html/browsers/browsing-the-web/navigating-across-documents/source/navigate-child-function-parent.html
 html/browsers/browsing-the-web/navigating-across-documents/source/navigate-child-function-src.html
 html/browsers/browsing-the-web/navigating-across-documents/source/navigate-child-src-about-blank.html
+html/browsers/browsing-the-web/navigating-across-documents/unknown-protocol-reload-crash.html
 html/browsers/browsing-the-web/overlapping-navigations-and-traversals/anchor-fragment-history-back-on-click.html
 html/browsers/browsing-the-web/overlapping-navigations-and-traversals/cross-document-traversal-cross-document-traversal.html
 html/browsers/browsing-the-web/overlapping-navigations-and-traversals/cross-document-traversal-same-document-nav.html
@@ -6621,6 +6668,7 @@ html/browsers/history/joint-session-history/joint-session-history-only-fully-act
 html/browsers/history/joint-session-history/joint-session-history-remove-iframe.html
 html/browsers/history/the-history-interface/002.html
 html/browsers/history/the-history-interface/004.html
+html/browsers/history/the-history-interface/005.html
 html/browsers/history/the-history-interface/006.html
 html/browsers/history/the-history-interface/008.html
 html/browsers/history/the-history-interface/011.html
@@ -6725,12 +6773,13 @@ html/browsers/sandboxing/window-open-blank-from-different-initiator.html
 html/browsers/the-window-object/Document-defaultView.html
 html/browsers/the-window-object/Window-document.html
 html/browsers/the-window-object/accessing-other-browsing-contexts/indexed-browsing-contexts-01.html
-html/browsers/the-window-object/accessing-other-browsing-contexts/indexed-browsing-contexts-03.html
 html/browsers/the-window-object/accessing-other-browsing-contexts/iterator.html
 html/browsers/the-window-object/accessing-other-browsing-contexts/window_length.html
 html/browsers/the-window-object/defaultstatus.html
 html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_1.html
 html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_2.html
+html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_3.html
+html/browsers/the-window-object/garbage-collection-and-browsing-contexts/discard_iframe_history_4.html
 html/browsers/the-window-object/named-access-on-the-window-object/basics.html
 html/browsers/the-window-object/named-access-on-the-window-object/changing.html
 html/browsers/the-window-object/named-access-on-the-window-object/cross-global-npo.html
@@ -6777,9 +6826,6 @@ html/browsers/the-windowproxy-exotic-object/windowproxy-prevent-extensions.html
 html/browsers/the-windowproxy-exotic-object/windowproxy-prototype-setting-same-origin.html
 html/browsers/windows/auxiliary-browsing-contexts/opener-closed.html
 html/browsers/windows/auxiliary-browsing-contexts/opener-multiple.html
-html/browsers/windows/auxiliary-browsing-contexts/opener-noopener.html
-html/browsers/windows/auxiliary-browsing-contexts/opener-noreferrer.html
-html/browsers/windows/auxiliary-browsing-contexts/opener-setter.html
 html/browsers/windows/auxiliary-browsing-contexts/opener.html
 html/browsers/windows/browsing-context-names/choose-_blank-001.html
 html/browsers/windows/browsing-context-names/choose-_blank-002.html
@@ -7097,7 +7143,11 @@ html/semantics/document-metadata/the-title-element/title.text-03.html
 html/semantics/edits/the-del-element/del_effect.html
 html/semantics/edits/the-ins-element/ins_effect.html
 html/semantics/embedded-content/image-maps/image-map-processing-model/hash-name-reference-id-update.html
+html/semantics/embedded-content/image-maps/image-map-processing-model/hash-name-reference.html
+html/semantics/embedded-content/the-area-element/area-coords.html
 html/semantics/embedded-content/the-area-element/area-download-click.html
+html/semantics/embedded-content/the-area-element/area-processing.html
+html/semantics/embedded-content/the-area-element/area-shape.html
 html/semantics/embedded-content/the-area-element/area-stringifier.html
 html/semantics/embedded-content/the-embed-element/document-getters-return-null-for-cross-origin.html
 html/semantics/embedded-content/the-embed-element/embed-dimension.html
@@ -7107,6 +7157,7 @@ html/semantics/embedded-content/the-embed-element/embed-document.html
 html/semantics/embedded-content/the-embed-element/embed-ignored-in-media-element.html
 html/semantics/embedded-content/the-embed-element/embed-javascript-url.html
 html/semantics/embedded-content/the-embed-element/embed-named-attribute-detached-context-crash.html
+html/semantics/embedded-content/the-embed-element/embed-represent-nothing-04.html
 html/semantics/embedded-content/the-embed-element/historical.html
 html/semantics/embedded-content/the-frame-element/document-getters-return-null-for-cross-origin.html
 html/semantics/embedded-content/the-iframe-element/content_document_changes_only_after_load_matures.html
@@ -7230,6 +7281,7 @@ html/semantics/embedded-content/the-img-element/image-loading-lazy-in-scroller-n
 html/semantics/embedded-content/the-img-element/image-loading-lazy-in-scroller-nested.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-in-scroller.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-in-viewport-dynamic.html
+html/semantics/embedded-content/the-img-element/image-loading-lazy-move-document.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-move-into-script-disabled-iframe.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-multicol.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-multiple-times.html
@@ -7258,7 +7310,6 @@ html/semantics/embedded-content/the-img-element/remove-element-and-scroll.html
 html/semantics/embedded-content/the-img-element/scrolling-below-viewport-image-lazy-loading-in-iframe.html
 html/semantics/embedded-content/the-img-element/sizes/implicit-sizes-ignores-width.html
 html/semantics/embedded-content/the-img-element/sizes/sizes-auto-resize-observer-removes-auto.html
-html/semantics/embedded-content/the-img-element/srcset-natural-size-in-dynamic-iframe.html
 html/semantics/embedded-content/the-img-element/srcset/avoid-reload-on-resize.html
 html/semantics/embedded-content/the-img-element/srcset/parse-a-srcset-attribute.html
 html/semantics/embedded-content/the-img-element/srcset/select-an-image-source.html
@@ -7267,6 +7318,7 @@ html/semantics/embedded-content/the-img-element/update-media.html
 html/semantics/embedded-content/the-img-element/update-src-complete.html
 html/semantics/embedded-content/the-img-element/update-the-image-data/fail-to-resolve.html
 html/semantics/embedded-content/the-img-element/update-the-image-data/not-broken-while-load-task-scheduled.html
+html/semantics/embedded-content/the-img-element/usemap-casing.html
 html/semantics/embedded-content/the-object-element/block-object-with-ruby-crash.html
 html/semantics/embedded-content/the-object-element/document-getters-return-null-for-cross-origin.html
 html/semantics/embedded-content/the-object-element/historical.html
@@ -7275,6 +7327,7 @@ html/semantics/embedded-content/the-object-element/object-construct-in-document-
 html/semantics/embedded-content/the-object-element/object-handler.html
 html/semantics/embedded-content/the-object-element/object-ignored-in-media-element.html
 html/semantics/embedded-content/the-object-element/object-image-display-none-loading.html
+html/semantics/embedded-content/the-object-element/object-in-display-none-load-event.html
 html/semantics/embedded-content/the-object-element/object-javascript-url.html
 html/semantics/embedded-content/the-object-element/object-remove-param-crash.html
 html/semantics/embedded-content/the-object-element/object-setcustomvalidity.html
@@ -7562,6 +7615,7 @@ html/semantics/forms/the-select-element/select-validity.html
 html/semantics/forms/the-select-element/select-value.html
 html/semantics/forms/the-select-element/select-willvalidate-readonly-attribute.html
 html/semantics/forms/the-select-element/selected-index.html
+html/semantics/forms/the-select-element/show-picker-cross-origin-iframe.html
 html/semantics/forms/the-textarea-element/cloning-steps.html
 html/semantics/forms/the-textarea-element/text-area-disconnected-firefox-bug-1933919-crash.html
 html/semantics/forms/the-textarea-element/textarea-maxlength.html
@@ -7658,6 +7712,8 @@ html/semantics/links/links-created-by-a-and-area-elements/htmlanchorelement_attr
 html/semantics/links/links-created-by-a-and-area-elements/htmlanchorelement_getter.html
 html/semantics/links/links-created-by-a-and-area-elements/rel-attribute-clearing.html
 html/semantics/links/links-created-by-a-and-area-elements/target_blank_implicit_noopener.html
+html/semantics/menu/tentative/button-invoke-menulist.html
+html/semantics/menu/tentative/menulist-popover-attribute.html
 html/semantics/permission-element/geolocation-element/iframe-use-after-free-crash.html
 html/semantics/popovers/chrome-392042073-crash.html
 html/semantics/popovers/hide-other-popover-side-effects.html
@@ -7665,6 +7721,7 @@ html/semantics/popovers/invoker-show-crash.html
 html/semantics/popovers/popover-active-document.html
 html/semantics/popovers/popover-auto-reentrant-crash.html
 html/semantics/popovers/popover-beforetoggle-opening-event.html
+html/semantics/popovers/popover-document-open.html
 html/semantics/popovers/popover-events.html
 html/semantics/popovers/popover-focus-blur-crash.html
 html/semantics/popovers/popover-focus-previous-crash.html
@@ -7908,7 +7965,6 @@ html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compi
 html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-nonce-classic.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-nonce-module.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-of-promise-result.html
-html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-other-document.html
 html/semantics/scripting-1/the-script-element/module/dynamic-import/v8-code-cache.html
 html/semantics/scripting-1/the-script-element/module/error-and-slow-dependency.html
 html/semantics/scripting-1/the-script-element/module/error-type-1.html
@@ -8072,12 +8128,13 @@ html/semantics/text-level-semantics/the-time-element/001.html
 html/semantics/the-button-element/command-and-commandfor/button-event-dispatch-content-attribute.html
 html/semantics/the-button-element/command-and-commandfor/button-type-reflection.html
 html/semantics/the-button-element/command-and-commandfor/command-close-target-non-dialog-crash.html
+html/semantics/the-button-element/command-and-commandfor/event-dispatch-shadow.html
 html/semantics/the-button-element/command-and-commandfor/event-interface.html
 html/semantics/the-button-element/command-and-commandfor/generic-eventtarget-crash.html
+html/semantics/the-button-element/command-and-commandfor/interface.html
 html/semantics/the-button-element/command-and-commandfor/on-dialog-disconnect.html
 html/semantics/the-button-element/command-and-commandfor/on-popover-behavior.html
 html/semantics/the-button-element/command-and-commandfor/on-popover-disconnect.html
-html/semantics/the-button-element/command-and-commandfor/on-popover-invalid-behavior.html
 html/syntax/charset/inheritance-bogus-meta-utf-8.html
 html/syntax/charset/meta-charset-double-quotes.html
 html/syntax/charset/meta-charset-no-quotes.html
@@ -8460,6 +8517,11 @@ html/webappapis/scripting/events/body-onload.html
 html/webappapis/scripting/events/compile-event-handler-lexical-scopes-form-owner.html
 html/webappapis/scripting/events/compile-event-handler-lexical-scopes.html
 html/webappapis/scripting/events/compile-event-handler-symbol-unscopables.html
+html/webappapis/scripting/events/event-handler-attributes-body-alt.html
+html/webappapis/scripting/events/event-handler-attributes-frameset-alt.html
+html/webappapis/scripting/events/event-handler-attributes-window-frameset.html
+html/webappapis/scripting/events/event-handler-attributes-window.html
+html/webappapis/scripting/events/event-handler-attributes-windowless-body.html
 html/webappapis/scripting/events/event-handler-handleEvent-ignored.html
 html/webappapis/scripting/events/event-handler-javascript.html
 html/webappapis/scripting/events/event-handler-non-content-document-idl-attributes.html
@@ -8468,6 +8530,7 @@ html/webappapis/scripting/events/event-handler-processing-algorithm-error/body-e
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/body-element-synthetic-event.html
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/document-synthetic-errorevent.html
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/document-synthetic-event.html
+html/webappapis/scripting/events/event-handler-processing-algorithm-error/frameset-element-synthetic-errorevent.html
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/frameset-element-synthetic-event.html
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/script-element.html
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/synthetic-errorevent-click.html
@@ -8478,6 +8541,7 @@ html/webappapis/scripting/events/event-handler-processing-algorithm-error/worker
 html/webappapis/scripting/events/event-handler-processing-algorithm.html
 html/webappapis/scripting/events/event-handler-sourcetext.html
 html/webappapis/scripting/events/eventhandler-cancellation.html
+html/webappapis/scripting/events/inline-event-handler-ordering.html
 html/webappapis/scripting/events/uncompiled_event_handler_with_scripting_disabled.html
 html/webappapis/scripting/processing-model-2/addEventListener.html
 html/webappapis/scripting/processing-model-2/body-onerror-compile-error-data-url.html
@@ -8705,7 +8769,6 @@ navigation-api/navigate-event/navigate-form.html
 navigation-api/navigate-event/navigate-history-back-after-fragment.html
 navigation-api/navigate-event/navigate-history-back-after-pushState.html
 navigation-api/navigate-event/navigate-history-back-cross-document.html
-navigation-api/navigate-event/navigate-history-back-noop.html
 navigation-api/navigate-event/navigate-history-go-0.html
 navigation-api/navigate-event/navigate-history-pushState.html
 navigation-api/navigate-event/navigate-history-replaceState.html
@@ -9048,7 +9111,6 @@ navigation-timing/test-timing-client-redirect.html
 navigation-timing/test-timing-reload.html
 navigation-timing/test-timing-xserver-redirect.html
 navigation-timing/test-unique-performance-objects.html
-netinfo/netinfo-basics.html
 old-tests/submission/Microsoft/foreigncontent/foreign_content_014.html
 old-tests/submission/Microsoft/history/history_000.htm
 old-tests/submission/Microsoft/selection/RemoveElementContainingSelection.htm
@@ -9077,6 +9139,7 @@ performance-timeline/supportedEntryTypes-cross-realm-access.html
 performance-timeline/timing-removed-iframe.html
 performance-timeline/worker-with-performance-observer.html
 permissions-policy/historical-feature-policy-header.html
+permissions-policy/reporting/fullscreen-reporting.html
 permissions/all-permissions.html
 permissions/midi-permission.html
 permissions/permissionsstatus-name.html
@@ -9086,6 +9149,7 @@ pointerevents/parsing/touch-action-computed.html
 pointerevents/parsing/touch-action-invalid.html
 pointerevents/parsing/touch-action-valid.html
 pointerevents/pointerevent_constructor.html
+pointerevents/pointerevent_fractional_coordinates_untrusted.html
 pointerevents/pointerevent_on_event_handlers.html
 pointerevents/pointerevent_root_computed_style.html
 pointerevents/pointerevent_root_hit_test.html
@@ -9188,6 +9252,7 @@ resource-timing/resource-timing-failed-fetch.html
 resource-timing/resource_connection_reuse_mixed_content.html
 resource-timing/resource_connection_reuse_mixed_content_redirect.html
 resource-timing/resource_dedicated_worker.html
+resource-timing/resource_reparenting.html
 resource-timing/resource_subframe_self_navigation.html
 resource-timing/script-rt-entries.html
 resource-timing/shared-worker-rt-entry.html
@@ -9805,7 +9870,8 @@ svg/interact/scripted/rect-hittest-001.html
 svg/interact/scripted/rect-hittest-002.html
 svg/interact/scripted/svg-small-big-path.html
 svg/interact/scripted/text-hittest-001.html
-svg/interact/scripted/text-hittest-002.html
+svg/interact/scripted/text-hittest-003.html
+svg/linking/scripted/a.rel-noopener-policy.html
 svg/linking/scripted/a.rel-noreferrer-policy.html
 svg/linking/scripted/href-script-element-markup.html
 svg/linking/scripted/xlink-href-compat.html
@@ -9874,9 +9940,11 @@ svg/types/scripted/SVGAnimatedRect.html
 svg/types/scripted/SVGGeometryElement.getTotalLength-02.html
 svg/types/scripted/SVGGraphicsElement.getBBox-01.html
 svg/types/scripted/SVGGraphicsElement.getBBox-02.html
+svg/types/scripted/SVGGraphicsElement.getBBox-03.html
 svg/types/scripted/SVGGraphicsElement.getBBox-04.html
 svg/types/scripted/SVGGraphicsElement.getBBox-06.html
 svg/types/scripted/SVGGraphicsElement.getBBox-07.html
+svg/types/scripted/SVGGraphicsElement.getBBox-08.html
 svg/types/scripted/SVGLength-ch.html
 svg/types/scripted/SVGLength-ic.html
 svg/types/scripted/SVGLength-px-with-context.html
@@ -10016,6 +10084,7 @@ trusted-types/trusted-types-eval-reporting-no-unsafe-eval.html
 trusted-types/trusted-types-eval-reporting-report-only.html
 trusted-types/trusted-types-navigation.html?01-05
 trusted-types/trusted-types-navigation.html?06-10
+trusted-types/trusted-types-navigation.html?11-15
 trusted-types/trusted-types-navigation.html?16-20
 trusted-types/trusted-types-reporting-for-DOMParser-parseFromString.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-DedicatedWorker-constructor.html
