@@ -173,6 +173,33 @@ fn body_and_frameset_onerror_handlers_use_window_handler_source_text() {
 }
 
 #[test]
+fn parser_merging_body_attributes_registers_only_new_handlers_in_order() {
+    let mut vm = new_storage_test_vm("https://merged-body-handlers.test/");
+    let result = vm.eval(r#"
+(() => {
+  document.open();
+  document.write('<!doctype html><p>implicit body</p>');
+  const log = window.mergedHandlers = [];
+  window.addEventListener("load", () => log.push("first"));
+  document.body.addEventListener("click", () => log.push("click"));
+  document.write(`<body onload="mergedHandlers.push('load')" onclick="mergedHandlers.push('inline')">`);
+  window.addEventListener("load", () => log.push("last"));
+  window.dispatchEvent(new Event("load"));
+  document.body.click();
+  window.onload = () => log.push("script");
+  document.write(`<body onload="mergedHandlers.push('duplicate')" onresize="mergedHandlers.push('resize')">`);
+  window.dispatchEvent(new Event("load"));
+  window.dispatchEvent(new Event("resize"));
+  return log.join(",");
+})()
+"#).unwrap();
+    assert_eq!(
+        result,
+        "first,load,last,click,inline,first,script,last,resize"
+    );
+}
+
+#[test]
 fn parser_inserted_frameset_window_event_handlers_reflect_on_window() {
     let mut vm = new_storage_test_vm("https://parser-frameset-window-handlers.test/");
 

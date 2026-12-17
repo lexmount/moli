@@ -650,6 +650,21 @@ impl ScriptVm {
         })
     }
 
+    pub(crate) fn add_attrs_if_missing_for_parser(
+        &mut self,
+        node_id: NativeNodeId,
+        attrs: Vec<crate::dom::native::Attribute>,
+    ) {
+        let handlers = self
+            .document_runtime
+            .add_attrs_if_missing_for_parser_in_live_dom_host(node_id, attrs);
+        for name in handlers {
+            self._context_host
+                .borrow_mut()
+                .update_inline_handler(node_id, &name);
+        }
+    }
+
     pub(crate) fn apply_parser_dom_mutation_to_live_dom_host_in_default_context(
         &mut self,
         mutation: crate::parser::ParserDomMutation,

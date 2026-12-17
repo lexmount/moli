@@ -236,8 +236,12 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
         node_id: DomHandle,
         attrs: Vec<crate::dom::native::Attribute>,
     ) {
-        self.runtime
+        let handlers = self
+            .runtime
             .add_attrs_if_missing_for_parser_in_live_dom_host(node_id, attrs);
+        for name in handlers {
+            unsafe { &mut *self.host_ptr }.update_inline_handler(node_id, &name);
+        }
     }
 
     fn create_text_node(&mut self, document_handle: DomHandle, text: String) -> DomHandle {
