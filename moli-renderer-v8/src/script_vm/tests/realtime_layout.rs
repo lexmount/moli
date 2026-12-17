@@ -1059,6 +1059,52 @@ fn realtime_rebreaks_a_resized_paragraph_and_reshapes_after_a_font_change() {
 }
 
 #[test]
+fn nested_flex_title_only_truncates_when_its_container_is_too_narrow() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html>
+        <style>
+          body { margin: 0; font: 14px/20px monospace }
+          a { display: flex; width: 272px }
+          i { flex: none; width: 16px }
+          .info { min-width: 0; margin-left: 8px }
+          .row { display: flex; min-width: 0 }
+          .title { flex: 1 1 0; min-width: 0; margin-right: 8px;
+                   white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+          .badge { flex: none; width: 48px }
+        </style>
+        <a><i></i><div class="info">
+          <div class="row"><span class="title">Moli v1.1.32</span><span class="badge">Latest</span></div>
+          <small>2 days ago</small>
+        </div></a>
+        <span id="natural">Moli v1.1.32</span>"#,
+    );
+    let geometry = r#"(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const title = rect('.title'), badge = rect('.badge');
+        return JSON.stringify([title.width, badge.left - title.right, badge.width]);
+    })()"#;
+    let natural: f64 = vm
+        .eval("document.querySelector('#natural').getBoundingClientRect().width")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let wide = vm.eval(geometry).unwrap();
+    let [width, gap, badge]: [f64; 3] = serde_json::from_str(&wide).unwrap();
+    assert!(
+        natural > 20.0 && (width - natural).abs() <= 0.05,
+        "{wide} vs {natural}"
+    );
+    assert_eq!([gap, badge], [8.0, 48.0]);
+
+    vm.eval("document.querySelector('a').style.width = '100px'")
+        .unwrap();
+    assert_eq!(vm.eval(geometry).unwrap(), "[20,8,48]");
+    vm.eval("document.querySelector('a').style.width = ''")
+        .unwrap();
+    assert_eq!(vm.eval(geometry).unwrap(), wide);
+}
+
+#[test]
 fn floats_wrap_at_the_header_width_when_it_overflows_a_narrow_viewport() {
     let mut vm = realtime_vm(
         r#"<!doctype html>
