@@ -2166,8 +2166,6 @@ navigation-api/scroll-behavior/manual-scroll-reload.html
 navigation-timing/dom-interactive-image-document.html
 navigation-timing/dom-interactive-media-document.html
 navigation-timing/nav2-test-redirect-server.html
-navigation-timing/nav2-test-timing-persistent.html
-navigation-timing/test-timing-attributes-dependent-on-document-load.html
 navigation-timing/test-timing-server-redirect.html
 netinfo/netinfo-basics.html
 old-tests/submission/Microsoft/foreigncontent/foreign_content_015.html

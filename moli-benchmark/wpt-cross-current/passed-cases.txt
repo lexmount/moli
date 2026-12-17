@@ -9652,6 +9652,7 @@ navigation-timing/nav2-test-navigation-type-navigate.html
 navigation-timing/nav2-test-navigation-type-reload.html
 navigation-timing/nav2-test-redirect-none.html
 navigation-timing/nav2-test-redirect-xserver.html
+navigation-timing/nav2-test-timing-persistent.html
 navigation-timing/nav2-test-unique-nav-instances.html
 navigation-timing/navigation-type-post-backforward.html
 navigation-timing/nested-unload-timing.html
@@ -9671,6 +9672,7 @@ navigation-timing/test-no-previous-document.html
 navigation-timing/test-performance-attributes-exist-in-object.html
 navigation-timing/test-performance-attributes-exist.html
 navigation-timing/test-readwrite.html
+navigation-timing/test-timing-attributes-dependent-on-document-load.html
 navigation-timing/test-timing-attributes-exist.html
 navigation-timing/test-timing-attributes-order.html
 navigation-timing/test-timing-client-redirect.html
