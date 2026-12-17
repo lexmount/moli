@@ -469,7 +469,11 @@ impl PageScriptHost {
             subframe_loading_disabled_documents: Rc::default(),
             wpt_extensions_enabled: false,
             network_offline: false,
-            navigator_overrides: Default::default(),
+            navigator_overrides: moli_page_types::NavigatorOverrides {
+                #[cfg(feature = "molio")]
+                max_touch_points: browser_context_runtime.native_max_touch_points(),
+                ..Default::default()
+            },
             geolocation_objects: Vec::new(),
             blocked_url_patterns: Vec::new(),
             service_worker_client_id,

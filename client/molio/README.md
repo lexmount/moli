@@ -84,4 +84,8 @@ Enable the server only for trusted local clients. CDP can run JavaScript in your
 
 ## Implementation
 
+At startup molio checks for direct screen input to set `navigator.maxTouchPoints`. Windows and X11 report a contact count. X11 falls back to one if a direct device has no known limit. Wayland reports ten when a seat supports touch, following [Chromium's Wayland policy](https://chromium.googlesource.com/chromium/src.git/+/dac5b7bd76acdd1dc3cca7d324dce38561aa75f2/ui/ozone/platform/wayland/host/wayland_connection.cc). On macOS 27 and later, molio uses five when [AppKit reports Multi-Touch on a display](https://developer.apple.com/documentation/technotes/tn3212-adopting-gesture-recognizers-for-sidecar-touch-support). Trackpad gestures alone leave the count at zero.
+
+Disabling DevTools touch emulation restores the startup value. The `moli` CLI keeps its desktop default of zero regardless of the host hardware.
+
 The desktop app currently runs the renderer on a dedicated thread in the same process. Process isolation and native input validation across macOS, Windows, X11, and Wayland are open.

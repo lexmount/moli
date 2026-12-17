@@ -327,6 +327,7 @@ impl BrowserHost {
             quit_on_signal,
             debugging_port,
             local_file_policy,
+            crate::touch::max_touch_points(),
         )
     }
 
@@ -344,6 +345,7 @@ impl BrowserHost {
             quit_on_signal,
             None,
             LocalFilePolicy::default(),
+            0,
         )
     }
 
@@ -354,6 +356,7 @@ impl BrowserHost {
         quit_on_signal: Option<oneshot::Sender<()>>,
         debugging_port: Option<u16>,
         local_file_policy: LocalFilePolicy,
+        native_max_touch_points: u32,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let (sender, mut requests) = mpsc::unbounded_channel::<OpenTab>();
         let (startup, started) = std::sync::mpsc::channel::<Result<()>>();
@@ -385,6 +388,7 @@ impl BrowserHost {
                     }
                     let mut config = BrowserConfig::default()
                         .with_layout_policy(LayoutPolicy::Realtime)
+                        .with_native_max_touch_points(native_max_touch_points)
                         .with_debugger_enabled(true)
                         .with_optional_resource_fetch_mask(resources);
                     config.fetch_mut().set_local_file_policy(local_file_policy);

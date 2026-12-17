@@ -48,6 +48,7 @@ async fn run_browser(
 ) -> Result<()> {
     let mut config = BrowserConfig::default()
         .with_layout_policy(LayoutPolicy::Realtime)
+        .with_native_max_touch_points(crate::touch::max_touch_points())
         .with_optional_resource_fetch_mask(
             OptionalResourceFetchMask::IMAGE | OptionalResourceFetchMask::FONT,
         );
