@@ -823,14 +823,14 @@ impl PageScriptHost {
                 && layout.has_reusable_layout();
             (old, can_project)
         };
-        let inline_update = can_project
+        let projectable_update = can_project
             && old.environment == input.revisions.environment
             && old.stylesheets == input.revisions.stylesheets
             && old.resources == input.revisions.resources
             && self
                 .dom_host()
-                .tracked_layout_changes_are_inline_style_only(document);
-        if old != input.revisions && !inline_update {
+                .tracked_layout_changes_allow_projection(document);
+        if old != input.revisions && !projectable_update {
             return false;
         }
         if style_dirty {
@@ -846,7 +846,7 @@ impl PageScriptHost {
                 member.revisions = Some(input.revisions);
             }
             self.style_engine.consume_screen_style_work(document);
-            if inline_update {
+            if projectable_update {
                 self.dom_host().track_layout_changes(Some(document));
             }
         }

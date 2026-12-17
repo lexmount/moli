@@ -241,21 +241,11 @@ impl DomHost {
         scope: MutationScope,
         layout_targets: impl IntoIterator<Item = DomHandle>,
     ) {
-        self.record_mutation_and_layout_input(scope, layout_targets, false);
-    }
-
-    pub(super) fn record_mutation_and_layout_input(
-        &self,
-        scope: MutationScope,
-        layout_targets: impl IntoIterator<Item = DomHandle>,
-        inline_style: bool,
-    ) {
-        let change = if inline_style {
-            LayoutInputChange::InlineStyle(LayoutTargetChange::Node)
-        } else {
-            LayoutInputChange::Native(LayoutTargetChange::Node)
-        };
-        self.record_mutation_with_layout_input(scope, layout_targets, change);
+        self.record_mutation_with_layout_input(
+            scope,
+            layout_targets,
+            LayoutInputChange::Native(LayoutTargetChange::Node),
+        );
     }
 
     /// Marks a scroll offset baked into an embedded layout's paint and geometry.
@@ -267,7 +257,7 @@ impl DomHost {
         );
     }
 
-    fn record_mutation_with_layout_input(
+    pub(super) fn record_mutation_with_layout_input(
         &self,
         scope: MutationScope,
         layout_targets: impl IntoIterator<Item = DomHandle>,

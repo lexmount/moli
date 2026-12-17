@@ -36,7 +36,8 @@ impl LayoutTargetChange {
 #[derive(Clone, Copy)]
 pub(super) enum LayoutInputChange {
     Native(LayoutTargetChange),
-    InlineStyle(LayoutTargetChange),
+    Style(LayoutTargetChange),
+    ProjectedScroll,
 }
 
 /// Inputs changed since the last successful publication of this working world.
@@ -225,7 +226,10 @@ impl DomHost {
         }
     }
 
-    pub fn tracked_layout_changes_are_inline_style_only(&self, document: DomHandle) -> bool {
+    /// Only changes covered by the style comparison and the independent
+    /// scroll projection may bypass a layout pass. Embedded SVG scroll
+    /// offsets still count as native layout inputs.
+    pub fn tracked_layout_changes_allow_projection(&self, document: DomHandle) -> bool {
         self.tracked_layout_changes
             .borrow()
             .as_ref()
@@ -237,16 +241,13 @@ impl DomHost {
     }
 
     pub fn note_tracked_scroll_target(&self, target: DomHandle) {
-        self.note_tracked_target(
-            target,
-            LayoutInputChange::Native(LayoutTargetChange::Scroll),
-        );
+        self.note_tracked_target(target, LayoutInputChange::ProjectedScroll);
     }
 
     pub fn note_tracked_inline_style_target(&self, target: DomHandle) {
         self.note_tracked_target(
             target,
-            LayoutInputChange::InlineStyle(LayoutTargetChange::Subtree),
+            LayoutInputChange::Style(LayoutTargetChange::Subtree),
         );
     }
 
@@ -285,7 +286,8 @@ impl DomHost {
                     tracked.has_native_changes = true;
                     change
                 }
-                LayoutInputChange::InlineStyle(change) => change,
+                LayoutInputChange::Style(change) => change,
+                LayoutInputChange::ProjectedScroll => LayoutTargetChange::Scroll,
             };
             let strongest = tracked.targets.entry(target).or_insert(target_change);
             *strongest = (*strongest).max(target_change);
@@ -302,6 +304,24 @@ impl DomHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_inputs_prevent_projection_even_when_changes_share_a_target() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(Url::parse("about:blank").unwrap()));
+        let document = host.document_handle();
+        let root = host.create_element("main");
+        assert!(host.append_child(document, root));
+        host.track_layout_changes(Some(document));
+        host.note_tracked_scroll_target(root);
+        host.note_tracked_inline_style_target(root);
+        assert!(host.tracked_layout_changes_allow_projection(document));
+        host.note_tracked_resource_target(root);
+        assert!(!host.tracked_layout_changes_allow_projection(document));
+        host.track_layout_changes(Some(document));
+        host.note_embedded_layout_scroll_change(root);
+        host.note_tracked_inline_style_target(root);
+        assert!(!host.tracked_layout_changes_allow_projection(document));
+    }
 
     #[test]
     fn layout_tracking_records_both_flat_tree_locations_of_a_moved_subtree() {

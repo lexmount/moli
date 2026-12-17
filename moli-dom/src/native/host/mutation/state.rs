@@ -480,7 +480,13 @@ impl DomHost {
         if !did_change {
             return DomMutationEffects::default();
         }
-        self.record_mutation(MutationScope::LocalState, [handle]);
+        // Popover visibility is an input to :popover-open matching. Keep
+        // the node for reconstruction if style comparison finds real damage.
+        self.record_mutation_with_layout_input(
+            MutationScope::LocalState,
+            [handle],
+            LayoutInputChange::Style(LayoutTargetChange::Node),
+        );
         let mut effects = DomMutationEffects::changed();
         self.finish_focus_mutation(focus_before, &mut effects);
         effects

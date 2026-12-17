@@ -98,10 +98,15 @@ impl DomHost {
     ) {
         let affects_native_layout =
             self.attribute_affects_native_layout(handle, namespace, local_name);
-        self.record_mutation_and_layout_input(
+        let change = if namespace.is_none() && local_name == "style" {
+            LayoutInputChange::Style(LayoutTargetChange::Node)
+        } else {
+            LayoutInputChange::Native(LayoutTargetChange::Node)
+        };
+        self.record_mutation_with_layout_input(
             MutationScope::QueryState,
             affects_native_layout.then_some(handle),
-            namespace.is_none() && local_name == "style",
+            change,
         );
     }
 
