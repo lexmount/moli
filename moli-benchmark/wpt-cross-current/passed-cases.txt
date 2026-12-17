@@ -8449,6 +8449,10 @@ html/semantics/scripting-1/the-script-element/module/slow-cycle.html
 html/semantics/scripting-1/the-script-element/module/specifier-error.html
 html/semantics/scripting-1/the-script-element/module/type.html
 html/semantics/scripting-1/the-script-element/moving-between-documents-during-evaluation.html
+html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/delay-load-event-1.html
+html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/delay-load-event-2.html
+html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/in-order.html
+html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/parser-blocking.html
 html/semantics/scripting-1/the-script-element/nomodule-reflect.html
 html/semantics/scripting-1/the-script-element/nomodule-set-on-async-classic-script.html
 html/semantics/scripting-1/the-script-element/nomodule-set-on-external-module-script.html
