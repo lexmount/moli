@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn scheduled_buffer_loops_wrap_at_the_exclusive_end_until_stop() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://buffer-loop-scheduling.test/");
+    vm.eval(
+        r##"
+        globalThis.result = "pending";
+        (async () => {
+            const rate = 8000;
+            const ctx = new OfflineAudioContext(1, 160, rate);
+            const data = ctx.createBuffer(1, 8, rate);
+            const channel = data.getChannelData(0);
+            for (let i = 0; i < channel.length; i++) channel[i] = (i + 1) / 8;
+            const source = ctx.createBufferSource();
+            source.buffer = data;
+            source.loop = true;
+            source.loopStart = 2 / rate;
+            source.loopEnd = 6 / rate;
+            source.connect(ctx.destination);
+            source.start(5 / rate, 1 / rate);
+            source.stop(134 / rate);
+            const pcm = (await ctx.startRendering()).getChannelData(0);
+            for (let i = 0; i < pcm.length; i++) {
+                const index = i === 5 ? 1 : 2 + (i - 6) % 4;
+                const expected = i < 5 || i >= 134 ? 0 : (index + 1) / 8;
+                if (pcm[i] !== expected) return [i, pcm[i], expected].join();
+            }
+            return 'ok';
+        })().then(value => result = value, error => result = String(error));
+    "##,
+    )
+    .unwrap();
+    assert_eq!(vm.eval_after_selected_page_tasks("result").unwrap(), "ok");
+}
+
+#[test]
 fn scheduled_sources_have_native_interfaces_conversion_and_receiver_validation() {
     let mut vm = new_storage_page_task_executor_test_vm("https://audio-source-interfaces.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
