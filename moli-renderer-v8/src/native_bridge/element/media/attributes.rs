@@ -16,6 +16,22 @@ use crate::native_bridge::{
 use crate::util::v8_string;
 use anyhow::Context;
 
+pub(in crate::native_bridge::element) fn media_disable_remote_playback_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    media_boolean_attribute_getter(scope, args.this(), "disableremoteplayback", rv);
+}
+
+pub(in crate::native_bridge::element) fn media_disable_remote_playback_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    media_boolean_attribute_setter(scope, args, rv, "disableremoteplayback");
+}
+
 pub(in crate::native_bridge) fn media_autoplay_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
