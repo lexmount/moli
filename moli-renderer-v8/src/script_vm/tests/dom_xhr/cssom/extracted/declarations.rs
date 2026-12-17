@@ -3347,3 +3347,31 @@ fn inline_style_writes_do_not_replace_a_namespaced_style_attribute() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn supports_preserves_declaration_whitespace_and_string_continuations() {
+    let mut vm = new_storage_html_test_vm("https://supports-value-whitespace.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const [property, value] of [
+              ['color', 'rgb(\n0 128 0\n)'], ['margin', '1px\n2px'],
+              ['width', 'calc(1px +\n2px)'], ['content', '"a\\\nb"'],
+              ['--tokens', '\n'], ['--tokens', 'a\nb'], ['color', '\finherit\t']
+            ]) {
+              if (!CSS.supports(property, value)) return 'rejected ' + property;
+            }
+            for (const [property, value] of [
+              ['display', '\u00a0initial'], ['color', 'inherit\u2002'],
+              ['content', '"a\nb"'], ['width', '1\npx'], ['color', 'r\ned']
+            ]) {
+              if (CSS.supports(property, value)) return 'accepted ' + property;
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

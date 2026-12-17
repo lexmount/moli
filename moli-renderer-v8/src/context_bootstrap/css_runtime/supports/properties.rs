@@ -5,17 +5,15 @@ pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property
     property: &str,
     value: &str,
 ) -> bool {
-    let value_trimmed = value.trim();
-    if value_trimmed.is_empty()
-        || value_trimmed.contains('\n')
-        || moli_css_parse::split_important_priority(value_trimmed).1
-        || !moli_css_parse::css_declaration_value_has_valid_env_functions(value_trimmed)
+    if value.is_empty()
+        || moli_css_parse::split_important_priority(value).1
+        || !moli_css_parse::css_declaration_value_has_valid_env_functions(value)
     {
         return false;
     }
 
     if property.starts_with("--") {
-        return super::stylo_supports_property_value(property, value_trimmed);
+        return super::stylo_supports_property_value(property, value);
     }
 
     if property.is_empty()
@@ -30,11 +28,13 @@ pub(in crate::context_bootstrap::css_runtime::supports) fn css_supports_property
         return false;
     }
 
-    if super::stylo_supports_property_value(&canonical_property, value_trimmed) {
+    if super::stylo_supports_property_value(&canonical_property, value) {
         return true;
     }
 
-    let value_lower = value_trimmed.to_ascii_lowercase();
+    let value_lower = value
+        .trim_matches([' ', '\n', '\r', '\t', '\x0c'])
+        .to_ascii_lowercase();
     if values::is_css_wide_keyword(&value_lower) {
         return true;
     }
