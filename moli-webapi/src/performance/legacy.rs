@@ -14,9 +14,6 @@ pub struct PerformanceNavigationObjectDeclaration {
 
     #[webapi(slot = PERFORMANCE_NAVIGATION_REDIRECT_COUNT_SLOT)]
     redirect_count: f64,
-
-    #[webapi(method, name = "toJSON", length = 0, callback = performance_navigation_to_json_callback)]
-    to_json: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -36,8 +33,7 @@ struct PerformanceNavigationConstantsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-// Preserve the legacy navigation defaults when the receiver has no timing data.
-#[webapi(interface = web_api_interfaces::PerformanceNavigation, enumerable, receiver = false)]
+#[webapi(interface = web_api_interfaces::PerformanceNavigation, enumerable)]
 struct PerformanceNavigationPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
@@ -52,6 +48,9 @@ struct PerformanceNavigationPrototypeAccessorsDeclaration {
         data = callback_data_index_value(scope, 1)
     )]
     redirect_count: (),
+
+    #[webapi(method, name = "toJSON", length = 0, callback = performance_navigation_to_json_callback)]
+    to_json: (),
 }
 
 #[derive(WebApiObject)]
@@ -336,7 +335,16 @@ pub fn performance_navigation_to_json_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(object_json_snapshot(scope, args.this(), PERFORMANCE_NAVIGATION_JSON_KEYS).into());
+    let output = ObjectLiteralDeclaration::bind(scope);
+    for (name, slot) in PERFORMANCE_NAVIGATION_JSON_KEYS
+        .iter()
+        .zip(PERFORMANCE_NAVIGATION_ATTRIBUTE_SLOTS)
+    {
+        let value = get_private_value(scope, args.this(), slot)
+            .expect("native PerformanceNavigation should retain its attributes");
+        output.set_string_property(scope, name, value);
+    }
+    rv.set(output.into_object().into());
 }
 
 pub fn performance_navigation_timing_to_json_callback<'s>(
