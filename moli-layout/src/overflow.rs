@@ -28,8 +28,8 @@ pub(crate) struct OverflowBoxGeometry {
 ///
 /// The initial build visits each numeric box and overflow edge once. Retained
 /// layouts refresh only the touched boxes and their overflow ancestors.
-/// The owning numeric tree is discarded when box indices or layout links
-/// change, so each array uses the current world's box indices.
+/// The arrays use dense box indices. A scoped rebuild may transfer only a
+/// prefix whose box identities and overflow edges still match.
 #[derive(Debug)]
 pub(crate) struct OverflowProjection {
     geometries: Vec<OverflowBoxGeometry>,
@@ -42,6 +42,79 @@ pub(crate) struct OverflowProjection {
     child_bounds: HashMap<usize, Vec<OverflowBounds>>,
     affected: Vec<bool>,
     remaining_affected_children: Vec<usize>,
+}
+
+/// Temporary ownership across a scoped rebuild of the numeric links.
+/// The builder verifies dense identities, then the new graph verifies edges.
+pub(crate) struct InlineOverflow {
+    pub(crate) projection: Box<OverflowProjection>,
+    pub(crate) prefix: usize,
+    pub(crate) dirty: std::collections::HashSet<LayoutBoxId>,
+}
+
+impl InlineOverflow {
+    pub(crate) fn attach<N>(
+        self,
+        world: &LayoutWorld<N>,
+        viewport: LayoutViewport,
+        tree: &mut crate::taffy_tree::NumericTree,
+    ) where
+        N: Copy + Debug + Eq + Hash,
+    {
+        let Self {
+            mut projection,
+            prefix,
+            dirty,
+        } = self;
+        let parent_of = |id| overflow_parent(world, id).map(|p| world.output_id(p));
+        if world.boxes.keys().take(prefix).enumerate().any(|(i, id)| {
+            let parent = projection.parents[i];
+            parent.is_some_and(|p| p.index() >= prefix) || parent != parent_of(id)
+        }) {
+            return;
+        }
+
+        // Remove the old suffix before reusing its slots. In particular a
+        // deleted last child can have been the parent's furthest extent.
+        for parent in projection.parents.drain(prefix..).flatten() {
+            if parent.index() < prefix {
+                let children = &mut projection.children[parent.index()];
+                children.truncate(children.partition_point(|c| c.index() < prefix));
+                tree.overflow_dirty
+                    .insert(world.boxes.id_at(parent.index()));
+            }
+        }
+        projection.child_bounds.retain(|&i, _| i < prefix);
+        projection.geometries.truncate(prefix);
+        projection.scrollable_overflow.truncate(prefix);
+        projection.children.truncate(prefix);
+        projection.children.resize_with(world.len(), Vec::new);
+        projection.affected.resize(world.len(), false);
+        projection
+            .remaining_affected_children
+            .resize(world.len(), 0);
+        for id in world.boxes.keys().skip(prefix) {
+            let parent = parent_of(id);
+            if let Some(parent) = parent {
+                projection.children[parent.index()].push(world.output_id(id));
+                tree.overflow_dirty
+                    .insert(world.boxes.id_at(parent.index()));
+            }
+            projection.parents.push(parent);
+            let geometry = project_box(world, viewport, id);
+            projection.geometries.push(geometry);
+            projection.scrollable_overflow.push(geometry.local_overflow);
+            tree.overflow_dirty.insert(id);
+        }
+        // A style invalidation can precede this edit. Generation-checked
+        // handles distinguish any retired box from its replacement.
+        tree.overflow_dirty.extend(
+            dirty
+                .into_iter()
+                .filter(|&id| world.boxes.get(id).is_some()),
+        );
+        tree.overflow = Some(projection);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
