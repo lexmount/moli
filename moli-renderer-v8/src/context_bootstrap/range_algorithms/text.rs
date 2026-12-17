@@ -3,8 +3,9 @@ use super::*;
 use crate::dom::native::DomHost;
 use crate::native_bridge::document::XHTML_NS;
 use crate::native_bridge::element::{
-    StyleMode, StyleObservation, rendered_text_sources, style_property_value,
+    ElementRenderedStyle, StyleMode, StyleObservation, rendered_text_sources, style_property_value,
 };
+use crate::style_engine::ComputedDisplayKind;
 use crate::util::string_from_utf16_units_lossy;
 use std::{cmp::Ordering, collections::HashSet};
 
@@ -119,6 +120,7 @@ pub(super) fn range_selection_string_contents_for_boundaries(
         ..Default::default()
     };
     let mut out = SelectionText {
+        styles,
         rendered_text_sources,
         text: String::new(),
         pending_breaks: 0,
@@ -231,14 +233,15 @@ struct RangeTextBounds {
     end_offset: u32,
 }
 
-struct SelectionText {
+struct SelectionText<'a> {
+    styles: StyleObservation<'a>,
     rendered_text_sources: HashSet<DomHandle>,
     text: String,
     pending_breaks: u8,
     collapsible_tail: bool,
 }
 
-impl SelectionText {
+impl SelectionText<'_> {
     // Adjacent and nested blocks share a boundary. A separator needs visible
     // text on both sides, even if the second run is just outside the range.
     fn require_breaks(&mut self, count: u8) {
@@ -266,7 +269,7 @@ fn append_selection_rendered_text(
     handle: DomHandle,
     bounds: RangeTextBounds,
     state: SelectionTextState,
-    out: &mut SelectionText,
+    out: &mut SelectionText<'_>,
 ) -> Option<()> {
     let node_type = node_type_for_handle(scope, handle)?;
     match node_type {
@@ -281,11 +284,7 @@ fn append_selection_rendered_text(
             let mut next_state = state;
             let mut trailing_breaks = 0;
             if let Some(element) = node.as_element() {
-                let display = style_property_value(runtime, handle, StyleMode::Computed, "display");
-                if display == "none"
-                    || selection_text_content_visibility_value(runtime, handle).as_deref()
-                        == Some("hidden")
-                {
+                let Some(display) = selection_text_display(&mut out.styles, handle) else {
                     return Some(());
                 };
                 if selection_text_element_is_inert(runtime, handle)
@@ -316,7 +315,10 @@ fn append_selection_rendered_text(
                     Some("text" | "all") => false,
                     _ => state.suppressed_by_user_select,
                 };
-                if matches!(display.as_str(), "block" | "list-item") {
+                if matches!(
+                    display,
+                    ComputedDisplayKind::Block | ComputedDisplayKind::ListItem
+                ) {
                     if !out.text.is_empty()
                         && point_order_handles(scope, handle, 0, bounds.end, bounds.end_offset)?
                             != Ordering::Greater
@@ -349,7 +351,7 @@ fn append_selected_character_data(
     handle: DomHandle,
     bounds: RangeTextBounds,
     state: SelectionTextState,
-    out: &mut SelectionText,
+    out: &mut SelectionText<'_>,
 ) -> Option<()> {
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     let runtime = unsafe { &*host_ptr };
@@ -378,10 +380,11 @@ fn append_selected_character_data(
     if data.is_empty() {
         // A text source after the end may consist only of collapsed indentation.
         // It cannot make a break visible at the end of the document.
+        let source = runtime.dom_host().node(handle)?.character_data_value()?;
         if preserve_spaces
-            || !character_data_string_handle(scope, handle)?
-                .trim_ascii()
-                .is_empty()
+            || source
+                .as_str()
+                .is_none_or(|text| !text.trim_ascii().is_empty())
         {
             out.flush_breaks();
         }
@@ -440,8 +443,15 @@ pub(crate) fn selection_text_element_is_hidden(
     runtime: &crate::native_bridge::PageScriptHost,
     handle: DomHandle,
 ) -> bool {
-    style_property_value(runtime, handle, StyleMode::Computed, "display") == "none"
-        || selection_text_content_visibility_value(runtime, handle).as_deref() == Some("hidden")
+    selection_text_display(&mut StyleObservation::new(runtime), handle).is_none()
+}
+
+fn selection_text_display(
+    styles: &mut StyleObservation<'_>,
+    handle: DomHandle,
+) -> Option<ComputedDisplayKind> {
+    let style = ElementRenderedStyle::read_in_scope(styles, handle);
+    (style.display != ComputedDisplayKind::None && !style.hides_contents).then_some(style.display)
 }
 
 fn selection_text_element_is_inert(
@@ -536,20 +546,6 @@ fn selection_text_user_select_value(
         "none" => Some("none".to_owned()),
         "text" => Some("text".to_owned()),
         "all" => Some("all".to_owned()),
-        _ => None,
-    }
-}
-
-fn selection_text_content_visibility_value(
-    runtime: &crate::native_bridge::PageScriptHost,
-    handle: DomHandle,
-) -> Option<String> {
-    let value =
-        inline_css_property_value(runtime, handle, "content-visibility").unwrap_or_else(|| {
-            style_property_value(runtime, handle, StyleMode::Computed, "content-visibility")
-        });
-    match value.trim().to_ascii_lowercase().as_str() {
-        "hidden" => Some("hidden".to_owned()),
         _ => None,
     }
 }
