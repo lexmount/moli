@@ -9154,6 +9154,7 @@ navigation-api/navigate-event/cross-window/submit-samedocument-sameorigin.html
 navigation-api/navigate-event/defaultPrevented-navigation-preempted.html
 navigation-api/navigate-event/defaultPrevented-window-stop-after-dispatch.html
 navigation-api/navigate-event/defer/tentative/defer-after-dispatch.html
+navigation-api/navigate-event/defer/tentative/defer-back.html
 navigation-api/navigate-event/defer/tentative/defer-cross-origin.html
 navigation-api/navigate-event/defer/tentative/defer-restore-callback-abort.html
 navigation-api/navigate-event/defer/tentative/defer-same-document.html
@@ -9167,6 +9168,7 @@ navigation-api/navigate-event/intercept-after-dispatch.html
 navigation-api/navigate-event/intercept-and-navigate.html
 navigation-api/navigate-event/intercept-canceled-event.html
 navigation-api/navigate-event/intercept-cross-document-same-origin.html
+navigation-api/navigate-event/intercept-detach-multiple.html
 navigation-api/navigate-event/intercept-detach.html
 navigation-api/navigate-event/intercept-handler-null-or-undefined.html
 navigation-api/navigate-event/intercept-handler-returns-non-promise.html
@@ -9223,6 +9225,7 @@ navigation-api/navigate-event/navigate-window-open-self.html
 navigation-api/navigate-event/navigate-window-open.html
 navigation-api/navigate-event/navigatesuccess-cross-document.html
 navigation-api/navigate-event/navigatesuccess-same-document.html
+navigation-api/navigate-event/navigation-back-cross-document-preventDefault.html
 navigation-api/navigate-event/navigation-back-same-document-preventDefault.html
 navigation-api/navigate-event/navigation-traverseTo-in-iframe-same-document-preventDefault.html
 navigation-api/navigate-event/navigation-traverseTo-navigates-top-and-same-doc-child-and-cross-doc-child.html
@@ -9394,8 +9397,16 @@ navigation-api/navigation-methods/traverseTo-multiple-steps.html
 navigation-api/navigation-methods/traverseTo-same-document.html
 navigation-api/navigation-methods/traverseTo-with-cross-origin-in-history.html
 navigation-api/ordering-and-transition/anchor-download-aborts-previous-navigation.html
+navigation-api/ordering-and-transition/anchor-download-intercept-reject.html?currententrychange
+navigation-api/ordering-and-transition/anchor-download-intercept-reject.html?no-currententrychange
+navigation-api/ordering-and-transition/anchor-download-intercept.html?currententrychange
+navigation-api/ordering-and-transition/anchor-download-intercept.html?no-currententrychange
 navigation-api/ordering-and-transition/anchor-download.html
 navigation-api/ordering-and-transition/back-cross-document-event-order-with-pagehide.html
+navigation-api/ordering-and-transition/back-same-document-intercept-reject.html?currententrychange
+navigation-api/ordering-and-transition/back-same-document-intercept-reject.html?no-currententrychange
+navigation-api/ordering-and-transition/back-same-document-intercept.html?currententrychange
+navigation-api/ordering-and-transition/back-same-document-intercept.html?no-currententrychange
 navigation-api/ordering-and-transition/back-same-document.html?currententrychange
 navigation-api/ordering-and-transition/back-same-document.html?no-currententrychange
 navigation-api/ordering-and-transition/currententrychange-before-popstate-intercept.html
@@ -9419,6 +9430,8 @@ navigation-api/ordering-and-transition/navigate-double-intercept.html?currentent
 navigation-api/ordering-and-transition/navigate-double-intercept.html?no-currententrychange
 navigation-api/ordering-and-transition/navigate-in-transition-finished.html?currententrychange
 navigation-api/ordering-and-transition/navigate-in-transition-finished.html?no-currententrychange
+navigation-api/ordering-and-transition/navigate-intercept-precommitHandler-redirect.html?currententrychange
+navigation-api/ordering-and-transition/navigate-intercept-precommitHandler-redirect.html?no-currententrychange
 navigation-api/ordering-and-transition/navigate-intercept-precommitHandler.html?currententrychange
 navigation-api/ordering-and-transition/navigate-intercept-precommitHandler.html?no-currententrychange
 navigation-api/ordering-and-transition/navigate-intercept-stop.html?currententrychange
@@ -9454,6 +9467,7 @@ navigation-api/precommit-handler/multiple-intercept.html
 navigation-api/precommit-handler/precommitHandler-addHandler-throws.html
 navigation-api/precommit-handler/precommitHandler-addHandler.html
 navigation-api/precommit-handler/precommitHandler-new-navigation-before-commit.html
+navigation-api/precommit-handler/precommitHandler-push.html
 navigation-api/precommit-handler/precommitHandler-redirect-options.html
 navigation-api/precommit-handler/precommitHandler-redirect-push-changed-to-replace.html
 navigation-api/precommit-handler/precommitHandler-redirect-push.html
@@ -9461,6 +9475,7 @@ navigation-api/precommit-handler/precommitHandler-redirect-replace-changed-to-pu
 navigation-api/precommit-handler/precommitHandler-redirect-replace.html
 navigation-api/precommit-handler/precommitHandler-redirect-throws.html
 navigation-api/precommit-handler/precommitHandler-reload.html
+navigation-api/precommit-handler/precommitHandler-replace.html
 navigation-api/precommit-handler/precommitHandler-traversal-commit-new-navigation-before-commit.html
 navigation-api/precommit-handler/precommitHandler-traversal-window-stop-before-commit.html
 navigation-api/precommit-handler/precommitHandler-traverse.html
