@@ -1360,7 +1360,8 @@ fn data_transfer_types_snapshot_tracks_file_and_failed_item_mutations() {
     duplicateError = error.name;
   }
   const afterDuplicate = transfer.types;
-  const invalidAdd = transfer.items.add({});
+  let invalidAdd;
+  try { transfer.items.add({}); } catch (error) { invalidAdd = error; }
   const afterInvalidAdd = transfer.types;
   transfer.items.remove(99);
   const afterInvalidRemoval = transfer.types;
@@ -1399,7 +1400,7 @@ fn data_transfer_types_snapshot_tracks_file_and_failed_item_mutations() {
       afterFirstRemoval,
       afterLastFileRemoval
     ].every(Object.isFrozen),
-    failures: [duplicateError, invalidAdd === null],
+    failures: [duplicateError, invalidAdd instanceof TypeError],
     liveFiles: [transfer.files === files, files.length]
   });
 })()
@@ -1515,4 +1516,31 @@ fn file_list_uses_illegal_constructor_and_native_file_sources() {
         )
         .unwrap();
     assert_eq!(result, "[true,0,true,1,true,true]");
+}
+
+#[test]
+fn data_transfer_add_uses_arity_and_converts_string_arguments_left_to_right() {
+    let mut vm = new_storage_html_test_vm("https://drag-item-overloads.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const dt = new DataTransfer();
+            const list = dt.items;
+            for (const args of [[], [{}], ['one'], [null]]) {
+              try { list.add(...args); return 'invalid file'; }
+              catch (e) { if (!(e instanceof TypeError)) return e.name; }
+            }
+            const seen = [];
+            const marker = new Error();
+            const type = {toString() { seen.push('type'); return 'text/plain'; }};
+            try { list.add({toString() { throw marker; }}, type); return 'abrupt'; }
+            catch (e) { if (e !== marker || seen.length || list.length) return 'order'; }
+            const added = list.add({toString() { seen.push('data'); return 'value'; }}, type);
+            if (seen.join() !== 'data,type' || added.kind !== 'string' || dt.getData('text') !== 'value') return 'string';
+            if (list.add('x', undefined).type !== 'undefined') return 'undefined';
+            const f = new File(['a'], 'a.txt');
+            if (list.add(f).getAsFile() !== f) return 'file';
+            return list.add.length === 1 && dt.clearData.length === 0 ? 'ok' : 'length';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
 }

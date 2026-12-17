@@ -174,11 +174,18 @@ struct DataTransferClearDataArgs {
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DataTransferItemList.add")]
-struct DataTransferItemListAddArgs<'s> {
-    #[webidl(index = 0, converter = "raw")]
-    data: Option<v8::Local<'s, v8::Value>>,
-    #[webidl(index = 1)]
-    item_type: Option<String>,
+struct DataTransferItemListAddFileArgs<'s> {
+    #[webidl(required, interface = web_api_interfaces::File)]
+    file: v8::Local<'s, v8::Object>,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "DataTransferItemList.add")]
+struct DataTransferItemListAddStringArgs {
+    #[webidl(required)]
+    data: String,
+    #[webidl(required)]
+    item_type: String,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -1168,28 +1175,14 @@ pub(crate) fn data_transfer_item_list_add_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(parsed) = webidl::parse_args::<DataTransferItemListAddArgs<'s>>(scope, &args) else {
-        return;
-    };
-    let Some(data) = parsed.data else {
-        rv.set(v8::null(scope).into());
-        return;
-    };
     let store = DataTransferItemStore::new(args.this());
-
-    let item = if let Some(item_type) = parsed.item_type {
-        let mime_type = normalize_drag_data_type(&item_type);
-        let data = match webidl::convert::<webidl::DomString>(
-            scope,
-            data,
-            webidl::Context::argument("DataTransferItemList.add", 1),
-        ) {
-            Ok(value) => value.0,
-            Err(error) => {
-                webidl::throw_error(scope, &error);
-                return;
-            }
+    let item = if args.length() >= 2 {
+        let Some(parsed) = webidl::parse_args::<DataTransferItemListAddStringArgs>(scope, &args)
+        else {
+            return;
         };
+        let mime_type = normalize_drag_data_type(&parsed.item_type);
+        let data = parsed.data;
         if !item_list_owner(scope, args.this())
             .is_some_and(|owner| data_transfer_mode(scope, owner).can_write_data())
         {
@@ -1207,16 +1200,17 @@ pub(crate) fn data_transfer_item_list_add_callback<'s>(
         }
         build_data_transfer_item_for_string(scope, &mime_type, &data)
     } else {
+        let Some(parsed) = webidl::parse_args::<DataTransferItemListAddFileArgs>(scope, &args)
+        else {
+            return;
+        };
         if !item_list_owner(scope, args.this())
             .is_some_and(|owner| data_transfer_mode(scope, owner).can_write_data())
         {
             rv.set(v8::null(scope).into());
             return;
         }
-        v8::Local::<v8::Object>::try_from(data)
-            .ok()
-            .filter(|file| selected_file_from_object(scope, *file).is_some())
-            .and_then(|file| build_data_transfer_item_for_file(scope, file))
+        build_data_transfer_item_for_file(scope, parsed.file)
     };
 
     let Some(item) = item else {

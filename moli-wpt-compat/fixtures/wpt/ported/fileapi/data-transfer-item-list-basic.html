@@ -168,8 +168,13 @@ test(function () {
     },
   };
 
-  assert_equals(transfer.items.add(), null, "missing data stays a null add result");
-  assert_equals(transfer.items.add(null), null, "null without type is not a File");
+  assert_throws_name("TypeError", function () {
+    transfer.items.add();
+  }, "add requires at least one argument");
+  assert_throws_name("TypeError", function () {
+    transfer.items.add(null);
+  }, "null without a type is not a File");
+  assert_equals(transfer.items.length, 0, "failed conversions leave the list empty");
   assert_throws_name("TypeError", function () {
     transfer.items.add("alpha", Symbol("text/plain"));
   }, "string item type rejects Symbol");
