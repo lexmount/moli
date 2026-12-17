@@ -90,6 +90,42 @@ fn canvas_native_dimensions_reflection() {
 }
 
 #[test]
+fn canvas_radial_gradient_checks_arity_before_converting_and_radii_after_converting() {
+    let mut vm = new_storage_html_test_vm("https://radial-gradient-conversion.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const ctx = document.createElement('canvas').getContext('2d');
+            const order = [];
+            const marker = {};
+            const arg = (id, value) => ({valueOf() {
+                order.push(id);
+                if (value === marker) throw marker;
+                return value;
+            }});
+            try {
+                ctx.createRadialGradient(arg(0, marker), 0, 0, 0, 0);
+                return 'accepted too few arguments';
+            } catch (error) {
+                if (!(error instanceof TypeError) || order.length) return 'premature conversion';
+            }
+            try {
+                ctx.createRadialGradient(arg(0, 0), arg(1, 0), arg(2, -1), arg(3, 0), arg(4, 0), arg(5, marker));
+                return 'ignored exception';
+            } catch (error) {
+                if (error !== marker || order.join() !== '0,1,2,3,4,5') return 'conversion order';
+            }
+            try {
+                ctx.createRadialGradient(0, 0, -1, 0, 0, 1);
+                return 'accepted negative radius';
+            } catch (error) {
+                return error.name === 'IndexSizeError' ? 'ok' : error.name;
+            }
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_gradient_factories_use_the_context_realm_after_adoption() {
     let mut vm = new_storage_html_test_vm("https://canvas-gradient-realm.test/");
     let result = vm

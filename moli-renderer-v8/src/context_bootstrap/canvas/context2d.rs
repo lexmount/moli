@@ -2153,6 +2153,23 @@ pub(crate) fn canvas_context_create_linear_gradient_callback<'s>(
     rv.set(gradient.into());
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasRenderingContext2D.createRadialGradient")]
+struct CanvasContextRadialGradientArgs {
+    #[webidl(required, converter = "double")]
+    _x0: f64,
+    #[webidl(required, converter = "double")]
+    _y0: f64,
+    #[webidl(required, converter = "double")]
+    r0: f64,
+    #[webidl(required, converter = "double")]
+    _x1: f64,
+    #[webidl(required, converter = "double")]
+    _y1: f64,
+    #[webidl(required, converter = "double")]
+    r1: f64,
+}
+
 /// `createRadialGradient(double x0, double y0, double r0, double x1, double y1, double r1)`.
 ///
 /// The arguments are restricted `double`s, so WebIDL rejects non-finite values
@@ -2165,23 +2182,10 @@ pub(crate) fn canvas_context_create_radial_gradient_callback<'s>(
     if !require_canvas_context_receiver(scope, args.this(), "createRadialGradient") {
         return;
     }
-    let prefix = "CanvasRenderingContext2D.createRadialGradient";
-    let mut values = [0.0; 6];
-    for (index, value) in values.iter_mut().enumerate() {
-        match webidl::argument::<webidl::Double>(
-            scope,
-            &args,
-            index as i32,
-            webidl::Context::argument(prefix, index + 1),
-        ) {
-            Ok(argument) => *value = f64::from(argument),
-            Err(error) => {
-                webidl::throw_error(scope, &error);
-                return;
-            }
-        }
-    }
-    let [_, _, r0, _, _, r1] = values;
+    let Some(CanvasContextRadialGradientArgs { r0, r1, .. }) = webidl::parse_args(scope, &args)
+    else {
+        return;
+    };
     if r0 < 0.0 || r1 < 0.0 {
         webidl::throw_dom_exception(
             scope,
