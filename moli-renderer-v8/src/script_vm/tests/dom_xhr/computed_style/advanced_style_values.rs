@@ -1828,3 +1828,37 @@ fn inherited_oblique_angles_recompute_without_rewriting_the_rule() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn relative_colors_preserve_none_when_origin_and_inheritance_change() {
+    let mut vm = new_storage_html_test_vm("https://relative-color-missing-channels.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const style = document.head.appendChild(document.createElement('style'));
+            style.textContent = '.sample { color: rgb(from var(--base) none g b / 50%) }';
+            const parent = document.body.appendChild(document.createElement('div'));
+            const sample = parent.appendChild(document.createElement('span'));
+            sample.className = 'sample';
+            const rule = style.sheet.cssRules[0].style;
+            const live = getComputedStyle(sample);
+            const expected = 'rgb(from var(--base) none g b / 50%)';
+            parent.style.setProperty('--base','lime');
+            if (live.color !== 'color(srgb none 1 0 / 0.5)') return 'green ' + live.color;
+            parent.style.setProperty('--base','blue');
+            if (live.color !== 'color(srgb none 0 1 / 0.5)') return 'blue ' + live.color;
+            if (rule.color !== expected) return 'specified ' + rule.color;
+            rule.color = 'rgb(from currentcolor 0 g b / 50%)';
+            parent.style.color = 'aqua';
+            if (live.color !== 'color(srgb 0 1 1 / 0.5)') return 'zero ' + live.color;
+            rule.color = 'rgb(from currentcolor b g r / 50%)';
+            parent.style.color = 'red';
+            if (live.color !== 'color(srgb 0 0 1 / 0.5)') return 'inherited ' + live.color;
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
