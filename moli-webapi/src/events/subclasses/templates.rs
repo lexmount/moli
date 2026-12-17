@@ -53,6 +53,22 @@ struct BeforeUnloadEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::PopStateEvent, enumerable)]
+struct PopStateEventTemplateDeclaration {
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "state"))]
+    state: (),
+    #[webapi(accessor_property = "hasUAVisualTransition", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "hasUAVisualTransition"))]
+    has_ua_visual_transition: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::PageTransitionEvent, enumerable)]
+struct PageTransitionEventTemplateDeclaration {
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "persisted"))]
+    persisted: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HashChangeEvent, enumerable)]
 struct HashChangeEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property = "oldURL", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "oldURL"))]
@@ -152,6 +168,10 @@ struct ClipboardChangeEventTemplateAccessorsDeclaration {
 
 pub fn template_declaration(interface: &str) -> Option<EventTemplateDeclaration> {
     Some(match interface {
+        "PopStateEvent" => EventTemplateDeclaration::new::<PopStateEventTemplateDeclaration>(),
+        "PageTransitionEvent" => {
+            EventTemplateDeclaration::new::<PageTransitionEventTemplateDeclaration>()
+        }
         "PageRevealEvent" => EventTemplateDeclaration::new::<PageRevealEventTemplateDeclaration>(),
         "PageSwapEvent" => EventTemplateDeclaration::new::<PageSwapEventTemplateDeclaration>(),
         "MessageEvent" => EventTemplateDeclaration::new::<MessageEventTemplateMethodsDeclaration>(),
