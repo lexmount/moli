@@ -28,6 +28,53 @@ fn dynamic_import_invalid_attribute_key_rejects_with_type_error() {
         r#"{"name":"TypeError","type":true,"message":"Invalid attribute key \"foo\"."}"#
     );
 }
+
+#[tokio::test]
+async fn dynamic_import_validation_rejects_before_the_next_task_in_each_window() {
+    let mut vm = new_storage_test_vm("https://dynamic-import-attributes.test/page.html");
+    vm.eval(
+        r#"
+        const child = document.createElement('iframe');
+        child.srcdoc = '<body>ready';
+        (document.body || document.documentElement || document).appendChild(child);
+        "#,
+    )
+    .unwrap();
+    run_child_navigation_commit_and_host_load_for_test(&mut vm, "dynamic import child").await;
+    vm.exec(
+        r#"
+        function probe() {
+          const results = [];
+          let synchronous = true;
+          for (const request of [
+            import("https://dynamic-import-attributes.test/dep.js", { with: { type: "unsupported" } }),
+            import("unmapped")
+          ]) {
+            request.catch(error => results.push(
+              !synchronous && error instanceof TypeError && /module (type|specifier)/.test(error.message)
+            ));
+          }
+          synchronous = false;
+          return results;
+        }
+        globalThis.results = [probe(), child.contentWindow.eval('(' + probe + ')()')];
+        "#,
+        None,
+    )
+    .unwrap();
+    // Only the script's microtask checkpoint has run. Neither Window should
+    // have to run a fetch or graph task to reject either import.
+    assert_eq!(
+        vm.eval("JSON.stringify(results)").unwrap(),
+        "[[true,true],[true,true]]"
+    );
+    assert!(
+        vm.document_runtime
+            .take_next_native_dynamic_module_import()
+            .is_none()
+    );
+}
+
 #[test]
 fn string_timer_dynamic_import_keeps_captured_incumbent_script_base_url() {
     let mut vm = new_storage_test_vm("https://dynamic-import-timer.test/page/index.html");

@@ -50,6 +50,16 @@ impl ModuleAttributesKey {
             .find_map(|(key, value)| (key == "type").then_some(value.as_str()))
     }
 
+    pub(crate) fn explicit_document_module_kind(&self) -> Result<Option<ModuleKind>, String> {
+        match self.module_type() {
+            None => Ok(None),
+            Some("json") => Ok(Some(ModuleKind::Json)),
+            Some("css") => Ok(Some(ModuleKind::Css)),
+            Some("text") => Ok(Some(ModuleKind::Text)),
+            Some(other) => Err(format!("module type `{other}` is not a valid module type")),
+        }
+    }
+
     pub(crate) fn invalid_import_attribute_key(&self) -> Option<&str> {
         self.attributes
             .iter()
@@ -107,15 +117,14 @@ impl ModuleMapKey {
         if let Some(invalid_key) = attributes.invalid_import_attribute_key() {
             return Err(format!("Invalid attribute key \"{invalid_key}\"."));
         }
-        let Some(module_type) = attributes.module_type() else {
+        let Some(kind) = attributes.explicit_document_module_kind()? else {
             return Ok(Self::from_script_url(url.clone()));
         };
-        match module_type {
-            "json" => Ok(Self::json_with_attributes(url.clone(), attributes.clone())),
-            "css" => Ok(Self::css_with_attributes(url.clone(), attributes.clone())),
-            "text" => Ok(Self::text_with_attributes(url.clone(), attributes.clone())),
-            other => Err(format!("module type `{other}` is not a valid module type")),
-        }
+        Ok(Self {
+            url: url.clone(),
+            kind,
+            attributes: attributes.clone(),
+        })
     }
 
     pub(crate) fn from_script_url(url: Url) -> Self {

@@ -134,17 +134,28 @@ fn queue_native_dynamic_import<'s>(
         );
         return;
     };
-    let resolved_url = if child_handle.is_none() {
-        match host.resolve_module_specifier_with_base(specifier, &base_url) {
-            Ok(url) => Some(url),
-            Err(error) => {
-                reject_dynamic_import(scope, resolver, &error);
-                return;
-            }
-        }
-    } else {
-        None
+    // Finish resolution and module type validation in the importing realm.
+    // Deferring either error to the graph task drains the microtask queue
+    // before the rejection can be observed.
+    let resolved = match crate::native_bridge::WindowEnvironmentSettings::for_current_realm(scope) {
+        Some(settings) => settings.resolve_module_specifier(host, specifier, &base_url),
+        None => host.resolve_module_specifier_with_base(specifier, &base_url),
     };
+    let resolved_url = match resolved {
+        Ok(url) => url,
+        Err(error) => {
+            reject_dynamic_import(scope, resolver, &error);
+            return;
+        }
+    };
+    if let Err(message) = attributes.explicit_document_module_kind() {
+        reject_dynamic_import(
+            scope,
+            resolver,
+            &format!("{message} for module `{resolved_url}`"),
+        );
+        return;
+    }
     let mut request = PendingDynamicModuleImport::new(
         v8::Global::new(scope, scope.get_current_context()),
         v8::Global::new(scope, resolver),
@@ -154,6 +165,7 @@ fn queue_native_dynamic_import<'s>(
         attributes,
         phase,
     )
+    .with_resolved_url(resolved_url)
     .with_csp_source_location(
         crate::content_security_policy::ContentSecurityPolicySourceLocation::capture(scope),
     )
@@ -164,9 +176,6 @@ fn queue_native_dynamic_import<'s>(
     );
     if let Some((base_url, fetch_metadata)) = referrer_script {
         request = request.with_referrer_script(base_url, fetch_metadata);
-    }
-    if let Some(resolved_url) = resolved_url {
-        request = request.with_resolved_url(resolved_url);
     }
     host.queue_native_dynamic_module_import(request);
 }
