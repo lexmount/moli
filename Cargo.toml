@@ -137,7 +137,9 @@ xml5ever = { git = "https://github.com/lexmount/html5ever", rev = "4574311c63e79
 # Share the SIMD runtime with moli-renderer-v8's XML escaper.
 v_htmlescape = { git = "https://github.com/lexmount/v_escape", rev = "d30e780f4d498ffae80e836bc046501f6dfde47a" }
 curl = { git = "https://github.com/lexmount/curl-rust", rev = "9001bf8ca19e78e7169af36d15a67d6321b40c57" }
-curl-sys = { git = "https://github.com/lexmount/curl-rust", rev = "9001bf8ca19e78e7169af36d15a67d6321b40c57" }
+# Vendored lexmount curl-sys at the same rev, plus the opt-in Chrome HTTP/2
+# profile patch (vendor/curl-sys-0.4.91/moli_http2_profile.c).
+curl-sys = { path = "vendor/curl-sys-0.4.91" }
 cookie = { git = "https://github.com/ldm0/cookie-rs", branch = "priority" }
 v8 = { path = "vendor/v8-152.2.0" }
 deno_v8 = { path = "vendor/deno_v8-0.3.0" }
@@ -150,6 +152,10 @@ stylo_static_prefs = { git = "https://github.com/lexmount/stylo", rev = "a19dd49
 stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "a19dd49608b5f26853f056a7b45e961c46be774b" }
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
 taffy = { git = "https://github.com/lexmount/taffy", rev = "ef92525cc3f656dc5deb88f8d112a6d62b52f0b2" }
+
+[patch."https://github.com/lexmount/curl-rust"]
+# The curl crate above depends on curl-sys from its own git source.
+curl-sys = { path = "vendor/curl-sys-0.4.91" }
 
 [patch."https://github.com/DioxusLabs/taffy"]
 taffy = { git = "https://github.com/lexmount/taffy", rev = "ef92525cc3f656dc5deb88f8d112a6d62b52f0b2" }

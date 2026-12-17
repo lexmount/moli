@@ -45,6 +45,9 @@ hard-coding a `/devtools/...` path.
 - Add `--profile-dir` for persistent storage and cookies.
 - Add `--cookie` to import cookies.
 - Configure proxy and connection controls on `moli serve`.
+- `--net-profile chrome` on `moli serve` gives a Chrome-like TLS and HTTP/2
+  fingerprint (opt-in; not a guarantee against bot detection; see
+  `moli-webfetch/references/fetch-recipes.md`).
 - Add `--block-private-networks` or `--block-cidrs` for untrusted navigation.
 - Keep loopback binding unless remote clients genuinely require exposure.
 

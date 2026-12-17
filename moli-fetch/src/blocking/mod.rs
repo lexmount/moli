@@ -13,7 +13,10 @@ use moli_cookie_jar::{
     NetworkCookieRequestContext, SharedBrowserCookieStore, StoredCookieQueryReport,
     StoredCookieSetReport, same_site_urls,
 };
-use moli_curl::ProxyScheme;
+use moli_curl::{
+    NetProfile, ProxyScheme,
+    net_profile::chrome::{self, ChromeRequestKind},
+};
 use moli_url::{is_potentially_trustworthy_url, same_origin};
 use tracing::debug;
 use url::Url;
@@ -278,7 +281,7 @@ fn outgoing_request_header_bytes_for_url(
         let value = if header_present(&outgoing, "range") {
             "identity".to_owned()
         } else {
-            crate::content_coding::default_accept_encoding()
+            crate::content_coding::accept_encoding_for(config.net_profile())
         };
         outgoing.push(("Accept-Encoding".to_owned(), value.into_bytes()));
     }
@@ -601,9 +604,15 @@ pub(crate) fn configure_easy<H: Handler>(
             request_url,
             request.allows_credentials_for_url(request_url),
         )?;
+    } else {
+        config.tls_config().configure_cleartext(easy)?;
     }
-    easy.useragent(request.browser_identity(config).user_agent())
-        .context("failed to set curl user-agent")?;
+    // The Chrome profile sends User-Agent through the ordered header list;
+    // libcurl would otherwise put its own User-Agent line first.
+    if config.net_profile() == NetProfile::Default {
+        easy.useragent(request.browser_identity(config).user_agent())
+            .context("failed to set curl user-agent")?;
+    }
     easy.url(request_url.as_str())
         .with_context(|| anyhow!("failed to set curl request url to {}", request_url))?;
 
@@ -660,6 +669,9 @@ pub(crate) fn configure_easy<H: Handler>(
         && !header_present(&outgoing_headers, "proxy-authorization")
     {
         outgoing_headers.push(("Proxy-Authorization".to_owned(), authorization.into_bytes()));
+    }
+    if config.net_profile() == NetProfile::Chrome {
+        apply_chrome_request_headers(&mut outgoing_headers, config, request, request_url);
     }
     if let Some(web_bot_auth) = config.web_bot_auth() {
         let mut signed_headers = outgoing_headers.to_byte_strings();
@@ -744,6 +756,95 @@ pub(crate) fn request_sends_body(request: &Request) -> bool {
     }
 }
 
+/// Chrome network profile: the headers libcurl would add itself, Chrome's
+/// `priority`, then Chrome's order. Web Bot Auth signs afterwards, and its
+/// headers follow Chrome's.
+fn apply_chrome_request_headers(
+    outgoing: &mut crate::RequestHeaders,
+    config: &FetchConfig,
+    request: &Request,
+    request_url: &Url,
+) {
+    append_encoded_header_if_missing(
+        outgoing,
+        "User-Agent",
+        request.browser_identity(config).user_agent().to_owned(),
+    );
+    append_encoded_header_if_missing(outgoing, "Connection", chrome::CONNECTION.to_owned());
+    let metadata = request.browser_request_metadata();
+    let destination = metadata.map_or("", |metadata| metadata.fetch_destination());
+    let kind = chrome_request_kind(request, outgoing, metadata);
+    match kind {
+        // Chrome sends no client hints on a CORS preflight, and no
+        // Sec-Fetch-Storage-Access: a preflight never carries credentials.
+        ChromeRequestKind::Preflight => outgoing.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("sec-fetch-storage-access")
+                && !chrome::CLIENT_HINTS
+                    .iter()
+                    .any(|hint| hint.eq_ignore_ascii_case(name))
+        }),
+        // Chrome revalidates form submissions, also across their redirects.
+        ChromeRequestKind::Navigation | ChromeRequestKind::NavigationRedirect
+            if is_post_navigation(request) =>
+        {
+            append_encoded_header_if_missing(
+                outgoing,
+                "Cache-Control",
+                chrome::POST_NAVIGATION_CACHE_CONTROL.to_owned(),
+            );
+        }
+        _ => {}
+    }
+    if destination == "style" {
+        for (name, value) in outgoing.iter_mut() {
+            if name.eq_ignore_ascii_case("accept") && value.as_slice() == b"*/*" {
+                *value = chrome::STYLE_ACCEPT.as_bytes().to_vec();
+            }
+        }
+    }
+    // Chrome sends `priority` only over HTTP/2. The protocol is negotiated
+    // later, so add it to every https request; the bundled libcurl drops it
+    // when the connection turns out to be HTTP/1.x.
+    if request_url.scheme() == "https" {
+        append_encoded_header_if_missing(
+            outgoing,
+            "priority",
+            chrome::priority(kind, destination).to_owned(),
+        );
+    }
+    chrome::order_request_headers(kind, outgoing);
+}
+
+/// Chrome's header layout for this request (see `net_profile::chrome`).
+fn chrome_request_kind(
+    request: &Request,
+    outgoing: &crate::RequestHeaders,
+    metadata: Option<crate::BrowserRequestMetadata>,
+) -> ChromeRequestKind {
+    if request.is_navigation_request() {
+        return if request.redirect_chain().is_empty() {
+            ChromeRequestKind::Navigation
+        } else {
+            ChromeRequestKind::NavigationRedirect
+        };
+    }
+    if request.method.eq_ignore_ascii_case("OPTIONS")
+        && header_present(outgoing, "access-control-request-method")
+    {
+        return ChromeRequestKind::Preflight;
+    }
+    match metadata {
+        Some(crate::BrowserRequestMetadata::Font) => ChromeRequestKind::Font,
+        Some(crate::BrowserRequestMetadata::EventSource) => ChromeRequestKind::EventSource,
+        _ => ChromeRequestKind::Subresource,
+    }
+}
+
+/// A form POST navigation, or a redirect hop that started as one.
+fn is_post_navigation(request: &Request) -> bool {
+    request.method.eq_ignore_ascii_case("POST") || request.redirected_from_post()
+}
+
 fn append_curl_request_header(headers: &mut List, name: &str, value: &[u8]) -> Result<()> {
     let mut line = name.as_bytes().to_vec();
     if value.is_empty() {
@@ -783,14 +884,33 @@ fn configure_proxy_headers<H: Handler>(
         .proxy_bearer_token()
         .map(|token| format!("Bearer {token}"))
         .or(explicit_proxy_header_auth);
+    let chrome = config.net_profile() == NetProfile::Chrome;
+    if authorization.is_none() && !chrome {
+        return Ok(());
+    }
+    let mut headers = List::new();
+    if chrome {
+        // Chrome's CONNECT: Host, Proxy-Connection, User-Agent, then proxy
+        // credentials. Supplying the first two stops libcurl from adding its
+        // own `Proxy-Connection: Keep-Alive`; the profile sets no
+        // CURLOPT_USERAGENT, so the CONNECT would otherwise lack User-Agent.
+        headers
+            .append(&format!("Proxy-Connection: {}", chrome::CONNECTION))
+            .context("failed to build proxy connection header")?;
+        headers
+            .append(&format!(
+                "User-Agent: {}",
+                request.browser_identity(config).user_agent()
+            ))
+            .context("failed to build proxy user-agent header")?;
+    }
     if let Some(authorization) = authorization {
-        let mut headers = List::new();
         headers
             .append(&format!("Proxy-Authorization: {authorization}"))
             .context("failed to build proxy authorization header")?;
-        easy.proxy_headers(headers)
-            .context("failed to configure HTTP proxy headers")?;
     }
+    easy.proxy_headers(headers)
+        .context("failed to configure HTTP proxy headers")?;
     Ok(())
 }
 

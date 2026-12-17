@@ -6,7 +6,7 @@ use std::{
 
 use cidr::AnyIpCidr;
 use moli_browser_profile::{BrowserIdentityProfile, DEFAULT_ACCEPT_LANGUAGE};
-use moli_curl::{CurlTlsConfig, DnsOverHttps, HostResolveConfig, NetworkAddressPolicy};
+use moli_curl::{CurlTlsConfig, DnsOverHttps, HostResolveConfig, NetProfile, NetworkAddressPolicy};
 use moli_http_cache::HttpCacheStore;
 use moli_url_policy::LocalFilePolicy;
 
@@ -319,6 +319,16 @@ impl FetchConfig {
         let mut probe_config = self.clone();
         probe_config.tls.certificate_exceptions = None;
         crate::tls_exceptions::approve(&probe_config, store, url)
+    }
+
+    /// Select the wire fingerprint (TLS ClientHello, HTTP/2 framing, request
+    /// header order) of every transport built from this configuration.
+    pub fn set_net_profile(&mut self, profile: NetProfile) {
+        self.tls.net_profile = profile;
+    }
+
+    pub fn net_profile(&self) -> NetProfile {
+        self.tls.net_profile
     }
 
     /// Configure TLS trust and mutual-TLS credentials for this fetch runtime,

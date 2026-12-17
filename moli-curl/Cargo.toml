@@ -14,6 +14,8 @@ harness = false
 [dependencies]
 base64 = "0.22"
 anyhow = "1.0.100"
+aws-lc-sys = { version = "0.46", features = ["ssl"] }
+brotlic-sys = "0.2"
 cidr = "0.3.2"
 crossbeam-channel = "0.5.15"
 curl = { version = "0.4.51", default-features = false, features = ["apple-sectrust", "brotli", "browser-response-headers", "http2", "poll_7_68_0", "ssl", "static-curl", "websocket"] }

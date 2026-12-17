@@ -1835,7 +1835,6 @@ dependencies = [
 [[package]]
 name = "curl-sys"
 version = "0.4.91+curl-8.23.0"
-source = "git+https://github.com/lexmount/curl-rust?rev=9001bf8ca19e78e7169af36d15a67d6321b40c57#9001bf8ca19e78e7169af36d15a67d6321b40c57"
 dependencies = [
  "brotlic-sys",
  "cc",
@@ -5161,7 +5160,9 @@ name = "moli-curl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-sys",
  "base64 0.22.1",
+ "brotlic-sys",
  "cidr",
  "crossbeam-channel",
  "curl",
@@ -5250,6 +5251,7 @@ name = "moli-fetch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "brotlic-sys",
  "bytes",
  "cidr",
  "crossbeam-channel",
@@ -5258,6 +5260,7 @@ dependencies = [
  "foreign-types 0.3.2",
  "h2",
  "http",
+ "libnghttp2-sys",
  "moli-browser-profile",
  "moli-cookie-jar",
  "moli-curl",
@@ -5278,6 +5281,7 @@ dependencies = [
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "rcgen",
  "serde",
+ "sha2 0.10.9",
  "strum 0.28.0",
  "thiserror 2.0.18",
  "tokio",

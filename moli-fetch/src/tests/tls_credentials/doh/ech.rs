@@ -13,6 +13,7 @@ use openssl::{
 use openssl_sys as ffi;
 
 use super::*;
+use crate::NetProfile;
 
 const ORIGIN: &[u8] = b"\x03ech\x07invalid\0";
 
@@ -149,8 +150,17 @@ async fn assert_no_client_hello(
     credentials: &TlsCredentials,
     reply: Replies,
 ) -> Result<anyhow::Error> {
+    assert_no_client_hello_with(credentials, reply, NetProfile::Default).await
+}
+
+async fn assert_no_client_hello_with(
+    credentials: &TlsCredentials,
+    reply: Replies,
+    profile: NetProfile,
+) -> Result<anyhow::Error> {
     let resolver = Resolver::with_replies(credentials, reply).await?;
     let mut config = credentials.fetch_config();
+    config.set_net_profile(profile);
     resolver.configure(&mut config, Some(EchMode::Required))?;
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -275,6 +285,15 @@ async fn hard_ech_preserves_default_protocols_with_advertised_alpn() -> Result<(
 }
 
 async fn verify_handshake(mode: EchMode, alpn: &[&str], supported: bool) -> Result<()> {
+    verify_handshake_with(mode, alpn, supported, NetProfile::Default).await
+}
+
+async fn verify_handshake_with(
+    mode: EchMode,
+    alpn: &[&str],
+    supported: bool,
+    profile: NetProfile,
+) -> Result<()> {
     let credentials = TlsCredentials::new()?;
     let (context, mut ech_config) = server(&credentials)?;
     if !supported {
@@ -282,6 +301,7 @@ async fn verify_handshake(mode: EchMode, alpn: &[&str], supported: bool) -> Resu
     }
     let resolver = Resolver::with_replies(&credentials, record(&ech_config, alpn)).await?;
     let mut config = credentials.fetch_config();
+    config.set_net_profile(profile);
     resolver.configure(&mut config, Some(mode))?;
     let client = FetchClient::new(&config, new_shared_browser_cookie_store());
     fetch_from_tls(&client, "ech.invalid", context, supported).await?;
@@ -332,6 +352,40 @@ async fn https_alias_keys_are_used_only_by_the_addressed_service() -> Result<()>
     );
     fetch_from_tls(&client, "edge.invalid", edge, true).await?;
     assert!(client.shutdown().is_clean());
+    Ok(())
+}
+
+// `--net-profile chrome` turns on ECH GREASE at SSL_CB_HANDSHAKE_START. AWS-LC
+// selects a real ECH config after that callback and sends GREASE only when none
+// was selected (ssl_encrypt_client_hello), so real ECH must win, and hard mode
+// must still refuse to send a GREASE-only ClientHello.
+#[tokio::test]
+async fn chrome_profile_hard_ech_completes_an_accepted_handshake() -> Result<()> {
+    verify_handshake_with(EchMode::Required, &[], true, NetProfile::Chrome).await
+}
+
+#[tokio::test]
+async fn chrome_profile_opportunistic_ech_uses_real_ech_or_falls_back() -> Result<()> {
+    for supported in [true, false] {
+        verify_handshake_with(EchMode::Opportunistic, &[], supported, NetProfile::Chrome)
+            .await
+            .with_context(|| format!("supported={supported}"))?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn chrome_profile_hard_ech_does_not_send_a_grease_client_hello() -> Result<()> {
+    let credentials = TlsCredentials::new()?;
+    let (_, mut unsupported) = server(&credentials)?;
+    unsupported[0] ^= 1;
+    let err =
+        assert_no_client_hello_with(&credentials, record(&unsupported, &[]), NetProfile::Chrome)
+            .await?;
+    assert!(
+        format!("{err:#}").contains("no supported ECH configuration"),
+        "{err:#}"
+    );
     Ok(())
 }
 

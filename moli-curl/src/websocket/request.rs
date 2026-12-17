@@ -82,6 +82,8 @@ pub(super) fn configure(request: &CurlWebSocketRequest) -> Result<Easy2<Handshak
     if url.scheme() == "wss" {
         // The caller selects the client identity carried by this connection request.
         request.tls.configure_for_url(&mut easy, &url, true)?;
+    } else {
+        request.tls.configure_cleartext(&mut easy)?;
     }
     easy.proxy(request.proxy.as_deref().unwrap_or(""))?;
     if request.proxy.as_deref().is_some_and(proxy_uses_https_tls) {
@@ -94,11 +96,23 @@ pub(super) fn configure(request: &CurlWebSocketRequest) -> Result<Easy2<Handshak
     request
         .dns_resolution
         .configure(&mut easy, &request.resolve_entries)?;
-    easy.http_headers(headers(&request.headers)?)
-        .context("failed to attach WebSocket request headers")?;
-    let proxy_headers = headers(&moli_header_field::HeaderFields::from_utf8(
-        request.proxy_headers.clone(),
-    ))?;
+    if request.tls.net_profile == crate::NetProfile::Chrome {
+        let mut fields = request.headers.clone();
+        crate::net_profile::apply_chrome_handshake_headers(&mut fields)?;
+        let mut list = headers(&fields)?;
+        // Chrome sends no Accept on the handshake; drop libcurl's `*/*`.
+        list.append("Accept:")?;
+        easy.http_headers(list)
+            .context("failed to attach WebSocket request headers")?;
+    } else {
+        easy.http_headers(headers(&request.headers)?)
+            .context("failed to attach WebSocket request headers")?;
+    }
+    let mut proxy_fields = request.proxy_headers.clone();
+    if request.tls.net_profile == crate::NetProfile::Chrome {
+        crate::net_profile::chrome_connect_headers(&request.headers, &mut proxy_fields);
+    }
+    let proxy_headers = headers(&moli_header_field::HeaderFields::from_utf8(proxy_fields))?;
     easy.proxy_headers(proxy_headers)
         .context("failed to attach WebSocket proxy headers")?;
     // Capture HeaderOut through our handler; never print debug or credentials.

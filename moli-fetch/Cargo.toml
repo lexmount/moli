@@ -46,9 +46,12 @@ url = "2.5.7"
 wildcard = "0.3.0"
 
 [dev-dependencies]
+brotlic-sys = "0.2"
 h2 = "0.4"
+libnghttp2-sys = "0.1"
 moli-cookie-jar = { path = "../moli-cookie-jar", features = ["test-support"] }
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
+sha2 = "0.10"
 tokio = { version = "1.51.0", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }
 
