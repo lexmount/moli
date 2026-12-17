@@ -135,7 +135,9 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
         world: &LayoutWorld<N>,
         boxes: &[FrozenLayoutBox<N>],
         placement: impl Fn(usize) -> Result<(BoxPlacement, Option<StickyConstraints>), LayoutError>,
-    ) -> Result<Self, LayoutError> {
+        previous: Option<&super::PriorBoxes<'_, N>>,
+        viewport_scroll: LayoutPoint,
+    ) -> Result<(Self, usize), LayoutError> {
         let mut projection = Self {
             publication: None,
             root: world.output_id(world.root),
@@ -145,9 +147,36 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             scroll_sources: Vec::new(),
             local: None,
         };
+        // A non-scrolling, non-sticky survivor outside the numeric change
+        // set has already had its parent and location checked by the box builder.
+        let prefix = previous.map_or(0, |p| p.reused.len());
+        let mut compatible = prefix > 0;
+        if let Some(prior) = previous {
+            projection
+                .placements
+                .extend_from_slice(&prior.scroll.placements[..prefix]);
+        }
         for index in 0..boxes.len() {
+            if let Some(prior) = previous.filter(|_| index < prefix)
+                && prior.reused[index]
+            {
+                compatible &= projection.placements[index]
+                    .parent
+                    .is_none_or(|p| p.index() < prefix);
+                continue;
+            }
             let (base, constraints) = placement(index)?;
-            projection.placements.push(base);
+            if let Some(prior) = previous.filter(|_| index < prefix) {
+                let old = &prior.tree.boxes[index].scroll_extent;
+                let extent = &boxes[index].scroll_extent;
+                compatible &= projection.placements[index] == base
+                    && base.parent.is_none_or(|p| p.index() < prefix)
+                    && old.applied_offset == extent.applied_offset
+                    && old.is_scroll_container == extent.is_scroll_container;
+                projection.placements[index] = base;
+            } else {
+                projection.placements.push(base);
+            }
             if let Some(constraints) = constraints {
                 projection.sticky.insert(index, constraints);
             }
@@ -165,7 +194,33 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
                 .map(|item| item.geometry.layout_origin_in_document)
                 .collect();
         }
-        Ok(projection)
+        // A retained viewport coordinate is valid only when the prefix
+        // is closed over both numeric parents and sticky scroll ancestors.
+        // Local scroll spaces have their own offset state and require a full walk.
+        let reuse = compatible
+            && previous.is_some_and(|prior| {
+                prior.scroll.local.is_none()
+                    && prior.tree.viewport_scroll == viewport_scroll
+                    && projection.sticky == prior.scroll.sticky
+                    && projection
+                        .sticky
+                        .values()
+                        .all(|s| s.scroll_container.index() < prefix)
+                    && !projection.needs_local_spaces()
+            });
+        Ok((projection, if reuse { prefix } else { 0 }))
+    }
+
+    fn needs_local_spaces(&self) -> bool {
+        self.sticky.is_empty() && self.scroll_sources.iter().any(|&(id, _)| id != self.root)
+    }
+
+    pub(super) fn location(&self, index: usize) -> LayoutPoint {
+        self.placements[index].location
+    }
+
+    pub(super) fn has_sticky(&self) -> bool {
+        !self.sticky.is_empty()
     }
 
     pub(super) fn resolve_initial(
@@ -174,14 +229,15 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
         viewport_scroll: LayoutPoint,
         boxes: &[FrozenLayoutBox<N>],
         paint_grid: Option<PaintPixelGrid>,
+        prefix: usize,
     ) -> Result<ResolvedCoordinates, LayoutError> {
-        let mut local = (self.sticky.is_empty()
-            && self.scroll_sources.iter().any(|&(id, _)| id != self.root))
-        .then(|| LocalScrollSpaces::new(self.placements.len()));
+        let mut local = self
+            .needs_local_spaces()
+            .then(|| LocalScrollSpaces::new(self.placements.len()));
         let coordinates = resolve_coordinate_spaces(
             self.root,
             viewport_scroll,
-            self.placements.len(),
+            prefix..self.placements.len(),
             paint_grid,
             |index| Ok(self.placement(index)),
             |id| {
@@ -265,7 +321,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             let coordinates = resolve_coordinate_spaces(
                 self.root,
                 new_viewport_scroll,
-                boxes.len(),
+                0..boxes.len(),
                 None,
                 |index| Ok(self.placement(index)),
                 |id| {
@@ -373,7 +429,7 @@ mod tests {
         resolve_coordinate_spaces(
             id(0),
             LayoutPoint::ZERO,
-            parents.len(),
+            0..parents.len(),
             None,
             |index| {
                 Ok((
