@@ -184,6 +184,12 @@ impl BrowserWindow {
             }
         })
         .detach();
+        host.set_window_appearance(window.appearance());
+        cx.observe_window_appearance(window, |browser, window, cx| {
+            browser.host.set_window_appearance(window.appearance());
+            cx.notify();
+        })
+        .detach();
         let downloads = cx.new(|cx| DownloadsPage::new(host.downloads.clone(), cx));
         cx.spawn_in(window, async move |view, cx| {
             while let Some(event) = host_events.recv().await {

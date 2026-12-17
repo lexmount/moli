@@ -90,6 +90,149 @@ fn endpoint(profile: &tempfile::TempDir) -> Result<(u16, String)> {
     Ok((port.parse()?, format!("ws://127.0.0.1:{port}{path}")))
 }
 
+async fn attach_created_target(
+    host: &BrowserHost,
+    events: &mut mpsc::UnboundedReceiver<BrowserEvent>,
+    expected: &str,
+) -> Result<TabConnection> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = events.recv().await {
+            if let BrowserEvent::OpenTarget(target, window, activate) = event {
+                assert!(activate);
+                assert_eq!(target, expected);
+                return host.attach_target(target, window);
+            }
+        }
+        anyhow::bail!("missing tab")
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn window_color_scheme_reaches_stylo_and_scripts_before_load_and_on_change() -> Result<()> {
+    use gpui::WindowAppearance;
+
+    let profile = tempfile::tempdir()?;
+    let (host, mut events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        Some(60),
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    host.set_window_appearance(WindowAppearance::Dark);
+    let (port, ws) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    let url = r#"data:text/html,<!doctype html><title>Scheme</title>
+        <style>
+          html { background: red }
+          @media (prefers-color-scheme: dark) { html { background: blue } }
+        </style>
+        <body><script>
+          const query = '(prefers-color-scheme: dark)';
+          const dark = matchMedia(query);
+          const frame = document.body.appendChild(document.createElement('iframe'));
+          frame.hidden = true;
+          window.initial = [dark.matches, frame.contentWindow.matchMedia(query).matches,
+              getComputedStyle(document.documentElement).backgroundColor];
+          window.changes = [];
+          dark.onchange = event => changes.push(event.matches);
+        </script>"#;
+    navigate(&tab, url)?;
+    let blue = [255, 0, 0, 255];
+    let red = [0, 0, 255, 255];
+    show_tab(&mut tab, "Scheme", 1, blue).await?;
+    let target = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client =
+        Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+    let dark = json!([true, true, "rgb(0, 0, 255)"]);
+    assert_eq!(client.eval("window.initial").await?, dark);
+
+    host.set_window_appearance(WindowAppearance::VibrantLight);
+    wait_for_color(&tab, red).await?;
+    host.set_window_appearance(WindowAppearance::VibrantDark);
+    wait_for_color(&tab, blue)
+        .await
+        .context("switch back to dark")?;
+    assert_eq!(client.eval("window.changes").await?, json!([false, true]));
+    client.reload_displayed_tab(&tab).await?;
+    assert_eq!(client.eval("window.initial").await?, dark);
+
+    // Explicit emulation takes precedence. Removing just the scheme restores
+    // the window preference while retaining unrelated media features.
+    client
+        .call(
+            "Emulation.setEmulatedMedia",
+            json!({
+                "features": [{"name": "prefers-color-scheme", "value": "light"}]
+            }),
+        )
+        .await?;
+    wait_for_color(&tab, red).await?;
+    client.reload_displayed_tab(&tab).await?;
+    assert_eq!(
+        client.eval("window.initial").await?,
+        json!([false, false, "rgb(255, 0, 0)"])
+    );
+    // CDP can open a tab in a separate browser context in the same window.
+    tab.commands
+        .send(TabCommand::Activity(DocumentActivity::new(false, false)))
+        .map_err(|_| anyhow::anyhow!("hide tab"))?;
+    let mut browser = Client::connect(&ws).await?;
+    let context = browser
+        .call("Target.createBrowserContext", json!({}))
+        .await?;
+    let second = browser
+        .call(
+            "Target.createTarget",
+            json!({"url":url, "browserContextId":context["browserContextId"]}),
+        )
+        .await?;
+    let id = second["targetId"].as_str().context("missing target")?;
+    let mut other = attach_created_target(&host, &mut events, id).await?;
+    show_tab(&mut other, "Scheme", 1, blue).await?;
+    let mut second_client =
+        Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{id}")).await?;
+    assert_eq!(second_client.eval("window.initial").await?, dark);
+    host.set_window_appearance(WindowAppearance::Light);
+    wait_for_color(&other, red).await?;
+    host.set_window_appearance(WindowAppearance::Dark);
+    wait_for_color(&other, blue)
+        .await
+        .context("switch second tab to dark")?;
+    show_tab(&mut tab, "Scheme", 2, red).await?;
+    assert_eq!(
+        client.eval("[dark.matches, window.changes]").await?,
+        json!([false, []])
+    );
+
+    client
+        .call(
+            "Emulation.setEmulatedMedia",
+            json!({
+                "features": [{"name": "prefers-reduced-motion", "value": "reduce"}]
+            }),
+        )
+        .await?;
+    wait_for_color(&tab, blue)
+        .await
+        .context("clear emulated color scheme")?;
+    host.set_window_appearance(WindowAppearance::Light);
+    wait_for_color(&tab, red).await?;
+    assert_eq!(
+        client
+            .eval("matchMedia('(prefers-reduced-motion: reduce)').matches")
+            .await?,
+        json!(true)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn native_touch_points_reach_the_first_script_and_survive_emulation() -> Result<()> {
     let profile = tempfile::tempdir()?;
@@ -643,17 +786,7 @@ async fn browser_discovery_and_target_control_share_the_native_tab_list() -> Res
         .call("Target.createTarget", json!({"url":url}))
         .await?;
     let remote = remote["targetId"].as_str().context("new target")?;
-    let second = tokio::time::timeout(Duration::from_secs(5), async {
-        while let Some(event) = events.recv().await {
-            if let BrowserEvent::OpenTarget(target, window, activate) = event {
-                assert!(activate);
-                assert_eq!(target, remote);
-                return host.attach_target(target, window);
-            }
-        }
-        anyhow::bail!("missing tab")
-    })
-    .await??;
+    let second = attach_created_target(&host, &mut events, remote).await?;
     wait_for_navigation(&second, url, "Remote").await?;
     browser
         .call("Target.activateTarget", json!({"targetId":id}))

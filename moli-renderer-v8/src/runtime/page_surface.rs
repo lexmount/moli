@@ -5079,6 +5079,8 @@ pub enum RendererPageCommand {
     SetScrollbarsHidden(bool),
     SetBypassContentSecurityPolicy(bool),
     SetEmulatedMedia(crate::protocol_types::EmulatedMediaOverrides),
+    #[cfg(feature = "molio")]
+    RefreshViewportColorScheme,
     SetViewportSurface(Option<crate::protocol_types::ViewportSurface>),
     #[cfg(feature = "molio")]
     SubscribeViewportFrames(super::RendererViewportSubscription),

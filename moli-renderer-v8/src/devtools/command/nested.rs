@@ -87,7 +87,8 @@ impl RendererPageCommand {
             | Self::SetViewportSurface(..) => OwnerOnly,
 
             #[cfg(feature = "molio")]
-            Self::SubscribeViewportFrames(..)
+            Self::RefreshViewportColorScheme
+            | Self::SubscribeViewportFrames(..)
             | Self::DispatchViewportPointer(..)
             | Self::CancelViewportPointer { .. }
             | Self::DispatchViewportWheel(..)

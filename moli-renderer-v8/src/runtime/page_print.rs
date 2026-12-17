@@ -30,7 +30,7 @@ pub enum RendererPrintToPdfReply {
 
 impl PageVm {
     pub(super) fn print_style_environment_override(&self) -> Option<StyloStyleEnvironment> {
-        let media = &self.document_settings.emulated_media;
+        let media = self.vm().document_runtime.emulated_media();
         if media.media.is_some() {
             return None;
         }
@@ -77,7 +77,7 @@ impl PageVm {
                 environment_override
                     .unwrap_or_else(|| {
                         StyloStyleEnvironment::from_emulated_media(
-                            &self.document_settings.emulated_media,
+                            self.vm().document_runtime.emulated_media(),
                         )
                     })
                     .with_print_media_size(media_viewport.css_width, media_viewport.css_height),

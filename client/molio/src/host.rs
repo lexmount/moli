@@ -41,6 +41,7 @@ pub use page_export::PageFormat;
 
 pub struct BrowserHost {
     tabs: mpsc::UnboundedSender<OpenTab>,
+    prefers_dark: watch::Sender<bool>,
     frontends: crate::devtools::Frontends,
     follow_display: bool,
     pub downloads: DownloadClient,
@@ -359,7 +360,7 @@ impl BrowserHost {
         native_max_touch_points: u32,
     ) -> Result<(Self, mpsc::UnboundedReceiver<BrowserEvent>)> {
         let (sender, mut requests) = mpsc::unbounded_channel::<OpenTab>();
-        let (startup, started) = std::sync::mpsc::channel::<Result<()>>();
+        let (startup, started) = std::sync::mpsc::channel::<Result<watch::Sender<bool>>>();
         let frontends = crate::devtools::Frontends::default();
         let routes = frontends.router();
         let (events, event_rx) = mpsc::unbounded_channel();
@@ -413,7 +414,8 @@ impl BrowserHost {
                             return;
                         }
                     };
-                    let _ = startup.send(Ok(()));
+                    let context = browser.viewport_context().runtime();
+                    let _ = startup.send(Ok(context.viewport_prefers_dark().clone()));
                     if let Some(quit_on_signal) = quit_on_signal {
                         let control = tools.control();
                         tokio::task::spawn_local(async move {
@@ -504,12 +506,13 @@ impl BrowserHost {
                 });
             })
             .context("start browser host thread")?;
-        started
+        let prefers_dark = started
             .recv()
             .context("browser host stopped during startup")??;
         Ok((
             Self {
                 tabs: sender,
+                prefers_dark,
                 frontends,
                 follow_display: max_fps.is_none(),
                 downloads: client,
@@ -517,6 +520,12 @@ impl BrowserHost {
             },
             event_rx,
         ))
+    }
+
+    pub fn set_window_appearance(&self, appearance: gpui::WindowAppearance) {
+        let dark = crate::palette::is_dark(appearance);
+        self.prefers_dark
+            .send_if_modified(|current| std::mem::replace(current, dark) != dark);
     }
 
     pub fn shutdown(&self) {
@@ -677,6 +686,15 @@ async fn run_tab(
     targets: DesktopTargets,
     native_tabs: Rc<RefCell<HashSet<String>>>,
 ) {
+    let mut prefers_dark = browser
+        .viewport_context()
+        .runtime()
+        .viewport_prefers_dark()
+        .subscribe();
+    // A target or popup may have a live Document before the UI attaches.
+    if matches!(tab.page, TabPage::Target(..) | TabPage::Popup(..)) {
+        prefers_dark.mark_changed();
+    }
     let initial = tokio::time::timeout(Duration::from_secs(20), async {
         let id = match tab.page {
             TabPage::DevTools(_, appearance) => {
@@ -739,6 +757,11 @@ async fn run_tab(
 
     loop {
         tokio::select! {
+            Ok(()) = prefers_dark.changed() => {
+                if let Err(error) = page.refresh_viewport_color_scheme().await {
+                    eprintln!("Could not update page color scheme: {error:#}");
+                }
+            }
             changed = navigation_updates.changed() => {
                 // A CDP client can destroy the Page before GPUI drops its tab.
                 // The renderer owns this sender for the lifetime of the Page.
