@@ -1510,3 +1510,31 @@ fn child_document_base_uri_tracks_connected_base_href_mutations() {
         r#"{"before":"https://child-base-uri.test/path/page.html","after":"https://child-base-uri.test/path/sub/","image":"https://child-base-uri.test/path/sub/asset.png","ownsBaseUri":false}"#
     );
 }
+
+#[test]
+fn fragments_and_shadow_roots_share_enumerable_query_methods() {
+    let mut vm = new_storage_html_test_vm("https://fragment-query-ownership.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const detached = document.implementation.createHTMLDocument('');
+            const root = document.createElement('section').attachShadow({mode: 'open'});
+            const proto = DocumentFragment.prototype;
+            for (const name of ['getElementById', 'querySelector', 'querySelectorAll']) {
+                const d = Object.getOwnPropertyDescriptor(proto, name);
+                if (!d || !d.enumerable || !d.configurable || !d.writable || d.value.length !== 1) return name;
+                if (Object.hasOwn(ShadowRoot.prototype, name) || root[name] !== d.value) return 'shadow ' + name;
+            }
+            for (const tree of [root, document.createDocumentFragment(), detached.createDocumentFragment()]) {
+                const child = tree.ownerDocument.createElement('p');
+                child.id = 'needle';
+                tree.appendChild(child);
+                if (tree.getElementById('needle') !== child || tree.querySelector('#needle') !== child ||
+                    tree.querySelectorAll('p')[0] !== child) return 'query';
+                tree.removeChild(child);
+                if (tree.getElementById('needle') !== null) return 'stale id';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
