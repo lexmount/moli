@@ -338,6 +338,45 @@ fn nested_container_and_scope_rules_track_outer_selector_text_mutation() {
 }
 
 #[test]
+fn container_type_scroll_state_combines_with_one_size_keyword() {
+    let mut vm = new_storage_test_vm("https://container-type.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const target = root.appendChild(document.createElement('div'));
+  const computed = getComputedStyle(target);
+  for (const [value, expected] of [
+    ['scroll-state', 'scroll-state'],
+    ['scroll-state size', 'size scroll-state'],
+    ['inline-size scroll-state', 'inline-size scroll-state'],
+    ['scroll-state inline-size', 'inline-size scroll-state'],
+  ]) {
+    if (!CSS.supports('container-type', value)) return 'unsupported: ' + value;
+    target.style.setProperty('container-type', value);
+    for (const style of [target.style, computed]) {
+      const actual = style.getPropertyValue('container-type');
+      if (actual !== expected) return value + ' serialized as ' + actual;
+    }
+  }
+  for (const value of ['scroll-state scroll-state', 'normal scroll-state',
+                       'size inline-size scroll-state', 'inline-size block-size scroll-state']) {
+    if (CSS.supports('container-type', value)) return 'unexpected support: ' + value;
+    target.style.setProperty('container-type', value);
+    if (target.style.getPropertyValue('container-type') !== 'inline-size scroll-state')
+      return 'invalid declaration replaced the previous value: ' + value;
+  }
+  target.style.removeProperty('container-type');
+  return computed.getPropertyValue('container-type');
+})()
+"#,
+        )
+        .expect("read the live container type through CSSOM");
+    assert_eq!(result, "normal");
+}
+
+#[test]
 fn container_style_queries_resolve_direct_typed_attr_values() {
     let mut vm = new_storage_test_vm("https://container-style-query-attr.test/");
 
