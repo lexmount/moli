@@ -209,3 +209,33 @@ fn message_event_sources_preserve_registered_native_proxy_identity() {
       return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn message_event_getters_follow_the_current_initialized_payload() {
+    let mut vm = new_storage_html_test_vm("https://message-event-prototype-payload.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const data = {n: 1};
+            const event = new MessageEvent('before', {data, lastEventId: 'old'});
+            const getters = {};
+            for (const name of ['data', 'origin', 'lastEventId', 'source', 'ports']) {
+                const desc = Object.getOwnPropertyDescriptor(MessageEvent.prototype, name);
+                if (!desc || !desc.configurable || !desc.enumerable || desc.set || Object.hasOwn(event, name)) {
+                    return name + ' descriptor';
+                }
+                try { desc.get.call(new Event('x')); return name + ' invalid getter accepted'; }
+                catch (e) { if (!(e instanceof TypeError)) return e.name; }
+                getters[name] = desc.get.bind(event);
+            }
+            const ports = getters.ports();
+            if (getters.data() !== data || getters.lastEventId() !== 'old' || getters.ports() !== ports ||
+                !Object.isFrozen(ports) || ports.length) return 'initial';
+            const updated = {n: 2};
+            event.initMessageEvent('after', false, false, updated, 'changed', 'new', null, []);
+            if (getters.data() !== updated || getters.lastEventId() !== 'new' || getters.origin() !== 'changed' ||
+                getters.source() !== null || !Object.isFrozen(getters.ports())) return 'reinitialized';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

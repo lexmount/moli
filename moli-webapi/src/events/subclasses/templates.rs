@@ -210,6 +210,17 @@ pub fn template_declaration(interface: &str) -> Option<EventTemplateDeclaration>
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MessageEvent, enumerable)]
 struct MessageEventTemplateMethodsDeclaration {
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "data"))]
+    data: (),
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "origin"))]
+    origin: (),
+    #[webapi(accessor_property = "lastEventId", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "lastEventId"))]
+    last_event_id: (),
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
+    source: (),
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "ports"))]
+    ports: (),
+
     #[webapi(method = "initMessageEvent", length = 1, callback = message_event_init_callback)]
     init_message_event: (),
 }
