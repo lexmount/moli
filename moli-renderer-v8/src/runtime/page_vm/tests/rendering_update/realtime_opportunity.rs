@@ -269,16 +269,19 @@ fn realtime_viewport_repositions_a_stationary_mouse_without_a_dom_move() {
             "mousemove@a:20"
         );
 
-        page.set_viewport_pointer_position(1, Some((20., 100.)));
+        page.set_viewport_pointer_position(1, Some((20., 100.)))
+            .unwrap();
         assert_hover_settles(&mut page, &loader, "b", 100).await;
 
         let _resized = subscribe(&mut page, 2, Some((20., 20.)));
         // A late position from the old surface must not overwrite the new one.
-        page.set_viewport_pointer_position(1, Some((20., 100.)));
+        page.set_viewport_pointer_position(1, Some((20., 100.)))
+            .unwrap();
         assert_hover_settles(&mut page, &loader, "a", 20).await;
 
         page.set_overlay_inspect_mode(None, Some([[0; 4]; 4]));
-        page.set_viewport_pointer_position(2, Some((20., 100.)));
+        page.set_viewport_pointer_position(2, Some((20., 100.)))
+            .unwrap();
         run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(page.vm_mut().eval("events.length").unwrap(), "0");
         page.set_overlay_inspect_mode(None, None);

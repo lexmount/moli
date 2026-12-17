@@ -31,8 +31,15 @@ pub(crate) enum MouseReleaseFollowUp {
 }
 
 impl PageScriptHost {
-    pub(crate) fn hover_sample(&self) -> Option<&HoverSample> {
-        self.mouse_input.hover.as_ref()
+    pub(crate) fn uncaptured_hover_sample(&self) -> Option<&HoverSample> {
+        let sample = self.mouse_input.hover.as_ref()?;
+        let id = sample.pointer.pointer_id;
+        if self.active_pointer_capture_target(id).is_some()
+            || self.pending_pointer_capture_target(id).is_some()
+        {
+            return None;
+        }
+        Some(sample)
     }
 
     pub(crate) fn set_hover_sample(&mut self, sample: Option<HoverSample>) {

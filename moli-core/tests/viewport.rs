@@ -757,6 +757,64 @@ async fn viewport_wheel_zero_began_waits_for_a_scroll_direction() -> Result<()> 
 }
 
 #[tokio::test]
+async fn viewport_exit_dispatches_hover_boundaries_once_and_preserves_focus() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let html = r#"<!doctype html><style>
+        body { margin: 0 }
+        button { width: 120px; height: 40px }
+    </style>
+    <nav><button>Products</button></nav><input>
+    <script>
+        const nav = document.querySelector('nav');
+        const field = document.querySelector('input');
+        field.focus();
+        window.events = [];
+        for (const type of ['pointerenter', 'mouseenter', 'pointerout', 'pointerleave',
+                            'mouseout', 'mouseleave', 'mousemove']) {
+            nav.addEventListener(type, event => {
+                events.push(event.relatedTarget === null ? type : 'unexpected target');
+            });
+        }
+        window.readMenu = () => JSON.stringify([
+            nav.matches(':hover'), document.activeElement === field, events.splice(0)
+        ]);
+    </script>"#;
+    let mut page = browser.fetch(&html_url(html)).await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 2)
+        .await?;
+    let initial = frame(&mut frames, |frame| frame.snapshot.is_some()).await?;
+    let input = RendererViewportPointerInput {
+        document: initial.document,
+        viewport_revision: initial.viewport_revision,
+        position: (30., 20.),
+        event: "mousemove",
+        button: -1,
+        buttons: 0,
+        click_count: 0,
+        modifiers: 0,
+    };
+    // Re-enter the same button. Both DOM boundary targets must be reset on exit.
+    for _ in 0..2 {
+        page.dispatch_viewport_pointer(input).await?;
+        // A delayed exit from the previous surface must be ignored.
+        page.set_viewport_pointer_position(1, None).await?;
+        assert_eq!(
+            page.evaluate_runtime_expression_async("readMenu()").await?["value"],
+            r#"[true,true,["pointerenter","mouseenter","mousemove"]]"#
+        );
+        page.set_viewport_pointer_position(2, None).await?;
+        page.set_viewport_pointer_position(2, None).await?;
+        assert_eq!(
+            page.evaluate_runtime_expression_async("readMenu()").await?["value"],
+            r#"[false,true,["pointerout","pointerleave","mouseout","mouseleave"]]"#
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_pointer_requires_a_current_rendered_document() -> Result<()> {
     let browser =
         Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
@@ -1168,6 +1226,8 @@ async fn viewport_resize_cancels_a_pressed_pointer_and_releases_capture() -> Res
         <script>
             const target = document.getElementById('target');
             window.events = [];
+            window.leaves = 0;
+            target.onpointerleave = target.onmouseleave = () => ++leaves;
             target.addEventListener('pointerdown', event => {
                 window.pressedId = event.pointerId;
                 target.setPointerCapture(pressedId);
@@ -1208,10 +1268,17 @@ async fn viewport_resize_cancels_a_pressed_pointer_and_releases_capture() -> Res
         ..press
     };
     assert!(page.dispatch_viewport_pointer(press).await?.is_some());
+    // Neither pending nor active pointer capture should emit a boundary exit.
+    page.set_viewport_pointer_position(1, None).await?;
     assert!(
         page.dispatch_viewport_pointer(capture_move)
             .await?
             .is_some()
+    );
+    page.set_viewport_pointer_position(1, None).await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("leaves").await?["value"],
+        0
     );
     page.cancel_viewport_pointer(document, 0).await?;
     assert_eq!(

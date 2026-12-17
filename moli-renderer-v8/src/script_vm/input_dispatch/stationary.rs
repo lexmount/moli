@@ -8,15 +8,10 @@ impl ScriptVm {
         runtime_ptr: *mut PageScriptHost,
     ) -> Result<bool> {
         let host = unsafe { &*runtime_ptr };
-        let Some(sample) = host.hover_sample() else {
+        let Some(sample) = host.uncaptured_hover_sample() else {
             return Ok(false);
         };
         let id = sample.pointer.pointer_id;
-        if host.active_pointer_capture_target(id).is_some()
-            || host.pending_pointer_capture_target(id).is_some()
-        {
-            return Ok(false);
-        }
         let position = InputPosition::headless(sample.position.0, sample.position.1);
         let hit = match input_surface_hit_test(
             host,
@@ -42,7 +37,18 @@ impl ScriptVm {
         {
             host.set_pointer_active_document(id, document.owner);
         }
-        let geometry = host.published_frame_geometry();
+        Self::dispatch_hover_boundaries(scope, runtime_ptr, &sample, hit.target);
+        Ok(true)
+    }
+
+    pub(super) fn dispatch_hover_boundaries(
+        scope: &mut v8::PinScope<'_, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        sample: &HoverSample,
+        target: Option<DomHandle>,
+    ) {
+        let position = InputPosition::headless(sample.position.0, sample.position.1);
+        let geometry = unsafe { &*runtime_ptr }.published_frame_geometry();
         let pointer = PreparedPointerEvent {
             coordinates: position.coordinates(None),
             button: -1,
@@ -50,23 +56,16 @@ impl ScriptVm {
             pointer: &sample.pointer,
             modifiers: sample.modifiers,
         };
-        pointer.update_boundary(
-            scope,
-            runtime_ptr,
-            hit.target,
-            position,
-            geometry.as_deref(),
-        );
+        pointer.update_boundary(scope, runtime_ptr, target, position, geometry.as_deref());
         update_mouse_boundary(
             scope,
             runtime_ptr,
-            hit.target,
+            target,
             position,
             geometry.as_deref(),
             0,
             sample.buttons,
             sample.modifiers,
         );
-        Ok(true)
     }
 }
