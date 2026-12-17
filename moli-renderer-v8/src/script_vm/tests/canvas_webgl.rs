@@ -5192,3 +5192,32 @@ fn canvas_context_owner_accessors_follow_native_2d_context_identity() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn create_image_data_resolves_the_source_overload_only_for_one_argument() {
+    let mut vm = new_storage_html_test_vm("https://image-data-overload.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+              const ctx = canvas.getContext('2d');
+              const source = new ImageData(2, 3);
+              source.data[0] = 123;
+              let conversions = 0;
+              source.valueOf = () => { conversions++; return 4; };
+              const blank = ctx.createImageData(source);
+              if (blank.width !== 2 || blank.height !== 3 || blank.data[0] || conversions) return 'copy';
+              const sized = ctx.createImageData(source, 1);
+              if (sized.width !== 4 || sized.height !== 1 || conversions !== 1) return 'dimensions';
+              try {
+                ctx.createImageData({ valueOf() { conversions++; return 2; } });
+                return 'accepted';
+              } catch (e) {
+                if (!(e instanceof TypeError) || conversions !== 1) return 'conversion';
+              }
+              if (ctx.createImageData.length !== 1) return 'length';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
