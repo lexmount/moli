@@ -99,6 +99,13 @@ struct XmlSerializerTemplateMethodsDeclaration {
 #[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable, receiver = super::canvas::is_canvas_context_receiver)]
 struct CanvasRenderingContext2dTemplateDeclaration {
     #[webapi(
+        method = "getContextAttributes",
+        length = 0,
+        callback = moli_webapi::canvas_context_values::settings::get_context_attributes
+    )]
+    get_context_attributes: (),
+
+    #[webapi(
         accessor_property = "fillStyle",
         getter = canvas_context_fill_style_getter_callback,
         setter = canvas_context_fill_style_setter_callback

@@ -133,6 +133,17 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         rv.set_null();
         return;
     };
+    let settings = if kind == CanvasContextKind::TwoD {
+        let Some(settings) = moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(
+            scope,
+            args.get(1),
+        ) else {
+            return;
+        };
+        Some(settings)
+    } else {
+        None
+    };
     if let Some(context) = get_private_value(scope, args.this(), OFFSCREEN_CANVAS_CONTEXT_SLOT) {
         let same_kind = get_private_value(scope, args.this(), OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT)
             .and_then(|value| value.to_string(scope))
@@ -173,6 +184,9 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT,
         kind.into(),
     );
+    if let Some(settings) = settings {
+        settings.initialize(scope, context);
+    }
     attach_canvas_like_context_object(scope, args.this(), context);
     rv.set(context.into());
 }
