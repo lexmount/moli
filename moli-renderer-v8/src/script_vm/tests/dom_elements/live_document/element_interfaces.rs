@@ -73,7 +73,7 @@ fn specialized_element_methods_live_on_owner_prototypes() {
               };
 
               for (const [name, length] of [
-                ["requestSubmit", 1],
+                ["requestSubmit", 0],
                 ["submit", 0],
                 ["reset", 0],
                 ["checkValidity", 0],

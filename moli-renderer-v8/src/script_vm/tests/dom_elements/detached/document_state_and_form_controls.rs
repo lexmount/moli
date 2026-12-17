@@ -997,7 +997,7 @@ fn detached_form_methods_use_standard_descriptors() {
 
     assert_eq!(
         result,
-        "function:requestSubmit:1:true:true:true:true:false|function:submit:0:true:true:true:true:false|function:reset:0:true:true:true:true:false|function:checkValidity:0:true:true:true:true:false|function:reportValidity:0:true:true:true:true:false|default"
+        "function:requestSubmit:0:true:true:true:true:false|function:submit:0:true:true:true:true:false|function:reset:0:true:true:true:true:false|function:checkValidity:0:true:true:true:true:false|function:reportValidity:0:true:true:true:true:false|default"
     );
 }
 

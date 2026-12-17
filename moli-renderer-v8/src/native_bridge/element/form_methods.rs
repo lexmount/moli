@@ -9,7 +9,7 @@ struct HtmlFormElementTemplateMethodsDeclaration {
     )]
     iterator: (),
 
-    #[webapi(method = "requestSubmit", length = 1, callback = form_request_submit_callback)]
+    #[webapi(method = "requestSubmit", length = 0, callback = form_request_submit_callback)]
     request_submit: (),
     #[webapi(method, length = 0, callback = form_submit_callback)]
     submit: (),
