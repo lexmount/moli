@@ -1812,3 +1812,31 @@ fn area_hyperlink_metadata_reflection_preserves_reaction_and_adoption_order() {
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn document_editing_commands_require_a_name_and_propagate_conversion_failures() {
+    let mut vm = new_storage_html_test_vm("https://required-edit-command.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const methods = ['execCommand', 'queryCommandSupported', 'queryCommandEnabled',
+                             'queryCommandIndeterm', 'queryCommandState', 'queryCommandValue'];
+            for (const name of methods) {
+              try { document[name](); return name + ' omitted'; }
+              catch (e) { if (!(e instanceof TypeError)) return name + ' exception'; }
+              const fallback = name === 'queryCommandValue' ? '' : false;
+              if (document[name](undefined) !== fallback) return name + ' undefined';
+              let reads = 0;
+              const marker = new Error('marker');
+              const bad = {toString() { reads++; throw marker; }};
+              try { document[name](bad); return name + ' converted'; }
+              catch (e) { if (e !== marker || reads !== 1) return name + ' conversion'; }
+            }
+            return document.queryCommandSupported('SeLeCtAlL') ? 'ok' : 'case';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
