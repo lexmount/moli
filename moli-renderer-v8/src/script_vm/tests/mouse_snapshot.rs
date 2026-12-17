@@ -32,6 +32,62 @@ fn click_at(vm: &mut StandaloneScriptVmHarness, x: f64) {
 }
 
 #[test]
+fn mouse_focus_on_a_tall_pane_keeps_the_viewport_in_place() {
+    for policy in [
+        moli_page_types::LayoutPolicy::Lazy,
+        moli_page_types::LayoutPolicy::Realtime,
+    ] {
+        let mut vm = new_parsed_test_vm(
+            "https://mouse-focus.test/",
+            r#"<!doctype html><body style="margin:0">
+            <header style="height:40px"></header>
+            <main id=pane tabindex=0 style="height:4000px">
+                <div style="width:400px;height:100%">Content</div>
+            </main>"#,
+        );
+        vm.set_layout_policy(policy);
+        vm.eval("pane.addEventListener('click', () => window.clickedAt = scrollY)")
+            .unwrap();
+        refresh_layout_for_test(&mut vm);
+
+        // The right gutter hits the pane directly. The left side hits its child.
+        for x in [740.0, 60.0] {
+            vm.eval("pane.blur(); window.clickedAt = null").unwrap();
+            click_at(&mut vm, x);
+            assert_eq!(
+                vm.eval("JSON.stringify([document.activeElement === pane, clickedAt, scrollY])")
+                    .unwrap(),
+                "[true,0,0]",
+                "{policy:?} at {x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mouse_focus_still_reveals_a_shadow_delegate_outside_the_viewport() {
+    let mut vm = new_parsed_test_vm(
+        "https://mouse-focus.test/",
+        r#"<!doctype html><div id=host></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        const root = host.attachShadow({ mode: "open", delegatesFocus: true });
+        root.innerHTML = '<div style="height:3000px"></div><button>Go</button>';
+        "#,
+    )
+    .unwrap();
+    refresh_layout_for_test(&mut vm);
+    mouse(&mut vm, "mousedown").unwrap();
+    assert_eq!(
+        vm.eval("root.activeElement === root.querySelector('button') && scrollY > 0")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn realtime_mouse_places_the_caret_in_a_revealed_editing_host() {
     let mut vm = new_parsed_test_vm(
         "https://mouse-editing.test/",
