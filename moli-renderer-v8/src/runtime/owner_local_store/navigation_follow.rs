@@ -64,19 +64,14 @@ impl LivePageEntry {
             follow_count,
         }));
         tokio::task::spawn_local(async move {
-            let loaded = tokio::select! {
+            let delivered = tokio::select! {
                 biased;
-                () = reply.closed() => {
-                    cancel.cancel();
-                    return;
-                }
-                result = fetch => result,
+                () = reply.closed() => false,
+                result = fetch => reply.send(result).is_ok(),
             };
-            if reply.send(loaded).is_err()
-                || wakes
-                    .send(RendererOwnerWake::BackgroundLocationNavigationReady { token, handoff })
-                    .is_err()
-            {
+            // Stop and supersession also have to release the parked command.
+            let wake = RendererOwnerWake::BackgroundLocationNavigationReady { token, handoff };
+            if wakes.send(wake).is_err() || !delivered {
                 cancel.cancel();
             }
         });

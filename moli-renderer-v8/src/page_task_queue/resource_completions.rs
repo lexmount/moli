@@ -77,7 +77,7 @@ pub(crate) enum RendererOwnerWake {
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
     },
-    /// The response head for a background navigation is ready to commit.
+    /// A background navigation has a response head, failed, or was cancelled.
     BackgroundLocationNavigationReady {
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,

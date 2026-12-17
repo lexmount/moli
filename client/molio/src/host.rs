@@ -1615,6 +1615,17 @@ mod tests {
 
     #[tokio::test]
     async fn background_navigation_waiting_for_headers_keeps_the_tab_interactive() -> Result<()> {
+        navigation_waiting_for_headers_keeps_the_tab_interactive(false).await
+    }
+
+    #[tokio::test]
+    async fn address_bar_navigation_waiting_for_headers_keeps_the_tab_interactive() -> Result<()> {
+        navigation_waiting_for_headers_keeps_the_tab_interactive(true).await
+    }
+
+    async fn navigation_waiting_for_headers_keeps_the_tab_interactive(
+        from_address_bar: bool,
+    ) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let (host, _events) = BrowserHost::start_with_download_directory(
             None,
@@ -1634,17 +1645,21 @@ mod tests {
             let mut navigation_requested = Some(navigation_requested);
             let mut click_received = Some(click_received);
             let mut stalled = None;
-            let source = r#"<title>Source</title><link rel="icon" href="data:,">
+            let mut source = String::from(
+                r#"<title>Source</title><link rel="icon" href="data:,">
                 <style>html{background:red}body{margin:0}button{position:absolute;left:8px;top:4px}</style>
-                <button onclick="fetch('/clicked')">Click</button>
-                <script>
+                <button onclick="fetch('/clicked')">Click</button>"#,
+            );
+            if !from_address_bar {
+                source.push_str(r#"<script>
                 addEventListener('load', () => fetch('/start').then(() => location.assign('/stalled')));
-                </script>"#;
+                </script>"#);
+            }
             loop {
                 let (socket, _) = listener.accept().await?;
                 let mut socket = BufReader::new(socket);
                 let body = match read_http_request(&mut socket).await?.0.as_str() {
-                    "/source" => source,
+                    "/source" => source.as_str(),
                     "/favicon.ico" => "",
                     "/start" => {
                         start
@@ -1697,9 +1712,13 @@ mod tests {
         let result = async {
             navigate(&tab, format!("{origin}/source"))?;
             show_tab(&mut tab, "Source", 1, [0, 0, 255, 255]).await?;
-            start_navigation
-                .send(())
-                .map_err(|_| anyhow::anyhow!("navigation trigger closed"))?;
+            if from_address_bar {
+                navigate(&tab, format!("{origin}/stalled"))?;
+            } else {
+                start_navigation
+                    .send(())
+                    .map_err(|_| anyhow::anyhow!("navigation trigger closed"))?;
+            }
             tokio::time::timeout(Duration::from_secs(5), requested)
                 .await
                 .context("waiting for the stalled navigation request")??;

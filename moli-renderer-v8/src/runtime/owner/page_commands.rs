@@ -1074,12 +1074,15 @@ impl RendererOwnerHandle {
                 )
                 .await;
         }
-        if matches!(completion, LivePagePendingNavigationCompletion::Background)
-            && entry
-                .page_vm()
-                .runtime_hooks
-                .browser_context_runtime
-                .uses_interactive_viewport_navigation()
+        if matches!(
+            completion,
+            LivePagePendingNavigationCompletion::Background
+                | LivePagePendingNavigationCompletion::ReplyWithSnapshot { .. }
+        ) && entry
+            .page_vm()
+            .runtime_hooks
+            .browser_context_runtime
+            .uses_interactive_viewport_navigation()
         {
             let (mut source, request) = run_entry_on_bound_owner_local_store_local_task(
                 self.state.local_executor.clone(),
@@ -1095,7 +1098,10 @@ impl RendererOwnerHandle {
             .await;
             match request {
                 Ok(Some(request)) => {
-                    // Keep the source Page resident while the transport waits for headers.
+                    // Service Worker fetch completion needs a turn on this same
+                    // owner. Keep the source Page resident and park the original
+                    // command until its specific navigation has a response.
+                    let handoff = request.handoff();
                     source.load_background_location_navigation(
                         token,
                         request,
@@ -1103,7 +1109,15 @@ impl RendererOwnerHandle {
                         self.state.page_wake_tx.clone(),
                     );
                     self.restore_live_page_entry(token, source);
-                    return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
+                    return RenderRuntimeDispatchOutcome::ContinueAfterSpecificWake {
+                        turn: Box::new(RenderRuntimeTurn::CompleteBackgroundLocationNavigation {
+                            token,
+                            handoff,
+                            completion,
+                        }),
+                        wake_token: token,
+                        condition: RenderRuntimeParkCondition::LocationNavigation { handoff },
+                    };
                 }
                 Ok(None) => entry = source,
                 Err(error) => {
@@ -1132,24 +1146,47 @@ impl RendererOwnerHandle {
         &self,
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
+        completion: LivePagePendingNavigationCompletion,
     ) -> RenderRuntimeDispatchOutcome {
-        let Ok(mut entry) = take_entry_for_command_on_bound_owner_local_store(token) else {
-            return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
+        let mut entry = match take_entry_for_command_on_bound_owner_local_store(token) {
+            Ok(entry) => entry,
+            Err(error) => return Err(error).into(),
         };
         let Some((follow, follow_count)) =
             entry.take_background_location_navigation_response(handoff)
         else {
+            // The navigation was stopped or replaced. Do not settle the
+            // replacement's navigation state when replying to the old caller.
+            if let LivePagePendingNavigationCompletion::ReplyWithSnapshot {
+                reply,
+                capture_policy,
+            } = completion
+            {
+                #[cfg(feature = "molio")]
+                let reply = match *reply {
+                    RendererPageReply::ViewportNavigation(_) => {
+                        RendererPageReply::ViewportNavigation(false)
+                    }
+                    reply => reply,
+                };
+                #[cfg(not(feature = "molio"))]
+                let reply = *reply;
+                return self
+                    .finish_live_page_entry_with_page_state_and_continuation(
+                        token,
+                        entry,
+                        reply,
+                        None,
+                        None,
+                        capture_policy,
+                    )
+                    .await;
+            }
             self.restore_live_page_entry(token, entry);
             return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
         };
-        self.advance_followed_location_navigation(
-            token,
-            entry,
-            follow,
-            follow_count,
-            LivePagePendingNavigationCompletion::Background,
-        )
-        .await
+        self.advance_followed_location_navigation(token, entry, follow, follow_count, completion)
+            .await
     }
 
     async fn advance_followed_location_navigation(

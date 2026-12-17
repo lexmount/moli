@@ -176,18 +176,19 @@ impl RendererOwnerHandle {
         parked_turns: &mut VecDeque<RenderRuntimeParkedTurn>,
         pending_turns: &mut RenderRuntimePendingTurnQueue,
     ) {
-        if turn.reply_observer_cancelled(reply_tx.as_ref()) {
-            self.detach_navigation_or_cancel_pending_turn(turn, pending_turns);
-            return;
-        }
-        parked_turns.push_back(RenderRuntimeParkedTurn {
+        let parked = RenderRuntimeParkedTurn {
             reply_tx,
             turn,
             wake_token,
             ready_at,
             condition,
             command_admission_output_predecessor,
-        });
+        };
+        if parked.reply_observer_cancelled() {
+            self.detach_navigation_or_cancel_pending_turn(parked.turn, pending_turns);
+        } else {
+            parked_turns.push_back(parked);
+        }
     }
 
     /// Admit one detached page turn. Producer wakes remain in the
@@ -424,15 +425,14 @@ impl RendererOwnerHandle {
                 });
             }
             RendererOwnerWake::BackgroundLocationNavigationReady { token, handoff } => {
-                pending_turns.push_back(RenderRuntimePendingTurn {
-                    reply_tx: None,
-                    turn: RenderRuntimeTurn::CompleteBackgroundLocationNavigation {
-                        token,
-                        handoff,
-                    },
-                    allow_command_overtake: true,
-                    command_admission_output_predecessor: None,
-                });
+                if let Some(index) = parked_turns.iter().position(|turn| {
+                    turn.wake_token == token
+                        && turn.condition
+                            == (RenderRuntimeParkCondition::LocationNavigation { handoff })
+                }) && let Some(turn) = parked_turns.remove(index)
+                {
+                    self.enqueue_parked_turn(turn, pending_turns);
+                }
             }
             RendererOwnerWake::ReplacementDocumentViewSettled {
                 token,

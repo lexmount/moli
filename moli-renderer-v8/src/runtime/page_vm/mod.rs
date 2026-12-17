@@ -4568,6 +4568,28 @@ impl PageVm {
         ) {
             self.vm_mut()
                 .install_navigation_bootstrap_entry(env.navigation_bootstrap_entry.clone());
+            // The viewport watch can coalesce multiple updates. Publish the
+            // commit in the same FIFO as inline pushState / replaceState.
+            if env.main_document_commit.is_none()
+                && self
+                    .runtime_hooks
+                    .browser_context_runtime
+                    .uses_interactive_viewport_navigation()
+                && let Some(seed) = &env.navigation_bootstrap_entry
+                && let Some(history) = &seed.session_history.traversable
+            {
+                self.append_renderer_output_records(vec![
+                    PendingRendererOutputRecord::owner_action(
+                        None,
+                        RendererOwnerAction::ViewportHistoryCommit {
+                            source_document: self.document_lifecycle.identity(),
+                            url: self.vm().document_runtime.document_url().clone(),
+                            commit: seed.session_history.commit,
+                            position: history.position(),
+                        },
+                    ),
+                ]);
+            }
             if env.navigation_bootstrap_entry.is_none()
                 && let Some(position) = env
                     .main_document_commit

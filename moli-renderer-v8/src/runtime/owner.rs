@@ -395,9 +395,10 @@ enum RenderRuntimeDispatchOutcome {
         turn: Box<RenderRuntimeTurn>,
         wake_token: RendererPageToken,
     },
-    ContinueCommittedDocumentParserAfterPageWake {
+    ContinueAfterSpecificWake {
         turn: Box<RenderRuntimeTurn>,
         wake_token: RendererPageToken,
+        condition: RenderRuntimeParkCondition,
     },
 }
 
@@ -606,7 +607,12 @@ struct RenderRuntimeParkedTurn {
 
 impl RenderRuntimeParkedTurn {
     fn reply_observer_cancelled(&self) -> bool {
-        self.turn.reply_observer_cancelled(self.reply_tx.as_ref())
+        // Dropping the observer cannot make response headers available. Detach
+        // the observer when the fetch completes or is explicitly cancelled.
+        !matches!(
+            self.condition,
+            RenderRuntimeParkCondition::LocationNavigation { .. }
+        ) && self.turn.reply_observer_cancelled(self.reply_tx.as_ref())
     }
 }
 
@@ -625,6 +631,9 @@ fn take_parked_runtime_evaluate(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RenderRuntimeParkCondition {
     PageActivity,
+    LocationNavigation {
+        handoff: RendererTopLevelNavigationHandoff,
+    },
     RuntimeEvaluate {
         pending_call: PendingRuntimeEvaluateCall,
     },
@@ -871,6 +880,7 @@ enum RenderRuntimeTurn {
     CompleteBackgroundLocationNavigation {
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
+        completion: LivePagePendingNavigationCompletion,
     },
     FollowLivePagePendingLocationNavigation {
         token: RendererPageToken,
@@ -1032,6 +1042,21 @@ impl RenderRuntimeTurn {
 
     fn detach_navigation_command_observer(self) -> (Self, bool) {
         match self {
+            Self::CompleteBackgroundLocationNavigation {
+                token,
+                handoff,
+                completion,
+            } => {
+                let (completion, detached) = completion.detach_command_observer();
+                (
+                    Self::CompleteBackgroundLocationNavigation {
+                        token,
+                        handoff,
+                        completion,
+                    },
+                    detached,
+                )
+            }
             Self::FollowLivePagePendingLocationNavigation {
                 token,
                 stage,

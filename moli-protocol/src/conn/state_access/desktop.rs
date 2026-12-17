@@ -157,7 +157,17 @@ impl ProtocolWorkflowState<'_> {
             host.document
                 .commit_url(state.navigation.url.clone(), false);
         }
-        let title_changed = host.commit_document_title(state.navigation.title.clone());
+        // The viewport watch can arrive before the ordered history commit.
+        // Never write the incoming title into the previous Document's entry.
+        let title_changed = if host
+            .navigation_history
+            .recorded_document
+            .is_some_and(|(_, document)| document == state.document.document)
+        {
+            host.commit_document_title(state.navigation.title.clone())
+        } else {
+            host.document.commit_title(state.navigation.title.clone())
+        };
         if replaced || url_changed || title_changed {
             let owner =
                 CommandOwnerScope::for_page_target(&PageTargetIdentity::new(&context_id, id));

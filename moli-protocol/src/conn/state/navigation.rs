@@ -277,6 +277,24 @@ impl TargetNavigationHistoryState {
         self.pending_update = Some(PendingNavigationHistoryUpdate::TraverseToEntry(entry_id));
     }
 
+    pub(crate) fn mark_viewport_commit(
+        &mut self,
+        commit: moli_page_types::SessionHistoryCommit,
+        position: moli_session_history::SessionHistoryPosition,
+    ) {
+        use moli_page_types::SessionHistoryCommit;
+        self.pending_update = match commit {
+            SessionHistoryCommit::Push => None,
+            SessionHistoryCommit::Attach | SessionHistoryCommit::Replace => {
+                Some(PendingNavigationHistoryUpdate::ReplaceCurrent("link"))
+            }
+            SessionHistoryCommit::Traverse => self
+                .entries
+                .get(position.index())
+                .map(|entry| PendingNavigationHistoryUpdate::TraverseToEntry(entry.id)),
+        };
+    }
+
     pub(crate) fn clear_pending_update(&mut self) {
         self.pending_update = None;
     }
