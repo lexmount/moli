@@ -24,6 +24,7 @@ interface CanvasRenderingContext2D {
   undefined fillText(DOMString text, unrestricted double x, unrestricted double y, optional unrestricted double maxWidth);
   undefined strokeText(DOMString text, unrestricted double x, unrestricted double y, optional unrestricted double maxWidth);
   object measureText(DOMString text);
+  ImageData createImageData(ImageData imagedata);
   ImageData createImageData([EnforceRange] long sw, [EnforceRange] long sh, optional ImageDataSettings settings = {});
   undefined putImageData(ImageData imagedata, [EnforceRange] long dx, [EnforceRange] long dy);
   undefined putImageData(ImageData imagedata, [EnforceRange] long dx, [EnforceRange] long dy, [EnforceRange] long dirtyX, [EnforceRange] long dirtyY, [EnforceRange] long dirtyWidth, [EnforceRange] long dirtyHeight);
@@ -68,6 +69,12 @@ test(function () {
   assert_true(defaultWidth > 0);
   assert_true(context.measureText("abc").width > defaultWidth);
   assert_true(context.createImageData(2, 3) instanceof ImageData);
+  const original = new ImageData(2, 3);
+  const blank = context.createImageData(original);
+  assert_true(blank instanceof ImageData);
+  assert_equals(blank.width, original.width);
+  assert_equals(blank.height, original.height);
+  assert_not_equals(blank.data, original.data);
   assert_true(context.getImageData(0, 0, 2, 3) instanceof ImageData);
 }, "Canvas idlharness sample covers 2D context and serialization surfaces");
 </script>
