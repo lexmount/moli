@@ -5719,6 +5719,48 @@ fn exec_command_mixed_font_runs_distinguish_active_and_requested_values() {
 }
 
 #[test]
+fn inline_command_queries_read_formattable_text_without_a_shared_editing_host() {
+    let mut vm = new_parsed_test_vm(
+        "https://editing-query.test/",
+        r#"<!doctype html><div contenteditable style="font-family: serif"></div>"#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  for (const backward of [false, true]) {
+    const select = (a, i, b, j) => backward
+      ? selection.setBaseAndExtent(b, j, a, i)
+      : selection.setBaseAndExtent(a, i, b, j);
+    box.innerHTML = '<span contenteditable="false">fo<b>o<span contenteditable="true">bar</span>b</b>az</span>';
+    const locked = box.firstChild;
+    select(locked.firstChild, 2, locked.lastChild, 0);
+    const original = box.innerHTML;
+    if (!document.queryCommandState("bold") || document.queryCommandIndeterm("bold") ||
+        document.queryCommandEnabled("bold") || document.execCommand("bold") ||
+        box.innerHTML !== original || !document.queryCommandState("bold"))
+      return "nested editor";
+
+    box.innerHTML = 'foo<tt contenteditable="false">bar</tt>baz';
+    select(box.firstElementChild.firstChild, 2, box.lastChild, 1);
+    if (document.queryCommandValue("fontName") !== "serif" ||
+        document.queryCommandIndeterm("fontName") || document.queryCommandEnabled("fontName") ||
+        document.execCommand("fontName", false, "sans-serif"))
+      return "protected start";
+
+    box.innerHTML = '<i contenteditable="false">a</i><b>b</b>c';
+    select(box.firstChild.firstChild, 0, box.lastChild, 1);
+    if (!document.queryCommandIndeterm("bold") || document.queryCommandState("bold") ||
+        document.queryCommandIndeterm("italic") || document.queryCommandState("italic"))
+      return "mixed selection";
+  }
+  return "ok";
+})()
+"#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_font_removal_preserves_protected_children_and_edits_nested_rich_text() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-font-removal.test/",

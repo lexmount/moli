@@ -1169,11 +1169,11 @@ pub(crate) struct EditingInlineValueState {
 pub(crate) fn editable_selection_inline_style_state(
     runtime: &PageScriptHost,
     document: DomHandle,
-    host: DomHandle,
+    host: Option<DomHandle>,
     font: EditingInlineStyle,
 ) -> Option<EditingInlineStyleState> {
     let bounds = ordered_selection(runtime, document)?;
-    let selected = InlineStyleSelection::new(runtime, document, host, bounds)?;
+    let selected = InlineStyleSelection::for_query(runtime, document, host, bounds)?;
     Some(selected.state(runtime, document, host, bounds[0], font))
 }
 
@@ -1188,7 +1188,7 @@ pub(crate) fn toggle_editable_selection_inline_style(
     let bounds = ordered_selection(runtime, document)?;
     let selected = InlineStyleSelection::new(runtime, document, host, bounds)?;
     let enabled = !selected
-        .state(runtime, document, host, bounds[0], font)
+        .state(runtime, document, Some(host), bounds[0], font)
         .active;
     selected.apply(
         scope,
@@ -1263,11 +1263,7 @@ pub(crate) fn editable_selection_inline_value_state(
 ) -> Option<EditingInlineValueState> {
     let bounds = ordered_selection(runtime, document)?;
     let mut observation = StyleObservation::new(runtime);
-    let selection = if let Some(host) = host {
-        InlineStyleSelection::new(runtime, document, host, bounds)?
-    } else {
-        InlineStyleSelection::default()
-    };
+    let selection = InlineStyleSelection::for_query(runtime, document, host, bounds)?;
     let mut values = selection
         .leaves
         .iter()
@@ -1324,6 +1320,7 @@ enum InlineSelectionMode {
     FirstLeaf,
     EditingHost,
     FontSources,
+    QueryAcrossHosts,
 }
 
 pub(super) fn first_formattable_leaf(
@@ -1474,6 +1471,32 @@ impl InlineStyleSelection {
         )
     }
 
+    fn for_query(
+        runtime: &PageScriptHost,
+        document: DomHandle,
+        host: Option<DomHandle>,
+        bounds: [Boundary; 2],
+    ) -> Option<Self> {
+        if let Some(host) = host {
+            return Self::new(runtime, document, host, bounds);
+        }
+        if !runtime.document_is_fully_active(document)
+            || runtime.document_selected_text_control(document).is_some()
+        {
+            return None;
+        }
+        // A selection can contain formattable text even when its endpoints
+        // do not share an editing host. Only queries can use this wider scope.
+        let root = runtime.dom_host().root_node_handle(bounds[0].container)?;
+        Self::collect(
+            runtime,
+            document,
+            root,
+            bounds,
+            InlineSelectionMode::QueryAcrossHosts,
+        )
+    }
+
     fn collect(
         runtime: &PageScriptHost,
         document: DomHandle,
@@ -1505,9 +1528,10 @@ impl InlineStyleSelection {
             }
             // A fully selected non-editable subtree can contain another rich
             // editor. Clear formatting inside it, leaving the host itself and
-            // any protected ancestors intact. Queries and new wrappers stay
-            // scoped to the original editor.
-            let scan_nested = mode == InlineSelectionMode::FontSources && fully_selected;
+            // any protected ancestors intact. A query without a shared host
+            // also descends through partially selected protected elements.
+            let scan_nested = mode == InlineSelectionMode::QueryAcrossHosts
+                || (mode == InlineSelectionMode::FontSources && fully_selected);
             let editing_host = if scan_nested {
                 dom.dom().contenteditable_editing_host(handle)
             } else {
@@ -1516,7 +1540,7 @@ impl InlineStyleSelection {
             let editable = editing_host.is_some_and(|editor| {
                 editor != handle && node_has_rich_editing_host(runtime, document, editor, handle)
             });
-            if !editable && !scan_nested {
+            if !(editable || scan_nested && node.is_element()) {
                 continue;
             }
             if is_text(runtime, handle) {
@@ -1561,17 +1585,19 @@ impl InlineStyleSelection {
         &self,
         runtime: &PageScriptHost,
         document: DomHandle,
-        host: DomHandle,
+        host: Option<DomHandle>,
         start: Boundary,
         font: EditingInlineStyle,
     ) -> EditingInlineStyleState {
         let mut observation = StyleObservation::new(runtime);
         if self.leaves.is_empty() {
-            let active = runtime
-                .document_editing_style_overrides(document)
-                .filter(|overrides| overrides.host == host)
-                .and_then(|overrides| overrides.get(font))
-                .unwrap_or_else(|| font.is_active(&mut observation, start.container));
+            let active = host.is_some_and(|host| {
+                runtime
+                    .document_editing_style_overrides(document)
+                    .filter(|overrides| overrides.host == host)
+                    .and_then(|overrides| overrides.get(font))
+                    .unwrap_or_else(|| font.is_active(&mut observation, start.container))
+            });
             return EditingInlineStyleState {
                 active,
                 indeterminate: false,
