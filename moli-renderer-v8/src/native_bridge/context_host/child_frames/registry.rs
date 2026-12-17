@@ -269,7 +269,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
-        srcdoc_set: bool,
+        navigation_attribute_changed: bool,
     ) -> Option<FrameDocumentClassicScriptSchedulerWork> {
         // Reinsertion from a cancellation or unload handler creates a new
         // Window. Dismiss a prepared sibling before installing its successor.
@@ -288,6 +288,16 @@ impl PageScriptHost {
         match self.child_browsing_context_bootstrap_for_handle(handle) {
             Some(attribute_bootstrap) => {
                 self.object_fallback_bootstraps.remove(&handle);
+                // Rediscovery, identity changes and updates to the parent's
+                // base URL must not resolve a lazy iframe's src a second time.
+                let attribute_bootstrap = if !navigation_attribute_changed
+                    && let Some(entry) = self.child_browsing_contexts.get(&handle)
+                    && entry.loading != ChildFrameLoading::Eager
+                {
+                    entry.attribute_bootstrap().clone()
+                } else {
+                    attribute_bootstrap
+                };
                 if self
                     .child_browsing_contexts
                     .get(&handle)
@@ -364,7 +374,10 @@ impl PageScriptHost {
                     ChildBrowsingContextBootstrap::Srcdoc { .. }
                 );
                 let attribute_bootstrap_changed = existing.as_ref().is_some_and(|entry| {
-                    (srcdoc_set && is_srcdoc)
+                    (navigation_attribute_changed
+                        && (is_srcdoc || self.should_defer_iframe_navigation(handle))
+                        && ignored_attribute_bootstrap.is_none()
+                        && same_document_attribute_bootstrap.is_none())
                         || entry.attribute_bootstrap_changed(&attribute_bootstrap)
                 });
                 // Keep an existing document while hidden. Rediscovery starts
@@ -609,6 +622,19 @@ impl PageScriptHost {
                         attribute_bootstrap_changed,
                         initial_about_blank_document_is_complete,
                     );
+                let loading = if !is_new && !attribute_bootstrap_changed {
+                    existing
+                        .as_ref()
+                        .map(|entry| entry.loading)
+                        .unwrap_or_default()
+                } else if pending_attribute_bootstrap_commit
+                    && restored_history.is_none()
+                    && self.should_defer_iframe_navigation(handle)
+                {
+                    ChildFrameLoading::Deferred
+                } else {
+                    ChildFrameLoading::Eager
+                };
                 let pending_attribute_navigation = if !pending_attribute_bootstrap_commit {
                     None
                 } else if !is_new && !attribute_bootstrap_changed {
@@ -646,9 +672,6 @@ impl PageScriptHost {
                             &attribute_bootstrap,
                         )
                     });
-                if is_new || attribute_bootstrap_changed || frame_identity_changed {
-                    self.note_child_frame_load_started_for_parent(handle);
-                }
                 let creator_document_url = self.document_url_for_child_context(handle);
                 let refresh_policy_source = if is_new {
                     initial_empty_policy_container.as_ref()
@@ -803,6 +826,7 @@ impl PageScriptHost {
                         attribute_bootstrap,
                         ignored_attribute_bootstrap,
                         same_document_attribute_bootstrap,
+                        loading,
                         pending_attribute_navigation,
                         pending_javascript_initiator_origin,
                         pending_live_navigation: existing.as_ref().and_then(|entry| {
@@ -864,6 +888,9 @@ impl PageScriptHost {
                             .and_then(|entry| entry.pending_service_worker_client_navigation()),
                     },
                 );
+                if is_new || attribute_bootstrap_changed || frame_identity_changed {
+                    self.note_child_frame_load_started_for_parent(handle);
+                }
                 if attribute_bootstrap_changed {
                     let _ = self.replace_child_navigation_load(handle);
                 }
@@ -911,6 +938,7 @@ impl PageScriptHost {
                             initialization.suppressed_load_delivery,
                         );
                     } else if initial_attribute_navigation_ignored
+                        || loading == ChildFrameLoading::Deferred
                         || !initial_navigation_uses_initial_empty_load
                     {
                         let suppressed = self.suppress_ready_child_initial_empty_load(
@@ -959,7 +987,9 @@ impl PageScriptHost {
                         .get(&handle)
                         .is_some_and(|entry| entry.pending_attribute_bootstrap_commit())
                     {
-                        self.queue_child_browsing_context_navigation_commit(handle);
+                        if loading != ChildFrameLoading::Deferred {
+                            self.queue_child_browsing_context_navigation_commit(handle);
+                        }
                     } else if !initial_about_blank_document_is_complete {
                         let _ = self.queue_child_document_complete_lifecycle_if_ready(handle);
                     }
@@ -1410,9 +1440,11 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         handle: DomHandle,
-        srcdoc_set: bool,
+        navigation_attribute_changed: bool,
     ) {
-        if let Some(work) = self.refresh_child_browsing_context(scope, handle, srcdoc_set) {
+        if let Some(work) =
+            self.refresh_child_browsing_context(scope, handle, navigation_attribute_changed)
+        {
             self.push_child_document_script_ready_input(work);
         }
     }

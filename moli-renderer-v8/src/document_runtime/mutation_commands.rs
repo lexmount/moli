@@ -892,6 +892,10 @@ impl DocumentRuntime {
         if !unsafe { &*host_ptr }.frame_owner_attribute_requires_child_refresh(handle, name) {
             return true;
         }
+        if name.eq_ignore_ascii_case("loading") {
+            unsafe { &mut *host_ptr }.iframe_loading_attribute_changed(handle);
+            return true;
+        }
         let is_srcdoc = name.eq_ignore_ascii_case("srcdoc");
         let srcdoc_set = is_srcdoc && !removed;
         if srcdoc_set && !Self::dispatch_child_srcdoc_navigation_event(scope, host_ptr, handle) {
@@ -908,7 +912,13 @@ impl DocumentRuntime {
         if is_srcdoc {
             runtime.clear_child_browsing_context_cached_snapshot_for_navigation(handle);
         }
-        runtime.refresh_child_browsing_context_and_queue_ready_work(scope, handle, srcdoc_set);
+        let navigation_attribute_changed = is_srcdoc
+            || (is_navigation_attribute && !runtime.dom_host().has_attribute(handle, "srcdoc"));
+        runtime.refresh_child_browsing_context_and_queue_ready_work(
+            scope,
+            handle,
+            navigation_attribute_changed,
+        );
         if !removed
             && is_navigation_attribute
             && runtime.run_child_frame_attribute_fragment_navigation(scope, handle)

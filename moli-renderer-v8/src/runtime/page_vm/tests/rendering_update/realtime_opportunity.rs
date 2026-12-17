@@ -363,6 +363,128 @@ fn realtime_history_push_state_leaves_frame_scheduler_idle() {
 }
 
 #[test]
+fn realtime_lazy_iframe_retains_the_latest_target_until_revealed_or_made_eager() {
+    run_page_vm_large_stack_async_test("realtime-lazy-iframe", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for (reveal, needs_frame) in [
+            ("frame.scrollIntoView()", true),
+            ("frame.loading = 'eager'", false),
+            ("frame.removeAttribute('loading')", false),
+        ] {
+            let (base, server) = spawn_path_response_http_server(vec![(
+                "/parent/second",
+                "HTTP/1.1 200 OK",
+                "<!doctype html><p>Second</p>".to_owned(),
+                Duration::ZERO,
+            )])
+            .await;
+            let (mut page, mut queue, mut wake) = page_vm_with_bound_task_sources_and_owner_wake(
+                &loader,
+                Url::parse(&format!("{base}/parent/")).unwrap(),
+            );
+            page.layout_configuration.policy = LayoutPolicy::Realtime;
+            page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+            page.vm_mut()
+                .eval(
+                    r#"
+                document.body.innerHTML = '<div style="height:10000px"></div>';
+                const frame = document.createElement('iframe');
+                frame.id = 'child';
+                frame.loading = 'LaZy';
+                frame.src = 'first';
+                window.loads = 0;
+                frame.onload = () => loads++;
+                document.body.append(frame);
+                frame.src = 'second';
+                const base = document.createElement('base');
+                base.href = '/elsewhere/';
+                document.head.append(base);
+                frame.name = 'renamed';
+            "#,
+                )
+                .unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert!(!page.vm().has_pending_child_navigation_commit_for_test());
+            assert_eq!(
+                page.vm_mut()
+                    .eval("JSON.stringify([loads, frame.contentDocument.URL])")
+                    .unwrap(),
+                r#"[0,"about:blank"]"#
+            );
+            page.vm_mut().eval(reveal).unwrap();
+            if needs_frame {
+                run_opportunity(&mut page, &loader).await.unwrap();
+            }
+            assert!(
+                page.vm().has_pending_child_navigation_commit_for_test(),
+                "{reveal}"
+            );
+            run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
+                &mut page,
+                ChildFrameSemanticTurnKind::NavigationCommit,
+                "revealed lazy iframe",
+            )
+            .await;
+            super::super::child_document_completion::wait_for_page_resource_completion(
+                &mut queue,
+                &mut wake,
+                "lazy iframe",
+            )
+            .await;
+            page.apply_one_page_resource_terminal_owner_admission_for_test(&mut queue)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                page.vm_mut()
+                    .eval("frame.contentDocument.body.textContent")
+                    .unwrap(),
+                "Second"
+            );
+            server.await.unwrap();
+            page.vm_mut().eval("frame.name = 'after_commit'").unwrap();
+            assert!(
+                !page.vm().has_pending_child_navigation_commit_for_test(),
+                "changing name must not reload the frame relative to the new base URL"
+            );
+        }
+    });
+}
+
+#[test]
+fn realtime_lazy_iframe_fragment_navigation_cancels_the_deferred_source() {
+    run_page_vm_large_stack_async_test("realtime-lazy-iframe-fragment", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/parent/").unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = `
+                <iframe id=child name=target srcdoc="original" loading=lazy hidden></iframe>
+                <a href="about:blank#fragment" target=target>fragment</a>`;
+            document.querySelector("a").click();
+            child.hidden = false;
+        "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut()
+                .eval("child.contentWindow.location.href")
+                .unwrap(),
+            "about:blank#fragment"
+        );
+        assert!(!page.vm().has_pending_child_navigation_commit_for_test());
+        page.vm_mut().eval("child.loading = 'eager'").unwrap();
+        assert!(!page.vm().has_pending_child_navigation_commit_for_test());
+    });
+}
+
+#[test]
 fn realtime_lazy_image_csp_reports_after_the_frame_and_recovers_from_timeout() {
     run_page_vm_large_stack_async_test("realtime-lazy-image-csp-budget", || async move {
         use crate::v8_execution_watchdog::{V8ExecutionWatchdog, V8ExecutionWatchdogKind};

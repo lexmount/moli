@@ -17,13 +17,13 @@ use cssparser::Parser;
 
 use super::super::super::node::node_runtime_and_handle_from_object_or_detached;
 use super::super::geometry::compute_mock_client_rect;
+use super::super::lazy_loading::{
+    image_uses_lazy_loading, is_lazy_loading_attribute, lazy_image_is_revealed,
+    revealed_lazy_image_handles,
+};
 use super::super::{
     canonical_referrer_policy_value, construct_simple_event, dispatch_public_event,
     resolve_url_like_attribute,
-};
-use super::lazy::{
-    image_uses_lazy_loading, is_lazy_loading_attribute, lazy_image_is_revealed,
-    revealed_lazy_image_handles,
 };
 
 const IMAGE_UPDATE_HANDLE_INDEX: u32 = 0;
