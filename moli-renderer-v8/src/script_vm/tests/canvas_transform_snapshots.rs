@@ -90,3 +90,40 @@ fn canvas_transform_snapshots_accept_registered_native_proxies_and_share_paint_s
         "true"
     );
 }
+
+#[test]
+fn draw_image_maps_destination_after_translation_and_scale() {
+    let mut vm = new_storage_html_test_vm("https://draw-image-axis-transform.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const source = document.createElement('canvas');
+            source.width = 2; source.height = 1;
+            const s = source.getContext('2d');
+            s.fillStyle = 'red'; s.fillRect(0,0,1,1);
+            s.fillStyle = 'blue'; s.fillRect(1,0,1,1);
+            for (const dest of [document.createElement('canvas'), new OffscreenCanvas(8,5)]) {
+                dest.width = 8; dest.height = 5;
+                const ctx = dest.getContext('2d');
+                ctx.imageSmoothingEnabled = false;
+                ctx.translate(1,1);
+                ctx.scale(2,2);
+                ctx.drawImage(source,1,0);
+                const pixel = (x,y) => ctx.getImageData(x,y,1,1).data.join();
+                if (pixel(1,0) !== '0,0,0,0' || pixel(3,1) !== '255,0,0,255' ||
+                    pixel(4,2) !== '255,0,0,255' || pixel(6,1) !== '0,0,255,255') return 'scale';
+                ctx.setTransform(1,0,0,1,-1,3);
+                ctx.drawImage(source,1,0,1,1,1,0,3,1);
+                if (pixel(0,3) !== '0,0,255,255' || pixel(3,3) !== '0,0,0,0') return 'crop';
+                ctx.setTransform(1,2,2,4,0,0);
+                ctx.drawImage(source,0,0);
+                if (pixel(0,0) !== '0,0,0,0') return 'singular';
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

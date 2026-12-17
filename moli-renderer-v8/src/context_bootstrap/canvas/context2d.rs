@@ -1858,6 +1858,29 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     let Some(mut blit) = normalized_draw_image_args(scope, &args, width, height) else {
         return;
     };
+    // Resolve the transform after argument conversion, which can run script.
+    // Axis-aligned positive scales can reuse the regular image blitter.
+    {
+        let path = canvas_path_state(scope, args.this());
+        let state = path.borrow();
+        if state.inverse_transform().is_none() {
+            return;
+        }
+        let [a, b, c, d, _, _] = state.transform().coefficients;
+        if b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0 {
+            (blit.dest_x, blit.dest_y) = state.map_point(blit.dest_x, blit.dest_y);
+            blit.dest_width *= a;
+            blit.dest_height *= d;
+            if ![blit.dest_x, blit.dest_y, blit.dest_width, blit.dest_height]
+                .into_iter()
+                .all(f64::is_finite)
+                || blit.dest_width == 0.0
+                || blit.dest_height == 0.0
+            {
+                return;
+            }
+        }
+    }
     // Convert from the source's presentation coordinates to its bitmap.
     let scale_x = f64::from(source_width) / width;
     let scale_y = f64::from(source_height) / height;
