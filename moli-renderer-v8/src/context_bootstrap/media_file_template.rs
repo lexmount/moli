@@ -124,6 +124,13 @@ struct CanvasRenderingContext2dTemplateDeclaration {
     font: (),
 
     #[webapi(
+        accessor_property = "textAlign",
+        getter = super::canvas::canvas_context_text_align_getter_callback,
+        setter = super::canvas::canvas_context_text_align_setter_callback
+    )]
+    text_align: (),
+
+    #[webapi(
         accessor_property = "textBaseline",
         getter = canvas_context_text_baseline_getter_callback,
         setter = canvas_context_text_baseline_setter_callback

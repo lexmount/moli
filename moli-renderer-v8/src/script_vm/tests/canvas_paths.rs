@@ -677,3 +677,41 @@ fn canvas_stroke_rect_respects_destination_out_on_both_surface_types() {
         &[0, 255, 255],
     );
 }
+
+#[test]
+fn canvas_text_align_moves_the_anchor_and_resets_on_resize() {
+    let mut vm = new_storage_html_test_vm("https://canvas-text-anchor.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(120, 40)]) {
+              canvas.width = 120;
+              canvas.height = 40;
+              const ctx = canvas.getContext('2d');
+              if (ctx.textAlign !== 'start') return 'default';
+              ctx.font = '16px sans-serif';
+              function leftEdge(method, alignment) {
+                ctx.clearRect(0,0,120,40);
+                ctx.textAlign = alignment;
+                ctx.textAlign = 'invalid';
+                if (ctx.textAlign !== alignment) return NaN;
+                ctx[method]('MM', 60, 25);
+                const pixels = ctx.getImageData(0,0,120,40).data;
+                for (let x = 0; x < 120; x++) {
+                  for (let y = 0; y < 40; y++) if (pixels[4*(y*120+x)+3]) return x;
+                }
+                return NaN;
+              }
+              for (const method of ['fillText','strokeText']) {
+                const edges = ['left','center','right','start','end'].map(a => leftEdge(method,a));
+                const [left,center,right,start,end] = edges;
+                if (!(left > center && center > right && start === left && end === right)) return method+edges;
+                if (Math.abs((left - right) - ctx.measureText('MM').width) > 2) return 'advance';
+              }
+              canvas.width = 120;
+              if (ctx.textAlign !== 'start') return 'resize';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

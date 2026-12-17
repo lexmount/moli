@@ -21,6 +21,17 @@ struct CanvasStates {
     entries: HashMap<u64, CanvasStateEntry>,
 }
 
+#[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+pub(super) enum TextAlign {
+    #[default]
+    Start,
+    End,
+    Left,
+    Right,
+    Center,
+}
+
 struct CanvasStateEntry {
     _owner: v8::Weak<v8::Object>,
     resource: CanvasResource,
@@ -48,6 +59,7 @@ struct DrawingState {
     fill: CanvasStyle,
     stroke: CanvasStyle,
     text_baseline: TextBaseline,
+    text_align: TextAlign,
 }
 
 impl DrawingState {
@@ -128,6 +140,7 @@ fn with_canvas_state<'s, T>(
                 fill: CanvasStyle::Color(AbsoluteColor::BLACK),
                 stroke: CanvasStyle::Color(AbsoluteColor::BLACK),
                 text_baseline: TextBaseline::default(),
+                text_align: TextAlign::default(),
             }),
         )
     });
@@ -227,6 +240,21 @@ impl StyleSlot {
     }
 }
 
+pub(super) fn canvas_text_align<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> TextAlign {
+    with_canvas_state(scope, context, |state| state.text_align)
+}
+
+pub(super) fn set_canvas_text_align<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    alignment: TextAlign,
+) {
+    with_canvas_state(scope, context, |state| state.text_align = alignment);
+}
+
 pub(super) fn canvas_text_baseline<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
@@ -252,6 +280,7 @@ pub(super) fn reset_canvas_state<'s>(
         with_canvas_state(scope, context, |state| {
             *state.path.borrow_mut() = Canvas2dPathState::default();
             state.text_baseline = TextBaseline::default();
+            state.text_align = TextAlign::default();
         });
     }
 }
