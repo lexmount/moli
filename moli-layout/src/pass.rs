@@ -1097,7 +1097,9 @@ where
     };
     let inline_preparation_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
+    let mut inline_overflow = None;
     if let Some(scope) = inline_scope {
+        inline_overflow = scope.overflow;
         // Keep accepted line and table geometry outside the refreshed stream.
         // Grid track outputs are cleared on every viewport solve.
         for id in scope.members {
@@ -1118,8 +1120,13 @@ where
         let (metrics, breaks) = compute_print_layout(world, request)?;
         (metrics, None, breaks)
     } else {
-        let (metrics, overflow) =
-            compute_screen_layout(world, request.viewport, reuse_numeric_layout, &invalidated)?;
+        let (metrics, overflow) = compute_screen_layout(
+            world,
+            request.viewport,
+            reuse_numeric_layout,
+            &invalidated,
+            inline_overflow,
+        )?;
         (metrics, overflow, None)
     };
     if world.numeric_tree.is_none() {
@@ -1415,12 +1422,18 @@ fn compute_screen_layout<N>(
     viewport: PaintViewport,
     reuse_numeric_layout: bool,
     invalidated: &[crate::LayoutBoxId],
+    inline_overflow: Option<crate::overflow::InlineOverflow>,
 ) -> Result<(NumericLayoutMetrics, Option<OverflowProjection>), LayoutError>
 where
     N: Copy + std::fmt::Debug + Eq + Hash,
 {
     let started = Instant::now();
-    let prepared = prepare_world_layout(world, viewport, reuse_numeric_layout)?;
+    let prepared = crate::taffy_tree::prepare_world_layout_with_overflow(
+        world,
+        viewport,
+        reuse_numeric_layout,
+        inline_overflow,
+    )?;
     if reuse_numeric_layout {
         world.track_retained_cache_reads();
         prepared.invalidate_cached_layout_paths(world, invalidated);

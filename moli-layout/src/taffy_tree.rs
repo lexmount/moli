@@ -109,6 +109,12 @@ impl PreparedWorldLayout {
         }
         let mut visited = vec![false; world.boxes.len()];
         let mut worklist = changed_boxes.to_vec();
+        if !self.reused_tree {
+            // Rebuilt block probes have no cached static position, even
+            // when the formatting container that places them was untouched.
+            let tree = world.numeric_tree.as_ref().expect("prepared numeric tree");
+            worklist.extend(tree.positioned_static_placeholders());
+        }
         while let Some(id) = worklist.pop() {
             let index = world.boxes.index_of(id);
             if std::mem::replace(&mut visited[index], true) {
@@ -133,6 +139,15 @@ pub(crate) fn prepare_world_layout<N>(
 where
     N: Copy + Debug + Eq + Hash,
 {
+    prepare_world_layout_with_overflow(world, viewport, reuse_numeric_layout, None)
+}
+
+pub(crate) fn prepare_world_layout_with_overflow<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    viewport: PaintViewport,
+    reuse_numeric_layout: bool,
+    overflow: Option<crate::overflow::InlineOverflow>,
+) -> Result<PreparedWorldLayout, LayoutError> {
     let separate_fixed_viewport =
         viewport.frame_size() != (viewport.css_width, viewport.css_height);
     let retained_tree = world.numeric_tree.take().filter(|tree| {
@@ -140,9 +155,10 @@ where
     });
     let reused_tree = retained_tree.is_some();
     let preserve_final_layout = reuse_numeric_layout
-        && retained_tree
-            .as_ref()
-            .is_some_and(|tree| tree.overflow.is_some());
+        && (overflow.is_some()
+            || retained_tree
+                .as_ref()
+                .is_some_and(|tree| tree.overflow.is_some()));
 
     reset_numeric_caches(world, reuse_numeric_layout);
     let mut outside_list_markers = Vec::new();
@@ -153,7 +169,7 @@ where
         }
     }
 
-    let tree = if let Some(tree) = retained_tree {
+    let mut tree = if let Some(tree) = retained_tree {
         tree
     } else {
         world.table_structures.clear();
@@ -161,6 +177,16 @@ where
     };
     update_viewport_layout_styles(world, viewport);
     prepare_tables(world, &tree.table_roots);
+    if let Some(overflow) = overflow {
+        overflow.attach(world, viewport, &mut tree);
+        if tree.overflow.is_none() {
+            // A changed overflow edge invalidates the candidate. Start with
+            // the same final geometry as a normal graph rebuild.
+            for item in world.boxes.values_mut() {
+                item.final_layout = Layout::with_order(0);
+            }
+        }
+    }
     world.numeric_tree = Some(tree);
     Ok(PreparedWorldLayout {
         reused_tree,
