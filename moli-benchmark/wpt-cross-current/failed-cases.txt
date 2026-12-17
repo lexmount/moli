@@ -43,8 +43,6 @@ css/css-cascade/revert-val-010.html
 css/css-cascade/scope-name-defining-rules.html
 css/css-cascade/scope-shadow.html
 css/css-cascade/scope-starting-style.html
-css/css-color-hdr/computed.html
-css/css-color-hdr/inheritance.html
 css/css-color-hdr/parsing.html
 css/css-color/animation/color-composition.html
 css/css-color/animation/color-interpolation.html
