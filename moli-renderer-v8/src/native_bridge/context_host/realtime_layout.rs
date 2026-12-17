@@ -108,6 +108,10 @@ pub(super) struct RealtimeLayoutState {
     last_checked_documents: RefCell<Vec<DomHandle>>,
     #[cfg(test)]
     main_numeric_solves: Cell<usize>,
+    #[cfg(all(test, feature = "devtools"))]
+    fragment_updates: Cell<usize>,
+    #[cfg(all(test, feature = "devtools"))]
+    reject_fragment_update: Cell<bool>,
     pub(super) font_readiness: RefCell<super::font_loading::RealtimeFontReadiness>,
 }
 
@@ -129,6 +133,10 @@ impl Default for RealtimeLayoutState {
             last_checked_documents: RefCell::default(),
             #[cfg(test)]
             main_numeric_solves: Cell::new(0),
+            #[cfg(all(test, feature = "devtools"))]
+            fragment_updates: Cell::new(0),
+            #[cfg(all(test, feature = "devtools"))]
+            reject_fragment_update: Cell::new(false),
             font_readiness: RefCell::default(),
         }
     }

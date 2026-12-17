@@ -12,6 +12,9 @@
 //! consumer. Clip inheritance and paint order remain separate relations.
 
 mod coordinates;
+mod incremental;
+pub(crate) use incremental::InlineOutput;
+pub use incremental::{ScreenLayoutPass, ScreenLayoutUpdate};
 mod paint_space;
 mod paint_view;
 mod scroll;
@@ -87,8 +90,10 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     frames: &mut F,
     overflow_projection: Option<OverflowProjection>,
     print_breaks: Option<Box<crate::PrintBreaks>>,
+    inline_output: Option<Box<InlineOutput>>,
+    with_previous: impl FnOnce(&mut dyn FnMut(&FrozenLayoutTree<N>)),
     phase_metrics: LayoutPassPhaseMetrics,
-) -> Result<LayoutPassResult<N>, LayoutError>
+) -> Result<ScreenLayoutPass<N>, LayoutError>
 where
     N: Copy + Debug + Eq + Hash,
     S: crate::LayoutSource<NodeId = N>,
@@ -99,10 +104,26 @@ where
     let overflow = overflow_projection.unwrap_or_else(|| OverflowProjection::new(&world, viewport));
     let mut projection = OutputProjection::new(&world, viewport);
     projection.build_boxes(&overflow, |node| source.scroll_offset(node));
-    let scroll_projection =
+    let mut scroll_projection =
         projection.build_coordinate_spaces(paint_capture.is_some(), retain_scroll_projection)?;
-    projection.build_fragments();
-    projection.assign_clip_and_paint_order();
+    if retain_screen_paint && let Some(scroll) = &mut scroll_projection {
+        projection.index_screen_paint(scroll);
+    }
+    projection.build_clips_and_events();
+    let mut pending = None;
+    if paint_capture.is_none()
+        && retain_screen_paint
+        && embedded_viewports.is_empty()
+        && let Some(mut output) = inline_output
+    {
+        with_previous(&mut |previous| {
+            pending = projection.reuse_fragments(previous, &mut output);
+        });
+    }
+    if pending.is_none() {
+        projection.build_fragments();
+        projection.assign_orders(0..projection.paint_metadata.events.len());
+    }
 
     let content_size = projection.document_content_size();
     let mut embedded_frames = HashMap::new();
@@ -219,7 +240,7 @@ where
         retained_numeric_tree: phase_metrics.retained_numeric_tree,
         reused_inline_contexts: phase_metrics.reused_inline_contexts,
         reused_overflow_projection: phase_metrics.reused_overflow_projection,
-        fragment_count: projection.fragments.len(),
+        fragment_count: projection.fragments.len() + pending.as_ref().map_or(0, |p| p.fragments),
         paint_event_count: paint_projection_metrics.event_count,
         paint_culled_event_count: paint_projection_metrics.culled_event_count,
         paint_text_line_count: paint_projection_metrics.text_line_count,
@@ -280,7 +301,7 @@ where
             };
         Box::new(retained)
     });
-    Ok(LayoutPassResult::new(
+    let pass = LayoutPassResult::new(
         tree,
         diagnostics,
         metrics,
@@ -288,7 +309,8 @@ where
         print_breaks,
         css_image_references,
         retained_layout,
-    ))
+    );
+    Ok(ScreenLayoutPass::new(pass, pending))
 }
 
 /// Additional inputs for painting one published screen layout.
@@ -430,7 +452,10 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             let overflow = OverflowProjection::new(world, viewport);
             let mut projection = OutputProjection::new(world, viewport);
             projection.build_boxes(&overflow, scroll_offset);
-            let scroll = projection.build_coordinate_spaces(false, true).ok()?;
+            let mut scroll = projection.build_coordinate_spaces(false, true).ok()?;
+            if include_paint && let Some(scroll) = &mut scroll {
+                projection.index_screen_paint(scroll);
+            }
             projection.build_fragments();
             projection.assign_clip_and_paint_order();
             let size = projection.document_content_size();
@@ -749,6 +774,7 @@ where
     paint_spaces: Vec<PaintSpace>,
     pub(crate) clip_chain: Vec<LayoutClipNode>,
     paint_order_count: usize,
+    paint_event: usize,
     pub(crate) diagnostics: Vec<PaintDiagnostic>,
     resolved_transforms: Vec<ResolvedLayoutTransform>,
     paint_metadata: PaintMetadata,
@@ -786,11 +812,13 @@ where
             paint_spaces: Vec::new(),
             clip_chain: Vec::new(),
             paint_order_count: 0,
+            paint_event: 0,
             diagnostics: Vec::new(),
             resolved_transforms: vec![ResolvedLayoutTransform::IDENTITY; count],
             paint_metadata: PaintMetadata {
                 boxes: (0..count).map(|_| BoxPaintMetadata::default()).collect(),
                 events: Vec::new(),
+                index: None,
             },
         }
     }
@@ -1230,120 +1258,124 @@ where
         self.fragments.reserve_exact(fragment_count);
 
         for index in 0..self.world.boxes.len() {
-            let layout_box = &self.world.boxes[index];
-            let output_box = LayoutOutputBoxId::from_index(index);
-            let coordinate_space = LayoutCoordinateSpaceId::from_index(index + 1);
-            if !layout_box.inline_flattened {
-                let fragment = self.push_fragment(LayoutFragment {
-                    id: LayoutFragmentId::from_index(0),
-                    kind: LayoutFragmentKind::Box { box_id: output_box },
-                    rect: self.boxes[index].geometry.border_box,
-                    inline_box_model: None,
-                    coordinate_space,
-                    clip_chain: None,
-                    paint_order: None,
-                });
-                self.paint_metadata.boxes[index].direct_fragment = Some(fragment);
-                self.register_box_fragment(index, fragment);
-            }
-
-            let Some(context) = layout_box.inline_layout.as_ref() else {
-                continue;
-            };
-            let box_id = self.world.boxes.id_at(index);
-            let content_origin = self.world.inline_content_origin(box_id);
-            let form_content =
-                layout_box.anonymous_reason == Some(LayoutAnonymousReason::FormControlContent);
-            let password_offsets = form_content
-                .then_some(layout_box.owner)
-                .flatten()
-                .and_then(|owner| self.world.password_offsets.get(&owner));
-            let value_offset =
-                |offset| password_offsets.map_or(offset, |offsets| offsets.source_offset(offset));
-            for line in &context.fragments.lines {
-                let text_control_start = if form_content {
-                    let output_start = context
-                        .laid_out
-                        .as_ref()
-                        .and_then(|layout| layout.get(line.line_index))
-                        .map_or(0, |line| line.text_range().start);
-                    let index = context
-                        .source_map
-                        .partition_point(|entry| entry.output_range.end <= output_start);
-                    let source_start = context.source_map.get(index).map_or_else(
-                        || {
-                            context
-                                .source_map
-                                .last()
-                                .map_or(0, |entry| entry.source_utf16_range.end)
-                        },
-                        |entry| entry.source_utf16_range.start,
-                    );
-                    u32::try_from(value_offset(source_start)).ok()
-                } else {
-                    None
-                };
-                let fragment = self.push_fragment(LayoutFragment {
-                    id: LayoutFragmentId::from_index(0),
-                    kind: LayoutFragmentKind::Line {
-                        owner: output_box,
-                        line_index: line.line_index,
-                        text_control_start,
-                    },
-                    rect: offset_rect(line.rect, content_origin),
-                    inline_box_model: None,
-                    coordinate_space,
-                    clip_chain: None,
-                    paint_order: None,
-                });
-                self.boxes[index].geometry.fragments.push(fragment);
-            }
-            let inline_start = self.fragments.len();
-            for inline in &context.fragments.boxes {
-                let target = self.world.boxes.index_of(inline.box_id);
-                let box_model = inline_fragment_box_model(self.world, index, inline);
-                self.inline_box_models.push(box_model);
-                let inline_box_model = NonZeroU32::new(
-                    u32::try_from(self.inline_box_models.len())
-                        .expect("one frozen layout tree exceeded the u32 id limit"),
-                );
-                let fragment = self.push_fragment(LayoutFragment {
-                    id: LayoutFragmentId::from_index(0),
-                    kind: LayoutFragmentKind::InlineBox {
-                        box_id: LayoutOutputBoxId::from_index(target),
-                        line_index: inline.line_index,
-                        has_start_edge: inline.has_start_edge,
-                        has_end_edge: inline.has_end_edge,
-                    },
-                    rect: box_model.border,
-                    inline_box_model,
-                    coordinate_space,
-                    clip_chain: None,
-                    paint_order: None,
-                });
-                self.register_box_fragment(target, fragment);
-            }
-            for text in context.fragments.text.iter(&context.source_map) {
-                let target = self.world.boxes.index_of(text.box_id);
-                let fragment = self.push_fragment(LayoutFragment {
-                    id: LayoutFragmentId::from_index(0),
-                    kind: LayoutFragmentKind::Text {
-                        box_id: LayoutOutputBoxId::from_index(target),
-                        line_index: text.line_index,
-                        source_utf16_range: value_offset(text.source_utf16_range.start)
-                            ..value_offset(text.source_utf16_range.end),
-                        rtl: text.rtl,
-                    },
-                    rect: offset_rect(text.rect, content_origin),
-                    inline_box_model: None,
-                    coordinate_space,
-                    clip_chain: None,
-                    paint_order: None,
-                });
-                self.register_box_fragment(target, fragment);
-            }
-            self.paint_metadata.boxes[index].inline_fragments = inline_start..self.fragments.len();
+            self.build_box_fragments(index);
         }
+    }
+
+    fn build_box_fragments(&mut self, index: usize) {
+        let layout_box = &self.world.boxes[index];
+        let output_box = LayoutOutputBoxId::from_index(index);
+        let coordinate_space = LayoutCoordinateSpaceId::from_index(index + 1);
+        if !layout_box.inline_flattened {
+            let fragment = self.push_fragment(LayoutFragment {
+                id: LayoutFragmentId::from_index(0),
+                kind: LayoutFragmentKind::Box { box_id: output_box },
+                rect: self.boxes[index].geometry.border_box,
+                inline_box_model: None,
+                coordinate_space,
+                clip_chain: None,
+                paint_order: None,
+            });
+            self.paint_metadata.boxes[index].direct_fragment = Some(fragment);
+            self.register_box_fragment(index, fragment);
+        }
+
+        let Some(context) = layout_box.inline_layout.as_ref() else {
+            return;
+        };
+        let box_id = self.world.boxes.id_at(index);
+        let content_origin = self.world.inline_content_origin(box_id);
+        let form_content =
+            layout_box.anonymous_reason == Some(LayoutAnonymousReason::FormControlContent);
+        let password_offsets = form_content
+            .then_some(layout_box.owner)
+            .flatten()
+            .and_then(|owner| self.world.password_offsets.get(&owner));
+        let value_offset =
+            |offset| password_offsets.map_or(offset, |offsets| offsets.source_offset(offset));
+        for line in &context.fragments.lines {
+            let text_control_start = if form_content {
+                let output_start = context
+                    .laid_out
+                    .as_ref()
+                    .and_then(|layout| layout.get(line.line_index))
+                    .map_or(0, |line| line.text_range().start);
+                let index = context
+                    .source_map
+                    .partition_point(|entry| entry.output_range.end <= output_start);
+                let source_start = context.source_map.get(index).map_or_else(
+                    || {
+                        context
+                            .source_map
+                            .last()
+                            .map_or(0, |entry| entry.source_utf16_range.end)
+                    },
+                    |entry| entry.source_utf16_range.start,
+                );
+                u32::try_from(value_offset(source_start)).ok()
+            } else {
+                None
+            };
+            let fragment = self.push_fragment(LayoutFragment {
+                id: LayoutFragmentId::from_index(0),
+                kind: LayoutFragmentKind::Line {
+                    owner: output_box,
+                    line_index: line.line_index,
+                    text_control_start,
+                },
+                rect: offset_rect(line.rect, content_origin),
+                inline_box_model: None,
+                coordinate_space,
+                clip_chain: None,
+                paint_order: None,
+            });
+            self.boxes[index].geometry.fragments.push(fragment);
+        }
+        let inline_start = self.fragments.len();
+        for inline in &context.fragments.boxes {
+            let target = self.world.boxes.index_of(inline.box_id);
+            let box_model = inline_fragment_box_model(self.world, index, inline);
+            self.inline_box_models.push(box_model);
+            let inline_box_model = NonZeroU32::new(
+                u32::try_from(self.inline_box_models.len())
+                    .expect("one frozen layout tree exceeded the u32 id limit"),
+            );
+            let fragment = self.push_fragment(LayoutFragment {
+                id: LayoutFragmentId::from_index(0),
+                kind: LayoutFragmentKind::InlineBox {
+                    box_id: LayoutOutputBoxId::from_index(target),
+                    line_index: inline.line_index,
+                    has_start_edge: inline.has_start_edge,
+                    has_end_edge: inline.has_end_edge,
+                },
+                rect: box_model.border,
+                inline_box_model,
+                coordinate_space,
+                clip_chain: None,
+                paint_order: None,
+            });
+            self.register_box_fragment(target, fragment);
+        }
+        for text in context.fragments.text.iter(&context.source_map) {
+            let target = self.world.boxes.index_of(text.box_id);
+            let fragment = self.push_fragment(LayoutFragment {
+                id: LayoutFragmentId::from_index(0),
+                kind: LayoutFragmentKind::Text {
+                    box_id: LayoutOutputBoxId::from_index(target),
+                    line_index: text.line_index,
+                    source_utf16_range: value_offset(text.source_utf16_range.start)
+                        ..value_offset(text.source_utf16_range.end),
+                    rtl: text.rtl,
+                },
+                rect: offset_rect(text.rect, content_origin),
+                inline_box_model: None,
+                coordinate_space,
+                clip_chain: None,
+                paint_order: None,
+            });
+            self.register_box_fragment(target, fragment);
+        }
+        self.paint_metadata.boxes[index].inline_fragments = inline_start..self.fragments.len();
     }
 
     fn register_box_fragment(&mut self, box_index: usize, fragment: LayoutFragmentId) {
@@ -1358,6 +1390,11 @@ where
     }
 
     fn assign_clip_and_paint_order(&mut self) {
+        self.build_clips_and_events();
+        self.assign_orders(0..self.paint_metadata.events.len());
+    }
+
+    fn build_clips_and_events(&mut self) {
         let viewport_space = LayoutCoordinateSpaceId::from_index(0);
         let viewport_clip = self.push_clip(
             None,
@@ -1375,8 +1412,12 @@ where
         );
         self.paint_metadata.events = build_paint_order(self.world);
         self.place_scrollbar_events();
+    }
+
+    fn assign_orders(&mut self, events: std::ops::Range<usize>) {
         let mut text_owners = HashMap::new();
-        for event_index in 0..self.paint_metadata.events.len() {
+        for event_index in events {
+            self.paint_event = event_index;
             let event = self.paint_metadata.events[event_index];
             match event {
                 PaintOrderEvent::BoxBackground(id) => {
@@ -1456,7 +1497,7 @@ where
                         .scroll_extent
                         .scrollbar_controls_index()
                         .unwrap();
-                    let order = self.next_paint_order();
+                    let order = self.next_paint_order(None);
                     self.scrollbar_controls[slot].paint_order = Some(order);
                 }
                 PaintOrderEvent::BoxOutsetShadow(_)
@@ -1718,13 +1759,16 @@ where
             | LayoutFragmentKind::Text { .. } => {}
             LayoutFragmentKind::Line { .. } => return,
         }
-        let order = self.next_paint_order();
+        let order = self.next_paint_order(Some(fragment_id));
         let fragment = &mut self.fragments[fragment_id.index()];
         fragment.clip_chain = clip_chain;
         fragment.paint_order = Some(order);
     }
 
-    fn next_paint_order(&mut self) -> u32 {
+    fn next_paint_order(&mut self, fragment: Option<LayoutFragmentId>) -> u32 {
+        if let Some(index) = &mut self.paint_metadata.index {
+            index.hits.push((self.paint_event as u32, fragment));
+        }
         let order = u32::try_from(self.paint_order_count)
             .expect("one frozen layout tree exceeded the u32 paint-order limit");
         self.paint_order_count = self.paint_order_count.saturating_add(1);

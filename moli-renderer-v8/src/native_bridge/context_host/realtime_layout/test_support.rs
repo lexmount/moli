@@ -9,6 +9,24 @@ use crate::{
 };
 
 impl PageScriptHost {
+    #[cfg(feature = "devtools")]
+    pub(crate) fn reject_fragment_update_for_test(&self) {
+        self.realtime_layout_state
+            .as_ref()
+            .unwrap()
+            .reject_fragment_update
+            .set(true);
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn fragment_updates_for_test(&self) -> usize {
+        self.realtime_layout_state
+            .as_ref()
+            .unwrap()
+            .fragment_updates
+            .get()
+    }
+
     pub(crate) fn published_offset_size_for_test(
         &self,
         source: DomHandle,

@@ -57,7 +57,7 @@ use std::{
 use moli_layout::{
     DocumentLayoutServices, EmbeddedFrameRenderer, FrozenLayoutTree, LayoutError,
     LayoutPassRequest, LayoutPassResult, LayoutSource, LayoutViewport, MeasuredLayoutPass,
-    RetainedLayoutWorld, finish_measured_layout_pass, measure_prepared_layout_pass,
+    RetainedLayoutWorld, finish_measured_screen_layout_pass, measure_prepared_layout_pass,
     prepare_layout_pass_reusing_with_updates,
 };
 use moli_page_types::ViewportSurface;
@@ -193,7 +193,7 @@ pub(crate) fn build_screen_document_layout<'host>(
     feedback: &mut LayoutPassFeedback<'host>,
     retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
     measured: Option<moli_layout::MeasuredLayoutPass<DomHandle>>,
-) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
+) -> Result<moli_layout::ScreenLayoutPass<DomHandle>, LayoutError> {
     build_document_layout_pass(
         runtime,
         root,
@@ -205,6 +205,7 @@ pub(crate) fn build_screen_document_layout<'host>(
         LayoutInputRetention::Realtime,
         retained,
         measured,
+        true,
         |_, _, _, _| Ok(None),
     )
 }
@@ -220,6 +221,7 @@ fn build_document_layout_pass<'host>(
     inputs: LayoutInputRetention,
     retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
     measured: Option<moli_layout::MeasuredLayoutPass<DomHandle>>,
+    update_main_screen: bool,
     render_frame: impl FnMut(
         &mut LayoutPassFeedback<'host>,
         DomHandle,
@@ -229,7 +231,7 @@ fn build_document_layout_pass<'host>(
         Option<moli_layout::EmbeddedFrameSnapshot<DomHandle>>,
         LayoutError,
     >,
-) -> Result<LayoutPassResult<DomHandle>, moli_layout::LayoutError> {
+) -> Result<moli_layout::ScreenLayoutPass<DomHandle>, moli_layout::LayoutError> {
     let profile_started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);
     let document = runtime
         .dom_host()
@@ -276,6 +278,7 @@ fn build_document_layout_pass<'host>(
                 }
             },
             inputs == LayoutInputRetention::Frozen || collect_screen_styles,
+            (update_main_screen && document == runtime.document_handle()).then_some(runtime),
         )
     };
     let result = if let Some(measured) = measured {
@@ -312,7 +315,7 @@ fn build_document_layout_pass<'host>(
             root = ?root,
             reason = ?request.reason,
             total_us = started.elapsed().as_micros(),
-            backend_reported_us = result.as_ref().map(|pass| pass.metrics.elapsed.as_micros()).ok(),
+            backend_reported_us = result.as_ref().map(|pass| pass.metrics().elapsed.as_micros()).ok(),
             success = result.is_ok(),
         );
     }
@@ -464,7 +467,8 @@ fn finish_layout_with_svg_sources(
     frames: &mut impl EmbeddedFrameRenderer<DomHandle>,
     retain_svg_layouts: &dyn Fn(DomHandle) -> bool,
     publishes_geometry: bool,
-) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
+    previous: Option<&PageScriptHost>,
+) -> Result<moli_layout::ScreenLayoutPass<DomHandle>, LayoutError> {
     let svg_text_services = RefCell::new(services);
     let solve = |_,
                  _,
@@ -496,7 +500,7 @@ fn finish_layout_with_svg_sources(
             }
             image
         };
-    let mut pass = finish_measured_layout_pass(
+    let mut pass = finish_measured_screen_layout_pass(
         measured,
         source,
         frames,
@@ -504,6 +508,11 @@ fn finish_layout_with_svg_sources(
             solve: Some(&solve),
             freeze: retain_svg_layouts,
             paint: Some(&svg_image),
+        },
+        |visit| {
+            if let Some(host) = previous {
+                host.with_latest_layout_tree_for_document(host.document_handle(), visit);
+            }
         },
     )?;
     pass.record_svg_geometry(paint_geometry.into_inner())?;
@@ -568,6 +577,7 @@ fn build_page_document_layout<'host>(
         inputs,
         retained,
         measured,
+        false,
         |feedback, frame, viewport, paint| {
             let Some(document) = runtime.child_browsing_context_document_handle(frame) else {
                 return Ok(None);
@@ -655,7 +665,7 @@ fn build_page_document_layout<'host>(
         },
     );
     document_stack.pop();
-    pass
+    pass?.into_complete()
 }
 
 #[cfg(test)]

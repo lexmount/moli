@@ -115,7 +115,10 @@ pub(super) fn layout_svg_foreign_object(
         &mut NoEmbeddedFrames,
         &|_| true,
         true,
+        None,
     )
+    .ok()?
+    .into_complete()
     .ok()?;
     pass.tree
         .project_published_svg_geometry(project_geometry)
