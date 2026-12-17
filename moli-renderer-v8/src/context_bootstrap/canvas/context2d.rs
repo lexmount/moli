@@ -6,7 +6,7 @@ use super::backing_store::{
     canvas_owner_from_context, with_canvas_like_pixels_mut,
 };
 use super::color::{canvas_srgb_components, serialize_canvas_color};
-use super::helpers::canvas_unrestricted_double_arg;
+use super::helpers::{DrawImageCoordinates, parse_draw_image_args};
 use super::path2d::path_2d_object;
 use super::state::{
     CanvasStyle, StyleSlot, canvas_path_state, canvas_style, canvas_text_baseline,
@@ -2010,7 +2010,15 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     let Some(canvas) = canvas_owner_from_context(scope, args.this()) else {
         return;
     };
-    let Ok(source) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
+    // Coordinate conversion can resize or repaint the source. Never keep
+    // the old pixel buffer or presentation size across a call to script.
+    let Some((source, coordinates)) = parse_draw_image_args(scope, &args) else {
+        return;
+    };
+    if !coordinates.is_finite() {
+        return;
+    }
+    let Some(source) = moli_webapi_declare::web_api_object_target(scope, source) else {
         return;
     };
     let frame_pixels = if web_api_interfaces::VideoFrame::is_instance(scope, source) {
@@ -2085,7 +2093,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     if width <= 0.0 || height <= 0.0 || !width.is_finite() || !height.is_finite() {
         return;
     }
-    let Some(mut blit) = normalized_draw_image_args(scope, &args, width, height) else {
+    let Some(mut blit) = normalized_draw_image_args(coordinates, width, height) else {
         return;
     };
     // Resolve the transform after argument conversion, which can run script.
@@ -2563,9 +2571,8 @@ fn image_data_dimension_from_long(scope: &mut v8::PinScope<'_, '_>, value: i32) 
     Some(value.unsigned_abs())
 }
 
-fn normalized_draw_image_args<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
+fn normalized_draw_image_args(
+    coordinates: DrawImageCoordinates,
     source_width: f64,
     source_height: f64,
 ) -> Option<DrawImageBlit> {
@@ -2579,19 +2586,7 @@ fn normalized_draw_image_args<'s>(
             h.abs(),
         ]
     };
-    let mut arg = |index| {
-        canvas_unrestricted_double_arg(scope, args, index, "CanvasRenderingContext2D.drawImage")
-    };
-    let full = [0.0, 0.0, source_width, source_height];
-    let (source, dest) = match args.length() {
-        9.. => (
-            [arg(1)?, arg(2)?, arg(3)?, arg(4)?],
-            [arg(5)?, arg(6)?, arg(7)?, arg(8)?],
-        ),
-        5.. => (full, [arg(1)?, arg(2)?, arg(3)?, arg(4)?]),
-        3.. => (full, [arg(1)?, arg(2)?, source_width, source_height]),
-        _ => return None,
-    };
+    let (source, dest) = coordinates.rectangles(source_width, source_height);
     let [sx, sy, sw, sh] = normalize(source);
     let [dx, dy, dw, dh] = normalize(dest);
     DrawImageBlit::new(sx, sy, sw, sh, dx, dy, dw, dh)
