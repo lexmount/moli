@@ -129,7 +129,7 @@ fn queue_image_load_event(
     if image_load_is_suppressed_for_non_active_parent(runtime, handle) && !after_document_adoption {
         return;
     }
-    let selected_source = image_selected_source_url(runtime, handle);
+    let selected_source = image_source_for_load(runtime, handle);
     let invalid_empty_source =
         selected_source.is_empty() && connected_empty_src_without_srcset(runtime, handle);
     if selected_source.is_empty() && !invalid_empty_source {
@@ -468,6 +468,30 @@ fn apply_lazy_image_update<'s>(
         trigger,
         update.request_initiator_type,
     );
+}
+
+fn image_source_for_load(runtime: &PageScriptHost, handle: DomHandle) -> String {
+    let Some(selected) = image_selected_resource(runtime, handle) else {
+        return String::new();
+    };
+    // A newly inserted frame starts with a zero viewport. A width descriptor
+    // divided by that provisional source size would pin an infinite density
+    // to the request. Resolve the parent placement before registering it.
+    // Keep selection itself layout-free since layout also queries image keys.
+    if selected.density.is_infinite()
+        && runtime.layout_policy().is_realtime()
+        && let Some(document) = runtime.layout_document_for_source(handle)
+        && let Some(frame) = runtime.layout_frame_for_document(document)
+        && runtime.child_browsing_context_host_is_active(frame)
+        && runtime
+            .frame_viewport(frame)
+            .is_some_and(|v| v.css_width == 0 && v.css_height == 0)
+        && let Some(parent) = runtime.layout_document_for_source(frame)
+        && runtime.ensure_observable_document_layout(parent).is_ok()
+    {
+        return image_selected_source_url(runtime, handle);
+    }
+    selected.url
 }
 
 pub(crate) fn image_selected_source_url(runtime: &PageScriptHost, handle: DomHandle) -> String {
