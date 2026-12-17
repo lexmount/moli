@@ -931,6 +931,8 @@ css/css-color-adjust/parsing/color-scheme-computed.html
 css/css-color-adjust/parsing/color-scheme-invalid.html
 css/css-color-adjust/parsing/color-scheme-valid.html
 css/css-color-adjust/parsing/print-color-adjust.html
+css/css-color-hdr/computed.html
+css/css-color-hdr/inheritance.html
 css/css-color/color-initial-canvastext.html
 css/css-color/color-mix-currentcolor-visited-getcomputedstyle.html
 css/css-color/color-mix-missing-components.html
