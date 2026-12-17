@@ -34,36 +34,6 @@ struct SvgMatrixObjectDeclaration {
     e: f64,
     #[webapi(slot = SVG_MATRIX_F_SLOT)]
     f: f64,
-    #[webapi(method, callback = svg_matrix_multiply_callback, length = 1)]
-    multiply: (),
-    #[webapi(method, callback = svg_matrix_inverse_callback, length = 0)]
-    inverse: (),
-    #[webapi(method, callback = svg_matrix_translate_callback, length = 2)]
-    translate: (),
-    #[webapi(method, callback = svg_matrix_scale_callback, length = 1)]
-    scale: (),
-    #[webapi(
-        method,
-        callback = svg_matrix_scale_non_uniform_callback,
-        length = 2
-    )]
-    scale_non_uniform: (),
-    #[webapi(method, callback = svg_matrix_rotate_callback, length = 1)]
-    rotate: (),
-    #[webapi(
-        method,
-        callback = svg_matrix_rotate_from_vector_callback,
-        length = 2
-    )]
-    rotate_from_vector: (),
-    #[webapi(method, callback = svg_matrix_flip_x_callback, length = 0)]
-    flip_x: (),
-    #[webapi(method, callback = svg_matrix_flip_y_callback, length = 0)]
-    flip_y: (),
-    #[webapi(method, callback = svg_matrix_skew_x_callback, length = 1)]
-    skew_x: (),
-    #[webapi(method, callback = svg_matrix_skew_y_callback, length = 1)]
-    skew_y: (),
 }
 
 #[derive(webidl::WebIdlArgs)]
