@@ -121,6 +121,58 @@ fn legacy_input_modes_keep_the_wheel_window_and_batch_checkpoint() {
 }
 
 #[test]
+fn realtime_image_map_clicks_follow_the_same_live_area_as_element_from_point() {
+    run_page_vm_large_stack_async_test("realtime-image-map", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/image-map").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = `
+              <img id=picture usemap="page#target" width=100 height=60
+                   style="position:absolute;left:40px;top:20px;transform-origin:top left;transform:scale(2)">
+              <map name=target id=firstMap>
+                <span><area id=circle shape=circle coords="20,15,7"></span>
+                <area id=fallback shape=default>
+              </map>
+              <map id=target><area id=other shape=default></map>`;
+            window.clicked = [];
+            document.addEventListener('click', event => clicked.push(event.target.id));
+        "#).unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        // This is (20, 15) in the image's local CSS pixels.
+        for (change, expected) in [
+            ("", "circle"),
+            ("circle.coords = '60,45,7'", "fallback"),
+            ("firstMap.name = 'Target'", "other"),
+            ("picture.useMap = '#TARGET'", "picture"),
+        ] {
+            page.vm_mut().eval(change).unwrap();
+            assert_eq!(
+                page.vm_mut()
+                    .eval("document.elementFromPoint(80, 50).id")
+                    .unwrap(),
+                expected
+            );
+            assert_eq!(
+                page.vm_mut()
+                    .eval("document.elementsFromPoint(80, 50)[0].id")
+                    .unwrap(),
+                "picture"
+            );
+            mouse(&mut page, "mousedown", 80.0, 50.0, 0.0);
+            mouse(&mut page, "mouseup", 80.0, 50.0, 0.0);
+            assert_eq!(
+                page.vm_mut().eval("clicked.splice(0).join(',')").unwrap(),
+                expected
+            );
+        }
+    });
+}
+
+#[test]
 fn realtime_input_clicks_new_transparent_controls_and_uses_their_current_position() {
     run_page_vm_large_stack_async_test("realtime-input-checkbox", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

@@ -4,7 +4,7 @@ use moli_layout::{
 };
 
 use super::mock::{MockHitTestOptions, mock_hit_test_handle};
-use super::provider::{is_live_hit_source, live_interaction_target};
+use super::provider::{is_live_hit_source, live_point_target};
 use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost};
 
 const CHILD_FRAME_DEPTH_LIMIT: usize = 16;
@@ -191,8 +191,7 @@ fn input_surface_hit_test_in_tree(
                     });
                 }
                 LayoutPaintedSurfaceHit::Dom(layout_hit) => {
-                    let Some(target) =
-                        live_interaction_target(runtime, layout_hit.source, policy.ignore_inert)
+                    let Some(target) = live_point_target(runtime, layout_hit, policy.ignore_inert)
                     else {
                         continue;
                     };
@@ -276,8 +275,7 @@ fn live_hit_in_tree(
 ) -> Option<(LayoutHit<DomHandle>, DomHandle)> {
     let first_hit = tree.hit_test(point, policy.ignore_pointer_events_none);
     let resolve_hit = |hit: LayoutHit<DomHandle>| {
-        live_interaction_target(runtime, hit.source, policy.ignore_inert)
-            .map(|target| (hit, target))
+        live_point_target(runtime, hit, policy.ignore_inert).map(|target| (hit, target))
     };
     let live_first_hit = first_hit.and_then(resolve_hit);
     if live_first_hit.is_some() || first_hit.is_none() {
