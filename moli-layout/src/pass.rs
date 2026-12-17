@@ -8,7 +8,7 @@ use crate::{
     layout_tree::PublishedSvgLayouts,
     list::prepare_list_markers,
     overflow::OverflowProjection,
-    projection::{RetainedPaintData, finish_layout_pass},
+    projection::{InlineOutput, RetainedPaintData, ScreenLayoutPass, finish_layout_pass},
     taffy_tree::{
         DocumentLayoutMode, compute_full_numeric_layout, prepare_world_layout,
         relayout_scope::{RelayoutRejection, RelayoutScope, ScopeAttempt},
@@ -342,7 +342,7 @@ where
 enum NumericLayoutPlan<N> {
     Document(DocumentLayoutMode),
     Subtree(Box<RelayoutScope<N>>),
-    Inline(InlineScope),
+    Inline(InlineScope, Box<RetainedPaintData>),
 }
 
 /// A complete retained box update includes every changed native and style
@@ -510,6 +510,7 @@ where
     reused_inline_contexts: usize,
     numeric_layout_elapsed: Duration,
     numeric_metrics: NumericLayoutMetrics,
+    inline_output: Option<Box<InlineOutput>>,
     overflow_projection: Option<OverflowProjection>,
     print_breaks: Option<Box<crate::PrintBreaks>>,
 }
@@ -832,6 +833,7 @@ where
                 crate::builder::inline_update_scope(source, styles, &retained.world, changes)
             })
         {
+            let paint = retained.paint.expect("checked screen paint");
             let mut world = retained.world;
             crate::builder::refresh_box_scope(
                 source,
@@ -839,7 +841,14 @@ where
                 &mut world,
                 BoxScope::Inline(&mut scope),
             )?
-            .map(|(count, pruned)| (world, count, pruned, NumericLayoutPlan::Inline(scope)))
+            .map(|(count, pruned)| {
+                (
+                    world,
+                    count,
+                    pruned,
+                    NumericLayoutPlan::Inline(scope, paint),
+                )
+            })
         } else {
             // Paint metadata indexes the previous publication.
             let mut world = retained.into_layout_world();
@@ -984,13 +993,13 @@ where
         NumericLayoutPlan::Document(mode) => {
             measure_document_layout(prepared, services, mode, None)
         }
-        NumericLayoutPlan::Inline(scope) => measure_document_layout(
+        NumericLayoutPlan::Inline(scope, paint) => measure_document_layout(
             prepared,
             services,
             DocumentLayoutMode::Retained {
                 invalidated: Vec::new(),
             },
-            Some(scope),
+            Some((scope, paint)),
         ),
     }
 }
@@ -1045,6 +1054,7 @@ where
             relayout_root: Some(root),
             ..NumericLayoutMetrics::default()
         },
+        inline_output: None,
         overflow_projection: Some(overflow),
         print_breaks: None,
     })
@@ -1072,7 +1082,7 @@ fn measure_document_layout<N>(
     mut prepared: PreparedLayoutPass<N>,
     services: &mut DocumentLayoutServices,
     mode: DocumentLayoutMode,
-    inline_scope: Option<InlineScope>,
+    inline_scope: Option<(InlineScope, Box<RetainedPaintData>)>,
 ) -> Result<MeasuredLayoutPass<N>, LayoutError>
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
@@ -1089,7 +1099,7 @@ where
             world,
             services,
             true,
-            inline_scope.as_ref().map(|s| s.root),
+            inline_scope.as_ref().map(|(s, _)| s.root),
         )
     } else {
         prepare_inline_contexts(world, services);
@@ -1098,8 +1108,10 @@ where
     let inline_preparation_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
     let mut inline_overflow = None;
-    if let Some(scope) = inline_scope {
+    let mut inline_output = None;
+    if let Some((scope, paint)) = inline_scope {
         inline_overflow = scope.overflow;
+        inline_output = Some(Box::new(InlineOutput::new(paint, inline_overflow.as_ref())));
         // Keep accepted line and table geometry outside the refreshed stream.
         // Grid track outputs are cleared on every viewport solve.
         for id in scope.members {
@@ -1126,6 +1138,7 @@ where
             reuse_numeric_layout,
             &invalidated,
             inline_overflow,
+            inline_output.as_deref_mut(),
         )?;
         (metrics, overflow, None)
     };
@@ -1159,6 +1172,7 @@ where
         reused_inline_contexts,
         numeric_layout_elapsed,
         numeric_metrics,
+        inline_output,
         overflow_projection,
         print_breaks,
     })
@@ -1170,6 +1184,22 @@ pub fn finish_measured_layout_pass<S, F>(
     frames: &mut F,
     svg: crate::InlineSvgConsumers<'_, S::NodeId>,
 ) -> Result<LayoutPassResult<S::NodeId>, LayoutError>
+where
+    S: LayoutSource,
+    F: EmbeddedFrameRenderer<S::NodeId>,
+{
+    finish_measured_screen_layout_pass(measured, source, frames, svg, |_| {})?.into_complete()
+}
+
+/// Prepare a screen publication. The previous tree is read only while
+/// comparing output, after all embedded resource callbacks have finished.
+pub fn finish_measured_screen_layout_pass<S, F>(
+    measured: MeasuredLayoutPass<S::NodeId>,
+    source: &S,
+    frames: &mut F,
+    svg: crate::InlineSvgConsumers<'_, S::NodeId>,
+    with_previous: impl FnOnce(&mut dyn FnMut(&crate::FrozenLayoutTree<S::NodeId>)),
+) -> Result<ScreenLayoutPass<S::NodeId>, LayoutError>
 where
     S: LayoutSource,
     F: EmbeddedFrameRenderer<S::NodeId>,
@@ -1191,6 +1221,7 @@ where
         reused_inline_contexts,
         numeric_layout_elapsed,
         numeric_metrics,
+        inline_output,
         overflow_projection,
         print_breaks,
     } = measured;
@@ -1300,6 +1331,8 @@ where
         frames,
         overflow_projection,
         print_breaks,
+        inline_output.filter(|_| numeric_metrics.reused_overflow_projection),
+        with_previous,
         crate::projection::LayoutPassPhaseMetrics {
             box_tree_elapsed,
             list_marker_elapsed,
@@ -1324,7 +1357,7 @@ where
     {
         tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_publish", ?root,
             inline_preparation_us = inline_preparation_elapsed.as_micros(),
-            publication_us = result.metrics.projection_elapsed.as_micros());
+            publication_us = result.metrics().projection_elapsed.as_micros());
     }
     Ok(result)
 }
@@ -1423,6 +1456,7 @@ fn compute_screen_layout<N>(
     reuse_numeric_layout: bool,
     invalidated: &[crate::LayoutBoxId],
     inline_overflow: Option<crate::overflow::InlineOverflow>,
+    inline_output: Option<&mut InlineOutput>,
 ) -> Result<(NumericLayoutMetrics, Option<OverflowProjection>), LayoutError>
 where
     N: Copy + std::fmt::Debug + Eq + Hash,
@@ -1465,7 +1499,10 @@ where
         let mut touched = world.finish_numeric_layout_tracking();
         touched.extend(tree.overflow_dirty.drain());
         touched.extend_from_slice(invalidated);
-        projection.refresh(world, viewport, &touched);
+        let affected = projection.refresh(world, viewport, &touched);
+        if let Some(output) = inline_output {
+            output.affected = affected;
+        }
         metrics.overflow_detection_elapsed = started.elapsed();
     }
     tree.overflow_dirty.clear();

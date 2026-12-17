@@ -14,6 +14,7 @@ use super::{
 /// Stable inputs for reprojecting a single frozen Document. Local box and
 /// fragment geometry, clip chains and scroll ranges stay in the frozen tree.
 pub(crate) struct ScrollProjection<N> {
+    pub(super) publication: Option<std::sync::Arc<()>>,
     root: LayoutOutputBoxId,
     placements: Vec<BoxPlacement>,
     layout_origins: Vec<LayoutPoint>,
@@ -136,6 +137,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
         placement: impl Fn(usize) -> Result<(BoxPlacement, Option<StickyConstraints>), LayoutError>,
     ) -> Result<Self, LayoutError> {
         let mut projection = Self {
+            publication: None,
             root: world.output_id(world.root),
             placements: Vec::with_capacity(boxes.len()),
             layout_origins: Vec::new(),
