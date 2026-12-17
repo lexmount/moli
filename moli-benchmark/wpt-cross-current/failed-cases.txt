@@ -57,7 +57,6 @@ css/css-color/parsing/color-valid-contrast-color-function.html
 css/css-conditional/container-queries/container-computed.html
 css/css-conditional/container-queries/container-inner-at-rules.html
 css/css-conditional/container-queries/container-longhand-animation-type.html
-css/css-conditional/container-queries/idlharness.html
 css/css-conditional/container-queries/scroll-state/at-container-scrollable-parsing.html
 css/css-conditional/container-queries/scroll-state/at-container-scrollable-serialization.html
 css/css-conditional/container-queries/scroll-state/at-container-scrolled-parsing.html
