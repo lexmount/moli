@@ -1,6 +1,48 @@
 use super::service_worker_drain::drain_service_worker_test_turn;
 use super::*;
 
+#[test]
+fn child_media_documents_follow_the_selected_resource_across_navigations() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://media-documents.test/");
+    vm.eval(
+        r#"
+globalThis.mediaDocuments = [];
+(async () => {
+  for (const [tag, types] of [["embed", ["video/mp4", "video/webm"]],
+                              ["object", ["audio/ogg"]], ["iframe", ["audio/ogg"]]]) {
+    const owner = document.createElement(tag);
+    if (tag !== "iframe") owner.type = types[0];
+    for (const type of types) {
+      const url = URL.createObjectURL(new Blob(["media"], {type}));
+      const loaded = new Promise((resolve, reject) => {
+        owner.onload = resolve;
+        owner.onerror = () => reject(new Error(tag + " failed to load " + type));
+      });
+      owner[tag === "object" ? "data" : "src"] = url;
+      if (!owner.isConnected) document.body.appendChild(owner);
+      await loaded;
+      const child = window[0], doc = child.document, media = doc.body.firstElementChild;
+      const ctor = type.startsWith("video") ? child.HTMLVideoElement : child.HTMLAudioElement;
+      if (doc.URL !== url || doc.contentType !== type || !(media instanceof ctor) ||
+          media.src !== url || media.currentSrc !== url || !media.controls) {
+        throw new Error(tag + " failed to represent " + type);
+      }
+      mediaDocuments.push(tag + ":" + type);
+      URL.revokeObjectURL(url);
+    }
+    owner.remove();
+  }
+})().catch(err => mediaDocuments.push(String(err)));
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("mediaDocuments.join(',')")
+            .unwrap(),
+        "embed:video/mp4,embed:video/webm,object:audio/ogg,iframe:audio/ogg"
+    );
+}
+
 async fn load_video_metadata_for_seek_test(
     vm: &mut crate::runtime::PageVmTaskExecutorTestHarness,
     loader: &ResourceRequestClient,
