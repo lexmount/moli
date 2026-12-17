@@ -8175,6 +8175,7 @@ html/semantics/scripting-1/the-noscript-element/non-html-noscript.html
 html/semantics/scripting-1/the-script-element/async_001.htm
 html/semantics/scripting-1/the-script-element/async_002.htm
 html/semantics/scripting-1/the-script-element/async_011.htm
+html/semantics/scripting-1/the-script-element/change-src-attr-prepare-a-script.html
 html/semantics/scripting-1/the-script-element/css-module/charset-2.html
 html/semantics/scripting-1/the-script-element/css-module/charset-bom.html
 html/semantics/scripting-1/the-script-element/css-module/charset.html
@@ -8321,6 +8322,7 @@ html/semantics/scripting-1/the-script-element/execution-timing/133.html
 html/semantics/scripting-1/the-script-element/execution-timing/134.html
 html/semantics/scripting-1/the-script-element/execution-timing/135.html
 html/semantics/scripting-1/the-script-element/execution-timing/136.html
+html/semantics/scripting-1/the-script-element/execution-timing/137.html
 html/semantics/scripting-1/the-script-element/execution-timing/138.html
 html/semantics/scripting-1/the-script-element/execution-timing/139.html
 html/semantics/scripting-1/the-script-element/execution-timing/140.html
@@ -8468,6 +8470,8 @@ html/semantics/scripting-1/the-script-element/script-crossorigin.html
 html/semantics/scripting-1/the-script-element/script-defer.html
 html/semantics/scripting-1/the-script-element/script-for-event.html
 html/semantics/scripting-1/the-script-element/script-not-executed-after-shutdown.html
+html/semantics/scripting-1/the-script-element/script-onerror-insertion-point-1.html
+html/semantics/scripting-1/the-script-element/script-onerror-insertion-point-2.html
 html/semantics/scripting-1/the-script-element/script-onload-insertion-point.html
 html/semantics/scripting-1/the-script-element/script-onload-string.html
 html/semantics/scripting-1/the-script-element/script-referrerpolicy-idl.html
