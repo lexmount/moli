@@ -70,8 +70,6 @@ html/semantics/embedded-content/the-img-element/environment-changes/viewport-cha
 html/semantics/embedded-content/the-img-element/srcset/srcset-w-reselect-on-resize.html
 html/semantics/embedded-content/the-object-element/object-events.html
 html/semantics/forms/the-button-element/button-submit-remove-children.html
-html/semantics/scripting-1/the-script-element/change-src-attr-prepare-a-script.html
-html/semantics/scripting-1/the-script-element/script-onerror-insertion-point-2.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-resolution-order.html
 infrastructure/assumptions/allowed-to-play.html
 infrastructure/expected-fail/timeout.html
