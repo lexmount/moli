@@ -56,7 +56,10 @@ impl DocumentRuntime {
                     && let Some(binding) =
                         host.accept_current_stylesheet_subresource_load_delay_for_document(document)
                 {
-                    requests.push((binding, StylesheetLoadBlockingResource::image(url)));
+                    requests.push((
+                        binding,
+                        StylesheetLoadBlockingResource::image(url, reference.base_url.clone()),
+                    ));
                 }
             }
             requests
@@ -398,7 +401,7 @@ impl DocumentRuntime {
                         }
                     }
                 }
-                StylesheetLoadBlockingResource::Image(url) => {
+                StylesheetLoadBlockingResource::Image(url, referrer) => {
                     let identity = if retain_css_images {
                         match host.admit_stylesheet_css_image(binding, url.as_str().to_owned()) {
                             crate::native_bridge::CssImageResourceAdmission::Fetch(identity) => {
@@ -413,7 +416,10 @@ impl DocumentRuntime {
                     } else {
                         None
                     };
-                    admitted.push((binding, StylesheetSubresourceRequest::image(url, identity)));
+                    admitted.push((
+                        binding,
+                        StylesheetSubresourceRequest::image(url, referrer, identity),
+                    ));
                 }
             }
         }

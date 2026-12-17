@@ -133,7 +133,7 @@ pub(crate) fn start_font_face_fetch<'s>(
         report_context,
     };
     let stylesheet_referrer =
-        super::stylesheet_subresource::stylesheet_font_referrer(stylesheet_url, &environment);
+        super::stylesheet_subresource::stylesheet_referrer_url(stylesheet_url, &environment);
     let mut prepared = PreparedSubresourceFetch::prepare(
         scope,
         host,
