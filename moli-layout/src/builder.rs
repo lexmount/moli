@@ -1271,11 +1271,15 @@ where
         let Some(computed) = style.stylo_computed_values() else {
             return;
         };
-        use crate::LayoutCssImagePurpose::{Background, Border, Mask};
+        use crate::LayoutCssImagePurpose::{Background, Border, Cursor, ListStyle, Mask};
         for image in computed.get_background().background_image.0.iter() {
             self.note_css_image(source, image, Background);
         }
         self.note_css_image(source, &computed.get_border().border_image_source, Border);
+        for cursor in computed.get_inherited_ui().cursor.images.iter() {
+            self.note_css_image(source, &cursor.image, Cursor);
+        }
+        self.note_css_image(source, &computed.get_list().list_style_image, ListStyle);
         for image in computed.get_svg().mask_image.0.iter() {
             self.note_css_image(source, image, Mask);
         }
