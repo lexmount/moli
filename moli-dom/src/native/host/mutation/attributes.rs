@@ -454,6 +454,21 @@ impl DomHost {
             self.selected_option_before_select_attribute_change(handle, namespace, local_name);
         let effects = if apply(&mut self.dom) {
             self.preserve_select_attribute_selection(selected);
+            // Changing display size or returning to single selection runs the
+            // selectedness algorithm even if script explicitly cleared it.
+            if (content_name == Some("size") && prior_value.as_deref() != value
+                || content_name == Some("multiple") && prior_value.is_some() && value.is_none())
+                && self
+                    .node(handle)
+                    .and_then(Node::as_element)
+                    .is_some_and(|element| {
+                        element.is_html_select()
+                            && element.select_explicit_none()
+                            && !element.has_attribute("multiple")
+                    })
+            {
+                let _ = self.set_select_explicit_none_state(handle, false);
+            }
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
             if content_name == Some("selected") && prior_value.is_none() && value.is_some() {
                 self.sync_select_state_after_option_selected_attribute(handle);
