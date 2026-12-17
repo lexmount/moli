@@ -3317,3 +3317,33 @@ fn page_break_aliases_share_canonical_storage_and_validate_legacy_keywords() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn inline_style_writes_do_not_replace_a_namespaced_style_attribute() {
+    let mut vm = new_storage_html_test_vm("https://inline-style-namespace.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const ns = 'urn:other';
+            const el = document.body.appendChild(document.createElement('span'));
+            el.setAttributeNS(ns, 'style', 'color: red');
+            const style = el.style;
+            if (style.length || el.hasAttributeNS(null, 'style')) return 'foreign declaration';
+            const observer = new MutationObserver(() => {});
+            observer.observe(el, {attributes: true, attributeOldValue: true});
+            style.setProperty('color', 'green');
+            if (el.getAttributeNS(null,'style') !== 'color: green;' ||
+                el.getAttributeNS(ns,'style') !== 'color: red') return 'write';
+            el.setAttributeNS(ns, 'style', 'color: blue');
+            if (el.style !== style || style.color !== 'green' ||
+                getComputedStyle(el).color !== 'rgb(0, 128, 0)') return 'foreign mutation';
+            el.removeAttributeNS(null,'style');
+            if (style.length || el.getAttributeNS(ns,'style') !== 'color: blue') return 'removal';
+            const records = observer.takeRecords().map(r => [r.attributeNamespace,r.attributeName,r.oldValue]);
+            observer.disconnect();
+            return JSON.stringify(records) === JSON.stringify([
+                [null,'style',null], [ns,'style','color: red'], [null,'style','color: green;']
+            ]) ? 'ok' : JSON.stringify(records);
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
