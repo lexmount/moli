@@ -96,6 +96,39 @@ fn encoded_audio_chunk_snapshots_and_clones_native_bytes() {
 }
 
 #[test]
+fn audio_data_copies_bounded_frame_windows_into_separate_float_planes() {
+    let mut vm = new_storage_html_test_vm("https://audio-data-plane-window.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const samples = new Int16Array([0, 10, -32768, -8192, -16384, -4096, 32767, 13]);
+            const audio = new AudioData({
+                format: 's16', numberOfChannels: 2, sampleRate: 8000, numberOfFrames: 4,
+                timestamp: -17, data: samples
+            });
+            const options = {planeIndex: 0, format: 'f32-planar', frameOffset: 1, frameCount: 2};
+            if (audio.allocationSize(options) !== 8) return 'allocation';
+            const data = new Float32Array(4).fill(7);
+            audio.copyTo(new DataView(data.buffer, 4, 8), options);
+            if (data.join() !== '7,-1,-0.5,7') return 'planar ' + data;
+            const bytes = new Uint8Array(7).fill(53);
+            try {
+                audio.copyTo(bytes, options);
+                return 'accepted short view';
+            } catch (error) {
+                if (!(error instanceof RangeError) || !bytes.every(n => n === 53)) return String(error);
+            }
+            const other = audio.clone();
+            audio.close();
+            other.copyTo(data.subarray(1, 3), {...options, planeIndex: 1});
+            if (data[1] !== -0.25 || data[2] !== -0.125) return 'other plane: ' + data;
+            other.close();
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn audio_data_native_clone_and_transfer_keep_samples() {
     let mut vm = new_storage_test_vm("https://audio-data-resource.test/");
     let observed = vm
