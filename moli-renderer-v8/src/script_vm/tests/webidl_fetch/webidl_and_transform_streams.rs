@@ -1725,6 +1725,44 @@ fn transform_stream_caught_enqueue_strategy_error_errors_stream_but_resolves_wri
 }
 
 #[test]
+fn text_decoder_preserves_nested_input_when_the_outer_stream_getter_throws() {
+    let mut vm = new_storage_html_test_vm("https://decoder-nested-getter.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const decoder = new TextDecoder('utf-8', {fatal: true});
+            const bytes = new Uint8Array([0xff, 0x00, 0xac, 0xff]);
+            const tail = new DataView(bytes.buffer, 1, 2);
+            let calls = 0;
+            const result = decoder.decode(tail, {get stream() {
+                calls++;
+                const prefix = decoder.decode(new Uint8Array([0x41, 0xe2]), {stream: true});
+                if (prefix !== 'A') throw new Error('nested decode');
+                bytes[1] = 0x82;
+                return false;
+            }});
+            if (calls !== 1 || result !== '\u20ac') return 'reentrant stream';
+            const marker = {};
+            try {
+                decoder.decode(new Uint8Array([0]), {get stream() {
+                    decoder.decode(new Uint8Array([0xf0, 0x9f]), {stream: true});
+                    throw marker;
+                }});
+                return 'ignored getter';
+            } catch (error) {
+                if (error !== marker) return 'wrong exception';
+            }
+            const suffix = decoder.decode(new Uint8Array([0x98, 0x80]));
+            return suffix === '\u{1f600}' ? 'ok' : 'lost nested state';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn text_decoder_snapshots_input_after_options_conversion() {
     let mut vm = new_storage_test_vm("https://text-decoder-input-snapshot.test/");
     vm.eval(include_str!(
