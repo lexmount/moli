@@ -667,7 +667,7 @@ fn install_canplaythrough_video_fixture(page: &mut PageVm) -> anyhow::Result<()>
     use base64::Engine as _;
 
     let video = base64::engine::general_purpose::STANDARD.encode(include_bytes!(
-        "../../../../../moli-video/tests/fixtures/primary-colors.mp4"
+        "../../../../../multi-media/moli-video/tests/fixtures/primary-colors.mp4"
     ));
     page.vm_mut().eval(&format!(
         "globalThis.canplaythroughVideoFixture = 'data:video/mp4;base64,{video}'"

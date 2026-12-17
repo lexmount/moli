@@ -21,7 +21,7 @@ test-support = ["moli-sqlite/test-support"]
 wpt-extensions = []
 
 [target.'cfg(all(any(target_os = "linux", target_os = "macos"), target_pointer_width = "64"))'.dependencies]
-moli-video = { path = "../moli-video", optional = true }
+moli-video = { path = "../multi-media/moli-video", optional = true }
 
 [dependencies]
 moli-command-types = { path = "../moli-types/moli-command-types", default-features = false }
@@ -57,7 +57,7 @@ moli-dom = { path = "../moli-dom" }
 moli-disk-pool = { path = "../moli-disk-pool" }
 moli-parser = { path = "../moli-parser" }
 moli-page-types = { path = "../moli-types/moli-page-types" }
-moli-parkable-image = { path = "../moli-parkable-image" }
+moli-parkable-image = { path = "../multi-media/moli-parkable-image" }
 moli-protocol-cdp = { path = "../moli-protocol-cdp", optional = true }
 moli-protocol-cdp-defs = { path = "../moli-protocol-cdp-defs" }
 moli-selector = { path = "../moli-selector" }
@@ -73,7 +73,7 @@ moli-file-api = { path = "../moli-file-api" }
 moli-geometry = { path = "../moli-geometry" }
 moli-http-cache = { path = "../moli-http-cache" }
 moli-html2md = { path = "../moli-html2md" }
-moli-image = { path = "../moli-image" }
+moli-image = { path = "../multi-media/moli-image" }
 moli-import-map = { path = "../moli-import-map" }
 moli-indexeddb = { path = "../moli-indexeddb" }
 moli-local-executor = { path = "../moli-local-executor" }

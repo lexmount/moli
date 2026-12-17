@@ -6,6 +6,7 @@ on:
     paths: &build_paths
       - client/**
       - moli-*/**
+      - multi-media/**
       - '!moli-benchmark/**'
       - '!moli-*-smoke/**'
       - '!moli-playground/**'

@@ -1,7 +1,7 @@
 # moli-parkable-image
 
 Shared storage for completed encoded image bytes.
-It releases idle buffers from memory by parking them in [`moli-disk-pool`](../moli-disk-pool/README.md), then restores them when a reader needs them.
+It releases idle buffers from memory by parking them in [`moli-disk-pool`](../../moli-disk-pool/README.md), then restores them when a reader needs them.
 The renderer shares this backing between image consumers and network records.
 
 ## What it does
