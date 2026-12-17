@@ -53,3 +53,35 @@ fn dom_token_list_native_receivers_reject_forgery_before_conversion_in_the_calle
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn ordered_token_lists_preserve_non_separators_and_atomic_updates() {
+    let mut vm = new_storage_html_test_vm("https://ordered-token-mutations.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const html = document.createElement('div');
+            const svg = document.createElementNS('http://www.w3.org/2000/svg','g');
+            const link = document.createElement('a');
+            for (const [el, name, key] of [[html,'class','classList'],[svg,'class','classList'],
+                                           [html,'part','part'],[link,'rel','relList']]) {
+                const list = el[key];
+                const raw = '  prefix\tfoo\u000bbar  a\u0000b a\u00a0b \ud83d\ude80  prefix ';
+                el.setAttribute(name, raw);
+                const expected = ['prefix','foo\u000bbar','a\u0000b','a\u00a0b','\ud83d\ude80'];
+                if (list.length !== expected.length ||
+                    !expected.every((t,i) => list[i] === t && list.item(i) === t && list.contains(t))) return key + ' tokens';
+                if (!list.toggle('prefix', true) || el.getAttribute(name) !== raw) return key + ' rewrite';
+                for (const method of ['add','remove']) {
+                    try { list[method]('prefix','extra','bad\ftoken'); return key + ' accepted ' + method; }
+                    catch (e) { if (e.name !== 'InvalidCharacterError') return e.name; }
+                    if (el.getAttribute(name) !== raw) return key + ' partial ' + method;
+                }
+                if (!list.replace('prefix', expected[3])) return key + ' replace';
+                const merged = [expected[3],expected[1],expected[2],expected[4]];
+                if (el.getAttribute(name) !== merged.join(' ') || [...list].join() !== merged.join()) return key + ' order';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
