@@ -311,7 +311,10 @@ pub(super) fn class_list_supports_callback<'s>(
         return;
     };
     match kind {
-        DomTokenListKind::Class | DomTokenListKind::Part => {
+        DomTokenListKind::Class
+        | DomTokenListKind::Part
+        | DomTokenListKind::HtmlFor
+        | DomTokenListKind::Sizes => {
             throw_type_error(scope, "DOMTokenList has no supported tokens.");
             return;
         }
