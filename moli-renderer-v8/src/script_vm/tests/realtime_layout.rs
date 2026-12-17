@@ -2,6 +2,8 @@ use super::*;
 use moli_page_types::LayoutPolicy;
 
 mod arena_identity;
+#[cfg(feature = "devtools")]
+mod hover_controls;
 mod inline_compaction;
 mod subgrid;
 #[cfg(feature = "devtools")]

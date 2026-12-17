@@ -876,7 +876,22 @@ fn record_screen_restyle<E: TElement>(
             {
                 return None;
             }
-            let mut damage = data.damage | layout_damage_for_style_change(old_primary, new_primary);
+            // Transition timing is not a layout input. Diff the remaining
+            // properties so a simultaneous size or transform change still wins.
+            let mut damage = data.damage;
+            if damage == ServoRestyleDamage::RELAYOUT
+                && previous.pseudos.is_empty()
+                && data.styles.pseudos.is_empty()
+                && let Some((old, new)) = old_primary.zip(new_primary)
+                && !old.transition_duration_equals(new)
+            {
+                let mut baseline = (**old).clone();
+                baseline
+                    .mutate_ui()
+                    .copy_transition_duration_from(new.get_ui());
+                damage = ServoRestyleDamage::compute_style_difference::<E>(&baseline, new).damage;
+            }
+            damage |= layout_damage_for_style_change(old_primary, new_primary);
             if !changed_flags.is_empty() {
                 if changed_flags != ComputedValueFlags::HAS_TEXT_DECORATION_LINES
                     || damage != ServoRestyleDamage::RECALCULATE_OVERFLOW

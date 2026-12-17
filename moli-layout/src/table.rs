@@ -116,7 +116,10 @@ where
             continue;
         }
         let structure = table_structure(world, root);
-        if collapsed {
+        // The numeric border widths already include the winning half edges
+        // when an unchanged table survives a local inline update. Running
+        // conflict resolution again would halve those widths a second time.
+        if collapsed && !world.collapsed_table_borders.contains_key(&root) {
             prepare_collapsed_table_borders(world, root, &structure);
         }
         if fixed {

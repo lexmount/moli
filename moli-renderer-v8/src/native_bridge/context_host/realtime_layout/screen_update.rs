@@ -890,10 +890,11 @@ impl PageScriptHost {
             return true;
         }
         if ServoRestyleDamage::REPAINT.contains(updates.damage) {
-            return self
-                .document_layout_state
-                .borrow_mut()
-                .update_repaint_styles(updates.styles);
+            return crate::layout_renderer::with_screen_styles(self, document, |resolver| {
+                self.document_layout_state
+                    .borrow_mut()
+                    .update_repaint_styles(updates.styles, resolver)
+            });
         }
 
         let reprojected = self

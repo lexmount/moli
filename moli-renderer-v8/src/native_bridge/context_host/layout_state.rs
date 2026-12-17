@@ -288,12 +288,13 @@ impl DocumentLayoutState {
             DomHandle,
             style::servo_arc::Arc<style::properties::ComputedValues>,
         )>,
+        resolver: &mut dyn moli_layout::LayoutStyleResolver<DomHandle>,
     ) -> bool {
         self.latest_layout
             .main
             .publication_with_work_mut()
             .and_then(|(_, work)| work)
-            .is_some_and(|retained| retained.update_repaint_styles(styles))
+            .is_some_and(|retained| retained.update_repaint_styles_with_resolver(styles, resolver))
     }
 
     pub(super) fn update_screen_style_projection(

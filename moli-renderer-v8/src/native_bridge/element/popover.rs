@@ -5,7 +5,6 @@ use crate::page_task_queue::{
     RendererPageElementToggleEventKind, RendererPageElementToggleEventState,
 };
 use crate::util::{node_wrapper_from_handle, throw_type_error, v8_string, v8str};
-use dom::ElementState as StyloElementState;
 
 use super::super::node::{
     node_is_element, node_runtime_and_handle_from_args_or_detached,
@@ -154,12 +153,7 @@ fn set_popover_open_state(
     let effects = runtime.dom_host_mut().set_popover_open(handle, open);
     if effects.did_change() {
         runtime.note_focus_state_changes(effects.style().focus_state_changes());
-        runtime.note_element_state_style_activity_with_old_state(
-            handle,
-            StyloElementState::POPOVER_OPEN,
-            old_style_state,
-        );
-        runtime.invalidate_layout_after_interaction_state_change();
+        runtime.note_popover_open_change(handle, old_style_state);
         if open {
             autofocus_popover_descendant(scope, runtime_ptr, handle);
         } else if !is_manual_popover(unsafe { &*runtime_ptr }, handle) {

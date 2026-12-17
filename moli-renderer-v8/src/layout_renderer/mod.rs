@@ -25,6 +25,21 @@ pub(crate) use source_view::native_replaced_image;
 pub(crate) use source_view::native_scroll_offset;
 mod style_resolver;
 pub(crate) use style_resolver::layout_style_read_scope;
+pub(crate) fn with_screen_styles<T>(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    apply: impl FnOnce(&mut dyn moli_layout::LayoutStyleResolver<DomHandle>) -> T,
+) -> T {
+    style_resolver::with_layout_styles(
+        runtime,
+        document,
+        runtime.layout_viewport_for_document(document),
+        None,
+        None,
+        |resolver| apply(resolver),
+    )
+}
+
 mod working_sets;
 #[cfg(test)]
 pub(crate) use working_sets::NativeLayoutWorkingSetMetrics;
