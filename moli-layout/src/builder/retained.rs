@@ -490,6 +490,21 @@ pub(crate) struct InlineScope {
     pub(crate) members: HashSet<LayoutBoxId>,
 }
 
+/// A float in another flow root cannot affect the line widths in this
+/// stream. Only accept a direct numeric owner so we never infer isolation
+/// across a flattened inline or a shared block formatting context.
+fn float_is_isolated<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
+    world: &LayoutWorld<N>,
+    float: &crate::LayoutBox<N>,
+    root: LayoutBoxId,
+) -> bool {
+    let Some(owner) = float.layout_parent else {
+        return false;
+    };
+    world.boxes[owner].style.numeric().display() == taffy::Display::FlowRoot
+        && !std::iter::successors(Some(root), |&id| world.boxes[id].parent).any(|id| id == owner)
+}
+
 /// An out-of-flow child can appear or disappear without giving us a
 /// previous box to use as a relayout boundary. Refresh the formatting
 /// context that owns its placeholder. The viewport still runs normal
@@ -575,10 +590,10 @@ where
                         || b.layout_parent
                             .is_some_and(|parent| !members.contains(&parent))))
         })
-        || world
-            .boxes
-            .values()
-            .any(|b| b.style.is_floated() || !b.style.uses_horizontal_writing_mode())
+        || world.boxes.values().any(|b| {
+            !b.style.uses_horizontal_writing_mode()
+                || (b.style.is_floated() && !float_is_isolated(world, b, root))
+        })
     {
         return None;
     }
