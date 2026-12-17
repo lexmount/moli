@@ -6042,6 +6042,57 @@ fn exec_command_mixed_font_runs_distinguish_active_and_requested_values() {
 }
 
 #[test]
+fn exec_command_font_removal_preserves_protected_children_and_edits_nested_rich_text() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-font-removal.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  for (const [command, tag] of [["bold", "b"], ["italic", "i"]]) {
+    const wrap = text => "<" + tag + ">" + text + "</" + tag + ">";
+    for (const css of [false, true]) {
+      document.execCommand("styleWithCSS", false, String(css));
+      for (const [child, expected] of [
+        [wrap("e"), wrap("e")],
+        ['<span contenteditable="">' + wrap("e") + '</span>', '<span contenteditable="">e</span>'],
+        ['<span contenteditable="plaintext-only">' + wrap("e") + '</span>',
+         '<span contenteditable="plaintext-only">' + wrap("e") + '</span>']
+      ]) {
+        const protect = text => '<span contenteditable="false">' + text + '</span>';
+        editor.innerHTML = "abc" + wrap("d" + protect(child) + "f") + "ghi";
+        const before = editor.innerHTML;
+        const source = editor.firstElementChild;
+        const locked = source.firstElementChild;
+        const retained = locked.firstChild;
+        const live = document.createRange();
+        live.selectNodeContents(locked.querySelector(tag).firstChild);
+        selection.setBaseAndExtent(source.lastChild, 1, source.firstChild, 0);
+        const range = selection.getRangeAt(0);
+        const after = "abcd" + protect(expected) + "fghi";
+        if (!document.execCommand(command) || editor.innerHTML !== after ||
+            editor.firstElementChild !== locked || locked.firstChild !== retained ||
+            selection.getRangeAt(0) !== range || selection.direction !== "backward" ||
+            selection.toString() !== "def" || live.toString() !== "e" ||
+            document.queryCommandState(command)) {
+          failures.push([command, css, child, editor.innerHTML, selection.toString(), live.toString()]);
+        }
+        if (!document.execCommand("undo") || editor.innerHTML !== before ||
+            !document.execCommand("redo") || editor.innerHTML !== after)
+          failures.push([command, css, child, "history", editor.innerHTML]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#).unwrap();
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_font_toggles_apply_inside_stylesheet_resets() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-font-resets.test/",
