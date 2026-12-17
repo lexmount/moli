@@ -1911,3 +1911,36 @@ fn window_error_handler_only_boolean_true_cancels() {
         "[[false,true],[true,false],[true,false],[true,false]]"
     );
 }
+
+#[test]
+fn history_event_prototype_getters_preserve_payloads_across_dispatch() {
+    let mut vm = new_storage_html_test_vm("https://history-event-readonly-payloads.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const state = {index: 7};
+            const pop = new PopStateEvent('popstate', {state, hasUAVisualTransition: true});
+            const page = new PageTransitionEvent('pageshow', {persisted: true});
+            for (const [ctor, event, key, value, initial] of [
+                [PopStateEvent, pop, 'state', state, null],
+                [PopStateEvent, pop, 'hasUAVisualTransition', true, false],
+                [PageTransitionEvent, page, 'persisted', true, false],
+            ]) {
+                const desc = Object.getOwnPropertyDescriptor(ctor.prototype, key);
+                if (!desc || !desc.configurable || !desc.enumerable || desc.set || Object.hasOwn(event, key)) {
+                    return key + ' descriptor';
+                }
+                const empty = new ctor('empty');
+                if (desc.get.call(empty) !== initial || Reflect.set(event, key, initial)) return key + ' default';
+                try { desc.get.call(new Event('test')); return key + ' wrong brand'; }
+                catch (e) { if (!(e instanceof TypeError)) return e.name; }
+                const target = new EventTarget();
+                let seen;
+                target.addEventListener(event.type, e => { seen = e[key]; });
+                target.dispatchEvent(event);
+                if (seen !== value || event[key] !== value) return key + ' identity';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
