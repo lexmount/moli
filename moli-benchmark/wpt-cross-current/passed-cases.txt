@@ -1011,6 +1011,10 @@ css/css-conditional/container-queries/query-container-name-dynamic.html
 css/css-conditional/container-queries/query-container-name.html
 css/css-conditional/container-queries/query-evaluation-style.html
 css/css-conditional/container-queries/registered-color-style-queries.html
+css/css-conditional/container-queries/scroll-state/at-container-scrollable-serialization.html
+css/css-conditional/container-queries/scroll-state/at-container-scrolled-serialization.html
+css/css-conditional/container-queries/scroll-state/at-container-snapped-serialization.html
+css/css-conditional/container-queries/scroll-state/at-container-stuck-serialization.html
 css/css-conditional/container-queries/scroll-state/container-type-scroll-state-computed.html
 css/css-conditional/container-queries/scroll-state/container-type-scroll-state-parsing.html
 css/css-conditional/container-queries/style-container-invalidation-inheritance.html

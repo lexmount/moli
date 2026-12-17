@@ -48,13 +48,9 @@ css/css-color/parsing/color-invalid-color-mix-function.html
 css/css-color/parsing/color-valid-contrast-color-function.html
 css/css-conditional/container-queries/container-computed.html
 css/css-conditional/container-queries/scroll-state/at-container-scrollable-parsing.html
-css/css-conditional/container-queries/scroll-state/at-container-scrollable-serialization.html
 css/css-conditional/container-queries/scroll-state/at-container-scrolled-parsing.html
-css/css-conditional/container-queries/scroll-state/at-container-scrolled-serialization.html
 css/css-conditional/container-queries/scroll-state/at-container-snapped-parsing.html
-css/css-conditional/container-queries/scroll-state/at-container-snapped-serialization.html
 css/css-conditional/container-queries/scroll-state/at-container-stuck-parsing.html
-css/css-conditional/container-queries/scroll-state/at-container-stuck-serialization.html
 css/css-conditional/container-queries/style-container-for-shadow-dom.html
 css/css-counter-styles/counter-style-at-rule/prefix-suffix-syntax.html
 css/css-counter-styles/counter-style-at-rule/symbols-syntax.html
