@@ -501,6 +501,7 @@ async fn history_traversal_uses_the_scroll_mode_set_during_popstate() {
 
     vm.eval(
         r##"
+        document.body.style.cssText = "width:200vw;height:200vh";
         history.replaceState(null, "", "#target");
         scrollTo(12, 34);
         history.pushState(null, "", "#source");
@@ -846,6 +847,7 @@ async fn explicit_traversal_scroll_restores_saved_position_even_in_manual_mode()
 
     vm.eval(
         r##"
+        document.body.style.cssText = "width:200vw;height:200vh";
         history.replaceState(null, "", "#target");
         history.scrollRestoration = "manual";
         scrollTo(12, 34);

@@ -220,6 +220,7 @@ document.addEventListener("scroll", () => {
     document.body.appendChild(script);
   });
 });
+document.body.style.height = "200vh";
 scrollTo(0, 10);
 "queued"
 "#,
@@ -337,6 +338,7 @@ async fn claimed_scroll_task_keeps_its_document_and_queue_position_across_open()
             r#"
             globalThis.events = [];
             document.addEventListener("scroll", () => events.push("old handler"));
+            document.body.style.height = "200vh";
             scrollTo(0, 10);
         "#,
         )?;
@@ -356,6 +358,7 @@ async fn claimed_scroll_task_keeps_its_document_and_queue_position_across_open()
             document.close();
             document.addEventListener("scroll", () => events.push("scroll"));
             document.addEventListener("scrollend", () => events.push("scrollend"));
+            document.body.style.height = "200vh";
             scrollTo(0, 20);
         "#,
         )?;
@@ -509,6 +512,7 @@ staleFrame.contentDocument.addEventListener(
   "scrollend",
   () => parent.__retiredChildScrollEvents++
 );
+staleFrame.contentDocument.body.style.height = "200vh";
 staleFrame.contentWindow.scrollTo(0, 12);
 staleFrame.remove();
 "retired"
@@ -568,7 +572,7 @@ fn rendering_update_rejects_a_real_page_vm_replacement_id_collision() {
             local_executor
                 .run(async move {
                     let mut page_vm = page_vm;
-                    page_vm.vm_mut().eval("scrollTo(0, 10); 'queued-retired'")?;
+                    page_vm.vm_mut().eval("document.body.style.height = '200vh'; scrollTo(0, 10); 'queued-retired'")?;
                     let retired_root = page_vm.document_lifecycle.identity().document;
 
                     let stale = page_vm
@@ -619,6 +623,7 @@ fn rendering_update_rejects_a_real_page_vm_replacement_id_collision() {
 globalThis.__replacementScrollEvents = [];
 document.addEventListener("scroll", () => __replacementScrollEvents.push("scroll"));
 document.addEventListener("scrollend", () => __replacementScrollEvents.push("scrollend"));
+document.body.style.height = "200vh";
 scrollTo(0, 20);
 "queued-current"
 "#,
@@ -683,6 +688,7 @@ document.addEventListener("scroll", () => {
     document.body.appendChild(frame);
   });
 });
+document.body.style.height = "200vh";
 scrollTo(0, 15);
 "queued"
 "#,

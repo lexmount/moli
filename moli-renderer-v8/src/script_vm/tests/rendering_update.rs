@@ -13,6 +13,7 @@ async fn window_scroll_coalesces_into_one_rendering_update_without_a_timer() {
 globalThis.__scrollLog = [];
 document.addEventListener("scroll", () => __scrollLog.push("scroll:" + scrollY));
 document.addEventListener("scrollend", () => __scrollLog.push("scrollend:" + scrollY));
+document.body.style.height = "200vh";
 scrollTo(0, 10);
 scrollTo(0, 20);
 scrollTo(0, 20);
@@ -73,6 +74,7 @@ document.getElementById("animated").addEventListener(
 );
 document.addEventListener("scroll", () => __renderingLog.push("scroll"));
 document.addEventListener("scrollend", () => __renderingLog.push("scrollend"));
+document.body.style.height = "200vh";
 scrollTo(0, 12);
 "queued"
 "#,
@@ -117,6 +119,7 @@ document.addEventListener("scroll", () => {
   }
 });
 document.addEventListener("scrollend", () => __scrollLog.push("scrollend:" + scrollY));
+document.body.style.height = "200vh";
 scrollTo(0, 10);
 "queued"
 "#,
@@ -163,6 +166,7 @@ document.addEventListener("scroll", () => {
   throw new Error("expected scroll listener failure");
 });
 document.addEventListener("scrollend", () => __scrollErrorLog.push("scrollend"));
+document.body.style.height = "200vh";
 scrollTo(0, 10);
 "queued"
 "#,
@@ -204,6 +208,7 @@ document.addEventListener("scroll", () => {
 document.addEventListener("scrollend", () => {
   __scrollReplacementLog.push("retired-scrollend");
 });
+document.body.style.height = "200vh";
 scrollTo(0, 10);
 "queued"
 "#,
@@ -235,6 +240,7 @@ globalThis.__scrollEvents = 0;
 document.addEventListener("scroll", () => __scrollEvents++);
 document.addEventListener("scrollend", () => __scrollEvents++);
 scrollTo(0, 0);
+scrollBy(100, 100);
 "unchanged"
 "#,
     )
@@ -307,6 +313,7 @@ void frame.contentWindow;
 globalThis.__childScrollLog = [];
 document.addEventListener("scroll", () => __childScrollLog.push("scroll:" + scrollY));
 document.addEventListener("scrollend", () => __childScrollLog.push("scrollend:" + scrollY));
+document.body.style.height = "200vh";
 scrollTo(0, 15);
 "queued-child"
 "#,

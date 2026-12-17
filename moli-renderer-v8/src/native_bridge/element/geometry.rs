@@ -20,6 +20,7 @@ pub(crate) use hit_test::{
     InputHitTestMode, InputHitTestPolicy, InputSurfaceHit, input_surface_hit_test,
     input_target_in_document,
 };
+pub(crate) use metrics::{clamp_scroll_position, throw_scroll_layout_error};
 pub(in crate::native_bridge) use metrics::{
     node_client_height_getter_function, node_client_left_getter_function,
     node_client_top_getter_function, node_client_width_getter_function,

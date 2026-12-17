@@ -172,7 +172,7 @@ fn zhihu_window_own_surface_descriptors_match_browser_shape() {
 }
 #[test]
 fn window_navigator_screen_viewport_caches_ignore_reflection_and_spoofing() {
-    let mut vm = new_storage_test_vm("https://window-subobject-private-cache.test/");
+    let mut vm = new_storage_html_test_vm("https://window-subobject-private-cache.test/");
 
     let result = vm
         .eval(
@@ -195,6 +195,7 @@ fn window_navigator_screen_viewport_caches_ignore_reflection_and_spoofing() {
               const firstScreen = window.screen;
               const firstCrypto = window.crypto;
               const firstViewport = window.visualViewport;
+              document.body.style.height = "200vh";
               window.scrollTo(0, 30);
               const afterAccess = internalNames();
               Object.defineProperty(window, "__moliWindowNavigator", {
