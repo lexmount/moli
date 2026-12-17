@@ -46,9 +46,7 @@ async fn capture_page_screenshot(
             bytes: image.bytes.to_vec(),
         }),
         RendererCaptureScreenshotReply::LayoutDisabled => {
-            bail!(
-                "--dump {dump_mode} requires --lazy or --realtime (MOLI_LAYOUT=true or MOLI_REALTIME=true)"
-            )
+            Err(super::layout_disabled_error(dump_mode))
         }
         RendererCaptureScreenshotReply::NoDocument => {
             bail!("--dump {dump_mode} requires a loaded HTML document")

@@ -19,11 +19,7 @@ pub(super) async fn render_pdf(page: &mut Page) -> Result<Vec<u8>> {
     match page.finish_print_to_pdf(completion)? {
         RendererPrintToPdfReply::Printed(bytes) => Ok(bytes),
         RendererPrintToPdfReply::Failed(error) => bail!("{error}"),
-        RendererPrintToPdfReply::LayoutDisabled => {
-            bail!(
-                "--dump pdf requires --lazy or --realtime (MOLI_LAYOUT=true or MOLI_REALTIME=true)"
-            )
-        }
+        RendererPrintToPdfReply::LayoutDisabled => Err(super::layout_disabled_error("pdf")),
         RendererPrintToPdfReply::NoDocument => {
             bail!("--dump pdf requires a loaded HTML document")
         }

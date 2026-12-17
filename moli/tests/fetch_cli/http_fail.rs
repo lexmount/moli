@@ -321,14 +321,11 @@ async fn fail_with_body_preserves_selected_output_format() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fail_with_body_keeps_output_generation_errors_and_http_diagnostics() -> Result<()> {
     let server = HttpFailureFixture::spawn().await?;
-    for (args, reason) in [
-        (
-            vec!["--eval", "document.querySelector('#app').textContent"],
-            "TypeError",
-        ),
-        (vec!["--dump", "screenshot"], "requires --lazy"),
-        (vec!["--dump", "pdf"], "requires --lazy"),
-    ] {
+    for dump in [None, Some("screenshot"), Some("pdf")] {
+        let mut args = vec!["--eval", "document.querySelector('#app').textContent"];
+        if let Some(dump) = dump {
+            args.extend(["--lazy", "--dump", dump]);
+        }
         for status in [200, 403] {
             let path = format!("/status/{status}");
             for flag in [None, Some("--fail-with-body")] {
@@ -338,7 +335,7 @@ async fn fail_with_body_keeps_output_generation_errors_and_http_diagnostics() ->
                 assert_eq!(output.status.code(), Some(1), "{output:?}");
                 assert!(output.stdout.is_empty(), "{output:?}");
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                assert!(stderr.contains(reason), "{stderr}");
+                assert!(stderr.contains("TypeError"), "{stderr}");
                 assert_eq!(
                     stderr.contains("HTTP status 403"),
                     status == 403 && flag.is_some(),
@@ -369,7 +366,10 @@ async fn fail_with_body_reports_http_status_when_raw_output_is_unsupported() -> 
                     vec!["--dump", "markdown"],
                     "raw download output only supports",
                 ),
-                (vec!["--dump", "pdf"], "raw download output only supports"),
+                (
+                    vec!["--lazy", "--dump", "pdf"],
+                    "raw download output only supports",
+                ),
                 (vec!["--eval", "1"], "does not support --eval"),
                 (
                     vec!["--wait-selector", "#app"],
@@ -499,7 +499,7 @@ async fn fail_checks_raw_http_status_before_output_format_and_page_options() -> 
             let path = format!("/{prefix}/{status}");
             for args in [
                 vec!["--dump", "markdown"],
-                vec!["--dump", "pdf"],
+                vec!["--lazy", "--dump", "pdf"],
                 vec!["--dump", "html"],
                 vec!["--dump", "markdown", "--wait-selector", "#app"],
                 vec!["--eval", "document.querySelector('#app').textContent"],

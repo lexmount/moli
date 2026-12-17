@@ -107,6 +107,8 @@ async fn run_cli_with_transport<W: Write>(
     match cli.command {
         Commands::Fetch(mut args) => {
             reject_conflicting_stdin_sources(&args)?;
+            fetch_dump::validate_layout(config.fetch.dump_mode, config.browser.layout_policy())
+                .map_err(|error| with_fetch_context(error, &args.url))?;
             let initial_cookies = load_cookie_state_cookies(&config)?;
             let eval_expression = if let Some(path) = args.eval_file.as_deref() {
                 Some(read_script_file_arg("--eval-file", path)?)
