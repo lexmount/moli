@@ -411,14 +411,19 @@ pub(in crate::native_bridge) fn append_detached_html_document_body_html(
     })
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "Document editing command")]
+struct EditingCommandNameArgs {
+    #[webidl(required)]
+    command: String,
+}
+
 fn normalized_editing_command<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
-) -> String {
-    args.get(0)
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope).to_ascii_lowercase())
-        .unwrap_or_default()
+) -> Option<String> {
+    let parsed = webidl::parse_args::<EditingCommandNameArgs>(scope, args)?;
+    Some(parsed.command.to_ascii_lowercase())
 }
 
 #[derive(Clone, Copy, strum::EnumString, strum::IntoStaticStr)]
@@ -466,7 +471,9 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let command = normalized_editing_command(scope, &args);
+    let Some(command) = normalized_editing_command(scope, &args) else {
+        return;
+    };
     let Some((runtime_ptr, document_handle)) = editing_command_document(
         scope,
         &args,
@@ -549,7 +556,9 @@ pub(in crate::native_bridge) fn node_document_query_command_supported_callback<'
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let command = normalized_editing_command(scope, &args);
+    let Some(command) = normalized_editing_command(scope, &args) else {
+        return;
+    };
     let Some((_runtime_ptr, _document_handle)) = editing_command_document(
         scope,
         &args,
@@ -566,7 +575,9 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let command = normalized_editing_command(scope, &args);
+    let Some(command) = normalized_editing_command(scope, &args) else {
+        return;
+    };
     let Some((runtime_ptr, document_handle)) = editing_command_document(
         scope,
         &args,
@@ -600,7 +611,9 @@ fn query_command_constant_boolean<'s>(
     rv: &mut v8::ReturnValue<'s, v8::Value>,
     non_html_message: &'static str,
 ) {
-    let _command = normalized_editing_command(scope, args);
+    if normalized_editing_command(scope, args).is_none() {
+        return;
+    }
     if editing_command_document(scope, args, rv, non_html_message).is_some() {
         rv.set(v8::Boolean::new(scope, false).into());
     }
@@ -637,7 +650,9 @@ pub(in crate::native_bridge) fn node_document_query_command_value_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let _command = normalized_editing_command(scope, &args);
+    if normalized_editing_command(scope, &args).is_none() {
+        return;
+    }
     if editing_command_document(
         scope,
         &args,
