@@ -284,7 +284,7 @@ impl ScriptVm {
         if host.rendering_opportunity_is_current(id, root)
             && host.realtime_opportunity_has_source_changes()
         {
-            Self::admit_realtime_lazy_images(scope, host_ptr, id, root)?;
+            Self::admit_realtime_lazy_resources(scope, host_ptr, id, root)?;
         }
         if unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
             let images = unsafe { &*host_ptr }.take_realtime_css_image_preparation();
@@ -374,13 +374,14 @@ impl ScriptVm {
         Ok(invoked)
     }
 
-    fn admit_realtime_lazy_images(
+    fn admit_realtime_lazy_resources(
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
     ) -> Result<()> {
         // Use the final screen sample, including children added in this frame.
+        unsafe { &mut *host_ptr }.resume_revealed_lazy_iframes();
         let documents = unsafe { &*host_ptr }.active_layout_document_handles();
         let mut watchdog = None;
         for document in documents {

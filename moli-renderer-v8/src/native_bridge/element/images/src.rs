@@ -14,14 +14,14 @@ use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 
 use super::super::super::node::node_runtime_and_handle_from_object_or_detached;
+use super::super::lazy_loading::{
+    image_uses_lazy_loading, is_lazy_loading_attribute, lazy_image_is_revealed,
+    revealed_lazy_image_handles,
+};
 use super::super::styles::ComputedStyleRead;
 use super::super::{
     canonical_referrer_policy_value, construct_simple_event, dispatch_public_event,
     resolve_url_like_attribute,
-};
-use super::lazy::{
-    image_uses_lazy_loading, is_lazy_loading_attribute, lazy_image_is_revealed,
-    revealed_lazy_image_handles,
 };
 use crate::style_engine::{StyleViewport, StyloStyleEnvironment, media_list::DocumentMedia};
 use std::rc::Rc;

@@ -20,6 +20,7 @@ use crate::{
     service_worker_runtime::ServiceWorkerClientId,
     types::ServiceWorkerClientNavigateContinuation,
 };
+use lazy_loading::ChildFrameLoading;
 use moli_page_types::{
     apply_child_browsing_context_navigation_to_entry_seed as apply_child_navigation_to_seed,
     replace_child_browsing_context_navigation_in_entry_seed as replace_child_navigation_in_seed,
@@ -33,6 +34,7 @@ mod classic_scripts;
 mod discovery;
 mod embedded_csp;
 mod embedded_images;
+mod lazy_loading;
 mod local_history;
 mod lookup;
 mod module_scripts;
@@ -78,6 +80,7 @@ pub(super) struct ChildBrowsingContextEntry {
     // navigation machinery. Keep them separate from an admitted document load,
     // which can still complete after the fragment change.
     same_document_attribute_bootstrap: Option<ChildBrowsingContextBootstrap>,
+    loading: ChildFrameLoading,
     pending_attribute_navigation: Option<PendingChildAttributeNavigation>,
     pending_live_navigation: Option<PendingChildFrameNavigation>,
     // Snapshot at navigation admission. The target's origin is checked again
@@ -1169,6 +1172,9 @@ impl ChildBrowsingContextEntry {
     }
 
     pub(super) fn has_pending_navigation_or_document_load(&self) -> bool {
+        if self.loading == ChildFrameLoading::Deferred {
+            return true;
+        }
         let waits_initial = self.attribute_navigation_waits_for_initial_about_blank();
         let current_url = child_navigation_current_url(&self.navigation_entry_seed);
         let committed_url = child_navigation_current_url(&self.committed_navigation_entry_seed);
@@ -1254,6 +1260,7 @@ impl ChildBrowsingContextEntry {
         javascript_initiator_origin: Option<WindowAccessOrigin>,
     ) {
         self.pending_attribute_navigation = None;
+        self.loading = ChildFrameLoading::Eager;
         self.pending_live_navigation = Some(navigation);
         self.pending_live_navigation_reflects_window_state = reflects_window_state;
         self.pending_javascript_initiator_origin = javascript_initiator_origin;
@@ -1261,6 +1268,11 @@ impl ChildBrowsingContextEntry {
 
     pub(super) fn clear_pending_navigation(&mut self) {
         self.pending_download_policy = None;
+        // A committed lazy navigation keeps its resolved attribute URL and
+        // does not acquire a parent load delay during document installation.
+        if self.loading == ChildFrameLoading::Deferred {
+            self.loading = ChildFrameLoading::Eager;
+        }
         self.pending_attribute_navigation = None;
         self.pending_live_navigation = None;
         self.pending_javascript_initiator_origin = None;

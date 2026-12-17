@@ -416,6 +416,14 @@ impl PageScriptHost {
         &mut self,
         child_handle: DomHandle,
     ) {
+        if self
+            .child_browsing_contexts
+            .get(&child_handle)
+            .is_some_and(|entry| !entry.delays_parent_load())
+        {
+            self.finish_child_frame_parent_load(child_handle);
+            return;
+        }
         self.note_lightweight_popup_child_frame_load_started(child_handle);
         let released_parent = self
             .frame_owner_store

@@ -723,6 +723,13 @@ fn navigate_location_object_with_options<'s>(
         } else {
             child_browsing_context_handle_for_runtime_owner(scope, owner)
         };
+        // Fragment navigations never install a new child Document, but
+        // navigating still cancels a deferred iframe attribute navigation.
+        if let Some(handle) = child_handle
+            && let Some(host_ptr) = context_host_ptr_for_navigation_owner(scope, owner)
+        {
+            unsafe { &mut *host_ptr }.cancel_deferred_iframe_navigation(handle);
+        }
         let cross_origin_child =
             child_handle
                 .filter(|_| !source_can_access_target)
