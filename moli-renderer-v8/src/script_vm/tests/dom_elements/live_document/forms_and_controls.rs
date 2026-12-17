@@ -1551,3 +1551,28 @@ fn select_option_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn control_length_limits_ignore_foreign_attributes_before_and_after_reflection() {
+    let mut vm = new_storage_html_test_vm("https://control-length-reflection.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const tag of ['input', 'textarea']) {
+                const el = document.createElement(tag);
+                const ns = 'urn:other';
+                for (const [member, name] of [['minLength', 'minlength'], ['maxLength', 'maxlength']]) {
+                    el.setAttributeNS(ns, name, '7');
+                    if (el[member] !== -1) return member + ' foreign';
+                    el[member] = 4;
+                    if (el.getAttributeNS(ns, name) !== '7' || el.getAttributeNS(null, name) !== '4')
+                        return member + ' collision';
+                    if (el[member] !== 4) return member + ' native';
+                    el.removeAttributeNS(null, name);
+                    if (el[member] !== -1) return member + ' removal';
+                }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
