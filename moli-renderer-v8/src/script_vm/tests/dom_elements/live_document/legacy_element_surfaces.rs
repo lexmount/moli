@@ -1659,3 +1659,34 @@ fn marquee_number_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn ordered_list_numbering_uses_only_html_attributes_in_live_and_windowless_documents() {
+    let mut vm = new_storage_html_test_vm("https://list-number-reflection.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const doc of [document, document.implementation.createHTMLDocument('list')]) {
+                const list = doc.createElement('ol');
+                const item = list.appendChild(doc.createElement('li'));
+                const ns = 'urn:other';
+                list.setAttributeNS(ns, 'start', '12');
+                list.setAttributeNS(ns, 'reversed', 'other');
+                item.setAttributeNS(ns, 'value', '20');
+                if (list.start !== 1 || list.reversed || item.value !== 0) return 'initial';
+                list.start = -2;
+                list.reversed = true;
+                item.value = -5;
+                if (list.start !== -2 || !list.reversed || item.value !== -5) return 'reflected values';
+                if (list.getAttributeNS(ns, 'start') !== '12' || item.getAttributeNS(ns, 'value') !== '20')
+                    return 'numeric collision';
+                list.reversed = false;
+                list.removeAttributeNS(null, 'start');
+                item.removeAttributeNS(null, 'value');
+                if (list.getAttributeNS(ns, 'reversed') !== 'other' || list.start !== 1 ||
+                    list.reversed || item.value !== 0) return 'removal';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
