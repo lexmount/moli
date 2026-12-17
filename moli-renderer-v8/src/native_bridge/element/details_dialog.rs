@@ -254,31 +254,12 @@ fn dialog_boolean_attribute_getter<'s>(
     );
 }
 
-fn dialog_set_open_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    open: bool,
-    modal: bool,
-) {
-    let Ok((runtime_ptr, handle)) = dialog_runtime_and_handle_from_object(scope, object) else {
-        return;
-    };
-    dialog_set_open_state_for_handle(scope, runtime_ptr, handle, open, modal);
-}
-
-fn dialog_set_open_state_for_handle(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
-    open: bool,
-    modal: bool,
-) {
-    set_reflected_boolean_attribute(scope, runtime_ptr, handle, "open", open);
+fn set_dialog_modal_state(runtime_ptr: *mut PageScriptHost, handle: DomHandle, modal: bool) {
     let runtime = unsafe { &mut *runtime_ptr };
     let old_state = runtime.retained_current_element_state(handle);
     let effects = runtime
         .dom_host_mut()
-        .set_dialog_modal_effects(handle, open && modal);
+        .set_dialog_modal_effects(handle, modal);
     if effects.did_change() {
         runtime.note_focus_state_changes(effects.style().focus_state_changes());
         runtime.note_element_state_style_activity_with_old_state(
@@ -405,7 +386,18 @@ pub(super) fn dialog_open_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    dialog_set_open_state(scope, args.this(), args.get(0).boolean_value(scope), false);
+    let Ok((runtime_ptr, handle)) = dialog_runtime_and_handle_from_object(scope, args.this())
+    else {
+        return;
+    };
+    // Reflecting open does not run the dialog's show or close steps.
+    set_reflected_boolean_attribute(
+        scope,
+        runtime_ptr,
+        handle,
+        "open",
+        args.get(0).boolean_value(scope),
+    );
     rv.set_undefined();
 }
 
@@ -474,7 +466,7 @@ pub(super) fn dialog_show_callback<'s>(
         }
         return;
     }
-    dialog_set_open_state_for_handle(scope, runtime_ptr, handle, true, false);
+    set_reflected_boolean_attribute(scope, runtime_ptr, handle, "open", true);
     close_open_auto_popovers(scope, runtime_ptr, handle, None);
     focus_dialog_autofocus_target(scope, runtime_ptr, handle);
 }
@@ -509,7 +501,8 @@ pub(super) fn dialog_show_modal_callback<'s>(
         );
         return;
     }
-    dialog_set_open_state_for_handle(scope, runtime_ptr, handle, true, true);
+    set_reflected_boolean_attribute(scope, runtime_ptr, handle, "open", true);
+    set_dialog_modal_state(runtime_ptr, handle, true);
     close_open_auto_popovers(scope, runtime_ptr, handle, None);
     focus_dialog_autofocus_target(scope, runtime_ptr, handle);
 }
@@ -542,7 +535,8 @@ pub(in crate::native_bridge::element) fn close_dialog_element(
         return false;
     }
 
-    dialog_set_open_state_for_handle(scope, runtime_ptr, handle, false, false);
+    set_reflected_boolean_attribute(scope, runtime_ptr, handle, "open", false);
+    set_dialog_modal_state(runtime_ptr, handle, false);
     let runtime = unsafe { &mut *runtime_ptr };
     if let Some(return_value) = return_value {
         let _ = runtime

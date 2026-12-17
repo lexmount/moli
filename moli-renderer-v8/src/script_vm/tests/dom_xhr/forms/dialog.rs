@@ -944,3 +944,54 @@ fn dialog_closed_by_reflects_the_computed_state_and_keeps_raw_attribute_values()
         "none|ANY|any|none|closerequest|none|closerequest|none"
     );
 }
+
+#[test]
+fn dialog_open_reflection_preserves_modality_until_close_or_removal() {
+    let mut vm = new_parsed_test_vm(
+        "https://dialog-open-reflection.test/",
+        "<!doctype html><button>Outside</button><dialog><input autofocus></dialog>",
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const dialog = document.querySelector('dialog');
+  const outside = document.querySelector('button');
+  const isModal = () => {
+    outside.focus();
+    return dialog.matches(':modal') && dialog.closedBy === 'closerequest' &&
+      document.activeElement !== outside;
+  };
+  const isModeless = () => {
+    outside.focus();
+    return !dialog.matches(':modal') && dialog.closedBy === 'none' &&
+      document.activeElement === outside;
+  };
+
+  dialog.showModal();
+  dialog.open = true;
+  if (!isModal()) return 'repeated write';
+  dialog.open = false;
+  if (dialog.open || !isModal()) return 'hidden';
+  dialog.close();
+  if (!isModal()) return 'close without open';
+  dialog.open = true;
+  if (!isModal()) return 'restored';
+  dialog.close();
+  if (dialog.open || !isModeless()) return 'closed';
+
+  dialog.showModal();
+  dialog.removeAttribute('open');
+  dialog.show();
+  if (!dialog.open || !isModal()) return 'shown again';
+  dialog.remove();
+  document.body.append(dialog);
+  if (!dialog.open || !isModeless()) return 'reconnected';
+  return 'ok';
+})()
+"#,
+        )
+        .expect("dialog state should be observable after changing open");
+    assert_eq!(result, "ok");
+}

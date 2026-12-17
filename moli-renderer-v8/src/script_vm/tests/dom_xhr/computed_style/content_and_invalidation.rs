@@ -661,6 +661,9 @@ dialog:modal + span { color: rgb(4, 5, 6); }
   values.push(read());
   dialog.removeAttribute('open');
   values.push(read());
+  dialog.open = true;
+  dialog.close();
+  values.push(read());
   return values.join('|');
 })()
 "#,
@@ -669,7 +672,7 @@ dialog:modal + span { color: rgb(4, 5, 6); }
 
     assert_eq!(
         result,
-        "hidden,rgb(1, 2, 3)|visible,rgb(4, 5, 6)|hidden,rgb(1, 2, 3)|hidden,rgb(4, 5, 6)|hidden,rgb(1, 2, 3)"
+        "hidden,rgb(1, 2, 3)|visible,rgb(4, 5, 6)|hidden,rgb(1, 2, 3)|hidden,rgb(4, 5, 6)|hidden,rgb(4, 5, 6)|hidden,rgb(1, 2, 3)"
     );
 }
 
