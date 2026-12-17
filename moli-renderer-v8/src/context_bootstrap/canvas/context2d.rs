@@ -565,26 +565,6 @@ pub(crate) fn canvas_context_image_smoothing_quality_setter_callback<'s>(
     rv.set_undefined();
 }
 
-fn canvas_required_unrestricted_double_arg<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    index: i32,
-    prefix: &'static str,
-) -> Option<f64> {
-    match webidl::argument::<webidl::UnrestrictedDouble>(
-        scope,
-        args,
-        index,
-        webidl::Context::argument(prefix, (index + 1) as usize),
-    ) {
-        Ok(value) => Some(f64::from(value)),
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            None
-        }
-    }
-}
-
 fn canvas_context_boolean_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
@@ -1117,19 +1097,24 @@ pub(crate) fn canvas_context_scale_callback<'s>(
     with_path_state(&path_state, |state| state.scale(x, y));
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasRenderingContext2D.rotate")]
+struct CanvasContextRotateArgs {
+    #[webidl(required, converter = "unrestricted_double")]
+    angle: f64,
+}
+
 pub(crate) fn canvas_context_rotate_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "rotate") {
-        return;
-    }
-    let prefix = "CanvasRenderingContext2D.rotate";
-    let Some(angle) = canvas_required_unrestricted_double_arg(scope, &args, 0, prefix) else {
+    let Some(CanvasContextRotateArgs { angle }) = webidl::parse_args(scope, &args) else {
         return;
     };
-    let path_state = canvas_path_state(scope, args.this());
+    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated rotate binding validates the receiver");
+    let path_state = canvas_path_state(scope, context);
     with_path_state(&path_state, |state| state.rotate(angle));
 }
 
