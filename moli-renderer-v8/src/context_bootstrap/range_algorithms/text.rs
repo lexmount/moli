@@ -392,13 +392,11 @@ fn append_selected_character_data(
     if data.is_empty() {
         // A text source after the end may consist only of collapsed indentation.
         // It cannot make a break visible at the end of the document.
+        let source = runtime.dom_host().node(handle)?.character_data_value()?;
         if preserve_spaces
-            || !runtime
-                .dom_host()
-                .node(handle)?
-                .data_value()?
-                .trim_ascii()
-                .is_empty()
+            || source
+                .as_str()
+                .is_none_or(|text| !text.trim_ascii().is_empty())
         {
             out.flush_breaks();
         }

@@ -3785,7 +3785,8 @@ fn exec_command_forward_delete_retains_the_paragraph_in_the_following_list() {
           !selection.isCollapsed || selection.anchorNode !== text || selection.anchorOffset !== 0 ||
           other.startContainer !== text || other.toString() !== "or" || events.join() !== "deleteContentForward")
         failures.push([tag, backward, "delete", box.innerHTML, events]);
-      if (!document.execCommand("undo") || box.innerHTML !== before || selection.toString() !== "drop" ||
+      if (!document.execCommand("undo") || box.innerHTML !== before ||
+          selection.getRangeAt(0).toString() !== "drop" || selection.toString() !== "drop\n\n" ||
           selection.direction !== (backward ? "backward" : "forward") ||
           !document.execCommand("redo") || box.innerHTML !== first + rest ||
           !document.execCommand("insertText", false, "X") ||
@@ -5823,9 +5824,9 @@ fn exec_command_partial_font_removal_keeps_containers_and_formats_their_other_ru
       const other = "<"+inner+">def</"+inner+">";
       const wrap = text => css ? '<span style="'+property+': '+command+';">'+text+'</span>' : tagText(text);
       const paragraphs = "<p>abc</p><p>def</p><p>ghi</p>";
-      for (const [input, select, expected, selected] of [
+      for (const [input, select, expected, selected, rendered = selected] of [
         [tagText(paragraphs), n => [n,2,n,0],
-         "<p>abc</p><p>def</p><p>"+wrap("ghi")+"</p>", "abcdef"],
+         "<p>abc</p><p>def</p><p>"+wrap("ghi")+"</p>", "abcdef", "abc\n\ndef\n\n"],
         [tagText("<p>abc"+other+"</p><p>ghi</p>"), n => [n.firstChild,2,n.firstChild.firstChild,3],
          "<p>"+wrap("abc")+other+"</p><p>"+wrap("ghi")+"</p>", "def"],
         ['<p style="'+property+': '+command+'">abcdefghi</p>', n => [n.firstChild,6,n.firstChild,3],
@@ -5852,7 +5853,8 @@ fn exec_command_partial_font_removal_keeps_containers_and_formats_their_other_ru
         const actual = box.innerHTML;
         if (!changed || actual !== expected || (last && last !== box.querySelector("p:last-child")) ||
             selection.getRangeAt(0) !== active || selection.direction !== "backward" ||
-            selection.toString() !== selected || document.queryCommandState(command) ||
+            active.toString() !== selected || selection.toString() !== rendered ||
+            document.queryCommandState(command) ||
             !document.execCommand("undo") || box.innerHTML !== original ||
             !document.execCommand("redo") || box.innerHTML !== actual)
           failures.push([command, css, input, actual, selection.toString()]);
@@ -7953,7 +7955,8 @@ fn exec_command_unlink_preserves_ranges_and_link_metadata() {
     && selection.focusNode === left.firstChild && selection.focusOffset === 1
     && range.startContainer === left.firstChild && range.startOffset === 1
     && range.endContainer === rightParagraph && range.endOffset === 1
-    && selection.toString() === "eftprotectedright";
+    && range.toString() === "eftprotectedright"
+    && selection.toString() === "eft\n\nprotected\nright";
 
   editor.innerHTML = '<a id="saved" name="saved" href="#target" style="font-weight: bold">saved</a>';
   const named = editor.firstChild;
@@ -8419,12 +8422,14 @@ fn exec_command_lists_exclude_a_paragraph_touched_only_at_its_start() {
       const range = selection.getRangeAt(0);
       if (!document.execCommand(command) || host.innerHTML !== list + tail || host.lastChild !== next ||
           selection.getRangeAt(0) !== range || range.endContainer !== last || range.endOffset !== 3 ||
-          selection.anchorNode !== (backward ? last : first) || selection.toString() !== "bcdef")
+          selection.anchorNode !== (backward ? last : first) ||
+          range.toString() !== "bcdef" || selection.toString() !== "bc\ndef")
         return [command, tail, "list", host.innerHTML].join(" ");
       if (!document.execCommand("undo") || host.innerHTML !== before ||
           selection.getRangeAt(0).endOffset !== 0 || !host.lastChild.contains(selection.getRangeAt(0).endContainer))
         return [command, tail, "undo", host.innerHTML].join(" ");
-      if (!document.execCommand("redo") || host.innerHTML !== list + tail || selection.toString() !== "bcdef")
+      if (!document.execCommand("redo") || host.innerHTML !== list + tail ||
+          selection.getRangeAt(0).toString() !== "bcdef" || selection.toString() !== "bc\ndef")
         return [command, tail, "redo", host.innerHTML].join(" ");
     }
     host.innerHTML = list + "<div>ghi</div>";
@@ -8435,12 +8440,13 @@ fn exec_command_lists_exclude_a_paragraph_touched_only_at_its_start() {
       return [command, "toggle", host.innerHTML].join(" ");
     host.innerHTML = "<div>abc</div><div>def</div>";
     selection.setBaseAndExtent(host.firstChild.firstChild, 0, host.lastChild.firstChild, 1);
-    if (!document.execCommand(command) || host.innerHTML !== list || selection.toString() !== "abcd")
+    if (!document.execCommand(command) || host.innerHTML !== list ||
+        selection.getRangeAt(0).toString() !== "abcd" || selection.toString() !== "abc\nd")
       return [command, "partial", host.innerHTML].join(" ");
     host.innerHTML = "<div>abc</div><div>d<b>ef</b></div>";
     selection.setBaseAndExtent(host.firstChild.firstChild, 0, host.querySelector("b").firstChild, 0);
     if (!document.execCommand(command) || !host.querySelector(tag + " > li + li > b") ||
-        selection.toString() !== "abcd")
+        selection.getRangeAt(0).toString() !== "abcd" || selection.toString() !== "abc\nd")
       return [command, "inline", host.innerHTML].join(" ");
   }
   return "ok";
