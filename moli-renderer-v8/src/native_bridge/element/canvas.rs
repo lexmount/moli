@@ -23,8 +23,8 @@ const CANVAS_CONTEXT_WEBGL2_SLOT: &str = "__moliCanvasContextWebGL2";
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLCanvasElement.getContext")]
 struct HtmlCanvasGetContextArgs {
-    #[webidl(required, converter = "enum")]
-    kind: CanvasContextKind,
+    #[webidl(required, converter = "dom_string")]
+    context_id: String,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -43,12 +43,13 @@ struct CanvasToDataUrlArgs {
     mime_type: String,
 }
 
-fn canvas_context_slot(kind: CanvasContextKind) -> &'static str {
-    match kind {
+fn canvas_context_slot(kind: CanvasContextKind) -> Option<&'static str> {
+    Some(match kind {
         CanvasContextKind::TwoD => CANVAS_CONTEXT_2D_SLOT,
         CanvasContextKind::WebGl => CANVAS_CONTEXT_WEBGL_SLOT,
         CanvasContextKind::WebGl2 => CANVAS_CONTEXT_WEBGL2_SLOT,
-    }
+        CanvasContextKind::BitmapRenderer | CanvasContextKind::WebGpu => return None,
+    })
 }
 
 fn build_canvas_context_for_kind<'s>(
@@ -59,6 +60,7 @@ fn build_canvas_context_for_kind<'s>(
         CanvasContextKind::TwoD => build_canvas_rendering_context_2d_object(scope).map(Into::into),
         CanvasContextKind::WebGl => build_webgl_context_object(scope).map(Into::into),
         CanvasContextKind::WebGl2 => build_webgl2_context_object(scope).map(Into::into),
+        CanvasContextKind::BitmapRenderer | CanvasContextKind::WebGpu => None,
     }
 }
 
@@ -201,10 +203,14 @@ pub(crate) fn canvas_get_context_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(kind) = webidl::try_parse_args::<HtmlCanvasGetContextArgs>(scope, &args)
-        .ok()
-        .map(|parsed| parsed.kind)
-    else {
+    let Some(parsed) = webidl::parse_args::<HtmlCanvasGetContextArgs>(scope, &args) else {
+        return;
+    };
+    let Some(kind) = CanvasContextKind::parse(&parsed.context_id) else {
+        rv.set_null();
+        return;
+    };
+    let Some(slot) = canvas_context_slot(kind) else {
         rv.set_null();
         return;
     };
@@ -228,7 +234,6 @@ pub(crate) fn canvas_get_context_callback<'s>(
             rv.set_null();
             return;
         }
-        let slot = canvas_context_slot(kind);
         if let Some(existing) = get_own_static_property(scope, canvas, slot) {
             rv.set(existing);
             return;
@@ -252,7 +257,6 @@ pub(crate) fn canvas_get_context_callback<'s>(
         kind_value.into(),
         v8::PropertyAttribute::DONT_ENUM,
     );
-    let slot = canvas_context_slot(kind);
     let _ = canvas.define_own_property(
         target_scope,
         v8str(target_scope, slot).into(),

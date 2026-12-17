@@ -142,13 +142,10 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(kind) = webidl::try_parse_args::<OffscreenCanvasGetContextArgs>(scope, &args)
-        .ok()
-        .map(|parsed| parsed.kind)
-    else {
-        rv.set_null();
+    let Some(parsed) = webidl::parse_args::<OffscreenCanvasGetContextArgs>(scope, &args) else {
         return;
     };
+    let kind = parsed.kind;
     let settings = if kind == CanvasContextKind::TwoD {
         let Some(settings) = moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(
             scope,
@@ -180,6 +177,7 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         CanvasContextKind::TwoD => build_offscreen_canvas_rendering_context_2d_object(scope),
         CanvasContextKind::WebGl => build_webgl_context_object(scope),
         CanvasContextKind::WebGl2 => build_webgl2_context_object(scope),
+        CanvasContextKind::BitmapRenderer | CanvasContextKind::WebGpu => None,
     };
     let Some(context) = context else {
         rv.set_null();
