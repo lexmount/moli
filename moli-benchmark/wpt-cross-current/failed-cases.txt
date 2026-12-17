@@ -2156,8 +2156,6 @@ html/webappapis/scripting/processing-model-2/compile-error-cross-origin.html
 html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-detached-iframe.html
 html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-incumbent.html
 html/webappapis/scripting/processing-model-2/runtime-error-cross-origin.html
-html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.html
-html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-resolution-order.html
 inert/inert-and-find-flat-tree.html
 inert/inert-and-find.html
 inert/inert-on-non-html.html
