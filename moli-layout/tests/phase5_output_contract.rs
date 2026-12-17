@@ -2919,6 +2919,25 @@ fn split_inline_continuations_remain_mapped_to_the_originating_element() {
         .border
         .bounding_rect();
     assert!(union.height >= second.bottom() - first.y);
+
+    // A continuation contributes geometry and hit targets to the original
+    // inline without replacing its principal box when paint is requested.
+    let painted = build_with_request(
+        &source,
+        &mut styles,
+        LayoutPassRequest::with_paint(LayoutViewport::new(320, 240, 1.0), LayoutFlushReason::Test)
+            .with_screen_paint(true),
+    );
+    assert_eq!(painted.client_rects_for_source(1), rects);
+    assert_eq!(
+        painted.source_output(1).unwrap().principal_box,
+        output.source_output(1).unwrap().principal_box
+    );
+    for rect in [first, second] {
+        let point = LayoutPoint::new(rect.x + 1.0, rect.y + 1.0);
+        let source = output.hit_test(point, false).unwrap().source;
+        assert_eq!(painted.hit_test(point, false).unwrap().source, source);
+    }
 }
 
 #[test]
