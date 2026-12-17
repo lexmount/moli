@@ -1,4 +1,5 @@
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 pub struct AutomationEvent {
     pub time: f64,
@@ -6,15 +7,26 @@ pub struct AutomationEvent {
     pub kind: AutomationKind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum AutomationKind {
     SetValue,
-    LinearRamp { initial_value: f64 },
-    ExponentialRamp { initial_value: f64 },
-    SetTarget { time_constant: f32 },
+    LinearRamp {
+        initial_value: f64,
+    },
+    ExponentialRamp {
+        initial_value: f64,
+    },
+    SetTarget {
+        time_constant: f32,
+    },
+    ValueCurve {
+        values: Arc<[f32]>,
+        duration: f64,
+        end_time: f64,
+    },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Curve {
     Constant(f64),
     Linear {
@@ -32,16 +44,20 @@ enum Curve {
         to: f64,
         time_constant: f64,
     },
+    Values {
+        values: Arc<[f32]>,
+        duration: f64,
+    },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Segment {
     start: f64,
     curve: Curve,
 }
 
 impl Segment {
-    fn value_at(self, frame: f64) -> f64 {
+    fn value_at(&self, frame: f64) -> f64 {
         let elapsed = frame - self.start;
         match self.curve {
             Curve::Exponential { from, to, end } => {
@@ -56,12 +72,23 @@ impl Segment {
                 to,
                 time_constant,
             } => to + (from - to) * (-elapsed / time_constant).exp(),
+            Curve::Values {
+                ref values,
+                duration,
+            } => {
+                let last = values.len() - 1;
+                let position = (elapsed / duration).clamp(0.0, 1.0) * last as f64;
+                let index = position as usize;
+                let from = f64::from(values[index]);
+                let to = f64::from(values[(index + 1).min(last)]);
+                from + (to - from) * (position - index as f64)
+            }
             Curve::Constant(value) => value,
             Curve::Linear { from, to, end } => from + (to - from) * (elapsed / (end - self.start)),
         }
     }
 
-    fn sample_at(self, frame: f64) -> f64 {
+    fn sample_at(&self, frame: f64) -> f64 {
         if let Curve::Linear { from, to, end } = self.curve {
             // A ramp supplied as a PCM input rounds before the offset is added.
             let fraction = (frame - self.start) / (end - self.start);
@@ -109,9 +136,35 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
                     }
                 };
             }
-            segments.push(current);
+            segments.push(current.clone());
         }
         let curve = match event.kind {
+            AutomationKind::ValueCurve {
+                ref values,
+                duration,
+                end_time,
+            } => {
+                let curve = Segment {
+                    start: frame,
+                    curve: Curve::Values {
+                        values: Arc::clone(values),
+                        duration: duration * rate,
+                    },
+                };
+                let end = end_time * rate;
+                let held = if end_time == event.time + duration {
+                    f64::from(*values.last().expect("Nonempty value curve"))
+                } else {
+                    curve.value_at(end)
+                };
+                segments.push(curve);
+                // Subsequent events start from the final sample of the curve.
+                current = Segment {
+                    start: end,
+                    curve: Curve::Constant(held),
+                };
+                continue;
+            }
             AutomationKind::SetTarget { time_constant } if time_constant > 0.0 => Curve::Target {
                 from: current.value_at(frame),
                 to: value,
@@ -128,10 +181,36 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
     segments
 }
 
+pub fn cancel_scheduled_values(events: &mut Vec<AutomationEvent>, time: f64) {
+    events.retain(|event| {
+        event.time < time
+            && !matches!(event.kind, AutomationKind::ValueCurve { end_time, .. } if end_time >= time)
+    });
+}
+
 pub fn cancel_and_hold(value: f32, events: &mut Vec<AutomationEvent>, time: f64) {
     events.sort_by(|first, second| first.time.total_cmp(&second.time));
     let keep = events.partition_point(|event| event.time <= time);
-    let kind = match events.get(keep).map(|event| event.kind) {
+    let previous = keep.checked_sub(1).and_then(|index| events.get(index));
+    if let Some(AutomationEvent {
+        time: start,
+        kind: AutomationKind::ValueCurve { end_time, .. },
+        ..
+    }) = previous
+        && time < *end_time
+    {
+        if *start == time {
+            events.truncate(keep - 1);
+        } else {
+            events.truncate(keep);
+            if let AutomationKind::ValueCurve { end_time, .. } = &mut events[keep - 1].kind {
+                // Stop the curve without changing the spacing of its samples.
+                *end_time = time;
+            }
+        }
+        return;
+    }
+    let kind = match events.get(keep).map(|event| event.kind.clone()) {
         Some(
             kind @ (AutomationKind::LinearRamp { .. } | AutomationKind::ExponentialRamp { .. }),
         ) => Some(kind),
@@ -375,5 +454,26 @@ mod target_tests {
             let time = (frame.min(12) as f32) / 8.0;
             assert!((param.at(frame) - (-time).exp()).abs() < 1e-6);
         }
+    }
+}
+
+#[cfg(test)]
+mod value_curve_tests {
+    use super::*;
+    #[test]
+    fn shortened_value_curve_retains_sample_spacing() {
+        let mut events = vec![AutomationEvent {
+            time: 1.0,
+            value: 0.0,
+            kind: AutomationKind::ValueCurve {
+                values: Arc::from([1.0, 3.0, 7.0]),
+                duration: 4.0,
+                end_time: 5.0,
+            },
+        }];
+        cancel_and_hold(0.0, &mut events, 4.0);
+        let mut param = Param::with_automation(0.0, events, 1.0, -16.0..=16.0, false);
+        let values: Vec<_> = (0..7).map(|frame| param.at(frame)).collect();
+        assert_eq!(values, [0.0, 1.0, 2.0, 3.0, 5.0, 5.0, 5.0]);
     }
 }
