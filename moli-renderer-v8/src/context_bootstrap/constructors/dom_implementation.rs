@@ -63,7 +63,8 @@ struct DomImplementationCreateDocumentTypeArgs {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DOMImplementation.createHTMLDocument")]
 struct DomImplementationCreateHtmlDocumentArgs {
-    title: Option<String>,
+    #[webidl(converter = "raw")]
+    title: Option<webidl::DomString16>,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -182,7 +183,7 @@ fn dom_implementation_create_html_document_callback<'s>(
     let (relevant_context, execution_context) =
         dom_implementation_document_creation_context(scope, args.this());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
-    match create_html_document_value(target_scope, parsed.title.as_deref()) {
+    match create_html_document_value(target_scope, parsed.title) {
         Some(value) => {
             set_created_document_execution_context(target_scope, value, execution_context);
             rv.set(value);
@@ -227,11 +228,11 @@ fn set_created_document_execution_context<'s>(
 
 fn create_html_document_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    title: Option<&str>,
+    title: Option<webidl::DomString16>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let (bridge, method) = global_bridge_method(scope, "__createDetachedHTMLDocument")?;
     let call_args = match title {
-        Some(title) => vec![v8_string(scope, title)?.into()],
+        Some(title) => vec![crate::util::v8_string_from_utf16_units(scope, &title.0)?.into()],
         None => Vec::new(),
     };
     method.call(scope, bridge.into(), &call_args)

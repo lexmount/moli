@@ -271,7 +271,7 @@ fn create_native_html_shell_element(
 fn populate_native_html_document_shell<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     document: v8::Local<'s, v8::Object>,
-    title: Option<&str>,
+    title: Option<Vec<u16>>,
 ) -> Option<()> {
     let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
     let document_handle = detached_native_handle(scope, document)?;
@@ -294,7 +294,7 @@ fn populate_native_html_document_shell<'s>(
             "title",
             registry_association,
         )?;
-        let title_text = runtime.create_text_node_for_document(document_handle, title);
+        let title_text = runtime.create_text_node_with_utf16(Some(document_handle), title);
         Some((title_element, title_text))
     } else {
         None
@@ -331,7 +331,7 @@ fn populate_native_html_document_shell<'s>(
 
 pub(in crate::native_bridge::document) fn build_detached_html_document_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    title: Option<&str>,
+    title: Option<Vec<u16>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let document = new_detached_document_shell(
         scope,
