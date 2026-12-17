@@ -378,7 +378,17 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     let Some(target) = node_wrapper_from_handle(scope, handle) else {
         return false;
     };
-    let inserted = if let Some(selection) = window_selection(scope) {
+    let edited = if matches!(
+        input_type,
+        TextEditInputType::DeleteContentBackward | TextEditInputType::DeleteContentForward
+    ) {
+        crate::context_bootstrap::delete_editing_host_selection(
+            scope,
+            handle,
+            matches!(input_type, TextEditInputType::DeleteContentBackward),
+        )
+        .is_some()
+    } else if let Some(selection) = window_selection(scope) {
         if let Some((node, start, end)) = selected_text_node_range(scope, target, selection) {
             if !replace_text_node_range(scope, node, start, end, replacement_text) {
                 return false;
@@ -399,7 +409,7 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     } else {
         append_text_to_editing_host(scope, target, replacement_text)
     };
-    if !inserted {
+    if !edited {
         return false;
     }
     if let Some(event) = construct_input_event(
