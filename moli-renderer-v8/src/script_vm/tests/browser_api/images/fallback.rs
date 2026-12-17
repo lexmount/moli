@@ -118,8 +118,76 @@ async fn broken_image_without_alt_reports_the_broken_icon_box() {
 }
 
 #[tokio::test]
+async fn mock_broken_image_icon_tracks_connection_and_request_replacement() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut page =
+        new_storage_page_task_executor_test_vm_with_loader("https://image-fallback.test/", &loader);
+    page.set_layout_policy(LayoutPolicy::Mock);
+    page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+    page.eval(
+        r#"
+        globalThis.image = new Image();
+        globalThis.dimensions = () => [
+            image.width, image.height, image.naturalWidth, image.naturalHeight, image.complete
+        ].join('|');
+        document.body.append(image);
+        image.src = 'missing.png';
+        "#,
+    )
+    .unwrap();
+    let pending = page.take_pending_subresource_fetch_infos();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(page.eval("dimensions()").unwrap(), "0|0|0|0|false");
+    page.fulfill_pending_subresource_fetch(
+        pending[0].internal_id,
+        404,
+        vec![],
+        crate::runtime::RendererSyntheticResponseBody::from_bytes(vec![]),
+    )
+    .unwrap();
+    assert_eq!(page.eval("dimensions()").unwrap(), "0|0|0|0|false");
+    run_next_image_event_task(&mut page, &loader, "missing image error").await;
+    assert_eq!(page.eval("dimensions()").unwrap(), "16|16|0|0|true");
+    assert_eq!(
+        page.eval("image.remove(); dimensions()").unwrap(),
+        "0|0|0|0|true"
+    );
+    assert_eq!(
+        page.eval("document.body.append(image); dimensions()")
+            .unwrap(),
+        "16|16|0|0|true"
+    );
+    assert_eq!(
+        page.eval("image.width = 52; image.height = 37; dimensions()")
+            .unwrap(),
+        "52|37|0|0|true"
+    );
+    page.eval(
+        "image.removeAttribute('width'); image.removeAttribute('height'); image.src = 'ok.gif'",
+    )
+    .unwrap();
+    assert_eq!(page.eval("dimensions()").unwrap(), "0|0|0|0|false");
+    let retry = page.take_pending_subresource_fetch_infos();
+    assert_eq!(retry.len(), 1);
+    page.fulfill_pending_subresource_fetch(
+        retry[0].internal_id,
+        200,
+        vec![("Content-Type".into(), b"image/gif".to_vec())],
+        one_by_one_gif_response_body(),
+    )
+    .unwrap();
+    run_next_image_event_task(&mut page, &loader, "replacement image load").await;
+    assert_eq!(page.eval("dimensions()").unwrap(), "1|1|1|1|true");
+}
+
+#[tokio::test]
 async fn blocked_opaque_image_has_fallback_dimensions_in_error_handler() {
-    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+    for policy in [
+        LayoutPolicy::Mock,
+        LayoutPolicy::Lazy,
+        LayoutPolicy::Realtime,
+    ] {
         let (url, _, server) =
             spawn_image_response_server("200 OK", "text/html", b"<!doctype html><p>not an image")
                 .await;
@@ -540,7 +608,11 @@ async fn unsourced_image_can_enter_fallback_on_reinsertion() {
 async fn srcset_only_failure_does_not_add_intrinsic_icon_dimensions() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
-    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+    for policy in [
+        LayoutPolicy::Mock,
+        LayoutPolicy::Lazy,
+        LayoutPolicy::Realtime,
+    ] {
         let mut page = new_storage_page_task_executor_test_vm_with_loader(
             "https://image-fallback.test/",
             &loader,
@@ -553,7 +625,9 @@ async fn srcset_only_failure_does_not_add_intrinsic_icon_dimensions() {
         let pending = page.take_pending_subresource_fetch_infos();
         assert_eq!(pending.len(), 1);
         let dimensions = "[image.width, image.height].join('|')";
-        let _ = fallback_snapshot(&mut page);
+        if policy.uses_real_layout() {
+            let _ = fallback_snapshot(&mut page);
+        }
         assert_eq!(page.eval(dimensions).unwrap(), "0|0");
         page.fulfill_pending_subresource_fetch(
             pending[0].internal_id,
@@ -563,10 +637,15 @@ async fn srcset_only_failure_does_not_add_intrinsic_icon_dimensions() {
         )
         .unwrap();
         run_next_image_event_task(&mut page, &loader, "srcset image error").await;
-        assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_none());
+        if policy.uses_real_layout() {
+            assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_none());
+        }
         assert_eq!(page.eval(dimensions).unwrap(), "0|0", "{policy:?}");
         page.eval("image.width = 88; image.height = 53").unwrap();
-        assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
+        if policy.uses_real_layout() {
+            assert!(broken_image_icon(&fallback_snapshot(&mut page)).is_some());
+        }
+        assert_eq!(page.eval(dimensions).unwrap(), "88|53", "{policy:?}");
     }
 }
 
