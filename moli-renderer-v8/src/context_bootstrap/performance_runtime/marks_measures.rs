@@ -366,32 +366,34 @@ fn resolve_named_measure_boundary<'s>(
         );
         return Err(());
     }
-    let timing = match super::lazy_subobjects::ensure_performance_subobject(
-        scope,
-        performance,
-        super::lazy_subobjects::PerformanceSubobject::Timing,
-    ) {
-        Ok(value) => match v8::Local::<v8::Object>::try_from(value) {
-            Ok(timing) => timing,
-            Err(_) => {
-                webidl::throw_type_error(scope, "Failed to materialize PerformanceTiming.");
-                return Err(());
-            }
-        },
-        Err(error) => {
-            webidl::throw_type_error(scope, &error.to_string());
-            return Err(());
-        }
+    if timing_name == "navigationStart" {
+        return Ok(0.0);
+    }
+    let timing = install::performance_timing_snapshot(scope, performance);
+    let value = match timing_name {
+        "unloadEventStart" => timing.unload_event_start,
+        "unloadEventEnd" => timing.unload_event_end,
+        "redirectStart" => timing.redirect_start,
+        "redirectEnd" => timing.redirect_end,
+        "fetchStart" => timing.fetch_start,
+        "domainLookupStart" => timing.domain_lookup_start,
+        "domainLookupEnd" => timing.domain_lookup_end,
+        "connectStart" => timing.connect_start,
+        "connectEnd" => timing.connect_end,
+        "secureConnectionStart" => timing.secure_connection_start,
+        "requestStart" => timing.request_start,
+        "responseStart" => timing.response_start,
+        "responseEnd" => timing.response_end,
+        "domLoading" => timing.dom_loading,
+        "domInteractive" => timing.dom_interactive,
+        "domContentLoadedEventStart" => timing.dom_content_loaded_event_start,
+        "domContentLoadedEventEnd" => timing.dom_content_loaded_event_end,
+        "domComplete" => timing.dom_complete,
+        "loadEventStart" => timing.load_event_start,
+        "loadEventEnd" => timing.load_event_end,
+        _ => unreachable!("checked against PERFORMANCE_TIMING_ATTRIBUTE_NAMES"),
     };
-    let Some(key) = v8_string(scope, timing_name) else {
-        return Err(());
-    };
-    let value = timing
-        .get(scope, key.into())
-        .and_then(|value| value.number_value(scope))
-        .filter(|value| value.is_finite())
-        .unwrap_or(0.0);
-    if value == 0.0 {
+    if value == 0 {
         webidl::throw_dom_exception(
             scope,
             "InvalidAccessError",
@@ -399,12 +401,7 @@ fn resolve_named_measure_boundary<'s>(
         );
         return Err(());
     }
-    let navigation_start = timing
-        .get(scope, v8str(scope, "navigationStart").into())
-        .and_then(|value| value.number_value(scope))
-        .filter(|value| value.is_finite())
-        .unwrap_or(0.0);
-    Ok(value - navigation_start)
+    Ok(value as f64 - timing.navigation_start as f64)
 }
 
 fn clone_user_timing_detail<'s>(

@@ -621,7 +621,7 @@ fn performance_lifecycle_timestamps<'s>(
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
 }
 
-fn performance_timing_snapshot<'s>(
+pub(super) fn performance_timing_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     performance: v8::Local<'s, v8::Object>,
 ) -> PerformanceTimingSnapshot {
