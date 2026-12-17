@@ -158,3 +158,32 @@ fn two_axis_transforms_check_arity_before_converting_and_update_atomically() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn rotate_requires_an_angle_and_preserves_state_after_failed_conversion() {
+    let mut vm = new_storage_html_test_vm("https://canvas-rotate-argument.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+              const ctx = canvas.getContext('2d');
+              ctx.translate(3, 5);
+              for (const args of [[], [Symbol()]]) {
+                try { ctx.rotate(...args); return 'accepted'; }
+                catch (e) { if (!(e instanceof TypeError)) return 'type'; }
+              }
+              const sentinel = {};
+              try { ctx.rotate({valueOf() {throw sentinel;}}); return 'converted'; }
+              catch (e) { if (e !== sentinel) return 'error'; }
+              ctx.rotate(undefined);
+              ctx.rotate(Infinity);
+              let calls = 0;
+              ctx.rotate({valueOf() {calls++;return Math.PI/2;}});
+              const m = ctx.getTransform();
+              if (calls !== 1 || Math.abs(m.a) > 1e-6 || Math.abs(m.b - 1) > 1e-6 ||
+                  Math.abs(m.c + 1) > 1e-6 || Math.abs(m.d) > 1e-6 || m.e !== 3 || m.f !== 5) return 'matrix';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
