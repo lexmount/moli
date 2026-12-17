@@ -44,3 +44,32 @@ fn svg_root_factories_validate_native_receivers_in_main_and_child_realms() {
       return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn svg_get_element_by_id_excludes_the_receiver_and_follows_tree_order() {
+    let mut vm = new_storage_html_test_vm("https://svg-descendant-id.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
+            const root = svg('svg');
+            const outside = document.body.appendChild(svg('svg'));
+            const group = root.appendChild(svg('g'));
+            const a = group.appendChild(svg('rect'));
+            const b = root.appendChild(svg('circle'));
+            root.id = outside.id = a.id = b.id = 'shared';
+            if (root.getElementById('shared') !== a) return 'detached';
+            document.body.append(root);
+            if (root.getElementById('shared') !== a) return 'outside or self';
+            if (root.getElementById({toString() {root.prepend(b);return 'shared';}}) !== b) return 'order';
+            root.replaceChildren();
+            if (root.getElementById('shared') !== null) return 'receiver';
+            root.append(a);
+            a.id = '';
+            if (root.getElementById('') !== null) return 'empty';
+            try {root.getElementById();return 'missing';}catch (e) {if (!(e instanceof TypeError)) return e.name;}
+            try {root.getElementById.call(group,'a');return 'receiver';}catch(e){if (!(e instanceof TypeError)) return e.name;}
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
