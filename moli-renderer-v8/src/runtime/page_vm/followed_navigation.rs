@@ -36,7 +36,7 @@ pub(in crate::runtime) enum LoadedFollowedLocationNavigation {
     StreamingDocument {
         requested_url: Url,
         resource: Box<NavigationMainResource>,
-        file_seed: Option<Box<DocumentFetchContextSeed>>,
+        document_seed: Box<DocumentFetchContextSeed>,
         document_referrer: String,
     },
     ExternalDocument {
@@ -241,39 +241,38 @@ async fn load_followed_location_navigation(
     )
     .map_err(|error| anyhow!("failed to build location navigation request: {error}"))?;
     let referrer_request = initiator.map(|source| (source, request.clone()));
-    let file_navigation = (url.scheme() == "file").then(|| {
-        NavigationResourceLoader::new_with_cancel_handle(
+    let (navigation, mut resource) = if url.scheme() == "file" {
+        let navigation = NavigationResourceLoader::new_with_cancel_handle(
             loader.clone(),
             url.clone(),
             loader.resource_task_runner(),
-            cancel.clone(),
-        )
-    });
-    let mut resource = match &file_navigation {
-        Some(navigation) => NavigationMainResource {
+            cancel,
+        );
+        let resource = NavigationMainResource {
             fetch_result: navigation
                 .fetch_raw_stream_with_network_metadata(request)
                 .await?,
             reserved_service_worker_client: None,
-        },
-        None => {
-            // The navigation request carries its own cookie context. The
-            // current Document may still be an opaque initial about:blank.
-            let navigation_client =
-                ResourceRequestClient::from_browser_resource_runtime_with_page_network_policy(
-                    loader.browser_resource_runtime(),
-                    loader.page_network_policy(),
-                );
-            let navigation = NavigationResourceLoader::new_with_cancel_handle(
-                navigation_client,
-                url.clone(),
-                loader.resource_task_runner(),
-                cancel,
+        };
+        (navigation, resource)
+    } else {
+        // The navigation request carries its own cookie context. The
+        // current Document may still be an opaque initial about:blank.
+        let navigation_client =
+            ResourceRequestClient::from_browser_resource_runtime_with_page_network_policy(
+                loader.browser_resource_runtime(),
+                loader.page_network_policy(),
             );
-            NavigationInterception::new(navigation, request)
-                .fetch_main_resource(runtime)
-                .await?
-        }
+        let navigation = NavigationResourceLoader::new_with_cancel_handle(
+            navigation_client,
+            url.clone(),
+            loader.resource_task_runner(),
+            cancel,
+        );
+        let resource = NavigationInterception::new(navigation.clone(), request)
+            .fetch_main_resource(runtime)
+            .await?;
+        (navigation, resource)
     };
     let response = resource.fetch_result.response();
     if matches!(response.status, 204 | 205) {
@@ -345,13 +344,11 @@ async fn load_followed_location_navigation(
                 .unwrap_or_default()
         })
         .unwrap_or_default();
-    let file_seed = file_navigation
-        .map(|navigation| navigation.commit(response.final_url.clone()).map(Box::new))
-        .transpose()?;
+    let document_seed = Box::new(navigation.commit(response.final_url.clone())?);
     Ok(LoadedFollowedLocationNavigation::StreamingDocument {
         requested_url: url,
         resource: Box::new(resource),
-        file_seed,
+        document_seed,
         document_referrer,
     })
 }
@@ -359,7 +356,7 @@ async fn load_followed_location_navigation(
 pub(super) async fn bootstrap_committed_followed_location_navigation(
     page_id: PageId,
     local_executor: JsLocalExecutor,
-    loader: ResourceRequestClient,
+    mut loader: ResourceRequestClient,
     env: PageVmEnvConfig,
     runtime_hooks: PageVmRuntimeHooks,
     mut navigation_bootstrap_entry: Option<crate::native_bridge::NavigationHistoryEntrySeed>,
@@ -429,19 +426,16 @@ pub(super) async fn bootstrap_committed_followed_location_navigation(
         LoadedFollowedLocationNavigation::StreamingDocument {
             requested_url,
             resource,
-            file_seed,
+            document_seed,
             ..
         } => {
             let response = Box::new(resource.fetch_result.into_response());
-            let loader_for_bootstrap = match file_seed.as_deref() {
-                Some(seed) => ResourceRequestClient::for_committed_navigation(seed),
-                None => {
-                    ResourceRequestClient::from_browser_resource_runtime_with_page_network_policy(
-                        loader.browser_resource_runtime(),
-                        loader.page_network_policy(),
-                    )
-                }
-            };
+            // The navigation owns the response clock. The previous Document
+            // contributes its unload mark only once replacement is committed.
+            let mut loader_for_bootstrap =
+                ResourceRequestClient::for_committed_navigation(&document_seed);
+            loader_for_bootstrap
+                .set_previous_document_unload_seed(loader.take_previous_document_unload_seed());
             let navigation_redirected = response.redirected;
             let navigation_redirect_chain = response.redirect_chain.clone();
             let bootstrap = Box::pin(async move {

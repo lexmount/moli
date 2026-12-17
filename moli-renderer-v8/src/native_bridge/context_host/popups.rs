@@ -188,6 +188,7 @@ struct LightweightPopupComputedStyleMethodDeclaration {
 
 #[derive(Debug, Clone)]
 pub(super) struct PendingLightweightPopupDocumentLoad {
+    navigation_start: std::time::Instant,
     pub(super) target_url: Url,
     pub(super) previous_url: Url,
     pub(super) target: LightweightPopupDocumentFetchTarget,
@@ -476,6 +477,7 @@ struct LightweightPopupDocumentRecord {
 }
 
 struct LightweightPopupDocumentCommit {
+    navigation_start: std::time::Instant,
     owner: LightweightPopupDocumentOwner,
     location_url: Url,
     origin: LightweightPopupDocumentCommitOrigin,
@@ -1433,6 +1435,7 @@ impl PageScriptHost {
             );
             let page_swap =
                 history.page_swap_navigation(&target_url, Some(storage_scope.origin().to_owned()));
+            let navigation_start = std::time::Instant::now();
             self.dispatch_lightweight_popup_document_unload(scope, popup_id, Some(&page_swap));
             if !self.lightweight_popup_navigation_attempt_is_current(navigation_task) {
                 return Some(window);
@@ -1442,6 +1445,7 @@ impl PageScriptHost {
                 scope,
                 window,
                 LightweightPopupDocumentCommit {
+                    navigation_start,
                     owner: document_owner,
                     location_url: target_url.clone(),
                     origin: if navigation_forces_opaque_origin {
@@ -2206,6 +2210,7 @@ impl PageScriptHost {
                     .as_ref()
                     .map(|origin| origin.serialized_origin()),
             );
+            let navigation_start = std::time::Instant::now();
             self.dispatch_lightweight_popup_document_unload(scope, popup_id, Some(&page_swap));
             if !self.lightweight_popup_navigation_attempt_is_current(navigation_task) {
                 return false;
@@ -2216,6 +2221,7 @@ impl PageScriptHost {
                 scope,
                 window,
                 LightweightPopupDocumentCommit {
+                    navigation_start,
                     owner: document_owner,
                     location_url: target_url.clone(),
                     origin: inherited_origin.map_or(
@@ -2341,6 +2347,7 @@ impl PageScriptHost {
                 &target_url,
                 self.window_document_origin(super::OwnerDispatchScope::LightweightPopup(popup_id)),
             );
+            let navigation_start = std::time::Instant::now();
             self.dispatch_lightweight_popup_document_unload(scope, popup_id, Some(&page_swap));
             if !self.lightweight_popup_navigation_attempt_is_current(navigation_task) {
                 return false;
@@ -2350,6 +2357,7 @@ impl PageScriptHost {
                 scope,
                 window,
                 LightweightPopupDocumentCommit {
+                    navigation_start,
                     owner: document_owner,
                     location_url: target_url.clone(),
                     // Traversal history does not yet persist an exact origin
@@ -2654,7 +2662,7 @@ impl PageScriptHost {
                 LightweightPopupDocumentRecord {
                     timeline_origin,
                     owner: commit.owner,
-                    started_at: std::time::Instant::now(),
+                    started_at: commit.navigation_start,
                     layout: RefCell::default(),
                     local_window_id: current_local_window_id,
                     is_initial_empty_document: false,
@@ -2745,6 +2753,20 @@ impl PageScriptHost {
             self.popup_default_world_security_token_key(popup_id)
                 .as_deref(),
         );
+        if changed_document {
+            let timing = crate::document_runtime::DocumentTiming::from_navigation_start(
+                commit.navigation_start,
+            );
+            let global = context.global(scope);
+            if let Err(error) = crate::context_bootstrap::bind_document_performance(
+                scope,
+                global,
+                timing.snapshot(),
+            ) {
+                tracing::error!(%error, popup_id, "failed to bind popup navigation timing");
+                return false;
+            }
+        }
         self.refresh_lightweight_popup_indexed_db_factory(scope, popup_id, window);
         // Every committed LocalWindow needs its own Location, including
         // history restores and blank navigations that bypass parser bootstrap.
@@ -3135,6 +3157,7 @@ impl PageScriptHost {
         self.next_lightweight_popup_document_load_id =
             self.next_lightweight_popup_document_load_id.wrapping_add(1);
         let target = LightweightPopupDocumentFetchTarget::new(load_id, task);
+        let navigation_start = std::time::Instant::now();
         let local_preparation = if request.method == "GET" {
             self.materialize_local_child_snapshot_for_url(&target_url, None)
         } else {
@@ -3165,6 +3188,9 @@ impl PageScriptHost {
         self.pending_lightweight_popup_document_loads.insert(
             load_id,
             PendingLightweightPopupDocumentLoad {
+                navigation_start: resource_loader
+                    .as_ref()
+                    .map_or(navigation_start, |loader| loader.navigation_started_at()),
                 target_url: target_url.clone(),
                 previous_url,
                 target,
@@ -3511,6 +3537,7 @@ impl PageScriptHost {
                     scope,
                     window,
                     LightweightPopupDocumentCommit {
+                        navigation_start: pending.navigation_start,
                         owner: document_owner,
                         location_url: final_url.clone(),
                         origin: LightweightPopupDocumentCommitOrigin::FromNavigationResponse(
@@ -5368,6 +5395,7 @@ impl PageScriptHost {
             scope,
             window,
             LightweightPopupDocumentCommit {
+                navigation_start: std::time::Instant::now(),
                 owner: task.document_owner(),
                 location_url: document_url.clone(),
                 origin: LightweightPopupDocumentCommitOrigin::RetainCurrent,

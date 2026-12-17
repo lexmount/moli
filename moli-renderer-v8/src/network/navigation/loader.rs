@@ -140,6 +140,10 @@ impl NavigationResourceLoader {
         self.inner.id
     }
 
+    pub(crate) fn navigation_started_at(&self) -> std::time::Instant {
+        self.inner.timing.started_at()
+    }
+
     pub(crate) fn cancel_handle(&self) -> FetchCancelHandle {
         self.inner.cancel.clone()
     }

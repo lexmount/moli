@@ -126,6 +126,9 @@ impl PageScriptHost {
             );
         }
         if unsafe { &*host_ptr }.main_document_task_owner_is_current(owner) {
+            unsafe { &*host_ptr }.record_document_unload_timing(
+                crate::native_bridge::WindowDocumentOwner::Frame(owner),
+            );
             Self::dispatch_child_documents_unload_without_beforeunload(
                 scope,
                 host_ptr,

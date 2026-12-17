@@ -1391,6 +1391,9 @@ impl PageScriptHost {
                 false,
             );
         }
+        unsafe { &*host_ptr }.record_document_unload_timing(
+            crate::native_bridge::WindowDocumentOwner::Frame(action.owner()),
+        );
         unsafe { &mut *host_ptr }.retire_web_audio_in_current_realm(scope);
         let _ = unsafe { &mut *host_ptr }
             .frame_owner_store

@@ -29,6 +29,7 @@ pub(in crate::native_bridge::context_host) struct ChildDocumentWindowCommitPrefl
 }
 
 pub(in crate::native_bridge::context_host) struct ChildDocumentWindowCommit {
+    navigation_start: Option<(std::time::Instant, std::time::SystemTime)>,
     expected_current_owner: Option<crate::frame_owner_model::FrameDocumentTaskOwner>,
     expected_current_document_handle: Option<DomHandle>,
     loader_id: Option<String>,
@@ -40,6 +41,14 @@ pub(in crate::native_bridge::context_host) struct ChildDocumentWindowCommit {
 }
 
 impl ChildDocumentWindowCommit {
+    pub(super) fn with_navigation_start(
+        mut self,
+        start: (std::time::Instant, std::time::SystemTime),
+    ) -> Self {
+        self.navigation_start = Some(start);
+        self
+    }
+
     pub(super) fn with_navigation_resources(
         mut self,
         network: Option<crate::protocol_types::ChildFrameDocumentNetworkActivitySnapshot>,
@@ -124,6 +133,7 @@ impl PageScriptHost {
                 &snapshot.policy_container,
             );
         ChildDocumentWindowCommit {
+            navigation_start: None,
             expected_current_owner: preflight.expected_current_owner,
             expected_current_document_handle: preflight.expected_current_document_handle,
             loader_id,
@@ -308,6 +318,7 @@ impl PageScriptHost {
         navigation_loader: Option<crate::network::navigation::NavigationResourceLoader>,
     ) -> Option<FrameDocumentOwnerTransition> {
         let ChildDocumentWindowCommit {
+            navigation_start,
             expected_current_owner,
             expected_current_document_handle,
             loader_id,
@@ -434,7 +445,11 @@ impl PageScriptHost {
             .child_browsing_contexts
             .get_mut(&handle)
             .expect("committed child owner must retain its browsing context");
-        entry.reset_performance_time_origin();
+        if let Some(start) = navigation_start {
+            entry.set_performance_navigation_start(start);
+        } else {
+            entry.reset_performance_time_origin();
+        }
         if let Some(loader_id) = loader_id {
             entry.set_current_document_loader_id(loader_id);
         }

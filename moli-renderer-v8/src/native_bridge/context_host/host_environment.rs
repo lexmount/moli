@@ -706,6 +706,24 @@ impl PageScriptHost {
         self.document_resource_loaders.get(owner)
     }
 
+    pub(super) fn record_document_unload_timing(
+        &self,
+        owner: crate::native_bridge::WindowDocumentOwner,
+    ) {
+        // Lifecycle callbacks can replace a document. Only the retiring owner
+        // may contribute a mark to its successor's navigation entry.
+        let Some(target) = self.window_document_task_target_for_owner(owner) else {
+            return;
+        };
+        if let Some(loader) = self.document_resource_loader_for_window_owner(owner)
+            && let Some(origin) = self.window_message_source_security(target.dispatch_scope())
+        {
+            loader.record_document_unload_timing(
+                crate::network::context::DocumentUnloadTiming::now(origin),
+            );
+        }
+    }
+
     pub(crate) fn document_resource_loader_for_dispatch_scope(
         &self,
         dispatch_scope: crate::native_bridge::OwnerDispatchScope,
