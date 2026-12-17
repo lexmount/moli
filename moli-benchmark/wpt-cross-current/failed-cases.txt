@@ -2226,7 +2226,6 @@ service-workers/service-worker/fetch-cors-xhr.https.html
 service-workers/service-worker/fetch-event-within-sw.https.html
 service-workers/service-worker/fetch-mixed-content-to-inscope.https.html
 service-workers/service-worker/fetch-mixed-content-to-outscope.https.html
-service-workers/service-worker/fetch-request-css-base-url.https.html
 service-workers/service-worker/fetch-request-css-cross-origin.https.html
 service-workers/service-worker/fetch-request-xhr-sync-on-worker.https.html
 service-workers/service-worker/fetch-request-xhr-sync.https.html
