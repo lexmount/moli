@@ -1053,7 +1053,7 @@ fn performance_to_json_returns_declared_snapshot_objects() {
                 timingOwn: Object.prototype.hasOwnProperty.call(json.timing, "navigationStart"),
                 navigationOwn: Object.prototype.hasOwnProperty.call(json.navigation, "redirectCount"),
                 toJsonDescriptors: [
-                  methodSummary(performance.timing, "toJSON"),
+                  methodSummary(PerformanceTiming.prototype, "toJSON"),
                   methodSummary(PerformanceNavigation.prototype, "toJSON"),
                   methodSummary(PerformanceNavigationTiming.prototype, "toJSON")
                 ]
@@ -1065,7 +1065,7 @@ fn performance_to_json_returns_declared_snapshot_objects() {
 
     assert_eq!(
         result,
-        r#"{"timeOriginNumber":true,"timeOriginEnumerable":true,"timingEnumerable":true,"navigationEnumerable":true,"timingSnapshot":true,"navigationSnapshot":true,"navigationEntrySnapshot":true,"timingOwn":true,"navigationOwn":true,"toJsonDescriptors":["toJSON:function:toJSON:0:false:true:true:true","toJSON:function:toJSON:0:true:true:true:true","toJSON:function:toJSON:0:true:true:true:true"]}"#
+        r#"{"timeOriginNumber":true,"timeOriginEnumerable":true,"timingEnumerable":true,"navigationEnumerable":true,"timingSnapshot":true,"navigationSnapshot":true,"navigationEntrySnapshot":true,"timingOwn":true,"navigationOwn":true,"toJsonDescriptors":["toJSON:function:toJSON:0:true:true:true:true","toJSON:function:toJSON:0:true:true:true:true","toJSON:function:toJSON:0:true:true:true:true"]}"#
     );
 }
 
@@ -1453,6 +1453,36 @@ fn performance_navigation_json_uses_native_slots_and_a_shared_method() {
             if (first === second || Object.keys(second).join(',') !== 'type,redirectCount' ||
                 first.type !== second.type || first.redirectCount !== second.redirectCount) return 'snapshot';
             return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn legacy_timing_serializes_native_values_and_rejects_unrelated_receivers() {
+    let mut vm = new_storage_html_test_vm("https://timing-native-attributes.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const t = performance.timing;
+            const json = t.toJSON();
+            const keys = Object.keys(json);
+            if (keys.length !== 21 || Object.keys(t).length) return 'fields';
+            for (const name of keys) {
+              const d = Object.getOwnPropertyDescriptor(PerformanceTiming.prototype, name);
+              if (!d?.enumerable || !d.configurable || d.set || d.get.call(t) !== json[name]) return name;
+              try { d.get.call({}); return 'brand'; }
+              catch (e) { if (!(e instanceof TypeError)) return e.name; }
+            }
+            const start = json.navigationStart;
+            Object.defineProperty(t, 'navigationStart', {configurable:true, get() { throw new Error('override'); }});
+            try {
+              const snapshot = t.toJSON();
+              if (snapshot === json || snapshot.navigationStart !== start) return 'snapshot';
+              return Object.getOwnPropertyDescriptor(PerformanceTiming.prototype, 'navigationStart')
+                         .get.call(t) === start ? 'ok' : 'getter';
+            } finally {
+              delete t.navigationStart;
+            }
         })()
     "##).unwrap();
     assert_eq!(result, "ok");

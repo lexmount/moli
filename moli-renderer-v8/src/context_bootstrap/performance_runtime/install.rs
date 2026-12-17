@@ -488,7 +488,7 @@ fn update_legacy_timing<'s>(
 ) {
     let time_origin = performance_clock(scope, performance).origin_epoch_millis();
     if let Some(timing) = performance_slot_object(scope, performance, PERFORMANCE_TIMING_SLOT) {
-        define_non_enumerable_number_property(
+        set_performance_timing_value(
             scope,
             timing,
             name,
