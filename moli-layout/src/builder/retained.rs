@@ -507,6 +507,7 @@ where
 }
 
 pub(crate) struct InlineScope {
+    pub(crate) order: crate::stacking::OrderEdit,
     pub(crate) root: LayoutBoxId,
     pub(crate) members: HashSet<LayoutBoxId>,
     pub(crate) overflow: Option<crate::overflow::InlineOverflow>,
@@ -620,6 +621,7 @@ where
         return None;
     }
     Some(InlineScope {
+        order: crate::stacking::OrderEdit::new(world, root),
         root,
         members,
         overflow: None,

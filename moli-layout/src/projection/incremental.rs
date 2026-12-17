@@ -6,18 +6,32 @@ use super::*;
 use crate::{LayoutCssImageReference, LayoutTreeRetentionMetrics};
 
 pub(crate) struct InlineOutput {
+    order: crate::stacking::OrderEdit,
     paint: Box<RetainedPaintData>,
     prefix: usize,
     pub(crate) affected: Vec<LayoutOutputBoxId>,
 }
 
 impl InlineOutput {
+    pub(super) fn previous_order(
+        &self,
+    ) -> Option<(
+        &crate::stacking::OrderEdit,
+        &crate::stacking::MixedOrder,
+        &[PaintOrderEvent],
+    )> {
+        let old = &self.paint.paint_metadata;
+        Some((&self.order, &old.index.as_ref()?.mixed, &old.events))
+    }
+
     pub(crate) fn new(
         paint: Box<RetainedPaintData>,
         overflow: Option<&crate::overflow::InlineOverflow>,
+        order: crate::stacking::OrderEdit,
     ) -> Self {
         let prefix = overflow.map_or(paint.paint_metadata.boxes.len(), |o| o.prefix);
         Self {
+            order,
             paint,
             prefix,
             affected: Vec::new(),
@@ -28,6 +42,7 @@ impl InlineOutput {
 /// Ordinals are dense, but a paint event can have zero, one or several hits.
 /// A scrollbar consumes an ordinal without a fragment.
 pub(super) struct PaintIndex {
+    pub(super) mixed: crate::stacking::MixedOrder,
     publication: Arc<()>,
     pub(super) hits: Vec<(u32, Option<LayoutFragmentId>)>,
 }
@@ -70,6 +85,7 @@ impl<N: Copy + Debug + Eq + Hash> OutputProjection<'_, N> {
         let publication = Arc::new(());
         scroll.publication = Some(publication.clone());
         self.paint_metadata.index = Some(Box::new(PaintIndex {
+            mixed: Default::default(),
             publication,
             hits: Vec::new(),
         }));
