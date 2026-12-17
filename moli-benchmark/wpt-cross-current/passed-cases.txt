@@ -7538,7 +7538,13 @@ html/semantics/embedded-content/the-iframe-element/iframe-first-load-canceled-se
 html/semantics/embedded-content/the-iframe-element/iframe-hit-test-during-load-event-crash.html
 html/semantics/embedded-content/the-iframe-element/iframe-load-event.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-eager.html
+html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-adopt-lazy-iframe-from-script-disabled-document.html
+html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-base-url-2.html
+html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-base-url-3.html
+html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-base-url.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-script-disabled-iframe.html
+html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroller-far.html
+html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroller-horizontal-far.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroller-horizontal.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroller-nested-2.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroller-nested-3.html
@@ -7546,6 +7552,9 @@ html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroll
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroller-nested-5.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroller-nested.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-in-scroller.html
+html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-load-event.html
+html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-multiple-queued-navigations.html
+html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-multiple-times.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-nav-form-submit.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-nav-link-click-fragment.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-nav-link-click.html
@@ -7558,6 +7567,8 @@ html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-nav-windo
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-reload-location-reload.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-reload-navigation-reload.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-simple-crash.html
+html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-to-eager-srcdoc.html
+html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-to-eager.html
 html/semantics/embedded-content/the-iframe-element/iframe-nosrc.html
 html/semantics/embedded-content/the-iframe-element/iframe-src-encoding.html
 html/semantics/embedded-content/the-iframe-element/iframe-synchronously-discard.html
@@ -7565,6 +7576,7 @@ html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_01.htm
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_form_submission.html
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_in_src.htm
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_initial_insertion.html
+html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_loading_lazy.htm
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_not_about_blank.html
 html/semantics/embedded-content/the-iframe-element/iframe_javascript_url_remove_srcdoc.html
 html/semantics/embedded-content/the-iframe-element/iframe_navigate_javascript_url.htm
