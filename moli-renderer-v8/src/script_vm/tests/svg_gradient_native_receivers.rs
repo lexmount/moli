@@ -58,3 +58,35 @@ fn svg_gradient_native_receivers_reject_forgery_before_conversion_in_the_callee_
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn svg_gradient_and_filter_href_have_live_inherited_animated_strings() {
+    let mut vm = new_storage_html_test_vm("https://svg-gradient-filter-href.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const svg = name => document.createElementNS('http://www.w3.org/2000/svg', name);
+            for (const [ctor, name] of [
+                [SVGGradientElement, 'linearGradient'],
+                [SVGGradientElement, 'radialGradient'],
+                [SVGFilterElement, 'filter'],
+            ]) {
+                const element = svg(name);
+                const desc = Object.getOwnPropertyDescriptor(ctor.prototype, 'href');
+                if (!desc || !desc.configurable || !desc.enumerable || desc.set) return name + ' descriptor';
+                if (ctor === SVGGradientElement && Object.hasOwn(Object.getPrototypeOf(element), 'href')) {
+                    return name + ' shadowed';
+                }
+                const value = desc.get.call(element);
+                if (!(value instanceof SVGAnimatedString) || value !== element.href) return name + ' identity';
+                element.setAttribute('href', '#one');
+                if (value.baseVal !== '#one' || value.animVal !== '#one') return name + ' read';
+                value.baseVal = '#two';
+                if (element.getAttribute('href') !== '#two' || value !== element.href) return name + ' write';
+                try { desc.get.call(svg('rect')); return name + ' unrelated element'; }
+                catch (e) { if (!(e instanceof TypeError)) return e.name; }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
