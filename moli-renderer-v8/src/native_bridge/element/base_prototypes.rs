@@ -169,9 +169,9 @@ pub(super) struct ElementPrototypeReflectionDeclaration {
         callback = element_attach_internals_callback
     )]
     attach_internals: (),
-    #[webapi(method = "getHTML", callback = node_get_html_callback)]
+    #[webapi(method = "getHTML", enumerable, callback = node_get_html_callback)]
     get_html: (),
-    #[webapi(method = "setHTMLUnsafe", length = 1, callback = node_set_html_unsafe_callback)]
+    #[webapi(method = "setHTMLUnsafe", enumerable, length = 1, callback = node_set_html_unsafe_callback)]
     set_html_unsafe: (),
 }
 
