@@ -774,7 +774,7 @@ fn html_slot_element_assigned_node_methods_surface_current_assignments() {
 
     assert_eq!(
         result,
-        "function|function|true|true|true|false|false|false|false|false|false|0|0|0|assignedNodes|assignedElements|assign|1|attachShadow|1|true|1|true|true"
+        "function|function|true|true|true|false|false|false|true|true|true|0|0|0|assignedNodes|assignedElements|assign|1|attachShadow|1|true|1|true|true"
     );
 }
 #[test]
@@ -6568,4 +6568,31 @@ fn shadow_template_reflection() {
         )
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
+}
+
+#[test]
+fn shadow_and_slot_operations_have_enumerable_webidl_descriptors() {
+    let mut vm = new_storage_html_test_vm("https://shadow-dom-operation-descriptors.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const [ctor, methods] of [
+                [ShadowRoot, {getHTML: 0, setHTMLUnsafe: 1, elementFromPoint: 2, elementsFromPoint: 2, getSelection: 0}],
+                [Element, {getHTML: 0, setHTMLUnsafe: 1}],
+                [HTMLSlotElement, {assign: 0, assignedElements: 0, assignedNodes: 0}],
+            ]) {
+                for (const [name, arity] of Object.entries(methods)) {
+                    const d = Object.getOwnPropertyDescriptor(ctor.prototype, name);
+                    if (!d || !d.enumerable || !d.configurable || !d.writable ||
+                        d.value.name !== name || d.value.length !== arity) return ctor.name + '.' + name;
+                }
+            }
+            const host = document.createElement('div');
+            const child = host.appendChild(document.createElement('span'));
+            const root = host.attachShadow({mode: 'open'});
+            const slot = root.appendChild(document.createElement('slot'));
+            if (slot.assignedElements()[0] !== child || root.getHTML() !== '<slot></slot>') return 'slot';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
 }
