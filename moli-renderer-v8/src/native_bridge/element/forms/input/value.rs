@@ -371,6 +371,18 @@ fn input_value_as_date_setter_on_object<'s>(
     object: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,
 ) {
+    let milliseconds = if value.is_null_or_undefined() {
+        None
+    } else {
+        let Ok(date) = v8::Local::<v8::Date>::try_from(value) else {
+            throw_type_error(
+                scope,
+                "Failed to set the 'valueAsDate' property on 'HTMLInputElement': The provided value is not a Date.",
+            );
+            return;
+        };
+        Some(date.value_of())
+    };
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
     else {
         return;
@@ -392,18 +404,9 @@ fn input_value_as_date_setter_on_object<'s>(
         return;
     }
 
-    let next_value = if value.is_null() {
-        String::new()
-    } else {
-        let Ok(date) = v8::Local::<v8::Date>::try_from(value) else {
-            throw_type_error(
-                scope,
-                "Failed to set the 'valueAsDate' property on 'HTMLInputElement': The provided value is not a Date.",
-            );
-            return;
-        };
-        input_date_value_from_milliseconds(input_type, date.value_of()).unwrap_or_default()
-    };
+    let next_value = milliseconds
+        .and_then(|time| input_date_value_from_milliseconds(input_type, time))
+        .unwrap_or_default();
     let _ = unsafe { &mut *runtime_ptr }.set_input_value(handle, &next_value);
 }
 
