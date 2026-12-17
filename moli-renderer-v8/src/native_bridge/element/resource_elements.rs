@@ -2723,6 +2723,13 @@ pub(super) struct SvgAElementPrototypeDeclaration {
     )]
     rel: (),
     #[webapi(
+        accessor_property = "relList",
+        getter = html_rel_list_getter_function,
+        setter = dom_string_reflection_setter_function,
+        setter_data = DomStringReflection::SvgAnchorRel
+    )]
+    rel_list: (),
+    #[webapi(
         accessor_property = "hreflang",
         getter = dom_string_reflection_getter_function,
         setter = dom_string_reflection_setter_function,
