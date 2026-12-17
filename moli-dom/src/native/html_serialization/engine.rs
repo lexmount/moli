@@ -12,6 +12,10 @@ trait HtmlSerializationSink {
     // exit instead of scanning an entire unchanged run first.
     const BOUNDED: bool = false;
 
+    fn write_character_data_override(&mut self, _node: NativeNodeId, _literal: bool) -> bool {
+        false
+    }
+
     fn push_str(&mut self, value: &str);
     // The current escape stage leaves this run intact. An enclosing writer
     // still applies its own encoding before the final String receives it.
@@ -224,20 +228,17 @@ fn escape_html_value<S: HtmlSerializationSink + ?Sized, const ATTRIBUTE: bool>(
 }
 
 fn serialize_cdata_section<S: HtmlSerializationSink, const EMBEDDED: bool>(
+    id: NativeNodeId,
     value: &str,
     out: &mut HtmlEscapingWriter<'_, S, EMBEDDED>,
     raw_text_parent: bool,
     html_document: bool,
 ) {
     if html_document {
-        if raw_text_parent {
-            out.push_str(value);
-        } else {
-            out.text(value);
-        }
+        out.character_data(id, value, raw_text_parent);
     } else {
         out.push_str("<![CDATA[");
-        out.push_str(value);
+        out.character_data(id, value, true);
         out.push_str("]]>");
     }
 }
@@ -317,6 +318,18 @@ impl<S: HtmlSerializationSink, const EMBEDDED: bool> HtmlEscapingWriter<'_, S, E
 
     // Choose once per value. Ordinary text must not pay a frame-depth branch
     // for every character just because another node embeds a Document.
+    #[inline]
+    fn character_data(&mut self, node: NativeNodeId, value: &str, literal: bool) {
+        if self.sink.write_character_data_override(node, literal) {
+            return;
+        }
+        if literal {
+            self.push_str(value);
+        } else {
+            self.text(value);
+        }
+    }
+
     #[inline]
     fn text(&mut self, value: &str) {
         if let [byte] = value.as_bytes() {
@@ -666,14 +679,13 @@ impl<'dom, S: HtmlSerializationSink, const EMBEDDED: bool, const POLICY: bool>
                     self.end_open_element(id, element);
                 }
             }
-            NodeData::Text(text) => {
-                if text_data_serializes_literally(self.dom, id, self.scripting_enabled_for_node) {
-                    self.out.push_str(text.data());
-                } else {
-                    self.out.text(text.data());
-                }
-            }
+            NodeData::Text(text) => self.out.character_data(
+                id,
+                text.data(),
+                text_data_serializes_literally(self.dom, id, self.scripting_enabled_for_node),
+            ),
             NodeData::CDataSection(cdata) => serialize_cdata_section(
+                id,
                 cdata.data(),
                 &mut self.out,
                 text_data_serializes_literally(self.dom, id, self.scripting_enabled_for_node),
@@ -681,7 +693,7 @@ impl<'dom, S: HtmlSerializationSink, const EMBEDDED: bool, const POLICY: bool>
             ),
             NodeData::Comment(comment) => {
                 self.out.push_str("<!--");
-                self.out.push_str(comment.data());
+                self.out.character_data(id, comment.data(), true);
                 self.out.push_str("-->");
             }
             NodeData::ProcessingInstruction(pi) => {
@@ -689,7 +701,7 @@ impl<'dom, S: HtmlSerializationSink, const EMBEDDED: bool, const POLICY: bool>
                 self.out.push_str(pi.target());
                 if !pi.data().is_empty() {
                     self.out.push(' ');
-                    self.out.push_str(pi.data());
+                    self.out.character_data(id, pi.data(), true);
                 }
                 self.out.push_str("?>");
             }
@@ -993,6 +1005,62 @@ pub(super) fn serialize_html(
     )
     .expect("standard node serialization cannot enter embedded documents")
     .then_some(html)
+}
+
+// Only DOMString results need to preserve isolated UTF-16 surrogates.
+// Byte-limited exports continue to use their existing string sinks.
+struct DomStringSink<'a, 'b> {
+    output: Vec<u16>,
+    character_data: &'a dyn Fn(NativeNodeId) -> Option<&'b [u16]>,
+}
+
+impl HtmlSerializationSink for DomStringSink<'_, '_> {
+    fn push_str(&mut self, value: &str) {
+        self.output.extend(value.encode_utf16());
+    }
+
+    fn push(&mut self, value: char) {
+        self.output
+            .extend_from_slice(value.encode_utf16(&mut [0; 2]));
+    }
+
+    fn limit_exceeded(&self) -> bool {
+        false
+    }
+
+    fn write_character_data_override(&mut self, node: NativeNodeId, literal: bool) -> bool {
+        let Some(units) = (self.character_data)(node) else {
+            return false;
+        };
+        let mut start = 0;
+        if !literal {
+            for (i, &unit) in units.iter().enumerate() {
+                if let Some(escaped) =
+                    char::from_u32(u32::from(unit)).and_then(html_escape::<false>)
+                {
+                    self.output.extend_from_slice(&units[start..i]);
+                    self.push_str(escaped);
+                    start = i + 1;
+                }
+            }
+        }
+        self.output.extend_from_slice(&units[start..]);
+        true
+    }
+}
+
+pub(in crate::native) fn serialize_html_utf16<'a, 'dom>(
+    dom: &'dom NativeDom,
+    node: NativeNodeId,
+    options: HtmlSerializationOptions<'dom>,
+    character_data: &dyn Fn(NativeNodeId) -> Option<&'a [u16]>,
+) -> Result<Option<Vec<u16>>, HtmlSerializationError> {
+    let mut sink = DomStringSink {
+        output: Vec::new(),
+        character_data,
+    };
+    let found = serialize_html_into_sink(dom, node, options, &mut sink)?;
+    Ok(found.then_some(sink.output))
 }
 
 pub(in crate::native) fn serialize_html_with_options<'a>(

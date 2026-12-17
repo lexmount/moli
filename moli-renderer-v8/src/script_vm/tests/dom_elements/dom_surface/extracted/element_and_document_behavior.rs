@@ -1812,3 +1812,27 @@ fn area_hyperlink_metadata_reflection_preserves_reaction_and_adoption_order() {
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn html_serialization_escapes_text_without_replacing_unpaired_utf16() {
+    let mut vm = new_storage_html_test_vm("https://html-serialization-code-units.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.createElement('div');
+            host.appendChild(document.createTextNode('\ud800<&>\udfff'));
+            host.appendChild(document.createComment('x\udc00<&'));
+            const style = host.appendChild(document.createElement('style'));
+            style.appendChild(document.createTextNode('\ud800<&>\udfff'));
+            const expected = '\ud800&lt;&amp;&gt;\udfff<!--x\udc00<&--><style>\ud800<&>\udfff</style>';
+            if (host.innerHTML !== expected) return 'innerHTML';
+            if (host.outerHTML !== '<div>' + expected + '</div>') return 'outerHTML';
+            if (host.getHTML() !== expected) return 'getHTML';
+            const root = host.attachShadow({mode: 'open'});
+            root.appendChild(document.createTextNode('\udfff &'));
+            if (root.innerHTML !== '\udfff &amp;' || root.getHTML() !== root.innerHTML) return 'shadow';
+            host.firstChild.data = 'updated';
+            return host.innerHTML.startsWith('updated<!--') ? 'ok' : 'stale';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
