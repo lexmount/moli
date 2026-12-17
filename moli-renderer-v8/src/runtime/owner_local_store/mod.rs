@@ -364,6 +364,19 @@ pub(super) enum LivePageNavigationFailureRecipient {
 }
 
 impl LivePagePendingNavigationCompletion {
+    pub(super) fn wait_deadline(&self) -> Option<(std::time::Instant, &'static str)> {
+        match self {
+            Self::ContinueIdle {
+                state, deadline, ..
+            } => Some((*deadline, state.label())),
+            Self::ContinueDomStable { deadline, .. } => Some((*deadline, "domstable")),
+            Self::ContinueSubresourceResponse { deadline, .. } => {
+                Some((*deadline, "subresource response"))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn continues_committed_document_parser_prefix(&self) -> bool {
         matches!(self, Self::PublishedPageCreation { .. })
     }
@@ -3096,6 +3109,7 @@ impl RendererOwnerLocalStore {
         // boundary. Retire an old-Document continuation here even when the
         // operation itself did not need mutable access to lifecycle state.
         entry.retire_stale_document_lifecycle_turn();
+        entry.retire_stale_location_navigation();
         let mut restored = false;
         let should_remove_host = if let Some(host) = self.page_hosts.get_mut(&token.local_host_id) {
             let retiring = host

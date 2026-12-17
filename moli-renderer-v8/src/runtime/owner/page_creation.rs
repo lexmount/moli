@@ -315,20 +315,8 @@ impl RendererOwnerHandle {
 
         if matches!(reply_boundary, crate::RendererReplyBoundary::DocumentCommit) {
             self.restore_live_page_entry(token, entry);
-            self.publish_pending_page_creation_and_continue(
-                pending,
-                RenderRuntimePageCreationContinuation::next_turn(
-                    RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
-                        token,
-                        stage,
-                        follow_count: 0,
-                        completion: LivePagePendingNavigationCompletion::PublishedPageCreation {
-                            navigation_reply_policy,
-                        },
-                    },
-                ),
-            )
-            .await
+            self.publish_pending_page_creation_and_follow(pending, stage, navigation_reply_policy)
+                .await
         } else {
             self.continue_live_page_pending_navigation(
                 token,
@@ -408,26 +396,43 @@ impl RendererOwnerHandle {
         Err(error).into()
     }
 
+    pub(super) async fn publish_pending_page_creation_and_follow(
+        &self,
+        pending: RendererPendingPageCreation,
+        stage: PageVmInitStage,
+        navigation_reply_policy: NavigationReplyPolicy,
+    ) -> RenderRuntimeDispatchOutcome {
+        let token = pending.token;
+        let mut entry = match take_entry_for_command_on_bound_owner_local_store(token) {
+            Ok(entry) => entry,
+            Err(error) => return Err(error).into(),
+        };
+        entry.begin_renderer_navigation_follow();
+        let expected = entry.pending_location_navigation_key();
+        self.restore_live_page_entry(token, entry);
+        self.publish_pending_page_creation_and_continue(
+            pending,
+            RenderRuntimePageCreationContinuation::next_turn(
+                RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
+                    token,
+                    expected,
+                    stage,
+                    follow_count: 0,
+                    completion: LivePagePendingNavigationCompletion::PublishedPageCreation {
+                        navigation_reply_policy,
+                    },
+                },
+            ),
+        )
+        .await
+    }
+
     pub(super) async fn publish_pending_page_creation_and_continue(
         &self,
         pending: RendererPendingPageCreation,
         continuation: RenderRuntimePageCreationContinuation,
     ) -> RenderRuntimeDispatchOutcome {
         let token = pending.token;
-        if matches!(
-            continuation.turn(),
-            RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
-                follow_count: 0,
-                ..
-            }
-        ) {
-            let mut entry = match take_entry_for_command_on_bound_owner_local_store(token) {
-                Ok(entry) => entry,
-                Err(error) => return Err(error).into(),
-            };
-            entry.begin_renderer_navigation_follow();
-            self.restore_live_page_entry(token, entry);
-        }
         match self
             .finalize_pending_page_creation_on_owner_lane(pending)
             .await

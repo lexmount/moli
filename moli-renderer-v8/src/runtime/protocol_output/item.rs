@@ -69,6 +69,14 @@ pub enum RendererOwnerAction {
         event: ChildFrameNavigationSnapshot,
     },
     SameDocumentNavigation(RendererDocumentSourcedSameDocumentNavigation),
+    /// A renderer-driven viewport navigation has no browser-side pending
+    /// history entry. Commit it before the new Document can mutate history.
+    ViewportHistoryCommit {
+        source_document: RendererDocumentLifecycleIdentity,
+        url: url::Url,
+        commit: moli_page_types::SessionHistoryCommit,
+        position: moli_session_history::SessionHistoryPosition,
+    },
     SessionHistoryUpdate {
         source_document: RendererDocumentLifecycleIdentity,
         update: moli_page_types::SessionHistoryUpdate,

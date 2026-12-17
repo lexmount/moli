@@ -105,7 +105,7 @@ mod navigation_dispatch_tests {
             top_level_navigation_dispatch:
                 RendererTopLevelNavigationDispatch::FollowInStandaloneAdapter,
             renderer_navigation_follow,
-            background_location_navigation: None,
+            location_navigation: None,
             pending_document_lifecycle_turn: None,
             post_response_document_lifecycle: None,
             vm: None,
@@ -120,7 +120,8 @@ mod navigation_dispatch_tests {
         for succeeded in [false, true] {
             for mut state in [
                 RendererNavigationFollowState::Idle,
-                RendererNavigationFollowState::Following { handoff },
+                RendererNavigationFollowState::Queued { handoff },
+                RendererNavigationFollowState::Following,
                 RendererNavigationFollowState::FailedWithPendingNavigation { handoff },
             ] {
                 state.settle(None, succeeded);
@@ -189,8 +190,24 @@ mod navigation_dispatch_tests {
         assert!(state.claim(Some(second), Some(second)));
         assert_eq!(
             state,
-            RendererNavigationFollowState::Following { handoff: second }
+            RendererNavigationFollowState::Queued { handoff: second }
         );
+        assert!(!state.claim(Some(second), Some(second)));
+    }
+
+    #[test]
+    fn a_new_handoff_can_overtake_a_queued_request_but_not_its_commit() {
+        let first = crate::page_task_queue::RendererTopLevelNavigationHandoff::new(1);
+        let second = crate::page_task_queue::RendererTopLevelNavigationHandoff::new(2);
+        let mut state = RendererNavigationFollowState::Queued { handoff: first };
+        assert!(state.claim(Some(second), Some(second)));
+        assert!(!state.claim(Some(second), Some(first)));
+        assert_eq!(
+            state,
+            RendererNavigationFollowState::Queued { handoff: second }
+        );
+
+        let mut state = RendererNavigationFollowState::Following;
         assert!(!state.claim(Some(second), Some(second)));
     }
 
@@ -198,7 +215,7 @@ mod navigation_dispatch_tests {
     fn failed_navigation_suppresses_only_the_same_request_identity() {
         let first = crate::page_task_queue::RendererTopLevelNavigationHandoff::new(1);
         let second = crate::page_task_queue::RendererTopLevelNavigationHandoff::new(2);
-        let mut state = RendererNavigationFollowState::Following { handoff: first };
+        let mut state = RendererNavigationFollowState::Following;
 
         state.settle(Some(first), false);
         assert_eq!(
@@ -209,7 +226,7 @@ mod navigation_dispatch_tests {
         assert!(state.claim(Some(second), Some(second)));
         assert_eq!(
             state,
-            RendererNavigationFollowState::Following { handoff: second }
+            RendererNavigationFollowState::Queued { handoff: second }
         );
     }
 

@@ -41,6 +41,14 @@ impl RendererTopLevelNavigationHandoff {
     }
 }
 
+/// Identifies a load within one Page. The target Document can differ from
+/// the initiator recorded in the request (for example after document.open()).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct LocationNavigationKey {
+    pub(crate) document: RendererDocumentLifecycleIdentity,
+    pub(crate) handoff: RendererTopLevelNavigationHandoff,
+}
+
 #[derive(Debug)]
 pub(crate) enum RendererOwnerWake {
     Page {
@@ -77,10 +85,10 @@ pub(crate) enum RendererOwnerWake {
         token: RendererPageToken,
         handoff: RendererTopLevelNavigationHandoff,
     },
-    /// The response head for a background navigation is ready to commit.
-    BackgroundLocationNavigationReady {
+    /// Only the command that started this load can consume its result.
+    LocationNavigationReady {
         token: RendererPageToken,
-        handoff: RendererTopLevelNavigationHandoff,
+        key: LocationNavigationKey,
     },
     /// The stable Page view either committed or rejected one exact
     /// replacement PageVm identity. This wake only re-admits commands parked
@@ -143,7 +151,7 @@ impl RendererOwnerWake {
         match self {
             #[cfg(feature = "devtools")]
             Self::RuntimeInspectorResponsePublication { token, .. } => token.page_id(),
-            Self::BackgroundLocationNavigationReady { token, .. }
+            Self::LocationNavigationReady { token, .. }
             | Self::Page { token, .. }
             | Self::RuntimeEvaluateReady { token, .. }
             | Self::PostResponseDocumentLifecycle { token, .. }
@@ -173,8 +181,8 @@ impl RendererOwnerWake {
             Self::TopLevelNavigationHandoff { .. } => panic!(
                 "a top-level navigation handoff is an execution handoff, not a Page source wake"
             ),
-            Self::BackgroundLocationNavigationReady { .. } => {
-                panic!("a background navigation response is an owner continuation wake")
+            Self::LocationNavigationReady { .. } => {
+                panic!("a navigation response is an owner continuation wake")
             }
             Self::ReplacementDocumentViewSettled { .. } => panic!(
                 "a replacement Document settlement is a command admission fact, not a Page source wake"

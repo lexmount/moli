@@ -212,7 +212,7 @@ impl RendererOwnerHandle {
             Err(error) => return Err(error).into(),
         };
         if matches!(command, RendererPageCommand::StopDocumentLifecycle) {
-            entry.cancel_background_location_navigation();
+            entry.cancel_location_navigation();
         }
         if live_page_command_requires_materialized_child_realms(&command)
             && entry
@@ -414,7 +414,16 @@ impl RendererOwnerHandle {
             }
             Some(DocumentLifecycleTurnReadiness::Idle) | None => None,
         };
-        let navigation_handoff = if entry.page_vm().viewport_frames.is_subscribed() {
+        // An attached Runtime can navigate a hidden desktop target before
+        // it has ever subscribed to frames. Release the command response
+        // first, then hand the renderer-owned request to the scheduler.
+        let navigation_handoff = if entry.page_vm().viewport_frames.is_subscribed()
+            || entry
+                .page_vm()
+                .vm()
+                .pending_location_navigation_runtime_command_cause()
+                .is_some()
+        {
             entry.renderer_owned_pending_navigation_handoff()
         } else {
             entry.pending_javascript_navigation_handoff()
@@ -1036,6 +1045,7 @@ impl RendererOwnerHandle {
     pub(super) async fn follow_live_page_pending_location_navigation_turn(
         &self,
         token: RendererPageToken,
+        expected: Option<LocationNavigationKey>,
         stage: PageVmInitStage,
         follow_count: usize,
         completion: LivePagePendingNavigationCompletion,
@@ -1044,9 +1054,14 @@ impl RendererOwnerHandle {
             Ok(entry) => entry,
             Err(error) => return Err(error).into(),
         };
-        if follow_count == 0 {
-            entry.begin_renderer_navigation_follow();
+        // A ready command can overtake this turn. Never take the pending
+        // request belonging to the command that overtook us.
+        if expected != entry.pending_location_navigation_key() {
+            return self
+                .finish_cancelled_navigation_observer(token, entry, expected, completion)
+                .await;
         }
+        entry.start_navigation_follow_step();
         let retire_page_on_failure = completion.retires_page_on_navigation_failure();
         if follow_count >= MAX_PENDING_LOCATION_NAVIGATION_TURNS {
             let failure = PageNavigationOwnerFailure::TooManyChainedLocationNavigations {
@@ -1074,80 +1089,83 @@ impl RendererOwnerHandle {
                 )
                 .await;
         }
-        if matches!(completion, LivePagePendingNavigationCompletion::Background)
-            && entry
-                .page_vm()
-                .runtime_hooks
-                .browser_context_runtime
-                .uses_interactive_viewport_navigation()
-        {
-            let (mut source, request) = run_entry_on_bound_owner_local_store_local_task(
-                self.state.local_executor.clone(),
-                entry,
-                move |entry| {
-                    Box::pin(async move {
-                        entry
-                            .page_vm_mut()
-                            .prepare_background_followed_document_navigation(stage)
-                    })
-                },
-            )
-            .await;
-            match request {
-                Ok(Some(request)) => {
-                    // Keep the source Page resident while the transport waits for headers.
-                    source.load_background_location_navigation(
+        let (mut entry, step) = run_entry_on_bound_owner_local_store_local_task(
+            self.state.local_executor.clone(),
+            entry,
+            move |entry| {
+                Box::pin(async move { entry.page_vm_mut().prepare_location_navigation(stage) })
+            },
+        )
+        .await;
+        match step {
+            Ok(LocationNavigationStep::Load(request)) => {
+                let key = entry.start_location_navigation(
+                    token,
+                    request,
+                    follow_count,
+                    self.state.page_wake_tx.clone(),
+                );
+                self.restore_live_page_entry(token, entry);
+                RenderRuntimeDispatchOutcome::ContinueAfterSpecificWake {
+                    turn: Box::new(RenderRuntimeTurn::CompleteLocationNavigation {
                         token,
-                        request,
-                        follow_count,
-                        self.state.page_wake_tx.clone(),
-                    );
-                    self.restore_live_page_entry(token, source);
-                    return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
-                }
-                Ok(None) => entry = source,
-                Err(error) => {
-                    return self
-                        .finish_live_page_navigation_failure(
-                            token,
-                            source,
-                            retire_page_on_failure,
-                            LivePageNavigationFailureDisposition::ReturnToInitiator(error),
-                        )
-                        .await;
+                        key,
+                        completion,
+                    }),
+                    wake_token: token,
+                    condition: RenderRuntimeParkCondition::LocationNavigation { key },
                 }
             }
+            Ok(LocationNavigationStep::Javascript(pending)) => {
+                self.advance_followed_location_navigation(
+                    token,
+                    entry,
+                    FollowedLocationNavigation::Javascript { pending, stage },
+                    follow_count,
+                    completion,
+                )
+                .await
+            }
+            Ok(LocationNavigationStep::NoRequest) => {
+                self.finish_live_page_navigation_completion(token, entry, completion)
+                    .await
+            }
+            Err(error) => {
+                self.finish_live_page_navigation_failure(
+                    token,
+                    entry,
+                    retire_page_on_failure,
+                    LivePageNavigationFailureDisposition::ReturnToInitiator(error),
+                )
+                .await
+            }
         }
-        self.advance_followed_location_navigation(
-            token,
-            entry,
-            FollowedLocationNavigation::Pending(stage),
-            follow_count,
-            completion,
-        )
-        .await
     }
 
-    pub(super) async fn complete_background_location_navigation_turn(
+    pub(super) async fn complete_location_navigation_turn(
         &self,
         token: RendererPageToken,
-        handoff: RendererTopLevelNavigationHandoff,
+        key: LocationNavigationKey,
+        completion: LivePagePendingNavigationCompletion,
     ) -> RenderRuntimeDispatchOutcome {
-        let Ok(mut entry) = take_entry_for_command_on_bound_owner_local_store(token) else {
-            return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
+        let mut entry = match take_entry_for_command_on_bound_owner_local_store(token) {
+            Ok(entry) => entry,
+            Err(error) => return Err(error).into(),
         };
-        let Some((follow, follow_count)) =
-            entry.take_background_location_navigation_response(handoff)
-        else {
-            self.restore_live_page_entry(token, entry);
-            return RenderRuntimeDispatchOutcome::BackgroundComplete(Ok(()));
+        let Some(load) = entry.take_location_navigation_response(key) else {
+            // The producer may have completed before Stop or another
+            // navigation won. Never settle or consume the replacement.
+            return self
+                .finish_cancelled_navigation_observer(token, entry, Some(key), completion)
+                .await;
         };
+        let follow_count = load.follow_count;
         self.advance_followed_location_navigation(
             token,
             entry,
-            follow,
+            FollowedLocationNavigation::Response(load),
             follow_count,
-            LivePagePendingNavigationCompletion::Background,
+            completion,
         )
         .await
     }

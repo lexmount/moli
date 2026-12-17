@@ -549,6 +549,15 @@ pub(in crate::runtime) async fn advance_idle_wait_turn_on_entry_via_local_task(
 ) -> (LivePageEntry, Result<PageVmIdleWaitAdvance>) {
     run_entry_on_bound_owner_local_store_local_task(local_executor, entry, move |entry| {
         Box::pin(async move {
+            // The navigation has already left the ScriptVm's pending slot.
+            // Observe the next Page wake or the original deadline instead
+            // of declaring the source Document idle during transport.
+            if entry.has_in_flight_location_navigation() {
+                return Ok(PageVmIdleWaitAdvance::Waiting {
+                    sleep_for: remaining,
+                    state: state.reset(),
+                });
+            }
             entry
                 .page_vm_mut()
                 .advance_idle_wait_turn(state, remaining)
@@ -566,6 +575,12 @@ pub(in crate::runtime) async fn advance_dom_stable_wait_turn_on_entry_via_local_
 ) -> (LivePageEntry, Result<PageVmDomStableWaitAdvance>) {
     run_entry_on_bound_owner_local_store_local_task(local_executor, entry, move |entry| {
         Box::pin(async move {
+            if entry.has_in_flight_location_navigation() {
+                return Ok(PageVmDomStableWaitAdvance::Waiting {
+                    sleep_for: remaining,
+                    state: PageVmDomStableWaitState::default(),
+                });
+            }
             entry
                 .page_vm_mut()
                 .advance_dom_stable_wait_turn(state, remaining)

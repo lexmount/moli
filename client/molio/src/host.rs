@@ -889,15 +889,12 @@ async fn run_tab(
                         Ok(())
                     }
                     TabCommand::History(delta) => {
-                        if let Some(previous) = navigation.take() {
-                            previous.abort();
-                        }
-                        tab.state.send_modify(|state| {
-                            state.error = None;
-                            state.loading = false;
-                            state.pending_url = None;
-                        });
-                        page.traverse_viewport_history(delta).await.map(drop)
+                        page.start_viewport_history_traversal(delta).map(|pending| {
+                            if let Some(previous) = navigation.take() {
+                                previous.abort();
+                            }
+                            navigation = Some(track_navigation(&tab.state, None, pending));
+                        })
                     }
                     TabCommand::Stop => {
                         if let Some(navigation) = navigation.take() {
@@ -1613,8 +1610,178 @@ mod tests {
         Ok(())
     }
 
+    async fn accept_navigation(
+        listener: &TcpListener,
+        path: &str,
+    ) -> Result<BufReader<tokio::net::TcpStream>> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (socket, _) = listener.accept().await?;
+            let mut socket = BufReader::new(socket);
+            assert_eq!(read_http_request(&mut socket).await?.0, path);
+            Ok(socket)
+        })
+        .await
+        .with_context(|| format!("waiting for the {path} navigation"))?
+    }
+
+    async fn finish_navigation(
+        mut socket: BufReader<tokio::net::TcpStream>,
+        tab: &TabConnection,
+        url: &str,
+    ) -> Result<()> {
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>Loaded</title>")
+            .await?;
+        socket.shutdown().await?;
+        wait_for_navigation(tab, url, "Loaded").await?;
+        Ok(())
+    }
+
+    async fn wait_for_address_bar_completion(tab: &mut TabConnection) -> Result<()> {
+        let state = tokio::time::timeout(
+            Duration::from_secs(5),
+            tab.state.wait_for(|state| !state.loading),
+        )
+        .await??;
+        assert!(state.error.is_none(), "{:?}", state.error);
+        assert!(state.pending_url.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_history_traversal_while_waiting_for_headers() -> Result<()> {
+        let (host, _events) = BrowserHost::start(None, None, None)?;
+        let mut tab = host.open_tab()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let previous = format!("http://{}/previous", listener.local_addr()?);
+        navigate(&tab, &previous)?;
+        let socket = accept_navigation(&listener, "/previous").await?;
+        finish_navigation(socket, &tab, &previous).await?;
+        wait_for_address_bar_completion(&mut tab).await?;
+
+        let current = "data:text/html,<title>Current</title>";
+        navigate(&tab, current)?;
+        let document = wait_for_navigation(&tab, current, "Current").await?;
+        wait_for_address_bar_completion(&mut tab).await?;
+        tab.commands.send(TabCommand::History(-1))?;
+        let mut slow = accept_navigation(&listener, "/previous").await?;
+        tab.commands.send(TabCommand::Stop)?;
+        let mut byte = [0];
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), slow.read(&mut byte)).await??,
+            0
+        );
+        wait_for_address_bar_completion(&mut tab).await?;
+        assert_eq!(tab.state.borrow().document, Some(document));
+        navigate(&tab, "data:text/html,<title>Next</title>")?;
+        wait_for_navigation(&tab, "data:text/html,<title>Next</title>", "Next").await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn slow_address_bar_navigation_keeps_other_tabs_interactive() -> Result<()> {
+        let (host, _events) = BrowserHost::start(None, Some(60), None)?;
+        let mut active = host.open_tab()?;
+        navigate(
+            &active,
+            concat!(
+                "data:text/html,<title>Active</title><style>html{background:red}</style>",
+                "<script>addEventListener('click', () => document.documentElement.style.background = 'blue')</script>",
+            ),
+        )?;
+        let document = show_tab(&mut active, "Active", 1, [0, 0, 255, 255]).await?;
+
+        let mut loading = host.open_tab()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/slow", listener.local_addr()?);
+        navigate(&loading, &url)?;
+        let socket = accept_navigation(&listener, "/slow").await?;
+
+        // Keep the response head withheld until the other Page has handled
+        // input and presented the resulting pixels on its existing surface.
+        click(&active, 0)?;
+        wait_for_color(&active, [255, 0, 0, 255]).await?;
+        assert_eq!(active.state.borrow().document, Some(document));
+        assert!(loading.state.borrow().loading);
+
+        finish_navigation(socket, &loading, &url).await?;
+        wait_for_address_bar_completion(&mut loading).await
+    }
+
+    #[tokio::test]
+    async fn slow_popup_navigation_keeps_the_opener_interactive() -> Result<()> {
+        let (host, mut events) = BrowserHost::start(None, Some(60), None)?;
+        let mut opener = host.open_tab()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/popup", listener.local_addr()?);
+        navigate(
+            &opener,
+            format!(
+                "data:text/html,<title>Opener</title><style>html{{background:red}}</style>
+                 <script>
+                 let opened = false;
+                 addEventListener('click', () => {{
+                     if (opened) document.documentElement.style.background = 'blue';
+                     else {{ opened = true; window.open('{url}'); }}
+                 }});
+                 </script>"
+            ),
+        )?;
+        show_tab(&mut opener, "Opener", 1, [0, 0, 255, 255]).await?;
+        click(&opener, 0)?;
+        let popup = host.open_popup(next_popup(&mut events).await?)?;
+        let socket = accept_navigation(&listener, "/popup").await?;
+        click(&opener, 0)?;
+        wait_for_color(&opener, [255, 0, 0, 255]).await?;
+        finish_navigation(socket, &popup, &url).await
+    }
+
+    #[tokio::test]
+    async fn click_supersedes_a_slow_address_bar_navigation() -> Result<()> {
+        let (host, _events) = BrowserHost::start(None, None, None)?;
+        let mut tab = host.open_tab()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let target = format!("{origin}/clicked");
+        navigate(
+            &tab,
+            format!(
+                "data:text/html,<title>Source</title><style>html{{background:red}}</style>
+                 <script>addEventListener('click', () => location.assign('{target}'))</script>"
+            ),
+        )?;
+        show_tab(&mut tab, "Source", 1, [0, 0, 255, 255]).await?;
+        navigate(&tab, format!("{origin}/slow"))?;
+        let mut slow = accept_navigation(&listener, "/slow").await?;
+        assert!(tab.state.borrow().loading);
+
+        click(&tab, 0)?;
+        let clicked = accept_navigation(&listener, "/clicked").await?;
+        // The script navigation has no command observer. The old command must
+        // settle independently, without waiting for or consuming its response.
+        wait_for_address_bar_completion(&mut tab).await?;
+        let mut byte = [0];
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), slow.read(&mut byte)).await??,
+            0
+        );
+
+        finish_navigation(clicked, &tab, &target).await
+    }
+
     #[tokio::test]
     async fn background_navigation_waiting_for_headers_keeps_the_tab_interactive() -> Result<()> {
+        navigation_waiting_for_headers_keeps_the_tab_interactive(false).await
+    }
+
+    #[tokio::test]
+    async fn address_bar_navigation_waiting_for_headers_keeps_the_tab_interactive() -> Result<()> {
+        navigation_waiting_for_headers_keeps_the_tab_interactive(true).await
+    }
+
+    async fn navigation_waiting_for_headers_keeps_the_tab_interactive(
+        from_address_bar: bool,
+    ) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let (host, _events) = BrowserHost::start_with_download_directory(
             None,
@@ -1634,17 +1801,21 @@ mod tests {
             let mut navigation_requested = Some(navigation_requested);
             let mut click_received = Some(click_received);
             let mut stalled = None;
-            let source = r#"<title>Source</title><link rel="icon" href="data:,">
+            let mut source = String::from(
+                r#"<title>Source</title><link rel="icon" href="data:,">
                 <style>html{background:red}body{margin:0}button{position:absolute;left:8px;top:4px}</style>
-                <button onclick="fetch('/clicked')">Click</button>
-                <script>
+                <button onclick="fetch('/clicked')">Click</button>"#,
+            );
+            if !from_address_bar {
+                source.push_str(r#"<script>
                 addEventListener('load', () => fetch('/start').then(() => location.assign('/stalled')));
-                </script>"#;
+                </script>"#);
+            }
             loop {
                 let (socket, _) = listener.accept().await?;
                 let mut socket = BufReader::new(socket);
                 let body = match read_http_request(&mut socket).await?.0.as_str() {
-                    "/source" => source,
+                    "/source" => source.as_str(),
                     "/favicon.ico" => "",
                     "/start" => {
                         start
@@ -1697,9 +1868,13 @@ mod tests {
         let result = async {
             navigate(&tab, format!("{origin}/source"))?;
             show_tab(&mut tab, "Source", 1, [0, 0, 255, 255]).await?;
-            start_navigation
-                .send(())
-                .map_err(|_| anyhow::anyhow!("navigation trigger closed"))?;
+            if from_address_bar {
+                navigate(&tab, format!("{origin}/stalled"))?;
+            } else {
+                start_navigation
+                    .send(())
+                    .map_err(|_| anyhow::anyhow!("navigation trigger closed"))?;
+            }
             tokio::time::timeout(Duration::from_secs(5), requested)
                 .await
                 .context("waiting for the stalled navigation request")??;
@@ -1942,6 +2117,26 @@ mod tests {
             state.error
         );
         state.document.context("tab has a committed document")
+    }
+
+    async fn wait_for_color(tab: &TabConnection, expected: [u8; 4]) -> Result<()> {
+        let mut frames = tab.viewport.subscribe();
+        // CSS (12, 10) at the 2x scale configured by show_tab.
+        let index = 4 * (20 * 80 + 24);
+        let sample = || {
+            tab.viewport
+                .read(|frame| frame.pixels.map(|pixels| pixels[index..index + 4].to_vec()))
+                .flatten()
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while sample().as_deref() != Some(&expected) {
+                frames.changed().await?;
+            }
+            Ok::<_, watch::error::RecvError>(())
+        })
+        .await
+        .with_context(|| format!("expected {expected:?}, saw {:?}", sample()))??;
+        Ok(())
     }
 
     async fn show_tab(

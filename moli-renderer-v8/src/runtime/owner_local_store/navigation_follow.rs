@@ -1,14 +1,14 @@
 use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow};
-use moli_fetch::FetchCancelHandle;
-use tokio::sync::{mpsc, oneshot};
+use anyhow::{Result, anyhow};
+use tokio::sync::mpsc;
 
 use crate::local_executor::JsLocalExecutor;
-use crate::page_task_queue::{RendererOwnerWake, RendererTopLevelNavigationHandoff};
-use crate::runtime::RendererDocumentLifecycleIdentity;
-use crate::runtime::page_vm::DocumentLifecycleTurnOutcome;
-use crate::runtime::page_vm::{LoadedFollowedLocationNavigation, PageVmFollowedNavigationRequest};
+use crate::native_bridge::PendingLocationNavigation;
+use crate::page_task_queue::{LocationNavigationKey, RendererOwnerWake};
+use crate::runtime::page_vm::{
+    DocumentLifecycleTurnOutcome, InFlightLocationNavigation, PageVmFollowedNavigationRequest,
+};
 use crate::runtime::{
     PageVmDocumentCommitPreparation, PageVmFollowNavigationTurnOutcome, PageVmInitStage,
     PageVmPreparedFollowedNavigationCommit, PageVmValidatedFollowedNavigationCommit,
@@ -18,95 +18,42 @@ use crate::runtime::{
 use super::bound::run_typed_entry_on_bound_owner_local_store_local_task;
 use super::{CommittedNavigationEntry, LivePageEntry, PublishedReplacementDocument};
 
-pub(super) struct BackgroundLocationNavigation {
-    document: RendererDocumentLifecycleIdentity,
-    request: PageVmFollowedNavigationRequest,
-    response: oneshot::Receiver<Result<LoadedFollowedLocationNavigation>>,
-    follow_count: usize,
-}
-
-impl BackgroundLocationNavigation {
-    pub(super) fn handoff(&self) -> RendererTopLevelNavigationHandoff {
-        self.request.handoff()
-    }
-}
-
+/// The checked-out Page can only run a script or consume a ready result.
 pub(in crate::runtime) enum FollowedLocationNavigation {
-    Pending(PageVmInitStage),
-    BackgroundResponse(Box<BackgroundLocationNavigationResponse>),
-}
-
-pub(in crate::runtime) struct BackgroundLocationNavigationResponse {
-    request: PageVmFollowedNavigationRequest,
-    loaded: Result<LoadedFollowedLocationNavigation>,
+    Javascript {
+        pending: Box<PendingLocationNavigation>,
+        stage: PageVmInitStage,
+    },
+    Response(Box<InFlightLocationNavigation>),
 }
 
 impl LivePageEntry {
-    pub(in crate::runtime) fn load_background_location_navigation(
+    pub(in crate::runtime) fn start_location_navigation(
         &mut self,
         token: RendererPageToken,
-        request: PageVmFollowedNavigationRequest,
+        request: Box<PageVmFollowedNavigationRequest>,
         follow_count: usize,
         wakes: mpsc::UnboundedSender<RendererOwnerWake>,
-    ) {
-        let cancel = FetchCancelHandle::new();
-        let fetch = request.fetch(
-            self.page_vm().request_client.clone(),
-            self.page_vm().runtime_hooks.browser_context_runtime.clone(),
-            cancel.clone(),
-        );
-        let handoff = request.handoff();
-        let (mut reply, response) = oneshot::channel();
-        self.background_location_navigation = Some(Box::new(BackgroundLocationNavigation {
-            document: self.page_vm().document_lifecycle.identity(),
-            request,
-            response,
-            follow_count,
-        }));
-        tokio::task::spawn_local(async move {
-            let loaded = tokio::select! {
-                biased;
-                () = reply.closed() => {
-                    cancel.cancel();
-                    return;
-                }
-                result = fetch => result,
-            };
-            if reply.send(loaded).is_err()
-                || wakes
-                    .send(RendererOwnerWake::BackgroundLocationNavigationReady { token, handoff })
-                    .is_err()
-            {
-                cancel.cancel();
-            }
-        });
+    ) -> LocationNavigationKey {
+        debug_assert!(self.location_navigation.is_none());
+        let load =
+            InFlightLocationNavigation::start(token, self.page_vm(), request, follow_count, wakes);
+        let key = load.key;
+        self.location_navigation = Some(Box::new(load));
+        key
     }
 
-    pub(in crate::runtime) fn take_background_location_navigation_response(
+    pub(in crate::runtime) fn take_location_navigation_response(
         &mut self,
-        handoff: RendererTopLevelNavigationHandoff,
-    ) -> Option<(FollowedLocationNavigation, usize)> {
-        let mut navigation = self
-            .background_location_navigation
-            .take_if(|navigation| navigation.handoff() == handoff)?;
-        if navigation.document != self.page_vm().document_lifecycle.identity() {
+        key: LocationNavigationKey,
+    ) -> Option<Box<InFlightLocationNavigation>> {
+        let load = self.location_navigation.take_if(|load| load.key == key)?;
+        if key.document != self.page_vm().document_lifecycle.identity() {
+            load.cancel(self.page_vm_mut());
             self.settle_renderer_navigation_follow(true);
             return None;
         }
-        let loaded = navigation
-            .response
-            .try_recv()
-            .context("background location navigation response was lost")
-            .and_then(|result| result);
-        Some((
-            FollowedLocationNavigation::BackgroundResponse(Box::new(
-                BackgroundLocationNavigationResponse {
-                    request: navigation.request,
-                    loaded,
-                },
-            )),
-            navigation.follow_count,
-        ))
+        Some(load)
     }
 }
 
@@ -283,16 +230,16 @@ pub(in crate::runtime) async fn follow_pending_location_navigation_one_turn_on_e
                 let (page_vm, pending_document_lifecycle_turn) =
                     entry.live_mut().page_vm_and_document_lifecycle_turn_mut();
                 let preparation = match follow {
-                    FollowedLocationNavigation::Pending(stage) => {
+                    FollowedLocationNavigation::Javascript { pending, stage } => {
                         page_vm
-                            .prepare_pending_location_navigation_document_commit_one_turn_async(
+                            .follow_javascript_navigation(
+                                *pending,
                                 pending_document_lifecycle_turn,
                                 stage,
                             )
                             .await
                     }
-                    FollowedLocationNavigation::BackgroundResponse(response) => page_vm
-                        .finish_followed_document_navigation(response.request, response.loaded),
+                    FollowedLocationNavigation::Response(load) => load.finish(page_vm),
                 };
                 let outcome = match preparation? {
                     PageVmDocumentCommitPreparation::Prepared(prepared) => {

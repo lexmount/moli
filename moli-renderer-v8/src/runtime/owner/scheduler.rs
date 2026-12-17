@@ -334,8 +334,8 @@ impl RendererOwnerHandle {
                 token,
                 pending_call,
             } => {
-                if let Some(turn) = take_parked_runtime_evaluate(parked_turns, token, pending_call)
-                {
+                let condition = RenderRuntimeParkCondition::RuntimeEvaluate { pending_call };
+                if let Some(turn) = take_matching_parked_turn(parked_turns, token, condition) {
                     self.enqueue_parked_turn(turn, pending_turns);
                 }
             }
@@ -423,13 +423,10 @@ impl RendererOwnerHandle {
                     command_admission_output_predecessor: None,
                 });
             }
-            RendererOwnerWake::BackgroundLocationNavigationReady { token, handoff } => {
+            RendererOwnerWake::LocationNavigationReady { token, key } => {
                 pending_turns.push_back(RenderRuntimePendingTurn {
                     reply_tx: None,
-                    turn: RenderRuntimeTurn::CompleteBackgroundLocationNavigation {
-                        token,
-                        handoff,
-                    },
+                    turn: RenderRuntimeTurn::LocationNavigationReady { token, key },
                     allow_command_overtake: true,
                     command_admission_output_predecessor: None,
                 });
@@ -506,6 +503,7 @@ impl RendererOwnerHandle {
             }
         }
         let claimed = entry.begin_renderer_navigation_follow_from_handoff(handoff);
+        let expected = entry.pending_location_navigation_key();
         self.restore_live_page_entry(token, entry);
         if !claimed {
             tracing::trace!(
@@ -518,6 +516,7 @@ impl RendererOwnerHandle {
         RenderRuntimeDispatchOutcome::ContinueNextTurn(Box::new(
             RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
                 token,
+                expected,
                 stage: PageVmInitStage::Load,
                 follow_count: 0,
                 completion: LivePagePendingNavigationCompletion::Background,
@@ -644,7 +643,10 @@ impl RendererOwnerHandle {
         &self,
         parked_turns: &VecDeque<RenderRuntimeParkedTurn>,
     ) -> Option<Instant> {
-        parked_turns.iter().filter_map(|turn| turn.ready_at).min()
+        parked_turns
+            .iter()
+            .filter_map(RenderRuntimeParkedTurn::observer_deadline)
+            .min()
     }
 
     pub(super) fn enqueue_parked_turn(
@@ -761,6 +763,7 @@ impl RendererOwnerHandle {
         let now = Instant::now();
         let mut index = 0;
         while index < parked_turns.len() {
+            parked_turns[index].release_navigation_observer(now);
             let ready = parked_turns[index]
                 .ready_at
                 .is_some_and(|ready_at| ready_at <= now)
@@ -959,6 +962,9 @@ impl RendererOwnerHandle {
         } else {
             false
         };
+        let expected = should_follow_pending_location_navigation
+            .then(|| entry.pending_location_navigation_key())
+            .flatten();
         let concrete_output = entry.page_vm_mut().settle_renderer_output_publication();
         restore_entry_after_document_lifecycle_on_bound_owner_local_store(
             token,
@@ -1010,6 +1016,7 @@ impl RendererOwnerHandle {
             return RenderRuntimeDispatchOutcome::ContinueNextTurn(Box::new(
                 RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
                     token,
+                    expected,
                     stage,
                     follow_count: 0,
                     completion: LivePagePendingNavigationCompletion::Background,

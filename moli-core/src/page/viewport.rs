@@ -262,14 +262,13 @@ impl Page {
         }
     }
 
+    pub fn start_viewport_history_traversal(&self, delta: i64) -> Result<PendingPageCommand> {
+        self.start_page_command(RendererPageCommand::TraverseViewportHistory(delta))
+    }
+
     pub async fn traverse_viewport_history(&mut self, delta: i64) -> Result<bool> {
-        let reply = self
-            .dispatch_page_command_async(RendererPageCommand::TraverseViewportHistory(delta))
-            .await?;
-        let RendererPageReply::ViewportNavigation(traversed) = reply else {
-            anyhow::bail!("unexpected viewport history traversal reply");
-        };
-        Ok(traversed)
+        let pending = self.start_viewport_history_traversal(delta)?;
+        self.finish_viewport_navigation(pending.wait().await?)
     }
 
     /// Watch committed navigation state across Document replacements and visibility changes.

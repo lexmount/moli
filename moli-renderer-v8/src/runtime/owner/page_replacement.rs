@@ -211,6 +211,7 @@ impl RendererOwnerHandle {
                     Some(RenderRuntimePageCreationContinuation::next_turn(
                         RenderRuntimeTurn::FollowLivePagePendingLocationNavigation {
                             token,
+                            expected: entry.pending_location_navigation_key(),
                             stage,
                             follow_count: 0,
                             completion:

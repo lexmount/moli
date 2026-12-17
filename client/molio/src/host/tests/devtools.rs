@@ -90,26 +90,6 @@ fn endpoint(profile: &tempfile::TempDir) -> Result<(u16, String)> {
     Ok((port.parse()?, format!("ws://127.0.0.1:{port}{path}")))
 }
 
-async fn wait_for_color(tab: &TabConnection, expected: [u8; 4]) -> Result<()> {
-    let mut frames = tab.viewport.subscribe();
-    // CSS (12, 10) at the 2x scale configured by show_tab.
-    let index = 4 * (20 * 80 + 24);
-    let sample = || {
-        tab.viewport
-            .read(|frame| frame.pixels.map(|pixels| pixels[index..index + 4].to_vec()))
-            .flatten()
-    };
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while sample().as_deref() != Some(&expected) {
-            frames.changed().await?;
-        }
-        Ok::<_, watch::error::RecvError>(())
-    })
-    .await
-    .with_context(|| format!("expected {expected:?}, saw {:?}", sample()))??;
-    Ok(())
-}
-
 #[tokio::test]
 async fn devtools_reload_keeps_the_displayed_viewport_for_scripts_and_pointer_input() -> Result<()>
 {
@@ -354,6 +334,122 @@ async fn page_frontend_inspects_the_displayed_document_and_releases_the_overlay(
 }
 
 #[tokio::test]
+async fn devtools_evaluation_can_navigate_while_another_target_keeps_running() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    let source = host.open_tab()?;
+    let other = host.open_tab()?;
+    let mut clients = Vec::new();
+    for (tab, title) in [(&source, "Source"), (&other, "Other")] {
+        let url = format!("data:text/html,<title>{title}</title>");
+        navigate(tab, &url)?;
+        wait_for_navigation(tab, &url, title).await?;
+        let target = tab
+            .state
+            .borrow()
+            .target_id
+            .clone()
+            .context("missing target")?;
+        let mut client =
+            Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+        client.call("Runtime.enable", json!({})).await?;
+        clients.push(client);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/from-cdp", listener.local_addr()?);
+    let expression = format!("location.assign('{url}'); 42");
+    // Runtime.evaluate acknowledges the script separately from navigation.
+    let (value, socket) = tokio::try_join!(
+        clients[0].eval(&expression),
+        accept_navigation(&listener, "/from-cdp")
+    )?;
+    assert_eq!(value, 42);
+    assert_eq!(clients[1].eval("document.title").await?, "Other");
+    finish_navigation(socket, &source, &url).await?;
+    assert_eq!(clients[0].eval("document.title").await?, "Loaded");
+    Ok(())
+}
+
+#[tokio::test]
+async fn service_worker_can_serve_native_reload_and_first_navigation_after_restart() -> Result<()> {
+    use axum::{Router, response::Html, routing::get};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/", listener.local_addr()?);
+    let app = Router::new()
+        .route("/", get(async || Html(r#"<script>
+            history.replaceState({}, '', location.href);
+            navigator.serviceWorker.register('/sw.js')
+                .then(() => navigator.serviceWorker.ready)
+                .then(() => document.title = 'Ready');
+        </script>"#)))
+        .route("/sw.js", get(async || (
+            [("Content-Type", "text/javascript")],
+            r#"self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+            self.addEventListener('fetch', event => {
+                if (event.request.mode === 'navigate') {
+                    event.respondWith(new Response('<title>Controlled</title>',
+                        {headers: {'Content-Type': 'text/html'}}));
+                }
+            });"#,
+        )));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    navigate(&tab, &url)?;
+    let before = wait_for_navigation(&tab, &url, "Ready").await?;
+    let id = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client = Client::connect(&format!("ws://127.0.0.1:{port}/devtools/page/{id}")).await?;
+    let history = client.call("Page.getNavigationHistory", json!({})).await?;
+    let entries = history["entries"].as_array().context("history entries")?;
+    assert_eq!(entries.len(), client.eval("history.length").await?);
+    assert_eq!(entries.last().unwrap()["url"], url);
+
+    tab.commands.send(TabCommand::Navigate(None))?;
+    let after = wait_for_navigation(&tab, &url, "Controlled").await?;
+    assert_ne!(before, after);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        tab.state.wait_for(|state| !state.loading),
+    )
+    .await??;
+    assert_eq!(client.eval("document.title").await?, "Controlled");
+    let reloaded = client.call("Page.getNavigationHistory", json!({})).await?;
+    assert_eq!(reloaded["currentIndex"], history["currentIndex"]);
+    assert_eq!(reloaded["entries"].as_array().unwrap().len(), entries.len());
+    client.socket.close(None).await?;
+    drop(tab);
+    host.shutdown();
+
+    let (reopened, _events) = BrowserHost::start(Some(profile.path().to_owned()), None, None)?;
+    let tab = reopened.open_tab()?;
+    navigate(&tab, &url)?;
+    wait_for_navigation(&tab, &url, "Controlled").await?;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn native_navigation_preserves_the_page_session_and_rebinds_its_inspector() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let (host, _events) = BrowserHost::start_with_debugging(
@@ -393,6 +489,10 @@ async fn native_navigation_preserves_the_page_session_and_rebinds_its_inspector(
     assert_eq!(frame["id"], id);
     assert_ne!(frame["loaderId"], before["frameTree"]["frame"]["loaderId"]);
     assert_eq!(client.eval("document.title").await?, "After");
+    let history = client.call("Page.getNavigationHistory", json!({})).await?;
+    let index = history["currentIndex"].as_u64().context("history index")? as usize;
+    assert_eq!(history["entries"][index - 1]["title"], "Before");
+    assert_eq!(history["entries"][index]["title"], "After");
     assert!(
         client
             .events
