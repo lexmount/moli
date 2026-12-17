@@ -245,3 +245,39 @@ fn form_wrappers_popup_submission_respects_cancellation_and_closed_documents() {
             .has_pending_lightweight_popup_document_loads()
     );
 }
+
+#[test]
+fn option_text_setter_preserves_text_node_code_units_and_conversion_order() {
+    let mut vm = new_storage_html_test_vm("https://option-text-code-units.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const doc of [document, document.implementation.createHTMLDocument('options')]) {
+                const option = doc.body.appendChild(doc.createElement('option'));
+                option.value = 'key';
+                const old = option.appendChild(doc.createElement('span'));
+                const observer = new MutationObserver(() => {});
+                observer.observe(option, {childList: true});
+                const text = ' \ud800x\udcff\ud83d\ude00 ';
+                option.text = text;
+                const node = option.firstChild;
+                if (node.data !== text || option.textContent !== text || option.value !== 'key')
+                    return 'text or value';
+                const records = observer.takeRecords();
+                if (records.length !== 1 || records[0].removedNodes[0] !== old ||
+                    records[0].addedNodes[0] !== node) return 'replacement';
+                const error = {};
+                try {
+                    option.text = {toString() { throw error; }};
+                    return 'missing exception';
+                } catch (e) {
+                    if (e !== error) return 'exception identity';
+                }
+                if (option.firstChild !== node || observer.takeRecords().length) return 'side effect';
+                observer.disconnect();
+                option.remove();
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
