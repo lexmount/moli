@@ -1170,6 +1170,14 @@ fn generic_src_setter_function<'s>(
     rv.set_undefined();
 }
 
+fn link_image_srcset_getter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    attribute_property_getter_from_object_or_detached(scope, args.this(), "imagesrcset", rv);
+}
+
 fn image_srcset_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -2129,6 +2137,13 @@ pub(super) struct HtmlBaseElementUrlPrototypeDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLLinkElement, enumerable)]
 pub(super) struct HtmlLinkElementUrlPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "imageSrcset",
+        getter = link_image_srcset_getter_function,
+        setter = usv_string_reflection_setter_function,
+        setter_data = UsvStringReflection::LinkImageSrcset
+    )]
+    image_srcset: (),
     #[webapi(
         accessor_property,
         getter = link_disabled_getter_function,

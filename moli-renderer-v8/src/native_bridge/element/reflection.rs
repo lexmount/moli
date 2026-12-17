@@ -890,6 +890,7 @@ pub(super) enum UsvStringReflection {
     AreaPing,
     FrameLongDesc,
     IframeLongDesc,
+    LinkImageSrcset,
     ModCite,
     ObjectCodeBase,
     ObjectData,
@@ -914,6 +915,10 @@ const USV_STRING_REFLECTION_DESCRIPTORS: &[(UsvStringReflection, ReflectedAttrib
     (
         UsvStringReflection::IframeLongDesc,
         ReflectedAttributeDescriptor::new("HTMLIFrameElement", "longdesc", "longDesc"),
+    ),
+    (
+        UsvStringReflection::LinkImageSrcset,
+        ReflectedAttributeDescriptor::new("HTMLLinkElement", "imagesrcset", "imageSrcset"),
     ),
     (
         UsvStringReflection::ModCite,
