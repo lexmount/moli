@@ -66,7 +66,11 @@ impl BufferSource {
         });
         let remaining = to_frames(options.duration);
         let schedule = options.schedule;
-        let finished_at = (length == 0.0 || remaining == 0.0 || schedule.stop <= schedule.first)
+        // No acquired channels means the source has no buffer. There is no
+        // natural end to report for that silence, but stop() still applies.
+        let finished_at = ((!samples.is_empty() && length == 0.0)
+            || remaining == 0.0
+            || schedule.stop <= schedule.first)
             .then_some(schedule.first.min(schedule.stop));
         Self {
             samples,
@@ -93,7 +97,7 @@ impl BufferSource {
     }
 
     pub(super) fn generates_signal(&self) -> bool {
-        self.finished_at.is_none()
+        !self.samples.is_empty() && self.finished_at.is_none()
     }
 
     pub(super) fn parameter_values(&self) -> [f32; 2] {
@@ -111,7 +115,7 @@ impl BufferSource {
     pub(super) fn begin_quantum(&mut self, start: usize, end: usize) -> usize {
         self.playback_rate.begin_quantum(start);
         self.detune.begin_quantum(start);
-        if self.finished_at.is_some() || self.schedule.first >= end || self.schedule.stop <= start {
+        if !self.generates_signal() || self.schedule.first >= end || self.schedule.stop <= start {
             return 1;
         }
         let rate = f64::from(self.playback_rate.current_value());
@@ -145,7 +149,7 @@ impl BufferSource {
         length: usize,
         output: &mut [[f32; BLOCK]],
     ) {
-        if self.finished_at.is_some() {
+        if !self.generates_signal() {
             return;
         }
         for frame in start.max(self.schedule.first)..(start + length).min(self.schedule.stop) {
