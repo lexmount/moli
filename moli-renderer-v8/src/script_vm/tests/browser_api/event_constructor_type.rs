@@ -149,3 +149,30 @@ fn native_value_event_factories_keep_renderer_templates_without_author_dictionar
             && nativeKeyboardFactory.isTrusted;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn interest_event_source_is_a_readonly_inherited_element() {
+    let mut vm = new_storage_html_test_vm("https://interest-event-source.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const source = document.createElement('button');
+            const event = new InterestEvent('interest', {source});
+            const desc = Object.getOwnPropertyDescriptor(InterestEvent.prototype, 'source');
+            if (!desc || !desc.configurable || !desc.enumerable || desc.set || Object.hasOwn(event, 'source')) {
+                return 'descriptor';
+            }
+            if (desc.get.call(new InterestEvent('empty')) !== null || Reflect.set(event, 'source', null)) {
+                return 'default or write';
+            }
+            try { desc.get.call(new Event('test')); return 'invalid getter accepted'; }
+            catch (e) { if (!(e instanceof TypeError)) return e.name; }
+            const target = document.createElement('div');
+            let seen;
+            target.addEventListener('interest', e => { seen = e.source; });
+            target.dispatchEvent(event);
+            if (seen !== source || desc.get.call(event) !== source) return 'source identity';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

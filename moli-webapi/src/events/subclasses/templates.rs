@@ -138,6 +138,13 @@ struct ClipboardEventTemplateAccessorsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::InterestEvent, enumerable)]
+struct InterestEventTemplateDeclaration {
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "source"))]
+    source: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ClipboardChangeEvent, enumerable)]
 struct ClipboardChangeEventTemplateAccessorsDeclaration {
     #[webapi(accessor_property, getter = clipboard_change_event_types_getter_function)]
@@ -172,6 +179,7 @@ pub fn template_declaration(interface: &str) -> Option<EventTemplateDeclaration>
         "CustomEvent" => EventTemplateDeclaration::new::<CustomEventTemplateMethodsDeclaration>(),
         "CloseEvent" => EventTemplateDeclaration::new::<CloseEventTemplateAccessorsDeclaration>(),
         "TrackEvent" => EventTemplateDeclaration::new::<TrackEventTemplateAccessorsDeclaration>(),
+        "InterestEvent" => EventTemplateDeclaration::new::<InterestEventTemplateDeclaration>(),
         "HashChangeEvent" => {
             EventTemplateDeclaration::new::<HashChangeEventTemplateAccessorsDeclaration>()
         }
