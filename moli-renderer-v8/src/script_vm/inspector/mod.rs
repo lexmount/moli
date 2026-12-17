@@ -3,6 +3,7 @@ mod agent_sessions;
 mod context_registration;
 mod context_registry;
 mod document_backend;
+mod exception_reports;
 #[cfg(feature = "devtools")]
 mod frontend;
 #[cfg(feature = "devtools")]
@@ -26,6 +27,10 @@ use self::context_registration::DocumentInspectorContextRegistrations;
 use self::context_registry::DocumentInspectorContextGroupId;
 pub(in crate::script_vm) use self::context_registry::DocumentInspectorContextRegistrationId;
 use self::document_backend::DocumentInspectorBackendState;
+pub(in crate::script_vm) use self::exception_reports::install_inspector_exception_reporter;
+pub(crate) use self::exception_reports::{
+    InspectorExceptionKind, report_exception_to_inspector, revoke_inspector_exception,
+};
 #[cfg(feature = "devtools")]
 pub(super) use self::frontend::PageInspectorSessionTarget;
 #[cfg(feature = "devtools")]

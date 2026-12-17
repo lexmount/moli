@@ -147,6 +147,18 @@ fn emit_window_exception_diagnostic<'s>(
     location: (u32, u32),
     exception: Option<impl v8::Handle<Data = v8::Value>>,
 ) {
+    let exception = exception.map(|exception| v8::Local::new(scope, exception));
+    if !crate::context_bootstrap::event_bool_attribute(scope, event, "defaultPrevented") {
+        let _ = crate::script_vm::report_exception_to_inspector(
+            scope,
+            crate::script_vm::InspectorExceptionKind::Uncaught,
+            exception,
+            message,
+            filename,
+            location,
+            None,
+        );
+    }
     host.emit_diagnostic(|source| {
         let default_prevented =
             crate::context_bootstrap::event_bool_attribute(scope, event, "defaultPrevented");

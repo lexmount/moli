@@ -1209,7 +1209,7 @@ fn create_module_script_origin<'s>(
         name.into(),
         0,
         0,
-        false,
+        crate::util::PAGE_SCRIPT_IS_SHARED_CROSS_ORIGIN,
         -1,
         None,
         false,

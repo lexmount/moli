@@ -43,6 +43,12 @@ void v8_inspector__V8Inspector__resetContextGroup(
   inspector->resetContextGroup(context_group_id);
 }
 
+void v8_inspector__V8Inspector__exceptionRevoked(
+    v8_inspector::V8Inspector* inspector, const v8::Context& context,
+    unsigned exception_id, v8_inspector::StringView message) {
+  inspector->exceptionRevoked(ptr_to_local(&context), exception_id, message);
+}
+
 std::vector<uint8_t>* v8_inspector__V8InspectorSession__state(
     v8_inspector::V8InspectorSession* session) {
   return new std::vector<uint8_t>(session->state());
