@@ -217,6 +217,17 @@ struct MessageEventTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::StorageEvent, enumerable)]
 struct StorageEventTemplateMethodsDeclaration {
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "key"))]
+    key: (),
+    #[webapi(accessor_property = "oldValue", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "oldValue"))]
+    old_value: (),
+    #[webapi(accessor_property = "newValue", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "newValue"))]
+    new_value: (),
+    #[webapi(accessor_property, getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "url"))]
+    url: (),
+    #[webapi(accessor_property = "storageArea", getter = event_value_attribute_getter, data = moli_v8_util::v8str(scope, "storageArea"))]
+    storage_area: (),
+
     #[webapi(
         method = "initStorageEvent",
         length = 1,
