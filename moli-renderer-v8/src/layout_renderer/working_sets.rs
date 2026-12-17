@@ -375,10 +375,10 @@ pub(crate) struct NativeLayoutWorkingSetMetrics {
 
 #[cfg(test)]
 impl NativeLayoutWorkingSetMetrics {
-    pub(crate) fn from_pass(pass: &moli_layout::LayoutPassResult<DomHandle>) -> Self {
+    pub(crate) fn from_pass(pass: &moli_layout::ScreenLayoutPass<DomHandle>) -> Self {
         Self {
-            box_count: pass.metrics.box_count,
-            retained_box_count: pass.metrics.retained_box_count,
+            box_count: pass.metrics().box_count,
+            retained_box_count: pass.metrics().retained_box_count,
             retained_inline_layout_hits: pass.retained_inline_layout_hits(),
         }
     }

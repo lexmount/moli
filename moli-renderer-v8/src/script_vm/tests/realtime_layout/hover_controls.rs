@@ -202,6 +202,7 @@ async fn realtime_hover_controls_repeated_popover_geometry_and_paint_match_fresh
                     (true, "tip.style.top = (55+scrollY)+'px'", 90),
                     (false, "tip.hidePopover()", 0),
                 ] {
+                    let prior = host.borrow().fragment_updates_for_test();
                     let x = if hover { 5. } else { 190. };
                     let hit = vm.mouse_input_surface_hit(x, 5., "mousemove").unwrap();
                     host.borrow_mut().set_hovered_element_for_input(hit.target);
@@ -221,6 +222,7 @@ async fn realtime_hover_controls_repeated_popover_geometry_and_paint_match_fresh
                         "{step} {edit} {metrics:?}"
                     );
                     assert!(metrics.reused_overflow_projection, "{step} {edit} {metrics:?}");
+                    assert_eq!(host.borrow().fragment_updates_for_test(),prior+1,"{step} {edit}");
                     if width == 0 {
                         assert_eq!(metrics.box_count, initial);
                     }
@@ -391,4 +393,59 @@ async fn realtime_hover_controls_retire_furthest_overflow_and_static_probes() {
                 check_fresh_paint(&vm, &snapshot, edit);
             }
         }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_rejected_patch_leaves_published_fragments_intact() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                body { margin: 0 } nav { display:flex } a { display:inline-flex; height:30px }
+                #tip { position:absolute; margin:0; left:10px; top:40px;
+                    width:90px; height:40px; padding:0; border:0; background:orange; z-index:10 }
+                footer { position:absolute; left:0; top:40px; width:150px; height:50px; z-index:0 }
+                </style><nav><div><a><span>Open</span></a><span id=tip popover>Help</span></div></nav>
+                <footer id=under>Behind</footer><p dir=rtl>אחד <b>two</b> שלוש</p>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            let current = || {
+                let host = host.borrow();
+                host.with_latest_layout_tree_for_document(host.document_handle(), |tree| {
+                    (
+                        tree.fragments.clone(),
+                        tree.boxes
+                            .iter()
+                            .map(|b| b.fragments.clone())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .unwrap()
+            };
+            let before = current();
+            host.borrow().reject_fragment_update_for_test();
+            assert!(
+                vm.eval("tip.showPopover(); tip.getBoundingClientRect().width")
+                    .is_err()
+            );
+            assert_eq!(current(), before);
+            assert_eq!(host.borrow().fragment_updates_for_test(), 0);
+            assert_eq!(vm.eval("tip.getBoundingClientRect().width").unwrap(), "90");
+            assert_eq!(
+                vm.eval("document.elementFromPoint(16, 48).id").unwrap(),
+                "tip"
+            );
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "retry");
+            assert_eq!(
+                vm.eval("tip.hidePopover(); document.elementFromPoint(16, 48).id")
+                    .unwrap(),
+                "under"
+            );
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "close after retry");
+        })
+        .await;
 }

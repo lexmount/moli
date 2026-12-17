@@ -271,7 +271,7 @@ pub struct FrozenLayoutTree<N> {
     /// use these indices, while tree relationships and fragment order are explicit.
     pub boxes: Vec<FrozenLayoutBox<N>>,
     pub fragments: Vec<LayoutFragment>,
-    inline_box_models: Vec<LayoutFragmentBoxModel>,
+    pub(crate) inline_box_models: Vec<LayoutFragmentBoxModel>,
     /// Control records are in box order and only present for boxes with geometry.
     pub(crate) scrollbar_controls: Vec<LayoutScrollbarControls>,
     /// Geometry for a split inline can span more than one physical box.
