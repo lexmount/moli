@@ -3365,3 +3365,25 @@ fn borrowed_svg_string_getters_cache_in_the_element_realm() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn svg_anchor_rel_list_forwards_to_the_live_rel_attribute() {
+    let mut vm = new_storage_html_test_vm("https://svg-anchor-rel-list.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const a = document.createElementNS('http://www.w3.org/2000/svg', 'a');
+            const list = a.relList;
+            if (!(list instanceof DOMTokenList) || list === a.classList || !Object.hasOwn(SVGAElement.prototype, 'relList')) return 'prototype';
+            a.rel = 'tag next tag';
+            if (list.length !== 2 || list[0] !== 'tag') return 'read';
+            a.relList = 'other';
+            if (list !== a.relList || list.value !== 'other') return 'forwarding';
+            list.add('next');
+            if (a.rel !== 'other next' || a.getAttribute('rel') !== a.rel) return 'write';
+            if (!list.supports('OpEnEr') || list.supports('stylesheet')) return 'tokens';
+            a.removeAttribute('rel');
+            return list.length === 0 && list === a.relList ? 'ok' : 'removed';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
