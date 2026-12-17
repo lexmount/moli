@@ -281,3 +281,39 @@ fn option_text_setter_preserves_text_node_code_units_and_conversion_order() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn request_submit_converts_optional_submitter_before_submission() {
+    let mut vm = new_storage_html_test_vm("https://submitter-argument.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const form = document.body.appendChild(document.createElement('form'));
+            const button = form.appendChild(document.createElement('button'));
+            const seen = [];
+            form.addEventListener('submit', event => {
+              event.preventDefault();
+              seen.push(event.submitter);
+            });
+            form.requestSubmit();
+            form.requestSubmit(undefined);
+            form.requestSubmit(null);
+            form.requestSubmit(button);
+            for (const [value, name] of [
+              [{}, 'TypeError'],
+              [document.createElement('div'), 'TypeError'],
+              [document.createElement('button'), 'NotFoundError']
+            ]) {
+              try { form.requestSubmit(value); return 'accepted'; }
+              catch (error) { if (error.name !== name) return error.name; }
+            }
+            if (seen.length !== 4 || seen[3] !== button || seen.slice(0, 3).some(x => x !== null))
+              return 'submitters';
+            return form.requestSubmit.length === 0 ? 'ok' : 'arity';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

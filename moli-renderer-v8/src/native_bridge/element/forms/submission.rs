@@ -168,8 +168,8 @@ pub(in crate::native_bridge) enum FormAssociatedResetCallbackTiming {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLFormElement.requestSubmit")]
 struct FormRequestSubmitArgs<'s> {
-    #[webidl(converter = "raw")]
-    submitter: Option<v8::Local<'s, v8::Value>>,
+    #[webidl(nullable, interface = crate::web_api_interfaces::HTMLElement)]
+    submitter: Option<v8::Local<'s, v8::Object>>,
 }
 
 fn wrap_handle_value<'s>(
@@ -343,16 +343,17 @@ pub(in crate::native_bridge) fn form_request_submit_callback<'s>(
     };
 
     let mut submitter_handle = None;
-    if let Some(value) = parsed.submitter
-        && !value.is_null_or_undefined()
-    {
+    if let Some(value) = parsed.submitter {
         let document_handle = runtime
             .dom_host()
             .owner_document_handle(form_handle)
             .or_else(|| Some(runtime.dom_host().document_handle()));
-        let Some(submitter) =
-            node_or_foreign_arg_handle_allow_detached(scope, runtime_ptr, document_handle, value)
-        else {
+        let Some(submitter) = node_or_foreign_arg_handle_allow_detached(
+            scope,
+            runtime_ptr,
+            document_handle,
+            value.into(),
+        ) else {
             throw_type_error(scope, "requestSubmit submitter must be a submit button");
             return;
         };
