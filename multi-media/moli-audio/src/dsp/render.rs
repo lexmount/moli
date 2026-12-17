@@ -65,6 +65,8 @@ pub enum RenderError {
 }
 
 pub struct Rendered {
+    /// Rendering completes the last quantum even when the output buffer is trimmed.
+    pub duration: f64,
     pub channels: Vec<Vec<u8>>,
     pub observations: Vec<(usize, Observation)>,
 }
@@ -288,6 +290,7 @@ pub fn render(
         })
         .collect();
     Ok(Rendered {
+        duration: frames.processing as f64 / rate,
         channels,
         observations,
     })
@@ -615,6 +618,23 @@ fn add(source: &Block, target: &mut Block, frames: usize, gain: f32) {
 mod tests {
     use super::*;
     use crate::dsp::{Param, Waveform};
+
+    #[test]
+    fn rendered_time_includes_the_last_partial_quantum() {
+        let destination = Node {
+            inputs: Vec::new(),
+            channels: Channels {
+                count: 1,
+                mode: ChannelMode::Explicit,
+                speakers: true,
+            },
+            processor: Processor::Destination,
+        };
+        let frames = RenderFrames::new(270, 96).unwrap();
+        let rendered = render(vec![destination], 0, frames, 8192.0).ok().unwrap();
+        assert_eq!(rendered.channels[0].len(), 270 * size_of::<f32>());
+        assert_eq!(rendered.duration, 288.0 / 8192.0);
+    }
 
     #[test]
     fn offline_audio_prunes_silent_edges_after_resolving_channel_widths() {

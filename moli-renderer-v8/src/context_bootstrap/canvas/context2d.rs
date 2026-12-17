@@ -1848,7 +1848,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
         return;
     };
     let frame_pixels = if web_api_interfaces::VideoFrame::is_instance(scope, source) {
-        let Some(pixels) = super::super::video_frame::draw_pixels(scope, source) else {
+        let Some(pixels) = moli_webapi::video_frame::draw_pixels(scope, source) else {
             return;
         };
         Some(pixels)

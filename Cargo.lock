@@ -6217,6 +6217,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "moli-video-frame"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "strum 0.28.0",
+]
+
+[[package]]
 name = "moli-web-bot-auth"
 version = "0.1.0"
 dependencies = [
@@ -6282,6 +6290,7 @@ dependencies = [
  "moli-url",
  "moli-v8-test-util",
  "moli-v8-util",
+ "moli-video-frame",
  "moli-web-errors",
  "moli-web-mime",
  "moli-webapi-declare",

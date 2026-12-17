@@ -412,12 +412,13 @@ pub fn stop_source<'s>(
 }
 
 pub struct OfflineRender<'s> {
+    pub(super) duration: f64,
     pub buffer: v8::Local<'s, v8::Object>,
     pub observations: v8::Local<'s, v8::Array>,
     pub ended_sources: v8::Local<'s, v8::Array>,
 }
 
-pub fn render_offline<'s>(
+pub(super) fn render_offline<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
     quantum: usize,
@@ -620,6 +621,7 @@ pub fn render_offline<'s>(
     let undefined = v8::undefined(scope);
     set_private_value(scope, context, OFFLINE_BUFFER_SOURCES, undefined.into());
     Some(OfflineRender {
+        duration: rendered.duration,
         buffer,
         observations: v8::Array::new_with_elements(scope, &observations),
         ended_sources: v8::Array::new_with_elements(scope, &ended_sources),

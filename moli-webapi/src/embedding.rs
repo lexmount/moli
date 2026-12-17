@@ -24,6 +24,11 @@ pub struct RealmCallbacks {
 
 /// Capabilities needed by bindings that interact with the owning execution context.
 pub struct RealmRuntime {
+    /// Read origin-clean pixels at the image source's natural size.
+    pub snapshot_canvas_image: for<'s, 'i> fn(
+        &mut v8::PinScope<'s, 'i>,
+        v8::Local<'s, v8::Object>,
+    ) -> Option<(Vec<u8>, u32, u32)>,
     pub abort_signal_owner:
         for<'s, 'i> fn(
             &mut v8::PinScope<'s, 'i>,

@@ -4,6 +4,7 @@ use crate::context_bootstrap::{
 };
 use moli_webapi::audio_data::{self, AudioDataClonePayload, AudioDataInfo, AudioSampleFormat};
 use moli_webapi::encoded_chunk::{self, ChunkClonePayload, ChunkType};
+use moli_webapi::video_frame::{self, VideoFrameClonePayload};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -579,11 +580,7 @@ impl v8::ValueSerializerImpl for WireSerializer {
                     throw_data_clone_exception(scope, "VideoFrame cannot be stored.");
                     return None;
                 }
-                let Some(payload) =
-                    crate::context_bootstrap::video_frame::video_frame_clone_payload_from_object(
-                        scope, object,
-                    )
-                else {
+                let Some(payload) = video_frame::clone_payload_from_object(scope, object) else {
                     throw_data_clone_exception(scope, "A closed VideoFrame cannot be cloned.");
                     return None;
                 };
@@ -908,23 +905,27 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
             }
             HOST_OBJECT_TAG_IMAGE_DATA => read_image_data_payload(scope, deserializer),
             HOST_OBJECT_TAG_VIDEO_FRAME => {
-                let info = read_raw_vec(deserializer)
-                    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-                let bytes = read_raw_vec(deserializer);
-                info.zip(bytes)
-                    .and_then(|(info, bytes)| {
-                        crate::context_bootstrap::video_frame::build_video_frame_from_clone_payload(
-                            scope,
-                            crate::context_bootstrap::video_frame::VideoFrameClonePayload {
-                                info,
-                                bytes,
-                            },
-                        )
-                    })
-                    .or_else(|| {
-                        throw_data_clone_exception(scope, "Failed to deserialize VideoFrame.");
+                let object =
+                    if crate::context_bootstrap::exposed_interfaces::is_realm_interface_exposed(
+                        scope,
+                        "VideoFrame",
+                    ) {
+                        let info = read_raw_vec(deserializer)
+                            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                        let bytes = read_raw_vec(deserializer);
+                        info.zip(bytes).and_then(|(info, bytes)| {
+                            video_frame::build_from_clone_payload(
+                                scope,
+                                VideoFrameClonePayload { info, bytes },
+                            )
+                        })
+                    } else {
                         None
-                    })
+                    };
+                object.or_else(|| {
+                    throw_data_clone_exception(scope, "Failed to deserialize VideoFrame.");
+                    None
+                })
             }
             HOST_OBJECT_TAG_AUDIO_DATA => {
                 let object =
@@ -1912,7 +1913,7 @@ fn prepare_for_wire_with_policy<'s>(
         }
     }
     for frame in &video_frame_transfers {
-        if crate::context_bootstrap::video_frame::is_closed(scope, *frame) {
+        if video_frame::is_closed(scope, *frame) {
             throw_data_clone_exception(scope, "A transferred VideoFrame is closed.");
             return None;
         }
@@ -1972,7 +1973,7 @@ fn prepare_for_wire_with_policy<'s>(
     // Serialization may run getters that close even an unreferenced transfer.
     // Validate every media frame before detaching ArrayBuffers or other senders.
     for frame in &video_frame_transfers {
-        if crate::context_bootstrap::video_frame::is_closed(scope, *frame) {
+        if video_frame::is_closed(scope, *frame) {
             throw_data_clone_exception(
                 scope,
                 "A transferred VideoFrame was closed during serialization.",
@@ -2017,7 +2018,7 @@ fn prepare_for_wire_with_policy<'s>(
     }
     // Finalize media-frame senders after the fallible buffer and stream steps.
     for frame in video_frame_transfers {
-        crate::context_bootstrap::video_frame::close_object(scope, frame);
+        video_frame::close_object(scope, frame);
     }
     for data in audio_data_transfers {
         audio_data::close_object(scope, data);

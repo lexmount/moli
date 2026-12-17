@@ -1,25 +1,82 @@
-//! Immutable CPU video frames. Codecs and media-element producers are separate.
+//! WebCodecs VideoFrame bindings. CPU layout and conversion live in moli-video-frame.
 
-mod layout;
-mod pixels;
-use super::{
-    dom_rect::{DomRectInit, build_dom_rect_clone_object},
-    video_color_space::VideoColorSpaceInit,
-};
 use crate::{
-    blob::array_buffer_from_bytes,
-    util::{get_private_value, set_private_value, throw_type_error, v8str},
-    web_api_interfaces, webidl,
+    dom_rect::{DomRectInit, build_dom_rect_clone_object},
+    interfaces as web_api_interfaces,
 };
-use layout::{Layout, PixelFormat, PlaneLayout, Rect, orientation};
+use moli_v8_util::{
+    array_buffer_from_bytes, get_private_value, set_private_value, throw_type_error, v8str,
+};
+use moli_video_frame::{
+    ColorSpace, FrameInfo as VideoFrameInfo, Layout, PixelFormat, PlaneLayout, Rect, orientation,
+};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use moli_webidl as webidl;
 use std::{borrow::Cow, ops::Range};
+
+// Use the native token spelling for WebIDL parsing, private slots and snapshots.
+macro_rules! video_enum {
+    ($name:ident, $ty:ty) => {
+        #[derive(Clone, Copy)]
+        struct $name($ty);
+
+        impl webidl::WebIdlEnum for $name {
+            const NAME: &'static str = stringify!($name);
+
+            fn parse_token(value: &str) -> Option<Self> {
+                value.parse().ok().map(Self)
+            }
+        }
+
+        impl webidl::WebIdlEnumSnapshot for $name {
+            fn snapshot_token(&self) -> &'static str {
+                self.0.into()
+            }
+        }
+    };
+}
+
+pub mod color_space;
+mod pixels;
+use color_space::VideoColorSpaceInit;
+video_enum!(VideoPixelFormat, PixelFormat);
+video_enum!(RgbColorSpace, moli_video_frame::RgbColorSpace);
+
+#[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "PlaneLayout")]
+struct PlaneLayoutInit {
+    #[webidl(required, converter = "enforce_range_unsigned_long")]
+    offset: u32,
+    #[webidl(required, converter = "enforce_range_unsigned_long")]
+    stride: u32,
+}
+
+fn compute_layout(
+    rect: Rect,
+    format: PixelFormat,
+    supplied: Option<&[PlaneLayoutInit]>,
+) -> Result<Layout, &'static str> {
+    let planes = supplied.map(|entries| {
+        entries
+            .iter()
+            .map(|p| PlaneLayout {
+                offset: p.offset,
+                stride: p.stride,
+            })
+            .collect::<Vec<_>>()
+    });
+    Layout::compute(rect, format, planes.as_deref())
+}
+
+fn rect_values(r: DomRectInit) -> [f64; 4] {
+    [r.x, r.y, r.width, r.height]
+}
 
 const INFO: &str = "__moliVideoFrameInfo";
 const DATA: &str = "__moliVideoFrameData";
 
 #[derive(Clone, Copy, Default, webidl::WebIdlEnum)]
-enum AlphaOption {
+pub(crate) enum AlphaOption {
     #[default]
     Keep,
     Discard,
@@ -70,9 +127,9 @@ struct BufferInit<'s> {
     #[webidl(converter = "boolean", default = false)]
     flip: bool,
     #[webidl(required, converter = "enum")]
-    format: PixelFormat,
+    format: VideoPixelFormat,
     #[webidl(sequence, converter = "dictionary")]
-    layout: Option<Vec<PlaneLayout>>,
+    layout: Option<Vec<PlaneLayoutInit>>,
     #[webidl(name = "metadata", dictionary)]
     _metadata: Option<MetadataInit>,
     #[webidl(converter = "double", default = 0.0)]
@@ -89,11 +146,11 @@ struct BufferInit<'s> {
 #[webidl(prefix = "VideoFrameCopyToOptions")]
 struct CopyOptions {
     #[webidl(converter = "enum")]
-    color_space: Option<pixels::RgbColorSpace>,
+    color_space: Option<RgbColorSpace>,
     #[webidl(converter = "enum")]
-    format: Option<PixelFormat>,
+    format: Option<VideoPixelFormat>,
     #[webidl(sequence, converter = "dictionary")]
-    layout: Option<Vec<PlaneLayout>>,
+    layout: Option<Vec<PlaneLayoutInit>>,
     #[webidl(dictionary)]
     rect: Option<DomRectInit>,
 }
@@ -162,30 +219,8 @@ struct FrameDeclaration<'s> {
     data: v8::Local<'s, v8::ArrayBuffer>,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct VideoFrameInfo {
-    format: PixelFormat,
-    coded_width: u32,
-    coded_height: u32,
-    visible: Rect,
-    display_width: u32,
-    display_height: u32,
-    rotation: u32,
-    flip: bool,
-    timestamp: i64,
-    duration: Option<u64>,
-    color_space: VideoColorSpaceInit,
-    layout: Vec<PlaneLayout>,
-}
-
-impl VideoFrameInfo {
-    fn needs_orientation(&self) -> bool {
-        self.rotation != 0 || self.flip
-    }
-}
-
 #[derive(Clone, Debug)]
-pub(crate) struct VideoFrameClonePayload {
+pub struct VideoFrameClonePayload {
     pub info: VideoFrameInfo,
     pub bytes: Vec<u8>,
 }
@@ -229,14 +264,14 @@ struct FramePrototype {
     close: (),
 }
 
-pub(in crate::context_bootstrap) fn install_template<'s>(
+pub fn install_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
     FramePrototype::initialize_prototype_template(scope, template.prototype_template(scope));
 }
 
-pub(in crate::context_bootstrap) fn constructor<'s>(
+pub fn constructor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
@@ -277,10 +312,33 @@ struct BufferConstructorArgs<'s> {
     init: BufferInit<'s>,
 }
 
+struct CanvasImageSource;
+
+impl CanvasImageSource {
+    const NAME: &'static str = "CanvasImageSource";
+
+    fn is_instance<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        source: v8::Local<'s, v8::Object>,
+    ) -> bool {
+        [
+            web_api_interfaces::HTMLImageElement::DESCRIPTOR,
+            web_api_interfaces::SVGImageElement::DESCRIPTOR,
+            web_api_interfaces::HTMLVideoElement::DESCRIPTOR,
+            web_api_interfaces::HTMLCanvasElement::DESCRIPTOR,
+            web_api_interfaces::OffscreenCanvas::DESCRIPTOR,
+            web_api_interfaces::ImageBitmap::DESCRIPTOR,
+            web_api_interfaces::VideoFrame::DESCRIPTOR,
+        ]
+        .iter()
+        .any(|interface| interface.is_instance(scope, source))
+    }
+}
+
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "VideoFrame")]
 struct ImageConstructorArgs<'s> {
-    #[webidl(required, interface = super::canvas::CanvasImageSource)]
+    #[webidl(required, interface = CanvasImageSource)]
     image: v8::Local<'s, v8::Object>,
     #[webidl(dictionary)]
     init: FrameInit,
@@ -308,6 +366,7 @@ fn construct<'s>(
     parsed: ConstructorArgs<'s>,
 ) -> Option<(VideoFrameInfo, v8::Local<'s, v8::ArrayBuffer>)> {
     if let ConstructorArgs::Buffer(source, init) = parsed {
+        let format = init.format.0;
         let coded = Rect::coded(init.coded_width, init.coded_height);
         if coded.width == 0 || coded.height == 0 {
             throw_type_error(scope, "The coded size must be nonzero.");
@@ -315,12 +374,9 @@ fn construct<'s>(
         }
         let visible = type_result(
             scope,
-            Rect::parse(coded, init.visible_rect, coded, init.format),
+            Rect::parse(coded, init.visible_rect.map(rect_values), coded, format),
         )?;
-        let layout = type_result(
-            scope,
-            Layout::compute(coded, init.format, init.layout.as_deref()),
-        )?;
+        let layout = type_result(scope, compute_layout(coded, format, init.layout.as_deref()))?;
         if source.byte_length() < layout.size as usize {
             throw_type_error(scope, "The source buffer is too small.");
             return None;
@@ -355,7 +411,7 @@ fn construct<'s>(
         };
         let data = array_buffer_from_bytes(scope, bytes)?;
         let info = VideoFrameInfo {
-            format: init.format,
+            format,
             coded_width: coded.width,
             coded_height: coded.height,
             visible,
@@ -365,13 +421,10 @@ fn construct<'s>(
             flip,
             timestamp: init.timestamp,
             duration: init.duration,
-            color_space: init.color_space.unwrap_or_else(|| {
-                if init.format.rgb() {
-                    VideoColorSpaceInit::default_rgb()
-                } else {
-                    VideoColorSpaceInit::default_yuv()
-                }
-            }),
+            color_space: init
+                .color_space
+                .map(ColorSpace::from)
+                .unwrap_or_else(|| ColorSpace::for_format(format)),
             layout: layout.planes.iter().map(|p| p.layout).collect(),
         };
         for buffer in init.transfer.0 {
@@ -419,34 +472,22 @@ fn construct<'s>(
                 flip: false,
                 timestamp,
                 duration: None,
-                color_space: VideoColorSpaceInit::default_rgb(),
+                color_space: ColorSpace::for_format(format),
                 layout: layout.planes.iter().map(|p| p.layout).collect(),
             },
             array_buffer_from_bytes(scope, bytes)?,
         )
     };
-    let old_visible = info.visible;
     let visible = type_result(
         scope,
         Rect::parse(
             info.visible,
-            init.visible_rect,
-            Rect::coded(info.coded_width, info.coded_height),
+            init.visible_rect.map(rect_values),
+            info.coded_rect(),
             info.format,
         ),
     )?;
-    let (old_w, old_h) = if info.rotation.is_multiple_of(180) {
-        (info.display_width, info.display_height)
-    } else {
-        (info.display_height, info.display_width)
-    };
-    let width = ((visible.width as f64 / old_visible.width as f64) * old_w as f64).round() as u32;
-    let height =
-        ((visible.height as f64 / old_visible.height as f64) * old_h as f64).round() as u32;
-    if width == 0 || height == 0 {
-        throw_type_error(scope, "The computed display size must be nonzero.");
-        return None;
-    }
+    let (width, height) = type_result(scope, info.cropped_display_size(visible))?;
     let (rotation, flip) = orientation(info.rotation, info.flip, init.rotation, init.flip);
     let (display_width, display_height) = display_size(
         scope,
@@ -464,8 +505,7 @@ fn construct<'s>(
     info.timestamp = init.timestamp.unwrap_or(info.timestamp);
     info.duration = init.duration.or(info.duration);
     if matches!(init.alpha, AlphaOption::Discard) {
-        info.format = info.format.opaque();
-        info.layout.truncate(info.format.planes().len());
+        info.discard_alpha();
     }
     Some((info, data))
 }
@@ -525,10 +565,10 @@ fn declaration<'s>(
         .duration
         .map(|v| v8::Number::new(scope, v as f64).into())
         .unwrap_or_else(|| v8::null(scope).into());
-    let color_space = info.color_space.build(scope);
+    let color_space = VideoColorSpaceInit::from(info.color_space).build(scope);
     let rect = info.visible;
     let info = InfoDeclaration::new(
-        info.format.label(),
+        info.format.into(),
         info.coded_width,
         info.coded_height,
         rect.x,
@@ -566,10 +606,7 @@ fn data_buffer<'s>(
     v8::Local::try_from(get_private_value(scope, target, DATA)?).ok()
 }
 
-pub(crate) fn is_closed<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> bool {
+pub fn is_closed<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> bool {
     data_buffer(scope, object).is_none()
 }
 fn require_open<'s>(
@@ -626,10 +663,10 @@ fn read_info<'s>(
     let color_space =
         v8::Local::<v8::Object>::try_from(value(scope, "colorSpace")).expect("native color space");
     VideoFrameInfo {
-        format: <PixelFormat as webidl::WebIdlEnum>::parse_token(
-            &value(scope, "format").to_rust_string_lossy(scope),
-        )
-        .expect("native pixel format"),
+        format: value(scope, "format")
+            .to_rust_string_lossy(scope)
+            .parse()
+            .expect("native pixel format"),
         coded_width: number(scope, "codedWidth") as u32,
         coded_height: number(scope, "codedHeight") as u32,
         visible: Rect {
@@ -644,7 +681,7 @@ fn read_info<'s>(
         flip: value(scope, "flip").boolean_value(scope),
         timestamp: number(scope, "timestamp") as i64,
         duration: (!value(scope, "duration").is_null()).then(|| number(scope, "duration") as u64),
-        color_space: VideoColorSpaceInit::from_native_object(scope, color_space),
+        color_space: VideoColorSpaceInit::from_native_object(scope, color_space).into(),
         layout,
     }
 }
@@ -668,7 +705,7 @@ fn getter<'s>(
     } else if key == "codedRect" || key == "visibleRect" {
         let info = read_info(scope, args.this());
         let rect = if key == "codedRect" {
-            Rect::coded(info.coded_width, info.coded_height)
+            info.coded_rect()
         } else {
             info.visible
         };
@@ -711,10 +748,7 @@ fn close<'s>(
 ) {
     close_object(scope, args.this());
 }
-pub(crate) fn close_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) {
+pub fn close_object<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) {
     if is_closed(scope, object) {
         return;
     }
@@ -734,12 +768,12 @@ fn copy_layout(
         scope,
         Rect::parse(
             info.visible,
-            options.rect,
-            Rect::coded(info.coded_width, info.coded_height),
+            options.rect.map(rect_values),
+            info.coded_rect(),
             info.format,
         ),
     )?;
-    let format = options.format.unwrap_or(info.format);
+    let format = options.format.map_or(info.format, |v| v.0);
     if options.format.is_some() && !format.rgb() {
         webidl::throw_dom_exception(
             scope,
@@ -755,7 +789,7 @@ fn copy_layout(
     };
     let layout = type_result(
         scope,
-        Layout::compute(destination_rect, format, options.layout.as_deref()),
+        compute_layout(destination_rect, format, options.layout.as_deref()),
     )?;
     Some((rect, format, layout))
 }
@@ -797,13 +831,15 @@ fn copy_to<'s>(
     let backing = buffer.get_backing_store();
     let bytes = frame_bytes(&backing);
     let (bytes, source_layout) = if parsed.options.format.is_some() {
-        let Some(bytes) = pixels::convert(
+        let Some(bytes) = pixels::result(
             scope,
-            &info,
-            bytes,
-            rect,
-            format,
-            parsed.options.color_space.unwrap_or_default(),
+            info.copy_rgb(
+                bytes,
+                rect,
+                format,
+                parsed.options.color_space.map(|v| v.0).unwrap_or_default(),
+                moli_canvas::MAX_RGBA8_BYTE_LENGTH,
+            ),
         ) else {
             return;
         };
@@ -861,7 +897,7 @@ struct PlaneLayoutResult {
     stride: u32,
 }
 
-pub(crate) fn video_frame_clone_payload_from_object<'s>(
+pub fn clone_payload_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<VideoFrameClonePayload> {
@@ -872,39 +908,19 @@ pub(crate) fn video_frame_clone_payload_from_object<'s>(
         bytes: frame_bytes(&backing).to_vec(),
     })
 }
-pub(crate) fn build_video_frame_from_clone_payload<'s>(
+pub fn build_from_clone_payload<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     payload: VideoFrameClonePayload,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if !super::exposed_interfaces::is_realm_interface_exposed(scope, "VideoFrame") {
-        return None;
-    }
-    let info = &payload.info;
-    if info.coded_width == 0
-        || info.coded_height == 0
-        || info.display_width == 0
-        || info.display_height == 0
-        || ![0, 90, 180, 270].contains(&info.rotation)
-    {
-        return None;
-    }
-    let coded = Rect::coded(info.coded_width, info.coded_height);
-    let rect = DomRectInit {
-        x: info.visible.x as f64,
-        y: info.visible.y as f64,
-        width: info.visible.width as f64,
-        height: info.visible.height as f64,
-    };
-    Rect::parse(coded, Some(rect), coded, info.format).ok()?;
-    let layout = Layout::compute(coded, info.format, Some(&info.layout)).ok()?;
-    if payload.bytes.len() < layout.size as usize {
-        return None;
-    }
+    payload.info.validate(payload.bytes.len()).ok()?;
     let data = array_buffer_from_bytes(scope, payload.bytes)?;
     declaration(scope, &payload.info, data).bind(scope).ok()
 }
 
-pub(in crate::context_bootstrap) enum VideoFrameDrawPixels {
+/// Keeps the private backing store alive through canvas argument conversion.
+pub struct VideoFrameDrawPixels(DrawPixels);
+
+enum DrawPixels {
     Packed {
         backing: v8::SharedRef<v8::BackingStore>,
         range: Range<usize>,
@@ -913,55 +929,45 @@ pub(in crate::context_bootstrap) enum VideoFrameDrawPixels {
 }
 
 impl VideoFrameDrawPixels {
-    pub(in crate::context_bootstrap) fn as_slice(&self) -> &[u8] {
-        match self {
-            Self::Packed { backing, range } => &frame_bytes(backing)[range.clone()],
-            Self::Rendered(pixels) => pixels,
+    pub fn as_slice(&self) -> &[u8] {
+        match &self.0 {
+            DrawPixels::Packed { backing, range } => &frame_bytes(backing)[range.clone()],
+            DrawPixels::Rendered(pixels) => pixels,
         }
     }
 }
 
-pub(in crate::context_bootstrap) fn draw_pixels<'s>(
+pub fn draw_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(VideoFrameDrawPixels, u32, u32)> {
     let backing = require_open(scope, object)?.get_backing_store();
     let info = read_info(scope, object);
-    if let Some(range) = pixels::packed_rgba_range(&info, backing.byte_length()) {
+    if let Some(range) =
+        info.packed_rgba_range(backing.byte_length(), moli_canvas::MAX_RGBA8_BYTE_LENGTH)
+    {
         // Keep the immutable backing alive through argument conversion and blitting.
         return Some((
-            VideoFrameDrawPixels::Packed { backing, range },
+            VideoFrameDrawPixels(DrawPixels::Packed { backing, range }),
             info.display_width,
             info.display_height,
         ));
     }
-    let (bytes, width, height) = render_pixels(scope, &info, frame_bytes(&backing))?;
-    Some((VideoFrameDrawPixels::Rendered(bytes), width, height))
+    let (bytes, width, height) = pixels::render(scope, &info, frame_bytes(&backing))?;
+    Some((
+        VideoFrameDrawPixels(DrawPixels::Rendered(bytes)),
+        width,
+        height,
+    ))
 }
 
-pub(in crate::context_bootstrap) fn rendered_pixels<'s>(
+pub fn rendered_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(Vec<u8>, u32, u32)> {
     let backing = require_open(scope, object)?.get_backing_store();
     let info = read_info(scope, object);
-    render_pixels(scope, &info, frame_bytes(&backing))
-}
-
-fn render_pixels(
-    scope: &mut v8::PinScope<'_, '_>,
-    info: &VideoFrameInfo,
-    data: &[u8],
-) -> Option<(Vec<u8>, u32, u32)> {
-    let pixels = pixels::convert(
-        scope,
-        info,
-        data,
-        info.visible,
-        PixelFormat::Rgba,
-        pixels::RgbColorSpace::Srgb,
-    )?;
-    pixels::render(scope, info, pixels)
+    pixels::render(scope, &info, frame_bytes(&backing))
 }
 
 fn snapshot_image<'s>(
@@ -969,11 +975,8 @@ fn snapshot_image<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(Vec<u8>, u32, u32)> {
     v8::tc_scope!(let tc, scope);
-    let pixels = super::canvas::image_source_pixels(
-        tc,
-        object,
-        crate::native_bridge::CanvasImageSize::NaturalPixels,
-    );
+    let pixels = crate::embedding::realm_runtime(tc)
+        .and_then(|runtime| (runtime.snapshot_canvas_image)(tc, object));
     if pixels.is_none() {
         if !tc.has_caught() {
             webidl::throw_dom_exception(tc, "InvalidStateError", "The source has no image data.");

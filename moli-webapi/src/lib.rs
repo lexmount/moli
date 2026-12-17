@@ -103,6 +103,7 @@ pub mod url_api;
 pub mod url_search_params;
 pub mod validity_state;
 pub mod video_codecs;
+pub mod video_frame;
 pub mod web_audio;
 pub mod web_mcp_values;
 pub mod webassembly;

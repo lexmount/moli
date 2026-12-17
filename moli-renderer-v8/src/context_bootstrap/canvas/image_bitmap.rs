@@ -89,7 +89,7 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
     let result = {
         v8::tc_scope!(let tc, scope);
         let pixels = if video_frame {
-            super::super::video_frame::rendered_pixels(tc, source)
+            moli_webapi::video_frame::rendered_pixels(tc, source)
         } else if image_data {
             moli_webapi::image_data::image_data_clone_payload_from_object(tc, source)
                 .map(|data| (data.bytes, data.width, data.height))
