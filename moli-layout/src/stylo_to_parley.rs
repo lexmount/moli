@@ -274,25 +274,28 @@ fn text_style_in_units(
 
 fn font_family_name(family: &SingleFontFamily) -> FontFamilyName<'static> {
     match family {
-        SingleFontFamily::FamilyName(name) => {
-            let name: &str = name.name.as_ref();
-            #[cfg(target_vendor = "apple")]
-            if name == "-apple-system" {
-                return FontFamilyName::Generic(GenericFamily::SystemUi);
-            }
-            #[cfg(target_os = "macos")]
-            if name == "BlinkMacSystemFont" {
-                return FontFamilyName::Generic(GenericFamily::SystemUi);
-            }
-            FontFamilyName::Named(Cow::Owned(name.to_owned()))
-        }
+        SingleFontFamily::FamilyName(name) => named_font_family(name.name.as_ref()),
         SingleFontFamily::Generic(generic) => {
             FontFamilyName::Generic(generic_font_family(*generic))
         }
     }
 }
 
-fn generic_font_family(family: GenericFontFamily) -> GenericFamily {
+/// One `font-family` entry as text layout resolves it; shared by element
+/// styles and the canvas `font` attribute so both select the same faces.
+pub(crate) fn named_font_family(name: &str) -> FontFamilyName<'static> {
+    #[cfg(target_vendor = "apple")]
+    if name == "-apple-system" {
+        return FontFamilyName::Generic(GenericFamily::SystemUi);
+    }
+    #[cfg(target_os = "macos")]
+    if name == "BlinkMacSystemFont" {
+        return FontFamilyName::Generic(GenericFamily::SystemUi);
+    }
+    FontFamilyName::Named(Cow::Owned(name.to_owned()))
+}
+
+pub(crate) fn generic_font_family(family: GenericFontFamily) -> GenericFamily {
     match family {
         GenericFontFamily::None | GenericFontFamily::SansSerif => GenericFamily::SansSerif,
         GenericFontFamily::Serif => GenericFamily::Serif,

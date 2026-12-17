@@ -4983,3 +4983,35 @@ fn canvas_gradient_add_color_stop_distinguishes_conversion_range_and_syntax_erro
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn canvas_measure_text_uses_the_layout_font_with_real_layout() {
+    // Font probes compare measureText widths across font lists; with real
+    // layout the width must come from the family the list resolves to.
+    // The wide Ahem fixture advances every glyph by exactly 1em, so "XXXX"
+    // at 50px is 200 (the bitmap fallback uses 0.6em).
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-measure-font.test/",
+        "<!doctype html><body><canvas></canvas></body>",
+    );
+    vm._context_host.borrow().register_layout_test_font(
+        "MoliAhem",
+        include_bytes!("../../../../moli-layout/tests/fixtures/moli-ahem-wide.ttf").to_vec(),
+    );
+    let widths = |vm: &mut StandaloneScriptVmHarness| {
+        vm.eval(
+            r#"JSON.stringify(["50px MoliAhem", "50px NoSuchFontFamily123, MoliAhem"].map(font => {
+                 const context = document.querySelector("canvas").getContext("2d");
+                 context.font = font;
+                 return context.measureText("XXXX").width;
+               }))"#,
+        )
+        .expect("measureText should evaluate")
+    };
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    assert_eq!(widths(&mut vm), "[200,200]");
+    // Mock geometry keeps the deterministic, font-independent bitmap metrics.
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    let mock = widths(&mut vm);
+    assert_ne!(mock, "[200,200]", "{mock}");
+}
