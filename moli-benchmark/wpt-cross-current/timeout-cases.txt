@@ -98,8 +98,6 @@ html/semantics/links/links-created-by-a-and-area-elements/target_blank_implicit_
 html/semantics/scripting-1/the-script-element/change-src-attr-prepare-a-script.html
 html/semantics/scripting-1/the-script-element/script-onerror-insertion-point-2.html
 html/webappapis/scripting/event-loops/new-scroll-event-dispatched-at-next-updating-rendering-time.html
-html/webappapis/scripting/events/compile-event-handler-settings-objects.html
-html/webappapis/scripting/events/onerroreventhandler.html
 import-maps/data-driven/resolving.html?data-url-prefix.json
 import-maps/data-driven/resolving.html?empty-import-map.json
 import-maps/data-driven/resolving.html?empty-scopes.json
