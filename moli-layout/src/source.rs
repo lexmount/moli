@@ -615,13 +615,19 @@ pub(crate) type LiveReplacedImageLookup<'a, N> =
     dyn Fn(N, LayoutReplacedKind) -> Option<LayoutImageResource> + 'a;
 
 pub(crate) fn css_image_url(image: &style::values::computed::Image) -> Option<&str> {
-    let style::values::generics::image::GenericImage::Url(url) = image else {
+    css_image_source(image).map(|(url, _)| url)
+}
+
+pub(crate) fn css_image_source(
+    image: &style::values::computed::Image,
+) -> Option<(&str, Option<&style::stylesheets::UrlExtraData>)> {
+    let style::values::generics::image::GenericImage::Url(source) = image else {
         return None;
     };
-    let url = url.url()?;
+    let url = source.url()?;
     // SVG URL fragments need a distinct view/element projection.
     (matches!(url.scheme(), "http" | "https" | "data" | "blob") && url.fragment().is_none())
-        .then(|| url.as_str())
+        .then(|| (url.as_str(), source.base_url()))
 }
 
 /// A document or form-control selection sampled in UTF-16 units.

@@ -176,9 +176,9 @@ impl DocumentWebFontState {
         services: &mut DocumentLayoutServices,
     ) -> PreparedStylesheetResourceLoad {
         let font = match resource {
-            StylesheetLoadBlockingResource::Image(url) => {
+            StylesheetLoadBlockingResource::Image(url, referrer) => {
                 return PreparedStylesheetResourceLoad {
-                    request: Some(StylesheetSubresourceRequest::image(url, None)),
+                    request: Some(StylesheetSubresourceRequest::image(url, referrer, None)),
                     fonts_changed: false,
                     font_inputs_changed: false,
                 };

@@ -41,6 +41,7 @@ pub(crate) fn start_stylesheet_subresource_fetch(
         .subresource_request_environment(&resource_loader, owner)
         .context("Document request environment is unavailable")?;
     let source = request.resource_timing_initiator().map(str::to_owned);
+    let stylesheet_referrer = stylesheet_referrer_url(request.stylesheet_url(), &environment);
     let (request_url, target) = request.into_parts();
     let options = match &target {
         StylesheetSubresourceTarget::Image(_) => SubresourceFetchOptions::CSS_IMAGE,
@@ -141,12 +142,6 @@ pub(crate) fn start_stylesheet_subresource_fetch(
     let timing = Box::new(
         crate::context_bootstrap::FetchResourceTiming::from_captured_initiator("css", initiator),
     );
-    let stylesheet_referrer = match &target {
-        StylesheetSubresourceTarget::Font(font) => {
-            stylesheet_font_referrer(font.font().stylesheet_url(), &environment)
-        }
-        StylesheetSubresourceTarget::Image(_) => None,
-    };
     let mut prepared = PreparedSubresourceFetch::prepare(
         scope,
         host,
@@ -183,11 +178,11 @@ pub(crate) fn start_stylesheet_subresource_fetch(
     Ok(StylesheetSubresourceFetchStart::Pending)
 }
 
-/// Chromium's referrer for a CSS font is the stylesheet that declared it.
+/// A CSS subresource uses the URL of the stylesheet that declared it.
 /// An inline sheet's URL data is the document base, so a sheet URL equal to
 /// the document base or URL keeps the document as the referrer (an external
 /// sheet is never fetched from the document's own URL).
-pub(super) fn stylesheet_font_referrer(
+pub(super) fn stylesheet_referrer_url(
     stylesheet_url: Option<&url::Url>,
     environment: &crate::network::context::SubresourceRequestEnvironment,
 ) -> Option<url::Url> {

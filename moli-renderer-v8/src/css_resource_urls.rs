@@ -10,6 +10,7 @@ use moli_css_parse::{
     parse_font_faces, parse_stylesheet_rule_snapshots_with_stylo,
 };
 use moli_layout::{WebFontFace, WebFontUnicodeRange};
+use style::stylesheets::UrlExtraData;
 use url::Url;
 
 use crate::protocol_types::OptionalResourceFetchMask;
@@ -24,7 +25,7 @@ pub(crate) enum StylesheetLoadBlockingResourceKind {
 /// Discovered resources. A font declaration may resolve entirely via local().
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum StylesheetLoadBlockingResource {
-    Image(Url),
+    Image(Url, StylesheetReferrer),
     Font {
         request_url: Option<Url>,
         font: StylesheetWebFont,
@@ -32,8 +33,8 @@ pub(crate) enum StylesheetLoadBlockingResource {
 }
 
 impl StylesheetLoadBlockingResource {
-    pub(crate) fn image(request_url: Url) -> Self {
-        Self::Image(request_url)
+    pub(crate) fn image(request_url: Url, base_url: Option<UrlExtraData>) -> Self {
+        Self::Image(request_url, StylesheetReferrer(base_url))
     }
 
     pub(crate) fn font(request_url: Option<Url>, web_font: StylesheetWebFont) -> Self {
@@ -45,14 +46,14 @@ impl StylesheetLoadBlockingResource {
 
     pub(crate) fn request_url(&self) -> Option<&Url> {
         match self {
-            Self::Image(url) => Some(url),
+            Self::Image(url, _) => Some(url),
             Self::Font { request_url, .. } => request_url.as_ref(),
         }
     }
 
     pub(crate) fn web_font(&self) -> Option<&StylesheetWebFont> {
         match self {
-            Self::Image(_) => None,
+            Self::Image(..) => None,
             Self::Font { font, .. } => Some(font),
         }
     }
@@ -69,7 +70,7 @@ impl StylesheetLoadBlockingResource {
     /// resource, and the first request's referrer wins (as with HTTP caching).
     pub(crate) fn with_stylesheet_url(mut self, url: Url) -> Self {
         if let Self::Font { font, .. } = &mut self {
-            font.stylesheet_url = StylesheetReferrer(Some(Arc::new(url)));
+            font.stylesheet_url = StylesheetReferrer(Some(url.into()));
         }
         self
     }
@@ -83,7 +84,7 @@ impl StylesheetLoadBlockingResource {
 
     pub(crate) fn kind(&self) -> StylesheetLoadBlockingResourceKind {
         match self {
-            Self::Image(_) => StylesheetLoadBlockingResourceKind::Image,
+            Self::Image(..) => StylesheetLoadBlockingResourceKind::Image,
             Self::Font { .. } => StylesheetLoadBlockingResourceKind::Font,
         }
     }
@@ -93,6 +94,7 @@ impl StylesheetLoadBlockingResource {
 #[derive(Clone, Debug)]
 pub(crate) struct StylesheetSubresourceRequest {
     url: Url,
+    referrer: StylesheetReferrer,
     target: StylesheetSubresourceTarget,
 }
 
@@ -116,10 +118,12 @@ impl StylesheetSubresourceRequest {
 
     pub(crate) fn image(
         url: Url,
+        referrer: StylesheetReferrer,
         identity: Option<crate::native_bridge::CssImageResourceRequestIdentity>,
     ) -> Self {
         Self {
             url,
+            referrer,
             target: StylesheetSubresourceTarget::Image(identity),
         }
     }
@@ -127,8 +131,13 @@ impl StylesheetSubresourceRequest {
     pub(crate) fn font(url: Url, font: BoundStylesheetWebFont) -> Self {
         Self {
             url,
+            referrer: font.font().stylesheet_url.clone(),
             target: StylesheetSubresourceTarget::Font(font),
         }
+    }
+
+    pub(crate) fn stylesheet_url(&self) -> Option<&Url> {
+        self.referrer.url()
     }
 
     pub(crate) fn url(&self) -> &Url {
@@ -159,7 +168,13 @@ pub(crate) struct StylesheetWebFont {
 /// Request metadata, not declaration identity: always compares equal so
 /// projection and resource equality are unchanged by where a rule was read.
 #[derive(Clone, Debug, Default)]
-struct StylesheetReferrer(Option<Arc<Url>>);
+pub(crate) struct StylesheetReferrer(Option<UrlExtraData>);
+
+impl StylesheetReferrer {
+    fn url(&self) -> Option<&Url> {
+        self.0.as_ref().map(|base| &*base.0)
+    }
+}
 
 impl PartialEq for StylesheetReferrer {
     fn eq(&self, _: &Self) -> bool {
@@ -169,7 +184,7 @@ impl PartialEq for StylesheetReferrer {
 
 impl StylesheetWebFont {
     pub(crate) fn stylesheet_url(&self) -> Option<&Url> {
-        self.stylesheet_url.0.as_deref()
+        self.stylesheet_url.url()
     }
 
     pub(crate) fn bind_request(self, request_id: u64) -> BoundStylesheetWebFont {

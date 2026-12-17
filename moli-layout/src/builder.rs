@@ -1281,7 +1281,7 @@ where
         image: &style::values::computed::Image,
         purpose: crate::LayoutCssImagePurpose,
     ) {
-        let Some(url) = crate::source::css_image_url(image) else {
+        let Some((url, base_url)) = crate::source::css_image_source(image) else {
             return;
         };
         let resolved_url = url.to_owned();
@@ -1294,6 +1294,7 @@ where
                     purpose,
                     source,
                     resolved_url,
+                    base_url: base_url.cloned(),
                 });
         }
     }
