@@ -120,9 +120,7 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn matches_modal_pseudo(self) -> bool {
-        self.element().dialog_modal()
-            && self.element().has_attribute("open")
-            && self.host.is_connected(self.handle)
+        self.element().dialog_modal() && self.host.is_connected(self.handle)
     }
 
     pub(super) fn heading_state(self) -> ElementState {
