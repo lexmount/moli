@@ -20,6 +20,35 @@ fn encoded_video_chunk_preserves_native_identity_and_callee_error_realms() {
 }
 
 #[test]
+fn audio_data_transfer_commits_only_after_graph_serialization() {
+    let mut vm = new_storage_html_test_vm("https://audio-data-transfer-list.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const make = () => new AudioData({format:'u8', sampleRate:8000, numberOfFrames:4,
+                numberOfChannels:1, timestamp:17, data:new Uint8Array([0,64,128,255])});
+            const a=make(), b=make();
+            try { structuredClone([a, () => {}], {transfer:[a, b]}); return 'cloned function'; }
+            catch(e) { if(e.name !== 'DataCloneError') return e.name; }
+            if(!a.format || !b.format) return 'premature close';
+            const copy = structuredClone([a, a], {transfer:[a, b]});
+            if(a.format!==null || b.format!==null || copy[0]!==copy[1]) return 'transfer alias';
+            const out = new Uint8Array(4);
+            copy[0].copyTo(out,{planeIndex:0});
+            if (out.join() !== '0,64,128,255') return 'samples';
+            copy[0].close();
+            try { copy[1].allocationSize({planeIndex:0}); return 'open alias'; }
+            catch(e) { if(e.name !== 'InvalidStateError') return e.name; }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn encoded_video_chunk_preserves_bytes_transfer_conversion_and_serialization() {
     let mut vm = new_storage_page_task_executor_test_vm("https://encoded-video-chunk.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
