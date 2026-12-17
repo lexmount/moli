@@ -27,3 +27,27 @@ fn document_implementation_realm() {
         return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn create_html_document_preserves_title_argument_and_omission() {
+    let mut vm = new_storage_html_test_vm("https://html-document-title.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const impl = document.implementation;
+            for (const args of [[], [undefined]]) {
+                if (impl.createHTMLDocument(...args).querySelector('title')) return 'absent title';
+            }
+            let reads = 0;
+            const raw = '  \ud800A\u0000B\udfff\n';
+            const d = impl.createHTMLDocument({toString() { ++reads; return raw; }});
+            const title = d.head.querySelector('title');
+            if (reads !== 1 || !title || title.childNodes.length !== 1 ||
+                title.firstChild.ownerDocument !== d || title.firstChild.data !== raw) return 'initial text';
+            if (!impl.createHTMLDocument('').head.querySelector('title')) return 'empty title';
+            if (impl.createHTMLDocument(null).head.querySelector('title').textContent !== 'null')
+                return 'null conversion';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

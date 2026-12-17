@@ -45,9 +45,15 @@ pub(in crate::native_bridge) fn bridge_create_detached_html_document_callback<'a
     args: v8::FunctionCallbackArguments<'a>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let title = (args.length() > 0 && !args.get(0).is_undefined())
-        .then(|| callback_arg_string(scope, &args, 0).unwrap_or_default());
-    let Some(document) = build_detached_html_document_object(scope, title.as_deref()) else {
+    let title = if args.length() == 0 || args.get(0).is_undefined() {
+        None
+    } else {
+        let Some(value) = crate::util::v8_value_to_dom_string_u16(scope, args.get(0), false) else {
+            return;
+        };
+        Some(value.into_vec())
+    };
+    let Some(document) = build_detached_html_document_object(scope, title) else {
         rv.set_null();
         return;
     };
