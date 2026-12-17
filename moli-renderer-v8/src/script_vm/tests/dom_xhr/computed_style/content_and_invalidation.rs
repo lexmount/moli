@@ -697,6 +697,51 @@ fn dialog_user_agent_colors_follow_its_color_scheme() {
 }
 
 #[test]
+fn overlay_tracks_modal_and_popover_state_despite_important_author_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://top-layer-overlay.test/",
+        r#"<!doctype html>
+<dialog id="dialog" style="overlay: auto !important"><span></span></dialog>
+<div id="panel" popover style="overlay: none !important"></div>
+<svg style="overlay: auto !important"></svg>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const dialog = document.getElementById('dialog');
+  const panel = document.getElementById('panel');
+  const modal = getComputedStyle(dialog);
+  const backdrop = getComputedStyle(dialog, '::backdrop');
+  const popover = getComputedStyle(panel);
+  const states = [dialog.style.overlay, modal.overlay, getComputedStyle(document.querySelector('svg')).overlay];
+
+  dialog.show();
+  states.push(modal.overlay);
+  dialog.close();
+  dialog.style.setProperty('overlay', 'none', 'important');
+  dialog.showModal();
+  states.push(modal.overlay, backdrop.overlay, getComputedStyle(dialog.firstChild).overlay);
+  dialog.close();
+  states.push(modal.overlay);
+
+  panel.showPopover();
+  states.push(popover.overlay, panel.computedStyleMap().get('overlay').value);
+  panel.hidePopover();
+  states.push(popover.overlay);
+  return states.join('|');
+})()
+"#,
+        )
+        .expect("computed overlay should follow top-layer state");
+
+    assert_eq!(
+        result,
+        "auto|none|none|none|auto|none|none|none|auto|auto|none"
+    );
+}
+
+#[test]
 fn modal_dialog_user_agent_visibility_overrides_inheritance() {
     let mut vm = new_parsed_test_vm(
         "https://modal-dialog-user-agent-visibility.test/",

@@ -599,6 +599,15 @@ slot {
   display: contents;
 }
 
+/* CSS Position 4 reserves overlay for the UA, across all element namespaces. */
+*|* {
+  overlay: none !important;
+}
+
+*|*:modal, *|*:popover-open {
+  overlay: auto !important;
+}
+
 dialog {
   color: CanvasText;
   background-color: Canvas;
