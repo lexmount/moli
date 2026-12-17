@@ -5,6 +5,7 @@ use crate::native_bridge::document::{
     detached_set_owner_document, object_is_shadow_root, parse_import_node_options,
     validate_registry_association_for_document,
 };
+use crate::native_bridge::node::RequiredNodeArgs;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
 
 pub(in crate::native_bridge) fn node_import_node_callback<'a>(
@@ -12,6 +13,9 @@ pub(in crate::native_bridge) fn node_import_node_callback<'a>(
     args: v8::FunctionCallbackArguments<'a>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(parsed) = webidl::parse_args::<RequiredNodeArgs>(scope, &args) else {
+        return;
+    };
     if detached_document_receiver_kind(scope, &args).is_some() {
         detached_import_node_method_callback(scope, args, rv);
         return;
@@ -37,57 +41,54 @@ pub(in crate::native_bridge) fn node_import_node_callback<'a>(
         return;
     }
     let Some(node) = node_arg_handle(scope, runtime_ptr, args.get(0)) else {
-        if let Ok(node) = v8::Local::<v8::Object>::try_from(args.get(0)) {
-            if object_is_shadow_root(scope, node) {
-                throw_dom_exception(
-                    scope,
-                    "NotSupportedError",
-                    9,
-                    "This operation is not supported for ShadowRoot nodes.",
-                );
+        let node = parsed.node;
+        if object_is_shadow_root(scope, node) {
+            throw_dom_exception(
+                scope,
+                "NotSupportedError",
+                9,
+                "This operation is not supported for ShadowRoot nodes.",
+            );
+            return;
+        }
+        if let Some(imported) =
+            import_cross_runtime_node_with_shadow_roots(scope, runtime_ptr, handle, node, deep)
+        {
+            set_wrapped_handle_or_null_for_receiver(
+                scope,
+                &mut rv,
+                runtime_ptr,
+                args.this(),
+                Some(imported),
+            );
+            return;
+        }
+        if let Some(source_handle) = detached_native_handle_for_runtime(scope, runtime_ptr, node) {
+            let Some(imported) = unsafe { &mut *runtime_ptr }.import_node(
+                scope,
+                runtime_ptr,
+                handle,
+                source_handle,
+                deep,
+                options.fallback_registry,
+            ) else {
+                rv.set_null();
                 return;
-            }
-            if let Some(imported) =
-                import_cross_runtime_node_with_shadow_roots(scope, runtime_ptr, handle, node, deep)
-            {
-                set_wrapped_handle_or_null_for_receiver(
-                    scope,
-                    &mut rv,
-                    runtime_ptr,
-                    args.this(),
-                    Some(imported),
-                );
-                return;
-            }
-            if let Some(source_handle) =
-                detached_native_handle_for_runtime(scope, runtime_ptr, node)
-            {
-                let Some(imported) = unsafe { &mut *runtime_ptr }.import_node(
-                    scope,
-                    runtime_ptr,
-                    handle,
-                    source_handle,
-                    deep,
-                    options.fallback_registry,
-                ) else {
-                    rv.set_null();
-                    return;
-                };
-                set_wrapped_handle_or_null_for_receiver(
-                    scope,
-                    &mut rv,
-                    runtime_ptr,
-                    args.this(),
-                    Some(imported),
-                );
-                return;
-            }
-            if let Some(cloned) =
-                clone_js_node_like_into_document_object(scope, args.this(), node, deep)
-            {
-                rv.set(cloned.into());
-                return;
-            }
+            };
+            set_wrapped_handle_or_null_for_receiver(
+                scope,
+                &mut rv,
+                runtime_ptr,
+                args.this(),
+                Some(imported),
+            );
+            return;
+        }
+        if let Some(cloned) =
+            clone_js_node_like_into_document_object(scope, args.this(), node, deep)
+        {
+            rv.set(cloned.into());
+            return;
         }
         rv.set_null();
         return;

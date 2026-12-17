@@ -76,7 +76,7 @@ struct DetachedDocumentCommonMethodsDeclaration {
     #[webapi(method, callback = detached_create_processing_instruction_method_callback)]
     create_processing_instruction: (),
 
-    #[webapi(method, callback = detached_import_node_method_callback)]
+    #[webapi(method, length = 1, callback = crate::native_bridge::document::node_import_node_callback)]
     import_node: (),
 
     #[webapi(method, length = 1, callback = crate::native_bridge::document::node_adopt_node_callback)]

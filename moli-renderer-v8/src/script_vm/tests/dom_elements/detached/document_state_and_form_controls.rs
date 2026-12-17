@@ -1020,7 +1020,7 @@ fn document_template_methods_keep_declared_reflection_shape() {
     ["createDocumentFragment", 0],
     ["createProcessingInstruction", 2],
     ["createCDATASection", 1],
-    ["importNode", 2],
+    ["importNode", 1],
     ["adoptNode", 1],
     ["write", 0],
     ["writeln", 0],
@@ -1862,5 +1862,36 @@ fn document_forwarded_reflections_use_html_targets() {
         )
         .expect("document forwarded reflections should evaluate");
 
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn import_node_checks_its_required_node_before_inspecting_options() {
+    let mut vm = new_storage_html_test_vm("https://import-node-conversion-order.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const source = document.createElement('p');
+            source.appendChild(document.createElement('b'));
+            for (const target of [document, document.implementation.createHTMLDocument('')]) {
+                if (target.importNode.length !== 1) return 'arity';
+                let reads = 0;
+                const options = {
+                    get customElementRegistry() { ++reads; },
+                    get selfOnly() { ++reads; },
+                };
+                for (const args of [[], [null, options], [{}, options], [42, options]]) {
+                    try { target.importNode(...args); return 'accepted non-node'; }
+                    catch (e) { if (!(e instanceof TypeError)) return e.name; }
+                }
+                if (reads !== 0) return 'premature option lookup';
+                const shallow = target.importNode(source);
+                const deep = target.importNode(source, true);
+                if (shallow.firstChild || deep.firstChild.localName !== 'b' || deep.ownerDocument !== target) {
+                    return 'clone';
+                }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
     assert_eq!(result, "ok");
 }
