@@ -1111,7 +1111,11 @@ where
     let mut inline_output = None;
     if let Some((scope, paint)) = inline_scope {
         inline_overflow = scope.overflow;
-        inline_output = Some(Box::new(InlineOutput::new(paint, inline_overflow.as_ref())));
+        inline_output = Some(Box::new(InlineOutput::new(
+            paint,
+            inline_overflow.as_ref(),
+            scope.order,
+        )));
         // Keep accepted line and table geometry outside the refreshed stream.
         // Grid track outputs are cleared on every viewport solve.
         for id in scope.members {
