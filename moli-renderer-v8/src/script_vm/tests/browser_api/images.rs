@@ -384,7 +384,7 @@ async fn image_fetch_enabled_queues_empty_source_error_after_microtask_checkpoin
         r#"
         (() => {
           __emptySourceImage.addEventListener("error", () => {
-            globalThis.__emptySourceResult = "error";
+            globalThis.__emptySourceResult = ["error", __emptySourceImage.width, __emptySourceImage.height].join("|");
           });
         })()
         "#,
@@ -395,7 +395,7 @@ async fn image_fetch_enabled_queues_empty_source_error_after_microtask_checkpoin
     assert_eq!(
         vm.eval("globalThis.__emptySourceResult")
             .expect("empty image source result should evaluate"),
-        "error"
+        "error|0|0"
     );
 }
 
@@ -781,7 +781,7 @@ async fn image_fetch_disabled_keeps_synthetic_event_without_network_request() {
           (document.body || document.documentElement || document).appendChild(image);
           globalThis.__imageDisabledResult = "pending";
           image.addEventListener("load", () => {
-            globalThis.__imageDisabledResult = "load";
+            globalThis.__imageDisabledResult = ["load", image.width, image.height].join("|");
           });
           image.addEventListener("error", () => {
             globalThis.__imageDisabledResult = "error";
@@ -796,7 +796,7 @@ async fn image_fetch_disabled_keeps_synthetic_event_without_network_request() {
     assert_eq!(
         vm.eval("globalThis.__imageDisabledResult")
             .expect("disabled image result should evaluate"),
-        "load"
+        "load|0|0"
     );
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
