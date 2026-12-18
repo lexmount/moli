@@ -23,6 +23,29 @@ _RULE_EVENT_SCRIPT = r"""async mode => {
     await new Promise(requestAnimationFrame);
     await new Promise(requestAnimationFrame);
   };
+  if (mode === 'generated-boxes') {
+    document.head.appendChild(document.createElement('style')).textContent = `
+      @keyframes fade { from { opacity:1 } to { opacity:.15 } }
+      .active::before { content:"X"; animation:fade 60ms linear forwards }
+      .active::after { content:"Y"; opacity:.65 }
+    `;
+    const events = [];
+    const ended = new Promise(resolve => {
+      for (const type of ['animationstart','animationend']) {
+        document.addEventListener(type, e => {
+          events.push([e.target === box, e.type, e.animationName, e.pseudoElement,
+                       Math.round(e.elapsedTime * 1000)]);
+          if (e.type === 'animationend') resolve();
+        });
+      }
+    });
+    box.className = 'active';
+    const [motion] = box.getAnimations({subtree:true});
+    await ended;
+    return [events, motion.effect.target === box, motion.effect.pseudoElement,
+            motion === document.getAnimations()[0], box.getAnimations().length,
+            ...[null, '::before', '::after'].map(p => getComputedStyle(box, p).opacity)];
+  }
   if (mode.startsWith('css-finish-')) {
     const child = mode === 'css-finish-child' ? await frame('<!doctype html><html><head></head><body></body></html>') : null;
     const doc = child ? child.contentDocument : document;
@@ -135,7 +158,11 @@ _RULE_EVENT_SCRIPT = r"""async mode => {
   throw Error(mode);
 }"""
 
-_RULE_EVENT_EXPECTED = {'keyframes-print': 0.2,
+_RULE_EVENT_EXPECTED = {
+ 'generated-boxes': [[[True, 'animationstart', 'fade', '::before', 0],
+                      [True, 'animationend', 'fade', '::before', 60]],
+                     True, '::before', True, 0, '0.2', '0.15', '0.65'],
+ 'keyframes-print': 0.2,
  'keyframes-width': 0.2,
  'keyframes-supports': 0.2,
  'keyframes-case': 0.2,

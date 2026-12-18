@@ -31,8 +31,41 @@ pub(crate) enum AnimationKind {
     Script,
 }
 
+/// Generated boxes have independent effects but share their originating
+/// element's DOM identity. Declaration order follows the pseudo order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum AnimationPseudo {
+    #[default]
+    Element,
+    Marker,
+    Before,
+    After,
+}
+
+impl AnimationPseudo {
+    pub(crate) fn pseudo_element(self) -> Option<style::selector_parser::PseudoElement> {
+        use style::selector_parser::PseudoElement;
+        match self {
+            Self::Element => None,
+            Self::Marker => Some(PseudoElement::Marker),
+            Self::Before => Some(PseudoElement::Before),
+            Self::After => Some(PseudoElement::After),
+        }
+    }
+
+    pub(crate) fn selector(self) -> &'static str {
+        match self {
+            Self::Element => "",
+            Self::Marker => "::marker",
+            Self::Before => "::before",
+            Self::After => "::after",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct AnimationCompositeOrder {
+    pub(crate) pseudo: AnimationPseudo,
     kind: AnimationKind,
     owner: Option<DomHandle>,
     order: u64,
@@ -72,6 +105,7 @@ impl AnimationCompositeOrder {
                 }
                 _ => std::cmp::Ordering::Equal,
             })
+            .then_with(|| self.pseudo.cmp(&other.pseudo))
             .then_with(|| self.order.cmp(&other.order))
             .then_with(|| self.id.0.cmp(&other.id.0))
     }
@@ -103,6 +137,7 @@ pub(crate) struct TimingOverrides {
 pub(crate) struct KeyframeEffect {
     animation: Weak<RefCell<AnimationInstance>>,
     pub(crate) target: Option<DomHandle>,
+    pub(crate) pseudo: Option<style::selector_parser::PseudoElement>,
     pub(crate) timing: EffectTiming,
     pub(crate) timing_overrides: TimingOverrides,
     pub(crate) keyframes_overridden: bool,
@@ -115,6 +150,7 @@ impl KeyframeEffect {
         Self {
             animation: Weak::new(),
             target,
+            pseudo: None,
             timing: EffectTiming::default(),
             timing_overrides: TimingOverrides::default(),
             keyframes_overridden: false,
@@ -132,6 +168,7 @@ impl KeyframeEffect {
             timing: self.timing.clone(),
             frames: self.frames.clone(),
             easing: self.easing.clone(),
+            pseudo: self.pseudo.clone(),
             ..Self::new(self.target)
         }
     }
@@ -207,6 +244,8 @@ pub(crate) struct CssTiming {
 
 #[derive(Debug)]
 pub(crate) struct CssAssociation {
+    // Remains the event source even if script replaces or retargets the effect.
+    pub(crate) pseudo: AnimationPseudo,
     pub(crate) owner: DomHandle,
     pub(crate) order: u64,
     pub(crate) controls_effect: bool,
@@ -274,10 +313,19 @@ impl AnimationInstance {
         )
     }
 
-    pub(crate) fn css(kind: AnimationKind, name: String, owner: DomHandle, now: Instant) -> Self {
-        let mut playback = AnimationState::css(now, KeyframeEffect::new(Some(owner)));
+    pub(crate) fn css(
+        kind: AnimationKind,
+        name: String,
+        owner: DomHandle,
+        pseudo: AnimationPseudo,
+        now: Instant,
+    ) -> Self {
+        let mut effect = KeyframeEffect::new(Some(owner));
+        effect.pseudo = pseudo.pseudo_element();
+        let mut playback = AnimationState::css(now, effect);
         playback.set_iteration_events(kind == AnimationKind::CssAnimation);
         let association = CssAssociation {
+            pseudo,
             owner,
             order: playback.id().0,
             controls_effect: true,
@@ -311,6 +359,10 @@ impl AnimationInstance {
 
     pub(crate) fn css_owner(&self) -> Option<DomHandle> {
         self.css.as_ref().map(|css| css.owner)
+    }
+
+    pub(crate) fn effect_pseudo(&self) -> Option<style::selector_parser::PseudoElement> {
+        self.playback.effect()?.borrow().pseudo.clone()
     }
 
     pub(crate) fn target(&self) -> Option<DomHandle> {
@@ -368,6 +420,10 @@ impl AnimationInstance {
         AnimationCompositeOrder {
             kind: self.composite_kind(),
             owner: self.css_owner(),
+            pseudo: self
+                .css
+                .as_ref()
+                .map_or(AnimationPseudo::Element, |css| css.pseudo),
             order: self
                 .css
                 .as_ref()

@@ -1,7 +1,8 @@
 use super::{events, sampling, service, state::RunningTransition};
 use crate::{
     animation_model::{
-        Animation, AnimationInstance, AnimationKind, AnimationUpdates, EffectSample,
+        Animation, AnimationInstance, AnimationKind, AnimationPseudo, AnimationUpdates,
+        EffectSample,
     },
     document_runtime::{DomHandle, EventTargetHandle},
     native_bridge::{
@@ -193,7 +194,7 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
         }
         if let (Some(before), Some(after)) =
             (document.before_styles.get(&handle), style.style_snapshot())
-            && style::servo_arc::Arc::ptr_eq(&before.computed_values(), &after.computed_values())
+            && before.same_animation_styles(after)
         {
             return;
         }
@@ -297,13 +298,8 @@ pub(super) fn reconcile_document(
     };
     let mut updates = AnimationUpdates::default();
     for (handle, state) in removed {
-        for animation in state.animations.into_iter().chain(
-            state
-                .running_transitions
-                .into_iter()
-                .map(|transition| transition.animation),
-        ) {
-            updates.append(events::cancel_css_animation(&animation, handle, now));
+        for animation in state.effects() {
+            updates.append(events::cancel_css_animation(animation, handle, now));
         }
     }
     for handle in handles.iter().copied() {
@@ -394,6 +390,7 @@ fn create_css_animation(
     runtime: &PageScriptHost,
     handle: DomHandle,
     owner: WindowDocumentOwner,
+    pseudo: AnimationPseudo,
     kind: AnimationKind,
     name: String,
     now: Instant,
@@ -401,7 +398,7 @@ fn create_css_animation(
     let document = runtime.dom_host().owner_document_handle(handle)?;
     let origin = runtime.document_animation_origin(document)?;
     let dispatch = runtime.owner_dispatch_scope_for_node(handle)?;
-    let mut instance = AnimationInstance::css(kind, name, handle, now);
+    let mut instance = AnimationInstance::css(kind, name, handle, pseudo, now);
     instance.execution_owner = Some(crate::native_bridge::WindowDocumentTaskTarget::new(
         owner, dispatch,
     ));
@@ -422,68 +419,105 @@ fn reconcile_css_element(
     let handle = style.handle_for_animation();
     let rendered = style.css_lifecycle_is_rendered();
     let state = runtime.animation_service();
-    let samples = sampling::sample_before_reconciliation(runtime, handle, now);
-    let before = state.css(owner).and_then(|document| {
-        let before = document.before_styles.get(&handle)?;
-        let style_changed = !style.style_snapshot().is_some_and(|current| {
-            style::servo_arc::Arc::ptr_eq(&before.computed_values(), &current.computed_values())
-        });
-        // An unsampled ancestor can still supply the base for inherited
-        // animation values from further up the tree.
-        (!samples.is_empty() || style_changed).then(|| before.clone())
-    });
-    // Interrupted transitions sample their own old effect below. At the
-    // animation origin the same old values apply to this element's two bases.
-    let mut updates = scan_element_animations(runtime, style, rendered, handle, changed_at, owner);
-    updates.append(scan_element_transitions(
-        runtime,
-        style,
-        rendered,
-        handle,
-        now,
-        owner,
-        sampling::animation_origin_samples(&samples),
-    ));
-    if let std::collections::hash_map::Entry::Occupied(entry) =
+    let current = style.style_snapshot().filter(|_| rendered);
+    let marker = current.and_then(|_| style.animation_marker_style());
+    let (previous, previous_marker) = {
+        let mut document = state.css_mut(owner);
+        let previous = match current {
+            Some(snapshot) => document.before_styles.insert(handle, snapshot.clone()),
+            None => document.before_styles.remove(&handle),
+        };
+        let previous_marker = match marker.as_ref() {
+            Some(marker) => document.before_markers.insert(handle, marker.clone()),
+            None => document.before_markers.remove(&handle),
+        };
+        (previous, previous_marker)
+    };
+    let mut updates = AnimationUpdates::default();
+    for pseudo in [
+        AnimationPseudo::Element,
+        AnimationPseudo::Marker,
+        AnimationPseudo::Before,
+        AnimationPseudo::After,
+    ] {
+        let target = CssTarget {
+            style,
+            pseudo,
+            current: current.and_then(|s| s.animation_values(pseudo, marker.as_ref())),
+            previous: previous
+                .as_ref()
+                .and_then(|s| s.animation_values(pseudo, previous_marker.as_ref())),
+        };
+        if target.current.is_none() && target.previous.is_none() {
+            continue;
+        }
+        let samples =
+            sampling::sample_before_reconciliation(runtime, handle, pseudo.pseudo_element(), now);
+        updates.append(scan_element_animations(runtime, &target, changed_at, owner));
+        updates.append(scan_element_transitions(
+            runtime,
+            &target,
+            now,
+            owner,
+            sampling::animation_origin_samples(&samples),
+        ));
+        // Retain the host's old inherited values before comparing either
+        // generated box. Neither box can contribute to the other's base.
+        if pseudo == AnimationPseudo::Element
+            && let Some(before) = previous.as_ref()
+            && (!samples.is_empty()
+                || current.is_none_or(|after| {
+                    !style::servo_arc::Arc::ptr_eq(
+                        &before.computed_values(),
+                        &after.computed_values(),
+                    )
+                }))
+        {
+            state
+                .css_mut(owner)
+                .remember_before_change_style(handle, before.clone(), samples);
+        }
+    }
+    if let std::collections::hash_map::Entry::Occupied(mut entry) =
         state.css_mut(owner).elements.entry(handle)
-        && entry.get().effects().next().is_none()
-        && entry.get().completed_transitions.is_empty()
+        && entry.get_mut().prune()
     {
         entry.remove();
-    }
-    if let Some(before) = before {
-        state
-            .css_mut(owner)
-            .remember_before_change_style(handle, before, samples);
     }
     updates
 }
 
-/// State changes are committed before any event callback runs. A callback may
-/// queue another style scan or replace the Document; no state borrow crosses it.
+struct CssTarget<'a> {
+    style: &'a ComputedStyleRead<'a>,
+    pseudo: AnimationPseudo,
+    current: Option<&'a style::servo_arc::Arc<style::properties::ComputedValues>>,
+    previous: Option<&'a style::servo_arc::Arc<style::properties::ComputedValues>>,
+}
+
 fn scan_element_animations(
     runtime: &PageScriptHost,
-    style: &ComputedStyleRead<'_>,
-    rendered: bool,
-    handle: DomHandle,
+    target: &CssTarget<'_>,
     changed_at: Instant,
     owner: WindowDocumentOwner,
 ) -> AnimationUpdates {
-    let mut declarations = if rendered {
-        style
-            .style_snapshot()
-            .map(|snapshot| {
-                crate::style_engine::css_animation_declarations(&snapshot.computed_values())
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let style = target.style;
+    let handle = style.handle_for_animation();
+    let pseudo = target.pseudo;
+    let mut declarations = target
+        .current
+        .map(|values| crate::style_engine::css_animation_declarations(values))
+        .unwrap_or_default();
     let mut document = runtime.animation_service().css_mut(owner);
-    if declarations.is_empty() && !document.elements.contains_key(&handle) {
+    if declarations.is_empty()
+        && document
+            .elements
+            .get(&handle)
+            .and_then(|s| s.target(pseudo))
+            .is_none()
+    {
         return AnimationUpdates::default();
     }
-    let mut previous = std::mem::take(&mut document.element_mut(handle).animations);
+    let mut previous = std::mem::take(&mut document.target_mut(handle, pseudo).animations);
     drop(document);
     let mut current = Vec::with_capacity(declarations.len());
     // Match duplicate names from the end, but retain the actual instance.
@@ -505,6 +539,7 @@ fn scan_element_animations(
                 runtime,
                 handle,
                 owner,
+                pseudo,
                 AnimationKind::CssAnimation,
                 declaration.name,
                 changed_at,
@@ -568,7 +603,7 @@ fn scan_element_animations(
     }
     current.reverse();
     let mut document = runtime.animation_service().css_mut(owner);
-    document.element_mut(handle).animations = current;
+    document.target_mut(handle, pseudo).animations = current;
     let mut updates = AnimationUpdates::default();
     for animation in previous {
         updates.append(events::cancel_css_animation(&animation, handle, changed_at));
@@ -578,19 +613,20 @@ fn scan_element_animations(
 
 fn scan_element_transitions(
     runtime: &PageScriptHost,
-    style: &ComputedStyleRead<'_>,
-    rendered: bool,
-    handle: DomHandle,
+    target: &CssTarget<'_>,
     now: Instant,
     owner: WindowDocumentOwner,
     before_samples: &[EffectSample],
 ) -> AnimationUpdates {
-    if !rendered {
+    let style = target.style;
+    let handle = style.handle_for_animation();
+    let pseudo = target.pseudo;
+    let Some(values) = target.current else {
         let mut document = runtime.animation_service().css_mut(owner);
-        document.before_styles.remove(&handle);
-        let Some(state) = document.elements.get_mut(&handle) else {
+        let Some(element) = document.elements.get_mut(&handle) else {
             return AnimationUpdates::default();
         };
+        let state = element.target_mut(pseudo);
         state.completed_transitions.clear();
         let mut updates = AnimationUpdates::default();
         for transition in state.running_transitions.drain(..) {
@@ -601,25 +637,15 @@ fn scan_element_transitions(
             ));
         }
         return updates;
-    }
-    let current_style = style.style_snapshot();
-    let (before_style, has_transitions) = {
-        let mut document = runtime.animation_service().css_mut(owner);
-        let before_style = match current_style {
-            Some(style) => document.before_styles.insert(handle, style.clone()),
-            None => document.before_styles.remove(&handle),
-        };
-        let has_transitions = document.elements.get(&handle).is_some_and(|state| {
-            !state.running_transitions.is_empty() || !state.completed_transitions.is_empty()
-        });
-        (before_style, has_transitions)
     };
-    let Some(canonical) = current_style else {
-        return AnimationUpdates::default();
-    };
-    // A layout pass may be holding its geometry state while it reads styles.
-    // Transition reconciliation only needs the canonical cascade.
-    let values = canonical.computed_values();
+    let has_transitions = runtime.animation_service().css(owner).is_some_and(|css| {
+        css.elements
+            .get(&handle)
+            .and_then(|element| element.target(pseudo))
+            .is_some_and(|state| {
+                !state.running_transitions.is_empty() || !state.completed_transitions.is_empty()
+            })
+    });
     let ui = values.get_ui();
     // Timing changes affect new transitions, not the lifetime of existing ones.
     if !has_transitions
@@ -634,29 +660,30 @@ fn scan_element_transitions(
     // sit above those effects and are sampled separately when interrupted.
     // Keep the canonical baselines for declaration invalidation, not as the
     // visual endpoints of an effect covered by CSS/WAAPI animation.
-    let (before_parent, after_parent) =
-        sampling::transition_parent_styles(runtime, handle, owner, now, before_style.is_some());
-    let before_style = before_style.map(|before| {
-        style.project_animation_samples_from(
-            &before.computed_values(),
-            before_samples,
-            before_parent.context(),
-        )
-    });
-    let current_style = style.project_animation_samples_from(
-        &canonical.computed_values(),
-        before_samples,
-        after_parent.context(),
+    let (before_parent, after_parent) = sampling::transition_parent_styles(
+        runtime,
+        handle,
+        owner,
+        now,
+        target.previous.is_some(),
+        style
+            .style_snapshot()
+            .filter(|_| pseudo != AnimationPseudo::Element),
     );
+    let before_style = target.previous.map(|before| {
+        style.project_animation_samples_from(before, before_samples, before_parent.context())
+    });
+    let current_style =
+        style.project_animation_samples_from(values, before_samples, after_parent.context());
     let current_values = current_style.computed_values();
     // Finish style reads before borrowing state; even a lazy fallback may make
     // another ordinary style observation and establish its initial baseline.
-    let declarations = crate::style_engine::transition_declarations(&values);
+    let declarations = crate::style_engine::transition_declarations(values);
     // Style dependency projection can observe ancestors in this Document.
     // Keep no mutable Document borrow while calculating interrupted effects.
     let (mut running, mut completed) = {
         let mut document = runtime.animation_service().css_mut(owner);
-        let state = document.element_mut(handle);
+        let state = document.target_mut(handle, pseudo);
         (
             std::mem::take(&mut state.running_transitions),
             std::mem::take(&mut state.completed_transitions),
@@ -729,7 +756,15 @@ fn scan_element_transitions(
             if !old.animation.borrow().playback.is_idle() {
                 let sample = old.animation.borrow().sample_interval(id, now);
                 from = sample
-                    .and_then(|sample| sampling::sample_transition_value(style, id, sample))
+                    .and_then(|sample| {
+                        sampling::sample_transition_value(
+                            style,
+                            values,
+                            after_parent.context(),
+                            id,
+                            sample,
+                        )
+                    })
                     .unwrap_or_else(|| old.to.clone());
                 if old.reversing_adjusted_start == value {
                     let progress = old.animation.borrow().progress(now).unwrap_or(1.0);
@@ -763,6 +798,7 @@ fn scan_element_transitions(
             runtime,
             handle,
             owner,
+            pseudo,
             AnimationKind::CssTransition,
             id.name().into_owned(),
             now,
@@ -799,7 +835,7 @@ fn scan_element_transitions(
         });
     }
     let mut document = runtime.animation_service().css_mut(owner);
-    let state = document.element_mut(handle);
+    let state = document.target_mut(handle, pseudo);
     state.running_transitions = running;
     state.completed_transitions = completed;
     updates

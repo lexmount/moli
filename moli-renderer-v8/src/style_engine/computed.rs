@@ -230,6 +230,42 @@ impl StyloComputedStyleSnapshot {
         self.primary.clone()
     }
 
+    pub(crate) fn animation_values<'a>(
+        &'a self,
+        pseudo: crate::animation_model::AnimationPseudo,
+        marker: Option<&'a ServoArc<ComputedValues>>,
+    ) -> Option<&'a ServoArc<ComputedValues>> {
+        use crate::animation_model::AnimationPseudo;
+        let values = match pseudo {
+            AnimationPseudo::Element => return Some(&self.primary),
+            AnimationPseudo::Marker => return marker,
+            AnimationPseudo::Before => self.before.as_ref()?,
+            AnimationPseudo::After => self.after.as_ref()?,
+        };
+        (!values.clone_display().is_none()
+            && matches!(
+                values.get_counters().content,
+                style::values::computed::Content::Items(_)
+            ))
+        .then_some(values)
+    }
+
+    pub(crate) fn same_animation_styles(&self, other: &Self) -> bool {
+        let same = |left: &Option<ServoArc<ComputedValues>>,
+                    right: &Option<ServoArc<ComputedValues>>| match (left, right)
+        {
+            (Some(a), Some(b)) => ServoArc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        // A list item's lazy marker can change while all three eager
+        // styles retain their identity.
+        !self.primary.clone_display().is_list_item()
+            && ServoArc::ptr_eq(&self.primary, &other.primary)
+            && same(&self.before, &other.before)
+            && same(&self.after, &other.after)
+    }
+
     pub(crate) fn into_element_computed_values(self) -> ElementComputedValues {
         (self.primary, self.before, self.after)
     }
@@ -1266,6 +1302,26 @@ fn style_resolution_base_url(
             }
         })
         .unwrap_or_else(|| document_url.clone())
+}
+
+pub(crate) fn animation_pseudo_element(selector: &str) -> Option<PseudoElement> {
+    let name = selector.strip_prefix(':')?;
+    let name = match name.strip_prefix(':') {
+        Some(name) => name,
+        None if matches!(
+            name.to_ascii_lowercase().as_str(),
+            "before" | "after" | "first-letter" | "first-line"
+        ) =>
+        {
+            name
+        }
+        None => return None,
+    };
+    // Functional pseudo-elements may contain a case-sensitive custom name.
+    let mut name = name.to_owned();
+    let end = name.find('(').unwrap_or(name.len());
+    name[..end].make_ascii_lowercase();
+    stylo_pseudo_element_for_computed_style(&name)
 }
 
 fn stylo_pseudo_element_for_computed_style(pseudo_element: &str) -> Option<PseudoElement> {

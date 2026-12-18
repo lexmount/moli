@@ -234,9 +234,9 @@ impl<'a> ComputedStyleRead<'a> {
     }
 
     pub(crate) fn computed_values(&self) -> Option<ServoArc<ComputedValues>> {
-        let base = self.stylo_style.as_ref()?.computed_values();
+        let base = self.stylo_style.as_ref()?;
         if !self.sample_animations {
-            return Some(base);
+            return Some(base.computed_values());
         }
         Some(
             self.sampled_values
@@ -244,7 +244,7 @@ impl<'a> ComputedStyleRead<'a> {
                     self.animation_samples().animation_style(
                         &self.observation_inputs,
                         self.handle,
-                        &base,
+                        base,
                         self.sampled_at,
                     )
                 })
@@ -267,12 +267,9 @@ impl<'a> ComputedStyleRead<'a> {
         mut self,
     ) -> Option<crate::style_engine::ElementComputedValues> {
         let sampled = self.computed_values()?;
-        let (canonical, before, after) = self.stylo_style.take()?.into_element_computed_values();
-        if ServoArc::ptr_eq(&canonical, &sampled) {
-            return Some((sampled, before, after));
-        }
-        let before = before.map(|style| self.sample_pseudo_inheritance(style, &sampled));
-        let after = after.map(|style| self.sample_pseudo_inheritance(style, &sampled));
+        let (_, before, after) = self.stylo_style.take()?.into_element_computed_values();
+        let before = before.map(|style| self.sample_pseudo(style, &sampled));
+        let after = after.map(|style| self.sample_pseudo(style, &sampled));
         Some((sampled, before, after))
     }
 
@@ -284,10 +281,20 @@ impl<'a> ComputedStyleRead<'a> {
             .stylesheet_resource_snapshot_for_document(document)
     }
 
-    pub(crate) fn pseudo_computed_values(
+    pub(in crate::native_bridge) fn animation_marker_style(
         &self,
-        pseudo_element: &str,
     ) -> Option<ServoArc<ComputedValues>> {
+        use crate::style_engine::{MarkerStyleDecision, marker_style_decision};
+        let primary = self.style_snapshot()?.computed_values();
+        if !primary.clone_display().is_list_item() {
+            return None;
+        }
+        let marker = self.canonical_pseudo_values("marker")?;
+        (marker_style_decision(&primary, &marker) != MarkerStyleDecision::Suppressed)
+            .then_some(marker)
+    }
+
+    fn canonical_pseudo_values(&self, pseudo_element: &str) -> Option<ServoArc<ComputedValues>> {
         self.stylo_style.as_ref()?;
         let read_document = self
             .context
@@ -298,34 +305,47 @@ impl<'a> ComputedStyleRead<'a> {
                 pseudo_element,
                 read_document,
             )
-            .map(|snapshot| {
-                let values = snapshot.computed_values();
-                self.computed_values().map_or_else(
-                    || values.clone(),
-                    |primary| self.sample_pseudo_inheritance(values.clone(), &primary),
-                )
-            })
+            .map(|snapshot| snapshot.computed_values())
     }
 
-    fn sample_pseudo_inheritance(
+    pub(crate) fn pseudo_computed_values(
+        &self,
+        pseudo_element: &str,
+    ) -> Option<ServoArc<ComputedValues>> {
+        let values = self.canonical_pseudo_values(pseudo_element)?;
+        Some(match self.computed_values() {
+            Some(primary) => self.sample_pseudo(values, &primary),
+            None => values,
+        })
+    }
+
+    fn sample_pseudo(
         &self,
         pseudo: ServoArc<ComputedValues>,
         primary: &ServoArc<ComputedValues>,
     ) -> ServoArc<ComputedValues> {
-        if !self.sample_animations
-            || self
-                .stylo_style
-                .as_ref()
-                .is_some_and(|base| ServoArc::ptr_eq(&base.computed_values(), primary))
-        {
+        if !self.sample_animations {
             return pseudo;
         }
+        let samples = if let Some(target) = pseudo.pseudo() {
+            crate::native_bridge::animation::sampling::sample_animation_values(
+                self.runtime,
+                self.handle,
+                Some(target),
+                self.sampled_at,
+                |owner| {
+                    let _read = ComputedStyleRead::new(self.runtime, owner);
+                },
+            )
+        } else {
+            Vec::new()
+        };
         self.runtime.project_animation_values(
             self.context
                 .resolved_read_document(self.runtime, self.handle),
             self.handle,
             &pseudo,
-            &[],
+            &samples,
             self.animation_samples().context(Some(primary)),
         )
     }

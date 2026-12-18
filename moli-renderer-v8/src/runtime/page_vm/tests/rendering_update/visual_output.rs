@@ -1163,3 +1163,44 @@ async fn screencast_samples_animation_pixels_and_suppresses_only_static_effects(
         Ok::<_,anyhow::Error>(())
     }).await.expect("animated screencast sampling");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn screencast_samples_generated_box_effects_without_changing_the_host() {
+    run_page_vm_async_test(async move {
+        use crate::runtime::RendererCaptureScreencastFrameReply as Reply;
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let (mut page, _source, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://animation.test/pseudo-pixels")?,
+        );
+        page.vm_mut().eval(
+            r#"
+          document.head.appendChild(document.createElement('style')).textContent = `
+            body {margin:0}
+            @keyframes tint {from{background:red}to{background:blue}}
+            #box {width:40px;height:40px;background:lime}
+            #box::before {content:"";display:block;width:20px;height:20px;
+                          animation:tint 1s linear both paused}`;
+          document.body.innerHTML='<div id=box></div>';
+          globalThis.effectAnimation = box.getAnimations({subtree:true})[0];
+        "#,
+        )?;
+        let mut previous = None;
+        for (time, color) in [(0, [255, 0, 0, 255]), (1000, [0, 0, 255, 255])] {
+            page.vm_mut()
+                .eval(&format!("effectAnimation.currentTime={time}"))?;
+            let Reply::Captured(frame) =
+                page.capture_screencast_frame(viewport_screencast_request(previous))?
+            else {
+                panic!("expected a new frame at {time}")
+            };
+            let image = moli_image::decode_png(&frame.image.bytes)?;
+            assert_eq!(&image.rgba[..4], color);
+            assert_eq!(&image.rgba[30 * 4..31 * 4], [0, 255, 0, 255]);
+            previous = Some(frame.visual_state);
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("generated box animation samples");
+}

@@ -1180,9 +1180,8 @@ pub(crate) fn create_animation_event<'s>(
     event_type: &str,
     animation_name: &str,
     elapsed_time: f64,
+    pseudo_element: &str,
     target: v8::Local<'s, v8::Value>,
-    bubbles: bool,
-    cancelable: bool,
 ) -> std::result::Result<v8::Local<'s, v8::Object>, String> {
     let event = construct_value_event_instance(
         scope,
@@ -1192,8 +1191,7 @@ pub(crate) fn create_animation_event<'s>(
             name: animation_name,
             elapsed_time,
         },
-        bubbles,
-        cancelable,
+        pseudo_element,
     )?;
     mark_event_trusted(scope, event);
     set_event_target(scope, event, target);
@@ -1208,9 +1206,8 @@ pub(crate) fn create_transition_event<'s>(
     event_type: &str,
     property_name: &str,
     elapsed_time: f64,
+    pseudo_element: &str,
     target: v8::Local<'s, v8::Value>,
-    bubbles: bool,
-    cancelable: bool,
 ) -> std::result::Result<v8::Local<'s, v8::Object>, String> {
     let event = construct_value_event_instance(
         scope,
@@ -1220,8 +1217,7 @@ pub(crate) fn create_transition_event<'s>(
             name: property_name,
             elapsed_time,
         },
-        bubbles,
-        cancelable,
+        pseudo_element,
     )?;
     mark_event_trusted(scope, event);
     set_event_target(scope, event, target);
@@ -1258,8 +1254,7 @@ fn construct_value_event_instance<'s>(
     interface: &str,
     event_type: &str,
     members: ValueEventMembers<'_>,
-    bubbles: bool,
-    cancelable: bool,
+    pseudo_element: &str,
 ) -> std::result::Result<v8::Local<'s, v8::Object>, String> {
     let constructor =
         crate::context_bootstrap::ensure_intrinsic_interface_constructor(scope, interface)
@@ -1269,33 +1264,25 @@ fn construct_value_event_instance<'s>(
     let event_type = v8_string(scope, event_type)
         .ok_or_else(|| format!("failed to allocate event type `{event_type}`"))?;
     let pseudo_element =
-        v8_string(scope, "").ok_or_else(|| "failed to allocate string".to_owned())?;
+        v8_string(scope, pseudo_element).ok_or_else(|| "failed to allocate string".to_owned())?;
     let init = match members {
         ValueEventMembers::Animation { name, elapsed_time } => {
             let name =
                 v8_string(scope, name).ok_or_else(|| "failed to allocate string".to_owned())?;
-            HostAnimationEventInitDeclaration::new(
-                bubbles,
-                cancelable,
-                name,
-                elapsed_time,
-                pseudo_element,
-            )
-            .bind(scope)
-            .map_err(|error| format!("failed to build AnimationEventInit dictionary: {error}"))?
+            HostAnimationEventInitDeclaration::new(true, false, name, elapsed_time, pseudo_element)
+                .bind(scope)
+                .map_err(|error| {
+                    format!("failed to build AnimationEventInit dictionary: {error}")
+                })?
         }
         ValueEventMembers::Transition { name, elapsed_time } => {
             let name =
                 v8_string(scope, name).ok_or_else(|| "failed to allocate string".to_owned())?;
-            HostTransitionEventInitDeclaration::new(
-                bubbles,
-                cancelable,
-                name,
-                elapsed_time,
-                pseudo_element,
-            )
-            .bind(scope)
-            .map_err(|error| format!("failed to build TransitionEventInit dictionary: {error}"))?
+            HostTransitionEventInitDeclaration::new(true, false, name, elapsed_time, pseudo_element)
+                .bind(scope)
+                .map_err(|error| {
+                    format!("failed to build TransitionEventInit dictionary: {error}")
+                })?
         }
     };
     let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
