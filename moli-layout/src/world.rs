@@ -1060,8 +1060,14 @@ where
         retain_published_paint: bool,
         indexed: bool,
     ) -> bool {
-        let mut paint_inputs_survive = self.collapsed_table_borders.is_empty();
-        self.collapsed_table_borders = HashMap::new();
+        // A winning collapsed edge supplies both numeric half-widths and
+        // painted segments. It belongs to the accepted table layout, even
+        // when there is no screen paint consumer.
+        let mut paint_inputs_survive = true;
+        if self.layout_results.is_none() {
+            paint_inputs_survive = self.collapsed_table_borders.is_empty();
+            self.collapsed_table_borders = HashMap::new();
+        }
         if let Some(numeric) = &mut self.inline_numeric_reuse {
             numeric.retain_owners(|id| {
                 self.boxes[id]

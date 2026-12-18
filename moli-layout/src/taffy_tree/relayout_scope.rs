@@ -418,9 +418,8 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         {
             return Err(RelayoutRejection::ExternalInputsChanged);
         }
-        // A geometry-only publication can release the winning border edges
-        // while keeping the half-widths used by layout. A scoped solve cannot
-        // rebuild that paint input from those widths.
+        // A scoped solve cannot reconstruct the winning edges from the
+        // effective half-widths. An incomplete table needs a document pass.
         if tree.table_roots.iter().any(|id| {
             world.boxes[*id].collapsed_table_border_part
                 && !world.collapsed_table_borders.contains_key(id)

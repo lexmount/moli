@@ -624,9 +624,46 @@ async fn realtime_hover_controls_first_capture_after_a_geometry_only_table_layou
                 </style><table><tr><td>Keep border</td></tr></table>
                 <section id=panel><div style="height:5px"></div></section>"#,
             );
-            assert_eq!(vm.eval("panel.offsetHeight").unwrap(), "40");
-            vm.eval("panel.append(document.createElement('div'))")
-                .unwrap();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let document = host.borrow().document_handle();
+            let viewport = host.borrow().layout_viewport_for_document(document);
+            assert_eq!(
+                vm.eval("panel.getBoundingClientRect().height").unwrap(),
+                "40"
+            );
+            let before = host.borrow().fragment_updates_for_test();
+            for edit in [
+                "panel.append(document.createElement('div'))",
+                "panel.lastChild.remove()",
+                "panel.append(document.createElement('div'))",
+                "panel.lastChild.remove()",
+            ] {
+                assert_eq!(
+                    vm.eval(&format!(
+                        "{edit}; panel.offsetHeight; panel.getBoundingClientRect().height"
+                    ))
+                    .unwrap(),
+                    "40",
+                );
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 1, "{metrics:?}");
+                assert!(!vm.has_screencast_paint_for_test());
+                let snapshot = vm
+                    .paint_current_screen_layout(
+                        None,
+                        viewport,
+                        PaintCaptureRequest::viewport(),
+                        LayoutFlushReason::Screenshot,
+                    )
+                    .unwrap()
+                    .expect("accepted table edges available for a one-shot capture");
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+            assert!(host.borrow().fragment_updates_for_test() > before);
+            vm.eval(
+                "document.querySelector('td').style.border = '8px solid blue'; panel.offsetHeight",
+            )
+            .unwrap();
             let session = RendererScreencastPaintSession::default();
             let snapshot = paint(&mut vm, &session);
             check_fresh_paint(&vm, &snapshot, "first capture");

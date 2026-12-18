@@ -69,7 +69,7 @@ pub(crate) struct CollapsedTableBorderSegment {
     pub(crate) horizontal: bool,
 }
 
-/// Pass-owned conflict grid for one `border-collapse: collapse` table.
+/// Conflict grid and accepted edge geometry for one collapsed table.
 #[derive(Clone, Debug)]
 pub(crate) struct CollapsedTableBorders {
     row_count: usize,
