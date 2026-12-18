@@ -234,7 +234,10 @@ pub(in crate::native_bridge) fn label_control_handle(
         return None;
     }
 
-    if let Some(for_id) = label.attribute("for").filter(|value| !value.is_empty()) {
+    if let Some(for_id) = label.attribute_ns("", "for") {
+        if for_id.is_empty() {
+            return None;
+        }
         let candidate = element_by_id_in_label_tree_scope(runtime, label_handle, for_id)?;
         let candidate = runtime
             .dom_host()
@@ -262,7 +265,10 @@ fn label_reflected_control_handle(
         return None;
     }
 
-    if let Some(for_id) = label.attribute("for").filter(|value| !value.is_empty()) {
+    if let Some(for_id) = label.attribute_ns("", "for") {
+        if for_id.is_empty() {
+            return None;
+        }
         let candidate = element_by_id_in_label_tree_scope(runtime, label_handle, for_id)?;
         let resolved = runtime
             .dom_host()

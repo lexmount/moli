@@ -59,6 +59,42 @@ fn form_submission_target_reflection() {
 }
 
 #[test]
+fn label_control_and_click_follow_only_the_html_for_attribute() {
+    let mut vm = new_storage_html_test_vm(
+        "https://label-control-and-click-follow-only-the-html-for-attribute.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const label = document.createElement("label");
+          const nested = document.createElement("input");
+          const other = document.createElement("input");
+          nested.type = other.type = "checkbox";
+          other.id = "explicit";
+          label.append(nested);
+          document.body.append(label, other);
+          label.setAttributeNS("urn:other", "for", other.id);
+          label.click();
+          if (label.control !== nested || nested.labels[0] !== label ||
+              other.labels.length !== 0 || !nested.checked || other.checked) return false;
+          label.setAttributeNS(null, "for", "");
+          label.click();
+          if (label.control !== null || nested.labels.length || other.labels.length ||
+              !nested.checked || other.checked) return false;
+          label.setAttributeNS(null, "for", other.id);
+          label.click();
+          if (label.control !== other || other.labels[0] !== label || !other.checked) return false;
+          label.removeAttributeNS(null, "for");
+          return label.control === nested && nested.labels[0] === label && !other.labels.length;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn labels_follow_connected_controls_owner_document_across_child_frames() {
     for depth in [1, 2] {
         let mut vm = new_parsed_test_vm(
