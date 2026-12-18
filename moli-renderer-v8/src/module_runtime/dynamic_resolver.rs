@@ -32,6 +32,7 @@ pub(crate) struct PendingDynamicModuleImport {
     referrer_url: Option<Url>,
     resource_timing_initiator: Option<String>,
     resolved_url: Option<Url>,
+    pub(super) blob_resource: Option<crate::network_host::CapturedBlobResource>,
     attributes: ModuleAttributesKey,
     phase: ModuleImportPhase,
     fetch_metadata: super::ModuleFetchMetadata,
@@ -198,6 +199,7 @@ impl PendingDynamicModuleImport {
             referrer_url: None,
             resource_timing_initiator: None,
             resolved_url: None,
+            blob_resource: None,
             attributes,
             phase,
             fetch_metadata: super::ModuleFetchMetadata::default(),
@@ -248,6 +250,16 @@ impl PendingDynamicModuleImport {
     pub(crate) fn with_resolved_url(mut self, resolved_url: Url) -> Self {
         self.resolved_url = Some(resolved_url);
         self
+    }
+
+    pub(crate) fn capture_blob_resource(
+        &mut self,
+        environment: impl FnOnce() -> Option<crate::network_host::BlobUrlFetchEnvironment>,
+    ) {
+        self.blob_resource = self
+            .resolved_url()
+            .and_then(crate::network_host::CapturedBlobResource::capture)
+            .map(|resource| resource.for_fetch_environment(environment().as_ref()));
     }
 
     pub(crate) fn context(&self) -> &v8::Global<v8::Context> {

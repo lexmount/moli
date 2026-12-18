@@ -56,11 +56,11 @@ impl WorkerModuleMap {
                 self.next_fetch_id = fetch_id
                     .checked_add(1)
                     .expect("worker module fetch id space exhausted");
-                let source_location = options
-                    .root_source_location
+                let root_metadata = options
+                    .root_metadata
                     .as_ref()
                     .filter(|(root, _)| root == &key)
-                    .map(|(_, location)| location.clone());
+                    .map(|(_, metadata)| metadata.clone());
                 let mut request = WorkerModuleGraphFetchRequest::new(
                     fetch_id,
                     key,
@@ -75,9 +75,7 @@ impl WorkerModuleMap {
                     options.browser_request_metadata,
                 );
                 request.worklet = options.worklet.clone();
-                if let Some(location) = source_location {
-                    request = request.with_source_location(location);
-                }
+                request.root_metadata = root_metadata;
                 entry.insert(WorkerModuleMapEntry::Fetching {
                     request: Box::new(request.clone()),
                     clients: vec![client],
@@ -164,7 +162,7 @@ mod tests {
         let key = WorkerModuleKey::javascript_or_wasm(url.clone());
         let options = WorkerModuleGraphFetchOptions {
             worklet: None,
-            root_source_location: None,
+            root_metadata: None,
             referrer_url: url.clone(),
             initiator_url: url,
             csp_source: WorkerModuleGraphFetchCspSource::DynamicImportGraph,
