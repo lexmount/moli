@@ -849,6 +849,58 @@ where
     S: LayoutSource,
     R: LayoutStyleResolver<S::NodeId>,
 {
+    pub(super) fn retained_generated_run(
+        &self,
+        world: &LayoutWorld<S::NodeId>,
+        owner: S::NodeId,
+        pseudo: LayoutPseudo,
+        style: &ResolvedLayoutStyle,
+        text: &str,
+    ) -> Option<(LayoutBoxId, Option<LayoutBoxId>)> {
+        let retained = self.retained.as_ref()?;
+        let parent = world.source_box(owner)?;
+        if !retained.rebuilt_in_place.contains(&parent) {
+            return None;
+        }
+        let siblings = &world.boxes[parent].children;
+        let &id = match pseudo {
+            LayoutPseudo::Before => siblings.first()?,
+            LayoutPseudo::After => siblings.last()?,
+            _ => return None,
+        };
+        let run = &world.boxes[id];
+        if run.owner != Some(owner)
+            || run.pseudo != Some(pseudo)
+            || run.structural_parent != Some(parent)
+            || run.style.display() != style.display()
+            || run.style.generated_text() != Some(text)
+            || !run.style.same_inline_preparation(style)
+        {
+            return None;
+        }
+        // Empty positioned decorations have no text leaf after whitespace
+        // normalization. Do not retain arbitrary anonymous wrappers.
+        match run.children.as_slice() {
+            [] if text.is_empty()
+                && style.display() == LayoutDisplay::Block
+                && style.is_absolute_positioned()
+                && run.style.is_absolute_positioned() =>
+            {
+                Some((id, None))
+            }
+            &[child] if style.display() == LayoutDisplay::Inline && !text.trim().is_empty() => {
+                let leaf = &world.boxes[child];
+                (leaf.owner == Some(owner)
+                    && leaf.pseudo == Some(pseudo)
+                    && leaf.structural_parent == Some(id)
+                    && leaf.kind == LayoutBoxKind::Text
+                    && leaf.text() == Some(text))
+                .then_some((id, Some(child)))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn refresh_container(
         &mut self,
         world: &mut LayoutWorld<S::NodeId>,

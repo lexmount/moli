@@ -922,7 +922,7 @@ where
             }
             _ => {}
         }
-        let id = self.allocate_pseudo_box(world, owner, LayoutPseudo::DetailsContent, &style);
+        let id = world.allocate(self.pseudo_box(owner, LayoutPseudo::DetailsContent, &style));
         let mut contents = ChildBoxes::default();
         for child in nodes {
             self.build_source_node(world, child, ChildStream::principal(id), &mut contents)?;
@@ -996,11 +996,34 @@ where
         style: ResolvedLayoutStyle,
     ) -> Result<Vec<LayoutBoxId>, LayoutError> {
         let generated_text = style.generated_text();
+        // A pseudo can precede its surviving parent or sibling in dense
+        // storage. Its formatting identity also survives changes to the
+        // parent's insets that require rebuilding numeric connections.
+        if let Some(text) = generated_text
+            && let Some((id, child)) =
+                self.retained_generated_run(world, owner, pseudo, &style, text)
+        {
+            world.replace_retained_box(id, self.pseudo_box(owner, pseudo, &style));
+            if let Some(child) = child {
+                world.replace_retained_box(
+                    child,
+                    self.generated_text_box(owner, pseudo, &style, text),
+                );
+            }
+            let rebuilt = &mut self
+                .retained
+                .as_mut()
+                .expect("retained pseudo")
+                .rebuilt_in_place;
+            rebuilt.insert(id);
+            rebuilt.extend(child);
+            return Ok(vec![id]);
+        }
         if generated_text.is_some() || style.display() != LayoutDisplay::Contents {
             world.numeric_tree = None;
         }
         let generated_child = generated_text
-            .map(|text| self.allocate_generated_text(world, owner, pseudo, &style, text));
+            .map(|text| world.allocate(self.generated_text_box(owner, pseudo, &style, text)));
 
         // `display: contents` suppresses the pseudo's own principal box, but
         // its generated content still participates directly in the parent's
@@ -1020,18 +1043,17 @@ where
             return Ok(vec![child]);
         }
 
-        let id = self.allocate_pseudo_box(world, owner, pseudo, &style);
+        let id = world.allocate(self.pseudo_box(owner, pseudo, &style));
         let children = generated_child.into_iter().collect();
         self.attach_children(world, id, owner, &style, children, false)
     }
 
-    fn allocate_pseudo_box(
+    fn pseudo_box(
         &mut self,
-        world: &mut LayoutWorld<S::NodeId>,
         owner: S::NodeId,
         pseudo: LayoutPseudo,
         style: &ResolvedLayoutStyle,
-    ) -> LayoutBoxId {
+    ) -> crate::LayoutBox<S::NodeId> {
         let kind = match pseudo {
             LayoutPseudo::Marker => LayoutBoxKind::PseudoMarker,
             LayoutPseudo::Before => LayoutBoxKind::PseudoBefore,
@@ -1057,18 +1079,17 @@ where
                 LayoutCapabilityDiagnostic::GeneratedContentUnsupported,
             );
         }
-        world.allocate(layout_box)
+        layout_box
     }
 
-    fn allocate_generated_text(
+    fn generated_text_box(
         &self,
-        world: &mut LayoutWorld<S::NodeId>,
         owner: S::NodeId,
         pseudo: LayoutPseudo,
         pseudo_style: &ResolvedLayoutStyle,
         text: &str,
-    ) -> LayoutBoxId {
-        world.allocate(LayoutWorld::new_box(
+    ) -> crate::LayoutBox<S::NodeId> {
+        LayoutWorld::new_box(
             None,
             Some(owner),
             Some(pseudo),
@@ -1079,7 +1100,7 @@ where
             LayoutBoxKind::Text,
             ResolvedLayoutStyle::text_leaf_from(pseudo_style),
             Some(Arc::from(text)),
-        ))
+        )
     }
 
     fn attach_children(

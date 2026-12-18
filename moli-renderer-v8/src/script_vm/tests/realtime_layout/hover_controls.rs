@@ -308,3 +308,43 @@ async fn realtime_hover_controls_reuse_settled_popover_styles_after_scrolling() 
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_reposition_generated_content_without_rebuilding_the_document() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for after in [
+                r#"content:"?""#,
+                r#"content:"";position:absolute;top:-3px;left:8px;width:6px;height:6px;background:black"#,
+            ] {
+                let html = r#"<!doctype html><style>
+                    body { margin:0 }
+                    nav { display:flex }
+                    a { display:inline-flex; height:30px }
+                    #tip { position:absolute; margin:0; left:10px; top:44px;
+                        width:144px; height:24px; padding:0; border:0; background:orange; z-index:5 }
+                    #tip::before { content:"!" }
+                    #tip::after { AFTER }
+                    #tip.styled::before { color:purple; font-weight:bold }
+                    #tip.changed::before { content:"more"; color:blue }
+                    </style><nav><div><a><span>Action</span></a><span id=tip popover=manual>Help</span></div></nav>
+                    <p>Unchanged sibling</p>"#.replace("AFTER", after);
+                let mut vm = realtime_vm(&html);
+                let session = RendererScreencastPaintSession::default();
+                paint(&mut vm, &session);
+                vm.eval("tip.showPopover(); tip.getBoundingClientRect().height").unwrap();
+                for y in [88, 44, 128] {
+                    let script = format!("tip.style.top='{y}px'; [tip.getBoundingClientRect().top, document.elementFromPoint(16,{y}+3).id].join(',')");
+                    assert_eq!(vm.eval(&script).unwrap(), format!("{y},tip"));
+                    assert!(vm.layout_pass_observability_for_test().3.unwrap().reused_overflow_projection);
+                    let snapshot = paint(&mut vm, &session);
+                    check_fresh_paint(&vm, &snapshot, "move with generated content");
+                }
+                for edit in ["tip.className='styled'", "tip.className='changed'", "tip.className=''", "tip.hidePopover()"] {
+                    vm.eval(edit).unwrap();
+                    let snapshot = paint(&mut vm, &session);
+                    check_fresh_paint(&vm, &snapshot, edit);
+                }
+            }
+        }).await;
+}
