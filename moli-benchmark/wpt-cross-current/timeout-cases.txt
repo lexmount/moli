@@ -76,11 +76,6 @@ html/browsers/windows/auxiliary-browsing-contexts/opener-setter.html
 html/cross-origin-opener-policy/coop-same-origin-allow-popups-document-write.html
 html/editing/the-hidden-attribute/beforematch-element-removal-002.html
 html/interaction/focus/the-autofocus-attribute/document-with-fragment-valid.html
-html/semantics/embedded-content/the-iframe-element/change_parentage.html
-html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_01.html
-html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_02.html
-html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_03.html
-html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_04.html
 html/semantics/embedded-content/the-img-element/below-viewport-image-loading-lazy-load-event.html
 html/semantics/embedded-content/the-img-element/decode/image-decode-iframe.html
 html/semantics/embedded-content/the-img-element/environment-changes/viewport-change.html
