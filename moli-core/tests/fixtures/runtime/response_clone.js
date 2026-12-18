@@ -61,6 +61,64 @@ async function runResponseCloneProbe(scenario) {
     const byob = byteClone.body.getReader({mode: 'byob'});
     check(sameBytes((await byob.read(new Uint8Array(2))).value, [65, 66]), 'byte clone retains BYOB');
     check(await byteResponse.text() === 'AB', 'byte original remains independent');
+    const NativeResponse = Response;
+    const NativeHeaders = Headers;
+    const statusFields = ['status', 'statusText', 'type', 'url', 'ok', 'redirected'];
+    const responses = [
+      ['buffered', new NativeResponse('bytes', {status: 201, statusText: 'Created', headers: {'X-Value': 'original'}}), 'bytes'],
+      ['stream', new NativeResponse(makeStream('stream'), {headers: {'X-Value': 'original'}}), 'stream'],
+      ['null', new NativeResponse(null), ''],
+    ];
+    for (const [name, nativeResponse, expectedText] of responses) {
+      const originalHeaders = nativeResponse.headers;
+      const originalBody = nativeResponse.body;
+      const originalMetadata = statusFields.map(key => nativeResponse[key]);
+      const descriptors = ['Response', 'Headers'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+      let nativeClone;
+      try {
+        for (const [key] of descriptors) {
+          Object.defineProperty(globalThis, key, {
+            configurable: true,
+            get() { throw new Error('Public ' + key + ' constructor read'); },
+          });
+        }
+        nativeClone = nativeResponse.clone();
+      } finally {
+        for (const [key, descriptor] of descriptors) Object.defineProperty(globalThis, key, descriptor);
+      }
+      check(Object.getPrototypeOf(nativeClone) === NativeResponse.prototype, name + ': intrinsic Response prototype');
+      check(Object.getPrototypeOf(nativeClone.headers) === NativeHeaders.prototype, name + ': intrinsic Headers prototype');
+      check(statusFields.every((key, index) => nativeClone[key] === originalMetadata[index]), name + ': response metadata');
+      check(nativeClone.headers !== originalHeaders && JSON.stringify([...nativeClone.headers]) === JSON.stringify([...originalHeaders]), name + ': independent headers');
+      nativeClone.headers.set('X-Value', 'changed');
+      check(originalHeaders.get('X-Value') !== 'changed', name + ': header mutation isolation');
+      check((originalBody === null) === (nativeClone.body === null), name + ': body presence');
+      check(await nativeResponse.text() === expectedText && await nativeClone.text() === expectedText, name + ': body bytes');
+      check(nativeResponse.bodyUsed === (originalBody !== null) && nativeClone.bodyUsed === (originalBody !== null), name + ': consumption state');
+    }
+    class DerivedResponse extends NativeResponse {}
+    check(Object.getPrototypeOf(new DerivedResponse('subclass').clone()) === NativeResponse.prototype, 'cloned subclass uses Response prototype');
+    if (typeof document === 'object') {
+      const iframe = document.createElement('iframe');
+      const loaded = new Promise(resolve => { iframe.onload = resolve; });
+      iframe.srcdoc = '<p>Response clone</p>';
+      document.body.appendChild(iframe);
+      await loaded;
+      try {
+        const foreign = iframe.contentWindow;
+        const stream = new foreign.ReadableStream({
+          start(controller) { controller.enqueue(new foreign.Uint8Array([65, 66])); controller.close(); },
+        });
+        const response = new foreign.Response(stream);
+        const clone = NativeResponse.prototype.clone.call(response);
+        check(Object.getPrototypeOf(clone) === foreign.Response.prototype, 'borrowed clone uses response realm');
+        check(clone.headers instanceof foreign.Headers, 'borrowed clone headers use response realm');
+        check(clone.body instanceof foreign.ReadableStream, 'borrowed clone body uses response realm');
+        check(await clone.text() === 'AB' && await response.text() === 'AB', 'borrowed clone preserves bytes');
+      } finally {
+        iframe.remove();
+      }
+    }
   } else if (scenario === 'lifecycle') {
     const original = new Response(makeStream('{"value":"AB"}'));
     const clone = original.clone();
