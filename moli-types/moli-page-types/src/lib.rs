@@ -27,6 +27,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
     sync::Arc,
+    time::Instant,
 };
 
 use moli_disk_pool::DiskPool;
@@ -1172,8 +1173,11 @@ impl SubresourceRequestData {
     }
 }
 
+// Sample each staged event at the producer. Renderer publication and CDP
+// replay can batch an entire load long after the transport has finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubresourceRequestSnapshot {
+    observed_at: Instant,
     redirect: Option<Box<NavigationRedirect>>,
     handle: SubresourceNetworkRequestHandle,
     frame_id: Option<String>,
@@ -1186,6 +1190,7 @@ pub struct SubresourceRequestSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubresourceResponseStarted {
+    observed_at: Instant,
     handle: SubresourceNetworkRequestHandle,
     redirect_chain: Vec<NavigationRedirect>,
     final_url: Url,
@@ -1200,6 +1205,7 @@ pub struct SubresourceResponseStarted {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubresourceDataReceived {
+    observed_at: Instant,
     handle: SubresourceNetworkRequestHandle,
     data_length: usize,
     encoded_data_length: usize,
@@ -1207,6 +1213,7 @@ pub struct SubresourceDataReceived {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubresourceEventSourceMessageReceived {
+    observed_at: Instant,
     handle: SubresourceNetworkRequestHandle,
     event_name: String,
     event_id: String,
@@ -1215,6 +1222,7 @@ pub struct SubresourceEventSourceMessageReceived {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubresourceBodyFinished {
+    observed_at: Instant,
     handle: SubresourceNetworkRequestHandle,
     result: SubresourceBodyFinishedResult,
     data_was_streamed: bool,
@@ -1265,6 +1273,7 @@ impl SubresourceRequestSnapshot {
         request_cookie_report: Option<StoredCookieQueryReport>,
     ) -> Self {
         Self {
+            observed_at: Instant::now(),
             redirect: None,
             handle,
             frame_id,
@@ -1360,6 +1369,9 @@ impl SubresourceRequestSnapshot {
     pub fn request_cookie_report(&self) -> Option<&StoredCookieQueryReport> {
         self.request.cookie_report.as_ref()
     }
+    pub fn observed_at(&self) -> Instant {
+        self.observed_at
+    }
 }
 
 impl SubresourceResponseStarted {
@@ -1372,6 +1384,7 @@ impl SubresourceResponseStarted {
         cookie_set_reports: Vec<StoredCookieSetReport>,
     ) -> Self {
         Self {
+            observed_at: Instant::now(),
             handle,
             redirect_chain,
             final_url,
@@ -1453,6 +1466,9 @@ impl SubresourceResponseStarted {
     pub fn network_metadata(&self) -> &NetworkResponseMetadata {
         &self.network_metadata
     }
+    pub fn observed_at(&self) -> Instant {
+        self.observed_at
+    }
 }
 
 impl SubresourceDataReceived {
@@ -1462,6 +1478,7 @@ impl SubresourceDataReceived {
         encoded_data_length: usize,
     ) -> Self {
         Self {
+            observed_at: Instant::now(),
             handle,
             data_length,
             encoded_data_length,
@@ -1479,6 +1496,9 @@ impl SubresourceDataReceived {
     pub fn encoded_data_length(&self) -> usize {
         self.encoded_data_length
     }
+    pub fn observed_at(&self) -> Instant {
+        self.observed_at
+    }
 }
 
 impl SubresourceEventSourceMessageReceived {
@@ -1489,6 +1509,7 @@ impl SubresourceEventSourceMessageReceived {
         data: String,
     ) -> Self {
         Self {
+            observed_at: Instant::now(),
             handle,
             event_name,
             event_id,
@@ -1511,11 +1532,15 @@ impl SubresourceEventSourceMessageReceived {
     pub fn data(&self) -> &str {
         &self.data
     }
+    pub fn observed_at(&self) -> Instant {
+        self.observed_at
+    }
 }
 
 impl SubresourceBodyFinished {
     pub fn ready(handle: SubresourceNetworkRequestHandle, body: SubresourceResponseBody) -> Self {
         Self {
+            observed_at: Instant::now(),
             handle,
             result: SubresourceBodyFinishedResult::Ready(body),
             data_was_streamed: false,
@@ -1527,6 +1552,7 @@ impl SubresourceBodyFinished {
         body: SubresourceResponseBody,
     ) -> Self {
         Self {
+            observed_at: Instant::now(),
             handle,
             result: SubresourceBodyFinishedResult::Ready(body),
             data_was_streamed: true,
@@ -1535,6 +1561,7 @@ impl SubresourceBodyFinished {
 
     pub fn failed(handle: SubresourceNetworkRequestHandle, error_text: String) -> Self {
         Self {
+            observed_at: Instant::now(),
             handle,
             result: SubresourceBodyFinishedResult::Failed(error_text),
             data_was_streamed: false,
@@ -1547,6 +1574,7 @@ impl SubresourceBodyFinished {
         partial_body: SubresourceResponseBody,
     ) -> Self {
         Self {
+            observed_at: Instant::now(),
             handle,
             result: SubresourceBodyFinishedResult::FailedWithPartialBody {
                 error_text,
@@ -1566,6 +1594,9 @@ impl SubresourceBodyFinished {
 
     pub fn data_was_streamed(&self) -> bool {
         self.data_was_streamed
+    }
+    pub fn observed_at(&self) -> Instant {
+        self.observed_at
     }
 }
 
@@ -2507,12 +2538,22 @@ impl PendingSubresourceFetchInfo {
         initiator_type: SubresourceRequestInitiatorType,
         keepalive: bool,
     ) -> Option<SubresourceRequestSnapshot> {
+        self.request_snapshot_at(initiator_type, keepalive, Instant::now())
+    }
+
+    pub fn request_snapshot_at(
+        &self,
+        initiator_type: SubresourceRequestInitiatorType,
+        keepalive: bool,
+        observed_at: Instant,
+    ) -> Option<SubresourceRequestSnapshot> {
         let handle = self.network_request_handle?;
         let mut request = self.request_data();
         if request.body_bytes.is_none() {
             request.body_bytes = request_body_text_bytes(&request.body);
         }
         Some(SubresourceRequestSnapshot {
+            observed_at,
             redirect: None,
             handle,
             frame_id: self.frame_id.clone(),

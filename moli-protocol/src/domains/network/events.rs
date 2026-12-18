@@ -1446,7 +1446,7 @@ fn apply_connection_metadata(
     }
 }
 
-pub(super) fn request_time_seconds(start: std::time::Instant) -> f64 {
+pub(super) fn event_time_seconds(start: std::time::Instant) -> f64 {
     moli_time::monotonic_epoch_millis_at(start) / 1000.0
 }
 
@@ -1458,7 +1458,7 @@ fn resource_timing(timing: &moli_fetch::NetworkResponseTiming, reused: bool) -> 
     let connect = !reused && timing.connect_end_us != 0;
     let tls = connect && timing.tls_end_us != 0;
     json!({
-        "requestTime": request_time_seconds(timing.request_start),
+        "requestTime": event_time_seconds(timing.request_start),
         "proxyStart": -1,
         "proxyEnd": -1,
         "dnsStart": if dns { 0.0 } else { -1.0 },
