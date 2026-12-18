@@ -1,5 +1,6 @@
 use super::block_selection::ordered_selection;
 use super::deletion::prune_empty_editor;
+use super::horizontal_rule::requires_phrasing_content;
 use super::indentation::allows_list_item;
 use super::inline_style::EditingInlineStyleOverrides;
 use super::line_break::{
@@ -25,7 +26,7 @@ use crate::util::node_wrapper_from_handle;
 enum ParagraphContainer {
     Block(DomHandle),
     InlineRun(DomHandle),
-    LineBreak,
+    LineBreak { force_element: bool },
 }
 
 struct ParagraphInsertion<'s> {
@@ -143,7 +144,7 @@ pub(crate) fn replace_editable_selection_paragraph(
             }
             (block, point)
         }
-        ParagraphContainer::LineBreak => {
+        ParagraphContainer::LineBreak { force_element } => {
             return insert_line_break_at_range(
                 scope,
                 runtime_ptr,
@@ -151,7 +152,7 @@ pub(crate) fn replace_editable_selection_paragraph(
                 host,
                 insertion.edit,
                 &is_editable,
-                true,
+                force_element,
             );
         }
     };
@@ -229,7 +230,8 @@ fn paragraph_container(
     let dom = runtime.dom_host();
     let mut candidate = None;
     for handle in std::iter::successors(Some(node), |&handle| dom.parent_node(handle)) {
-        let Some(element) = dom.node(handle)?.as_element() else {
+        let node = dom.node(handle)?;
+        let Some(element) = node.as_element() else {
             continue;
         };
         let style = ComputedStyleRead::new(runtime, handle).rendered_style_facts()?;
@@ -237,29 +239,23 @@ fn paragraph_container(
             return None;
         }
         if requires_text_break(element) {
-            return Some(ParagraphContainer::LineBreak);
+            return Some(ParagraphContainer::LineBreak {
+                force_element: false,
+            });
         }
         let html = element.namespace() == XHTML_NS;
         let tag = element.local_name();
         if handle == host {
             return candidate.or_else(|| {
+                // An unsplittable host needs a line break even when styled as
+                // a block. The insertion point decides whether LF is visible.
                 if is_inline_container(style.display)
-                    || html
-                        && matches!(
-                            tag,
-                            "p" | "pre"
-                                | "dt"
-                                | "address"
-                                | "listing"
-                                | "h1"
-                                | "h2"
-                                | "h3"
-                                | "h4"
-                                | "h5"
-                                | "h6"
-                        )
+                    || requires_phrasing_content(node)
+                    || html && matches!(tag, "dt" | "address")
                 {
-                    Some(ParagraphContainer::LineBreak)
+                    Some(ParagraphContainer::LineBreak {
+                        force_element: false,
+                    })
                 } else if allows_inline_editing_content(element) {
                     Some(ParagraphContainer::InlineRun(host))
                 } else {
@@ -282,7 +278,9 @@ fn paragraph_container(
         }
         if candidate.is_none() && !is_inline_container(style.display) {
             if html && matches!(tag, "address" | "listing" | "pre") {
-                return Some(ParagraphContainer::LineBreak);
+                return Some(ParagraphContainer::LineBreak {
+                    force_element: true,
+                });
             }
             // A quote can contain several paragraphs. Wrap its inline run
             // in the document separator, but let an enclosing list item
