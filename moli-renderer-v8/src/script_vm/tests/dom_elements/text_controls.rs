@@ -262,6 +262,35 @@ fn live_character_data_accessors_parse_webidl_values() {
     );
 }
 #[test]
+fn text_control_reflection_ignores_foreign_attribute_values() {
+    let mut vm = new_storage_html_test_vm(
+        "https://text-control-reflection-ignores-foreign-attribute-values.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const [tag, fields] of [
+            ['input', ['alt', 'accept', 'min', 'max', 'step', 'pattern', 'width', 'height', 'dirName', 'placeholder']],
+            ['textarea', ['wrap', 'dirName', 'placeholder']]
+          ]) {
+            const el = document.createElement(tag);
+            for (const field of fields) {
+              const attr = field.toLowerCase();
+              const initial = el[field];
+              el.setAttributeNS('urn:other', attr, '17');
+              if (el[field] !== initial) return false;
+              el[field] = '22';
+              if (String(el[field]) !== '22' || el.getAttributeNS(null, attr) !== '22') return false;
+              el.removeAttributeNS(null, attr);
+              if (el[field] !== initial || el.getAttributeNS('urn:other', attr) !== '17') return false;
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn text_control_selection_methods_parse_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://forms-selection-webidl.test/");
 

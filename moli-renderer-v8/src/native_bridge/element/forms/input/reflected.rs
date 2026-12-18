@@ -28,7 +28,10 @@ fn input_string_attribute_getter<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, attribute).unwrap_or_default();
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, attribute)
+        .unwrap_or_default();
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
@@ -419,7 +422,9 @@ fn input_unsigned_long_attribute_getter_from_object<'s>(
         rv.set_uint32(0);
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, attribute)
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, attribute)
         .map(|value| parse_non_negative_dimension(Some(value)))
         .filter(|value| *value <= i32::MAX as u32)
         .unwrap_or(0);
