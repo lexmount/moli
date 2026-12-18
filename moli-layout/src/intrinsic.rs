@@ -38,7 +38,7 @@ where
         let style = &layout_box.style;
         let computed = style
             .stylo_computed_values()
-            .expect("size query containers have computed style");
+            .expect("size-contained boxes have computed style");
         let fallback = Size {
             width: computed.clone_contain_intrinsic_width(),
             height: computed.clone_contain_intrinsic_height(),

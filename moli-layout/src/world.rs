@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use style::Atom;
+use style::{Atom, values::computed::Contain};
 use taffy::{Cache, DetailedLayoutInfo, Layout, Point, Size, Style};
 
 use crate::{
@@ -435,12 +435,21 @@ impl<N> LayoutBox<N> {
     }
 
     pub(crate) fn size_query_axes(&self) -> Option<Size<bool>> {
+        // Explicit containment does not make a box a query container.
+        self.size_axes(Contain::NONE)
+    }
+
+    pub(crate) fn size_containment_axes(&self) -> Option<Size<bool>> {
+        self.size_axes(self.style.stylo_computed_values()?.clone_contain())
+    }
+
+    fn size_axes(&self, contain: Contain) -> Option<Size<bool>> {
         use style::values::specified::box_::ContainerType;
 
         let computed = self.style.stylo_computed_values()?;
         let container_type = computed.clone_container_type();
         if self.source.is_none()
-            || !container_type.is_size_container_type()
+            || !(container_type.is_size_container_type() || contain.contains(Contain::INLINE_SIZE))
             || self.inline_flattened
             || self.kind.is_internal_table_box()
             || matches!(
@@ -450,7 +459,8 @@ impl<N> LayoutBox<N> {
         {
             return None;
         }
-        let both_axes = container_type.contains(ContainerType::SIZE);
+        let both_axes =
+            container_type.contains(ContainerType::SIZE) || contain.contains(Contain::SIZE);
         let horizontal = computed.writing_mode.is_horizontal();
         Some(Size {
             width: both_axes || horizontal,
