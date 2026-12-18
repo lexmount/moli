@@ -28,7 +28,7 @@ impl DomHost {
         {
             return None;
         }
-        let list_id = input.attribute("list").filter(|id| !id.is_empty())?;
+        let list_id = input.attribute_ns("", "list").filter(|id| !id.is_empty())?;
         let tree_root = self.root_node_handle(handle)?;
         let candidate = self.element_handle_by_id_in_subtree(tree_root, list_id)?;
         let resolved = self.resolve_reference_target_chain(candidate)?;

@@ -393,6 +393,40 @@ fn text_control_selection_accessors_use_owner_prototypes() {
 }
 
 #[test]
+fn input_list_uses_the_html_attribute_within_its_own_tree_scope() {
+    let mut vm = new_storage_html_test_vm(
+        "https://input-list-uses-the-html-attribute-within-its-own-tree-scope.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const host = document.createElement("div");
+          document.body.append(host);
+          const outer = document.createElement("datalist");
+          outer.id = "choices";
+          document.body.append(outer);
+          const root = host.attachShadow({ mode: "open" });
+          root.innerHTML = '<input><datalist id="wrong"></datalist><datalist id="choices"></datalist>';
+          const field = root.firstChild;
+          field.setAttributeNS("urn:other", "list", "wrong");
+          if (field.list !== null) return false;
+          field.setAttributeNS(null, "list", "choices");
+          const choices = root.lastChild;
+          if (field.list !== choices) return false;
+          field.type = "password";
+          if (field.list !== null) return false;
+          field.type = "text";
+          choices.remove();
+          if (field.list !== null) return false;
+          root.append(choices);
+          if (field.list !== choices) return false;
+          field.removeAttributeNS(null, "list");
+          return field.list === null;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn text_control_value_setters_reset_selection_only_when_api_value_changes() {
     let mut vm = new_storage_test_vm("https://forms-selection-value-reset.test/");
 
