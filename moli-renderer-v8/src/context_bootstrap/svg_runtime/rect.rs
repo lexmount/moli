@@ -43,9 +43,13 @@ pub(super) fn install_bindings<'s>(
 
 pub(super) fn create_svg_rect<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(context) = super::callbacks::svg_factory_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     rv.set(new_svg_rect(scope, [0.0; 4]).into());
 }
 

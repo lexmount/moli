@@ -39,8 +39,8 @@ fn svg_root_factories_validate_native_receivers_in_main_and_child_realms() {
         }
       }
       const otherSvg = child.document.createElementNS(ns, 'svg');
-      check(SVGSVGElement.prototype.createSVGMatrix.call(otherSvg) instanceof SVGMatrix, 'cross-realm genuine root');
-      check(SVGSVGElement.prototype.createSVGTransform.call(otherSvg) instanceof SVGTransform, 'callee-realm transform');
+      check(SVGSVGElement.prototype.createSVGMatrix.call(otherSvg) instanceof child.SVGMatrix, 'cross-realm genuine root');
+      check(SVGSVGElement.prototype.createSVGTransform.call(otherSvg) instanceof child.SVGTransform, 'receiver-realm transform');
       return true;
     })()"#).unwrap(), "true");
 }
