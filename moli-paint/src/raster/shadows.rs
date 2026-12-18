@@ -594,7 +594,6 @@ impl ShadowCache {
     }
 }
 
-#[cfg(feature = "pdf")]
 pub(crate) fn box_shadow_bounds(shadow: &PaintBoxShadow, scale: f64) -> Rect {
     ShadowGeometry::new(shadow, scale).map_or(Rect::ZERO, |geometry| {
         geometry.to_device.transform_rect_bbox(geometry.bounds())
