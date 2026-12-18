@@ -38,7 +38,10 @@ fn button_string_attribute_getter<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, attribute).unwrap_or_default();
+    let value = unsafe { &*runtime_ptr }
+        .dom_host()
+        .get_attribute_ns(handle, None, attribute)
+        .unwrap_or_default();
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
