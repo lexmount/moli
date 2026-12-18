@@ -1729,7 +1729,6 @@ document-policy/reporting/sync-xhr-reporting.html
 document-policy/required-policy/required-document-policy-nested.html
 dom/events/EventTarget-dispatchEvent.html
 dom/events/scrolling/scrollend-with-snap-on-fractional-offset.html
-dom/lists/DOMTokenList-coverage-for-attributes.html
 dom/nodes/moveBefore/preserve-render-blocking-script.html
 dom/nodes/moveBefore/preserve-render-blocking-style.html
 dom/observable/tentative/idlharness.html
