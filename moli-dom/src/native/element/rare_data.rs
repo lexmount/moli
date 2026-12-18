@@ -25,6 +25,7 @@ struct ElementRareDataPayload {
     custom_element_state: Option<CustomElementState>,
     custom_element_is_name: Option<String>,
     parser_associated_form_owner: Option<NativeNodeId>,
+    keep_custom_element_registry_null: bool,
     template_contents: Option<NativeNodeId>,
 }
 
@@ -35,6 +36,7 @@ impl ElementRareDataPayload {
             && self.custom_element_state.is_none()
             && self.custom_element_is_name.is_none()
             && self.parser_associated_form_owner.is_none()
+            && !self.keep_custom_element_registry_null
             && self.template_contents.is_none()
     }
 }
@@ -61,6 +63,7 @@ impl ElementRareData {
                 custom_element_state,
                 custom_element_is_name: None,
                 parser_associated_form_owner: None,
+                keep_custom_element_registry_null: false,
                 template_contents: None,
             })),
         }
@@ -123,6 +126,21 @@ impl ElementRareData {
             .as_deref()
             .and_then(|payload| payload.custom_element_state)
             .unwrap_or(CustomElementState::Uncustomized)
+    }
+
+    pub(super) fn keeps_custom_element_registry_null(&self) -> bool {
+        self.payload
+            .as_deref()
+            .is_some_and(|payload| payload.keep_custom_element_registry_null)
+    }
+
+    pub(super) fn set_keep_custom_element_registry_null(&mut self, keep: bool) {
+        if keep {
+            self.payload_mut().keep_custom_element_registry_null = true;
+        } else if let Some(payload) = self.payload.as_deref_mut() {
+            payload.keep_custom_element_registry_null = false;
+            self.release_empty_payload();
+        }
     }
 
     pub(super) fn set_custom_element_state(&mut self, state: CustomElementState) -> bool {

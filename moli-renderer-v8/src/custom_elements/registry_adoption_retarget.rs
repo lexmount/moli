@@ -46,11 +46,18 @@ pub(crate) fn adoption_plan_before_adoption(
                 .dom_host()
                 .shadow_root_uses_null_custom_element_registry(handle)
                 .unwrap_or(false);
+        let keeps_registry_null = host
+            .dom_host()
+            .node(handle)
+            .and_then(Node::as_element)
+            .is_some_and(|element| element.keeps_custom_element_registry_null());
         let association = match current {
             CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::Scoped(_)) => {
                 current
             }
-            CustomElementRegistryAssociation::Null if preserves_null_shadow_registry => {
+            CustomElementRegistryAssociation::Null
+                if preserves_null_shadow_registry || keeps_registry_null =>
+            {
                 CustomElementRegistryAssociation::Null
             }
             _ if crosses_document => new_document_default,
