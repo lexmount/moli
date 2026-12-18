@@ -144,6 +144,10 @@ pub(in crate::native_bridge) fn datalist_options_getter_function<'s>(
         rv.set_null();
         return;
     };
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let collection = collections::build_live_collection_for_node(
         scope,
         runtime_ptr,
