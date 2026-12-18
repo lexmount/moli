@@ -47,8 +47,8 @@ async fn html_redirect_timing_belongs_to_the_final_transfer() -> Result<()> {
         }
         Ok(())
     });
-    let (_owner, cancel, pending) =
-        submit_html_request(&FetchConfig::default(), Request::get(&url)?);
+    let request = Request::get(&url)?.with_network_observation(crate::NetworkObservationMode::Full);
+    let (_owner, cancel, pending) = submit_html_request(&FetchConfig::default(), request);
     let deadline = Instant::now() + Duration::from_secs(5);
     while !cancel.response_timing().body_bytes_received() {
         anyhow::ensure!(Instant::now() < deadline, "redirect body was not observed");
@@ -66,6 +66,19 @@ async fn html_redirect_timing_belongs_to_the_final_transfer() -> Result<()> {
 
     let mut response = pending.into_response().await?;
     assert_eq!(response.final_url.path(), "/final");
+    let redirect = response.redirect_chain[0]
+        .network_metadata
+        .connection
+        .as_ref()
+        .unwrap();
+    let destination = response.network_metadata.connection.as_ref().unwrap();
+    assert_ne!(redirect.id, destination.id);
+    let hop = redirect.timing.as_ref().unwrap();
+    let early = redirect_timing.first_interim_response_started_at().unwrap();
+    let final_status = redirect_timing.response_started_at().unwrap();
+    assert!(hop.request_start + Duration::from_micros(hop.headers_start_us) <= early);
+    assert!(hop.request_start + Duration::from_micros(hop.headers_end_us) >= final_status);
+    assert!(destination.timing.as_ref().unwrap().request_start >= redirect_finished_after);
     assert!(response.next_chunk().await.is_none());
     response.finish().await?;
     let timing = cancel.response_timing();

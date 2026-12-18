@@ -52,7 +52,7 @@ pub enum NetworkObservationMode {
     ErrorsOnly,
     /// Capture the HTTP exchange without inspecting the connection.
     Headers,
-    /// Include peer and TLS details for Network domain events.
+    /// Include the connection, transfer timing and TLS details for Network events.
     Full,
 }
 

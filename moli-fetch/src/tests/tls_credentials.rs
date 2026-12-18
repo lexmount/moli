@@ -331,7 +331,8 @@ async fn connection_observation_is_per_request_on_a_reused_tls_connection() -> R
         &credentials.fetch_config(),
         new_shared_browser_cookie_store(),
     );
-    for mode in [Auto, Full, Headers, Auto] {
+    let mut first_id = None;
+    for mode in [Full, Auto, Full, Headers, Auto] {
         let request = Request::get(server.url.as_str())?
             .with_request_mode(RequestMode::NoCors)
             .with_credentials_mode(RequestCredentialsMode::Omit)
@@ -346,10 +347,21 @@ async fn connection_observation_is_per_request_on_a_reused_tls_connection() -> R
         if let Some(connection) = connection {
             assert!(connection.peer.is_some());
             assert!(connection.tls.as_ref().unwrap().chain.is_empty());
+            let id = connection.id.expect("observed connection ID");
+            assert_eq!(connection.reused, first_id.is_some());
+            assert_eq!(id, *first_id.get_or_insert(id));
+            let timing = connection.timing.as_ref().expect("observed timing");
+            if !connection.reused {
+                assert!(timing.connect_end_us > 0);
+                assert!(timing.tls_end_us >= timing.connect_end_us);
+            }
+            assert!(timing.send_start_us <= timing.send_end_us);
+            assert!(timing.send_end_us <= timing.headers_start_us);
+            assert!(timing.headers_start_us <= timing.headers_end_us);
         }
     }
     let requests = server.requests.lock();
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 5);
     assert!(
         requests
             .iter()
