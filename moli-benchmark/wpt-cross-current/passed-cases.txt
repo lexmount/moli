@@ -9142,6 +9142,17 @@ import-maps/csp/hash.html
 import-maps/csp/nonce-failure.html
 import-maps/csp/nonce.html
 import-maps/csp/unsafe-inline.html
+import-maps/data-driven/resolving.html?data-url-prefix.json
+import-maps/data-driven/resolving.html?empty-import-map.json
+import-maps/data-driven/resolving.html?empty-scopes.json
+import-maps/data-driven/resolving.html?overlapping-entries.json
+import-maps/data-driven/resolving.html?packages-via-trailing-slashes.json
+import-maps/data-driven/resolving.html?resolving-null.json
+import-maps/data-driven/resolving.html?scopes-exact-vs-prefix.json
+import-maps/data-driven/resolving.html?scopes.json
+import-maps/data-driven/resolving.html?tricky-specifiers.json
+import-maps/data-driven/resolving.html?url-specifiers-schemes.json
+import-maps/data-driven/resolving.html?url-specifiers.json
 import-maps/dynamic-integrity.html
 import-maps/dynamic-module-map-key.html
 import-maps/external-import-map-errors.html
