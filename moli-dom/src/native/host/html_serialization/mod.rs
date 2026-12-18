@@ -76,15 +76,57 @@ impl DomHost {
         explicit: &[DomHandle],
         registry: Option<&ShadowRootRegistryAttributePolicy<'_>>,
     ) -> Option<String> {
+        self.get_html_with_registry_attributes(
+            handle,
+            scripting,
+            serializable,
+            explicit,
+            registry,
+            None,
+        )
+    }
+
+    pub fn get_html_with_registry_attributes(
+        &self,
+        handle: DomHandle,
+        scripting: &dyn Fn(DomHandle) -> bool,
+        serializable: bool,
+        explicit: &[DomHandle],
+        shadow_registry: Option<&ShadowRootRegistryAttributePolicy<'_>>,
+        registry_attribute: Option<&dyn Fn(DomHandle) -> bool>,
+    ) -> Option<String> {
+        let mut options =
+            HtmlSerializationOptions::new(HtmlSerializationTarget::ChildrenOnly, scripting);
+        options.registry_attribute = registry_attribute;
         self.serialize_html_with_shadow_roots(
             handle,
-            HtmlSerializationOptions::new(HtmlSerializationTarget::ChildrenOnly, scripting),
+            options,
             ShadowRootInclusion::SerializableOrExplicit {
                 serializable,
                 explicit,
             },
             ShadowRootMarkupProfile::WebApi,
-            registry,
+            shadow_registry,
+        )
+        .ok()
+        .flatten()
+    }
+
+    pub fn outer_html_with_registry_attribute(
+        &self,
+        handle: DomHandle,
+        scripting: &dyn Fn(DomHandle) -> bool,
+        registry_attribute: &dyn Fn(DomHandle) -> bool,
+    ) -> Option<String> {
+        let mut options =
+            HtmlSerializationOptions::new(HtmlSerializationTarget::IncludeNode, scripting);
+        options.registry_attribute = Some(registry_attribute);
+        self.serialize_html_with_shadow_roots(
+            handle,
+            options,
+            ShadowRootInclusion::None,
+            ShadowRootMarkupProfile::WebApi,
+            None,
         )
         .ok()
         .flatten()

@@ -102,11 +102,25 @@ fn serialize_native_value<'s>(
         node_runtime_and_handle_from_object_or_detached(scope, object).ok()?;
     // SAFETY: the node bridge only returns the context host installed for this
     // live V8 callback, and serialization holds no reference past the callback.
-    let dom_host = unsafe { &*runtime_ptr }.dom_host();
-    Some(serialize_native_handle(dom_host, handle))
+    let runtime = unsafe { &*runtime_ptr };
+    let dom_host = runtime.dom_host();
+    let registry_attribute = |node| runtime.should_serialize_element_registry_attribute(node);
+    Some(serialize_native_handle_with_registry_attribute(
+        dom_host,
+        handle,
+        &registry_attribute,
+    ))
 }
 
 pub(crate) fn serialize_native_handle(dom_host: &DomHost, handle: NativeNodeId) -> String {
+    serialize_native_handle_with_registry_attribute(dom_host, handle, &|_| false)
+}
+
+pub(crate) fn serialize_native_handle_with_registry_attribute(
+    dom_host: &DomHost,
+    handle: NativeNodeId,
+    registry_attribute: &dyn Fn(NativeNodeId) -> bool,
+) -> String {
     let mut output = String::new();
     let mut next_generated_prefix = 1;
     serialize_native_node(
@@ -114,6 +128,7 @@ pub(crate) fn serialize_native_handle(dom_host: &DomHost, handle: NativeNodeId) 
         handle,
         &NamespaceContext::default(),
         &mut next_generated_prefix,
+        registry_attribute,
         &mut output,
     );
     output
@@ -122,6 +137,7 @@ pub(crate) fn serialize_native_handle(dom_host: &DomHost, handle: NativeNodeId) 
 pub(crate) fn serialize_native_inner_html(
     dom_host: &DomHost,
     handle: NativeNodeId,
+    registry_attribute: &dyn Fn(NativeNodeId) -> bool,
 ) -> Option<String> {
     let child_container = dom_host
         .node(handle)?
@@ -135,6 +151,7 @@ pub(crate) fn serialize_native_inner_html(
         child_container,
         &NamespaceContext::default(),
         &mut next_generated_prefix,
+        registry_attribute,
         &mut output,
     );
     Some(output)
@@ -145,6 +162,7 @@ fn serialize_native_node(
     handle: NativeNodeId,
     namespace_context: &NamespaceContext,
     next_generated_prefix: &mut usize,
+    registry_attribute: &dyn Fn(NativeNodeId) -> bool,
     output: &mut String,
 ) {
     let Some(node) = dom_host.node(handle) else {
@@ -156,6 +174,7 @@ fn serialize_native_node(
             handle,
             namespace_context,
             next_generated_prefix,
+            registry_attribute,
             output,
         ),
         NodeType::Text => write_escaped_text(output, node.data_value().unwrap_or_default()),
@@ -179,6 +198,7 @@ fn serialize_native_node(
             handle,
             namespace_context,
             next_generated_prefix,
+            registry_attribute,
             output,
         ),
         NodeType::DocumentType => {
@@ -199,6 +219,7 @@ fn serialize_native_children(
     handle: NativeNodeId,
     namespace_context: &NamespaceContext,
     next_generated_prefix: &mut usize,
+    registry_attribute: &dyn Fn(NativeNodeId) -> bool,
     output: &mut String,
 ) {
     for child in dom_host.child_handles(handle) {
@@ -207,6 +228,7 @@ fn serialize_native_children(
             child,
             namespace_context,
             next_generated_prefix,
+            registry_attribute,
             output,
         );
     }
@@ -217,6 +239,7 @@ fn serialize_native_element(
     handle: NativeNodeId,
     parent_namespace_context: &NamespaceContext,
     next_generated_prefix: &mut usize,
+    registry_attribute: &dyn Fn(NativeNodeId) -> bool,
     output: &mut String,
 ) {
     let Some(element) = dom_host.node(handle).and_then(|node| node.as_element()) else {
@@ -285,6 +308,9 @@ fn serialize_native_element(
         }
     };
 
+    if registry_attribute(handle) {
+        serialized_attributes.push_str(" customelementregistry=\"\"");
+    }
     serialize_native_attributes(
         element,
         &mut namespace_context,
@@ -314,6 +340,7 @@ fn serialize_native_element(
         child_handle,
         &namespace_context,
         next_generated_prefix,
+        registry_attribute,
         output,
     );
     output.push_str("</");
