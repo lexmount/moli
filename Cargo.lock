@@ -6223,6 +6223,7 @@ dependencies = [
  "euclid",
  "indexmap",
  "moli-dom",
+ "moli-encoding",
  "moli-svg",
  "parking_lot 0.13.0",
  "percent-encoding",
