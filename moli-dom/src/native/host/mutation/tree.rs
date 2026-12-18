@@ -91,7 +91,6 @@ impl DomHost {
         child: DomHandle,
         is_atomic_move: bool,
     ) -> DomMutationEffects {
-        let owner_document = self.owner_document_handle(parent);
         let records_enabled = self.mutation_records_enabled();
         let removed_tree_was_connected = self.is_connected(child);
         let parser_form_owner_resets = self.parser_form_owner_resets_for_removed_subtrees(&[child]);
@@ -140,9 +139,6 @@ impl DomHost {
             }
             self.record_svg_id_subtree_change(parent, &[child]);
             self.record_mutation(MutationScope::QueryState, [parent]);
-            if let Some(document) = owner_document {
-                self.update_document_target_from_url(document);
-            }
             effects.mark_disconnected_root(child);
             if records_enabled {
                 effects.mark_child_list_mutation(
@@ -470,13 +466,8 @@ impl DomHost {
             for &root in &inserted_roots {
                 self.note_tracked_layout_subtree(root);
             }
-            if let Some(document) = old_owner_document {
-                self.update_document_target_from_url(document);
-            }
-            if new_owner_document != old_owner_document
-                && let Some(document) = new_owner_document
-            {
-                self.update_document_target_from_url(document);
+            if let Some(document) = new_owner_document {
+                self.update_document_target_while_loading(document);
             }
             let mut effects =
                 self.tree_insertion_effects(parent, child, &inserted_fragment_children);
