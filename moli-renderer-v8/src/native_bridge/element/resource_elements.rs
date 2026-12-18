@@ -1129,12 +1129,20 @@ fn image_src_setter_function<'s>(
     rv.set_undefined();
 }
 
-fn generic_src_getter_function<'s>(
+pub(super) fn generic_src_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     reflected_url_attribute_getter_function(scope, args.this(), "src", rv);
+}
+
+pub(super) fn input_src_setter_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    generic_src_setter_function(scope, args, "HTMLInputElement", &mut rv);
 }
 
 fn source_src_setter_function<'s>(

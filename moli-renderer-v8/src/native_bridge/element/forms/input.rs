@@ -44,10 +44,9 @@ pub(in crate::native_bridge) use self::reflected::{
     input_pattern_setter_function, input_placeholder_getter_function,
     input_placeholder_setter_function, input_read_only_getter_function,
     input_read_only_setter_function, input_required_getter_function,
-    input_required_setter_function, input_src_getter_function, input_src_setter_function,
-    input_step_getter_function, input_step_setter_function, input_webkitdirectory_getter_function,
-    input_webkitdirectory_setter_function, input_width_getter_function,
-    input_width_setter_function,
+    input_required_setter_function, input_step_getter_function, input_step_setter_function,
+    input_webkitdirectory_getter_function, input_webkitdirectory_setter_function,
+    input_width_getter_function, input_width_setter_function,
 };
 pub(in crate::native_bridge) use self::textarea::{
     textarea_cols_getter_function, textarea_cols_setter_function,
