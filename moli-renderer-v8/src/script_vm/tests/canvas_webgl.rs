@@ -1441,6 +1441,8 @@ fn canvas_pattern_repeats_on_each_axis_and_validates_sources() {
   });
   const error = fn => { try { fn(); } catch (e) { return e.name; } };
   results.push(error(() => dst.createPattern(tile, 'REPEAT')),
+    error(() => dst.createPattern(tile, undefined)),
+    error(() => dst.createPattern(tile)),
     error(() => dst.createPattern({}, 'repeat')),
     error(() => dst.createPattern(new OffscreenCanvas(0, 1), 'repeat')));
   return JSON.stringify(results);
@@ -1448,7 +1450,7 @@ fn canvas_pattern_repeats_on_each_axis_and_validates_sources() {
 "#).unwrap();
     assert_eq!(
         result,
-        r##"["255,255,255,255","255,255,255,255","255,255,255,255","255,255,0,0","255,0,255,0","255,0,0,0","SyntaxError","TypeError","InvalidStateError"]"##
+        r##"["255,255,255,255","255,255,255,255","255,255,255,255","255,255,0,0","255,0,255,0","255,0,0,0","SyntaxError","SyntaxError","TypeError","TypeError","InvalidStateError"]"##
     );
 }
 
