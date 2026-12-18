@@ -2012,10 +2012,7 @@ impl PageScriptHost {
     pub(crate) fn animation_parent_style(
         &self,
         handle: DomHandle,
-    ) -> Option<(
-        DomHandle,
-        style::servo_arc::Arc<style::properties::ComputedValues>,
-    )> {
+    ) -> Option<(DomHandle, crate::style_engine::StyloComputedStyleSnapshot)> {
         self.style_engine
             .animation_parent_style(self.dom_host(), handle)
     }

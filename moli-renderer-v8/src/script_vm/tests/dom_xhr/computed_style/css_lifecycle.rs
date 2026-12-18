@@ -12,6 +12,7 @@ mod playback_contracts;
 mod playback_events;
 mod playback_updates;
 mod projection_contracts;
+mod pseudo_elements;
 mod reentrant_transitions;
 mod rendered_lifetime;
 mod retired_associations;

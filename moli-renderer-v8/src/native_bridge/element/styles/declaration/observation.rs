@@ -284,7 +284,7 @@ impl AnimationStyleSamples {
         self: &Rc<Self>,
         inputs: &Rc<StyleObservationInputs<'_>>,
         handle: DomHandle,
-        base: &StyleArc<ComputedValues>,
+        base: &StyloComputedStyleSnapshot,
         now: std::time::Instant,
     ) -> StyleArc<ComputedValues> {
         let runtime = inputs.runtime;
@@ -304,13 +304,9 @@ impl AnimationStyleSamples {
         }
         for (handle, base) in chain.into_iter().rev() {
             // A descendant can be the first observation of its ancestor's CSS effect.
-            self.observe_css_style(
-                inputs,
-                handle,
-                StyloComputedStyleSnapshot::from_primary(base.clone()),
-                now,
-            );
-            let samples = sample_animation_values(runtime, handle, now, |owner| {
+            let canonical = base.computed_values();
+            self.observe_css_style(inputs, handle, base, now);
+            let samples = sample_animation_values(runtime, handle, None, now, |owner| {
                 if runtime.dom_host().owner_document_handle(owner) == inputs.source_document() {
                     if let Some(style) = inputs.style_snapshot(owner) {
                         self.observe_css_style(inputs, owner, style, now);
@@ -323,7 +319,7 @@ impl AnimationStyleSamples {
             if projection.root_device.is_none() {
                 projection.root_device = self.root_device.get().cloned();
             }
-            let sampled = projection.project(runtime, document, handle, &base, &samples);
+            let sampled = projection.project(runtime, document, handle, &canonical, &samples);
             if self.root_device.get().is_none()
                 && let Some(device) = projection.root_device.as_ref()
             {
@@ -331,7 +327,7 @@ impl AnimationStyleSamples {
             }
             self.styles.borrow_mut().insert(handle, sampled);
         }
-        projection.style.unwrap_or_else(|| base.clone())
+        projection.style.unwrap_or_else(|| base.computed_values())
     }
 
     fn observe_css_style(
@@ -768,7 +764,7 @@ impl ComputedStyleRead<'_> {
             self.animation_samples().animation_style(
                 &self.observation_inputs,
                 handle,
-                &canonical.computed_values(),
+                &canonical,
                 self.sampled_at,
             )
         };

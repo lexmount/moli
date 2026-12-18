@@ -41,7 +41,7 @@ pub(super) fn commit_animation_effect_styles<'s>(
                     | "http://www.w3.org/1998/Math/MathML"
             )
         });
-    if !can_set_style {
+    if !can_set_style || instance.borrow().effect_pseudo().is_some() {
         let error = new_dom_exception_value(
             scope,
             "The effect target cannot have a style attribute",
@@ -194,6 +194,18 @@ pub(super) fn set_effect_target<'s>(
     effect.borrow_mut().target = target;
     wrappers::set_effect_target_wrapper(scope, object, value);
     commit_effect_change(scope, object, effect, AnimationChange::Association);
+}
+
+pub(super) fn set_effect_pseudo<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    effect: &Effect,
+    pseudo: Option<style::selector_parser::PseudoElement>,
+) {
+    if effect.borrow().pseudo != pseudo {
+        effect.borrow_mut().pseudo = pseudo;
+        commit_effect_change(scope, object, effect, AnimationChange::Association);
+    }
 }
 
 pub(super) fn set_effect_keyframes<'s>(

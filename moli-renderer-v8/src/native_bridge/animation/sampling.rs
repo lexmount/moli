@@ -18,22 +18,13 @@ fn effects_for_element(runtime: &PageScriptHost, handle: DomHandle) -> Vec<Anima
     if !runtime.animation_service().has_effects() {
         return Vec::new();
     }
-    let mut css = Vec::new();
-    let mut transitions = Vec::new();
+    let mut css = runtime.animation_service().effects_for_target(handle);
     if let Some(owner) = service::animation_owner_for_node(runtime, handle)
         && let Some(document) = runtime.animation_service().css(owner)
         && let Some(state) = document.elements.get(&handle)
     {
-        css.extend(state.animations.iter().cloned());
-        transitions.extend(
-            state
-                .running_transitions
-                .iter()
-                .map(|t| t.animation.clone()),
-        );
+        css.extend(state.effects().cloned());
     }
-    css.extend(runtime.animation_service().effects_for_target(handle));
-    css.extend(transitions);
     let mut seen = std::collections::HashSet::new();
     css.retain(|a| {
         let a = a.borrow();
@@ -136,7 +127,7 @@ pub(crate) fn sample_animation_properties_through(
             .iter()
             .position(|effect| std::rc::Rc::ptr_eq(effect, animation))
             .expect("the committing animation is in the effect stack");
-        sample_effect_values_for(runtime, &effects[..=index], now, Some(committing))
+        sample_effect_values_for(runtime, &effects[..=index], None, now, Some(committing))
     };
     let samples = collect_samples();
     if samples.is_empty() {
@@ -200,6 +191,8 @@ pub(crate) fn sample_animation_properties_through(
 
 pub(super) fn sample_transition_value(
     style: &ComputedStyleRead<'_>,
+    base: &StyleArc<ComputedValues>,
+    context: AnimationStyleContext<'_>,
     property: style::properties::PropertyDeclarationId<'_>,
     sample: crate::animation_model::SpecifiedSample,
 ) -> Option<style::properties::animated_properties::AnimationValue> {
@@ -207,33 +200,35 @@ pub(super) fn sample_transition_value(
         value: sample,
         kind: AnimationKind::CssTransition,
     };
-    let projected = style.project_animation_samples(&[sample])?;
+    let projected = style.project_animation_samples_from(base, &[sample], context);
     crate::style_engine::transition_endpoint(property, &projected.computed_values())
 }
 
 pub(crate) fn sample_animation_values(
     runtime: &PageScriptHost,
     handle: DomHandle,
+    pseudo: Option<style::selector_parser::PseudoElement>,
     now: Instant,
     observe: impl FnMut(DomHandle),
 ) -> Vec<crate::animation_model::EffectSample> {
     let effects = observed_effects_for_element(runtime, handle, now, observe);
-    sample_effect_values(runtime, &effects, now)
+    sample_effect_values(runtime, &effects, pseudo, now)
 }
 
 pub(super) fn sample_before_reconciliation(
     runtime: &PageScriptHost,
     handle: DomHandle,
+    pseudo: Option<style::selector_parser::PseudoElement>,
     now: Instant,
 ) -> Vec<crate::animation_model::EffectSample> {
-    sample_effect_values(runtime, &effects_for_element(runtime, handle), now)
+    sample_effect_values(runtime, &effects_for_element(runtime, handle), pseudo, now)
 }
 
 /// Replay an element's resolved ancestry using the same parent order as Stylo.
 pub(in crate::native_bridge) fn animation_ancestors(
     runtime: &PageScriptHost,
     mut current: DomHandle,
-) -> impl Iterator<Item = (DomHandle, StyleArc<ComputedValues>)> + '_ {
+) -> impl Iterator<Item = (DomHandle, StyloComputedStyleSnapshot)> + '_ {
     std::iter::from_fn(move || {
         let parent = runtime.animation_parent_style(current)?;
         current = parent.0;
@@ -292,6 +287,7 @@ pub(super) fn transition_parent_styles(
     owner: WindowDocumentOwner,
     now: Instant,
     needs_before: bool,
+    originating_element: Option<&StyloComputedStyleSnapshot>,
 ) -> (AnimationProjection, AnimationProjection) {
     let mut before = AnimationProjection::default();
     let mut after = AnimationProjection::default();
@@ -306,9 +302,14 @@ pub(super) fn transition_parent_styles(
     let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
         return (before, after);
     };
-    let ancestors = animation_ancestors(runtime, handle).collect::<Vec<_>>();
+    let ancestors = originating_element
+        .map(|style| (handle, style.clone()))
+        .into_iter()
+        .chain(animation_ancestors(runtime, handle))
+        .collect::<Vec<_>>();
     let root = ancestors.last().map(|(handle, _)| *handle);
-    for (parent, canonical) in ancestors.into_iter().rev() {
+    for (parent, snapshot) in ancestors.into_iter().rev() {
+        let canonical = snapshot.computed_values();
         let (retained, previous) = state
             .css(owner)
             .map(|css| {
@@ -345,7 +346,7 @@ pub(super) fn transition_parent_styles(
                     effect.borrow().composite_kind() != AnimationKind::CssTransition
                 });
             }
-            live_samples = sample_effect_values(runtime, &effects, now);
+            live_samples = sample_effect_values(runtime, &effects, None, now);
             live_samples.as_slice()
         };
         // A recascade of an old descendant can require its old parent even
@@ -369,14 +370,16 @@ pub(super) fn transition_parent_styles(
 fn sample_effect_values(
     runtime: &PageScriptHost,
     effects: &[Animation],
+    pseudo: Option<style::selector_parser::PseudoElement>,
     now: Instant,
 ) -> Vec<crate::animation_model::EffectSample> {
-    sample_effect_values_for(runtime, effects, now, None)
+    sample_effect_values_for(runtime, effects, pseudo, now, None)
 }
 
 fn sample_effect_values_for(
     runtime: &PageScriptHost,
     effects: &[Animation],
+    pseudo: Option<style::selector_parser::PseudoElement>,
     now: Instant,
     committing: Option<moli_animation::AnimationId>,
 ) -> Vec<crate::animation_model::EffectSample> {
@@ -386,6 +389,9 @@ fn sample_effect_values_for(
         .partition_point(|effect| effect.borrow().composite_kind() == AnimationKind::CssTransition);
     let mut values = Vec::new();
     for animation in effects[transitions..].iter().chain(&effects[..transitions]) {
+        if animation.borrow().effect_pseudo() != pseudo {
+            continue;
+        }
         service::refresh_animation_timeline(runtime, animation);
         let animation = animation.borrow();
         // Endpoint inclusion belongs to the committing animation. Lower effects
@@ -473,6 +479,9 @@ pub(crate) fn get_animations(
         observation.read(root);
         collect(root, &mut observation);
     }
-    effects.retain(|a| a.borrow().playback.is_relevant(now));
+    effects.retain(|a| {
+        let a = a.borrow();
+        (subtree || a.effect_pseudo().is_none()) && a.playback.is_relevant(now)
+    });
     effects
 }

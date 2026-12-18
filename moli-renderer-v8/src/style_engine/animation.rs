@@ -334,10 +334,12 @@ impl MoliStyleEngine {
         &self,
         host: &DomHost,
         handle: DomHandle,
-    ) -> Option<(DomHandle, Arc<ComputedValues>)> {
+    ) -> Option<(DomHandle, super::StyloComputedStyleSnapshot)> {
         self.dom_adapter.with_bound_host(host, |adapter| {
             let parent = adapter.element(host, handle)?.traversal_parent()?;
-            let values = parent.borrow_data()?.styles.primary().clone();
+            let values = super::StyloComputedStyleSnapshot::from_element_styles(
+                &parent.borrow_data()?.styles,
+            );
             Some((DomHandle::new(parent.as_node().debug_id()), values))
         })
     }

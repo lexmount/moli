@@ -251,6 +251,7 @@ pub(super) fn dispatch_lifecycle_events(
         let QueuedAnimationEvent {
             target: handle,
             payload: event,
+            order,
             ..
         } = event;
         // Opening the same Document leaves this sorted playback batch in
@@ -274,12 +275,22 @@ pub(super) fn dispatch_lifecycle_events(
             CssLifecycleEvent::Playback(..) => unreachable!("playback notifications handled above"),
             CssLifecycleEvent::Animation(kind, name, elapsed) => {
                 crate::host::create_animation_event(
-                    scope, kind, &name, elapsed, target, true, false,
+                    scope,
+                    kind,
+                    &name,
+                    elapsed,
+                    order.pseudo.selector(),
+                    target,
                 )
             }
             CssLifecycleEvent::Transition(kind, property, elapsed) => {
                 crate::host::create_transition_event(
-                    scope, kind, &property, elapsed, target, true, false,
+                    scope,
+                    kind,
+                    &property,
+                    elapsed,
+                    order.pseudo.selector(),
+                    target,
                 )
             }
         };

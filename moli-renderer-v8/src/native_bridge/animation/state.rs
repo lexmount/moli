@@ -6,8 +6,8 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::animation_model::{
-    Animation, AnimationInstance, AnimationUpdates, CssLifecycleEvent, EffectSample,
-    QueuedAnimationEvent,
+    Animation, AnimationInstance, AnimationPseudo, AnimationUpdates, CssLifecycleEvent,
+    EffectSample, QueuedAnimationEvent,
 };
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{WindowDocumentOwner, WindowDocumentTaskTarget};
@@ -227,13 +227,9 @@ impl AnimationService {
                     ));
                 }
                 for element in document.css.elements.into_values() {
-                    for animation in element
-                        .animations
-                        .into_iter()
-                        .chain(element.running_transitions.into_iter().map(|t| t.animation))
-                    {
+                    for animation in element.effects() {
                         css_associations.insert(animation.borrow().playback.id());
-                        instances.push(animation);
+                        instances.push(animation.clone());
                     }
                 }
                 instances
@@ -469,6 +465,9 @@ pub(super) struct CssAnimationState {
     // Baselines also cover idle elements. Keep them separate so those elements
     // do not pay for empty animation/transition vectors.
     pub(super) before_styles: HashMap<DomHandle, StyloComputedStyleSnapshot>,
+    // Stylo keeps ::marker out of the eager primary/before/after snapshot.
+    pub(super) before_markers:
+        HashMap<DomHandle, style::servo_arc::Arc<style::properties::ComputedValues>>,
     // The next descendant read can follow a synchronous ancestor
     // reconciliation, so keep these snapshots until the style change ends.
     pub(super) before_change_styles: HashMap<DomHandle, Rc<TransitionBeforeChangeStyle>>,
@@ -492,6 +491,51 @@ enum StyleChangeTime {
 
 #[derive(Default)]
 pub(super) struct ElementAnimationState {
+    // Allocate CSS state only for targets with live associations or
+    // completed transitions. Most elements have no generated targets.
+    targets: Vec<(AnimationPseudo, TargetAnimationState)>,
+}
+
+impl ElementAnimationState {
+    pub(super) fn target(&self, pseudo: AnimationPseudo) -> Option<&TargetAnimationState> {
+        self.targets
+            .iter()
+            .find(|(kind, _)| *kind == pseudo)
+            .map(|(_, state)| state)
+    }
+
+    pub(super) fn target_mut(&mut self, pseudo: AnimationPseudo) -> &mut TargetAnimationState {
+        let index = self
+            .targets
+            .iter()
+            .position(|(kind, _)| *kind == pseudo)
+            .unwrap_or_else(|| {
+                self.targets.push((pseudo, TargetAnimationState::default()));
+                self.targets.len() - 1
+            });
+        &mut self.targets[index].1
+    }
+
+    pub(super) fn prune(&mut self) -> bool {
+        self.targets.retain(|(_, target)| {
+            target.effects().next().is_some() || !target.completed_transitions.is_empty()
+        });
+        self.targets.is_empty()
+    }
+
+    pub(super) fn effects(&self) -> impl Iterator<Item = &Animation> {
+        self.targets.iter().flat_map(|(_, target)| target.effects())
+    }
+
+    pub(super) fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        self.effects()
+            .filter_map(|a| a.borrow().playback.next_deadline(now))
+            .min()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TargetAnimationState {
     /// Keep completed effects too: timing edits update the same animation,
     /// and an unrelated style scan must not admit it again.
     pub(crate) animations: Vec<Animation>,
@@ -506,7 +550,7 @@ pub(super) struct ElementAnimationState {
     >,
 }
 
-impl ElementAnimationState {
+impl TargetAnimationState {
     pub(crate) fn effects(&self) -> impl Iterator<Item = &Animation> {
         self.animations
             .iter()
@@ -523,12 +567,6 @@ impl ElementAnimationState {
             self.completed_transitions
                 .insert(transition.property, transition.to);
         }
-    }
-
-    pub(crate) fn next_deadline(&self, now: Instant) -> Option<Instant> {
-        self.effects()
-            .filter_map(|animation| animation.borrow().playback.next_deadline(now))
-            .min()
     }
 }
 
@@ -595,8 +633,12 @@ impl CssAnimationState {
         }
     }
 
-    pub(crate) fn element_mut(&mut self, handle: DomHandle) -> &mut ElementAnimationState {
-        self.elements.entry(handle).or_default()
+    pub(super) fn target_mut(
+        &mut self,
+        handle: DomHandle,
+        pseudo: AnimationPseudo,
+    ) -> &mut TargetAnimationState {
+        self.elements.entry(handle).or_default().target_mut(pseudo)
     }
 
     pub(super) fn take_disconnected(
@@ -607,6 +649,7 @@ impl CssAnimationState {
         for handle in self.detached.drain() {
             if !keep(handle) {
                 self.before_styles.remove(&handle);
+                self.before_markers.remove(&handle);
                 self.before_change_styles.remove(&handle);
                 if let Some(state) = self.elements.remove(&handle) {
                     removed.push((handle, state));

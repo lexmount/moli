@@ -106,6 +106,8 @@ struct KeyframeEffectPrototypeDeclaration {
     set_keyframes: (),
     #[webapi(accessor_property,getter=keyframe_effect_target_getter,setter=keyframe_effect_target_setter)]
     target: (),
+    #[webapi(accessor_property="pseudoElement",getter=keyframe_effect_pseudo_getter,setter=keyframe_effect_pseudo_setter)]
+    pseudo_element: (),
     #[webapi(method,length=0,callback=keyframe_effect_update_timing_callback)]
     update_timing: (),
     #[webapi(method,length=0,callback=keyframe_effect_get_timing_callback)]
@@ -265,6 +267,15 @@ pub(super) fn keyframe_effect_constructor_callback<'s>(
         .and_then(|target| node_runtime_and_handle_from_object(scope, target).ok())
         .map(|(_, handle)| handle);
     let mut effect = KeyframeEffect::new(target_handle);
+    if let Ok(options) = v8::Local::<v8::Object>::try_from(args.get(2)) {
+        let Some(value) = options.get(scope, v8str(scope, "pseudoElement").into()) else {
+            return;
+        };
+        let Some(pseudo) = effect_pseudo(scope, value) else {
+            return;
+        };
+        effect.pseudo = pseudo;
+    }
     operations::apply_effect_timing(&mut effect, timing);
     effect.set_keyframes(frames);
     let effect = std::rc::Rc::new(std::cell::RefCell::new(effect));
@@ -927,6 +938,67 @@ fn document_timeline_getter<'s>(
         rv.set(timeline.into());
     }
 }
+fn effect_pseudo<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+) -> Option<Option<style::selector_parser::PseudoElement>> {
+    use crate::webidl;
+    if value.is_null_or_undefined() {
+        return Some(None);
+    }
+    let selector = match webidl::convert::<webidl::DomString>(
+        scope,
+        value,
+        webidl::Context::member("KeyframeEffect", "pseudoElement"),
+    ) {
+        Ok(value) => value.0,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return None;
+        }
+    };
+    match crate::style_engine::animation_pseudo_element(&selector) {
+        Some(pseudo) => Some(Some(pseudo)),
+        None => {
+            let error =
+                new_dom_exception_value(scope, "Invalid pseudo-element selector", "SyntaxError");
+            scope.throw_exception(error);
+            None
+        }
+    }
+}
+
+fn keyframe_effect_pseudo_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
+        return;
+    };
+    if let Some(pseudo) = &effect.borrow().pseudo {
+        let selector = cssparser::ToCss::to_css_string(pseudo);
+        if let Some(value) = v8_string(scope, &selector) {
+            rv.set(value.into());
+        }
+    } else {
+        rv.set_null();
+    }
+}
+
+fn keyframe_effect_pseudo_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
+        return;
+    };
+    if let Some(pseudo) = effect_pseudo(scope, args.get(0)) {
+        operations::set_effect_pseudo(scope, args.this(), &effect, pseudo);
+    }
+}
+
 fn keyframe_effect_target_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

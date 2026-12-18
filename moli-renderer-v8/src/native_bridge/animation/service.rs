@@ -231,10 +231,13 @@ pub(super) fn advance_active_animations(
                 (state.kind == AnimationKind::CssTransition
                     && !state.playback.is_idle()
                     && state.playback.committed_phase() == AnimationPhase::After)
-                    .then_some((state.css_owner(), state.playback.id())),
+                    .then_some((
+                        state.css.as_ref().map(|css| (css.owner, css.pseudo)),
+                        state.playback.id(),
+                    )),
             )
         };
-        if let Some((Some(target), id)) = completed_transition
+        if let Some((Some((target, pseudo)), id)) = completed_transition
             && let Some(css_owner) = animation_owner_for_node(runtime, target)
             && let Some(element) = runtime
                 .animation_service()
@@ -244,7 +247,7 @@ pub(super) fn advance_active_animations(
         {
             // Record the end value before end callbacks can cause another
             // style change. The shared instance remains available to its wrapper.
-            element.complete_transition(id);
+            element.target_mut(pseudo).complete_transition(id);
         }
         updates.append(events::browser_animation_updates(
             &animation,
