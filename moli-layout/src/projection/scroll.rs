@@ -15,6 +15,8 @@ use super::{
 /// fragment geometry, clip chains and scroll ranges stay in the frozen tree.
 pub(crate) struct ScrollProjection<N> {
     pub(crate) publication: Option<std::sync::Arc<()>>,
+    // The paint inputs survive a scroll, a staged placement does not.
+    pub(super) scroll_revision: u64,
     pub(super) root: LayoutOutputBoxId,
     // When a layout edit also scrolls the viewport, unchanged coordinates
     // are still relative to the reference used by the last full projection.
@@ -150,6 +152,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
     ) -> Result<Self, LayoutError> {
         let mut projection = Self {
             publication: None,
+            scroll_revision: 0,
             viewport_translation: None,
             fixed: Vec::new(),
             allocation_bytes: Default::default(),
@@ -354,6 +357,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             );
         }
         *viewport_scroll = new_viewport_scroll;
+        self.scroll_revision = self.scroll_revision.wrapping_add(1);
         Ok(true)
     }
 }

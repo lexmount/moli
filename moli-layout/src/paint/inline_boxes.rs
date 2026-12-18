@@ -42,10 +42,9 @@ where
     // Each structural inline's projected boxes are adjacent and in line
     // order. Compute their cumulative widths once even when paint order
     // visits the fragments individually around atomic inlines.
-    for fragments in projection
-        .fragments
-        .chunk_by(|left, right| inline_box(left).is_some_and(|id| inline_box(right) == Some(id)))
-    {
+    for fragments in projection.fragment_runs().flat_map(|run| {
+        run.chunk_by(|left, right| inline_box(left).is_some_and(|id| inline_box(right) == Some(id)))
+    }) {
         let Some(id) = inline_box(&fragments[0]) else {
             continue;
         };

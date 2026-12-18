@@ -51,6 +51,9 @@ pub(crate) use oof::InlineContainingEdges;
 #[derive(Debug)]
 pub(crate) struct NumericTree {
     box_count: usize,
+    editing_scope: bool,
+    has_vertical: bool,
+    floats: Vec<LayoutBoxId>,
     separate_fixed_viewport: bool,
     static_sources: Arc<HashMap<LayoutBoxId, PositionedStaticSource>>,
     static_position_dependents: HashSet<LayoutBoxId>,
@@ -67,6 +70,66 @@ pub(crate) struct NumericTree {
 }
 
 impl NumericTree {
+    /// An admitted scope may replace internal edges while keeping every
+    /// outside link. No consumer may use the graph until it covers the world.
+    pub(crate) fn invalidate(tree: &mut Option<Self>) {
+        if let Some(tree) = tree.as_mut().filter(|t| t.editing_scope) {
+            tree.box_count = 0;
+        } else {
+            *tree = None;
+        }
+    }
+
+    pub(crate) fn begin_edit<N: Copy + Debug + Eq + Hash>(
+        world: &mut LayoutWorld<N>,
+        root: LayoutBoxId,
+        members: &HashSet<LayoutBoxId>,
+    ) {
+        let Some(tree) = &mut world.numeric_tree else {
+            return;
+        };
+        tree.editing_scope = !tree.separate_fixed_viewport
+            && members.iter().all(|&id| {
+                let b = &world.boxes[id];
+                !tree.static_position_dependents.contains(&id)
+                    && (id == root || !tree.static_sources.contains_key(&id))
+                    && !tree.inline_containing_fragments.contains_key(&id)
+                    && !tree.split_inline_continuations.contains_key(&id)
+                    && b.layout_children
+                        .iter()
+                        .all(|child| members.contains(child))
+                    && !b.outside_list_marker
+                    && b.kind != LayoutBoxKind::InlineContinuation
+                    && b.element_semantics().is_none_or(|e| e.replaced.is_none())
+                    && b.layout_parent.map_or_else(
+                        || id != root && b.style.is_absolute_positioned(),
+                        |p| id == root || members.contains(&p),
+                    )
+                    && (id == root || b.inline_context_owner.is_none_or(|p| members.contains(&p)))
+            });
+    }
+
+    pub(crate) fn finish_edit(&mut self, changed: bool) -> bool {
+        if !std::mem::take(&mut self.editing_scope) {
+            return false;
+        }
+        if changed {
+            self.box_count = 0;
+        }
+        true
+    }
+
+    pub(crate) fn forget_owner(&mut self, id: LayoutBoxId) {
+        self.inline_oof_producers.remove(&id);
+        self.adapter_oof_owners.remove(&id);
+    }
+
+    // Local edits admit only horizontal, non-floating members. The
+    // external floats and writing modes stay valid until a full rebuild.
+    pub(crate) fn allows_inline_edit(&self, isolated: impl FnMut(LayoutBoxId) -> bool) -> bool {
+        !self.has_vertical && self.floats.iter().copied().all(isolated)
+    }
+
     pub(crate) fn covers(&self, box_count: usize) -> bool {
         self.box_count == box_count
     }
@@ -227,6 +290,9 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
     world.fixed_viewport_layout = None;
     let mut tree = NumericTree {
         box_count: 0,
+        editing_scope: false,
+        has_vertical: false,
+        floats: Vec::new(),
         separate_fixed_viewport,
         static_sources: Arc::default(),
         static_position_dependents: HashSet::new(),
@@ -260,10 +326,17 @@ fn validate_numeric_depth<N: Copy + Debug + Eq + Hash>(
 ) -> Result<(), LayoutError> {
     // Numeric parents can differ from construction parents. Check the links
     // Taffy will recurse through once, when they are first prepared.
-    let mut stack: Vec<_> = std::iter::once(&world.viewport_layout)
+    let stack: Vec<_> = std::iter::once(&world.viewport_layout)
         .chain(world.fixed_viewport_layout.as_deref())
         .flat_map(|viewport| viewport.children.iter().map(|&child| (child, 1)))
         .collect();
+    validate_numeric_branch(world, stack)
+}
+
+fn validate_numeric_branch<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    mut stack: Vec<(LayoutBoxId, usize)>,
+) -> Result<(), LayoutError> {
     while let Some((id, depth)) = stack.pop() {
         crate::error::check_layout_depth(depth)?;
         stack.extend(
@@ -519,14 +592,209 @@ fn round_layout_to_css_subpixels(tree: &mut impl RoundTree, root: NodeId) {
     round_layout_with_scale_factor(tree, root, LAYOUT_SUBPIXELS_PER_CSS_PIXEL);
 }
 
+fn order_numeric_children<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    tree: &mut NumericTree,
+    id: LayoutBoxId,
+) {
+    let display = world.boxes[id].style.display();
+    if display.is_grid_container() {
+        tree.grid_roots.push(id);
+    }
+    if !display.is_flex_container() && !display.is_grid_container() {
+        return;
+    }
+    let mut children = std::mem::take(&mut world.boxes[id].layout_children);
+    children.sort_by_key(|child| world.boxes[*child].style.order());
+    world.boxes[id].layout_children = children;
+}
+
+fn numeric_parent<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    tree: &mut NumericTree,
+    id: LayoutBoxId,
+    original_parent: LayoutBoxId,
+    positioned_parent: Option<LayoutBoxId>,
+) -> Option<LayoutBoxId> {
+    let item = &world.boxes[id];
+    let inline_owner = item.inline_context_owner;
+    let is_flattened = item.inline_flattened;
+    let is_positioned = item.style.is_absolute_positioned() || item.style.is_fixed_positioned();
+    let layout_parent = if world.boxes[id].outside_list_marker {
+        nearest_list_item_ancestor(world, Some(original_parent))
+    } else if inline_owner.is_some() && (is_flattened || !is_positioned) {
+        // Floats leave normal flow, but their placement and final rounding
+        // are still owned by the IFC that consumed their inline item. Only
+        // absolute/fixed descendants bypass that owner for a containing
+        // block selected from the construction tree.
+        inline_owner
+    } else if is_positioned {
+        positioned_parent
+    } else {
+        Some(original_parent)
+    };
+    if is_positioned {
+        if let Some(owner) = inline_owner
+            && world.boxes[id].style.has_auto_inset_axis()
+        {
+            tree.inline_oof_producers.insert(owner);
+        }
+        if let Some(owner) = layout_parent
+            && (world.boxes[owner].inline_formatting_context
+                || is_table_root(world.boxes[owner].kind))
+        {
+            tree.adapter_oof_owners.insert(owner);
+        }
+    }
+    layout_parent
+}
+
+/// Called after inline preparation establishes the new flattened owners.
+/// The boundary itself keeps its incoming edge, including its place in a flex
+/// or grid parent's ordered children. Never append into an outside parent's list.
+pub(crate) fn reconnect_scope<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    root: LayoutBoxId,
+    members: &HashSet<LayoutBoxId>,
+) -> Result<(), LayoutError> {
+    if world
+        .numeric_tree
+        .as_ref()
+        .is_none_or(|t| t.covers(world.len()))
+    {
+        return Ok(());
+    }
+    let mut tree = world.numeric_tree.take().unwrap();
+    if relink_children(world, &mut tree, root, members) {
+        let depth = std::iter::successors(world.boxes[root].layout_parent, |&id| {
+            world.boxes[id].layout_parent
+        })
+        .count();
+        let mut branches = vec![(root, depth + 1)];
+        branches.extend(
+            world
+                .viewport_layout
+                .children
+                .iter()
+                .filter(|id| members.contains(id))
+                .map(|&id| (id, 1)),
+        );
+        validate_numeric_branch(world, branches)?;
+        tree.box_count = world.boxes.len();
+        world.numeric_tree = Some(tree);
+    } else if tree.static_placeholder_count != 0 {
+        // A full rebuild creates new probes. Retire the old numeric-only boxes.
+        world.compact_reachable();
+    }
+    Ok(())
+}
+
+fn relink_children<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    tree: &mut NumericTree,
+    root: LayoutBoxId,
+    members: &HashSet<LayoutBoxId>,
+) -> bool {
+    // If a new edge escapes, the full builder below the caller reconstructs
+    // the graph. The original, still published screen is independent.
+    if world.boxes[root].layout_parent.is_none() {
+        return false;
+    }
+    for &id in members {
+        tree.forget_owner(id);
+        world.boxes[id].layout_children.clear();
+    }
+    // Positioned descendants attached to the viewport form one contiguous
+    // run in formatting pre-order, even when other scopes also contribute.
+    let mut viewport_children = Vec::new();
+    let mut pending = world.boxes[root].children.clone();
+    pending.reverse();
+    while let Some(id) = pending.pop() {
+        let b = &world.boxes[id];
+        pending.extend(b.children.iter().rev().copied());
+        let Some(parent) = b.parent else { return false };
+        if b.kind == LayoutBoxKind::InlineContinuation
+            || b.outside_list_marker
+            || b.inline_context_owner
+                .is_some_and(|owner| !members.contains(&owner))
+        {
+            return false;
+        }
+        let cb = if b.style.is_absolute_positioned() {
+            let cb = nearest_positioned_ancestor(world, Some(parent));
+            if cb.is_some_and(|id| !members.contains(&id) || world.boxes[id].inline_flattened)
+                || (cb != Some(parent)
+                    && b.style.has_auto_inset_axis()
+                    && b.inline_context_owner.is_none())
+            {
+                return false;
+            }
+            cb
+        } else {
+            None
+        };
+        let owner = numeric_parent(world, tree, id, parent, cb);
+        if owner.is_some_and(|p| !members.contains(&p)) {
+            return false;
+        }
+        let flattened = b.inline_flattened;
+        world.boxes[id].layout_parent = owner;
+        world.boxes[id].positioned_containing_block = cb;
+        if !flattened {
+            if let Some(owner) = owner {
+                world.boxes[owner].layout_children.push(id);
+            } else {
+                viewport_children.push(id);
+            }
+        }
+    }
+    let viewport = &mut world.viewport_layout.children;
+    viewport.retain(|&id| world.boxes.get(id).is_some() && !members.contains(&id));
+    if !viewport_children.is_empty() {
+        let at = if viewport.len() == 1 {
+            1
+        } else {
+            // Compare only paths to the boundary and adjacent viewport
+            // siblings. Numeric parents do not encode construction order.
+            let path = |id: LayoutBoxId| {
+                let mut path = Vec::new();
+                let mut child = id;
+                while let Some(parent) = world.boxes[child].parent {
+                    path.push(
+                        world.boxes[parent]
+                            .children
+                            .iter()
+                            .position(|&id| id == child)
+                            .expect("linked formatting child"),
+                    );
+                    child = parent;
+                }
+                path.reverse();
+                path
+            };
+            let boundary = path(root);
+            viewport.partition_point(|&id| path(id) < boundary)
+        };
+        viewport.splice(at..at, viewport_children);
+    }
+    tree.grid_roots
+        .retain(|id| world.boxes.get(*id).is_some() && !members.contains(id));
+    for &id in members {
+        order_numeric_children(world, tree, id);
+        let parent = crate::overflow::overflow_parent(world, id);
+        if let Some(results) = &mut world.layout_results {
+            results.observe_parent(id, parent);
+        }
+    }
+    true
+}
+
 fn prepare_layout_tree<N>(world: &mut LayoutWorld<N>, tree: &mut NumericTree)
 where
     N: Copy + Debug + Eq + Hash,
 {
     let mut table_children = Vec::new();
     let mut split_inlines = None;
-    let static_sources =
-        Arc::get_mut(&mut tree.static_sources).expect("preparing a new numeric tree");
     let root = world.root;
     world.viewport_layout.children.push(root);
     if is_table_root(world.boxes[root].kind) {
@@ -617,38 +885,22 @@ where
                 Some(producer)
             }
         });
-        let layout_parent = if world.boxes[id].outside_list_marker {
-            nearest_list_item_ancestor(world, Some(original_parent))
-        } else if inline_owner.is_some() && (is_flattened || !is_positioned) {
-            // Floats leave normal flow, but their placement and final rounding
-            // are still owned by the IFC that consumed their inline item. Only
-            // absolute/fixed descendants bypass that owner for a containing
-            // block selected from the construction tree.
-            inline_owner
-        } else if is_positioned {
-            inline_containing_owner.or(positioned_containing_block)
-        } else {
-            Some(original_parent)
-        };
-        if is_positioned {
-            if let Some(owner) = inline_owner
-                && world.boxes[id].style.has_auto_inset_axis()
-            {
-                tree.inline_oof_producers.insert(owner);
-            }
-            if let Some(owner) = layout_parent
-                && (world.boxes[owner].inline_formatting_context
-                    || is_table_root(world.boxes[owner].kind))
-            {
-                tree.adapter_oof_owners.insert(owner);
-            }
-        }
+        let layout_parent = numeric_parent(
+            world,
+            tree,
+            id,
+            original_parent,
+            inline_containing_owner.or(positioned_containing_block),
+        );
         let parent_kind = world.boxes[original_parent].kind;
         let needs_static_position = is_positioned
             && (layout_parent != Some(original_parent) || is_table_root(parent_kind))
             && world.boxes[id].style.has_auto_inset_axis()
             && inline_owner.is_none();
         if needs_static_position {
+            let static_sources =
+                Arc::get_mut(&mut tree.static_sources).expect("preparing a new numeric tree");
+
             if world.boxes[original_parent]
                 .style
                 .display()
@@ -760,6 +1012,12 @@ where
             results.observe_parent(id, crate::overflow::overflow_parent(world, id));
         }
         let item = &world.boxes[parent_index];
+        if world.inline_numeric_reuse.is_some() {
+            tree.has_vertical |= !item.style.uses_horizontal_writing_mode();
+            if item.style.is_floated() {
+                tree.floats.push(world.boxes.id_at(parent_index));
+            }
+        }
         if item.outside_list_marker {
             tree.outside_list_markers
                 .push(world.boxes.id_at(parent_index));
@@ -769,16 +1027,7 @@ where
         {
             tree.control_contents.push(world.boxes.id_at(parent_index));
         }
-        let display = item.style.display();
-        if display.is_grid_container() {
-            tree.grid_roots.push(world.boxes.id_at(parent_index));
-        }
-        if !display.is_flex_container() && !display.is_grid_container() {
-            continue;
-        }
-        let mut children = std::mem::take(&mut world.boxes[parent_index].layout_children);
-        children.sort_by_key(|child| world.boxes[*child].style.order());
-        world.boxes[parent_index].layout_children = children;
+        order_numeric_children(world, tree, world.boxes.id_at(parent_index));
     }
     world.layout_results = results;
     // The table adapter consumes parts in box-tree order after the wrapper's
@@ -837,6 +1086,8 @@ pub(crate) fn same_numeric_box_role<N>(
         && old.style.position() == replacement.style.position()
         && old.style.order() == replacement.style.order()
         && old.style.is_floated() == replacement.style.is_floated()
+        && old.style.uses_horizontal_writing_mode()
+            == replacement.style.uses_horizontal_writing_mode()
         && old.outside_list_marker == replacement.outside_list_marker
         && (!old.style.is_out_of_flow()
             || old.style.has_auto_inset_axis() == replacement.style.has_auto_inset_axis())

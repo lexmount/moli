@@ -464,7 +464,7 @@ where
             id
         } else {
             let style = ResolvedLayoutStyle::text_leaf_from(inherited);
-            world.numeric_tree = None;
+            crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
             world.allocate(Self::text_box(node, label, text, style, selection))
         };
         world.map_source(node, id);
@@ -683,7 +683,7 @@ where
         let previous_leaf = previous.filter(|id| world.boxes[*id].children.is_empty());
         if previous_leaf.is_none() {
             // A new principal retires the old numeric order before inserting.
-            world.numeric_tree = None;
+            crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
         }
         let first_new = world.boxes.len();
         let id = world.allocate(layout_box);
@@ -1020,7 +1020,7 @@ where
             return Ok(vec![id]);
         }
         if generated_text.is_some() || style.display() != LayoutDisplay::Contents {
-            world.numeric_tree = None;
+            crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
         }
         let generated_child = generated_text
             .map(|text| world.allocate(self.generated_text_box(owner, pseudo, &style, text)));

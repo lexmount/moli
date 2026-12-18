@@ -60,7 +60,7 @@ pub use layout_tree::{
     LayoutBoxModel, LayoutCaretPosition, LayoutClipChainId, LayoutClipKind, LayoutClipNode,
     LayoutCoordinateSpaceId, LayoutCssImagePurpose, LayoutCssImageReference, LayoutDocumentMetrics,
     LayoutElementMetrics, LayoutFlushReason, LayoutFragment, LayoutFragmentBoxModel,
-    LayoutFragmentId, LayoutFragmentKind, LayoutHit, LayoutIntersectionClip,
+    LayoutFragmentId, LayoutFragmentKind, LayoutFragments, LayoutHit, LayoutIntersectionClip,
     LayoutIntersectionGeometry, LayoutNodeOutput, LayoutObjectGeometry, LayoutOutputBoxId,
     LayoutPaintedSurfaceHit, LayoutPassMetrics, LayoutPassResult, LayoutPoint, LayoutQuad,
     LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutRect, LayoutResizeObserverMetrics,

@@ -47,15 +47,11 @@ fn collect<N: Copy + Debug + Eq + Hash>(
 }
 
 pub(crate) struct Insertion {
-    pub(crate) root: LayoutBoxId,
+    root: LayoutBoxId,
+    key: (i32, usize),
+    count: usize,
     pub(crate) slot: usize,
     pub(crate) events: Vec<PaintOrderEvent>,
-}
-
-pub(crate) enum OrderChange {
-    Keep,
-    Insert(Insertion),
-    Remove,
 }
 
 #[derive(Default)]
@@ -67,11 +63,18 @@ struct Slots {
 #[derive(Default)]
 pub(crate) struct OrderIndex {
     sequence: Vec<usize>,
+    interior_probes: Vec<LayoutBoxId>,
     contexts: HashMap<LayoutBoxId, Slots>,
-    pub(crate) insertion: Option<Insertion>,
+    // A block flow participates in three non-contiguous painting phases.
+    // Only track anchors for actual numeric relayout boundaries.
+    flows: HashMap<LayoutBoxId, [usize; 3]>,
+    pub(crate) insertions: Vec<Insertion>,
 }
 
 impl OrderIndex {
+    pub(crate) fn base_len(&self) -> usize {
+        self.sequence.len()
+    }
     pub(crate) fn build<N: Copy + Debug + Eq + Hash>(
         &mut self,
         world: &LayoutWorld<N>,
@@ -80,15 +83,44 @@ impl OrderIndex {
     ) {
         use PaintOrderEvent::*;
         self.sequence = sequence;
-        // Static-position probes follow the formatting boxes in storage.
-        // They are recreated by the numeric pass and have no paint rank.
-        if let Some(tree) = &world.numeric_tree {
-            self.sequence
-                .truncate(world.len() - tree.static_placeholder_count());
+        // A fresh numeric solve appends unpainted static-position probes.
+        // A scoped solve may keep them in front of newer formatting boxes.
+        // Trim only a trailing run, preserving every real box's dense slot.
+        if let Some(tree) = &world.numeric_tree
+            && tree.static_placeholder_count() != 0
+        {
+            while let Some(i) = self.sequence.len().checked_sub(1)
+                && world.boxes[i].parent.is_none()
+                && world.boxes.id_at(i) != world.root
+            {
+                self.sequence.pop();
+            }
+            self.interior_probes.extend(
+                tree.positioned_static_placeholders()
+                    .filter(|&id| world.boxes.index_of(id) < self.sequence.len()),
+            );
         }
         let mut stack: Vec<(LayoutBoxId, Slots)> = Vec::new();
         for (i, &event) in events.iter().enumerate() {
             match event {
+                BoxBackground(id)
+                    if world
+                        .relayout_boundaries
+                        .as_ref()
+                        .is_some_and(|b| b.get(id).is_some())
+                        && role(world, id) == Role::Flow =>
+                {
+                    self.flows.insert(id, [i + 1, 0, 0]);
+                }
+                BoxContents(id) | BoxOutline(id) if !self.flows.is_empty() => {
+                    if let Some(anchors) = self.flows.get_mut(&id) {
+                        anchors[if matches!(event, BoxContents(_)) {
+                            1
+                        } else {
+                            2
+                        }] = i + 1;
+                    }
+                }
                 PushStackingContext(id) => {
                     if let Some((_, parent)) = stack.last_mut()
                         && let Role::Context(z) = role(world, id)
@@ -180,9 +212,10 @@ impl OrderEdit {
     pub(crate) fn change<N: Copy + Debug + Eq + Hash>(
         &self,
         world: &LayoutWorld<N>,
-        index: &OrderIndex,
+        index: &mut OrderIndex,
+        events: &[PaintOrderEvent],
         prefix: usize,
-    ) -> Option<OrderChange> {
+    ) -> Option<usize> {
         let (updated, inline) = Self::snapshot(world, self.root);
         if !self.closed || !updated.closed {
             return None;
@@ -191,36 +224,113 @@ impl OrderEdit {
         let nodes = &updated.nodes;
         let start = old.iter().zip(nodes).take_while(|(a, b)| a == b).count();
         let delta = old.len().abs_diff(nodes.len());
-        if delta == 0 {
-            // The numeric tree may have been rebuilt just to change an
-            // automatic inset. Its regenerated probes have no paint ranks.
-            return (old == nodes
-                && (prefix == world.len()
-                    || prefix + world.numeric_tree.as_ref()?.static_placeholder_count()
-                        == world.len()))
-            .then_some(OrderChange::Keep);
+        let base = index.sequence.len();
+        if prefix < base
+            || index
+                .interior_probes
+                .iter()
+                .any(|&id| world.boxes.get(id).is_none())
+        {
+            return None;
         }
+        if delta == 0 {
+            if old != nodes {
+                return None;
+            }
+            // Rebuilding probes also reprojects any inserted groups that
+            // moved in storage. Never reassign ranks without their records.
+            return if prefix == world.len() {
+                Some(prefix)
+            } else if prefix + world.numeric_tree.as_ref()?.static_placeholder_count()
+                == world.len()
+            {
+                Some(base)
+            } else {
+                None
+            };
+        }
+        // Only the inserted groups may have changed dense slots. Their
+        // events refer to stable handles and survive removal of a sibling.
+        if start == 0 {
+            return None;
+        }
+        let count = base - index.interior_probes.len()
+            + index.insertions.iter().map(|g| g.count).sum::<usize>();
+        let current = world.len() - world.numeric_tree.as_ref()?.static_placeholder_count();
         if nodes.len() < old.len() {
             let removed = &old[start..start + delta];
-            return (old[start + delta..] == nodes[start..]
-                && removed[0].id == index.insertion.as_ref()?.root
-                && prefix == index.sequence.len()
-                && prefix + world.numeric_tree.as_ref()?.static_placeholder_count()
-                    == world.len()
-                && removed.iter().all(|n| world.boxes.get(n.id).is_none()))
-            .then_some(OrderChange::Remove);
+            let retired = index
+                .insertions
+                .iter()
+                .position(|g| g.root == removed[0].id && g.count == delta)?;
+            if old[start + delta..] != nodes[start..]
+                || current + delta != count
+                || removed.iter().any(|n| world.boxes.get(n.id).is_some())
+            {
+                return None;
+            }
+            let root = index.insertions[retired].root;
+            index.insertions.retain(|g| g.root != root);
+            return Some(base);
         }
         if old[start..] != nodes[start + delta..]
-            || start == 0
-            || index.insertion.is_some()
-            || index.sequence.len() != prefix
+            || current != count + delta
             || nodes[start..start + delta]
                 .iter()
-                .any(|b| world.boxes.index_of(b.id) < prefix)
+                .any(|b| world.boxes.index_of(b.id) < base)
         {
             return None;
         }
         let node = &nodes[start];
+        if node.role == Role::Flow {
+            // Derive each insertion point from the same three phases used by
+            // emit_flow. Require an unbroken run of simple block siblings.
+            use PaintOrderEvent::*;
+            if delta != 1
+                || !index.insertions.is_empty()
+                || nodes.iter().any(|b| {
+                    b.role != Role::Flow
+                        || b.inline
+                        || b.flattened
+                        || b.borders
+                        || (b.id != self.root && b.parent != Some(self.root))
+                })
+            {
+                return None;
+            }
+            let mut slots = *index.flows.get(&self.root)?;
+            for child in &nodes[1..start] {
+                let [background, content, outline] = slots;
+                if events.get(background..background + 2)?
+                    != [BoxOutsetShadow(child.id), BoxBackground(child.id)]
+                    || *events.get(content)? != BoxContents(child.id)
+                    || *events.get(outline)? != BoxOutline(child.id)
+                {
+                    return None;
+                }
+                slots = [background + 2, content + 1, outline + 1];
+            }
+            if !(0 < slots[0] && slots[0] <= slots[1] && slots[1] <= slots[2]) {
+                return None;
+            }
+            for (i, added) in [
+                vec![BoxOutsetShadow(node.id), BoxBackground(node.id)],
+                vec![BoxContents(node.id)],
+                vec![BoxOutline(node.id)],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                index.insertions.push(Insertion {
+                    root: node.id,
+                    key: (0, 0),
+                    count: usize::from(i == 0),
+                    slot: slots[i],
+                    events: added,
+                });
+            }
+            return Some(base);
+        }
         if !world.boxes[node.id].style.is_absolute_positioned()
             || nodes[start + 1..start + delta]
                 .iter()
@@ -240,7 +350,10 @@ impl OrderEdit {
         let bucket = index.contexts.get(&context)?;
         // The retained prefix has the same pre-order. The new group follows
         // its predecessor and precedes any existing entry of the next rank.
-        let predecessor = index.sequence[world.boxes.index_of(nodes[start - 1].id)];
+        let predecessor = nodes[..start]
+            .iter()
+            .rev()
+            .find_map(|b| index.sequence.get(world.boxes.index_of(b.id)).copied())?;
         let slot = bucket
             .before
             .iter()
@@ -265,10 +378,30 @@ impl OrderEdit {
             }
             emit_entries(world, stacking.positioned, &sequence, &inline, &mut added);
         }
-        Some(OrderChange::Insert(Insertion {
-            root: node.id,
-            slot,
-            events: added,
-        }))
+        let key = (z, predecessor);
+        // Equal-z siblings may share a gap in the original sequence. Resolve
+        // that tie using the new tree order, including reinsertions.
+        let mut at = index
+            .insertions
+            .partition_point(|g| (g.slot, g.key) < (slot, key));
+        while let Some(group) = index.insertions.get(at)
+            && (group.slot, group.key) == (slot, key)
+        {
+            if nodes.iter().position(|n| n.id == group.root)? > start {
+                break;
+            }
+            at += 1;
+        }
+        index.insertions.insert(
+            at,
+            Insertion {
+                root: node.id,
+                key,
+                count: delta,
+                slot,
+                events: added,
+            },
+        );
+        Some(base)
     }
 }

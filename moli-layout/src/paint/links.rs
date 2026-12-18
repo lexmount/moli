@@ -45,7 +45,7 @@ impl LinkProjection {
                                 .geometry(projection.world.boxes.index_of(id))
                                 .fragments
                                 .first()?;
-                            let fragment = &projection.fragments[fragment.index()];
+                            let fragment = projection.fragment(*fragment);
                             let matrix = projection.paint_spaces[fragment.coordinate_space.index()]
                                 .local_transform();
                             Some(
@@ -78,7 +78,7 @@ impl LinkProjection {
     ) where
         N: Copy + Debug + Eq + Hash,
     {
-        let fragment = &projection.fragments[fragment.index()];
+        let fragment = projection.fragment(fragment);
         let box_id = match fragment.kind {
             LayoutFragmentKind::Box { box_id }
             | LayoutFragmentKind::InlineBox { box_id, .. }

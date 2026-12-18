@@ -14,7 +14,7 @@
 mod coordinates;
 mod incremental;
 mod local;
-pub(crate) use incremental::InlineOutput;
+pub(crate) use incremental::ScopedOutput;
 pub use incremental::{ScreenLayoutPass, ScreenLayoutUpdate};
 mod paint_space;
 mod paint_view;
@@ -91,7 +91,7 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     frames: &mut F,
     overflow_projection: Option<LayoutResults>,
     print_breaks: Option<Box<crate::PrintBreaks>>,
-    inline_output: Option<Box<InlineOutput>>,
+    scoped_output: Option<Box<ScopedOutput>>,
     with_previous: impl FnOnce(&mut dyn FnMut(&FrozenLayoutTree<N>)),
     phase_metrics: LayoutPassPhaseMetrics,
 ) -> Result<ScreenLayoutPass<N>, LayoutError>
@@ -108,7 +108,7 @@ where
         && retain_screen_paint
         && retain_scroll_projection
         && embedded_viewports.is_empty()
-        && let Some(mut output) = inline_output
+        && let Some(mut output) = scoped_output
     {
         with_previous(&mut |previous| {
             updated = OutputProjection::update_screen(
@@ -252,7 +252,8 @@ where
         retained_numeric_tree: phase_metrics.retained_numeric_tree,
         reused_inline_contexts: phase_metrics.reused_inline_contexts,
         reused_overflow_projection: phase_metrics.reused_overflow_projection,
-        fragment_count: projection.fragments.len() + pending.as_ref().map_or(0, |p| p.fragments),
+        fragment_count: projection.fragments.len()
+            + pending.as_ref().map_or(0, |p| p.retained_fragments()),
         paint_event_count: paint_projection_metrics.event_count,
         paint_culled_event_count: paint_projection_metrics.culled_event_count,
         paint_text_line_count: paint_projection_metrics.text_line_count,

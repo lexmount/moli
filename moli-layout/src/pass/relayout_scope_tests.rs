@@ -305,7 +305,7 @@ fn relayout(
     )
     .unwrap();
     let planned_root = match &prepared.numeric_plan {
-        NumericLayoutPlan::Subtree(scope) => Some(scope.root),
+        NumericLayoutPlan::Subtree(scope, _) => Some(scope.root),
         NumericLayoutPlan::Document(_) | NumericLayoutPlan::Inline(..) => None,
     };
     match expected {
@@ -552,7 +552,7 @@ fn relayout_scope_retains_outside_geometry_across_child_insertion() {
         )
         .unwrap();
         assert!(
-            matches!(&prepared.numeric_plan, NumericLayoutPlan::Subtree(scope) if scope.root == root)
+            matches!(&prepared.numeric_plan, NumericLayoutPlan::Subtree(scope, _) if scope.root == root)
         );
         assert_eq!(prepared.world.source_box(2), Some(outside));
         let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
@@ -660,7 +660,7 @@ fn check_fixed_size_in_flow_edits(display: LayoutDisplay) {
             &mut services,
             ExpectedLayout::Subtree(3),
         );
-        assert!(!retained.metrics.retained_numeric_tree);
+        assert!(retained.metrics.retained_numeric_tree);
         assert_eq!(retained.source_output(5).is_some(), has_inserted_child);
         assert_eq!(retained.box_model_for_source(2), Some(outside));
         assert_eq!(retained.box_model_for_source(3), Some(panel));
@@ -1547,7 +1547,7 @@ fn check_outside_static_positions(display: LayoutDisplay) {
             &mut services,
             ExpectedLayout::Subtree(3),
         );
-        assert!(!updated.metrics.retained_numeric_tree);
+        assert!(updated.metrics.retained_numeric_tree);
         assert!(updated.metrics.reused_overflow_projection);
         assert_eq!(updated.box_model_for_source(16), Some(outside));
     }
@@ -1708,5 +1708,64 @@ fn a_new_positioned_descendant_with_an_outside_containing_block_forces_full_layo
             ExpectedLayout::SubtreeFallback(3),
         );
         assert!(retained.used_size_for_source(5).is_some());
+    }
+}
+
+#[test]
+fn replacing_a_line_run_validates_the_original_publication() {
+    let request = request(false).with_screen_paint(true);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(false);
+    before.children.insert(4, vec![12]);
+    before.text.insert(12, "one two three four five six");
+    before.set_size(4, 150., 65.);
+    before.set_size(2, 160., 500.);
+    for scrolled in [true, false] {
+        let mut initial = before.cold(&mut services, request);
+        let mut after = before.clone();
+        after.set_size(4, 60., 65.);
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            Some(initial.take_retained_layout().unwrap()),
+            Some(&[LayoutSourceChange::ElementStyle(4)]),
+        )
+        .unwrap();
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        assert!(measured.numeric_metrics.relayout_root.is_some());
+        let mut tree = initial.into_tree();
+        let pass = finish_measured_screen_layout_pass(
+            measured,
+            &after,
+            &mut NoEmbeddedFrames,
+            crate::InlineSvgConsumers::default(),
+            |visit| visit(&tree),
+        )
+        .unwrap();
+        let Err(patch) = pass.into_update() else {
+            panic!("expected local update")
+        };
+        assert!(patch.retention_metrics(&tree).is_some());
+        if scrolled {
+            assert_eq!(
+                tree.refresh_scroll_projection(|_| LayoutPoint::new(0.0, 20.0))
+                    .unwrap(),
+                crate::ScrollProjectionRefresh::Changed
+            );
+            let offset = tree.viewport_scroll;
+            let previous = tree.fragments.clone();
+            assert!(patch.retention_metrics(&tree).is_none());
+            assert!(patch.commit(&mut tree).is_none());
+            assert_eq!(tree.viewport_scroll, offset);
+            assert_eq!(tree.fragments, previous);
+            continue;
+        }
+        let mut other = before.cold(&mut services, request).into_tree();
+        let previous = other.fragments.clone();
+        assert!(patch.retention_metrics(&other).is_none());
+        assert!(patch.commit(&mut other).is_none());
+        assert_eq!(other.fragments, previous);
+        assert_eq!(tree.fragments, previous);
     }
 }

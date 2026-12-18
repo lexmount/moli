@@ -474,14 +474,13 @@ fn realtime_fixed_size_formatting_contexts_replay_child_edits() {
             "Number(!!document.getElementById('extra'))].join('|')",
         );
 
-        for (edit, extra, reused_tree) in [
-            ("child.style.width='42px'", 0, true),
+        for (edit, extra) in [
+            ("child.style.width='42px'", 0),
             (
                 "const added=document.createElement('div');added.id='extra';panel.append(added)",
                 1,
-                false,
             ),
-            ("document.getElementById('extra').remove()", 0, false),
+            ("document.getElementById('extra').remove()", 0),
         ] {
             assert_eq!(
                 vm.eval(&format!("{edit};{sample}")).unwrap(),
@@ -490,10 +489,7 @@ fn realtime_fixed_size_formatting_contexts_replay_child_edits() {
             );
             let metrics = vm.layout_pass_observability_for_test().3.unwrap();
             assert_eq!(metrics.subtree_layout_root_count, 1, "{display}: {edit}");
-            assert_eq!(
-                metrics.retained_numeric_tree, reused_tree,
-                "{display}: {edit}"
-            );
+            assert!(metrics.retained_numeric_tree, "{display}: {edit}");
             let host = host.borrow();
             let fresh = host
                 .build_layout_pass_for_document(

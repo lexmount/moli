@@ -1,5 +1,5 @@
 mod retained;
-pub(crate) use retained::{Insertion, OrderChange, OrderEdit, OrderIndex};
+pub(crate) use retained::{Insertion, OrderEdit, OrderIndex};
 use std::{borrow::Cow, fmt::Debug, hash::Hash, ops::Range};
 
 use parley::PositionedLayoutItem;
