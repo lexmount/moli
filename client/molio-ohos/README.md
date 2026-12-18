@@ -10,10 +10,10 @@ At startup the engine reads `navigator.maxTouchPoints` from
 on API 20 and later. It reports zero if the API is unavailable or the system
 cannot determine the contact limit.
 
-Build this workspace crate from the repository root with Rust's
-`aarch64-unknown-linux-ohos` target and the DevEco native SDK installed.
-The build uses the
-[ARM64 DrumBrake archive](../../vendor/v8-158.1.0/MOLI_VENDORING.md).
+Install the DevEco native SDK and build the adapter from the repository root.
+Cargo downloads the ARM64 archive and bindings from
+[`moli_v8`](https://github.com/lexmount/moli_v8/releases). OHOS runs V8 with
+`--jitless --wasm-jitless` and uses the pointer-compressed DrumBrake interpreter.
 
 ```sh
 rustup target add aarch64-unknown-linux-ohos

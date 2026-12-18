@@ -10,7 +10,6 @@ on:
       - '!moli-benchmark/**'
       - '!moli-*-smoke/**'
       - '!moli-playground/**'
-      - vendor/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain
