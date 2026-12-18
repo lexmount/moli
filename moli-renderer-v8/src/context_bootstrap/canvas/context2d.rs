@@ -9,8 +9,8 @@ use super::color::{canvas_srgb_components, serialize_canvas_color};
 use super::helpers::canvas_unrestricted_double_arg;
 use super::path2d::path_2d_object;
 use super::state::{
-    CanvasStyle, StyleSlot, canvas_path_state, canvas_style, canvas_text_baseline,
-    set_canvas_text_baseline,
+    CanvasStyle, StyleSlot, TextAlign, canvas_path_state, canvas_style, canvas_text_align,
+    canvas_text_baseline, set_canvas_text_align, set_canvas_text_baseline,
 };
 use super::*;
 use crate::context_bootstrap::image_data::{
@@ -1939,6 +1939,12 @@ fn draw_canvas_context_text<'s>(
     let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     let baseline = canvas_text_baseline(scope, context);
+    // The current text backend shapes left-to-right runs.
+    let x = match canvas_text_align(scope, context) {
+        TextAlign::Left | TextAlign::Start => x,
+        TextAlign::Center => x - measure_text_width(text, &font) / 2.0,
+        TextAlign::Right | TextAlign::End => x - measure_text_width(text, &font),
+    };
     let paint = context_paint(scope, context, style, transform);
     if paint.pattern.is_none() && transform == PaintTransform2D::IDENTITY {
         let rgba = paint.ink.components().map(clamp_unit_f32);
@@ -1975,6 +1981,29 @@ fn draw_canvas_context_text<'s>(
         transform,
     };
     rasterize_canvas_fragment(scope, canvas, fragment, paint);
+}
+
+pub(crate) fn canvas_context_text_align_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let alignment = canvas_text_align(scope, args.this());
+    let label: &'static str = alignment.into();
+    rv.set(v8::String::new(scope, label).unwrap().into());
+}
+
+pub(crate) fn canvas_context_text_align_setter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(value) =
+        canvas_context_dom_string_value(scope, args.get(0), "CanvasRenderingContext2D", "textAlign")
+        && let Ok(alignment) = value.parse::<TextAlign>()
+    {
+        set_canvas_text_align(scope, args.this(), alignment);
+    }
 }
 
 pub(crate) fn canvas_context_text_baseline_getter_callback<'s>(
