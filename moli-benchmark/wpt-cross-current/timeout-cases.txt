@@ -72,17 +72,6 @@ html/semantics/embedded-content/the-object-element/object-events.html
 html/semantics/forms/form-submission-target/rel-base-target.html
 html/semantics/forms/the-button-element/button-submit-remove-children.html
 html/semantics/links/links-created-by-a-and-area-elements/target_blank_implicit_noopener_base.html
-import-maps/data-driven/resolving.html?data-url-prefix.json
-import-maps/data-driven/resolving.html?empty-import-map.json
-import-maps/data-driven/resolving.html?empty-scopes.json
-import-maps/data-driven/resolving.html?overlapping-entries.json
-import-maps/data-driven/resolving.html?packages-via-trailing-slashes.json
-import-maps/data-driven/resolving.html?resolving-null.json
-import-maps/data-driven/resolving.html?scopes-exact-vs-prefix.json
-import-maps/data-driven/resolving.html?scopes.json
-import-maps/data-driven/resolving.html?tricky-specifiers.json
-import-maps/data-driven/resolving.html?url-specifiers-schemes.json
-import-maps/data-driven/resolving.html?url-specifiers.json
 infrastructure/assumptions/allowed-to-play.html
 infrastructure/expected-fail/timeout.html
 navigation-api/navigate-event/intercept-cross-origin.html
