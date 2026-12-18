@@ -35,10 +35,11 @@ use crate::stylesheet_blocking::{
     DocumentBlockingStylesheetSignature, DocumentOwnedStylesheetDiscoveryInput,
     StylesheetFetchOptions, StylesheetResourceKey, link_rel_includes_token,
 };
-use crate::types::SharedNavigationResponseResult;
+use crate::types::{SharedNavigationResponseResult, SubresourceNetworkRequestHandle};
 
 pub(super) struct AppliedPreloadedScriptSource {
     pub(super) network_result: Option<SharedNavigationResponseResult>,
+    pub(super) network_request_handle: Option<SubresourceNetworkRequestHandle>,
 }
 
 pub(super) enum ParserBlockingPreloadDisposition {
@@ -676,6 +677,7 @@ impl BufferedDocumentPreloadState {
                 );
                 ParserBlockingPreloadDisposition::Ready(AppliedPreloadedScriptSource {
                     network_result: script_preload_network_result(outcome.network_result),
+                    network_request_handle: outcome.network_request_handle,
                 })
             }
             // A completed fetch failure is still the terminal result for this
@@ -753,6 +755,7 @@ impl BufferedDocumentPreloadState {
                     );
                     Some(AppliedPreloadedScriptSource {
                         network_result: script_preload_network_result(outcome.network_result),
+                        network_request_handle: outcome.network_request_handle,
                     })
                 }
                 Err(_) => None,

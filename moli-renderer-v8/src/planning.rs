@@ -12,7 +12,9 @@ use tokio::sync::Notify;
 
 use crate::{
     network::{RendererResourceTaskRunner, ResourceRequestClient},
-    types::{ScriptKind, ScriptMode, SharedNavigationResponseResult},
+    types::{
+        ScriptKind, ScriptMode, SharedNavigationResponseResult, SubresourceNetworkRequestHandle,
+    },
 };
 
 pub(crate) use moli_parser::{
@@ -172,6 +174,7 @@ impl SharedScriptSourceLoad {
             source_result: Ok(source.into()),
             source_bytes: None,
             network_result: None,
+            network_request_handle: None,
         });
         load
     }
@@ -183,6 +186,7 @@ impl SharedScriptSourceLoad {
             source_result: Err(error.into()),
             source_bytes: None,
             network_result: None,
+            network_request_handle: None,
         });
         load
     }
@@ -197,6 +201,7 @@ impl SharedScriptSourceLoad {
             source_result,
             source_bytes: None,
             network_result,
+            network_request_handle: None,
         });
         load
     }
@@ -213,6 +218,7 @@ impl SharedScriptSourceLoad {
                 source_result: task.await,
                 source_bytes: None,
                 network_result: None,
+                network_request_handle: None,
             });
         });
         load
@@ -242,6 +248,7 @@ pub(crate) struct PreparedScriptSourceLoadOutcome {
     pub(crate) source_result: std::result::Result<String, String>,
     pub(crate) source_bytes: Option<Vec<u8>>,
     pub(crate) network_result: Option<SharedNavigationResponseResult>,
+    pub(crate) network_request_handle: Option<SubresourceNetworkRequestHandle>,
 }
 
 pub(crate) fn script_preload_network_result(
@@ -282,12 +289,14 @@ async fn load_prepared_script_source_outcome_with_optional_load(
                 source_result: Ok(source.clone()),
                 source_bytes: None,
                 network_result: None,
+                network_request_handle: None,
             }
         }
         ScriptSource::LoadedBinary { source, bytes } => PreparedScriptSourceLoadOutcome {
             source_result: Ok(source.clone()),
             source_bytes: Some(bytes.clone()),
             network_result: None,
+            network_request_handle: None,
         },
         ScriptSource::External => {
             let request = external_script_request(script, request_origin, request_resource_type);
@@ -348,7 +357,7 @@ fn external_script_source_load_outcome_from_resource(
         .response
         .map(crate::protocol_types::NavigationResponse::from)
         .map_err(|error| format!("failed to fetch script `{}`: {error}", script.url));
-    match response.source {
+    let mut outcome = match response.source {
         crate::network::ResourceResponseSource::Network => {
             external_script_source_load_outcome_from_result(
                 script,
@@ -368,7 +377,9 @@ fn external_script_source_load_outcome_from_resource(
             ),
             Err(error) => failed_external_script_source_load_outcome(error),
         },
-    }
+    };
+    outcome.network_request_handle = response.network_request_handle;
+    outcome
 }
 
 pub(crate) fn external_script_request(
@@ -442,6 +453,7 @@ fn local_or_unsupported_external_script_source_load_outcome(
                 .map_err(|error| error.to_string()),
             source_bytes: None,
             network_result: None,
+            network_request_handle: None,
         }),
         "http" | "https" | "file" | "blob" => None,
         scheme => Some(failed_external_script_source_load_outcome(format!(
@@ -465,6 +477,7 @@ fn failed_external_script_source_load_outcome(message: String) -> PreparedScript
         source_result: Err(message.clone()),
         source_bytes: None,
         network_result: Some(Arc::new(Err(message))),
+        network_request_handle: None,
     }
 }
 
@@ -596,6 +609,7 @@ fn external_script_source_load_outcome_from_response_inner(
         source_result,
         source_bytes: Some(response_bytes),
         network_result: Some(Arc::new(Ok(response))),
+        network_request_handle: None,
     }
 }
 
@@ -753,6 +767,7 @@ mod tests {
                     source_result: Ok("window.ready = true;".to_owned()),
                     source_bytes: None,
                     network_result: None,
+                    network_request_handle: None,
                 }
             },
             RendererResourceTaskRunner::from_current_tokio()

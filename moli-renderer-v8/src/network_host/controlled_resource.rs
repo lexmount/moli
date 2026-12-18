@@ -182,6 +182,7 @@ impl ControlledResourceLoad {
             crate::network::ResourceLoadOutcome {
                 response,
                 source: self.response_source,
+                network_request_handle: None,
             },
             body,
         )

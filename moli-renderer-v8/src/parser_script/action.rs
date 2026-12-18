@@ -4,7 +4,7 @@ use crate::parser_script::payload::{
     ParserClassicScriptSourceIdentity, ParserClassicScriptSourceResult,
     ParserExecutableClassicScript, ParserPreparedClassicScript, ParserReadyClassicScript,
 };
-use crate::types::SharedNavigationResponseResult;
+use crate::types::{SharedNavigationResponseResult, SubresourceNetworkRequestHandle};
 use url::Url;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -461,6 +461,7 @@ pub(crate) struct ParserPendingClassicScriptSourceResultAction<'a> {
     notification: ParserPendingClassicScriptNotification,
     network_result: Option<&'a SharedNavigationResponseResult>,
     network_record_urls: Option<ParserClassicScriptNetworkRecordUrls>,
+    network_request_handle: Option<SubresourceNetworkRequestHandle>,
 }
 
 impl<'a> ParserPendingClassicScriptSourceResultAction<'a> {
@@ -468,11 +469,13 @@ impl<'a> ParserPendingClassicScriptSourceResultAction<'a> {
         notification: ParserPendingClassicScriptNotification,
         network_result: Option<&'a SharedNavigationResponseResult>,
         network_record_urls: Option<ParserClassicScriptNetworkRecordUrls>,
+        network_request_handle: Option<SubresourceNetworkRequestHandle>,
     ) -> Self {
         Self {
             notification,
             network_result,
             network_record_urls,
+            network_request_handle,
         }
     }
 
@@ -486,6 +489,10 @@ impl<'a> ParserPendingClassicScriptSourceResultAction<'a> {
 
     pub(crate) fn network_record_urls(&self) -> Option<&ParserClassicScriptNetworkRecordUrls> {
         self.network_record_urls.as_ref()
+    }
+
+    pub(crate) fn network_request_handle(&self) -> Option<SubresourceNetworkRequestHandle> {
+        self.network_request_handle
     }
 }
 
