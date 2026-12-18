@@ -148,6 +148,8 @@ pub struct ViewportFrameRef<'a> {
     pub document: RendererDocumentLifecycleIdentity,
     pub viewport_revision: u64,
     pub sequence: u64,
+    /// Revision of the focused editor sampled with this frame, including its selection.
+    pub editor_revision: Option<u64>,
     pub layout: RasterBufferLayout,
     pub pixels: Option<&'a [u8]>,
     /// Versions of successive full-width bands, valid for this viewport revision.
@@ -159,6 +161,7 @@ struct ReadyFrame {
     document: RendererDocumentLifecycleIdentity,
     viewport_revision: u64,
     sequence: u64,
+    editor_revision: Option<u64>,
     layout: RasterBufferLayout,
     pixels: Option<ViewportPixels>,
 }
@@ -173,6 +176,7 @@ impl ReadyFrame {
             document: frame.document,
             viewport_revision: frame.viewport_revision,
             sequence: frame.sequence,
+            editor_revision: frame.editor.as_ref().map(|editor| editor.revision),
             layout,
             pixels,
         }
@@ -247,6 +251,7 @@ impl ViewportOutput {
             document: frame.document,
             viewport_revision: frame.viewport_revision,
             sequence: frame.sequence,
+            editor_revision: frame.editor_revision,
             layout: frame.layout,
             pixels: frame.pixels.as_ref().map(|pixels| pixels.bytes.as_slice()),
             band_versions: frame
@@ -543,6 +548,7 @@ mod tests {
                 document,
                 viewport_revision: 1,
                 sequence: 1,
+                editor_revision: None,
                 layout: raster_buffer_layout(1., 1., 1.).unwrap(),
                 pixels: None,
             }),

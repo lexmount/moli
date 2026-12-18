@@ -1580,6 +1580,7 @@ mod tests {
                                     document,
                                     viewport_revision: surface.revision,
                                     sequence: 1,
+                                    editor_revision: None,
                                     layout,
                                     pixels: Some(pixels.as_slice()),
                                     band_versions: versions.as_slice(),
