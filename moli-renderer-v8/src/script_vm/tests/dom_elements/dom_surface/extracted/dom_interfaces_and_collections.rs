@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn option_text_and_value_fallbacks_preserve_dom_string_code_units() {
+    let mut vm = new_storage_html_test_vm("https://option-text-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.createElement('select');
+  const option = select.appendChild(document.createElement('option'));
+  const appendText = (parent, value) => {
+    const text = parent.appendChild(document.createTextNode(''));
+    text.data = value;
+  };
+  appendText(option, '  a\uD800\t');
+  appendText(option.appendChild(document.createElement('script')), 'skipped');
+  appendText(option.appendChild(document.createElement('span')), '\r\n\uDC00b  ');
+  option.selected = true;
+  const expected = 'a\uD800 \uDC00b';
+  return JSON.stringify([
+    option.text === expected, option.label === expected,
+    option.value === expected, select.value === expected,
+    (option.label = '', option.label === '' && option.text === expected),
+    (option.value = 'explicit', option.value === 'explicit' && select.value === 'explicit'),
+  ]);
+})()
+"#,
+        )
+        .expect("option text fallback getters should retain original code units");
+    assert_eq!(result, "[true,true,true,true,true,true]");
+}
+
+#[test]
 fn dom_api_known_pseudo_element_selectors_with_after_part_pseudo_classes_return_empty() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
