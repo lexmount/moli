@@ -11164,6 +11164,8 @@ workers/SharedWorker-exception-propagation.html
 workers/SharedWorker-exception.html
 workers/SharedWorker-extendedLifetime-blob.html
 workers/SharedWorker-extendedLifetime-data.html
+workers/SharedWorker-extendedLifetime-named-module.html
+workers/SharedWorker-extendedLifetime.html
 workers/SharedWorker-script-error.html
 workers/SharedWorker-simple.html
 workers/SharedWorkerPerformanceNow.html

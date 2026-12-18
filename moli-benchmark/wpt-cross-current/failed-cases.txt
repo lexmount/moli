@@ -2371,8 +2371,6 @@ webrtc-identity/RTCPeerConnection-constructor.html
 webrtc-priority/RTCPeerConnection-ondatachannel.html
 webrtc-priority/RTCRtpParameters-encodings.html
 webusb/usb-supported-by-permissions-policy.html
-workers/SharedWorker-extendedLifetime-named-module.html
-workers/SharedWorker-extendedLifetime.html
 workers/interfaces/SharedWorkerGlobalScope/onconnect.html
 workers/semantics/structured-clone/dedicated.html
 workers/semantics/structured-clone/shared.html
