@@ -1625,3 +1625,58 @@ fn child_viewport_focus_is_retired_when_its_container_is_removed() {
         .expect("child viewport retirement fixture");
     assert_eq!(result, "true:true:true");
 }
+
+#[test]
+fn text_change_commit_compares_the_final_value_after_script_rewrites() {
+    let mut vm = new_parsed_test_vm(
+        "https://change-after-edit.test/",
+        "<!doctype html><form><input value=a><textarea>a</textarea></form>",
+    );
+    for selector in ["input", "textarea"] {
+        vm.eval(&format!(
+            "window.field = document.querySelector('{selector}')"
+        ))
+        .unwrap();
+        let changes = vm
+            .eval(
+                r#"
+        (() => {
+            const changes = [];
+            field.onchange = () => changes.push(field.value);
+            field.focus();
+            field.value = 'b';
+            field.blur();
+            let previous = field.value;
+            field.oninput = () => {
+                const value = field.value;
+                field.value = previous;
+                field.value = value;
+                previous = value;
+            };
+            const edit = text => {
+                field.focus();
+                field.select();
+                document.execCommand('insertText', false, text);
+            };
+            edit('c');
+            edit('b');
+            field.blur();
+            edit('d');
+            field.blur();
+            edit('e');
+            field.value = 'formatted';
+            field.blur();
+            edit('f');
+            field.form.reset();
+            field.blur();
+            edit('g');
+            field.form.reset();
+            field.blur();
+            return JSON.stringify(changes);
+        })()
+        "#,
+            )
+            .unwrap();
+        assert_eq!(changes, r#"["d","formatted","a"]"#, "{selector}");
+    }
+}

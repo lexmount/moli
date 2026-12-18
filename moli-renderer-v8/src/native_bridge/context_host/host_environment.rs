@@ -2753,7 +2753,9 @@ impl PageScriptHost {
         replaced: Option<std::ops::Range<u32>>,
     ) -> bool {
         self.clear_text_control_history(handle);
-        self.clear_text_control_change_pending(handle);
+        // Script assignments can format a user edit inside an input listener.
+        // Only a user edit starts the comparison on blur. Neither a script
+        // assignment nor a reset should lose the value before that edit.
         let old_state = self.retained_current_element_state(handle);
         let container_old_states = self.retained_old_states_for_validity_container_change(handle);
         let changed =
@@ -2773,7 +2775,6 @@ impl PageScriptHost {
         dirty: bool,
     ) -> bool {
         self.clear_text_control_history(handle);
-        self.clear_text_control_change_pending(handle);
         let old_state = self.retained_current_element_state(handle);
         let container_old_states = self.retained_old_states_for_validity_container_change(handle);
         let changed = unsafe {
