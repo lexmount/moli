@@ -841,6 +841,61 @@ async fn worker_blob_url_loads_script_like_chromium() {
 }
 
 #[tokio::test]
+async fn worker_dynamic_import_loads_window_blob_module_graphs() {
+    run_page_vm_async_test(async move {
+        let mut page_vm = test_page_vm_with_document_url(Url::parse("https://example.com/").unwrap());
+        let local_executor = page_vm.local_executor.clone();
+        let result = local_executor.run(async move {
+            page_vm.vm_mut().eval(r#"
+                (async () => {
+                    const urls = [];
+                    const makeURL = (source, type = 'text/javascript') => {
+                        const url = URL.createObjectURL(new Blob([source], {type}));
+                        urls.push(url);
+                        return url;
+                    };
+                    const source = makeURL(`
+                        self.onmessage = async ({ data }) => {
+                            const results = [];
+                            for (const url of data) {
+                                try { results.push((await import(url)).value); }
+                                catch (error) { results.push(error.name); }
+                            }
+                            postMessage(results);
+                        };
+                    `);
+                    const leaf = makeURL('export const value = 42;');
+                    const graph = makeURL('export { value } from "' + leaf + '";');
+                    const revoked = makeURL('export const value = 0;');
+                    const wrongType = makeURL('export const value = 1;', 'text/plain');
+                    URL.revokeObjectURL(revoked);
+                    try {
+                        return await Promise.all(['classic', 'module'].map(type => new Promise((resolve, reject) => {
+                            const worker = new Worker(source, {type});
+                            worker.onmessage = event => { worker.terminate(); resolve(event.data); };
+                            worker.onerror = event => { worker.terminate(); reject(event.message); };
+                            worker.postMessage([graph, revoked, wrongType, leaf]);
+                        })));
+                    } finally {
+                        for (const url of urls) URL.revokeObjectURL(url);
+                    }
+                })().then(
+                    result => globalThis.blobModules = JSON.stringify(result),
+                    error => globalThis.blobModules = String(error)
+                );
+            "#)?;
+            drive_websocket_until_done(
+                &mut page_vm,
+                "String(globalThis.blobModules !== undefined)",
+                "worker module imports should settle",
+            ).await?;
+            page_vm.vm_mut().eval("globalThis.blobModules")
+        }).await.expect("worker module results");
+        assert_eq!(result, r#"[[42,"TypeError","TypeError",42],[42,"TypeError","TypeError",42]]"#);
+    }).await;
+}
+
+#[tokio::test]
 async fn worker_blob_url_survives_immediate_revoke_like_chromium() {
     run_page_vm_async_test(async move {
         let mut page_vm = test_page_vm();
