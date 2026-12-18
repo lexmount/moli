@@ -85,13 +85,17 @@ struct StoreState {
     pending_persist_failures: std::sync::atomic::AtomicUsize,
 }
 
+// Do not make a lookup repay an entire backlog of failed script deletions.
+// The final owner close is the only unbounded pass.
+const RETIREMENTS_PER_TURN: usize = 4;
+
 impl StoreState {
-    fn reap_retired_versions(&self, connection: &mut Connection) -> Result<()> {
+    fn reap_retired_versions(&self, connection: &mut Connection, limit: usize) -> Result<()> {
         let mut pending = self.pending_retirements.lock();
-        if pending.is_empty() {
-            return Ok(());
-        }
-        while let Some(&version_id) = pending.first() {
+        for _ in 0..limit {
+            let Some(&version_id) = pending.first() else {
+                break;
+            };
             let tx = connection.transaction()?;
             let key = tx
                 .query_row(
@@ -257,7 +261,7 @@ impl ServiceWorkerResourceStore {
         let state = self.state.clone();
         move |connection| {
             // Reads still return live versions when cleanup is temporarily blocked.
-            let _ = state.reap_retired_versions(connection);
+            let _ = state.reap_retired_versions(connection, RETIREMENTS_PER_TURN);
             query(connection)
         }
     }
@@ -266,7 +270,7 @@ impl ServiceWorkerResourceStore {
         let state = self.state.clone();
         self.database.close_with(move |connection| {
             state.next_version_id.store(0, Ordering::Release);
-            state.reap_retired_versions(connection)
+            state.reap_retired_versions(connection, usize::MAX)
         })
     }
 
@@ -434,7 +438,7 @@ impl ServiceWorkerResourceStore {
                     .insert(i64::try_from(version_id.as_u64())?);
                 #[cfg(test)]
                 state.check_persist_failure()?;
-                state.reap_retired_versions(connection)
+                state.reap_retired_versions(connection, RETIREMENTS_PER_TURN)
             },
             complete,
         )?;
@@ -972,4 +976,23 @@ fn read_registration(
         main_script_resource: main.context("Service Worker version has no main script")?,
         imported_script_resources: imports,
     })
+}
+
+#[test]
+fn lookups_bound_retirement_work_and_close_finishes_the_backlog() -> Result<()> {
+    let store = ServiceWorkerResourceStore::new_for_test();
+    let state = store.state.clone();
+    store.ensure_open()?;
+    state
+        .pending_retirements
+        .lock()
+        .extend(1..=(RETIREMENTS_PER_TURN * 3) as i64);
+    assert_eq!(store.registration_count(), 0);
+    assert_eq!(
+        state.pending_retirements.lock().len(),
+        RETIREMENTS_PER_TURN * 2
+    );
+    store.close()?;
+    assert!(state.pending_retirements.lock().is_empty());
+    Ok(())
 }
