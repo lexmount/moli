@@ -152,9 +152,14 @@ impl ParserMutationEffectSink {
     }
 }
 
-pub(super) struct ParserDynamicMarkupInsertionGuard {
+struct ParserDynamicMarkupInsertionGuard {
     sink: ParserMutationEffectSink,
     document: NativeNodeId,
+}
+
+pub(super) struct ContentPatchGuards {
+    _parser: Option<ParserDynamicMarkupInsertionGuard>,
+    _scope: ParserDynamicMarkupInsertionGuard,
 }
 
 impl Drop for ParserDynamicMarkupInsertionGuard {
@@ -2794,6 +2799,21 @@ impl ParserStreamHtmlTreeSinkTarget {
         self.parser_root_node_id() == self.parser_owner_document_node_id()
     }
 
+    // The node's document is guarded by the operation itself. A document parser
+    // must also guard its own document if the insertion point was adopted.
+    // Streaming fragments have no such parser document.
+    fn guard_parser_for_adopted_node(
+        &self,
+        node_document: NativeNodeId,
+    ) -> Option<ParserDynamicMarkupInsertionGuard> {
+        let parser_document = self.parser_owner_document_node_id();
+        if parser_document == node_document || !self.parses_whole_document() {
+            return None;
+        }
+        let sink = self.runtime_dom_sinks.as_ref()?.mutation_effect_sink();
+        Some(sink.block_dynamic_markup_insertion(parser_document))
+    }
+
     pub(super) fn update_html_parser_open_elements(
         &self,
         elements: &mut dyn Iterator<Item = NativeNodeId>,
@@ -3935,7 +3955,11 @@ impl ParserStreamHtmlTreeSinkTarget {
                 prefix: prefix.as_deref(),
                 attributes: &attributes,
             };
-            if let Some(node_id) = sink.create_parser_element(request)
+            let created = {
+                let _parser = self.guard_parser_for_adopted_node(document_handle);
+                sink.create_parser_element(request)
+            };
+            if let Some(node_id) = created
                 && self.read_node_exists(node_id)
             {
                 return self.finish_created_element(
@@ -4320,7 +4344,7 @@ impl ParserStreamHtmlTreeSinkTarget {
         scope: NativeNodeId,
         scope_is_open: bool,
         name: &str,
-    ) -> Option<(Vec<NativeNodeId>, Option<ParserDynamicMarkupInsertionGuard>)> {
+    ) -> Option<(Vec<NativeNodeId>, Option<ContentPatchGuards>)> {
         if self.sanitizer_action(template) != SanitizerAction::Keep {
             return None;
         }
@@ -4360,11 +4384,14 @@ impl ParserStreamHtmlTreeSinkTarget {
             && let Some(owner) = &self.runtime_dom_sinks
             && let Some(document) = self.read_owner_document(scope)
         {
-            Some(
-                owner
+            // A removal callback can adopt the scope again. Keep the original
+            // documents guarded until the entire removal loop has finished.
+            Some(ContentPatchGuards {
+                _scope: owner
                     .mutation_effect_sink()
                     .block_dynamic_markup_insertion(document),
-            )
+                _parser: self.guard_parser_for_adopted_node(document),
+            })
         } else {
             None
         };

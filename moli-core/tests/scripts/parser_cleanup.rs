@@ -243,3 +243,46 @@ async fn child_document_patch_dispatches_pagehide_before_removing_later_nodes() 
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adopted_patch_guards_both_documents_during_removal_and_construction() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let markup = r#"<!doctype html><body><iframe></iframe><iframe></iframe><script>
+      window.events = [];
+      const parser = frames[0].document;
+      const other = frames[1].document;
+      function probe(phase) {
+        events.push(phase);
+        for (const doc of [parser, other]) {
+          try { doc.close(); } catch (e) { events.push(e.name); }
+        }
+      }
+      frames[1].customElements.define('x-probe', class extends frames[1].HTMLElement {
+        constructor() { super(); probe('constructor'); }
+      });
+      parser.open();
+      parser.write('<div id=target><?start name="outer">old<?end></div>');
+      parser.write('<template for=outer><?start name="inner"><iframe></iframe><?end>');
+      const target = other.body.appendChild(parser.getElementById('target'));
+      target.querySelector('iframe').contentWindow.onpagehide = () => probe('pagehide');
+      parser.write('<template for=inner><x-probe>new</x-probe></template></template>');
+      parser.write('<span id=after>after</span>');
+      parser.close();
+      other.close();
+      events.push(target.textContent, parser.getElementById('after').textContent);
+    </script>"#;
+    let mut page = browser.fetch(&markup_url(&server, markup)).await?;
+    let observed = page
+        .evaluate_runtime_expression_with_await_async("JSON.stringify(events)", true)
+        .await?;
+    server.shutdown().await;
+    assert_eq!(
+        observed["value"].as_str(),
+        Some(concat!(
+            r#"["pagehide","InvalidStateError","InvalidStateError","#,
+            r#""constructor","InvalidStateError","InvalidStateError","new","after"]"#
+        ))
+    );
+    Ok(())
+}
