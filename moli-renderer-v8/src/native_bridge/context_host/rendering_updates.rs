@@ -191,7 +191,7 @@ impl PageScriptHost {
                 })
             {
                 self.animation_service
-                    .retain_style_baselines(target.owner(), |handle| {
+                    .discard_detached_baselines(target.owner(), |handle| {
                         self.dom_host().is_connected(handle)
                             && self.dom_host().owner_document_handle(handle) == document
                     });

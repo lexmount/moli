@@ -18,6 +18,8 @@ use moli_animation::{AdvanceMode, AnimationEngine, AnimationUpdate, PlaybackNoti
 /// replacement and document.open(), rather than by the current scan's tree.
 #[derive(Default)]
 pub(crate) struct AnimationService {
+    #[cfg(test)]
+    pub(crate) reconciled_elements: std::cell::Cell<usize>,
     // Ordinary style observations only borrow the Host immutably. They still
     // establish an element's first before-change style, before any lifecycle task.
     documents: RefCell<HashMap<WindowDocumentOwner, DocumentAnimationState>>,
@@ -395,17 +397,34 @@ impl AnimationService {
         }
     }
 
-    pub(crate) fn retain_style_baselines(
+    pub(super) fn note_disconnected_subtree(&self, handles: impl Iterator<Item = DomHandle>) {
+        // A move may already have changed the owner Document. Only visit
+        // the detached branch and recheck connectivity at reconciliation.
+        let mut documents = self.documents.borrow_mut();
+        if documents.is_empty() {
+            return;
+        }
+        for handle in handles {
+            for document in documents.values_mut() {
+                let css = &mut document.css;
+                if let Some(sources) = &mut css.inline_sources {
+                    sources.remove(&handle);
+                }
+                if css.before_styles.contains_key(&handle) || css.elements.contains_key(&handle) {
+                    css.detached.insert(handle);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn discard_detached_baselines(
         &self,
         owner: WindowDocumentOwner,
-        mut keep: impl FnMut(DomHandle) -> bool,
+        keep: impl Fn(DomHandle) -> bool,
     ) {
         if let Some(document) = self.documents.borrow_mut().get_mut(&owner) {
-            document.css.before_styles.retain(|handle, _| keep(*handle));
-            document
-                .css
-                .before_change_styles
-                .retain(|handle, _| keep(*handle));
+            debug_assert!(document.css.elements.is_empty());
+            document.css.take_disconnected(keep);
         }
     }
 
@@ -428,6 +447,9 @@ struct DocumentAnimationState {
 /// The unanimated baselines and old effect samples belong to CSS reconciliation.
 #[derive(Default)]
 pub(super) struct CssAnimationState {
+    // Lazily indexed on the first inline admission query for this owner.
+    pub(super) inline_sources: Option<HashSet<DomHandle>>,
+    detached: HashSet<DomHandle>,
     style_change_time: StyleChangeTime,
     reconciling_style: bool,
     pub(super) elements: HashMap<DomHandle, ElementAnimationState>,
@@ -564,23 +586,20 @@ impl CssAnimationState {
         self.elements.entry(handle).or_default()
     }
 
-    pub(crate) fn take_disconnected(
+    pub(super) fn take_disconnected(
         &mut self,
-        connected: &HashSet<DomHandle>,
+        keep: impl Fn(DomHandle) -> bool,
     ) -> Vec<(DomHandle, ElementAnimationState)> {
-        let removed = self
-            .elements
-            .extract_if(|handle, _| !connected.contains(handle))
-            .collect();
-        self.elements.retain(|_, state| {
-            !state.animations.is_empty()
-                || !state.running_transitions.is_empty()
-                || !state.completed_transitions.is_empty()
-        });
-        self.before_styles
-            .retain(|handle, _| connected.contains(handle));
-        self.before_change_styles
-            .retain(|handle, _| connected.contains(handle));
+        let mut removed = Vec::new();
+        for handle in self.detached.drain() {
+            if !keep(handle) {
+                self.before_styles.remove(&handle);
+                self.before_change_styles.remove(&handle);
+                if let Some(state) = self.elements.remove(&handle) {
+                    removed.push((handle, state));
+                }
+            }
+        }
         removed
     }
 }

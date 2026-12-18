@@ -259,6 +259,21 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         ))
     }
 
+    /// Native invalidation has run by the time the pass is bound. Settle
+    /// individual targets so inherited changes can expand their scope, just
+    /// as they would if a synchronous CSSOM read got here first.
+    pub(crate) fn take_animation_restyles(
+        &mut self,
+    ) -> Option<indexmap::IndexMap<DomHandle, crate::style_engine::StyleInvalidationScope>> {
+        let state = &self.context.world.document_state;
+        for handle in state.animation_restyle_elements() {
+            if self.host.is_connected(handle) {
+                self.prepare(handle);
+            }
+        }
+        state.take_animation_restyles()
+    }
+
     pub(crate) fn screen_style_coverage(&self) -> crate::style_engine::ScreenStyleCoverage {
         self.context.world.document_state.screen_style_coverage()
     }
@@ -554,6 +569,34 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
                 } else {
                     RestyleHint::recascade_subtree()
                 };
+                world
+                    .document_state
+                    .include_animation_descendants(handle, || {
+                        // Changing display may start or cancel descendant effects
+                        // without changing their computed values.
+                        if previous
+                            .get_primary()
+                            .zip(data.styles.get_primary())
+                            .is_none_or(|(old, new)| {
+                                old.clone_display().is_none() != new.clone_display().is_none()
+                            })
+                        {
+                            return true;
+                        }
+                        // Ordinary reset properties only propagate to explicit
+                        // inheritors. Slot distribution may cross DOM boundaries.
+                        if child_hint.bits()
+                            == RestyleHint::RECASCADE_SELF_IF_INHERIT_RESET_STYLE.bits()
+                        {
+                            return self.host.shadow_root_handle(handle).is_some()
+                                || self.host.is_html_element_named(handle, "slot")
+                                || self.host.child_handles(handle).any(|child| {
+                                    self.host.element(child).is_some()
+                                        && self.may_inherit_reset_style(child)
+                                });
+                        }
+                        !child_hint.is_empty()
+                    });
                 let damage = record_screen_restyle(world, element, &previous, &data, child_hint);
                 data.flags.remove(ElementDataFlags::WAS_RESTYLED);
                 data.damage = pending_damage | damage;

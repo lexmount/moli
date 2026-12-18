@@ -834,3 +834,166 @@ fn css_animation_end_only_fires_for_rendered_elements_and_restarts_after_display
         assert_eq!(page.vm_mut().eval("events.join(',')").unwrap(), "done,done");
     });
 }
+
+#[test]
+fn css_animation_reconciliation_follows_restyled_targets_after_synchronous_reads() {
+    run_page_vm_large_stack_async_test("animation-restyle-targets", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = document_events_page(&loader, policy).await;
+            page.vm_mut()
+                .eval(
+                    r#"
+                const events = [];
+                document.body.innerHTML = `<style>
+                    .never { transition:opacity 1s }
+                    .paint { background:red }
+                    @keyframes done { to { opacity:0 } }
+                    .start + section > div { animation:done 0s }
+                </style><div id=probe></div><section><div id=target></div></section>
+                <aside>${'<span></span>'.repeat(1000)}</aside>`;
+                const probeEl = document.querySelector('#probe');
+                document.addEventListener('animationend', e => events.push(e.target.id));
+            "#,
+                )
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+            let visits = || {
+                host.borrow()
+                    .animation_service()
+                    .reconciled_elements
+                    .replace(0)
+            };
+            assert!(visits() >= 1000, "{policy:?}");
+            page.vm_mut()
+                .eval("probeEl.className = 'paint'; getComputedStyle(probeEl).backgroundColor")
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            assert_eq!(visits(), 1, "{policy:?}");
+
+            // Non-inherited changes at an ancestor are also local.
+            page.vm_mut()
+                .eval("document.body.className = 'paint'")
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            assert_eq!(visits(), 1, "{policy:?}");
+
+            // Reading the trigger drains Stylo invalidations before the
+            // animation phase. The actual target is in a sibling subtree.
+            page.vm_mut()
+                .eval("probeEl.className = 'start'; probeEl.offsetWidth")
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            assert_eq!(
+                page.vm_mut().eval("events.join()").unwrap(),
+                "target",
+                "{policy:?}"
+            );
+            let local = visits();
+            assert!((1..=3).contains(&local), "{policy:?}: {local} targets");
+        }
+    });
+}
+
+#[test]
+fn inline_transition_sources_follow_shadow_mutations_and_detachment() {
+    run_page_vm_large_stack_async_test("inline-transition-sources", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = document_events_page(&loader, policy).await;
+            let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+            let has_inline = || {
+                let host = host.borrow();
+                crate::native_bridge::animation::css::document_has_inline_css_lifecycle(
+                    &host,
+                    host.document_handle(),
+                )
+            };
+            assert!(!has_inline());
+            page.vm_mut()
+                .eval(
+                    r#"
+                const container = document.body.appendChild(document.createElement('div'));
+                const root = container.attachShadow({mode:'open'});
+                const events = [];
+                root.innerHTML = '<div style="transition:opacity 60s"></div>';
+                const box = root.firstChild;
+                box.ontransitionrun = () => events.push('run');
+                box.ontransitioncancel = () => events.push('cancel');
+            "#,
+                )
+                .unwrap();
+            assert!(has_inline(), "{policy:?}");
+            drain_rendering_updates(&mut page, &loader).await;
+            page.vm_mut().eval("box.style.opacity = '0'").unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut().eval("events.join()").unwrap(),
+                "run",
+                "{policy:?}"
+            );
+            page.vm_mut().eval("container.remove()").unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            assert!(!has_inline(), "{policy:?}");
+            assert_eq!(
+                page.vm_mut().eval("events.join()").unwrap(),
+                "run,cancel",
+                "{policy:?}"
+            );
+            page.vm_mut()
+                .eval("document.body.appendChild(container)")
+                .unwrap();
+            assert!(has_inline());
+            page.vm_mut().eval("box.removeAttribute('style')").unwrap();
+            assert!(!has_inline());
+            page.vm_mut()
+                .eval("box.style.transition = 'color 1s'")
+                .unwrap();
+            assert!(has_inline());
+            page.vm_mut()
+                .eval("box.style.removeProperty('transition')")
+                .unwrap();
+            assert!(!has_inline());
+        }
+    });
+}
+
+#[test]
+fn css_animation_restyle_reaches_light_children_of_a_hidden_slot() {
+    run_page_vm_large_stack_async_test("animation-slot-restyle", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = document_events_page(&loader, policy).await;
+            page.vm_mut()
+                .eval(
+                    r#"
+                document.body.innerHTML = `<style>
+                    @keyframes done {to {opacity:0}}
+                    span { animation:done 0s }
+                </style><div><span></span></div>`;
+                const root = document.querySelector('div').attachShadow({mode:'open'});
+                root.innerHTML = '<div hidden><slot></slot></div>';
+                const events = [];
+                document.addEventListener('animationend', e => events.push(e.animationName));
+            "#,
+                )
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            assert_eq!(
+                page.vm_mut().eval("events.length").unwrap(),
+                "0",
+                "{policy:?}"
+            );
+            page.vm_mut()
+                .eval("root.firstChild.hidden = false")
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            assert_eq!(
+                page.vm_mut().eval("events.join()").unwrap(),
+                "done",
+                "{policy:?}"
+            );
+        }
+    });
+}

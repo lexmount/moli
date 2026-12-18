@@ -59,6 +59,35 @@ impl MoliStyleEngine {
                 world.document_state.note_style_input_change();
                 continue;
             }
+            // New content has no old Stylo style to invalidate. Include it
+            // even if the insertion did not affect any existing selector.
+            let mark_subtree = |&root: &DomHandle| {
+                world
+                    .document_state
+                    .note_animation_restyle(root, super::StyleInvalidationScope::Subtree);
+            };
+            for effect in effects.iter() {
+                match effect {
+                    StyleMutationEffect::ConnectedSubtrees { roots } => {
+                        roots.iter().for_each(mark_subtree)
+                    }
+                    StyleMutationEffect::ChildList { added_nodes, .. } => {
+                        added_nodes.iter().for_each(mark_subtree)
+                    }
+                    StyleMutationEffect::SlotAssignment {
+                        previous_assigned_nodes,
+                        assigned_nodes,
+                        ..
+                    } => {
+                        previous_assigned_nodes
+                            .iter()
+                            .chain(assigned_nodes)
+                            .flatten()
+                            .for_each(mark_subtree);
+                    }
+                    _ => {}
+                }
+            }
             world.document_state.note_style_input_change();
             let defer_cleanup = should_defer_structural_cleanup(&effects);
             if !defer_cleanup {
