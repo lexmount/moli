@@ -13,6 +13,14 @@ fn require_window_receiver<'s>(
     if context_host_ptr_from_window_object(scope, args.this()).is_some() {
         return true;
     }
+    // Only handler accessors carry a property name as callback data.
+    // LegacyLenientThis leaves the return value undefined on a receiver mismatch.
+    if window_event_handler_name_from_data(scope, args.data())
+        .as_deref()
+        .is_some_and(crate::native_bridge::element::legacy_lenient_this_event_handler)
+    {
+        return false;
+    }
     webidl::throw_type_error(
         scope,
         "Window event handler called on incompatible receiver.",
