@@ -11491,6 +11491,8 @@ workers/semantics/reporting-errors/004.html
 workers/semantics/run-a-worker/001.html
 workers/semantics/run-a-worker/002.html
 workers/semantics/run-a-worker/003.html
+workers/semantics/structured-clone/dedicated.html
+workers/semantics/structured-clone/shared.html
 workers/semantics/xhr/001.html
 workers/semantics/xhr/002.html
 workers/semantics/xhr/003.html
