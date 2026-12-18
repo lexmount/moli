@@ -9768,6 +9768,8 @@ navigation-api/updateCurrentEntry-method/opaque-origin.html
 navigation-api/updateCurrentEntry-method/reentrancy-on-serialize.html
 navigation-api/updateCurrentEntry-method/same-document-away-and-back-location-api.html
 navigation-api/updateCurrentEntry-method/unserializable.html
+navigation-timing/dom-interactive-image-document.html
+navigation-timing/dom-interactive-media-document.html
 navigation-timing/nav2-test-attributes-exist.html
 navigation-timing/nav2-test-attributes-values.html
 navigation-timing/nav2-test-document-open.html
@@ -9781,6 +9783,7 @@ navigation-timing/nav2-test-navigation-type-backforward.html
 navigation-timing/nav2-test-navigation-type-navigate.html
 navigation-timing/nav2-test-navigation-type-reload.html
 navigation-timing/nav2-test-redirect-none.html
+navigation-timing/nav2-test-redirect-server.html
 navigation-timing/nav2-test-redirect-xserver.html
 navigation-timing/nav2-test-timing-persistent.html
 navigation-timing/nav2-test-unique-nav-instances.html
@@ -9807,6 +9810,7 @@ navigation-timing/test-timing-attributes-exist.html
 navigation-timing/test-timing-attributes-order.html
 navigation-timing/test-timing-client-redirect.html
 navigation-timing/test-timing-reload.html
+navigation-timing/test-timing-server-redirect.html
 navigation-timing/test-timing-xserver-redirect.html
 navigation-timing/test-unique-performance-objects.html
 old-tests/submission/Microsoft/foreigncontent/foreign_content_014.html
