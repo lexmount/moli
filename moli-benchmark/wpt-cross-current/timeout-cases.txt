@@ -77,7 +77,6 @@ payment-method-basic-card/steps_for_selecting_the_payment_handler.html
 permissions-policy/policy-extends-to-sandbox.html
 permissions-policy/reporting/sync-xhr-report-only.html
 preload/preload-link-cached-stylesheet-different-doc.html
-requestidlecallback/callback-suspended.html
 resource-timing/tentative/stylesheet-initiated.html
 scroll-to-text-fragment/find-range-from-text-directive-no-reveal.html
 selection/crashtests/selectall-and-find-svg-text-on-selectstart.html
