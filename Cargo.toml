@@ -126,6 +126,7 @@ anyrender = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c00
 anyrender_vello_cpu = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005", default-features = false, features = ["bitmap-glyphs", "filters"] }
 
 [patch.crates-io]
+html5ever = { path = "vendor/html5ever-0.40.1" }
 # Share glyph preparation between CPU rendering and PDF ink measurement.
 glifo = { git = "https://github.com/ldm0/vello", rev = "1f3376b102ca9a0950221f3df09316c4ef1299ba" }
 vello_common = { git = "https://github.com/ldm0/vello", rev = "1f3376b102ca9a0950221f3df09316c4ef1299ba" }
