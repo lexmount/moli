@@ -12,7 +12,7 @@ use crate::{
             TextEditInputType, contenteditable_editing_host, dispatch_beforeinput, is_text_control,
             is_text_control_user_editable, replace_contenteditable_selection_after_beforeinput,
             replace_text_control_selection_with_input_event,
-            text_control_set_selection_range_internal, text_control_value,
+            text_control_set_selection_range_internal,
         },
     },
     range_boundary::point_order_in_dom,
@@ -259,7 +259,7 @@ pub(super) fn read_editor(
     if is_text_control_user_editable(host, target) {
         return Some(Editor {
             target,
-            text: text_control_value(host, target),
+            text: host.dom_host().text_control_editing_text(target),
             selection: element.selection_start() as usize..element.selection_end() as usize,
             reversed: element.selection_direction() == "backward",
             password: is_password_control(element),

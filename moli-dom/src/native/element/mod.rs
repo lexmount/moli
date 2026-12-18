@@ -770,6 +770,13 @@ impl Element {
         self.input_value_dom_string().as_str_lossy().to_owned()
     }
 
+    pub fn input_editor_value_dom_string(&self) -> DomStringValue {
+        self.control_state()
+            .number_edit()
+            .cloned()
+            .unwrap_or_else(|| self.input_value_dom_string())
+    }
+
     pub fn input_value_dom_string(&self) -> DomStringValue {
         if self.is_html_input() {
             match self.input_type().value_mode() {
@@ -1049,22 +1056,33 @@ impl Element {
             return false;
         }
         let value = value.into();
-        let (value, bad_input) = if self.is_html_input() {
-            let input_type = self.input_type();
-            let bad_input = input_type == InputType::Number
-                && !value.is_empty()
-                && !is_valid_number_input_value(value.as_str_lossy());
-            let value = if bad_input {
-                DomStringValue::default()
+        let (value, number_edit) = if self.is_html_input() && self.input_type() == InputType::Number
+        {
+            // A leading plus and an unfinished fractional part are editable
+            // even though neither is accepted by the value setter.
+            let text = value.as_str_lossy();
+            let number = text
+                .strip_prefix('+')
+                .filter(|rest| !rest.starts_with('-'))
+                .unwrap_or(text);
+            let number = number.strip_suffix('.').unwrap_or(number);
+            let number = if is_valid_number_input_value(number) {
+                number
             } else {
-                self.sanitized_input_value(&value)
+                ""
             };
-            (value, bad_input)
+            if number == text {
+                (value, None)
+            } else {
+                (DomStringValue::from(number), Some(value))
+            }
+        } else if self.is_html_input() {
+            (self.sanitized_input_value(&value), None)
         } else {
-            (value, false)
+            (value, None)
         };
         let control_state = self.control_state_mut();
-        let value_changed = control_state.set_input_value_from_user_edit(value, bad_input);
+        let value_changed = control_state.set_input_value_from_user_edit(value, number_edit);
         let autofill_changed = control_state.set_autofilled(false);
         value_changed || autofill_changed
     }

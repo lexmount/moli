@@ -371,7 +371,7 @@ pub fn element_send_keys_prepare_target_command(
                 (localName === 'input' && ['text', 'search', 'tel', 'url', 'password'].includes(type));
             const isWholeValueInput =
                 localName === 'input' &&
-                ['color', 'date', 'datetime-local', 'month', 'number', 'range', 'time', 'week'].includes(type);
+                ['color', 'date', 'datetime-local', 'month', 'range', 'time', 'week'].includes(type);
             if (isWholeValueInput) {
                 this.value = arguments[0];
                 this.dispatchEvent(new Event('input', { bubbles: true }));

@@ -1968,24 +1968,6 @@ impl PageScriptHost {
             .map(|(_, x, y)| (x, y))
     }
 
-    pub(crate) fn mark_text_control_change_pending(
-        &mut self,
-        handle: DomHandle,
-        committed_value: &moli_dom::native::DomStringValue,
-    ) {
-        if self
-            .pending_text_control_change_commit
-            .as_ref()
-            .is_some_and(|commit| commit.handle == handle)
-        {
-            return;
-        }
-        self.pending_text_control_change_commit = Some(PendingTextControlChangeCommit {
-            handle,
-            committed_value: committed_value.to_owned(),
-        });
-    }
-
     pub(crate) fn take_text_control_change_commit(
         &mut self,
         handle: DomHandle,

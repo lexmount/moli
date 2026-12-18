@@ -2800,6 +2800,13 @@ impl PageScriptHost {
     ) -> bool {
         let old_state = self.retained_current_element_state(handle);
         let container_old_states = self.retained_old_states_for_validity_container_change(handle);
+        // Change on blur compares the submitted values, even when an edit
+        // changes only the text in the number editor.
+        let initial_value = self
+            .pending_text_control_change_commit
+            .as_ref()
+            .is_none_or(|commit| commit.handle != handle)
+            .then(|| self.dom_host().text_control_value_dom_string(handle));
         let changed = unsafe {
             DocumentRuntime::set_input_value_from_user_edit(
                 &mut *self.document_runtime,
@@ -2808,6 +2815,13 @@ impl PageScriptHost {
             )
         };
         if changed {
+            if let Some(committed_value) = initial_value {
+                self.pending_text_control_change_commit =
+                    Some(super::PendingTextControlChangeCommit {
+                        handle,
+                        committed_value,
+                    });
+            }
             self.reconcile_value_ranges(handle, Some(replaced));
             self.reconcile_text_control_selection_value(handle);
             self.note_input_value_state_style_activity(handle, old_state, &container_old_states);
