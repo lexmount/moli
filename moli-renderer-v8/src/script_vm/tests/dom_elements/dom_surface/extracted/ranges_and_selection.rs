@@ -4531,6 +4531,75 @@ fn exec_command_delete_keeps_an_editable_line_after_exiting_an_empty_list() {
 }
 
 #[test]
+fn exec_command_delete_rebalances_spaces_in_the_surviving_text() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-spaces.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  editor.focus();
+  for (const [prefix, suffix, expected] of [
+    ["😀", "b", "\u00a0 \u00a0"],
+    ["", "b", "\u00a0 \u00a0"],
+    ["a", "", "\u00a0 \u00a0"],
+    ["", "", "\u00a0 \u00a0"],
+    ["a", "b", "\u00a0 "],
+    ["a", "", "\u00a0\u00a0"],
+    ["a", "b", " "],
+    ["a", "", "\u00a0"],
+  ]) {
+    for (const command of ["delete", "forwardDelete", "range"]) {
+      for (let i = 0; i <= expected.length; ++i) {
+        const input = prefix + "\u00a0".repeat(expected.length + 1) + suffix;
+        editor.textContent = input;
+        const text = editor.firstChild;
+        const offset = prefix.length + i;
+        const tail = document.createRange();
+        tail.setStart(text, text.length - suffix.length);
+        tail.setEnd(text, text.length);
+        selection.collapse(text, offset + (command === "forwardDelete" ? 0 : 1));
+        if (command === "range") selection.extend(text, offset);
+        const ok = document.execCommand(command === "range" ? "delete" : command);
+        if (!ok || editor.firstChild !== text || text.data !== prefix + expected + suffix ||
+            selection.anchorNode !== text || selection.anchorOffset !== offset || !selection.isCollapsed ||
+            tail.startContainer !== text || tail.startOffset !== prefix.length + expected.length ||
+            tail.toString() !== suffix) {
+          failures.push([input, command, offset, text.data, selection.anchorOffset, tail.startOffset]);
+        }
+      }
+    }
+  }
+  for (const [command, index, offset] of [["delete", 1, 1], ["forwardDelete", 0, 4]]) {
+    editor.innerHTML = "<b>a&nbsp;&nbsp;&nbsp;</b><i>x&nbsp;&nbsp;&nbsp;c</i>";
+    const before = editor.firstChild.firstChild;
+    const after = editor.lastChild.firstChild;
+    const observer = new MutationObserver(() => {});
+    observer.observe(before, { characterData: true });
+    selection.collapse([before, after][index], offset);
+    document.execCommand(command);
+    if (before.data !== "a\u00a0\u00a0\u00a0" || after.data !== "\u00a0 \u00a0c" ||
+        observer.takeRecords().length) {
+      failures.push([command, editor.innerHTML]);
+    }
+    observer.disconnect();
+  }
+  for (const [tag, gap] of [["b", "&nbsp;"], ["em", "&nbsp;"], ["span", " "]]) {
+    editor.innerHTML = `<${tag}>abc </${tag}>&nbsp;def`;
+    selection.collapse(editor.lastChild, 1);
+    document.execCommand("delete");
+    if (editor.innerHTML !== `<${tag}>abc${gap}</${tag}>def`) failures.push(editor.innerHTML);
+  }
+  return JSON.stringify(failures);
+})()
+"#).expect("deletion should preserve visible spaces and live offsets");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_delete_preserves_visible_whitespace_and_live_boundaries() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-whitespace.test/");
     let result = vm
