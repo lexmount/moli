@@ -46,9 +46,13 @@ impl ProcessEnvironmentInvalidation {
 
 fn environment() -> &'static Mutex<Environment> {
     ENVIRONMENT.get_or_init(|| {
+        let locale = v8::icu::get_default_locale_name();
+        let timezone = v8::icu::get_default_time_zone();
         Mutex::new(Environment {
-            original_locale: v8::icu::get_default_locale_name(),
-            original_timezone: v8::icu::get_default_time_zone(),
+            host_locale: locale.clone(),
+            host_timezone: timezone.clone(),
+            original_locale: locale,
+            original_timezone: timezone,
             locale: None,
             timezone: None,
         })
@@ -61,6 +65,11 @@ struct Claim {
 }
 
 struct Environment {
+    /// Captured once, before any default or claim, so clearing a launch
+    /// default can return to the host values.
+    host_locale: String,
+    host_timezone: String,
+    /// What a released claim restores: the launch default, else the host.
     original_locale: String,
     original_timezone: String,
     locale: Option<Claim>,
@@ -102,6 +111,52 @@ pub enum ProcessEnvironmentError {
     TimezoneOverrideInUse,
     #[error("Invalid timezone id")]
     InvalidTimezone,
+    #[error("Process environment defaults cannot change while an override is in effect")]
+    DefaultsChangedWhileOverridden,
+}
+
+/// Installs launch-time process defaults: the values every Page and Worker
+/// observes when no owner claims an override, and the values a released claim
+/// restores. `None` selects the host value. Both inputs are validated before
+/// either is kept, so a rejected call leaves the previous defaults in place.
+pub fn set_process_environment_defaults(
+    locale: Option<&str>,
+    timezone: Option<&str>,
+) -> Result<(), ProcessEnvironmentError> {
+    // Every launch calls this; without --locale/--timezone there is nothing to
+    // install. While the state is uninitialized nothing has changed ICU, so the
+    // host values are already in effect and the first real use captures them
+    // lazily. Initializing here would make every plain launch detect the host
+    // zone (ICU reads /etc/localtime and zone data) before any page needs it.
+    if locale.is_none() && timezone.is_none() && ENVIRONMENT.get().is_none() {
+        return Ok(());
+    }
+    let mut state = environment().lock();
+    if state.locale.is_some() || state.timezone.is_some() {
+        return Err(ProcessEnvironmentError::DefaultsChangedWhileOverridden);
+    }
+    let previous_locale = v8::icu::get_default_locale_name();
+    match locale {
+        Some(locale) => {
+            if !v8::icu::try_set_default_locale(locale) {
+                return Err(ProcessEnvironmentError::InvalidLocale);
+            }
+        }
+        None => v8::icu::set_default_locale(&state.host_locale),
+    }
+    let timezone_applied = match timezone {
+        Some(timezone) => v8::icu::set_default_time_zone(timezone),
+        None => v8::icu::restore_default_time_zone(&state.host_timezone),
+    };
+    if !timezone_applied {
+        v8::icu::set_default_locale(&previous_locale);
+        return Err(ProcessEnvironmentError::InvalidTimezone);
+    }
+    // Store ICU's own IDs: restoration must reproduce exactly what was installed.
+    state.original_locale = v8::icu::get_default_locale_name();
+    state.original_timezone = v8::icu::get_default_time_zone();
+    publish_invalidation(state, ProcessEnvironmentInvalidation::LocaleAndDateTime);
+    Ok(())
 }
 
 impl ProcessEnvironmentOwner {
@@ -285,6 +340,23 @@ mod tests {
     }
 
     #[test]
+    fn launch_without_defaults_leaves_process_state_and_icu_untouched() {
+        // Nextest runs each process-global environment test in its own process.
+        assert!(ENVIRONMENT.get().is_none());
+        set_process_environment_defaults(None, None).unwrap();
+        assert!(ENVIRONMENT.get().is_none());
+        // The lazily captured host values are what an eager call would have kept.
+        let host_locale = v8::icu::get_default_locale_name();
+        let host_timezone = v8::icu::get_default_time_zone();
+        let owner = ProcessEnvironmentOwner::default();
+        owner.set_timezone(Some("Europe/Paris")).unwrap();
+        owner.set_locale(Some("fr_FR")).unwrap();
+        drop(owner);
+        assert_eq!(v8::icu::get_default_time_zone(), host_timezone);
+        assert_eq!(v8::icu::get_default_locale_name(), host_locale);
+    }
+
+    #[test]
     fn independent_claims_and_released_owners_do_not_clear_replacements() {
         let locale = v8::icu::get_default_locale_name();
         let timezone = v8::icu::get_default_time_zone();
@@ -308,6 +380,39 @@ mod tests {
         assert_eq!(v8::icu::get_default_locale_name(), "de_DE");
         drop(replacement);
         assert_eq!(v8::icu::get_default_locale_name(), locale);
+    }
+
+    #[test]
+    fn launch_defaults_are_validated_and_are_what_released_claims_restore() {
+        let host_locale = v8::icu::get_default_locale_name();
+        let host_timezone = v8::icu::get_default_time_zone();
+        set_process_environment_defaults(Some("sw-KE"), Some("Pacific/Auckland")).unwrap();
+        let launch_locale = v8::icu::get_default_locale_name();
+        assert_eq!(v8::icu::get_default_time_zone(), "Pacific/Auckland");
+
+        // A rejected zone must not keep the (valid) locale half of the call.
+        assert_eq!(
+            set_process_environment_defaults(Some("fr_FR"), Some("Mars/Olympus")),
+            Err(ProcessEnvironmentError::InvalidTimezone)
+        );
+        assert_eq!(v8::icu::get_default_locale_name(), launch_locale);
+        assert_eq!(v8::icu::get_default_time_zone(), "Pacific/Auckland");
+
+        let owner = ProcessEnvironmentOwner::default();
+        owner.set_locale(Some("fr_FR")).unwrap();
+        owner.set_timezone(Some("Europe/Paris")).unwrap();
+        assert_eq!(
+            set_process_environment_defaults(None, None),
+            Err(ProcessEnvironmentError::DefaultsChangedWhileOverridden)
+        );
+        owner.set_timezone(None).unwrap();
+        assert_eq!(v8::icu::get_default_time_zone(), "Pacific/Auckland");
+        drop(owner);
+        assert_eq!(v8::icu::get_default_locale_name(), launch_locale);
+
+        set_process_environment_defaults(None, None).unwrap();
+        assert_eq!(v8::icu::get_default_locale_name(), host_locale);
+        assert_eq!(v8::icu::get_default_time_zone(), host_timezone);
     }
 
     #[test]

@@ -797,14 +797,40 @@ pub struct CommonArgs {
     /// Navigator uses the list as given. HTTP requests add base languages and
     /// preference weights. Defaults to the host display language or locale,
     /// falling back to `en-US,en`.
+    /// `--accept-language` is an alias; weights are generated, not accepted.
+    /// When omitted, `--locale` supplies the list.
     #[arg(
         long = "accept-lang",
+        visible_alias = "accept-language",
         value_name = "LANGUAGES",
         env = "MOLI_ACCEPT_LANGUAGE",
         value_delimiter = ',',
         value_parser = clap::builder::NonEmptyStringValueParser::new()
     )]
     pub accept_language: Vec<String>,
+
+    /// Time zone every page and worker uses from launch, such as
+    /// `Asia/Hong_Kong`. A CDP `Emulation.setTimezoneOverride` wins while set;
+    /// clearing it returns to this zone. Defaults to the host zone.
+    #[arg(long, value_name = "IANA_ID", env = "MOLI_TIMEZONE")]
+    pub timezone: Option<String>,
+
+    /// BCP 47 locale for Intl and Date formatting from launch, such as `zh-HK`.
+    /// Also sets navigator.languages and Accept-Language unless
+    /// `--accept-lang` is given. CDP `Emulation.setLocaleOverride` wins while set.
+    #[arg(long, value_name = "BCP47", env = "MOLI_LOCALE")]
+    pub locale: Option<String>,
+
+    /// Position navigator.geolocation reports from launch, in degrees and
+    /// meters. CDP `Emulation.setGeolocationOverride` wins while set; clearing
+    /// it returns to this position. Defaults to no position source.
+    #[arg(
+        long,
+        value_name = "LAT,LON[,ACCURACY]",
+        env = "MOLI_GEOLOCATION",
+        allow_hyphen_values = true
+    )]
+    pub geolocation: Option<String>,
 
     /// Unencrypted PKCS#8 Ed25519 private key used for Web Bot Auth signatures.
     #[arg(long, value_name = "PATH", requires = "web_bot_auth_domain")]

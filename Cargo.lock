@@ -5594,6 +5594,7 @@ dependencies = [
  "moli-parkable-image",
  "moli-session-history",
  "moli-web-mime",
+ "parking_lot",
  "regex",
  "serde",
  "serde_json",
