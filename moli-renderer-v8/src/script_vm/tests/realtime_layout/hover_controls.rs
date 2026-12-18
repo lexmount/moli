@@ -520,6 +520,60 @@ async fn realtime_hover_controls_retain_results_when_an_earlier_sibling_retires(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_retain_groups_open_before_the_first_capture() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for z in [5, 6] {
+                let html = r#"<!doctype html><style>
+                    body { margin:0 }
+                    ul { margin:0; padding:0; display:flex; list-style:none }
+                    li { position:relative }
+                    a { display:inline-flex; height:30px }
+                    [popover] { position:absolute; margin:0; top:44px; left:8px; width:144px;
+                        height:24px; padding:0; border:0; color:white; background:navy; z-index:5 }
+                    #first::before { content:"!" }
+                    #second { z-index:LEVEL; background:orange }
+                    footer { height:1800px }
+                </style><nav><ul><li><a><span>Action</span></a><span id=first popover=manual>A</span><span id=second popover=manual>B</span></li></ul></nav>
+                <footer>Outside the edit</footer>"#.replace("LEVEL", &z.to_string());
+                let mut vm = realtime_vm(&html);
+                let host = vm.context_host_weak_for_test().upgrade().unwrap();
+                vm.eval(
+                    "document.body.getBoundingClientRect(); \
+                     first.showPopover(); first.offsetHeight; \
+                     second.showPopover(); second.offsetHeight",
+                )
+                .unwrap();
+                let session = RendererScreencastPaintSession::default();
+                paint(&mut vm, &session);
+
+                // Repeat after both groups have retired and reused slots.
+                for _ in 0..2 {
+                    for (edit, hit) in [
+                        ("first.hidePopover()", "second"),
+                        ("first.showPopover()", "second"),
+                        ("second.hidePopover()", "first"),
+                        ("second.showPopover()", "second"),
+                    ] {
+                        let before = host.borrow().fragment_updates_for_test();
+                        let actual = vm
+                            .eval(&format!("{edit}; document.elementFromPoint(20,54).id"))
+                            .unwrap();
+                        assert_eq!(actual, hit, "{z} {edit}");
+                        let snapshot = paint(&mut vm, &session);
+                        check_fresh_paint(&vm, &snapshot, edit);
+                        assert_eq!(
+                            host.borrow().fragment_updates_for_test(),
+                            before + 1,
+                            "{z} {edit}",
+                        );
+                    }
+                }
+            }
+        }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_scope_is_independent_of_a_sibling_table() {
     tokio::task::LocalSet::new()
         .run_until(async {
