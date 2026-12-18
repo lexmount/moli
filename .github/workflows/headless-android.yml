@@ -3,8 +3,8 @@ on:
   pull_request:
     paths:
       - moli-headless/**
-      - vendor/v8-*/**
-      - scripts/v8-version.sh
+      - Cargo.toml
+      - Cargo.lock
       - .github/workflows/headless-android.yml
   workflow_dispatch:
 
@@ -50,8 +50,6 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libclang-21-dev
-      - name: Build pinned V8
-        run: moli-headless/android/build-v8.sh ${{ matrix.abi }}
       - name: Link Moli and the C consumer
         run: moli-headless/android/build.sh ${{ matrix.abi }}
       - uses: ./.github/actions/upload-artifact-with-retry

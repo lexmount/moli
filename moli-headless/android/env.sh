@@ -1,11 +1,10 @@
-# Sourced by the two Android build steps.
+# Android NDK environment for the selected ABI.
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$repo"
-source "$repo/scripts/v8-version.sh"
 [[ $(uname -sm) == 'Linux x86_64' ]] || { echo 'Use a Linux x86-64 build host' >&2; exit 1; }
 case ${1:-} in
-    arm64-v8a) target=aarch64-linux-android; cpu=arm64; machine=AArch64 ;;
-    x86_64) target=x86_64-linux-android; cpu=x64; machine='Advanced Micro Devices X86-64' ;;
+    arm64-v8a) target=aarch64-linux-android; machine=AArch64 ;;
+    x86_64) target=x86_64-linux-android; machine='Advanced Micro Devices X86-64' ;;
     *) echo "Usage: $0 arm64-v8a|x86_64" >&2; exit 2 ;;
 esac
 abi=$1
@@ -18,8 +17,6 @@ tool="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
 work=${MOLI_ANDROID_BUILD_DIR:-"$repo/target/headless-android"}
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
-src="$work/rusty_v8-$v8_version"
-v8="$work/v8/$abi"
 export RUSTUP_TOOLCHAIN=$(cat rust-toolchain)
 key=${target//-/_}
 export "CARGO_TARGET_${key^^}_LINKER=$tool/bin/$target$api-clang"

@@ -14,14 +14,13 @@ On Apple Silicon with Xcode, Git, Python 3, and curl, run from the Moli root:
 ```sh
 rustup target add aarch64-apple-ios
 export MOLI_IOS_BUILD_DIR="$PWD/target/iphoneos"
-client/molio-ios/build-v8.sh
 client/molio-ios/build-engine.sh smoke
 client/molio-ios/build-engine.sh browser
 ```
 
-The V8 script builds a pinned device archive with JIT disabled, pointer
-compression, and the DrumBrake Wasm interpreter with explicit bounds checks.
-The archive, generated Rust bindings, and C++ defines are built together.
+Cargo fetches the matching jitless V8 archive and bindings from
+[`moli_v8`](https://github.com/lexmount/moli_v8/releases). The device build
+uses pointer compression and the DrumBrake Wasm interpreter with bounds checks.
 Set `LIBCLANG_PATH` if using a libclang installation outside Xcode.
 
 Each engine build writes `libmolio_ios.a` under

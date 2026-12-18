@@ -24,10 +24,15 @@ The installers use those URLs, select the archive for the current platform,
 and install the executable.
 
 The Linux ARMv7 archive targets GNU armhf systems with NEON. An x86_64 runner
-cross-builds it using Debian Bookworm armhf libraries. The workflow builds
-the matching V8 archive and bindings with `scripts/build-linux-armv7-v8.sh`
-and runs the packaged executable under QEMU with a Cortex-A7 CPU. The other
-targets build on native runners.
+cross-builds it using Debian Bookworm armhf libraries. The workflow runs the
+packaged executable under QEMU with a Cortex-A7 CPU. The other targets build
+on native runners.
+
+The pinned [Moli V8 fork](https://github.com/lexmount/moli_v8/blob/moli-158.1.0/MOLI.md)
+publishes the V8 archives and matching bindings separately. When upgrading,
+publish the new fork release before updating the Git revision in `Cargo.toml`
+and `Cargo.lock`. For offline builds, point `RUSTY_V8_ARCHIVE` at a directory
+with the selected release archive, its Rust binding and `SHA256SUMS`.
 
 The packager strips a staging copy and loads `.cargo/release.toml` to omit
 optional unwind tables for Rust crates built for GNU/Linux x86_64 and ARM64.
@@ -37,7 +42,7 @@ Because stripping invalidates a Mach-O signature, macOS staging
 binaries are ad-hoc signed again and verified before packaging. They are not
 Developer ID signed or notarized. Windows executables are not Authenticode
 signed. Linux x86_64 and both macOS targets use the allocator shim bundled in
-their official pointer-compressed V8 archives, routing native allocations to
+their pointer-compressed V8 archives, routing native allocations to
 PartitionAlloc. Targets without such an archive retain their existing
 allocator. Linux ARM64 and ARMv7 use jemalloc. Windows uses the system allocator.
 
