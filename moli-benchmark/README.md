@@ -29,6 +29,16 @@ does not require the optional comparison browsers.
 The command prints its result directory when it finishes. Open `index.html` in
 that directory to view the report; no web server is required.
 
+## LexBench-Web-Fetch v5.0.0
+
+For this dataset, use the default category profile documented in
+[profiles/lexbench-web-fetch-v5/README.md](profiles/lexbench-web-fetch-v5/README.md).
+The `lexbench-web-fetch` command selects the recommended eight-category Moli profile,
+validates all 532 native commands, and delegates collection and scoring to
+Webstone with Main content, a 45-second deadline and at most one failure retry.
+Use `--prepare-only` to inspect the plan without fetching any task URLs, or
+`--category-config` to customize whole-category options and record the effective profile.
+
 ## Common workflows
 
 Run a compact fetch/CDP comparison across the configured engines:

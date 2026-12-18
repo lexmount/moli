@@ -1,0 +1,27 @@
+Moli v1.1.31 / LexBench-Web-Fetch v5.0.0 / Main content
+Per physical call: 45 s caller deadline; Moli --timeout-ms 45000. At most one failure retry, same arguments, final call authoritative.
+Native HTTP timeouts unchanged. Max in-flight: 4. All authoritative responses are new.
+
+web: 102 tasks; selected baseline; config SHA-256 ef068199843622b4bb879eff7a7f36d5b14d0ee169e650707d4ac9cc636ff250
+moli fetch --dump html --wait-until done --timeout-ms 45000 --fail-with-body --mock --disable-css --disable-js --block-private-networks --log-level info <URL>
+
+dynamic: 100 tasks; selected baseline; config SHA-256 f2aaedc69b68149576ba0e06ea18a9cc8a6bc2fb92ed18f8a8de4963afd665be
+moli fetch --dump html --wait-until domstable --timeout-ms 45000 --fail-with-body --realtime --viewport 1920x6000 --with-frames --with-base --delay-ms 1500 --block-private-networks --log-level info <URL>
+
+risk_control: 100 tasks; selected baseline; config SHA-256 1d894d314890a0bc6d2e2368e867fdbde7df2fb9e908450df548a2b18f2e84b0
+moli fetch --dump html --wait-until domstable --timeout-ms 45000 --fail-with-body --realtime --viewport 1920x12000 --disable-css --with-frames --with-base --delay-ms 5000 --block-private-networks --log-level info <URL>
+
+document: 10 tasks; selected baseline; config SHA-256 778171d62df2cda3998abd3c3b62bb0381f15374518257c549e5a2febe2c6f21
+moli fetch --wait-until done --timeout-ms 45000 --fail-with-body --block-private-networks --log-level info <URL>
+
+web_media: 17 tasks; selected baseline; config SHA-256 05d7f4101a92aada0898e24ac116720e7dfcfcb9e5bc898ad464f0ad83b4c3e6
+moli fetch --dump html --wait-until done --timeout-ms 45000 --fail-with-body --mock --with-frames --with-base --delay-ms 1500 --block-private-networks --log-level info <URL>
+
+media_file: 3 tasks; selected baseline; config SHA-256 3998b10ba38e4800174f5b318321c7c04cb6341f57ff6947bb1c4007f3722eaa
+moli fetch --timeout-ms 45000 --block-private-networks --log-level info <URL>
+
+challenge: 100 tasks; selected baseline; config SHA-256 cabf767bd3078e73b2d0d8758f2e518724e186d93e025d7c24483e28f91b7729
+moli fetch --dump html --wait-until domcontentloaded --timeout-ms 45000 --fail-with-body --mock --disable-css --with-frames --with-base --delay-ms 5000 --block-private-networks --log-level info <URL>
+
+articles: 100 tasks; selected validated; config SHA-256 89f478448cf69dc7538b6f076e04e7f098e0d24cd0f80f31cb1eed1dac702237
+moli fetch --dump html --wait-until domcontentloaded --timeout-ms 45000 --fail-with-body --mock --disable-css --with-frames --with-base --delay-ms 1500 --block-private-networks --log-level info <URL>

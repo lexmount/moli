@@ -1,0 +1,179 @@
+--- a/src/harness/web_fetch/providers/moli.py
++++ b/src/harness/web_fetch/providers/moli.py
+@@ -25,7 +25,7 @@
+     main_document_url_from_fetch_log as _diagnostic_main_document_url,
+ )
+ from harness.web_fetch.native_projection import native_answer_projection, native_fetch_diagnostics
+-from harness.web_fetch.native_routes import NativeRoute, declared_input_media_kind
++from harness.web_fetch.native_routes import NativeRoute, declared_input_media_kind, INPUT_MEDIA_KINDS
+ from harness.web_fetch.network_dns import validate_dns_mode, validate_native_dns_library
+ from harness.web_fetch.providers.base import (
+     Provider, await_owned_process_exit, terminate_owned_process_tree,
+@@ -166,12 +166,55 @@
+         'raw_answer_bytes', 'raw_stdout_evidence', 'legacy_markdown_output_label',
+         'local_network', 'fixed_native_build_comparison'})
+
+-    native_configuration_fields = (*Provider.native_configuration_fields, 'native_output', 'document_output')
++    native_configuration_fields = (*Provider.native_configuration_fields, 'native_output', 'document_output', 'native_output_by_track', 'native_extra_arguments', 'native_extra_arguments_by_track', 'native_extra_arguments_by_kind', 'native_extra_arguments_by_media_kind', 'native_output_by_media_kind')
++
++    @staticmethod
++    def _validate_native_extra(arguments):
++        if not isinstance(arguments, list) or any(not isinstance(x, str) for x in arguments):
++            raise ValueError('Native extra arguments must be a list of strings')
++        switches = {'--mock', '--lazy', '--realtime', '--with-frames', '--image', '--font',
++                    '--resource', '--disable-css', '--disable-js', '--fail-with-body', '--with-base'}
++        values = {'--timeout-ms', '--http-timeout', '--http-connect-timeout', '--viewport',
++                  '--delay-ms', '--redirect-wait-ms'}
++        i = 0
++        while i < len(arguments):
++            flag = arguments[i]
++            if flag in switches:
++                i += 1
++            elif flag in values and i+1 < len(arguments):
++                value = arguments[i+1]
++                if flag == '--viewport':
++                    if not re.fullmatch(r'[1-9][0-9]*x[1-9][0-9]*', value):
++                        raise ValueError('Invalid native viewport')
++                elif not value.isdigit():
++                    raise ValueError('Native duration must be nonnegative milliseconds')
++                i += 2
++            else:
++                raise ValueError('Unsupported native extra argument: '+flag)
++        return arguments
++
++    def _native_extra(self, case):
++        arguments = self.config.get('native_extra_arguments_by_track', {}).get(
++            case.track, self.config.get('native_extra_arguments', []))
++        arguments = self.config.get('native_extra_arguments_by_kind', {}).get(case.task_kind, arguments)
++        arguments = self.config.get('native_extra_arguments_by_media_kind', {}).get(
++            declared_input_media_kind(case, required=False), arguments)
++        return self._validate_native_extra(arguments)
++
++    def _native_output(self, case):
++        if case.task_kind == 'file':
++            return None
++        output = self.config.get('native_output_by_track', {}).get(
++            case.track, self.config.get('native_output'))
++        return self.config.get('native_output_by_media_kind', {}).get(
++            declared_input_media_kind(case, required=False), output)
+
+     def _selected_native_route(self, case):
+         route = _route_for_case(case, native_default=True,
+                                document_output=self.config.get("document_output", "native"))
+-        output = self.config.get("native_output")
++        output = self._native_output(case)
++        if output == 'markdown':
++            return 'raw_file' if case.task_kind == 'file' else 'ordinary_markdown'
+         if output == "auto":
+             default_route = _route_for_case(case, native_default=True)
+             # This interface ID is retained in frozen request receipts. It is
+@@ -241,8 +284,33 @@
+             or any(character not in "0123456789abcdef" for character in expected_sha256)
+         ):
+             errors.append("expected_binary_sha256")
+-        if self.config.get("native_output") not in {None, "auto", "html"}:
++        if self.config.get("native_output") not in {None, "auto", "html", "markdown"}:
+             errors.append("native_output")
++        outputs = self.config.get("native_output_by_track", {})
++        if (not isinstance(outputs, dict)
++                or any(track not in TRACKS or value not in {None, "auto", "html", "markdown"}
++                       for track, value in outputs.items())):
++            errors.append("native_output_by_track")
++        media_outputs = self.config.get('native_output_by_media_kind', {})
++        if (not isinstance(media_outputs, dict)
++                or any(key not in INPUT_MEDIA_KINDS or value not in {None, 'auto', 'html', 'markdown'}
++                       for key, value in media_outputs.items())):
++            errors.append('native_output_by_media_kind')
++        try:
++            self._validate_native_extra(self.config.get('native_extra_arguments', []))
++            extras = self.config.get('native_extra_arguments_by_track', {})
++            if not isinstance(extras, dict) or any(track not in TRACKS for track in extras):
++                raise ValueError('Invalid native_extra_arguments_by_track')
++            kinds = self.config.get('native_extra_arguments_by_kind', {})
++            if not isinstance(kinds, dict) or any(kind not in {'body','structure','resource','file'} for kind in kinds):
++                raise ValueError('Invalid native_extra_arguments_by_kind')
++            media = self.config.get('native_extra_arguments_by_media_kind', {})
++            if not isinstance(media, dict) or any(key not in INPUT_MEDIA_KINDS for key in media):
++                raise ValueError('Invalid native_extra_arguments_by_media_kind')
++            for arguments in [*extras.values(), *kinds.values(), *media.values()]:
++                self._validate_native_extra(arguments)
++        except ValueError as error:
++            errors.append(str(error))
+         if self.config.get("document_output", "native") not in {"native", "markdown"}:
+             errors.append("document_output")
+         if self.config.get("wait_until", "done") not in _WAIT_UNTIL_VALUES:
+@@ -356,13 +424,16 @@
+         route = self._selected_native_route(case)
+         argv = [str(self.config.get('binary', 'moli')), 'fetch']
+         native_dynamic = case.track == 'dynamic' and case.retrieval_hints == NATIVE_RETRIEVAL_HINTS
+-        if self.config.get('native_output') == 'auto':
++        if self._native_output(case) == 'markdown':
++            argv += ['--dump', 'markdown', '--wait-until', _family_wait_until(self.config, case.track)]
++        elif self._native_output(case) == 'auto' and (route not in {'raw_file', 'native_document_bytes'} or not any(key in self.config for key in ('native_extra_arguments', 'native_extra_arguments_by_track', 'native_extra_arguments_by_kind'))):
+             argv += ['--wait-until', _family_wait_until(self.config, case.track)]
+         elif route not in {'raw_file', 'native_document_bytes'}:
+             wait = _family_wait_until(self.config, case.track)
+-            argv += ['--dump', 'html' if self.config.get('native_output') == 'html' or case.task_kind == 'resource' else 'markdown', '--wait-until', wait]
+-            if native_dynamic:
++            argv += ['--dump', 'html' if self._native_output(case) == 'html' or case.task_kind == 'resource' else 'markdown', '--wait-until', wait]
++            if native_dynamic and not any(key in self.config for key in ("native_extra_arguments", "native_extra_arguments_by_track")):
+                 argv += ['--layout', '--with-frames']
++        argv += self._native_extra(case)
+         if self.config.get('block_private_networks', True):
+             argv.append('--block-private-networks')
+         if self.config.get('log_level'):
+@@ -399,12 +470,18 @@
+                         wait_metadata, family_wait, track_waits, native_dynamic_task):
+         route = self._selected_native_route(case)
+         command = [binary, *self.native_cli_command(case)[1:]]
+-        dump = None if self.config.get('native_output') == 'auto' or route in {'raw_file', 'native_document_bytes'} else 'html' if self.config.get('native_output') == 'html' or case.task_kind == 'resource' else 'markdown'
+-        if not native_dynamic_task or self.config.get('native_output') == 'auto':
++        dump = None if self._native_output(case) == 'auto' or route in {'raw_file', 'native_document_bytes'} else 'html' if self._native_output(case) == 'html' or case.task_kind == 'resource' else 'markdown'
++        if not native_dynamic_task or self._native_output(case) in {'auto', 'markdown'}:
+             layout = include_subdocuments = False
+             wait_metadata = {'wait_until': family_wait, 'strategy': 'native_default_completion'}
+             if case.track in track_waits:
+                 wait_metadata.update(scope=f'{case.track}_task_family', strategy='native_task_family_completion')
++        if 'native_extra_arguments' in self.config or 'native_extra_arguments_by_track' in self.config:
++            dump = command[command.index('--dump')+1] if '--dump' in command else None
++            layout = any(flag in command for flag in ('--lazy', '--realtime', '--layout'))
++            include_subdocuments = '--with-frames' in command
++            wait_metadata = {'wait_until': command[command.index('--wait-until')+1] if '--wait-until' in command else None,
++                             'strategy': 'frozen_task_family_native_arguments'}
+         return command, route, dump, layout, include_subdocuments, wait_metadata
+
+     @staticmethod
+@@ -625,6 +702,15 @@
+                 self.config.get("local_report_complete_diagnostic_links", False)
+             ),
+         }
++        if self._native_mode:
++            timing_flags = {'--timeout-ms': 'native_readiness_timeout_ms',
++                            '--http-connect-timeout': 'http_connect_timeout_ms',
++                            '--http-timeout': 'http_timeout_ms',
++                            '--delay-ms': 'native_post_ready_delay_ms'}
++            for flag, field in timing_flags.items():
++                if flag in command:
++                    metadata[field] = int(command[command.index(flag) + 1])
++                    metadata['internal_timeout_policy'] = 'explicit_native_arguments'
+         if case.task_kind == "resource":
+             metadata["output_contract"] = "native_markdown_resource_urls"
+             metadata["extractor"] = "moli_native_markdown"
+@@ -637,7 +723,7 @@
+             metadata['output'] = ('original_bytes' if raw_task else
+                                   'html' if route in {'ordinary_html', 'native_resource_html'} else 'markdown')
+             metadata['extractor'] = 'moli_native_' + metadata['output']
+-            if self.config.get('native_output') == 'auto':
++            if self._native_output(case) == 'auto':
+                 metadata['requested_output'] = 'auto'
+                 metadata['output'] = 'original_bytes' if raw_task else 'unknown'
+                 metadata['output_format_source'] = 'raw_byte_delivery' if raw_task else 'unobserved'
+@@ -841,7 +927,7 @@
+                 error_message="Moli text output is not UTF-8",
+                 metadata=metadata,
+             )
+-        if self._native_mode and self.config.get('native_output') == 'auto':
++        if self._native_mode and self._native_output(case) == 'auto':
+             # Decoding proves text delivery, not whether the CLI selected HTML,
+             # Markdown or plain text. Do not infer that from the request route.
+             metadata['output'] = 'utf8_text'

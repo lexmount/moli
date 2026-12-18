@@ -9,6 +9,17 @@ Use Moli's one-shot `fetch` command to read or capture websites. Moli executes
 JavaScript and maintains the live DOM by default. Keep ordinary text retrieval
 structure-first; enable layout only when the result needs pixels or pagination.
 
+## LexBench evaluations
+
+When evaluating Moli on **LexBench-Web-Fetch v5.0.0**, use the default
+[`moli-benchmark lexbench-web-fetch` profile](../../moli-benchmark/profiles/lexbench-web-fetch-v5/README.md).
+It recommends one default parameter set per category for all 532 tasks, Main content,
+45 seconds per physical call, and at most one failure retry. Follow its public
+Webstone setup and run the offline `--prepare-only` preflight before collection.
+Users may supply `--category-config` overrides; keep the selected options fixed
+across every task in a category and record the effective configuration. Do not tune
+individual URLs or select a retry for its higher score.
+
 ## Workflow
 
 1. Resolve `moli` from `PATH`. If it is unavailable, install the latest prebuilt

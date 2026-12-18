@@ -27,6 +27,7 @@ from .config import FORMAL_RESULTS_ROOT, RESULTS_ROOT, moli_binary
 from .crawler import run_crawler_suite
 from .environment import collect_environment
 from .html_report import write_benchmark_html
+from .lexbench_web_fetch import register as register_lexbench_web_fetch
 from .publish_readiness import build_publish_readiness
 from .report_diff import build_report_diff, load_baseline_summary
 from .startup import (
@@ -935,6 +936,8 @@ def cmd_wpt(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="moli-benchmark")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    register_lexbench_web_fetch(subparsers)
 
     collect_env = subparsers.add_parser("collect-env", help="write environment.json and versions.json")
     _add_output_args(collect_env)
