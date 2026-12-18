@@ -1839,6 +1839,63 @@ fn keyboard_backspace_joins_list_items_at_the_reported_boundary() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_preserves_inherited_white_space_when_joining_blocks() {
+    for key in ["Backspace", "Delete"] {
+        let mut vm = new_parsed_test_vm(
+            "https://join-white-space.test/",
+            r#"<!doctype html><style>.lines { white-space: pre-line } pre.styled { white-space: pre }</style><div contenteditable></div>"#,
+        );
+        vm.eval(r#"
+            const host = document.querySelector("div");
+            const selection = getSelection();
+            host.focus();
+            const cases = [
+              ['<div>a</div><div class="lines">b</div>', 'pre-line', 'SPAN'],
+              ['<div style="white-space:pre-wrap">a</div><div>b</div>', 'normal', 'SPAN'],
+              ['<div>a</div><div style="white-space:nowrap"><b>b</b></div>', 'nowrap', 'B'],
+              ['<div>a</div><div class="lines"><span style="white-space:pre-wrap">b</span></div>', 'pre-wrap', 'SPAN'],
+              ['<div>a</div><pre>b</pre>', 'normal', 'DIV'],
+              ['<div>a</div><pre class="styled">b</pre>', 'pre', 'SPAN'],
+              ['<div class="lines">a</div><div class="lines">b</div>', 'pre-line', 'DIV'],
+            ];
+            let left, right, incoming, initial;
+            function prepare(i, backspace) {
+              host.innerHTML = initial = cases[i][0];
+              left = host.firstChild;
+              right = host.lastChild;
+              incoming = right.firstChild.firstChild || right.firstChild;
+              if (backspace) selection.collapse(incoming, 0);
+              else selection.collapse(left.firstChild, 1);
+            }
+            function check(i) {
+              const [, space, tag] = cases[i];
+              const result = host.innerHTML;
+              if (right.isConnected || host.firstChild !== left || !left.contains(incoming) ||
+                  incoming.parentNode.nodeName !== tag || getComputedStyle(incoming.parentNode).whiteSpace !== space ||
+                  host.textContent !== 'ab' || selection.anchorNode !== left.firstChild || selection.anchorOffset !== 1)
+                return 'join ' + result;
+              if (!document.execCommand('undo') || host.innerHTML !== initial) return 'undo ' + host.innerHTML;
+              if (!document.execCommand('redo') || host.innerHTML !== result) return 'redo ' + host.innerHTML;
+              return 'ok';
+            }
+        "#).unwrap();
+        let count: usize = vm.eval("cases.length").unwrap().parse().unwrap();
+        for index in 0..count {
+            vm.eval(&format!("prepare({index}, {})", key == "Backspace"))
+                .unwrap();
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+            assert_eq!(
+                vm.eval(&format!("check({index})")).unwrap(),
+                "ok",
+                "{key} case {index}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_keeps_block_attributes_when_joining_items() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(

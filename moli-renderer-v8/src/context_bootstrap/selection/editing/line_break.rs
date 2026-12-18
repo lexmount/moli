@@ -1,4 +1,6 @@
-use super::block_join::{BlockStylePolicy, preserve_sibling_block_formatting};
+use super::block_join::{
+    BlockStylePolicy, preserve_joined_white_space, preserve_sibling_block_formatting,
+};
 use super::block_selection::ordered_selection;
 use super::deletion::{exclude_line_placeholder, is_editing_block_display};
 use super::inline_style::EditingInlineStyleOverrides;
@@ -431,7 +433,19 @@ pub(super) fn merge_sibling_blocks(
     if !adjacent(runtime) {
         return None;
     }
-    let tail = runtime.dom_host().child_handles(right).collect::<Vec<_>>();
+    let mut tail = runtime.dom_host().child_handles(right).collect::<Vec<_>>();
+    if policy == BlockStylePolicy::KeepOnBlock {
+        crate::custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+            preserve_joined_white_space(
+                scope,
+                runtime_ptr,
+                document,
+                [left, right],
+                &mut tail,
+                insertion_point_is_editable,
+            )
+        })?;
+    }
     for child in tail {
         let runtime = unsafe { &mut *runtime_ptr };
         // A callback can move either block or an as-yet unmoved child.
