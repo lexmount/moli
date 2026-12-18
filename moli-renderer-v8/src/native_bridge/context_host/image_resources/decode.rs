@@ -404,11 +404,14 @@ impl ImageDecodeCoordinator {
             .ok_or_else(|| "decoded image byte estimate overflowed".to_owned())?;
         let route = route.as_ref();
         let reserve = |bytes| async move {
-            let result = match (self.budget().reserve_decoded(bytes), route) {
-                (Err(ImageResourceBudgetError::DecodedByteLimit), Some(route)) => {
-                    route.request(bytes).await
-                }
-                (result, _) => result,
+            // The page route evicts idle pixels after checking the request
+            // is still current. CSS and preloads have no page to ask.
+            let result = match self.budget().reserve_decoded(bytes) {
+                Err(ImageResourceBudgetError::DecodedByteLimit) => match route {
+                    Some(route) => route.request(bytes).await,
+                    None => self.cache().reserve(bytes),
+                },
+                result => result,
             };
             result.map_err(|error| format!("decoded image budget rejected the resource: {error:?}"))
         };
@@ -662,6 +665,54 @@ mod tests {
         let separate = decoded(&other, descriptor, encoded).await;
         assert!(!Arc::ptr_eq(&fresh, &separate));
         assert_eq!(other.inner.budget.counters().2, 4);
+    }
+
+    #[tokio::test]
+    async fn svg_without_a_page_route_can_reclaim_idle_raster_pixels() {
+        use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+        let coordinator = ImageDecodeCoordinator::default();
+        let manager = ParkableImageManager::default();
+        let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>"#;
+        let need =
+            moli_svg_dom::SvgImageDocument::parse(bytes, url::Url::parse("about:blank").unwrap())
+                .unwrap()
+                .retained_byte_estimate(bytes.len())
+                .max(bytes.len() * 8);
+        let _pressure = coordinator
+            .budget()
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - need)
+            .unwrap();
+        let pixel = moli_image::RgbaImage::try_new(1, 1, vec![0; 4]).unwrap();
+        let png = moli_image::encode_png(&pixel).unwrap().bytes;
+        let image = decoded(
+            &coordinator,
+            ImageResponseDescriptor::raster(moli_image::probe_raster_image(&png).unwrap()),
+            EncodedImage::uncached(manager.from_frozen_bytes(png)),
+        )
+        .await;
+        let ImageSource::Raster(source) = image.as_ref() else {
+            unreachable!()
+        };
+        drop(
+            moli_layout::PaintImageSource::pixels(source.as_ref())
+                .unwrap()
+                .unwrap(),
+        );
+        let svg = decoded(
+            &coordinator,
+            ImageResponseDescriptor::svg(moli_image::probe_svg_image(bytes).unwrap()).unwrap(),
+            EncodedImage::uncached(manager.from_frozen_bytes(bytes.to_vec())),
+        )
+        .await;
+        assert!(matches!(svg.as_ref(), ImageSource::Svg { .. }));
+        assert_eq!(coordinator.budget().raster_stats().0, 1);
+        drop(svg);
+        assert!(
+            moli_layout::PaintImageSource::pixels(source.as_ref())
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(coordinator.budget().raster_stats().0, 2);
     }
 
     #[tokio::test]
