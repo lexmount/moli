@@ -11,6 +11,30 @@ use moli_webapi_declare::{WebApiInterfaceDescriptor, WebApiObject, WebApiObjectD
 use moli_webidl as webidl;
 use std::str::FromStr;
 
+/// Shared Web IDL source union for VideoFrame and canvas drawing APIs.
+pub struct CanvasImageSource;
+
+impl CanvasImageSource {
+    pub const NAME: &'static str = "CanvasImageSource";
+
+    pub fn is_instance<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        source: v8::Local<'s, v8::Object>,
+    ) -> bool {
+        [
+            web_api_interfaces::HTMLImageElement::DESCRIPTOR,
+            web_api_interfaces::SVGImageElement::DESCRIPTOR,
+            web_api_interfaces::HTMLVideoElement::DESCRIPTOR,
+            web_api_interfaces::HTMLCanvasElement::DESCRIPTOR,
+            web_api_interfaces::OffscreenCanvas::DESCRIPTOR,
+            web_api_interfaces::ImageBitmap::DESCRIPTOR,
+            web_api_interfaces::VideoFrame::DESCRIPTOR,
+        ]
+        .iter()
+        .any(|interface| interface.is_instance(scope, source))
+    }
+}
+
 pub const CANVAS_BACKING_STORE_SLOT: &str = "__moliCanvasBackingStore";
 pub const OFFSCREEN_CANVAS_WIDTH_SLOT: &str = "__moliOffscreenCanvasWidth";
 pub const OFFSCREEN_CANVAS_HEIGHT_SLOT: &str = "__moliOffscreenCanvasHeight";

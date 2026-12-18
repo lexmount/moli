@@ -1,4 +1,4 @@
-//! Canvas contexts own their drawing state. Path2D objects own their paths.
+//! Weakly held native resources for Canvas 2D contexts, Path2D and CanvasPattern.
 //!
 //! The isolate owns the table. Weak context handles remove entries on GC;
 //! dropping the isolate also drops every remaining entry without needing GC.
@@ -7,10 +7,10 @@ use moli_canvas::TextBaseline;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use style::color::AbsoluteColor;
 
-use super::color::CanvasColorStyle;
+use super::backing_store::{canvas_owner_from_context, set_canvas_like_origin_clean};
 use super::path::Canvas2dPathState;
-use super::pattern::Tile;
-use crate::util::{get_private_value, set_private_value};
+use super::pattern::PatternState;
+use crate::util::{get_private_object, get_private_value, set_private_value};
 
 const CANVAS_STATE_SLOT: &str = "__moliCanvasState";
 type StateStore = Rc<RefCell<CanvasStates>>;
@@ -23,27 +23,56 @@ struct CanvasStates {
 
 struct CanvasStateEntry {
     _owner: v8::Weak<v8::Object>,
+    resource: CanvasResource,
+}
+
+enum CanvasResource {
+    Drawing(DrawingState),
+    Pattern(Rc<PatternState>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum StyleSlot {
+    Fill,
+    Stroke,
+}
+
+#[derive(Clone)]
+pub(super) enum CanvasStyle {
+    Color(AbsoluteColor),
+    Pattern(Rc<PatternState>),
+}
+
+struct DrawingState {
     path: Rc<RefCell<Canvas2dPathState>>,
-    tile: Option<Rc<Tile>>,
-    fill: AbsoluteColor,
-    stroke: AbsoluteColor,
+    fill: CanvasStyle,
+    stroke: CanvasStyle,
     text_baseline: TextBaseline,
 }
 
-impl CanvasStateEntry {
-    fn color(&mut self, style: CanvasColorStyle) -> &mut AbsoluteColor {
-        match style {
-            CanvasColorStyle::Fill => &mut self.fill,
-            CanvasColorStyle::Stroke => &mut self.stroke,
+impl DrawingState {
+    fn style(&mut self, slot: StyleSlot) -> &mut CanvasStyle {
+        match slot {
+            StyleSlot::Fill => &mut self.fill,
+            StyleSlot::Stroke => &mut self.stroke,
         }
     }
 }
 
-fn with_canvas_state<'s, T>(
+fn state_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
-    update: impl FnOnce(&mut CanvasStateEntry) -> T,
-) -> T {
+) -> Option<u64> {
+    get_private_value(scope, object, CANVAS_STATE_SLOT)
+        .and_then(|value| v8::Local::<v8::BigInt>::try_from(value).ok())
+        .map(|value| value.u64_value().0)
+}
+
+fn register<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    resource: CanvasResource,
+) -> u64 {
     let store = if let Some(store) = scope.get_slot::<StateStore>() {
         store.clone()
     } else {
@@ -51,52 +80,63 @@ fn with_canvas_state<'s, T>(
         scope.set_slot(store.clone());
         store
     };
-    let id = if let Some(id) = get_private_value(scope, object, CANVAS_STATE_SLOT)
-        .and_then(|value| v8::Local::<v8::BigInt>::try_from(value).ok())
-        .map(|value| value.u64_value().0)
-    {
-        id
-    } else {
-        let id = {
-            let mut store = store.borrow_mut();
-            store.next_id = store
-                .next_id
-                .checked_add(1)
-                .expect("canvas state identity exhausted");
-            store.next_id
-        };
-        let weak_store = Rc::downgrade(&store);
-        let owner = v8::Weak::with_finalizer(
+    let id = {
+        let mut store = store.borrow_mut();
+        store.next_id = store
+            .next_id
+            .checked_add(1)
+            .expect("canvas state identity exhausted");
+        store.next_id
+    };
+    let weak_store = Rc::downgrade(&store);
+    let owner = v8::Weak::with_finalizer(
+        scope,
+        object,
+        Box::new(move |_| {
+            if let Some(store) = weak_store.upgrade() {
+                store.borrow_mut().entries.remove(&id);
+            }
+        }),
+    );
+    store.borrow_mut().entries.insert(
+        id,
+        CanvasStateEntry {
+            _owner: owner,
+            resource,
+        },
+    );
+    set_private_value(
+        scope,
+        object,
+        CANVAS_STATE_SLOT,
+        v8::BigInt::new_from_u64(scope, id).into(),
+    );
+    id
+}
+
+fn with_canvas_state<'s, T>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    update: impl FnOnce(&mut DrawingState) -> T,
+) -> T {
+    let id = state_id(scope, object).unwrap_or_else(|| {
+        register(
             scope,
             object,
-            Box::new(move |_| {
-                if let Some(store) = weak_store.upgrade() {
-                    store.borrow_mut().entries.remove(&id);
-                }
-            }),
-        );
-        store.borrow_mut().entries.insert(
-            id,
-            CanvasStateEntry {
-                _owner: owner,
-                path: Rc::new(RefCell::new(Canvas2dPathState::default())),
-                tile: None,
-                fill: AbsoluteColor::BLACK,
-                stroke: AbsoluteColor::BLACK,
+            CanvasResource::Drawing(DrawingState {
+                path: Rc::default(),
+                fill: CanvasStyle::Color(AbsoluteColor::BLACK),
+                stroke: CanvasStyle::Color(AbsoluteColor::BLACK),
                 text_baseline: TextBaseline::default(),
-            },
-        );
-        let identity = v8::BigInt::new_from_u64(scope, id);
-        set_private_value(scope, object, CANVAS_STATE_SLOT, identity.into());
-        id
+            }),
+        )
+    });
+    let mut store = scope.get_slot::<StateStore>().unwrap().borrow_mut();
+    let entry = store.entries.get_mut(&id).expect("live canvas object");
+    let CanvasResource::Drawing(state) = &mut entry.resource else {
+        unreachable!("only contexts and paths have drawing state")
     };
-    let mut store = store.borrow_mut();
-    update(
-        store
-            .entries
-            .get_mut(&id)
-            .expect("a live object must retain its native drawing state"),
-    )
+    update(state)
 }
 
 pub(super) fn canvas_path_state<'s>(
@@ -106,36 +146,85 @@ pub(super) fn canvas_path_state<'s>(
     with_canvas_state(scope, object, |state| state.path.clone())
 }
 
-pub(super) fn set_pattern_tile<'s>(
+pub(super) fn register_pattern<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    pattern: v8::Local<'s, v8::Object>,
-    tile: Tile,
+    object: v8::Local<'s, v8::Object>,
+    pattern: PatternState,
 ) {
-    with_canvas_state(scope, pattern, |state| state.tile = Some(Rc::new(tile)));
+    register(scope, object, CanvasResource::Pattern(Rc::new(pattern)));
 }
 
-pub(super) fn pattern_tile<'s>(
+pub(super) fn pattern_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    pattern: v8::Local<'s, v8::Object>,
-) -> Option<Rc<Tile>> {
-    with_canvas_state(scope, pattern, |state| state.tile.clone())
+    object: v8::Local<'s, v8::Object>,
+) -> Option<Rc<PatternState>> {
+    let id = state_id(scope, object)?;
+    let store = scope.get_slot::<StateStore>()?.borrow();
+    match &store.entries.get(&id)?.resource {
+        CanvasResource::Pattern(pattern) => Some(pattern.clone()),
+        CanvasResource::Drawing(_) => None,
+    }
 }
 
-pub(super) fn canvas_color<'s>(
+pub(super) fn canvas_style<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
-    style: CanvasColorStyle,
-) -> AbsoluteColor {
-    with_canvas_state(scope, context, |state| *state.color(style))
+    slot: StyleSlot,
+) -> CanvasStyle {
+    with_canvas_state(scope, context, |state| state.style(slot).clone())
 }
 
-pub(super) fn set_canvas_color<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    context: v8::Local<'s, v8::Object>,
-    style: CanvasColorStyle,
-    color: AbsoluteColor,
-) {
-    with_canvas_state(scope, context, |state| *state.color(style) = color);
+impl StyleSlot {
+    fn pattern_key(self) -> &'static str {
+        match self {
+            Self::Fill => "__moliFillPattern",
+            Self::Stroke => "__moliStrokePattern",
+        }
+    }
+
+    pub(super) fn pattern_object<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Object>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        get_private_object(scope, context, self.pattern_key())
+    }
+
+    // Only the V8 context keeps the wrapper alive. Drawing uses the native
+    // style directly, including any subsequent changes to its transform.
+    pub(super) fn set_pattern<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Object>,
+        object: v8::Local<'s, v8::Object>,
+    ) {
+        let Some(pattern) = pattern_state(scope, object) else {
+            return;
+        };
+        if !pattern.origin_clean
+            && let Some(canvas) = canvas_owner_from_context(scope, context)
+        {
+            set_canvas_like_origin_clean(scope, canvas, false);
+        }
+        set_private_value(scope, context, self.pattern_key(), object.into());
+        with_canvas_state(scope, context, |state| {
+            *state.style(self) = CanvasStyle::Pattern(pattern)
+        });
+    }
+
+    pub(super) fn set_color<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        context: v8::Local<'s, v8::Object>,
+        color: AbsoluteColor,
+    ) {
+        let old = with_canvas_state(scope, context, |state| {
+            std::mem::replace(state.style(self), CanvasStyle::Color(color))
+        });
+        if matches!(old, CanvasStyle::Pattern(_)) {
+            set_private_value(scope, context, self.pattern_key(), v8::null(scope).into());
+        }
+    }
 }
 
 pub(super) fn canvas_text_baseline<'s>(
@@ -158,10 +247,10 @@ pub(super) fn reset_canvas_state<'s>(
     context: v8::Local<'s, v8::Object>,
 ) {
     if get_private_value(scope, context, CANVAS_STATE_SLOT).is_some() {
+        StyleSlot::Fill.set_color(scope, context, AbsoluteColor::BLACK);
+        StyleSlot::Stroke.set_color(scope, context, AbsoluteColor::BLACK);
         with_canvas_state(scope, context, |state| {
             *state.path.borrow_mut() = Canvas2dPathState::default();
-            state.fill = AbsoluteColor::BLACK;
-            state.stroke = AbsoluteColor::BLACK;
             state.text_baseline = TextBaseline::default();
         });
     }
