@@ -93,6 +93,7 @@ impl DocumentRuntime {
             parent,
             insertion_roots,
             host_ptr,
+            source_profile.source,
             TreeInsertionPlanOptions::insert(
                 None,
                 fragment_children.is_some() && !self.dom_host.is_shadow_root(child),
@@ -353,6 +354,7 @@ impl DocumentRuntime {
             parent,
             insertion_roots,
             host_ptr,
+            source_profile.source,
             TreeInsertionPlanOptions::insert(
                 reference_child,
                 fragment_children.is_some() && !self.dom_host.is_shadow_root(child),
