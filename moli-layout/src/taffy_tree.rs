@@ -1683,7 +1683,7 @@ where
             return self.compute_leaf(id, inputs);
         }
         let needs_complete_measurement = self.measure_baselines || measured_sizes.is_some();
-        let inputs = if let Some(axes) = layout_box.size_query_axes() {
+        let inputs = if let Some(axes) = layout_box.size_containment_axes() {
             let contains_requested_axes = match inputs.axis {
                 taffy::RequestedAxis::Horizontal => axes.width,
                 taffy::RequestedAxis::Vertical => axes.height,

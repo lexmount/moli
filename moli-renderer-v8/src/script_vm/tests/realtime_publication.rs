@@ -524,6 +524,33 @@ fn realtime_publication_query_size_containment_keeps_explicit_grid_tracks() {
 }
 
 #[test]
+fn realtime_publication_size_contained_pane_does_not_shrink_its_sibling() {
+    let (mut vm, _) = fixture(
+        r#"<!doctype html><style>
+        body { margin: 0; display: flex; flex-direction: column; height: 300px }
+        #overview, #split { min-height: 0 }
+        #split { display: flex; flex: auto }
+        #pane { contain: size layout style; flex: auto }
+        #tab { height: 28px }
+        @container (width > 0px) { #tab { height: 50px } }
+        </style>
+        <div id=overview><div style="height:81px;position:relative;z-index:1"></div></div>
+        <div id=split><div id=pane><div id=tab></div><div style="height:610px"></div></div></div>"#,
+    );
+    let read = "JSON.stringify([overview.offsetHeight, pane.offsetHeight, tab.offsetHeight,
+                                document.elementFromPoint(10, 90).id])";
+    assert_eq!(vm.eval(read).unwrap(), r#"[81,219,28,"tab"]"#);
+    vm.eval("pane.style.contain = 'inline-size layout style'")
+        .unwrap();
+    assert_eq!(
+        vm.eval("String(overview.offsetHeight < 81)").unwrap(),
+        "true"
+    );
+    vm.eval("pane.style.contain = 'strict'").unwrap();
+    assert_eq!(vm.eval(read).unwrap(), r#"[81,219,28,"tab"]"#);
+}
+
+#[test]
 fn realtime_publication_query_size_containment_excludes_children_from_auto_block_size() {
     let (mut vm, viewport) = fixture(
         r#"<!doctype html><style>
