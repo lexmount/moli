@@ -5,7 +5,12 @@ use std::str::FromStr;
 use super::*;
 use crate::util::{get_private_object, get_private_value, set_private_value, v8str};
 use crate::webidl;
+use moli_webapi::canvas_context_values::{
+    CANVAS_CONTEXT_LETTER_SPACING_SLOT, CANVAS_CONTEXT_WORD_SPACING_SLOT,
+};
 use moli_webapi_declare::{WebApiValue, web_api_object_target};
+use style::values::specified::length::{LengthUnit, NoCalcLength};
+use style_traits::ToCss;
 
 pub(super) use moli_webapi::canvas_context_values::{
     COLOR_CHANNELS, COLOR_SERIALIZATION, CanvasStyleColor,
@@ -203,6 +208,10 @@ macro_rules! style_state_declaration {
             shadow_offset_x: (),
             #[webapi(accessor_property = "shadowOffsetY", getter = shadow_offset_y_getter, setter = shadow_offset_y_setter)]
             shadow_offset_y: (),
+            #[webapi(accessor_property = "letterSpacing", getter = letter_spacing_getter, setter = spacing_setter, data = v8str(scope, CANVAS_CONTEXT_LETTER_SPACING_SLOT))]
+            letter_spacing: (),
+            #[webapi(accessor_property = "wordSpacing", getter = word_spacing_getter, setter = spacing_setter, data = v8str(scope, CANVAS_CONTEXT_WORD_SPACING_SLOT))]
+            word_spacing: (),
             #[webapi(accessor_property = "textAlign", getter = text_align_getter, setter = text_align_setter)]
             text_align: (),
             #[webapi(accessor_property = "textBaseline", getter = text_baseline_getter, setter = text_baseline_setter)]
@@ -256,6 +265,8 @@ macro_rules! state_getter {
 state_getter!(shadow_blur_getter, CANVAS_CONTEXT_SHADOW_BLUR_SLOT);
 state_getter!(shadow_offset_x_getter, CANVAS_CONTEXT_SHADOW_OFFSET_X_SLOT);
 state_getter!(shadow_offset_y_getter, CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT);
+state_getter!(letter_spacing_getter, CANVAS_CONTEXT_LETTER_SPACING_SLOT);
+state_getter!(word_spacing_getter, CANVAS_CONTEXT_WORD_SPACING_SLOT);
 state_getter!(text_align_getter, CANVAS_CONTEXT_TEXT_ALIGN_SLOT);
 state_getter!(text_baseline_getter, CANVAS_CONTEXT_TEXT_BASELINE_SLOT);
 
@@ -358,6 +369,82 @@ enum TextBaseline {
     Alphabetic,
     Ideographic,
     Bottom,
+}
+
+fn spacing_length(raw: &str) -> Option<NoCalcLength> {
+    let mut parser = cssparser::Parser::new(raw);
+    let cssparser::Token::Dimension { value, unit, .. } = parser.next().ok()? else {
+        return None;
+    };
+    let length = NoCalcLength::new(LengthUnit::from_str(unit).ok()?, *value);
+    parser.expect_exhausted().ok()?;
+    length.unitless_value().is_finite().then_some(length)
+}
+
+fn spacing_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let context = web_api_object_target(scope, args.this()).expect("validated Canvas receiver");
+    let Some(StringArgs { value }) = webidl::parse_args(scope, &args) else {
+        return;
+    };
+    if let Some(length) = spacing_length(&value) {
+        let slot = args.data().to_rust_string_lossy(scope);
+        set_string(scope, context, &slot, &length.to_css_string());
+    }
+}
+
+fn spacing_pixels(raw: &str, font: &str) -> f64 {
+    if raw == "0px" {
+        return 0.0;
+    }
+    let Some(length) = spacing_length(raw) else {
+        return 0.0;
+    };
+    if let Some(px) = length.to_px_if_absolute() {
+        return f64::from(px.clamp(f32::MIN, f32::MAX));
+    }
+    // Resolve against the active canvas font at use time, including after
+    // save/restore. Canvas has no line box, viewport or query container.
+    use LengthUnit::*;
+    let unit = length.length_unit();
+    let basis = match unit {
+        Em | Rem | Ic | Ric => moli_canvas::font_size_px(font),
+        Ch | Rch => moli_canvas::measure_text_width("0", font),
+        Ex | Rex | Cap | Rcap => {
+            let sample = if matches!(unit, Ex | Rex) { "x" } else { "H" };
+            let (ascent, descent) = moli_canvas::measure_text_vertical_bounds(
+                sample,
+                font,
+                moli_canvas::TextBaseline::Alphabetic,
+            );
+            ascent + descent
+        }
+        _ => 0.0,
+    };
+    f64::from(length.unitless_value()) * basis
+}
+
+pub(super) fn text_run<'a, 's>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    text: &'a str,
+    font: &str,
+) -> moli_canvas::TextRun<'a> {
+    let context = web_api_object_target(scope, context).expect("validated Canvas receiver");
+    let mut spacing = |slot| {
+        let value =
+            get_private_value(scope, context, slot).expect("native drawing state is initialized");
+        spacing_pixels(&value.to_rust_string_lossy(scope), font)
+    };
+    moli_canvas::TextRun::new(
+        text,
+        font,
+        spacing(CANVAS_CONTEXT_LETTER_SPACING_SLOT),
+        spacing(CANVAS_CONTEXT_WORD_SPACING_SLOT),
+    )
 }
 
 fn text_align_setter<'s>(

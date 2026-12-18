@@ -1,4 +1,5 @@
 use font8x8::{BASIC_FONTS, UnicodeFonts};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::CompositeOperation;
 use crate::types::surface_matches_len;
@@ -51,10 +52,105 @@ impl TextBaseline {
     }
 }
 
+/// A bitmap text run in user coordinates, before maxWidth and the canvas transform.
+pub struct TextRun<'a> {
+    text: &'a str,
+    scale: u32,
+    letter_spacing: f64,
+    word_spacing: f64,
+}
+
+impl<'a> TextRun<'a> {
+    pub fn new(text: &'a str, font: &str, letter_spacing: f64, word_spacing: f64) -> Self {
+        Self {
+            text,
+            scale: text_scale(font),
+            letter_spacing,
+            word_spacing,
+        }
+    }
+
+    pub fn has_spacing(&self) -> bool {
+        self.letter_spacing != 0.0 || self.word_spacing != 0.0
+    }
+
+    pub fn width(&self) -> f64 {
+        if !self.has_spacing() {
+            return self.text.chars().count() as f64 * self.glyph_advance();
+        }
+        self.walk(|_, _| {})
+    }
+
+    fn glyph_advance(&self) -> f64 {
+        9.0 * f64::from(self.scale)
+    }
+
+    // Use the same advances for measurement, fitting and bitmap geometry.
+    fn walk(&self, mut visit: impl FnMut(char, f64)) -> f64 {
+        let mut x = 0.0;
+        let advance = self.glyph_advance();
+        let mut glyph = |ch, extra| {
+            visit(ch, x);
+            x += advance + extra;
+            if matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c' | '\u{a0}') {
+                x += self.word_spacing;
+            }
+        };
+        if self.letter_spacing == 0.0 || self.text.is_ascii() {
+            for ch in self.text.chars() {
+                glyph(ch, self.letter_spacing);
+            }
+        } else {
+            // Letter spacing follows a grapheme, even when the bitmap font
+            // has no ink for some of its code points. HTML treats each of
+            // CR and LF as a separate space, even within a CRLF cluster.
+            for cluster in self.text.graphemes(true) {
+                for (offset, ch) in cluster.char_indices() {
+                    let end = offset + ch.len_utf8() == cluster.len() || ch == '\r';
+                    glyph(ch, if end { self.letter_spacing } else { 0.0 });
+                }
+            }
+        }
+        x
+    }
+
+    pub fn visit_rects(
+        &self,
+        x: f64,
+        y: f64,
+        baseline: TextBaseline,
+        mut visit: impl FnMut(f64, f64, f64, f64),
+    ) {
+        let top = y + baseline.top_offset(self.scale);
+        let scale = f64::from(self.scale);
+        self.walk(|ch, offset| {
+            let Some(glyph) = BASIC_FONTS.get(ch) else {
+                return;
+            };
+            for (row, bits) in glyph.into_iter().enumerate() {
+                let mut bits = u16::from(bits);
+                let mut col = 0;
+                while bits != 0 {
+                    let skip = bits.trailing_zeros();
+                    col += skip;
+                    bits >>= skip;
+                    let len = bits.trailing_ones();
+                    visit(
+                        x + offset + f64::from(col) * scale,
+                        top + row as f64 * scale,
+                        f64::from(len) * scale,
+                        scale,
+                    );
+                    bits >>= len;
+                    col += len;
+                }
+            }
+        });
+    }
+}
+
 pub fn measure_text_width(text: &str, font: &str) -> f64 {
-    let scale = text_scale(font);
-    let glyph_advance = 8u32.saturating_mul(scale) + scale;
-    text.chars().count() as f64 * glyph_advance as f64
+    TextRun::new(text, font, 0.0, 0.0).width()
 }
 
 pub fn measure_text_vertical_bounds(text: &str, font: &str, baseline: TextBaseline) -> (f64, f64) {
@@ -192,50 +288,26 @@ pub fn draw_text_composited(
 /// Both direct pixel writes and transformed paths use the same glyph layout.
 pub fn visit_text_rects(
     text: &str,
-    mut x: f64,
+    x: f64,
     y: f64,
     font: &str,
     baseline: TextBaseline,
-    mut visit: impl FnMut(f64, f64, f64, f64),
+    visit: impl FnMut(f64, f64, f64, f64),
 ) {
-    let scale = text_scale(font);
-    let top = y + baseline.top_offset(scale);
-    let scale = f64::from(scale);
-    for ch in text.chars() {
-        if let Some(glyph) = BASIC_FONTS.get(ch) {
-            for (row, bits) in glyph.into_iter().enumerate() {
-                let mut bits = u16::from(bits);
-                let mut col = 0;
-                while bits != 0 {
-                    let skip = bits.trailing_zeros();
-                    col += skip;
-                    bits >>= skip;
-                    let len = bits.trailing_ones();
-                    visit(
-                        x + f64::from(col) * scale,
-                        top + row as f64 * scale,
-                        f64::from(len) * scale,
-                        scale,
-                    );
-                    bits >>= len;
-                    col += len;
-                }
-            }
-        }
-        x += 9.0 * scale;
-    }
+    TextRun::new(text, font, 0.0, 0.0).visit_rects(x, y, baseline, visit);
 }
 
-fn parse_font_size_px(font: &str) -> u32 {
+/// The CSS em size, before rounding to a whole bitmap scale.
+pub fn font_size_px(font: &str) -> f64 {
     font.split_whitespace()
-        .find_map(|part| part.strip_suffix("px"))
-        .and_then(|value| value.parse::<u32>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(10)
+        .find_map(|part| part.split('/').next()?.strip_suffix("px"))
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| *value > 0.0 && *value <= f64::from(u32::MAX))
+        .unwrap_or(10.0)
 }
 
 fn text_scale(font: &str) -> u32 {
-    (parse_font_size_px(font) / 8).max(1)
+    (font_size_px(font) as u32 / 8).max(1)
 }
 
 #[cfg(test)]

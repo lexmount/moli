@@ -10,7 +10,6 @@ use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
 use moli_canvas::{
     DEFAULT_FONT, TextBaseline, draw_text_with_baseline, measure_text_vertical_bounds,
-    measure_text_width,
 };
 use moli_layout::{
     PaintBrush, PaintColor, PaintFragment, PaintLineCap, PaintLineJoin, PaintShape, PaintSnapshot,
@@ -1623,22 +1622,24 @@ fn draw_canvas_context_text<'s>(
         .as_deref()
         .and_then(TextBaseline::parse)
         .unwrap_or_default();
+    let run = super::style_state::text_run(scope, context, text, &font);
     // Fit the advance of the whole run, including spaces, before applying
     // the context transform. Only glyph geometry is condensed.
     let scale_x = max_width.map_or(1.0, |limit| {
-        let advance = measure_text_width(text, &font);
+        let advance = run.width();
         if advance > limit {
             limit / advance
         } else {
             1.0
         }
     });
-    if scale_x < 1.0
+    if run.has_spacing()
+        || scale_x < 1.0
         || transform != PaintTransform2D::IDENTITY
         || matches!(color, super::style_state::CanvasPaint::Pattern(_))
     {
         let mut glyphs = super::path::Canvas2dPathState::default();
-        moli_canvas::visit_text_rects(text, 0.0, y, &font, baseline, |left, top, w, h| {
+        run.visit_rects(0.0, y, baseline, |left, top, w, h| {
             glyphs.rect(x + left * scale_x, top, w * scale_x, h);
         });
         let fragment = PaintFragment::Fill {
@@ -1785,7 +1786,7 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let (actual_bounding_box_ascent, actual_bounding_box_descent) =
         measure_text_vertical_bounds(&parsed.text, &font, baseline);
     let declaration = CanvasTextMetricsDeclaration {
-        width: measure_text_width(&parsed.text, &font),
+        width: super::style_state::text_run(scope, args.this(), &parsed.text, &font).width(),
         actual_bounding_box_ascent,
         actual_bounding_box_descent,
     };
