@@ -3161,3 +3161,67 @@ fn input_value_setter_reflects_both_default_modes_without_dirtying_the_control()
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn email_editor_preserves_whitespace_but_submits_sanitized_addresses() {
+    let mut vm = new_parsed_test_vm(
+        "https://email-editor.test/",
+        "<!doctype html><form><input type=email name=address></form>",
+    );
+    vm.eval(
+        r#"
+        window.field = document.querySelector('input');
+        window.values = () => {
+            field.select();
+            return JSON.stringify([getSelection().toString(), field.value,
+                new FormData(field.form).get('address'), field.validity.valid]);
+        };
+        field.focus();
+        "#,
+    )
+    .unwrap();
+    assert!(vm.insert_text_into_active_control(" foo@bar   ").unwrap());
+    assert_eq!(
+        vm.eval("field.defaultValue='old'; values()").unwrap(),
+        r#"[" foo@bar   ","foo@bar","foo@bar",true]"#
+    );
+    assert_eq!(
+        vm.eval("field.value=field.value; values()").unwrap(),
+        r#"["foo@bar","foo@bar","foo@bar",true]"#
+    );
+    vm.eval("field.multiple=true;field.value=''").unwrap();
+    assert!(vm.insert_text_into_active_control(" a@b , c@d ").unwrap());
+    assert_eq!(
+        vm.eval("values()").unwrap(),
+        r#"[" a@b , c@d ","a@b,c@d","a@b,c@d",true]"#
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn email_editor_keeps_a_trailing_space_when_the_next_character_arrives() {
+    let mut vm = new_parsed_test_vm(
+        "https://email-editor.test/",
+        "<!doctype html><input type=email>",
+    );
+    vm.eval("window.field=document.querySelector('input'); field.focus()")
+        .unwrap();
+    for text in ["a@b", " ", "c"] {
+        assert!(vm.insert_text_into_active_control(text).unwrap());
+    }
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify([field.value,field.validity.typeMismatch,field.validity.badInput])"
+        )
+        .unwrap(),
+        r#"["a@b c",true,false]"#
+    );
+    vm.eval("field.select()").unwrap();
+    assert!(vm.insert_text_into_active_control("  ").unwrap());
+    assert_eq!(
+        vm.eval("JSON.stringify([field.value,field.validity.valid,field.validity.badInput])")
+            .unwrap(),
+        r#"["",true,false]"#
+    );
+}
