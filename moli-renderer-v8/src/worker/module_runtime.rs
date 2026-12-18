@@ -2130,15 +2130,6 @@ fn resolve_worker_module_specifier(specifier: &str, base_url: &Url) -> Result<Ur
     })
 }
 
-fn validate_worker_module_dependency_url(dependency_url: &Url) -> Result<(), String> {
-    match dependency_url.scheme() {
-        "data" | "http" | "https" => Ok(()),
-        scheme => Err(format!(
-            "Module worker dependency scheme `{scheme}` is not allowed"
-        )),
-    }
-}
-
 fn worker_module_key_for_attributes(
     url: &Url,
     attributes: &ModuleAttributesKey,
