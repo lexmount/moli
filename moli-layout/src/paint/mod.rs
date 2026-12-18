@@ -214,7 +214,7 @@ where
     let inline_images = inline_border_images(projection);
     let cull_plan = PaintCullPlan::build(projection, &inline_images);
     let mut metrics = PaintProjectionMetrics {
-        event_count: projection.metadata.events.len(),
+        event_count: projection.metadata.event_count(),
         ..PaintProjectionMetrics::default()
     };
     let mut current_cull =
@@ -283,8 +283,8 @@ where
     let mut active_clips = ActivePaintClipChain::default();
     let mut event_index = 0usize;
     let mut inline_text = HashMap::new();
-    while event_index < projection.metadata.events.len() {
-        let event = projection.metadata.events[event_index];
+    while event_index < projection.metadata.event_count() {
+        let event = projection.metadata.event(event_index);
         if let PaintOrderEvent::PushStackingContext(_) = event {
             // Context boundaries reset per-fragment clips even when the
             // complete balanced range is outside this capture.

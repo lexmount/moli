@@ -74,7 +74,7 @@ fn compose_layout_space(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct BoxPlacement {
     pub(super) parent: Option<LayoutOutputBoxId>,
     pub(super) location: LayoutPoint,

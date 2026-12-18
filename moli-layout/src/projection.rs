@@ -12,6 +12,10 @@
 //! consumer. Clip inheritance and paint order remain separate relations.
 
 mod coordinates;
+mod incremental;
+mod local;
+pub(crate) use incremental::InlineOutput;
+pub use incremental::{ScreenLayoutPass, ScreenLayoutUpdate};
 mod paint_space;
 mod paint_view;
 mod scroll;
@@ -35,7 +39,7 @@ use std::{
 use taffy::CoreStyle;
 
 use crate::layout_tree::{CssSizing, CssSizingBox, LayoutScrollbarControls, PublishedSvgLayouts};
-use crate::overflow::{OverflowProjection, offset_rect};
+use crate::overflow::{LayoutResults, offset_rect};
 use crate::stacking::{PaintOrderEvent, build_paint_order};
 use crate::style::ResolvedLayoutTransform;
 use crate::{
@@ -85,10 +89,12 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     svg: crate::InlineSvgConsumers<'_, N>,
     mut embedded_viewports: HashMap<LayoutBoxId, (N, LayoutViewport)>,
     frames: &mut F,
-    overflow_projection: Option<OverflowProjection>,
+    overflow_projection: Option<LayoutResults>,
     print_breaks: Option<Box<crate::PrintBreaks>>,
+    inline_output: Option<Box<InlineOutput>>,
+    with_previous: impl FnOnce(&mut dyn FnMut(&FrozenLayoutTree<N>)),
     phase_metrics: LayoutPassPhaseMetrics,
-) -> Result<LayoutPassResult<N>, LayoutError>
+) -> Result<ScreenLayoutPass<N>, LayoutError>
 where
     N: Copy + Debug + Eq + Hash,
     S: crate::LayoutSource<NodeId = N>,
@@ -96,13 +102,40 @@ where
 {
     let projection_started = Instant::now();
     // Reuse the overflow geometry refreshed by a retained numeric pass.
-    let overflow = overflow_projection.unwrap_or_else(|| OverflowProjection::new(&world, viewport));
-    let mut projection = OutputProjection::new(&world, viewport);
-    projection.build_boxes(&overflow, |node| source.scroll_offset(node));
-    let scroll_projection =
-        projection.build_coordinate_spaces(paint_capture.is_some(), retain_scroll_projection)?;
-    projection.build_fragments();
-    projection.assign_clip_and_paint_order();
+    let overflow = overflow_projection.unwrap_or_else(|| LayoutResults::new(&world, viewport));
+    let mut updated = None;
+    if paint_capture.is_none()
+        && retain_screen_paint
+        && retain_scroll_projection
+        && embedded_viewports.is_empty()
+        && let Some(mut output) = inline_output
+    {
+        with_previous(&mut |previous| {
+            updated = OutputProjection::update_screen(
+                &world,
+                viewport,
+                &overflow,
+                |node| source.scroll_offset(node),
+                previous,
+                &mut output,
+            );
+        });
+    }
+    let (mut projection, scroll_projection, pending) = if let Some((projection, patch)) = updated {
+        (projection, None, Some(patch))
+    } else {
+        let mut projection = OutputProjection::new(&world, viewport);
+        projection.build_boxes(&overflow, |node| source.scroll_offset(node));
+        let mut scroll_projection = projection
+            .build_coordinate_spaces(paint_capture.is_some(), retain_scroll_projection)?;
+        if retain_screen_paint && let Some(scroll) = &mut scroll_projection {
+            projection.index_screen_paint(scroll);
+        }
+        projection.build_clips_and_events();
+        projection.build_fragments();
+        projection.assign_orders(0..projection.paint_metadata.events.len());
+        (projection, scroll_projection, None)
+    };
 
     let content_size = projection.document_content_size();
     let mut embedded_frames = HashMap::new();
@@ -207,7 +240,7 @@ where
             .saturating_sub(embedded_frame_elapsed),
         numeric_layout_pass_count: phase_metrics.numeric_layout_pass_count,
         subtree_layout_root_count: phase_metrics.subtree_layout_root_count,
-        box_count: projection.boxes.len(),
+        box_count: world.len(),
         retained_box_count: phase_metrics.retained_box_count,
         pruned_source_count: phase_metrics.pruned_source_count,
         retained_embedded_box_count: embedded_frames
@@ -219,7 +252,7 @@ where
         retained_numeric_tree: phase_metrics.retained_numeric_tree,
         reused_inline_contexts: phase_metrics.reused_inline_contexts,
         reused_overflow_projection: phase_metrics.reused_overflow_projection,
-        fragment_count: projection.fragments.len(),
+        fragment_count: projection.fragments.len() + pending.as_ref().map_or(0, |p| p.fragments),
         paint_event_count: paint_projection_metrics.event_count,
         paint_culled_event_count: paint_projection_metrics.culled_event_count,
         paint_text_line_count: paint_projection_metrics.text_line_count,
@@ -261,7 +294,13 @@ where
         embedded_frames,
         scroll_projection,
     );
-    tree.install_svg_layouts(published_svg_layouts);
+    if pending.is_some() {
+        // Staged box records still have document IDs. Link SVG slots once
+        // all the dense arrays have been committed together.
+        tree.published_svg_layouts = published_svg_layouts;
+    } else {
+        tree.install_svg_layouts(published_svg_layouts);
+    }
     let retained_layout = (reusable_layout || retain_screen_paint).then(|| {
         if let Some(boundaries) = &mut world.relayout_boundaries {
             boundaries.accept(source, &world.boxes);
@@ -280,7 +319,7 @@ where
             };
         Box::new(retained)
     });
-    Ok(LayoutPassResult::new(
+    let pass = LayoutPassResult::new(
         tree,
         diagnostics,
         metrics,
@@ -288,7 +327,8 @@ where
         print_breaks,
         css_image_references,
         retained_layout,
-    ))
+    );
+    Ok(ScreenLayoutPass::new(pass, pending))
 }
 
 /// Additional inputs for painting one published screen layout.
@@ -395,8 +435,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         &mut self,
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
     ) -> bool {
-        self.update_published_styles(styles, None, |_| Some(()))
-            .is_some()
+        Self::update_published_styles(&mut self.world, styles, None, |_| Some(())).is_some()
     }
 
     /// Recompute inherited anonymous item styles in the same style environment
@@ -406,7 +445,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
         resolver: &mut dyn crate::LayoutStyleResolver<N>,
     ) -> bool {
-        self.update_published_styles(styles, Some(resolver), |_| Some(()))
+        Self::update_published_styles(&mut self.world, styles, Some(resolver), |_| Some(()))
             .is_some()
     }
 
@@ -427,10 +466,13 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let include_paint = self.paint.is_some();
         let viewport = self.viewport;
         let project = |world: &LayoutWorld<N>| {
-            let overflow = OverflowProjection::new(world, viewport);
+            let overflow = LayoutResults::new(world, viewport);
             let mut projection = OutputProjection::new(world, viewport);
             projection.build_boxes(&overflow, scroll_offset);
-            let scroll = projection.build_coordinate_spaces(false, true).ok()?;
+            let mut scroll = projection.build_coordinate_spaces(false, true).ok()?;
+            if include_paint && let Some(scroll) = &mut scroll {
+                projection.index_screen_paint(scroll);
+            }
             projection.build_fragments();
             projection.assign_clip_and_paint_order();
             let size = projection.document_content_size();
@@ -446,16 +488,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     .overflow_is_visible_along_both_axes();
             }
             tree.install_svg_layouts(svg);
-            // These track sizes came from the numeric layout being reused.
-            for (current, previous) in tree.boxes.iter_mut().zip(&old.boxes) {
-                current
-                    .resolved_grid_tracks
-                    .clone_from(&previous.resolved_grid_tracks);
-            }
             tree.validate_retention_budget().ok()?;
-            Some((tree, diagnostics, metadata))
+            Some((tree, diagnostics, metadata, overflow))
         };
-        let (tree, diagnostics, metadata) = self.update_published_styles(styles, None, project)?;
+        let (tree, diagnostics, metadata, overflow) =
+            Self::update_published_styles(&mut self.world, styles, None, project)?;
+        if let Some(results) = &mut self.world.layout_results {
+            **results = overflow;
+        }
         if let Some(paint) = &mut self.paint {
             paint.diagnostics = diagnostics.expect("existing paint diagnostics");
             paint.paint_metadata = metadata.expect("existing paint metadata");
@@ -464,14 +504,13 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
     }
 
     fn update_published_styles<T>(
-        &mut self,
-        styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
+        world: &mut LayoutWorld<N>,
+        styles: impl IntoIterator<Item = (N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
         mut resolver: Option<&mut dyn crate::LayoutStyleResolver<N>>,
         project: impl FnOnce(&LayoutWorld<N>) -> Option<T>,
     ) -> Option<T> {
         use crate::{LayoutBoxKind, LayoutElementCategory, LayoutTableRole};
 
-        let world = &mut self.world;
         let mut replacements = HashMap::new();
         for (source, computed) in styles {
             let &id = world.source_mapping.get(&source)?;
@@ -730,6 +769,38 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
     }
 }
 
+/// Full and local projection must use the same visual parent. The numeric
+/// table grid places sections, rows and cells relative to the table. Restore
+/// their visual ancestry and return the origin for table-relative sticky bounds.
+fn box_placement<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    index: usize,
+    transform: ResolvedLayoutTransform,
+) -> (BoxPlacement, LayoutPoint) {
+    let node = &world.boxes[index];
+    let location = node.final_layout.location;
+    let mut parent = node.layout_parent;
+    let mut parent_origin = LayoutPoint::ZERO;
+    if node.kind.is_internal_table_box()
+        && let Some(part) = node.parent
+        && crate::table::is_table_structural(world.boxes[part].kind)
+        && world.boxes[part].layout_parent == parent
+    {
+        let origin = world.boxes[part].final_layout.location;
+        parent = Some(part);
+        parent_origin = LayoutPoint::new(origin.x, origin.y);
+    }
+    (
+        BoxPlacement {
+            parent: parent.map(|id| world.output_id(id)),
+            location: LayoutPoint::new(location.x - parent_origin.x, location.y - parent_origin.y),
+            transform,
+            fixed: node.style.is_fixed_positioned(),
+        },
+        parent_origin,
+    )
+}
+
 struct OutputProjection<'a, N>
 where
     N: Copy + Debug + Eq + Hash,
@@ -737,6 +808,9 @@ where
     pub(crate) world: &'a LayoutWorld<N>,
     pub(crate) viewport: LayoutViewport,
     viewport_scroll: LayoutPoint,
+    // A staged publication stores only changed records in output ID order.
+    staged: bool,
+    staging_cut: usize,
     boxes: Vec<FrozenLayoutBox<N>>,
     image_sources: Vec<N>,
     split_inline_boxes: HashMap<N, Vec<LayoutOutputBoxId>>,
@@ -749,7 +823,9 @@ where
     paint_spaces: Vec<PaintSpace>,
     pub(crate) clip_chain: Vec<LayoutClipNode>,
     paint_order_count: usize,
+    paint_event: usize,
     pub(crate) diagnostics: Vec<PaintDiagnostic>,
+    diagnostic_owners: Vec<usize>,
     resolved_transforms: Vec<ResolvedLayoutTransform>,
     paint_metadata: PaintMetadata,
 }
@@ -759,7 +835,11 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     fn new(world: &'a LayoutWorld<N>, viewport: LayoutViewport) -> Self {
-        let count = world.boxes.len();
+        Self::allocate(world, viewport, false)
+    }
+
+    fn allocate(world: &'a LayoutWorld<N>, viewport: LayoutViewport, staged: bool) -> Self {
+        let count = if staged { 0 } else { world.len() };
         let scroll_proxy_links = world
             .display_contents_mapping
             .iter()
@@ -776,6 +856,8 @@ where
             world,
             viewport,
             viewport_scroll: LayoutPoint::ZERO,
+            staged,
+            staging_cut: 0,
             boxes: Vec::with_capacity(count),
             image_sources: Vec::new(),
             split_inline_boxes: HashMap::new(),
@@ -786,11 +868,14 @@ where
             paint_spaces: Vec::new(),
             clip_chain: Vec::new(),
             paint_order_count: 0,
+            paint_event: 0,
             diagnostics: Vec::new(),
-            resolved_transforms: vec![ResolvedLayoutTransform::IDENTITY; count],
+            diagnostic_owners: Vec::new(),
+            resolved_transforms: Vec::with_capacity(count),
             paint_metadata: PaintMetadata {
                 boxes: (0..count).map(|_| BoxPaintMetadata::default()).collect(),
                 events: Vec::new(),
+                index: None,
             },
         }
     }
@@ -866,32 +951,46 @@ where
 
     // Build the published records directly. Fragments, clips and paint then
     // use exactly the same geometry and scroll data as screen queries.
-    fn build_boxes(
-        &mut self,
-        overflow: &OverflowProjection,
-        scroll_offset: impl Fn(N) -> LayoutPoint,
-    ) {
+    fn build_boxes(&mut self, overflow: &LayoutResults, scroll_offset: impl Fn(N) -> LayoutPoint) {
         let world = self.world;
         assert_eq!(overflow.len(), self.world.boxes.len());
         let layout_origins = self.world.global_layout_origins();
-        for (index, (box_id, layout_box)) in world.boxes.keyed().enumerate() {
-            for diagnostic in layout_box.capability_diagnostics() {
-                self.diagnostics.push(PaintDiagnostic::new(
-                    diagnostic.code(),
-                    format!(
-                        "{} uses a conservative layout/paint fallback for {}",
-                        layout_box.source_label,
-                        diagnostic.code()
-                    ),
-                    PaintDiagnosticSeverity::Warning,
-                ));
-            }
-            let id = LayoutOutputBoxId::from_index(index);
-            let (geometry, _) = overflow.geometry_and_overflow(index);
-            let resolved = geometry.resolved_transform;
-            self.resolved_transforms[index] = resolved;
-            if resolved.has_unsupported_3d {
-                self.diagnostics.push(PaintDiagnostic::new(
+        for (index, origin) in layout_origins.into_iter().enumerate() {
+            self.build_record(index, origin, overflow, &scroll_offset);
+        }
+        self.viewport_scroll = self.boxes[world.boxes.index_of(world.root)]
+            .scroll_extent
+            .applied_offset;
+    }
+
+    fn build_record(
+        &mut self,
+        index: usize,
+        origin: LayoutPoint,
+        overflow: &LayoutResults,
+        scroll_offset: &impl Fn(N) -> LayoutPoint,
+    ) {
+        let world = self.world;
+        let box_id = world.boxes.id_at(index);
+        let layout_box = &world.boxes[index];
+        let diagnostic_start = self.diagnostics.len();
+        for diagnostic in layout_box.capability_diagnostics() {
+            self.diagnostics.push(PaintDiagnostic::new(
+                diagnostic.code(),
+                format!(
+                    "{} uses a conservative layout/paint fallback for {}",
+                    layout_box.source_label,
+                    diagnostic.code()
+                ),
+                PaintDiagnosticSeverity::Warning,
+            ));
+        }
+        let id = LayoutOutputBoxId::from_index(index);
+        let (geometry, _) = overflow.geometry_and_overflow(box_id);
+        let resolved = geometry.resolved_transform;
+        self.resolved_transforms.push(resolved);
+        if resolved.has_unsupported_3d {
+            self.diagnostics.push(PaintDiagnostic::new(
                     "transform-3d-geometry-fallback",
                     format!(
                         "{} contains a 3D transform or perspective that cannot be represented by the Phase 5 2D coordinate space",
@@ -899,124 +998,133 @@ where
                     ),
                     PaintDiagnosticSeverity::Warning,
                 ));
-            }
-            let geometry_source = match layout_box.anonymous_reason {
-                Some(LayoutAnonymousReason::InlineSplitContinuation) => layout_box.owner,
-                _ => layout_box.source,
-            };
-            let hit_source = layout_box.source.or_else(|| {
-                (layout_box.pseudo.is_some()
-                    || layout_box.anonymous_reason
-                        == Some(LayoutAnonymousReason::InlineSplitContinuation))
-                .then_some(layout_box.owner)
-                .flatten()
-            });
-            let semantics = layout_box.element_semantics();
-            let geometry = LayoutBoxGeometry {
-                id,
-                effective_zoom: layout_box.style.effective_zoom(),
-                structural_parent: layout_box
-                    .structural_parent
-                    .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
-                parent: layout_box
-                    .parent
-                    .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
-                layout_parent: layout_box
-                    .layout_parent
-                    .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
-                position: layout_box.style.position(),
-                coordinate_space: LayoutCoordinateSpaceId::from_index(index + 1),
-                clip_chain: None,
-                content_box: geometry.content_box,
-                padding_box: geometry.padding_box,
-                border_box: geometry.border_box,
-                margin_box: geometry.margin_box,
-                fragments: Vec::new(),
-                layout_origin_in_document: layout_origins[index],
-                is_body_element: semantics.is_some_and(|element| element.is_html_element("body")),
-                is_table_offset_parent: semantics.is_some_and(|element| {
-                    element.is_html_element("table")
-                        || element.is_html_element("td")
-                        || element.is_html_element("th")
-                }),
-                establishes_positioned_containing_block: self
-                    .world
-                    .establishes_positioned_containing_block(box_id),
-                establishes_fixed_containing_block: self
-                    .world
-                    .establishes_fixed_containing_block(box_id),
-                visible: layout_box.style.is_visible(),
-                pointer_events: layout_box.style.accepts_pointer_events(),
-            };
-            let principal_source = layout_box.source;
-            let scroll_extent = self.scroll_extent(overflow, &scroll_offset, index, box_id);
-            if let Some(source) = principal_source
-                && layout_box
-                    .element_semantics()
-                    .is_some_and(|element| element.is_html_element("img"))
-            {
-                self.image_sources.push(source);
-            }
-            if layout_box.kind == crate::LayoutBoxKind::InlineContinuation
-                && let Some(owner) = geometry_source
-            {
-                self.split_inline_boxes.entry(owner).or_default();
-            }
-            let display = layout_box.style.display();
-            let css_sizing = (principal_source.is_some()
-                && !matches!(
-                    display,
-                    crate::LayoutDisplay::None | crate::LayoutDisplay::Contents
-                )
-                && (!display.is_inline_flow() || layout_box.is_replaced()))
-            .then_some(CssSizing {
-                box_kind: match layout_box.style.numeric().box_sizing() {
-                    taffy::BoxSizing::ContentBox => CssSizingBox::Content,
-                    taffy::BoxSizing::BorderBox => CssSizingBox::Border,
-                },
-                horizontal: layout_box.style.uses_horizontal_writing_mode(),
-            });
-            let resolved_grid_tracks = world
-                .grid_layout_outputs
-                .get(&box_id)
-                .and_then(|output| output.resolved_tracks.as_ref())
-                .cloned();
-            self.boxes.push(FrozenLayoutBox {
-                display,
-                list_marker_position: layout_box.style.list_marker_position(),
-                geometry,
-                scroll_extent,
-                coordinate_space: FrozenCoordinateSpace::VIEWPORT,
-                geometry_source,
-                principal_source,
-                hit_source,
-                pseudo: layout_box.pseudo,
-                css_sizing,
-                is_event_layer: world.has_event_layer(box_id),
-                svg_layout: None,
-                resolved_grid_tracks,
-            });
         }
-        self.viewport_scroll = self.boxes[world.boxes.index_of(world.root)]
-            .scroll_extent
-            .applied_offset;
+        if self.diagnostics.len() != diagnostic_start {
+            self.diagnostic_owners.resize(self.diagnostics.len(), index);
+        }
+        let geometry_source = match layout_box.anonymous_reason {
+            Some(LayoutAnonymousReason::InlineSplitContinuation) => layout_box.owner,
+            _ => layout_box.source,
+        };
+        let hit_source = layout_box.source.or_else(|| {
+            (layout_box.pseudo.is_some()
+                || layout_box.anonymous_reason
+                    == Some(LayoutAnonymousReason::InlineSplitContinuation))
+            .then_some(layout_box.owner)
+            .flatten()
+        });
+        let semantics = layout_box.element_semantics();
+        let geometry = LayoutBoxGeometry {
+            id,
+            effective_zoom: layout_box.style.effective_zoom(),
+            structural_parent: layout_box
+                .structural_parent
+                .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
+            parent: layout_box
+                .parent
+                .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
+            layout_parent: layout_box
+                .layout_parent
+                .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
+            position: layout_box.style.position(),
+            coordinate_space: LayoutCoordinateSpaceId::from_index(index + 1),
+            clip_chain: None,
+            content_box: geometry.content_box,
+            padding_box: geometry.padding_box,
+            border_box: geometry.border_box,
+            margin_box: geometry.margin_box,
+            fragments: Vec::new(),
+            layout_origin_in_document: origin,
+            is_body_element: semantics.is_some_and(|element| element.is_html_element("body")),
+            is_table_offset_parent: semantics.is_some_and(|element| {
+                element.is_html_element("table")
+                    || element.is_html_element("td")
+                    || element.is_html_element("th")
+            }),
+            establishes_positioned_containing_block: self
+                .world
+                .establishes_positioned_containing_block(box_id),
+            establishes_fixed_containing_block: self
+                .world
+                .establishes_fixed_containing_block(box_id),
+            visible: layout_box.style.is_visible(),
+            pointer_events: layout_box.style.accepts_pointer_events(),
+        };
+        let principal_source = layout_box.source;
+        let scroll_extent = self.scroll_extent(overflow, scroll_offset, index, box_id);
+        if let Some(source) = principal_source
+            && layout_box
+                .element_semantics()
+                .is_some_and(|element| element.is_html_element("img"))
+        {
+            self.image_sources.push(source);
+        }
+        if layout_box.kind == crate::LayoutBoxKind::InlineContinuation
+            && let Some(owner) = geometry_source
+        {
+            self.split_inline_boxes.entry(owner).or_default();
+        }
+        let display = layout_box.style.display();
+        let css_sizing = (principal_source.is_some()
+            && !matches!(
+                display,
+                crate::LayoutDisplay::None | crate::LayoutDisplay::Contents
+            )
+            && (!display.is_inline_flow() || layout_box.is_replaced()))
+        .then_some(CssSizing {
+            box_kind: match layout_box.style.numeric().box_sizing() {
+                taffy::BoxSizing::ContentBox => CssSizingBox::Content,
+                taffy::BoxSizing::BorderBox => CssSizingBox::Border,
+            },
+            horizontal: layout_box.style.uses_horizontal_writing_mode(),
+        });
+        let resolved_grid_tracks = world
+            .grid_layout_outputs
+            .get(&box_id)
+            .and_then(|output| output.resolved_tracks.as_ref())
+            .cloned();
+        self.boxes.push(FrozenLayoutBox {
+            display,
+            list_marker_position: layout_box.style.list_marker_position(),
+            geometry,
+            scroll_extent,
+            coordinate_space: FrozenCoordinateSpace::VIEWPORT,
+            geometry_source,
+            principal_source,
+            hit_source,
+            pseudo: layout_box.pseudo,
+            css_sizing,
+            is_event_layer: world.has_event_layer(box_id),
+            svg_layout: None,
+            resolved_grid_tracks,
+        });
+    }
+
+    fn record_slot(&self, index: usize) -> usize {
+        if self.staged {
+            self.boxes
+                .binary_search_by_key(&index, |b| b.id.index())
+                .expect("staged output")
+        } else {
+            index
+        }
     }
 
     fn scroll_extent(
         &mut self,
-        overflow_projection: &OverflowProjection,
+        overflow_projection: &LayoutResults,
         scroll_offset: &impl Fn(N) -> LayoutPoint,
         index: usize,
         id: LayoutBoxId,
     ) -> LayoutScrollExtent {
-        let (geometry, overflow) = overflow_projection.geometry_and_overflow(index);
+        let (geometry, overflow) = overflow_projection.geometry_and_overflow(id);
         let is_root = id == self.world.root;
         let scrollbar_thickness = self.scrollbar_control_thickness(id);
         let vertical_scrollbar_on_left = self.places_vertical_scrollbar_on_left(id);
         let layout_scrollport = geometry.local_scrollport;
         let mut scrollport = layout_scrollport;
         let reversed = self.world.boxes[index].style.reversed_scroll_axes();
-        let mut scroll_size = overflow_projection.scroll_size(index, reversed);
+        let mut scroll_size = overflow_projection.scroll_size(id, reversed);
         if is_root {
             // Overflow is measured in the CSS layout. The mobile frame
             // can scroll over that layout even when its contents fit it.
@@ -1166,33 +1274,11 @@ where
         let world = self.world;
         let boxes = &self.boxes;
         let placements = |index: usize| {
-            let node = &world.boxes[index];
-            let location = node.final_layout.location;
-            // The numeric table grid places groups, rows and cells directly
-            // under the wrapper. Restore their visual ancestry so that a
-            // sticky section moves its rows and cells together.
-            let mut parent = node.layout_parent;
-            let mut parent_origin = LayoutPoint::ZERO;
-            if node.kind.is_internal_table_box()
-                && let Some(part) = node.parent
-                && crate::table::is_table_structural(world.boxes[part].kind)
-                && world.boxes[part].layout_parent == parent
-            {
-                let origin = world.boxes[part].final_layout.location;
-                parent = Some(part);
-                parent_origin = LayoutPoint::new(origin.x, origin.y);
-            }
+            let (placement, parent_origin) =
+                box_placement(world, index, self.resolved_transforms[index]);
             Ok((
-                BoxPlacement {
-                    parent: parent.map(|id| world.output_id(id)),
-                    location: LayoutPoint::new(
-                        location.x - parent_origin.x,
-                        location.y - parent_origin.y,
-                    ),
-                    transform: self.resolved_transforms[index],
-                    fixed: node.style.is_fixed_positioned(),
-                },
-                sticky::prepare_constraints(index, world, boxes, parent_origin)?,
+                placement,
+                sticky::prepare_constraints(index, world, |i| &boxes[i], parent_origin)?,
             ))
         };
         let mut retained = retain
@@ -1247,124 +1333,134 @@ where
         self.fragments.reserve_exact(fragment_count);
 
         for index in 0..self.world.boxes.len() {
-            let layout_box = &self.world.boxes[index];
-            let output_box = LayoutOutputBoxId::from_index(index);
-            let coordinate_space = LayoutCoordinateSpaceId::from_index(index + 1);
-            if !layout_box.inline_flattened {
-                let fragment = self.push_fragment(LayoutFragment {
-                    id: LayoutFragmentId::from_index(0),
-                    kind: LayoutFragmentKind::Box { box_id: output_box },
-                    rect: self.boxes[index].geometry.border_box,
-                    inline_box_model: None,
-                    coordinate_space,
-                    clip_chain: None,
-                    paint_order: None,
-                });
-                self.paint_metadata.boxes[index].direct_fragment = Some(fragment);
-                self.register_box_fragment(index, fragment);
-            }
-
-            let Some(context) = layout_box.inline_layout.as_ref() else {
-                continue;
-            };
-            let box_id = self.world.boxes.id_at(index);
-            let content_origin = self.world.inline_content_origin(box_id);
-            let form_content =
-                layout_box.anonymous_reason == Some(LayoutAnonymousReason::FormControlContent);
-            let password_offsets = form_content
-                .then_some(layout_box.owner)
-                .flatten()
-                .and_then(|owner| self.world.password_offsets.get(&owner));
-            let value_offset =
-                |offset| password_offsets.map_or(offset, |offsets| offsets.source_offset(offset));
-            for line in &context.fragments.lines {
-                let text_control_start = if form_content {
-                    let output_start = context
-                        .laid_out
-                        .as_ref()
-                        .and_then(|layout| layout.get(line.line_index))
-                        .map_or(0, |line| line.text_range().start);
-                    let index = context
-                        .source_map
-                        .partition_point(|entry| entry.output_range.end <= output_start);
-                    let source_start = context.source_map.get(index).map_or_else(
-                        || {
-                            context
-                                .source_map
-                                .last()
-                                .map_or(0, |entry| entry.source_utf16_range.end)
-                        },
-                        |entry| entry.source_utf16_range.start,
-                    );
-                    u32::try_from(value_offset(source_start)).ok()
-                } else {
-                    None
-                };
-                let fragment = self.push_fragment(LayoutFragment {
-                    id: LayoutFragmentId::from_index(0),
-                    kind: LayoutFragmentKind::Line {
-                        owner: output_box,
-                        line_index: line.line_index,
-                        text_control_start,
-                    },
-                    rect: offset_rect(line.rect, content_origin),
-                    inline_box_model: None,
-                    coordinate_space,
-                    clip_chain: None,
-                    paint_order: None,
-                });
-                self.boxes[index].geometry.fragments.push(fragment);
-            }
-            let inline_start = self.fragments.len();
-            for inline in &context.fragments.boxes {
-                let target = self.world.boxes.index_of(inline.box_id);
-                let box_model = inline_fragment_box_model(self.world, index, inline);
-                self.inline_box_models.push(box_model);
-                let inline_box_model = NonZeroU32::new(
-                    u32::try_from(self.inline_box_models.len())
-                        .expect("one frozen layout tree exceeded the u32 id limit"),
-                );
-                let fragment = self.push_fragment(LayoutFragment {
-                    id: LayoutFragmentId::from_index(0),
-                    kind: LayoutFragmentKind::InlineBox {
-                        box_id: LayoutOutputBoxId::from_index(target),
-                        line_index: inline.line_index,
-                        has_start_edge: inline.has_start_edge,
-                        has_end_edge: inline.has_end_edge,
-                    },
-                    rect: box_model.border,
-                    inline_box_model,
-                    coordinate_space,
-                    clip_chain: None,
-                    paint_order: None,
-                });
-                self.register_box_fragment(target, fragment);
-            }
-            for text in context.fragments.text.iter(&context.source_map) {
-                let target = self.world.boxes.index_of(text.box_id);
-                let fragment = self.push_fragment(LayoutFragment {
-                    id: LayoutFragmentId::from_index(0),
-                    kind: LayoutFragmentKind::Text {
-                        box_id: LayoutOutputBoxId::from_index(target),
-                        line_index: text.line_index,
-                        source_utf16_range: value_offset(text.source_utf16_range.start)
-                            ..value_offset(text.source_utf16_range.end),
-                        rtl: text.rtl,
-                    },
-                    rect: offset_rect(text.rect, content_origin),
-                    inline_box_model: None,
-                    coordinate_space,
-                    clip_chain: None,
-                    paint_order: None,
-                });
-                self.register_box_fragment(target, fragment);
-            }
-            self.paint_metadata.boxes[index].inline_fragments = inline_start..self.fragments.len();
+            self.build_box_fragments(index);
         }
     }
 
+    fn build_box_fragments(&mut self, index: usize) {
+        let layout_box = &self.world.boxes[index];
+        let output_box = LayoutOutputBoxId::from_index(index);
+        let coordinate_space = LayoutCoordinateSpaceId::from_index(index + 1);
+        if !layout_box.inline_flattened {
+            let fragment = self.push_fragment(LayoutFragment {
+                id: LayoutFragmentId::from_index(0),
+                kind: LayoutFragmentKind::Box { box_id: output_box },
+                rect: self.boxes[self.record_slot(index)].geometry.border_box,
+                inline_box_model: None,
+                coordinate_space,
+                clip_chain: None,
+                paint_order: None,
+            });
+            self.paint_metadata.boxes[index].direct_fragment = Some(fragment);
+            self.register_box_fragment(index, fragment);
+        }
+
+        let Some(context) = layout_box.inline_layout.as_ref() else {
+            return;
+        };
+        let box_id = self.world.boxes.id_at(index);
+        let content_origin = self.world.inline_content_origin(box_id);
+        let form_content =
+            layout_box.anonymous_reason == Some(LayoutAnonymousReason::FormControlContent);
+        let password_offsets = form_content
+            .then_some(layout_box.owner)
+            .flatten()
+            .and_then(|owner| self.world.password_offsets.get(&owner));
+        let value_offset =
+            |offset| password_offsets.map_or(offset, |offsets| offsets.source_offset(offset));
+        for line in &context.fragments.lines {
+            let text_control_start = if form_content {
+                let output_start = context
+                    .laid_out
+                    .as_ref()
+                    .and_then(|layout| layout.get(line.line_index))
+                    .map_or(0, |line| line.text_range().start);
+                let index = context
+                    .source_map
+                    .partition_point(|entry| entry.output_range.end <= output_start);
+                let source_start = context.source_map.get(index).map_or_else(
+                    || {
+                        context
+                            .source_map
+                            .last()
+                            .map_or(0, |entry| entry.source_utf16_range.end)
+                    },
+                    |entry| entry.source_utf16_range.start,
+                );
+                u32::try_from(value_offset(source_start)).ok()
+            } else {
+                None
+            };
+            let fragment = self.push_fragment(LayoutFragment {
+                id: LayoutFragmentId::from_index(0),
+                kind: LayoutFragmentKind::Line {
+                    owner: output_box,
+                    line_index: line.line_index,
+                    text_control_start,
+                },
+                rect: offset_rect(line.rect, content_origin),
+                inline_box_model: None,
+                coordinate_space,
+                clip_chain: None,
+                paint_order: None,
+            });
+            self.register_box_fragment(index, fragment);
+        }
+        let inline_start = self.fragments.len();
+        for inline in &context.fragments.boxes {
+            let target = self.world.boxes.index_of(inline.box_id);
+            let box_model = inline_fragment_box_model(self.world, index, inline);
+            self.inline_box_models.push(box_model);
+            let inline_box_model = NonZeroU32::new(
+                u32::try_from(self.inline_box_models.len())
+                    .expect("one frozen layout tree exceeded the u32 id limit"),
+            );
+            let fragment = self.push_fragment(LayoutFragment {
+                id: LayoutFragmentId::from_index(0),
+                kind: LayoutFragmentKind::InlineBox {
+                    box_id: LayoutOutputBoxId::from_index(target),
+                    line_index: inline.line_index,
+                    has_start_edge: inline.has_start_edge,
+                    has_end_edge: inline.has_end_edge,
+                },
+                rect: box_model.border,
+                inline_box_model,
+                coordinate_space,
+                clip_chain: None,
+                paint_order: None,
+            });
+            self.register_box_fragment(target, fragment);
+        }
+        for text in context.fragments.text.iter(&context.source_map) {
+            let target = self.world.boxes.index_of(text.box_id);
+            let fragment = self.push_fragment(LayoutFragment {
+                id: LayoutFragmentId::from_index(0),
+                kind: LayoutFragmentKind::Text {
+                    box_id: LayoutOutputBoxId::from_index(target),
+                    line_index: text.line_index,
+                    source_utf16_range: value_offset(text.source_utf16_range.start)
+                        ..value_offset(text.source_utf16_range.end),
+                    rtl: text.rtl,
+                },
+                rect: offset_rect(text.rect, content_origin),
+                inline_box_model: None,
+                coordinate_space,
+                clip_chain: None,
+                paint_order: None,
+            });
+            self.register_box_fragment(target, fragment);
+        }
+        self.paint_metadata.boxes[index].inline_fragments = inline_start..self.fragments.len();
+    }
+
     fn register_box_fragment(&mut self, box_index: usize, fragment: LayoutFragmentId) {
-        self.boxes[box_index].geometry.fragments.push(fragment);
+        // Surviving owners are checked against the previous publication.
+        // Only new fragments need to register their IDs.
+        if self.staged && box_index < self.staging_cut {
+            return;
+        }
+        let slot = self.record_slot(box_index);
+        self.boxes[slot].geometry.fragments.push(fragment);
     }
 
     fn push_fragment(&mut self, mut fragment: LayoutFragment) -> LayoutFragmentId {
@@ -1375,6 +1471,11 @@ where
     }
 
     fn assign_clip_and_paint_order(&mut self) {
+        self.build_clips_and_events();
+        self.assign_orders(0..self.paint_metadata.events.len());
+    }
+
+    fn build_clips_and_events(&mut self) {
         let viewport_space = LayoutCoordinateSpaceId::from_index(0);
         let viewport_clip = self.push_clip(
             None,
@@ -1390,10 +1491,41 @@ where
             viewport_clip,
             &mut Vec::new(),
         );
-        self.paint_metadata.events = build_paint_order(self.world);
+        let (events, sequence) = build_paint_order(self.world);
+        self.paint_metadata.events = events;
         self.place_scrollbar_events();
+        if let Some(index) = &mut self.paint_metadata.index {
+            index
+                .order
+                .build(self.world, &self.paint_metadata.events, sequence);
+            for (i, event) in self.paint_metadata.events.iter().enumerate() {
+                if let PaintOrderEvent::InlineBox { owner, .. }
+                | PaintOrderEvent::InlineText { owner, .. } = *event
+                {
+                    index.mixed_events.entry(owner).or_default().push(i);
+                }
+            }
+            index.last_clip = self
+                .clip_chain
+                .iter()
+                .filter_map(|clip| clip.kind.owner().map(|id| id.index()))
+                .max();
+        }
+    }
+
+    fn assign_orders(&mut self, events: std::ops::Range<usize>) {
+        // Each candidate hit consumes at most one fragment or one control.
+        // Fall back to dense ranks if the extra insertion space cannot fit.
+        if !self.staged
+            && self.paint_metadata.index.is_some()
+            && self.fragments.len() + self.scrollbar_controls.len()
+                >= (u32::MAX / incremental::STRIDE) as usize
+        {
+            self.paint_metadata.index = None;
+        }
         let mut text_owners = HashMap::new();
-        for event_index in 0..self.paint_metadata.events.len() {
+        for event_index in events {
+            self.paint_event = event_index;
             let event = self.paint_metadata.events[event_index];
             match event {
                 PaintOrderEvent::BoxBackground(id) => {
@@ -1401,7 +1533,7 @@ where
                     if let Some(fragment) = self.paint_metadata.boxes[index].direct_fragment {
                         self.assign_fragment_paint_metadata(
                             fragment,
-                            self.boxes[index].geometry.clip_chain,
+                            self.boxes[self.record_slot(index)].geometry.clip_chain,
                         );
                     }
                 }
@@ -1473,7 +1605,7 @@ where
                         .scroll_extent
                         .scrollbar_controls_index()
                         .unwrap();
-                    let order = self.next_paint_order();
+                    let order = self.next_paint_order(None);
                     self.scrollbar_controls[slot].paint_order = Some(order);
                 }
                 PaintOrderEvent::BoxOutsetShadow(_)
@@ -1735,17 +1867,28 @@ where
             | LayoutFragmentKind::Text { .. } => {}
             LayoutFragmentKind::Line { .. } => return,
         }
-        let order = self.next_paint_order();
+        let order = self.next_paint_order(Some(fragment_id));
         let fragment = &mut self.fragments[fragment_id.index()];
         fragment.clip_chain = clip_chain;
         fragment.paint_order = Some(order);
     }
 
-    fn next_paint_order(&mut self) -> u32 {
+    fn next_paint_order(&mut self, fragment: Option<LayoutFragmentId>) -> u32 {
+        if let Some(index) = &mut self.paint_metadata.index {
+            index.hits.push((self.paint_event as u32, fragment));
+        }
         let order = u32::try_from(self.paint_order_count)
             .expect("one frozen layout tree exceeded the u32 paint-order limit");
         self.paint_order_count = self.paint_order_count.saturating_add(1);
-        order
+        // Keep relative ranks stable on insertion. The retained fragment
+        // budget fits with room between consecutive hits, including controls.
+        if self.paint_metadata.index.is_some() && !self.staged {
+            (order + 1)
+                .checked_mul(incremental::STRIDE)
+                .expect("retained hit rank limit")
+        } else {
+            order
+        }
     }
 
     fn push_clip(
@@ -1768,6 +1911,7 @@ where
     pub(crate) fn document_content_size(&self) -> LayoutSize {
         let root = self.world.boxes.index_of(self.world.root);
         let root_layout = self.world.boxes[root].final_layout.location;
+        let root = self.record_slot(root);
         let layout_translation = LayoutTransform2D::translation(root_layout.x, root_layout.y);
         let overflow = layout_translation
             .concatenate(self.resolved_transforms[root].transform)
@@ -1989,7 +2133,7 @@ mod dependency_tests {
         world.boxes[2].parent = Some(root);
         world.boxes[2].final_layout.location.y = 40.0;
         let mut projection = OutputProjection::new(&world, LayoutViewport::new(100, 100, 1.0));
-        let overflow = OverflowProjection::new(&world, projection.viewport);
+        let overflow = LayoutResults::new(&world, projection.viewport);
         projection.build_boxes(&overflow, |_| LayoutPoint::ZERO);
         for (index, item) in projection.boxes.iter_mut().enumerate() {
             item.scroll_extent = LayoutScrollExtent {

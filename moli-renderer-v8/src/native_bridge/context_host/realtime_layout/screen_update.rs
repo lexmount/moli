@@ -54,6 +54,10 @@ struct ScreenDocument {
 
 #[derive(Default)]
 struct ScreenUpdate {
+    fragments: Option<(
+        DocumentLayoutInputs,
+        Box<moli_layout::ScreenLayoutUpdate<DomHandle>>,
+    )>,
     inputs: SmallVec<[DocumentLayoutInputs; 4]>,
     documents: HashMap<DomHandle, DocumentLayoutPublication>,
     // Full traversals can retire every unvisited member. Scoped reads only
@@ -472,11 +476,21 @@ impl PageScriptHost {
                         .main_numeric_solves
                         .set(state.main_numeric_solves.get() + 1);
                 }
-                update.metrics.get_or_insert(pass.metrics);
+                update.metrics.get_or_insert(pass.metrics());
                 if frame.is_some() {
-                    retained_embedded_boxes += pass.metrics.retained_box_count;
+                    retained_embedded_boxes += pass.metrics().retained_box_count;
                 }
                 update.images.extend(pass.take_css_image_references());
+                let mut pass = match pass.into_update() {
+                    Ok(pass) => pass,
+                    Err(patch) => {
+                        // Only the main Document without embedded placements
+                        // can defer ownership transfer until publication.
+                        debug_assert!(frame.is_none());
+                        update.fragments = Some((input, patch));
+                        continue;
+                    }
+                };
                 let work = pass.take_retained_layout();
                 let publication = DocumentLayoutPublication::new(
                     frame,
@@ -648,19 +662,22 @@ impl PageScriptHost {
                 |visible| !visible.contains(&document),
             )
         };
+        let replaced = |document| {
+            update.documents.contains_key(&document)
+                || (document == context.document && update.fragments.is_some())
+        };
         let dirty = state.dirty_scroll_documents.borrow();
         let scrolled: SmallVec<[DomHandle; 4]> = update
             .inputs
             .iter()
             .filter(|input| {
-                input.root.is_some()
-                    && dirty.contains(&input.document)
-                    && !update.documents.contains_key(&input.document)
+                input.root.is_some() && dirty.contains(&input.document) && !replaced(input.document)
             })
             .map(|input| input.document)
             .collect();
         drop(dirty);
-        let changes_geometry = !update.documents.is_empty()
+        let changes_geometry = update.fragments.is_some()
+            || !update.documents.is_empty()
             || !update.retired.is_empty()
             || (complete
                 && self
@@ -696,7 +713,7 @@ impl PageScriptHost {
             for (document, member) in layout.latest_layout.members() {
                 if is_retired(document) {
                     retired_geometry = true;
-                } else if !update.documents.contains_key(&document) {
+                } else if !replaced(document) {
                     retention = retention.combined(member.retention);
                     continue;
                 }
@@ -704,7 +721,22 @@ impl PageScriptHost {
                     .revisions
                     .is_some_and(|revisions| revisions.animation_sample.is_some());
             }
+            if let Some((_, patch)) = &update.fragments {
+                let current = layout
+                    .latest_layout
+                    .get(context.document)
+                    .ok_or_else(screen_source_changed)?;
+                retention = retention.combined(
+                    patch
+                        .retention_metrics(current)
+                        .ok_or_else(screen_source_changed)?,
+                );
+            }
             retention.validate()?;
+            #[cfg(all(test, feature = "devtools"))]
+            if update.fragments.is_some() && state.reject_fragment_update.replace(false) {
+                return Err(screen_source_changed());
+            }
             if state.css_images_need_preparation.get() {
                 let mut pending = state
                     .css_images
@@ -712,9 +744,7 @@ impl PageScriptHost {
                     .iter()
                     .filter(|image| {
                         self.layout_document_for_source(image.source)
-                            .is_some_and(|document| {
-                                !is_retired(document) && !update.documents.contains_key(&document)
-                            })
+                            .is_some_and(|document| !is_retired(document) && !replaced(document))
                     })
                     .cloned()
                     .collect::<Vec<_>>();
@@ -731,6 +761,28 @@ impl PageScriptHost {
                         crate::layout_renderer::native_scroll_offset(self.dom_host(), source)
                     })? == ScrollProjectionRefresh::Changed;
                 }
+            }
+            if let Some((input, patch)) = update.fragments {
+                let current = layout
+                    .latest_layout
+                    .member_mut(context.document)
+                    .ok_or_else(screen_source_changed)?;
+                let mut pass = patch
+                    .commit(&mut current.tree)
+                    .ok_or_else(screen_source_changed)?;
+                #[cfg(all(test, feature = "devtools"))]
+                state.fragment_updates.set(state.fragment_updates.get() + 1);
+                let work = pass.take_retained_layout();
+                update.documents.insert(
+                    context.document,
+                    DocumentLayoutPublication::new(
+                        None,
+                        input.owner(),
+                        pass.into_tree(),
+                        work,
+                        Some(input.revisions),
+                    ),
+                );
             }
             if changes_geometry {
                 layout.latest_layout.apply_updates(

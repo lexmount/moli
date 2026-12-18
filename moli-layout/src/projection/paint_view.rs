@@ -12,7 +12,7 @@ use crate::{
 
 use super::{OutputProjection, PaintSpace, RetainedPaintData, ScrollProjection};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct BoxPaintMetadata {
     pub(crate) direct_fragment: Option<LayoutFragmentId>,
     pub(super) inline_fragments: Range<usize>,
@@ -23,8 +23,42 @@ pub(crate) struct BoxPaintMetadata {
 /// only changes the coordinate spaces and scrollbar positions used to paint it.
 #[derive(Default)]
 pub(crate) struct PaintMetadata {
+    pub(super) index: Option<Box<super::incremental::PaintIndex>>,
     pub(crate) boxes: Vec<BoxPaintMetadata>,
     pub(crate) events: Vec<PaintOrderEvent>,
+}
+
+impl PaintMetadata {
+    fn insertion(&self) -> Option<&crate::stacking::Insertion> {
+        self.index.as_ref()?.order.insertion.as_ref()
+    }
+
+    pub(crate) fn event_count(&self) -> usize {
+        self.events.len() + self.insertion().map_or(0, |group| group.events.len())
+    }
+
+    pub(crate) fn event(&self, index: usize) -> PaintOrderEvent {
+        if let Some(group) = self.insertion()
+            && index >= group.slot
+        {
+            if let Some(event) = group.events.get(index - group.slot) {
+                return *event;
+            }
+            return self.events[index - group.events.len()];
+        }
+        self.events[index]
+    }
+
+    pub(crate) fn ordered_events(&self) -> impl Iterator<Item = PaintOrderEvent> + '_ {
+        let (slot, events) = self
+            .insertion()
+            .map_or((0, &[][..]), |group| (group.slot, group.events.as_slice()));
+        self.events[..slot]
+            .iter()
+            .chain(events)
+            .chain(&self.events[slot..])
+            .copied()
+    }
 }
 
 enum PaintTransforms<'a, N> {

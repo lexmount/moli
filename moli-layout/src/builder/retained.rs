@@ -227,6 +227,7 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
         mut previous_contents: HashMap<N, Vec<LayoutBoxId>>,
         seen_sources: &HashMap<N, N>,
         replaced_sources: Option<&HashSet<N>>,
+        output_prefix: &mut Option<usize>,
     ) -> Result<Option<(usize, usize, bool)>, LayoutError> {
         let mut sources = std::mem::take(&mut world.source_mapping);
         let rebuilt_sources = sources.len();
@@ -319,7 +320,27 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
             let live = world
                 .boxes_in_tree_order()
                 .map(|(id, _, _)| (id, ()))
-                .collect();
+                .collect::<slotmap::SecondaryMap<_, _>>();
+            if let Some(prefix) = output_prefix {
+                // Allocation only appends. Dense retention cannot move any
+                // survivor if all retired original boxes form a suffix.
+                let added = world
+                    .boxes
+                    .keys()
+                    .skip(self.original_count)
+                    .filter(|&id| live.contains_key(id))
+                    .count();
+                *prefix = live_count - added;
+                if world
+                    .boxes
+                    .keys()
+                    .take(self.original_count)
+                    .skip(*prefix)
+                    .any(|id| live.contains_key(id))
+                {
+                    *output_prefix = None;
+                }
+            }
             world.retain_reachable(&live);
         }
         Ok(Some((retained_count, pruned_sources, !has_floats)))
@@ -486,8 +507,11 @@ where
 }
 
 pub(crate) struct InlineScope {
+    pub(crate) order: crate::stacking::OrderEdit,
     pub(crate) root: LayoutBoxId,
     pub(crate) members: HashSet<LayoutBoxId>,
+    /// Only the flat published snapshot needs a stable dense prefix.
+    pub(crate) output_prefix: Option<usize>,
 }
 
 /// A float in another flow root cannot affect the line widths in this
@@ -597,7 +621,12 @@ where
     {
         return None;
     }
-    Some(InlineScope { root, members })
+    Some(InlineScope {
+        order: crate::stacking::OrderEdit::new(world, root),
+        root,
+        members,
+        output_prefix: None,
+    })
 }
 
 pub(crate) enum BoxScope<'a, N> {
@@ -703,12 +732,14 @@ where
         scope.capture_static_placeholders_if_topology_changed(world);
     }
     let retained = builder.retained.take().expect("scoped retained update");
+    let mut output_prefix = matches!(scope, BoxScope::Inline(_)).then_some(retained.original_count);
     let Some((count, pruned, _)) = retained.finish(
         world,
         std::mem::take(&mut builder.css_image_references),
         previous_contents,
         &builder.seen_sources,
         Some(&previous_sources),
+        &mut output_prefix,
     )?
     else {
         RelayoutRejection::IncompatibleStructure.trace("refresh", None);
@@ -716,7 +747,10 @@ where
     };
     match scope {
         BoxScope::Boundary(s) => s.members = members,
-        BoxScope::Inline(s) => s.members = members,
+        BoxScope::Inline(s) => {
+            s.members = members;
+            s.output_prefix = output_prefix;
+        }
     }
     Ok(Some((count, pruned)))
 }
@@ -821,6 +855,7 @@ where
         previous_contents,
         &builder.seen_sources,
         None,
+        &mut None,
     )?
     else {
         return Ok(None);

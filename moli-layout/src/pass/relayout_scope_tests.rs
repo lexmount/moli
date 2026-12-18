@@ -306,7 +306,7 @@ fn relayout(
     .unwrap();
     let planned_root = match &prepared.numeric_plan {
         NumericLayoutPlan::Subtree(scope) => Some(scope.root),
-        NumericLayoutPlan::Document(_) | NumericLayoutPlan::Inline(_) => None,
+        NumericLayoutPlan::Document(_) | NumericLayoutPlan::Inline(..) => None,
     };
     match expected {
         ExpectedLayout::Document => assert_eq!(planned_root, None),
@@ -438,7 +438,7 @@ fn accepted_inline_static_position_survives_measurement_and_retained_layout() {
     prepared.invalidate_cached_layout_paths(world, &[owner]);
     world.boxes[child].unrounded_layout.location.x = -100.0;
     world.track_retained_cache_reads();
-    compute_full_numeric_layout(world, request.viewport, &prepared);
+    compute_full_numeric_layout(world, request.viewport);
     assert!(world.retained_final_layout_hit(producer));
     world.finish_retained_cache_reads();
     assert_eq!(world.inline_static_positions[&child], static_position);
@@ -1548,7 +1548,7 @@ fn check_outside_static_positions(display: LayoutDisplay) {
             ExpectedLayout::Subtree(3),
         );
         assert!(!updated.metrics.retained_numeric_tree);
-        assert!(!updated.metrics.reused_overflow_projection);
+        assert!(updated.metrics.reused_overflow_projection);
         assert_eq!(updated.box_model_for_source(16), Some(outside));
     }
 

@@ -14,7 +14,7 @@ use crate::{
     LayoutWorld,
 };
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct StickyAxisConstraint {
     start_inset: Option<f32>,
     end_inset: Option<f32>,
@@ -49,7 +49,7 @@ fn solve_sticky_axis(constraint: StickyAxisConstraint, geometry: StickyAxisGeome
     target - geometry.normal_start
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct StickyConstraints {
     pub(super) scroll_container: crate::LayoutOutputBoxId,
     scrollport: LayoutRect,
@@ -59,7 +59,7 @@ pub(super) struct StickyConstraints {
     containing: Option<ContainingBlockConstraint>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct ContainingBlockConstraint {
     border_start: LayoutPoint,
     padding_start: LayoutPoint,
@@ -67,14 +67,14 @@ struct ContainingBlockConstraint {
     far_edge: LayoutPoint,
 }
 
-pub(super) fn prepare_constraints<N>(
+pub(super) fn prepare_constraints<'a, N>(
     index: usize,
     world: &LayoutWorld<N>,
-    boxes: &[FrozenLayoutBox<N>],
+    boxes: impl Fn(usize) -> &'a FrozenLayoutBox<N>,
     parent_origin: LayoutPoint,
 ) -> Result<Option<StickyConstraints>, LayoutError>
 where
-    N: Copy + Debug + Eq + Hash,
+    N: Copy + Debug + Eq + Hash + 'a,
 {
     let layout_box = &world.boxes[index];
     if layout_box.style.position() != crate::LayoutPosition::Sticky {
@@ -95,7 +95,7 @@ where
         }
         remaining -= 1;
         if candidate == world.root
-            || boxes[world.boxes.index_of(candidate)]
+            || boxes(world.boxes.index_of(candidate))
                 .scroll_extent
                 .is_scroll_container
         {
@@ -104,7 +104,7 @@ where
         }
         ancestor = candidate_box.parent;
     }
-    let scrollport = boxes[world.boxes.index_of(scroll_container)]
+    let scrollport = boxes(world.boxes.index_of(scroll_container))
         .scroll_extent
         .scrollport;
     let layout = layout_box.final_layout;
@@ -115,11 +115,11 @@ where
         let mut right = containing.size.width - containing.border.right;
         let mut bottom = containing.size.height - containing.border.bottom;
         if parent != world.root
-            && boxes[world.boxes.index_of(parent)]
+            && boxes(world.boxes.index_of(parent))
                 .scroll_extent
                 .is_scroll_container
         {
-            let extent = &boxes[world.boxes.index_of(parent)].scroll_extent;
+            let extent = &boxes(world.boxes.index_of(parent)).scroll_extent;
             right = right.max(extent.scrollport.x + extent.scroll_size.width);
             bottom = bottom.max(extent.scrollport.y + extent.scroll_size.height);
         }

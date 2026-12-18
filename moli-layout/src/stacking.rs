@@ -1,3 +1,5 @@
+mod retained;
+pub(crate) use retained::{Insertion, OrderChange, OrderEdit, OrderIndex};
 use std::{borrow::Cow, fmt::Debug, hash::Hash, ops::Range};
 
 use parley::PositionedLayoutItem;
@@ -99,6 +101,7 @@ struct StackingDescendants {
 /// Only IFCs containing atomic objects need fragment-level interleaving. Keep
 /// the existing single-pass text projection for all other paragraphs.
 struct InlineOrder {
+    slots: Option<std::collections::HashMap<LayoutBoxId, usize>>,
     split: Vec<bool>,
     entries: Vec<Vec<PaintOrderEvent>>,
     atomic_lines: Vec<Option<(LayoutBoxId, usize)>>,
@@ -109,12 +112,30 @@ impl InlineOrder {
     where
         N: Copy + Debug + Eq + Hash,
     {
+        Self::collect(world, world.boxes.keys(), None)
+    }
+
+    fn slot<N: Copy + Debug + Eq + Hash>(&self, world: &LayoutWorld<N>, id: LayoutBoxId) -> usize {
+        match &self.slots {
+            Some(slots) => slots.get(&id).copied().unwrap_or(slots.len()),
+            None => world.boxes.index_of(id),
+        }
+    }
+
+    fn collect<N: Copy + Debug + Eq + Hash>(
+        world: &LayoutWorld<N>,
+        owners: impl Iterator<Item = LayoutBoxId>,
+        slots: Option<std::collections::HashMap<LayoutBoxId, usize>>,
+    ) -> Self {
+        let n = slots.as_ref().map_or_else(|| world.len(), |s| s.len() + 1);
         let mut result = Self {
-            split: vec![false; world.boxes.len()],
-            entries: vec![Vec::new(); world.boxes.len()],
-            atomic_lines: vec![None; world.boxes.len()],
+            slots,
+            split: vec![false; n],
+            entries: vec![Vec::new(); n],
+            atomic_lines: vec![None; n],
         };
-        for (owner_index, (owner, layout_box)) in world.boxes.keyed().enumerate() {
+        for (owner_index, owner) in owners.enumerate() {
+            let layout_box = &world.boxes[owner];
             let Some(context) = &layout_box.inline_layout else {
                 continue;
             };
@@ -127,8 +148,8 @@ impl InlineOrder {
             }
             result.split[owner_index] = true;
             for (fragment, inline) in context.fragments.boxes.iter().enumerate() {
-                result.entries[world.boxes.index_of(inline.box_id)]
-                    .push(PaintOrderEvent::InlineBox { owner, fragment });
+                let slot = result.slot(world, inline.box_id);
+                result.entries[slot].push(PaintOrderEvent::InlineBox { owner, fragment });
             }
             let Some(layout) = &context.laid_out else {
                 continue;
@@ -150,8 +171,8 @@ impl InlineOrder {
                     if let Some(object) = context.object(inline.id)
                         && object.role == InlineObjectRole::Atomic
                     {
-                        result.atomic_lines[world.boxes.index_of(object.box_id)] =
-                            Some((owner, line_index));
+                        let slot = result.slot(world, object.box_id);
+                        result.atomic_lines[slot] = Some((owner, line_index));
                     }
                 }
                 for (item, positioned) in line.items().enumerate() {
@@ -182,13 +203,12 @@ impl InlineOrder {
                         .get(source_index)
                         .filter(|source| source.output_range.start < range.end)
                         .map_or(owner, |source| source.box_id);
-                    result.entries[world.boxes.index_of(target)].push(
-                        PaintOrderEvent::InlineText {
-                            owner,
-                            line: line_index,
-                            item,
-                        },
-                    );
+                    let slot = result.slot(world, target);
+                    result.entries[slot].push(PaintOrderEvent::InlineText {
+                        owner,
+                        line: line_index,
+                        item,
+                    });
                 }
                 if let Some(selected) = selected {
                     covered.sort_unstable_by_key(|range| (range.start, range.end));
@@ -273,7 +293,8 @@ impl InlineOrder {
         if !world.boxes[target].style.is_visible() {
             return;
         }
-        let entries = &mut self.entries[world.boxes.index_of(target)];
+        let slot = self.slot(world, target);
+        let entries = &mut self.entries[slot];
         if let Some(PaintOrderEvent::InlineSelection {
             owner: previous_owner,
             line: previous_line,
@@ -304,10 +325,10 @@ impl InlineOrder {
     where
         N: Copy + Debug + Eq + Hash,
     {
-        let index = world.boxes.index_of(id);
+        let index = self.slot(world, id);
         let rank = sequence[index];
         self.atomic_lines[index].map_or((rank, 0, rank, 0), |(owner, line)| {
-            (sequence[world.boxes.index_of(owner)], line, rank, 0)
+            (sequence[self.slot(world, owner)], line, rank, 0)
         })
     }
 }
@@ -315,7 +336,7 @@ impl InlineOrder {
 /// CSS atomic pseudo-contexts have their own block/float/inline stages, while
 /// positioned descendants and real stacking contexts escape to the enclosing
 /// real stacking context. They must not inherit one flattened paint level.
-pub(crate) fn build_paint_order<N>(world: &LayoutWorld<N>) -> Vec<PaintOrderEvent>
+pub(crate) fn build_paint_order<N>(world: &LayoutWorld<N>) -> (Vec<PaintOrderEvent>, Vec<usize>)
 where
     N: Copy + Debug + Eq + Hash,
 {
@@ -325,7 +346,7 @@ where
     let inline = InlineOrder::new(world);
     let mut events = Vec::with_capacity(world.boxes.len() * 4);
     emit_context(world, world.root, &sequence, &inline, &mut events);
-    events
+    (events, sequence)
 }
 
 fn assign_tree_order<N>(
@@ -380,6 +401,31 @@ fn emit_context<N>(
     events.push(PaintOrderEvent::PopStackingContext(root));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    Context(i32),
+    Positioned,
+    Float,
+    Atomic,
+    Flow,
+}
+
+pub(crate) fn role<N: Copy + Debug + Eq + Hash>(world: &LayoutWorld<N>, id: LayoutBoxId) -> Role {
+    let b = &world.boxes[id];
+    let item = is_flex_or_grid_item(world, id);
+    if b.creates_stacking_context(false, item) {
+        Role::Context(b.style.explicit_z_index().unwrap_or(0))
+    } else if b.style.position() != LayoutPosition::Static {
+        Role::Positioned
+    } else if b.style.is_floated() && !item {
+        Role::Float
+    } else if item || (b.inline_context_owner.is_some() && !b.inline_flattened) {
+        Role::Atomic
+    } else {
+        Role::Flow
+    }
+}
+
 fn collect_subtree<N>(
     world: &LayoutWorld<N>,
     id: LayoutBoxId,
@@ -391,12 +437,12 @@ fn collect_subtree<N>(
     N: Copy + Debug + Eq + Hash,
 {
     let layout_box = &world.boxes[id];
-    let flex_or_grid_item = is_flex_or_grid_item(world, id);
-    if layout_box.creates_stacking_context(false, flex_or_grid_item) {
+    let role = role(world, id);
+    if let Role::Context(z_index) = role {
         let context = ChildContext {
             id,
-            z_index: layout_box.style.explicit_z_index().unwrap_or(0),
-            sequence: sequence[world.boxes.index_of(id)],
+            z_index,
+            sequence: sequence[inline.slot(world, id)],
         };
         match context.z_index.cmp(&0) {
             std::cmp::Ordering::Less => stacking.negative.push(context),
@@ -408,11 +454,9 @@ fn collect_subtree<N>(
         }
         return;
     }
-    let positioned = layout_box.style.position() != LayoutPosition::Static;
-    let floated = layout_box.style.is_floated() && !flex_or_grid_item;
-    let atomic = flex_or_grid_item
-        || (layout_box.inline_context_owner.is_some() && !layout_box.inline_flattened);
-    if positioned || floated || atomic {
+    if role != Role::Flow {
+        let positioned = role == Role::Positioned;
+        let floated = role == Role::Float;
         let mut local = FlowCollection::default();
         collect_contents(world, id, sequence, inline, &mut local);
         for &child in ordered_children(world, id).iter() {
@@ -421,9 +465,9 @@ fn collect_subtree<N>(
         let entry = PaintEntry {
             order: if positioned || floated {
                 (
-                    sequence[world.boxes.index_of(id)],
+                    sequence[inline.slot(world, id)],
                     0,
-                    sequence[world.boxes.index_of(id)],
+                    sequence[inline.slot(world, id)],
                     0,
                 )
             } else {
@@ -463,14 +507,14 @@ fn collect_contents<N>(
     N: Copy + Debug + Eq + Hash,
 {
     let layout_box = &world.boxes[id];
-    let tree_order = sequence[world.boxes.index_of(id)];
+    let tree_order = sequence[inline.slot(world, id)];
     if !layout_box.inline_flattened {
         flow.inline_contents.push(PaintEntry::event(
             PaintOrderEvent::BoxContents(id),
             tree_order,
         ));
     }
-    if layout_box.inline_layout.is_some() && !inline.split[world.boxes.index_of(id)] {
+    if layout_box.inline_layout.is_some() && !inline.split[inline.slot(world, id)] {
         let mut entry = PaintEntry::event(PaintOrderEvent::InlineContents(id), tree_order);
         entry.order.3 = 1;
         flow.inline_contents.push(entry);
@@ -478,7 +522,7 @@ fn collect_contents<N>(
         text.order.3 = 2;
         flow.inline_contents.push(text);
     }
-    if inline.split[world.boxes.index_of(id)]
+    if inline.split[inline.slot(world, id)]
         && layout_box
             .inline_layout
             .as_ref()
@@ -491,7 +535,7 @@ fn collect_contents<N>(
             kind: PaintEntryKind::Event(PaintOrderEvent::BoxCaret(id)),
         });
     }
-    for event in &inline.entries[world.boxes.index_of(id)] {
+    for event in &inline.entries[inline.slot(world, id)] {
         let (owner, line, item) = match *event {
             PaintOrderEvent::InlineBox { owner, fragment } => (
                 owner,
@@ -511,12 +555,7 @@ fn collect_contents<N>(
             _ => unreachable!(),
         };
         flow.inline_contents.push(PaintEntry {
-            order: (
-                sequence[world.boxes.index_of(owner)],
-                line,
-                tree_order,
-                item,
-            ),
+            order: (sequence[inline.slot(world, owner)], line, tree_order, item),
             kind: PaintEntryKind::Event(*event),
         });
     }
