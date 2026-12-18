@@ -1941,9 +1941,6 @@ html/semantics/embedded-content/the-iframe-element/sandbox-ascii-case-insensitiv
 html/semantics/embedded-content/the-iframe-element/sandbox-inherit-to-blank-document-unsandboxed.html
 html/semantics/embedded-content/the-iframe-element/sandbox_011.htm
 html/semantics/embedded-content/the-iframe-element/src-repeated-in-ancestor.html
-html/semantics/embedded-content/the-img-element/image-base-url.html
-html/semantics/embedded-content/the-img-element/image-loading-lazy-base-url-2.html
-html/semantics/embedded-content/the-img-element/image-loading-lazy-base-url.html
 html/semantics/embedded-content/the-img-element/img-picture-ancestor.html
 html/semantics/embedded-content/the-img-element/natural-size-orientation.html
 html/semantics/embedded-content/the-img-element/naturalWidth-naturalHeight-width-height.html
