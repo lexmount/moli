@@ -1,6 +1,5 @@
 mod click;
 mod default_action;
-#[cfg(feature = "molio")]
 pub(crate) use default_action::replace_contenteditable_selection_after_beforeinput;
 mod targets;
 #[cfg(feature = "molio")]
