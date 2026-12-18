@@ -138,6 +138,57 @@ document.body.innerHTML = `<table id=precedence><colgroup><col><col></colgroup><
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn blended_tiles_use_only_the_nearest_stacking_context_as_backdrop() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/blended-tiles.html")?,
+        );
+        page.vm_mut().eval(
+            r#"
+document.head.innerHTML = `<style>
+body { margin:0; background:red }
+section { position:absolute; top:0; width:0; height:0 }
+div { position:absolute; width:16px; height:16px; background:cyan; mix-blend-mode:plus-lighter }
+#tiles { transform:translate3d(0,0,0) }
+#tiles div { transform:translate3d(4px,4px,0) }
+#tiles .under { left:8px; background:blue; mix-blend-mode:normal }
+#tiles .tile { background:lime }
+#stack { left:32px; z-index:0 }
+#stack div { mix-blend-mode:multiply }
+#isolated { left:56px; isolation:isolate }
+#plain { left:80px }
+</style>`;
+document.body.innerHTML = `
+<section id=tiles><div class=under></div><div class=tile></div></section>
+<section id=stack><div></div></section>
+<section id=isolated><div></div></section>
+<section id=plain><div></div></section>`;
+"#,
+        )?;
+        let snapshot = page
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(100, 24, 1.0))?
+            .expect("tile fixture has a layout root");
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x| {
+            let offset = (8 * image.width as usize + x) * 4;
+            &image.rgba[offset..offset + 4]
+        };
+        assert_eq!(pixel(8), [0, 255, 0, 255], "tile outside a zero-size box");
+        assert_eq!(pixel(16), [0, 255, 255, 255], "lime plus blue sibling");
+        assert_eq!(pixel(40), [0, 255, 255, 255], "z-index isolates multiply");
+        assert_eq!(pixel(64), [0, 255, 255, 255], "explicit isolation");
+        assert_eq!(pixel(88), [255; 4], "auto z-index allows cyan plus red");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("blended tile fixture should run");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn identity_color_filters_preserve_containing_block_and_blend_isolation() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
