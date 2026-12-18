@@ -1343,6 +1343,39 @@ fn exec_command_insert_paragraph_keeps_inline_runs_in_their_blockquote() {
 }
 
 #[test]
+fn exec_command_insert_paragraph_in_phrasing_hosts_respects_local_white_space() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-in-phrasing-host.test/",
+        "<!doctype html><span contenteditable></span><p contenteditable></p>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  for (const host of document.querySelectorAll("[contenteditable]")) {
+    host.style.cssText = "display:block; white-space:pre-wrap";
+    host.focus();
+    for (const [command, value] of [["insertParagraph", ""], ["insertText", "\n"]]) {
+      for (const [markup, expected] of [
+        ["ab", "a\nb"],
+        ['<b style="white-space:normal">ab</b>', '<b style="white-space:normal">a<br>b</b>'],
+        ['<b style="display:block">ab</b>', '<b style="display:block">a</b><b style="display:block">b</b>'],
+      ]) {
+        host.innerHTML = markup;
+        const text = host.firstChild.firstChild || host.firstChild;
+        getSelection().collapse(text, 1);
+        if (!document.execCommand(command, false, value) || host.innerHTML !== expected)
+          return [host.localName, command, markup, host.innerHTML].join(" ");
+        if (!document.execCommand("insertText", false, "x") || host.textContent.replace("\n", "") !== "axb")
+          return "wrong caret in " + host.outerHTML;
+      }
+    }
+  }
+  return "ok";
+})()
+"#).expect("an inline-only host should keep its own paragraph structure");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_insert_paragraph_leaves_collapsed_edge_spaces_outside_the_run() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-paragraph-spaces.test/",
