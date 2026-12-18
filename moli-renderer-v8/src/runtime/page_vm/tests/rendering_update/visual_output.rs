@@ -1164,6 +1164,7 @@ async fn screencast_samples_animation_pixels_and_suppresses_only_static_effects(
     }).await.expect("animated screencast sampling");
 }
 
+#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn screencast_samples_generated_box_effects_without_changing_the_host() {
     run_page_vm_async_test(async move {
