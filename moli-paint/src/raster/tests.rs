@@ -1884,6 +1884,17 @@ fn raster_demand_tracks_device_scale_clips_and_filter_halos() {
     let linear = PaintImageSampling::Linear;
     frame.push_fragment(PaintFragment::push_clip(PaintRect::new(0., 0., 1., 1.)));
     frame.push_fragment(draw(4., linear)); // entirely clipped out
+    // Reordering a clip around a blending group must preserve pixel demand.
+    frame.push_fragment(PaintFragment::PushLayer {
+        opacity: 1.,
+        blend_mode: PaintBlendMode::PlusLighter,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(PaintRect::new(0., 0., 64., 64.)),
+        filter: None,
+        transform: PaintTransform2D::IDENTITY,
+    });
+    frame.push_fragment(draw(8., linear));
+    frame.push_fragment(PaintFragment::PopLayer);
     frame.push_fragment(draw(0., linear)); // visible sliver still needs 32x32
     frame.push_fragment(PaintFragment::PopLayer);
     frame.push_fragment(draw(0., PaintImageSampling::Nearest));
@@ -2010,4 +2021,78 @@ fn pixel_pressure_reuses_a_fitting_step_for_the_remaining_rows() {
     assert!(output.rgba.iter().all(|&value| value == 255));
     // Full height, then 32, 16 and 8 rows. All subsequent tiles fit.
     assert_eq!(windows.0.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn opaque_neutral_layer_isolates_blending_and_destination_masks() {
+    let area = PaintShape::Rect(PaintRect::new(0.0, 0.0, 16.0, 8.0));
+    let layer = |blend_mode, composite| PaintFragment::PushLayer {
+        blend_mode,
+        composite,
+        opacity: 1.0,
+        transform: PaintTransform2D::IDENTITY,
+        clip: area.clone(),
+        filter: None,
+    };
+    let fill = |width, color| PaintFragment::Fill {
+        shape: PaintShape::Rect(PaintRect::new(0.0, 0.0, width, 8.0)),
+        brush: PaintBrush::Solid(color),
+        fill_rule: moli_layout::PaintFillRule::NonZero,
+        transform: PaintTransform2D::IDENTITY,
+    };
+    let mut scene = snapshot(16, 8, 1.0);
+    scene.fragments = vec![
+        fill(16.0, PaintColor::new(1.0, 0.0, 0.0, 1.0)),
+        layer(PaintBlendMode::Normal, PaintCompositeMode::SrcOver),
+        layer(PaintBlendMode::PlusLighter, PaintCompositeMode::SrcOver),
+        fill(16.0, PaintColor::new(0.0, 1.0, 0.0, 1.0)),
+        PaintFragment::PopLayer,
+        layer(PaintBlendMode::Normal, PaintCompositeMode::DestIn),
+        fill(8.0, PaintColor::BLACK),
+        PaintFragment::PopLayer,
+        PaintFragment::PopLayer,
+    ];
+    let image = raster_snapshot(&scene).unwrap();
+    assert_eq!(image.rgba[0..4], [0, 255, 0, 255]);
+    assert_eq!(image.rgba[48..52], [255, 0, 0, 255]);
+}
+
+#[test]
+fn clipping_preserves_the_parent_backdrop_and_still_clips_later_siblings() {
+    let area = |x, w| PaintShape::Rect(PaintRect::new(x, 0.0, w, 8.0));
+    let clip = |x, w| PaintFragment::PushClip {
+        shape: area(x, w),
+        transform: PaintTransform2D::IDENTITY,
+    };
+    let fill = |x, color| PaintFragment::Fill {
+        shape: area(x, 24.0 - x),
+        brush: PaintBrush::Solid(color),
+        fill_rule: moli_layout::PaintFillRule::NonZero,
+        transform: PaintTransform2D::IDENTITY,
+    };
+    let mut scene = snapshot(24, 8, 1.0);
+    scene.fragments = vec![
+        fill(0.0, PaintColor::new(1.0, 0.0, 0.0, 1.0)),
+        clip(4.0, 20.0),
+        clip(0.0, 16.0),
+        PaintFragment::PushLayer {
+            blend_mode: PaintBlendMode::PlusLighter,
+            composite: PaintCompositeMode::SrcOver,
+            opacity: 1.0,
+            transform: PaintTransform2D::IDENTITY,
+            clip: area(0.0, 24.0),
+            filter: None,
+        },
+        fill(0.0, PaintColor::new(0.0, 1.0, 0.0, 1.0)),
+        PaintFragment::PopLayer,
+        fill(12.0, PaintColor::BLACK),
+        PaintFragment::PopLayer,
+        PaintFragment::PopLayer,
+    ];
+    let image = raster_snapshot(&scene).unwrap();
+    let pixel = |x: usize| &image.rgba[x * 4..x * 4 + 4];
+    assert_eq!(pixel(2), [255, 0, 0, 255]);
+    assert_eq!(pixel(8), [255, 255, 0, 255]);
+    assert_eq!(pixel(14), [0, 0, 0, 255]);
+    assert_eq!(pixel(20), [255, 0, 0, 255]);
 }

@@ -648,6 +648,13 @@ pub(crate) fn paint_svg_image(
     Ok(())
 }
 
+struct PaintScope {
+    start: usize,
+    input: Rect,
+    // A clip narrows pixel demand without shrinking the filter input.
+    images: Rect,
+}
+
 pub(crate) fn paint_fragment_stream(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
@@ -656,13 +663,15 @@ pub(crate) fn paint_fragment_stream(
     output: Rect,
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
-    // Keep the filter input (also used for shadow and filter surfaces)
-    // separate from the tighter region that can contribute raster pixels.
-    let mut layers = Vec::new();
+    // Each open scope contributes its clip or effect and the region
+    // required by its children, including input beyond a filter's output.
+    let mut layers = Vec::<PaintScope>::new();
     let mut index = 0usize;
     while index < fragments.len() {
         let fragment = &fragments[index];
-        let (input, images) = layers.last().copied().unwrap_or((output, output));
+        let (input, images) = layers
+            .last()
+            .map_or((output, output), |scope| (scope.input, scope.images));
         let isolated_filter = match fragment {
             PaintFragment::PushLayer {
                 filter: Some(filter),
@@ -671,36 +680,30 @@ pub(crate) fn paint_fragment_stream(
             _ => None,
         };
         let Some(filter) = isolated_filter else {
-            match fragment {
-                PaintFragment::PushLayer {
-                    filter: Some(filter),
-                    transform,
-                    ..
-                } => {
-                    let transform = device_transform(*transform, scale);
-                    layers.push((
-                        filter_input_bounds(input, filter, transform),
-                        filter_input_bounds(images, filter, transform),
-                    ));
+            // Vello's clip *layer* isolates its children. At either edge of
+            // a blending group, move just the enclosing clips to the source
+            // side so they constrain coverage without hiding the backdrop.
+            let boundary = if matches!(fragment, PaintFragment::PopLayer) {
+                let scope = layers.pop().expect("validated paint scope");
+                &fragments[scope.start]
+            } else {
+                fragment
+            };
+            let mut first_clip = layers.len();
+            if matches!(boundary, PaintFragment::PushLayer { blend_mode, .. }
+                if *blend_mode != moli_layout::PaintBlendMode::Normal)
+            {
+                while first_clip > 0
+                    && matches!(
+                        fragments[layers[first_clip - 1].start],
+                        PaintFragment::PushClip { .. }
+                    )
+                {
+                    scene.pop_layer();
+                    first_clip -= 1;
                 }
-                PaintFragment::PushLayer {
-                    clip: shape,
-                    transform,
-                    ..
-                }
-                | PaintFragment::PushClip { shape, transform } => {
-                    let visible = crate::geometry::to_backend_rect_allow_empty(shape.bounds())
-                        .map(|rect| device_transform(*transform, scale).transform_rect_bbox(rect))
-                        .filter(|rect| rect.is_finite())
-                        .map_or(images, |bounds| images.intersect(bounds.expand()));
-                    layers.push((input, visible));
-                }
-                PaintFragment::PopLayer => {
-                    layers.pop();
-                }
-                _ => {}
             }
-            let input = match fragment {
+            let region = match fragment {
                 PaintFragment::Image(_)
                 | PaintFragment::Border {
                     fallback_for: Some(_),
@@ -713,7 +716,49 @@ pub(crate) fn paint_fragment_stream(
                 }
                 _ => input,
             };
-            paint_fragment(scene, snapshot, fragment, scale, output, input, resources)?;
+            paint_fragment(scene, snapshot, fragment, scale, output, region, resources)?;
+            for clip in &layers[first_clip..] {
+                paint_fragment(
+                    scene,
+                    snapshot,
+                    &fragments[clip.start],
+                    scale,
+                    output,
+                    input,
+                    resources,
+                )?;
+            }
+            match fragment {
+                PaintFragment::PushLayer {
+                    filter: Some(filter),
+                    transform,
+                    ..
+                } => {
+                    let transform = device_transform(*transform, scale);
+                    layers.push(PaintScope {
+                        start: index,
+                        input: filter_input_bounds(input, filter, transform),
+                        images: filter_input_bounds(images, filter, transform),
+                    });
+                }
+                PaintFragment::PushLayer {
+                    clip: shape,
+                    transform,
+                    ..
+                }
+                | PaintFragment::PushClip { shape, transform } => {
+                    let visible = crate::geometry::to_backend_rect_allow_empty(shape.bounds())
+                        .map(|rect| device_transform(*transform, scale).transform_rect_bbox(rect))
+                        .filter(|rect| rect.is_finite())
+                        .map_or(images, |bounds| images.intersect(bounds.expand()));
+                    layers.push(PaintScope {
+                        start: index,
+                        input,
+                        images: visible,
+                    });
+                }
+                _ => {}
+            }
             index += 1;
             continue;
         };
