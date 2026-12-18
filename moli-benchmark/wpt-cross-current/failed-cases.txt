@@ -1921,7 +1921,6 @@ html/semantics/embedded-content/the-embed-element/embed-change-src-2.html
 html/semantics/embedded-content/the-embed-element/embed-svg-navigation-resets-size.html
 html/semantics/embedded-content/the-iframe-element/iframe-allow.html
 html/semantics/embedded-content/the-iframe-element/iframe-allowfullscreen.html
-html/semantics/embedded-content/the-iframe-element/iframe-append-to-child-document.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-history-pushState.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy-history-replaceState.html
 html/semantics/embedded-content/the-iframe-element/iframe-loading-lazy.html
