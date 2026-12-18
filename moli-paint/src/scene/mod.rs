@@ -119,9 +119,8 @@ pub(crate) fn paint_fragment(
                     .image(*id)
                     .ok_or(crate::PaintError::MissingImageResource { index: id.index() })?;
                 if resource
-                    .pixels()
+                    .is_drawable()
                     .map_err(|_| crate::PaintError::ImageUnavailable)?
-                    .is_some()
                 {
                     return Ok(());
                 }
