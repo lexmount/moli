@@ -237,22 +237,12 @@ async fn animation_internal_callback_state_ignores_public_spoofing() {
         .expect("Animation internal callback spoofing setup should evaluate");
     assert_eq!(initial, r#"{"ownNames":[],"events":[]}"#);
 
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        loop {
-            if vm.eval("__animationCallbackEvents.length").unwrap() == "1" {
-                break;
-            }
-            if !vm
-                .run_one_oldest_ready_page_task_executor_turn(&loader)
-                .await
-                .unwrap()
-            {
-                assert!(vm.wait_for_task_executor_work_arrival().await);
-            }
-        }
-    })
-    .await
-    .expect("native animation completion must settle the actual finished promise");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while vm.eval("__animationCallbackEvents.length").unwrap() != "1" {
+        wait_for_one_selected_page_task_executor_test_turn_until(&mut vm, &loader, deadline)
+            .await
+            .expect("native animation completion must settle the actual finished promise");
+    }
     let settled = vm
         .eval("JSON.stringify(globalThis.__animationCallbackEvents)")
         .expect("Animation internal callback promise should settle");
