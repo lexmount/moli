@@ -24,14 +24,17 @@ pub(crate) type SharedNavigationResponseResult =
 #[derive(Clone)]
 pub(crate) enum SubresourceFetchRegistration {
     Intercepted,
-    Direct(moli_fetch::FetchCancelHandle),
+    Direct {
+        cancel_handle: moli_fetch::FetchCancelHandle,
+        queued_at: std::time::Instant,
+    },
 }
 
 impl SubresourceFetchRegistration {
     pub(crate) fn cancel_handle(&self) -> Option<moli_fetch::FetchCancelHandle> {
         match self {
             Self::Intercepted => None,
-            Self::Direct(cancel_handle) => Some(cancel_handle.clone()),
+            Self::Direct { cancel_handle, .. } => Some(cancel_handle.clone()),
         }
     }
 }
