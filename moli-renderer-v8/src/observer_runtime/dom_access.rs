@@ -179,8 +179,14 @@ pub(crate) fn queue_mutation_records(
     crate::context_bootstrap::queue_resize_observer_checks(scope);
 }
 
+pub(crate) fn mutation_record_checkpoint(host_ptr: *mut PageScriptHost) -> u64 {
+    ObserverHostAccess::new(host_ptr)
+        .read(|host| host.observers(&OBSERVER_STORE_ACCESS).mutation_sequence)
+}
+
 pub(crate) fn coalesce_child_list_replacement_records(
     host_ptr: *mut PageScriptHost,
+    checkpoint: u64,
     target: NativeNodeId,
     added_nodes: &[NativeNodeId],
     removed_nodes: &[NativeNodeId],
@@ -189,6 +195,7 @@ pub(crate) fn coalesce_child_list_replacement_records(
 ) {
     ObserverHostAccess::new(host_ptr).store(|store| {
         store.coalesce_child_list_replacement_records(
+            checkpoint,
             target,
             added_nodes,
             removed_nodes,

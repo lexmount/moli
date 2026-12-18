@@ -218,6 +218,11 @@ pub(in crate::native_bridge) fn node_replace_children_callback<'s>(
     }
     let Some(()) =
         custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+            let records_enabled = unsafe { &*runtime_ptr }
+                .dom_host()
+                .mutation_records_enabled();
+            let checkpoint = records_enabled
+                .then(|| crate::observer_runtime::mutation_record_checkpoint(runtime_ptr));
             let fragment = build_insertion_fragment_from_handles(
                 scope,
                 runtime_ptr,
@@ -228,9 +233,6 @@ pub(in crate::native_bridge) fn node_replace_children_callback<'s>(
                 .dom_host()
                 .child_handles(fragment)
                 .collect::<Vec<_>>();
-            let records_enabled = unsafe { &*runtime_ptr }
-                .dom_host()
-                .mutation_records_enabled();
             let runtime = unsafe { &mut *runtime_ptr };
             let removes_existing_children = !existing_children.is_empty();
             runtime.remove_children_for_replacement(scope, runtime_ptr, parent, &existing_children);
@@ -240,9 +242,10 @@ pub(in crate::native_bridge) fn node_replace_children_callback<'s>(
                 parent,
                 fragment,
             ) || removes_existing_children;
-            if changed && records_enabled {
+            if changed && let Some(checkpoint) = checkpoint {
                 crate::observer_runtime::coalesce_child_list_replacement_records(
                     runtime_ptr,
+                    checkpoint,
                     parent,
                     &added_children,
                     &existing_children,

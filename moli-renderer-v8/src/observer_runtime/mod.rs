@@ -21,8 +21,8 @@ pub(crate) use mutation_record::install_template_bindings as install_mutation_re
 
 pub(crate) use dom_access::{
     ObserverStoreAccessToken, coalesce_child_list_replacement_records, flush_slotchange_microtask,
-    observes_attribute_old_value, queue_intersection_checks, queue_mutation_records,
-    retire_context_token, retire_execution_context_owner,
+    mutation_record_checkpoint, observes_attribute_old_value, queue_intersection_checks,
+    queue_mutation_records, retire_context_token, retire_execution_context_owner,
 };
 pub(crate) use dom_access::{
     activate_realtime_resize_observer, begin_realtime_resize_observer_sampling,
@@ -121,6 +121,7 @@ struct IntersectionObserverPrototypeAccessorsDeclaration {
 
 #[derive(Default)]
 pub(super) struct ObserverStore {
+    mutation_sequence: u64,
     next_mutation_observer_id: u32,
     mutation_observers: HashMap<u32, MutationObserverState>,
     mutation_delivery_scheduled: bool,
@@ -242,6 +243,7 @@ struct MutationObserverRegistration {
 
 #[derive(Clone)]
 struct QueuedMutationRecord {
+    sequence: u64,
     target: NativeNodeId,
     kind: QueuedMutationRecordKind,
 }
@@ -491,8 +493,11 @@ impl ObserverStore {
         let records = effects.observer_records().records();
         let mut queued_any = false;
         for record in records {
+            self.mutation_sequence += 1;
             for state in self.mutation_observers.values_mut() {
-                if let Some(queued) = state.matching_record(dom_host, record) {
+                if let Some(queued) =
+                    state.matching_record(dom_host, record, self.mutation_sequence)
+                {
                     state.queued_records.push(queued);
                     queued_any = true;
                 }
@@ -561,6 +566,7 @@ impl ObserverStore {
 
     pub(super) fn coalesce_child_list_replacement_records(
         &mut self,
+        checkpoint: u64,
         target: NativeNodeId,
         added_nodes: &[NativeNodeId],
         removed_nodes: &[NativeNodeId],
@@ -569,6 +575,7 @@ impl ObserverStore {
     ) {
         for state in self.mutation_observers.values_mut() {
             state.coalesce_child_list_replacement_records(
+                checkpoint,
                 target,
                 added_nodes,
                 removed_nodes,
@@ -845,48 +852,51 @@ impl MutationObserverState {
         &self,
         dom_host: &DomHost,
         record: &DomMutationRecord,
+        sequence: u64,
     ) -> Option<QueuedMutationRecord> {
         let registration = self
             .registrations
             .iter()
             .rev()
             .find(|registration| registration.matches(dom_host, record))?;
-        Some(registration.project_record(record))
+        Some(registration.project_record(record, sequence))
     }
 
     fn coalesce_child_list_replacement_records(
         &mut self,
+        checkpoint: u64,
         target: NativeNodeId,
         added_nodes: &[NativeNodeId],
         removed_nodes: &[NativeNodeId],
         previous_sibling: Option<NativeNodeId>,
         next_sibling: Option<NativeNodeId>,
     ) {
-        let mut next_records = Vec::with_capacity(self.queued_records.len());
-        let mut replacement_index = None;
-        for record in self.queued_records.drain(..) {
-            if child_list_record_belongs_to_replacement(&record, target, added_nodes, removed_nodes)
-            {
-                replacement_index.get_or_insert(next_records.len());
-                continue;
-            }
-            next_records.push(record);
-        }
-        if let Some(index) = replacement_index {
-            next_records.insert(
-                index,
-                QueuedMutationRecord {
+        // Earlier operations may have removed and reinserted these same nodes.
+        // Keep the first matching record in place so unrelated records stay ordered.
+        let mut replaced = false;
+        self.queued_records.retain_mut(|record| {
+            if record.sequence <= checkpoint
+                || !child_list_record_belongs_to_replacement(
+                    record,
                     target,
-                    kind: QueuedMutationRecordKind::ChildList {
-                        added_nodes: Arc::from(added_nodes),
-                        removed_nodes: Arc::from(removed_nodes),
-                        previous_sibling,
-                        next_sibling,
-                    },
-                },
-            );
-        }
-        self.queued_records = next_records;
+                    added_nodes,
+                    removed_nodes,
+                )
+            {
+                return true;
+            }
+            if replaced {
+                return false;
+            }
+            replaced = true;
+            record.kind = QueuedMutationRecordKind::ChildList {
+                added_nodes: Arc::from(added_nodes),
+                removed_nodes: Arc::from(removed_nodes),
+                previous_sibling,
+                next_sibling,
+            };
+            true
+        });
     }
 }
 
@@ -950,7 +960,7 @@ impl MutationObserverRegistration {
         }
     }
 
-    fn project_record(&self, record: &DomMutationRecord) -> QueuedMutationRecord {
+    fn project_record(&self, record: &DomMutationRecord, sequence: u64) -> QueuedMutationRecord {
         let kind = match record.kind() {
             DomMutationRecordKind::Attributes(mutation) => QueuedMutationRecordKind::Attributes {
                 attribute_name: mutation.local_name().to_owned(),
@@ -978,6 +988,7 @@ impl MutationObserverRegistration {
             },
         };
         QueuedMutationRecord {
+            sequence,
             target: record.target(),
             kind,
         }
