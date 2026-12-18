@@ -2329,6 +2329,58 @@ fn canvas_bitmap_text_honors_global_opacity_and_destination_out() {
 }
 
 #[test]
+fn canvas_text_max_width_condenses_the_run_around_the_anchor_without_stretching() {
+    let mut vm = new_storage_html_test_vm("https://canvas-text-width.test/");
+    vm.eval(
+        r#"
+const html = document.createElement('canvas');
+html.width = 160;
+html.height = 48;
+for (const canvas of [html, new OffscreenCanvas(160, 48)]) {
+  const ctx = canvas.getContext('2d');
+  ctx.font = '16px monospace';
+  ctx.textBaseline = 'top';
+  const text = 'F F';
+  const width = ctx.measureText(text).width;
+  for (const method of ['fillText', 'strokeText']) {
+    function draw(limit, scale = 1) {
+      ctx.resetTransform();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.translate(4, 2);
+      ctx.scale(2, 2);
+      if (limit === undefined) {
+        ctx.translate(6, 3);
+        ctx.scale(scale, 1);
+        ctx[method](text, 0, 0);
+      } else {
+        ctx[method](text, 6, 3, limit);
+      }
+      return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    }
+    const same = (a, b) => a.every((value, i) => value === b[i]);
+    const normal = draw();
+    const narrow = draw(width / 2);
+    if (!narrow.some(v => v) || same(narrow, normal) || !same(narrow, draw(undefined, 0.5))) {
+      throw Error(method + ' did not fit the full advance at the given anchor');
+    }
+    if (!same(draw(width * 2), normal) || ctx.measureText(text).width !== width) {
+      throw Error(method + ' stretched the run or changed its metrics');
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = 'copy';
+    ctx[method]('', 6, 3, 1);
+    if (ctx.getImageData(0, 0, canvas.width, canvas.height).data.some(v => v)) {
+      throw Error(method + ' skipped compositing an empty run');
+    }
+    ctx.restore();
+  }
+}
+"#,
+    )
+    .expect("maxWidth should only shrink the glyphs along the local x axis");
+}
+
+#[test]
 fn canvas_context_text_methods_parse_webidl_arguments() {
     let mut vm = new_storage_test_vm("https://canvas-context-text-methods-webidl.test/");
 
