@@ -63,7 +63,6 @@ html/semantics/embedded-content/the-iframe-element/move_iframe_in_dom_04.html
 html/semantics/embedded-content/the-img-element/decode/image-decode-iframe.html
 html/semantics/embedded-content/the-img-element/environment-changes/viewport-change.html
 html/semantics/embedded-content/the-img-element/srcset/srcset-w-reselect-on-resize.html
-html/semantics/embedded-content/the-object-element/object-events.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-resolution-order.html
 infrastructure/assumptions/allowed-to-play.html
 infrastructure/expected-fail/timeout.html
