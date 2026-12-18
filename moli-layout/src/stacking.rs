@@ -402,7 +402,7 @@ fn emit_context<N>(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub(crate) enum Role {
     Context(i32),
     Positioned,
     Float,
@@ -410,7 +410,7 @@ enum Role {
     Flow,
 }
 
-fn role<N: Copy + Debug + Eq + Hash>(world: &LayoutWorld<N>, id: LayoutBoxId) -> Role {
+pub(crate) fn role<N: Copy + Debug + Eq + Hash>(world: &LayoutWorld<N>, id: LayoutBoxId) -> Role {
     let b = &world.boxes[id];
     let item = is_flex_or_grid_item(world, id);
     if b.creates_stacking_context(false, item) {

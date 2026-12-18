@@ -653,7 +653,6 @@ fn scoped_width_change_preserves_overflow_tracks_of_an_ancestor_grid() {
     assert_grid_overflow_after_scoped_edits(
         "<div id=outer><div id=wrapper><div id=panel><div id=child></div></div></div></div>",
         &["child.style.width='20px'"],
-        true,
     );
 }
 
@@ -665,15 +664,10 @@ fn scoped_child_list_edit_preserves_overflow_tracks_of_a_sibling_grid() {
             "window.extra=document.createElement('div');extra.style.height='5px';panel.append(extra)",
             "extra.remove()",
         ],
-        false,
     );
 }
 
-fn assert_grid_overflow_after_scoped_edits(
-    body: &str,
-    edits: &[&str],
-    reuse_overflow_projection: bool,
-) {
+fn assert_grid_overflow_after_scoped_edits(body: &str, edits: &[&str]) {
     use moli_layout::{LayoutFlushReason, LayoutPassRequest};
 
     let style = concat!(
@@ -700,10 +694,7 @@ fn assert_grid_overflow_after_scoped_edits(
         );
         let metrics = vm.layout_pass_observability_for_test().3.unwrap();
         assert_eq!(metrics.subtree_layout_root_count, 1, "{edit}: {metrics:?}");
-        assert_eq!(
-            metrics.reused_overflow_projection, reuse_overflow_projection,
-            "{edit}: {metrics:?}"
-        );
+        assert!(metrics.reused_overflow_projection, "{edit}: {metrics:?}");
 
         let host = host.borrow();
         let fresh = host

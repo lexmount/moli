@@ -7,7 +7,7 @@ use crate::{
     inline::prepare_inline_contexts,
     layout_tree::PublishedSvgLayouts,
     list::prepare_list_markers,
-    overflow::OverflowProjection,
+    overflow::LayoutResults,
     projection::{InlineOutput, RetainedPaintData, ScreenLayoutPass, finish_layout_pass},
     taffy_tree::{
         DocumentLayoutMode, compute_full_numeric_layout, prepare_world_layout,
@@ -411,26 +411,20 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
         mut world: LayoutWorld<N>,
         viewport: LayoutViewport,
         reusable_layout: bool,
-        overflow: Option<OverflowProjection>,
+        overflow: Option<LayoutResults>,
     ) -> Self {
         // The changes belong to the completed pass. Never replay them on reuse.
         world.image_box_changes = ImageBoxChanges::new(false);
         world.native_grid_details = HashMap::new();
-        if !reusable_layout
-            || world
-                .relayout_boundaries
-                .as_ref()
-                .is_none_or(|layouts| layouts.is_empty())
-        {
-            world.grid_layout_outputs = HashMap::new();
-        }
+        // Track bounds and resolved names belong to the accepted numeric
+        // result, including when a visual publication has no relayout roots.
         if !reusable_layout || world.numeric_tree.is_none() {
             world.table_structures = HashMap::new();
         }
         if !reusable_layout {
             world.release_numeric_cache_storage();
-        } else if let Some(tree) = &mut world.numeric_tree {
-            tree.overflow = overflow.map(Box::new);
+        } else if world.numeric_tree.is_some() {
+            world.layout_results = overflow.map(Box::new);
         }
         Self {
             world,
@@ -511,7 +505,7 @@ where
     numeric_layout_elapsed: Duration,
     numeric_metrics: NumericLayoutMetrics,
     inline_output: Option<Box<InlineOutput>>,
-    overflow_projection: Option<OverflowProjection>,
+    overflow_projection: Option<LayoutResults>,
     print_breaks: Option<Box<crate::PrintBreaks>>,
 }
 
@@ -1050,7 +1044,7 @@ where
             pass_count: 1,
             first_pass_elapsed: elapsed,
             reused_tree: !graph_rebuilt,
-            reused_overflow_projection: !graph_rebuilt,
+            reused_overflow_projection: true,
             relayout_root: Some(root),
             ..NumericLayoutMetrics::default()
         },
@@ -1107,28 +1101,22 @@ where
     };
     let inline_preparation_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
-    let mut inline_overflow = None;
     let mut inline_output = None;
     if let Some((scope, paint)) = inline_scope {
-        inline_overflow = scope.overflow;
-        inline_output = Some(Box::new(InlineOutput::new(
-            paint,
-            inline_overflow.as_ref(),
-            scope.order,
-        )));
+        inline_output = scope
+            .output_prefix
+            .map(|prefix| Box::new(InlineOutput::new(paint, prefix, scope.order)));
         // Keep accepted line and table geometry outside the refreshed stream.
-        // Grid track outputs are cleared on every viewport solve.
         for id in scope.members {
             world.boxes[id].prepare_element_overflow();
             invalidated.push(id);
         }
-        invalidated.extend(
-            world
-                .boxes
-                .keyed()
-                .filter_map(|(id, b)| b.style.display().is_grid_container().then_some(id)),
-        );
     } else {
+        // Only a validated inline edit may carry local results across a
+        // topology change. Other document solves need a matching graph.
+        if world.numeric_tree.is_none() {
+            world.layout_results = None;
+        }
         prepare_numeric_styles(world, reuse_numeric_layout, &mut invalidated);
     }
     let request = prepared.request;
@@ -1141,7 +1129,6 @@ where
             request.viewport,
             reuse_numeric_layout,
             &invalidated,
-            inline_overflow,
             inline_output.as_deref_mut(),
         )?;
         (metrics, overflow, None)
@@ -1401,9 +1388,7 @@ fn prepare_numeric_styles<N>(
         if reuse_numeric_layout
             && (layout_box.inline_formatting_context
                 || layout_box.inline_context_owner.is_some()
-                // Grid track details and table used geometry belong to this
-                // numeric pass even when box construction was retained.
-                || layout_box.style.display().is_grid_container()
+                // Table used geometry belongs to this numeric pass.
                 || crate::table::is_table_root(layout_box.kind))
         {
             invalidated.push(id);
@@ -1429,8 +1414,8 @@ where
 
     let viewport = request.viewport;
     let started = Instant::now();
-    let prepared = prepare_world_layout(world, viewport, false)?;
-    compute_full_numeric_layout(world, viewport, &prepared);
+    prepare_world_layout(world, viewport, false)?;
+    compute_full_numeric_layout(world, viewport);
     let mut metrics = NumericLayoutMetrics {
         pass_count: 1,
         first_pass_elapsed: started.elapsed(),
@@ -1445,7 +1430,7 @@ where
     if trims.apply(world) {
         let started = Instant::now();
         reset_full_numeric_layout(world);
-        compute_full_numeric_layout(world, viewport, &prepared);
+        compute_full_numeric_layout(world, viewport);
         metrics.pass_count += 1;
         metrics.followup_passes_elapsed = started.elapsed();
         breaks = PrintBreaks::collect(world, None);
@@ -1459,37 +1444,23 @@ fn compute_screen_layout<N>(
     viewport: PaintViewport,
     reuse_numeric_layout: bool,
     invalidated: &[crate::LayoutBoxId],
-    inline_overflow: Option<crate::overflow::InlineOverflow>,
     inline_output: Option<&mut InlineOutput>,
-) -> Result<(NumericLayoutMetrics, Option<OverflowProjection>), LayoutError>
+) -> Result<(NumericLayoutMetrics, Option<LayoutResults>), LayoutError>
 where
     N: Copy + std::fmt::Debug + Eq + Hash,
 {
     let started = Instant::now();
-    let prepared = crate::taffy_tree::prepare_world_layout_with_overflow(
-        world,
-        viewport,
-        reuse_numeric_layout,
-        inline_overflow,
-    )?;
+    let prepared = crate::taffy_tree::prepare_world_layout(world, viewport, reuse_numeric_layout)?;
     if reuse_numeric_layout {
         world.track_retained_cache_reads();
         prepared.invalidate_cached_layout_paths(world, invalidated);
     }
 
-    let mut overflow = world
-        .numeric_tree
-        .as_mut()
-        .expect("prepared numeric tree")
-        .overflow
-        .take()
-        .filter(|_| reuse_numeric_layout)
-        .map(|projection| *projection);
+    let mut overflow = world.layout_results.take().map(|results| *results);
     if overflow.is_some() {
         world.begin_numeric_layout_tracking();
     }
-    compute_full_numeric_layout(world, viewport, &prepared);
-    let mut tree = world.numeric_tree.take().expect("prepared numeric tree");
+    compute_full_numeric_layout(world, viewport);
 
     let mut metrics = NumericLayoutMetrics {
         pass_count: 1,
@@ -1501,7 +1472,6 @@ where
     if let Some(projection) = &mut overflow {
         let started = Instant::now();
         let mut touched = world.finish_numeric_layout_tracking();
-        touched.extend(tree.overflow_dirty.drain());
         touched.extend_from_slice(invalidated);
         let affected = projection.refresh(world, viewport, &touched);
         if let Some(output) = inline_output {
@@ -1509,9 +1479,8 @@ where
         }
         metrics.overflow_detection_elapsed = started.elapsed();
     }
-    tree.overflow_dirty.clear();
-    if world.inline_numeric_reuse.is_some() {
-        world.numeric_tree = Some(tree);
+    if world.inline_numeric_reuse.is_none() {
+        world.numeric_tree = None;
     }
     metrics.retained_layout_hits = world.finish_retained_cache_reads();
     Ok((metrics, overflow))
