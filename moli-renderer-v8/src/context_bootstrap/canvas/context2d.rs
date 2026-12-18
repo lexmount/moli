@@ -1564,14 +1564,23 @@ fn draw_canvas_context_text<'s>(
         .as_deref()
         .and_then(TextBaseline::parse)
         .unwrap_or_default();
-    if transform != PaintTransform2D::IDENTITY
+    // Fit the advance of the whole run, including spaces, before applying
+    // the context transform. Only glyph geometry is condensed.
+    let scale_x = max_width.map_or(1.0, |limit| {
+        let advance = measure_text_width(text, &font);
+        if advance > limit {
+            limit / advance
+        } else {
+            1.0
+        }
+    });
+    if scale_x < 1.0
+        || transform != PaintTransform2D::IDENTITY
         || matches!(color, super::style_state::CanvasPaint::Pattern(_))
     {
-        // Transform glyph coverage with the context. The pattern transform
-        // belongs only to the paint sampler.
         let mut glyphs = super::path::Canvas2dPathState::default();
-        moli_canvas::visit_text_rects(text, x, y, &font, baseline, |x, y, w, h| {
-            glyphs.rect(x, y, w, h);
+        moli_canvas::visit_text_rects(text, 0.0, y, &font, baseline, |left, top, w, h| {
+            glyphs.rect(x + left * scale_x, top, w * scale_x, h);
         });
         let fragment = PaintFragment::Fill {
             fill_rule: moli_layout::PaintFillRule::NonZero,
