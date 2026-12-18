@@ -280,10 +280,15 @@ impl StyleDocumentState {
             .collect()
     }
 
-    pub(super) fn take_animation_restyles(
+    pub(super) fn animation_restyles(
         &self,
+        consume: bool,
     ) -> Option<IndexMap<DomHandle, StyleInvalidationScope>> {
-        self.animation_restyles.replace(Some(IndexMap::new()))
+        if consume {
+            self.animation_restyles.replace(Some(IndexMap::new()))
+        } else {
+            self.animation_restyles.borrow().clone()
+        }
     }
 
     pub(super) fn record_style_targets(

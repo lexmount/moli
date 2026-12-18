@@ -380,9 +380,21 @@ async fn detached_script_effects_keep_their_timeline_and_do_not_retain_wrapper_c
     )
     .unwrap();
     wait_for_css_events(&mut vm, &loader, "finished.toString()", "true").await;
+    // A disconnected effect keeps its target and timeline but leaves the
+    // document's query results until the same target is connected again.
     assert_eq!(
-        vm.eval("box.getAnimations()[0]===animation").unwrap(),
-        "true"
+        vm.eval(
+            r#"JSON.stringify((() => {
+            const detached = [animation.playState, animation.effect.target === box,
+                box.getAnimations().length, document.getAnimations().length];
+            document.body.append(box);
+            const same = box.getAnimations()[0] === animation;
+            box.remove();
+            return [...detached, same];
+        })())"#
+        )
+        .unwrap(),
+        r#"["finished",true,0,0,true]"#
     );
     let (wrapper, instance, effect) = vm
         .with_default_context_scope_and_checkpoint_for_test(|scope, _| {

@@ -279,7 +279,7 @@ pub(super) fn reconcile_document(
     now: Instant,
 ) -> AnimationUpdates {
     let mut observation = StyleObservation::new(runtime);
-    let handles = reconciliation_targets(runtime, document, &mut observation);
+    let handles = reconciliation_targets(runtime, document, &mut observation, AdvanceMode::Tick);
     #[cfg(test)]
     runtime
         .animation_service()
@@ -324,10 +324,13 @@ pub(super) fn reconcile_document(
 
 /// Ancestors must reconcile before descendants. Process disjoint roots in
 /// shadow-including order, skipping any subtree covered by an earlier root.
-fn reconciliation_targets(
+/// Only a lifecycle tick consumes pending restyles. A synchronous query may
+/// inspect just one tree scope and must leave the other targets scheduled.
+pub(super) fn reconciliation_targets(
     runtime: &PageScriptHost,
     document: DomHandle,
     observation: &mut StyleObservation<'_>,
+    mode: AdvanceMode,
 ) -> Vec<DomHandle> {
     use crate::style_engine::StyleInvalidationScope;
     let host = runtime.dom_host();
@@ -335,9 +338,9 @@ fn reconciliation_targets(
         host.shadow_including_subtree(root)
             .filter(|&h| host.element(h).is_some())
     };
-    let Some(restyles) =
-        observation.with_resolution_pass(document, |pass| pass.take_animation_restyles())
-    else {
+    let Some(restyles) = observation.with_resolution_pass(document, |pass| {
+        pass.animation_restyles(mode == AdvanceMode::Tick)
+    }) else {
         return elements(document).collect();
     };
     let mut roots = restyles

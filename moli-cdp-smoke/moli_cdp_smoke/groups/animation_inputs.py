@@ -9,6 +9,25 @@ _ANIMATION_INPUT_SCRIPT = r"""async mode => {
   const box=document.body.appendChild(document.createElement('div'));
   const sheet=css=>document.head.appendChild(document.createElement('style')).textContent=css;
   const sample=(a,times,read)=>times.map(t=>{a.currentTime=t;return read(getComputedStyle(box))});
+  if (mode === 'tree-scopes') {
+    const shadow = box.attachShadow({mode:'open'});
+    shadow.innerHTML = '<slot></slot><span></span>';
+    const light = box.appendChild(document.createElement('span'));
+    const frame = document.body.appendChild(document.createElement('iframe'));
+    const run = (el, id) => {
+      const a = el.animate([{opacity:0}, {opacity:1}], 5000);
+      a.pause();
+      a.id = id;
+      return a;
+    };
+    run(frame.contentDocument.body, 'frame');
+    const child = run(light, 'light');
+    run(shadow.lastChild, 'shadow');
+    run(box, 'host');
+    const ids = (node, options) => node.getAnimations(options).map(a => a.id);
+    return [ids(document), ids(shadow), ids(frame.contentDocument), ids(box),
+            ids(box, {subtree:true}), child === document.getAnimations()[0]];
+  }
   if(mode.startsWith('logical-')) {
     const mixed=mode==='logical-mixed', rtl=mode==='logical-rtl', vertical=mode==='logical-vertical';
     const property=mode==='logical-inset'?'inset-inline-start':'margin-inline-start';
@@ -179,7 +198,9 @@ _ANIMATION_INPUT_SCRIPT = r"""async mode => {
   throw new Error(mode);
 }"""
 
-_ANIMATION_INPUT_EXPECTED = {'logical-missing': [20, 60, 100],
+_ANIMATION_INPUT_EXPECTED = {
+ 'tree-scopes': [['light','host'], ['shadow'], ['frame'], ['host'], ['light','host'], True],
+ 'logical-missing': [20, 60, 100],
  'logical-mixed': [20, 60, 100],
  'logical-rtl': [30, 65, 100],
  'logical-vertical': [40, 70, 100],

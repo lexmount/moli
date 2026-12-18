@@ -1,4 +1,4 @@
-use super::service;
+use super::{css, service};
 use crate::{
     animation_model::{Animation, AnimationKind, EffectSample},
     document_runtime::DomHandle,
@@ -415,15 +415,64 @@ fn sample_effect_values_for(
     values
 }
 
-pub(crate) fn animations_for_element(
+/// The query scope is a DOM subtree. A shadow host includes its light children
+/// and a ShadowRoot includes its own children, regardless of slot assignment.
+pub(crate) fn get_animations(
     runtime: &PageScriptHost,
-    handle: DomHandle,
+    root: DomHandle,
+    subtree: bool,
 ) -> Vec<Animation> {
-    let _style = ComputedStyleRead::new(runtime, handle);
+    use crate::native_bridge::element::StyleObservation;
+    let host = runtime.dom_host();
+    if !host.is_connected(root) {
+        return Vec::new();
+    }
     let now = runtime.animation_time();
-    let mut effects = observed_effects_for_element(runtime, handle, now, |owner| {
-        let _style = ComputedStyleRead::new(runtime, owner);
-    });
+    let _sample = runtime.common.animation_clock.enter_script_time(now);
+    let mut observation = StyleObservation::new(runtime);
+    let mut effects = Vec::new();
+    let mut collect = |handle, observation: &mut StyleObservation<'_>| {
+        effects.extend(observed_effects_for_element(
+            runtime,
+            handle,
+            now,
+            |owner| {
+                observation.read(owner);
+            },
+        ));
+    };
+    if subtree {
+        let Some(document) = host.owner_document_handle(root) else {
+            return effects;
+        };
+        let Some(owner) = service::animation_owner_for_node(runtime, document) else {
+            return effects;
+        };
+        let includes = |handle| root == handle || host.dom().is_ancestor(root, handle);
+        // Settle pending CSS declarations first, including newly matching
+        // elements that do not yet have an entry in the target index.
+        if css::document_may_have_css_lifecycle(runtime, document, owner) {
+            for handle in css::reconciliation_targets(
+                runtime,
+                document,
+                &mut observation,
+                moli_animation::AdvanceMode::Observe,
+            ) {
+                if includes(handle) {
+                    observation.read(handle);
+                }
+            }
+        }
+        for handle in runtime.animation_service().effect_targets(owner) {
+            if includes(handle) {
+                collect(handle, &mut observation);
+            }
+        }
+        sort_in_composite_order(runtime, &mut effects);
+    } else {
+        observation.read(root);
+        collect(root, &mut observation);
+    }
     effects.retain(|a| a.borrow().playback.is_relevant(now));
     effects
 }
