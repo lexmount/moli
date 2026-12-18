@@ -194,7 +194,7 @@ impl CdpConnection {
         true
     }
 
-    fn prepare_runtime_listener_for_target(
+    pub(crate) fn prepare_runtime_listener_for_target(
         &mut self,
         target_id: &str,
         enabled: bool,

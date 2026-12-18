@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use moli_protocol::conn::EventSourceInstallation;
 use serde_json::Value;
 
 use super::types::{BidiSubscription, bidi_event_subscribed_channels, bidi_message_with_channel};
@@ -111,28 +112,152 @@ impl BidiEventSourceHookPlan {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct BidiEventSourceOwnership {
-    runtime_global: bool,
-    runtime_contexts: BTreeSet<String>,
-    network_contexts: BTreeSet<String>,
+    runtime: EventSources,
+    network: EventSources,
     file_dialog_opened_contexts: BTreeSet<String>,
     download_events: bool,
 }
 
-impl BidiEventSourceOwnership {
-    pub(super) fn runtime_global_opened(&self) -> bool {
-        self.runtime_global
+#[derive(Debug, Clone, Copy)]
+pub enum BidiEventSource {
+    Runtime,
+    Network,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EventSourceState {
+    Disabled,
+    Installing(EventSourceInstallation),
+    Enabled,
+}
+
+impl EventSourceState {
+    fn is_owned(&self) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::Installing(receipt) => receipt.result() != Some(false),
+            Self::Enabled => true,
+        }
     }
 
-    pub(super) fn runtime_context_opened(&self, context: &str) -> bool {
-        self.runtime_contexts.contains(context)
+    fn settle(&mut self) {
+        if let Self::Installing(receipt) = self
+            && let Some(succeeded) = receipt.result()
+        {
+            *self = if succeeded {
+                Self::Enabled
+            } else {
+                Self::Disabled
+            };
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct EventSources {
+    root: Option<EventSourceState>,
+    contexts: BTreeMap<String, EventSourceState>,
+}
+
+impl EventSources {
+    fn get(&self, context: Option<&str>) -> Option<&EventSourceState> {
+        match context {
+            Some(context) => self.contexts.get(context),
+            None => self.root.as_ref(),
+        }
+    }
+
+    fn set(&mut self, context: Option<&str>, state: EventSourceState) {
+        if let Some(context) = context {
+            self.contexts.insert(context.to_owned(), state);
+        } else {
+            self.root = Some(state);
+        }
+    }
+
+    fn opened_contexts(&self) -> BTreeSet<String> {
+        self.contexts
+            .iter()
+            .filter(|(_, state)| state.is_owned())
+            .map(|(context, _)| context.clone())
+            .collect()
+    }
+
+    fn settle(&mut self) {
+        for state in self.root.iter_mut().chain(self.contexts.values_mut()) {
+            state.settle();
+        }
+    }
+}
+
+impl BidiEventSourceOwnership {
+    fn sources(&self, source: BidiEventSource) -> &EventSources {
+        match source {
+            BidiEventSource::Runtime => &self.runtime,
+            BidiEventSource::Network => &self.network,
+        }
+    }
+
+    pub(super) fn needs_installation(
+        &self,
+        source: BidiEventSource,
+        context: Option<&str>,
+        already_subscribed: bool,
+    ) -> bool {
+        self.sources(source)
+            .get(context)
+            .map_or(!already_subscribed, |state| !state.is_owned())
+    }
+
+    pub(super) fn install(
+        &mut self,
+        source: BidiEventSource,
+        context: Option<&str>,
+        receipt: EventSourceInstallation,
+    ) {
+        let sources = match source {
+            BidiEventSource::Runtime => &mut self.runtime,
+            BidiEventSource::Network => &mut self.network,
+        };
+        sources.set(context, EventSourceState::Installing(receipt));
+    }
+
+    pub(super) fn pending_installations<'a>(
+        &'a self,
+        source: BidiEventSource,
+        contexts: &'a [String],
+    ) -> impl Iterator<Item = EventSourceInstallation> + 'a {
+        let sources = self.sources(source);
+        sources
+            .root
+            .iter()
+            .chain(sources.contexts.iter().filter_map(move |(context, state)| {
+                (contexts.is_empty() || contexts.contains(context)).then_some(state)
+            }))
+            .filter_map(|state| match state {
+                EventSourceState::Installing(receipt) => Some(receipt.clone()),
+                _ => None,
+            })
+    }
+
+    pub(super) fn settle_installations(&mut self) {
+        self.runtime.settle();
+        self.network.settle();
+    }
+
+    pub(super) fn runtime_global_opened(&self) -> bool {
+        self.runtime
+            .root
+            .as_ref()
+            .is_some_and(EventSourceState::is_owned)
     }
 
     pub(super) fn opened_runtime_contexts(&self) -> BTreeSet<String> {
-        self.runtime_contexts.clone()
+        self.runtime.opened_contexts()
     }
 
     pub(super) fn opened_network_contexts(&self) -> BTreeSet<String> {
-        self.network_contexts.clone()
+        self.network.opened_contexts()
     }
 
     pub(super) fn opened_file_dialog_contexts(&self) -> BTreeSet<String> {
@@ -144,27 +269,27 @@ impl BidiEventSourceOwnership {
     }
 
     pub(super) fn record_runtime_global_opened(&mut self) {
-        self.runtime_global = true;
+        self.runtime.set(None, EventSourceState::Enabled);
     }
 
     pub(super) fn record_runtime_global_closed(&mut self) {
-        self.runtime_global = false;
+        self.runtime.root = None;
     }
 
     pub(super) fn record_runtime_context_opened(&mut self, context: &str) {
-        self.runtime_contexts.insert(context.to_owned());
+        self.runtime.set(Some(context), EventSourceState::Enabled);
     }
 
     pub(super) fn record_runtime_context_closed(&mut self, context: &str) {
-        self.runtime_contexts.remove(context);
+        self.runtime.contexts.remove(context);
     }
 
     pub(super) fn record_network_context_opened(&mut self, context: &str) {
-        self.network_contexts.insert(context.to_owned());
+        self.network.set(Some(context), EventSourceState::Enabled);
     }
 
     pub(super) fn record_network_context_closed(&mut self, context: &str) {
-        self.network_contexts.remove(context);
+        self.network.contexts.remove(context);
     }
 
     pub(super) fn record_file_dialog_context_opened(&mut self, context: &str) {
@@ -184,8 +309,8 @@ impl BidiEventSourceOwnership {
     }
 
     pub(super) fn forget_context(&mut self, context: &str) {
-        self.runtime_contexts.remove(context);
-        self.network_contexts.remove(context);
+        self.runtime.contexts.remove(context);
+        self.network.contexts.remove(context);
         self.file_dialog_opened_contexts.remove(context);
     }
 }

@@ -12,26 +12,24 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use futures_util::SinkExt;
+use futures_util::{FutureExt, SinkExt};
 use moli_core::{RendererOutputTransportMessage, runtime::NavigationRuntimeConfig};
 use moli_protocol::{
     BackgroundCommandResponsePayload, BackgroundProtocolEvent, CdpInitialStoragePartition,
     automation::{
         AutomationCommand, AutomationContext, AutomationEvent, AutomationResult, DevToolsError,
         DevToolsErrorKind, DevToolsGetBrowserContextsCommand, DevToolsGetLayoutMetricsCommand,
-        DevToolsGetRealmsCommand, DevToolsGetTargetInfoCommand, DevToolsNavigationWait,
-        DevToolsRemoteHandleId, DevToolsSessionId, DevToolsSetFileInputFilesCommand,
-        DevToolsTargetId, DevToolsTargetInfo, DevToolsTargetKind, FrontendProtocol,
-        webdriver_bidi_navigation_id_from_loader_id,
+        DevToolsGetTargetInfoCommand, DevToolsNavigationWait, DevToolsRemoteHandleId,
+        DevToolsSessionId, DevToolsSetFileInputFilesCommand, DevToolsTargetId, DevToolsTargetInfo,
+        DevToolsTargetKind, FrontendProtocol, webdriver_bidi_navigation_id_from_loader_id,
     },
     conn::{PendingAutomationCommandAdmission, RuntimeInspectorResponseReady},
 };
 use moli_protocol_webdriver_bidi::{
     BidiCommandOutcome, BidiConnectionState, BidiDevToolsCommandDispatch, BidiErrorCode,
-    BidiEventSourceHookPlan, BidiInputCommand, BidiInputCommandDispatch, BidiSessionRegistry,
-    bidi_response_from_devtools_error, bidi_response_from_devtools_result,
-    bidi_user_context_from_browser_context_id, error_response, script_realm_created_event,
-    success_response,
+    BidiEventSource, BidiEventSourceHookPlan, BidiInputCommand, BidiInputCommandDispatch,
+    BidiSessionRegistry, bidi_response_from_devtools_error, bidi_response_from_devtools_result,
+    bidi_user_context_from_browser_context_id, error_response, success_response,
 };
 use moli_protocol_webdriver_classic::{
     CLASSIC_ELEMENT_REFERENCE_KEY, ClassicActionState, ClassicDevToolsCommandContext,
@@ -45,7 +43,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
+mod bidi_subscription;
 mod input_progress;
+use bidi_subscription::{BidiSubscriptionReady, BidiSubscriptionWork};
 use input_progress::{BidiInputState, BidiPendingInput, wait_for_bidi_input_deadline};
 use tracing::warn;
 
@@ -57,6 +57,8 @@ use crate::cdp_scheduler::{
 
 use super::webdriver_files::selected_files_from_paths;
 use super::{AppState, BrowserInstanceControl, protocol_local_executor::spawn_protocol_local_task};
+
+const SUBSCRIPTION_TURN_INTERVAL: usize = 4;
 
 pub(super) async fn ws_bidi_session_upgrade_handler(
     ws: WebSocketUpgrade,
@@ -158,11 +160,21 @@ async fn handle_bidi_session_socket_local(
     navigation_runtime_config: NavigationRuntimeConfig,
     control: BrowserInstanceControl,
 ) {
-    let mut actor = BidiSocketActor::new(socket, web_socket_url);
-    let (mut scheduler, mut receivers) = CdpScheduler::new_with_initial_state_runtime_config(
+    let actor = BidiSocketActor::new(socket, web_socket_url);
+    let (scheduler, receivers) = CdpScheduler::new_with_initial_state_runtime_config(
         initial_storage_partition,
         navigation_runtime_config,
     );
+    run_bidi_socket_actor(actor, scheduler, receivers, session_registry, control).await;
+}
+
+async fn run_bidi_socket_actor(
+    mut actor: BidiSocketActor,
+    mut scheduler: CdpScheduler,
+    mut receivers: CdpSchedulerEventReceivers,
+    session_registry: SharedBidiSessionRegistry,
+    control: BrowserInstanceControl,
+) {
     actor.install_runtime_response_ready_sender(&mut scheduler);
     let mut adapter_scheduler = ProtocolAdapterScheduler::default();
     loop {
@@ -246,6 +258,11 @@ async fn handle_bidi_session_socket_local(
                     break;
                 }
             }
+            ready = actor.subscriptions.recv_ready() => {
+                if !actor.complete_subscription(ready).await {
+                    break;
+                }
+            }
             input = adapter_scheduler.recv_input() => {
                 if !actor.handle_adapter_scheduler_input(
                     &mut adapter_scheduler,
@@ -256,6 +273,12 @@ async fn handle_bidi_session_socket_local(
                     break;
                 }
             }
+        }
+        if !actor
+            .advance_subscription_work(&mut adapter_scheduler, &mut scheduler, &mut receivers)
+            .await
+        {
+            break;
         }
     }
     actor
@@ -270,6 +293,8 @@ pub(in crate::protocol_server) struct BidiSocketActor {
     input_action_states: BTreeMap<String, std::rc::Rc<std::cell::RefCell<BidiInputState>>>,
     pending_navigation_responses: Vec<BidiPendingNavigationResponse>,
     pending_commands: VecDeque<BidiPendingCommand>,
+    subscriptions: BidiSubscriptionWork,
+    subscription_input_turns: usize,
     runtime_response_ready_tx: mpsc::UnboundedSender<RuntimeInspectorResponseReady>,
     runtime_response_ready_rx: mpsc::UnboundedReceiver<RuntimeInspectorResponseReady>,
     automation_workflow_ready_tx: mpsc::UnboundedSender<AutomationWorkflowReady>,
@@ -281,6 +306,7 @@ pub(in crate::protocol_server) enum BidiSocketActorInput {
     AdapterScheduler(ProtocolAdapterSchedulerInput),
     RuntimeResponseReady(Option<Box<RuntimeInspectorResponseReady>>),
     AutomationWorkflowReady(Option<Box<AutomationWorkflowReady>>),
+    SubscriptionReady(Box<BidiSubscriptionReady>),
     InputDeadline,
 }
 
@@ -295,6 +321,8 @@ impl BidiSocketActor {
             input_action_states: BTreeMap::new(),
             pending_navigation_responses: Vec::new(),
             pending_commands: VecDeque::new(),
+            subscriptions: BidiSubscriptionWork::default(),
+            subscription_input_turns: 0,
             runtime_response_ready_tx,
             runtime_response_ready_rx,
             automation_workflow_ready_tx,
@@ -357,7 +385,6 @@ impl BidiSocketActor {
             &mut self.bidi,
             &plan,
             &mut events,
-            None,
         )
         .await;
     }
@@ -387,9 +414,8 @@ impl BidiSocketActor {
     ///
     /// The shared adapter scheduler remains outside the socket actor so a
     /// Classic-to-BiDi mode switch cannot replace its exact load residence.
-    /// Selection order intentionally remains socket, adapter terminal/turn,
-    /// then Runtime response, matching the pre-unification attached-session
-    /// contract.
+    /// The enclosing Classic loop also advances pending subscriptions between
+    /// inputs so traffic on either frontend cannot stall initialization.
     pub(in crate::protocol_server) async fn recv_attached_input(
         &mut self,
         adapter_scheduler: &mut ProtocolAdapterScheduler,
@@ -408,7 +434,79 @@ impl BidiSocketActor {
             ready = self.automation_workflow_ready_rx.recv() => {
                 BidiSocketActorInput::AutomationWorkflowReady(ready.map(Box::new))
             }
+            ready = self.subscriptions.recv_ready() => {
+                BidiSocketActorInput::SubscriptionReady(Box::new(ready))
+            }
         }
+    }
+
+    pub(in crate::protocol_server) async fn advance_subscription_work(
+        &mut self,
+        adapter_scheduler: &mut ProtocolAdapterScheduler,
+        scheduler: &mut CdpScheduler,
+        receivers: &mut CdpSchedulerEventReceivers,
+    ) -> bool {
+        if self.subscriptions.is_empty() {
+            self.subscription_input_turns = 0;
+            return true;
+        }
+        self.subscription_input_turns += 1;
+        if self.subscription_input_turns < SUBSCRIPTION_TURN_INTERVAL {
+            return true;
+        }
+        self.subscription_input_turns = 0;
+
+        // Poll the subscription to submit its inventory, then advance the
+        // Renderer input and owner work that can release its receipts.
+        if let Some(ready) = self.subscriptions.recv_ready().now_or_never()
+            && !self.complete_subscription(ready).await
+        {
+            return false;
+        }
+        match receivers.renderer_publication_rx.try_recv() {
+            Ok(publication) => {
+                if !self
+                    .handle_renderer_publication(
+                        adapter_scheduler,
+                        scheduler,
+                        receivers,
+                        publication,
+                    )
+                    .await
+                {
+                    return false;
+                }
+            }
+            Err(mpsc::error::TryRecvError::Disconnected) => return false,
+            Err(mpsc::error::TryRecvError::Empty) => {}
+        }
+        if let Some(output) = adapter_scheduler.try_advance_ready_protocol_output(scheduler)
+            && !self
+                .send_or_route_protocol_output(scheduler, receivers, output, None)
+                .await
+        {
+            return false;
+        }
+        // Buffered WebSocket frames can be read without yielding to a newly
+        // started local owner task.
+        tokio::task::yield_now().await;
+        true
+    }
+
+    pub(in crate::protocol_server) async fn complete_subscription(
+        &mut self,
+        ready: BidiSubscriptionReady,
+    ) -> bool {
+        self.bidi.settle_bidi_event_source_installations();
+        let events = self
+            .bidi
+            .complete_bidi_realm_replay(&ready.subscription_id, ready.inventory);
+        send_bidi_json_events(&mut self.socket, events).await
+            && self
+                .socket
+                .send(Message::Text(ready.response.to_string().into()))
+                .await
+                .is_ok()
     }
 
     pub(in crate::protocol_server) async fn handle_socket_message(
@@ -427,6 +525,7 @@ impl BidiSocketActor {
             session_registry,
             &mut self.pending_navigation_responses,
             &mut self.pending_commands,
+            &mut self.subscriptions,
             &self.automation_workflow_ready_tx,
             message,
         )
@@ -871,6 +970,7 @@ async fn handle_bidi_socket_message(
     session_registry: &SharedBidiSessionRegistry,
     pending_navigation_responses: &mut Vec<BidiPendingNavigationResponse>,
     pending_commands: &mut VecDeque<BidiPendingCommand>,
+    subscriptions: &mut BidiSubscriptionWork,
     runtime_response_ready_tx: &mpsc::UnboundedSender<AutomationWorkflowReady>,
     message: Result<Message, axum::Error>,
 ) -> bool {
@@ -986,21 +1086,6 @@ async fn handle_bidi_socket_message(
             None,
         ),
     };
-    let realm_replay = if command_method.as_deref() == Some("session.subscribe")
-        && outcome.response["type"] == "success"
-        && !receivers.renderer_publication_rx.is_closed()
-    {
-        let subscription = outcome.response["result"]["subscription"]
-            .as_str()
-            .expect("accepted subscription has an ID");
-        bidi.realm_replay_contexts_for_bidi_subscription(subscription)
-            .map(|contexts| {
-                bidi.begin_bidi_realm_replay(subscription);
-                (subscription.to_owned(), contexts)
-            })
-    } else {
-        None
-    };
     admission_event_sources.extend_protocol_output(apply_bidi_dialog_handler_lifecycle(
         scheduler,
         bidi,
@@ -1114,7 +1199,7 @@ async fn handle_bidi_socket_message(
     if defer_current_response {
         pending_navigation_responses.extend(pending_navigation_candidate);
     }
-    let mut pending_response_from_event_sources = if defer_current_response {
+    let pending_response_from_event_sources = if defer_current_response {
         Vec::new()
     } else {
         take_pending_navigation_response_from_sources(
@@ -1139,61 +1224,21 @@ async fn handle_bidi_socket_message(
     if !renderer_output_transport_terminal {
         admit_context_created_event_sources(scheduler, bidi, &bidi_events);
     }
+    let mut defer_subscribe_response = false;
     if command_method.as_deref() == Some("session.subscribe")
-        && command_output.response["type"] == json!("success")
+        && command_output.response["type"] == "success"
         && !renderer_output_transport_terminal
     {
         bidi_events.extend(context_created_replay);
-        // Drain logs already captured for the new subscription before a
-        // pending listener can forward newer live output for the same context.
+        // Admission drains history in this turn. Subsequent live events use
+        // the ordinary delivery path while the owner initializes the sources.
         bidi_events.extend(bidi.replay_buffered_bidi_log_entry_events_for_subscriptions());
-        if !send_bidi_json_events(socket, std::mem::take(&mut bidi_events)).await
-            || !send_bidi_json_events(
-                socket,
-                std::mem::take(&mut pending_response_from_event_sources),
-            )
-            .await
-        {
-            return false;
-        }
-        let mut subscription_output = BidiSubscriptionOutput {
-            socket,
-            pending_navigation_responses,
-            pending_commands,
-        };
-        if let Some(plan) = subscribe_hook_plan.as_ref()
-            && !append_bidi_event_source_hook_plan_events(
-                scheduler,
-                receivers,
-                bidi,
-                plan,
-                &mut bidi_events,
-                Some(&mut subscription_output),
-            )
-            .await
-        {
-            let _ = send_bidi_json_events(subscription_output.socket, bidi_events).await;
-            return false;
-        }
-        if !send_bidi_json_events(subscription_output.socket, std::mem::take(&mut bidi_events))
-            .await
-        {
-            return false;
-        }
-        if let Some((subscription, contexts)) = realm_replay
-            && !replay_existing_bidi_realm_created_events(
-                scheduler,
-                receivers,
-                bidi,
-                &subscription,
-                &contexts,
-                &mut subscription_output,
-            )
-            .await
-        {
-            return false;
-        }
-        bidi_events.extend(bidi.replay_buffered_bidi_log_entry_events_for_subscriptions());
+        defer_subscribe_response = subscriptions.start(
+            scheduler,
+            bidi,
+            subscribe_hook_plan.as_ref(),
+            command_output.response.clone(),
+        );
     }
     if !append_bidi_event_source_hook_plan_events(
         scheduler,
@@ -1201,7 +1246,6 @@ async fn handle_bidi_socket_message(
         bidi,
         &command_hook_plan,
         &mut bidi_events,
-        None,
     )
     .await
     {
@@ -1221,6 +1265,7 @@ async fn handle_bidi_socket_message(
         return false;
     }
     if !defer_current_response
+        && !defer_subscribe_response
         && socket
             .send(Message::Text(command_output.response.to_string().into()))
             .await
@@ -1334,7 +1379,6 @@ async fn send_completed_bidi_command(
         bidi,
         &command_hook_plan,
         &mut bidi_events,
-        None,
     )
     .await
     {
@@ -1390,17 +1434,9 @@ async fn append_bidi_event_source_hook_plan_events(
     bidi: &mut BidiConnectionState,
     plan: &BidiEventSourceHookPlan,
     events: &mut Vec<Value>,
-    subscription_output: Option<&mut BidiSubscriptionOutput<'_>>,
 ) -> bool {
-    match try_append_bidi_event_source_hook_plan_events(
-        scheduler,
-        receivers,
-        bidi,
-        plan,
-        events,
-        subscription_output,
-    )
-    .await
+    match try_append_bidi_event_source_hook_plan_events(scheduler, receivers, bidi, plan, events)
+        .await
     {
         Ok(()) => true,
         Err(error) => {
@@ -1419,18 +1455,13 @@ async fn try_append_bidi_event_source_hook_plan_events(
     bidi: &mut BidiConnectionState,
     plan: &BidiEventSourceHookPlan,
     events: &mut Vec<Value>,
-    mut subscription_output: Option<&mut BidiSubscriptionOutput<'_>>,
 ) -> Result<(), DevToolsError> {
     if let Some(contexts) = plan.runtime_contexts() {
         if contexts.is_empty() {
             let runtime_enable_result = scheduler
-                .execute_internal_protocol_message_with_output(
+                .execute_internal_protocol_message(
                     receivers,
                     json!({"id": 0_u64, "method": "Runtime.enable", "params": {}}),
-                    async |scheduler, output| match subscription_output.as_deref_mut() {
-                        Some(frontend) => frontend.forward(scheduler, bidi, output).await,
-                        None => true,
-                    },
                 )
                 .await;
             let runtime_enable_output = materialize_bidi_event_source_hook_output(
@@ -1456,10 +1487,7 @@ async fn try_append_bidi_event_source_hook_plan_events(
                     .enable_runtime_listener_for_target_with_output(
                         receivers,
                         context,
-                        async |scheduler, output| match subscription_output.as_deref_mut() {
-                            Some(frontend) => frontend.forward(scheduler, bidi, output).await,
-                            None => true,
-                        },
+                        async |_, _| true,
                     )
                     .await;
                 let runtime_enable_output = materialize_bidi_event_source_hook_output(
@@ -1479,72 +1507,69 @@ async fn try_append_bidi_event_source_hook_plan_events(
                     runtime_enable_output,
                     Some(context),
                 );
-                if let Some(frontend) = subscription_output.as_deref_mut()
-                    && !send_bidi_json_events(frontend.socket, std::mem::take(events)).await
-                {
-                    return Err(DevToolsError::new(
-                        DevToolsErrorKind::NoSuchSession,
-                        "BiDi subscription connection closed",
-                    ));
-                }
             }
         }
     }
     if plan.runtime_events_disabled() {
+        bidi.record_bidi_runtime_events_closed();
         let runtime_disable_result =
             disable_bidi_runtime_protocol_sources(scheduler, receivers).await;
-        let runtime_disable_output = materialize_bidi_event_source_hook_output(
+        materialize_bidi_event_source_hook_output(
             scheduler,
             bidi,
             events,
             runtime_disable_result,
             None,
         )?;
-        if !runtime_disable_output.is_empty() {
-            bidi.record_bidi_runtime_events_closed();
-        }
     }
     if let Some(contexts) = plan.runtime_disabled_contexts() {
         for context in contexts {
+            bidi.record_bidi_runtime_event_source_closed(context);
             let runtime_disable_result = scheduler
                 .disable_runtime_listener_for_target(receivers, context)
                 .await;
-            let runtime_disable_output = materialize_bidi_event_source_hook_output(
+            materialize_bidi_event_source_hook_output(
                 scheduler,
                 bidi,
                 events,
                 runtime_disable_result,
                 Some(context),
             )?;
-            if !runtime_disable_output.is_empty() {
-                bidi.record_bidi_runtime_event_source_closed(context);
-            }
         }
     }
-    if let Some(contexts) = plan.network_contexts() {
-        if contexts.is_empty() {
-            let network_enable_result =
-                enable_bidi_network_protocol_sources(scheduler, receivers).await;
-            let network_enable_output = materialize_bidi_event_source_hook_output(
-                scheduler,
-                bidi,
-                events,
-                network_enable_result,
-                None,
-            )?;
-            extend_bidi_events_from_protocol_output(
-                Some(&*scheduler),
-                bidi,
-                events,
-                network_enable_output,
-                None,
-            );
-        } else {
-            for context in contexts {
-                if scheduler.enable_network_listener_for_target(context) {
-                    bidi.record_bidi_network_event_source_opened(context);
-                }
-            }
+    if plan
+        .network_contexts()
+        .is_some_and(|contexts| contexts.is_empty())
+    {
+        let network_enable_result =
+            enable_bidi_network_protocol_sources(scheduler, receivers).await;
+        let network_enable_output = materialize_bidi_event_source_hook_output(
+            scheduler,
+            bidi,
+            events,
+            network_enable_result,
+            None,
+        )?;
+        extend_bidi_events_from_protocol_output(
+            Some(&*scheduler),
+            bidi,
+            events,
+            network_enable_output,
+            None,
+        );
+    }
+    apply_bidi_non_runtime_source_hooks(scheduler, bidi, plan);
+    Ok(())
+}
+
+fn apply_bidi_non_runtime_source_hooks(
+    scheduler: &mut CdpScheduler,
+    bidi: &mut BidiConnectionState,
+    plan: &BidiEventSourceHookPlan,
+) {
+    for context in plan.network_contexts().unwrap_or_default() {
+        if scheduler.enable_network_listener_for_target(context) {
+            bidi.record_bidi_network_event_source_opened(context);
         }
     }
     if let Some(contexts) = plan.network_disabled_contexts() {
@@ -1573,37 +1598,6 @@ async fn try_append_bidi_event_source_hook_plan_events(
     }
     if plan.download_events_disabled() && scheduler.disable_webdriver_bidi_download_events() {
         bidi.record_bidi_download_event_source_closed();
-    }
-    Ok(())
-}
-
-struct BidiSubscriptionOutput<'a> {
-    socket: &'a mut WebSocket,
-    pending_navigation_responses: &'a mut Vec<BidiPendingNavigationResponse>,
-    pending_commands: &'a mut VecDeque<BidiPendingCommand>,
-}
-
-impl BidiSubscriptionOutput<'_> {
-    async fn forward(
-        &mut self,
-        scheduler: &mut CdpScheduler,
-        bidi: &mut BidiConnectionState,
-        output: &mut ProtocolOutputSequence,
-    ) -> bool {
-        let output = route_pending_bidi_command_output(
-            self.pending_commands,
-            scheduler,
-            std::mem::take(output),
-        );
-        send_bidi_protocol_output(
-            self.socket,
-            scheduler,
-            bidi,
-            output,
-            None,
-            self.pending_navigation_responses,
-        )
-        .await
     }
 }
 
@@ -1638,8 +1632,26 @@ async fn send_bidi_protocol_output(
     owner_context: Option<&str>,
     pending_navigation_responses: &mut Vec<BidiPendingNavigationResponse>,
 ) -> bool {
+    let (events, pending_response) = collect_bidi_protocol_output(
+        scheduler,
+        bidi,
+        output,
+        owner_context,
+        pending_navigation_responses,
+    );
+    send_bidi_json_events(socket, events).await
+        && send_bidi_json_events(socket, pending_response).await
+}
+
+fn collect_bidi_protocol_output(
+    scheduler: &mut CdpScheduler,
+    bidi: &mut BidiConnectionState,
+    output: ProtocolOutputSequence,
+    owner_context: Option<&str>,
+    pending_navigation_responses: &mut Vec<BidiPendingNavigationResponse>,
+) -> (Vec<Value>, Vec<Value>) {
     if output.is_empty() {
-        return true;
+        return Default::default();
     }
     let sources = BidiDevToolsEventSources::from_protocol_output(output).into_sources();
     let pending_response =
@@ -1651,13 +1663,7 @@ async fn send_bidi_protocol_output(
         owner_context,
     );
     admit_context_created_event_sources(scheduler, bidi, &events);
-    if !send_bidi_json_events(socket, events).await {
-        return false;
-    }
-    if !send_bidi_json_events(socket, pending_response).await {
-        return false;
-    }
-    true
+    (events, pending_response)
 }
 
 fn admit_context_created_event_sources(
@@ -1667,8 +1673,14 @@ fn admit_context_created_event_sources(
 ) {
     let plan = bidi.context_created_event_source_hook_plan(events);
     for context in plan.runtime_contexts().unwrap_or_default() {
-        if scheduler.publish_runtime_listener_for_target(context) {
-            bidi.record_bidi_runtime_event_source_opened(context);
+        if bidi.needs_bidi_event_source_installation(BidiEventSource::Runtime, Some(context))
+            && let Some(receipt) = scheduler.publish_bidi_runtime_listener(Some(context))
+        {
+            bidi.record_bidi_event_source_installation(
+                BidiEventSource::Runtime,
+                Some(context),
+                receipt,
+            );
         }
     }
     for context in plan.network_contexts().unwrap_or_default() {
@@ -2124,66 +2136,6 @@ async fn enable_bidi_network_protocol_sources(
             }),
         )
         .await
-}
-
-async fn replay_existing_bidi_realm_created_events(
-    scheduler: &mut CdpScheduler,
-    receivers: &mut CdpSchedulerEventReceivers,
-    bidi: &mut BidiConnectionState,
-    subscription: &str,
-    contexts: &[String],
-    frontend: &mut BidiSubscriptionOutput<'_>,
-) -> bool {
-    let Some(session_id) = bidi.session_id().map(DevToolsSessionId::from) else {
-        return true;
-    };
-    let contexts = if contexts.is_empty() {
-        vec![None]
-    } else {
-        contexts
-            .iter()
-            .map(|context| Some(context.as_str()))
-            .collect()
-    };
-    let mut inventory = Vec::new();
-    for context in contexts {
-        let command = AutomationCommand::GetRealms(DevToolsGetRealmsCommand {
-            context: AutomationContext {
-                protocol: FrontendProtocol::WebDriverBidi,
-                session_id: Some(session_id.clone()),
-                target_id: context.map(DevToolsTargetId::from),
-                browser_context_id: None,
-            },
-            realm_type: None,
-        });
-        let mut execution = scheduler
-            .execute_automation_command_with_output(
-                receivers,
-                command,
-                None,
-                None,
-                async |scheduler, output| frontend.forward(scheduler, bidi, output).await,
-            )
-            .await;
-        if !frontend
-            .forward(scheduler, bidi, &mut execution.protocol_output)
-            .await
-        {
-            return false;
-        }
-        if let Ok(AutomationResult::Realms(result)) = execution.result {
-            inventory.push((
-                context.map(str::to_owned),
-                result
-                    .realms
-                    .iter()
-                    .filter_map(script_realm_created_event)
-                    .collect(),
-            ));
-        }
-    }
-    let replay = bidi.complete_bidi_realm_replay(subscription, inventory);
-    send_bidi_json_events(frontend.socket, replay).await
 }
 
 async fn start_bidi_automation_command(
@@ -2789,6 +2741,165 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn overlapping_subscriptions_share_receipts_and_retry_after_owner_failure() {
+        use moli_protocol::conn::ProtocolStateOwner;
+
+        for (source, event) in [
+            (BidiEventSource::Runtime, "log.entryAdded"),
+            (BidiEventSource::Network, "network.beforeRequestSent"),
+        ] {
+            let mut bidi = BidiConnectionState::new();
+            let mut registry = BidiSessionRegistry::new();
+            bidi.handle_message_with_session_registry(
+                json!({"id": 1, "method": "session.new", "params": {}}),
+                &mut registry,
+            );
+            let params = json!({"events": [event]});
+            let mut subscribe = |bidi: &mut BidiConnectionState, id| {
+                let outcome = bidi.handle_message_with_session_registry(
+                    json!({"id": id, "method": "session.subscribe", "params": params}),
+                    &mut registry,
+                );
+                outcome.response["result"]["subscription"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let publish = |owner: &ProtocolStateOwner| {
+                owner
+                    .with_state(|state| match source {
+                        BidiEventSource::Runtime => {
+                            state.publish_bidi_runtime_listener(None).unwrap()
+                        }
+                        BidiEventSource::Network => state.publish_bidi_root_network_listener(),
+                    })
+                    .unwrap()
+            };
+            let owner = ProtocolStateOwner::new(moli_protocol::CdpConnection::new());
+            let first = subscribe(&mut bidi, 2);
+            let receipt = publish(&owner);
+            bidi.record_bidi_event_source_installation(source, None, receipt.clone());
+            let second = subscribe(&mut bidi, 3);
+            for id in [&first, &second] {
+                let installations = bidi.bidi_event_source_installations_for_subscription(id);
+                assert_eq!(installations.as_slice(), std::slice::from_ref(&receipt));
+            }
+            assert_eq!(receipt.result(), None);
+            assert!(!bidi.needs_bidi_event_source_installation(source, None));
+
+            // Closing the owner abandons the still queued installation.
+            drop(owner);
+            assert_eq!(receipt.result(), Some(false));
+            bidi.settle_bidi_event_source_installations();
+            let hook = bidi.subscribe_hook_plan_for_params(&params).unwrap();
+            let scope = match source {
+                BidiEventSource::Runtime => hook.runtime_contexts(),
+                BidiEventSource::Network => hook.network_contexts(),
+            };
+            assert!(scope.is_some_and(|contexts| contexts.is_empty()));
+
+            let owner = ProtocolStateOwner::new(moli_protocol::CdpConnection::new());
+            let third = subscribe(&mut bidi, 4);
+            let replacement = publish(&owner);
+            assert_ne!(replacement, receipt);
+            bidi.record_bidi_event_source_installation(source, None, replacement.clone());
+            for id in [&first, &second, &third] {
+                let installations = bidi.bidi_event_source_installations_for_subscription(id);
+                assert_eq!(installations.as_slice(), std::slice::from_ref(&replacement));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn realm_subscription_advances_before_renderer_backlog_ends() {
+        use axum::{Router, routing::get};
+        use futures_util::StreamExt;
+        use moli_core::{PageId, RendererOutputStreamControl, RendererOutputStreamIdentity};
+        use tokio::{net::TcpListener, task::LocalSet, time::timeout};
+        use tokio_tungstenite::{connect_async, tungstenite::Message as ClientMessage};
+
+        LocalSet::new()
+            .run_until(async {
+                let (socket_tx, mut socket_rx) = mpsc::channel(1);
+                let router = Router::new().route(
+                    "/session",
+                    get(move |upgrade: WebSocketUpgrade| async move {
+                        upgrade.on_upgrade(move |socket| async move {
+                            socket_tx.send(socket).await.expect("test actor is ready");
+                        })
+                    }),
+                );
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let endpoint = format!("ws://{}/session", listener.local_addr().unwrap());
+                let server = tokio::spawn(async move { axum::serve(listener, router).await });
+                let (mut client, _) = connect_async(&endpoint).await.unwrap();
+                let mut actor = BidiSocketActor::new(socket_rx.recv().await.unwrap(), endpoint);
+                let (mut scheduler, mut receivers) =
+                    CdpScheduler::new_with_initial_state_runtime_config(
+                        CdpInitialStoragePartition::memory(),
+                        NavigationRuntimeConfig::default(),
+                    );
+                let registry = SharedBidiSessionRegistry::default();
+                for command in [
+                    json!({"id": 1, "method": "session.new", "params": {}}),
+                    json!({"id": 2, "method": "session.subscribe", "params": {
+                        "events": ["script.realmCreated"],
+                    }}),
+                ] {
+                    assert!(
+                        actor
+                            .handle_socket_message(
+                                &mut scheduler,
+                                &mut receivers,
+                                &registry,
+                                Ok(Message::Text(command.to_string().into())),
+                            )
+                            .await
+                    );
+                }
+                assert!(!actor.subscriptions.is_empty());
+
+                // The controlled Renderer input stays ready up to its terminal.
+                // The subscription response must be written before that terminal
+                // ends the actor loop.
+                let (renderer_tx, renderer_rx) = moli_core::renderer_output_transport_channel();
+                let _native_renderer_rx =
+                    std::mem::replace(&mut receivers.renderer_publication_rx, renderer_rx);
+                for id in 200..232 {
+                    let stream = RendererOutputStreamIdentity::new_page_for_protocol_test(
+                        PageId::new_for_testing(id),
+                    );
+                    renderer_tx
+                        .send(RendererOutputStreamControl::Opened { stream }.into())
+                        .unwrap();
+                }
+                drop(renderer_tx);
+                let actor = tokio::task::spawn_local(run_bidi_socket_actor(
+                    actor,
+                    scheduler,
+                    receivers,
+                    registry,
+                    BrowserInstanceControl::new(),
+                ));
+                for id in [1, 2] {
+                    let Some(Ok(ClientMessage::Text(text))) =
+                        timeout(Duration::from_secs(5), client.next())
+                            .await
+                            .unwrap()
+                    else {
+                        panic!("BiDi socket ended before delivering response {id}");
+                    };
+                    let response: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(response["id"], id);
+                    assert_eq!(response["type"], "success");
+                }
+                actor.await.unwrap();
+                server.abort();
+            })
+            .await;
+    }
 
     #[test]
     fn subscription_replay_and_live_notifications_share_realm_identity_per_channel() {

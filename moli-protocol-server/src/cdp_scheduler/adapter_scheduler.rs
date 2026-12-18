@@ -33,6 +33,14 @@ impl Default for ProtocolAdapterScheduler {
 }
 
 impl ProtocolAdapterScheduler {
+    /// Advances one ready protocol output or owner action between input turns.
+    pub(crate) fn try_advance_ready_protocol_output(
+        &self,
+        scheduler: &mut CdpScheduler,
+    ) -> Option<ProtocolOutputSequence> {
+        scheduler.try_advance_ready_turn()
+    }
+
     /// Coalesces scheduler readiness into one later adapter turn.
     ///
     /// Sending through a local channel returns control to the adapter loop;
