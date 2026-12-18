@@ -2080,13 +2080,6 @@ html/semantics/scripting-1/the-script-element/execution-timing/128.html
 html/semantics/sections/headingoffset-and-headingreset.html
 html/semantics/selectors/pseudo-classes/valid-invalid.html
 html/semantics/text-level-semantics/historical.html
-html/semantics/the-button-element/command-and-commandfor/button-event-dispatch.html
-html/semantics/the-button-element/command-and-commandfor/button-type-behavior.html
-html/semantics/the-button-element/command-and-commandfor/on-dialog-behavior.html
-html/semantics/the-button-element/command-and-commandfor/on-dialog-invalid-behavior.html
-html/semantics/the-button-element/command-and-commandfor/on-popover-invalid-behavior.html
-html/semantics/the-button-element/command-and-commandfor/source-attribute-retargeting.html
-html/semantics/the-button-element/command-and-commandfor/toggleevent-source-attribute-retargeting.html
 html/syntax/serializing-html-fragments/escaping.html
 html/webappapis/dynamic-markup-insertion/document-write/write-active-document.html
 html/webappapis/scripting/processing-model-2/compile-error-cross-origin.html
