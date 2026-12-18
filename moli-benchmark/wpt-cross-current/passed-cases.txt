@@ -9328,6 +9328,9 @@ html/syntax/parsing/html5lib_tricky01.html?run_type=write_single
 html/syntax/parsing/html5lib_webkit01.html?run_type=uri
 html/syntax/parsing/html5lib_webkit01.html?run_type=write
 html/syntax/parsing/html5lib_webkit01.html?run_type=write_single
+html/syntax/parsing/html5lib_webkit02.html?run_type=uri
+html/syntax/parsing/html5lib_webkit02.html?run_type=write
+html/syntax/parsing/html5lib_webkit02.html?run_type=write_single
 html/syntax/parsing/html_content_in_foreign_context.html
 html/syntax/parsing/inhead-noscript-head.html
 html/syntax/parsing/math-parse01.html
