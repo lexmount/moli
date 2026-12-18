@@ -7294,6 +7294,7 @@ html/dom/documents/resource-metadata-management/document-lastModified-01.html
 html/dom/documents/resource-metadata-management/document-lastModified.html
 html/dom/documents/resource-metadata-management/document-readyState.html
 html/dom/elements/elements-in-the-dom/historical.html
+html/dom/elements/global-attributes/cdata-dir_auto.html
 html/dom/elements/global-attributes/classlist-nonstring.html
 html/dom/elements/global-attributes/custom-attrs.html
 html/dom/elements/global-attributes/data_unicode_attr.html
@@ -7305,6 +7306,7 @@ html/dom/elements/global-attributes/dataset-set.html
 html/dom/elements/global-attributes/dataset.html
 html/dom/elements/global-attributes/dir-auto-div-append-child.html
 html/dom/elements/global-attributes/dir-bdi-script.html
+html/dom/elements/global-attributes/dir-slots-directionality.html
 html/dom/elements/global-attributes/document-dir.html
 html/dom/elements/global-attributes/id-attribute.html
 html/dom/elements/global-attributes/id-name-specialcase.html

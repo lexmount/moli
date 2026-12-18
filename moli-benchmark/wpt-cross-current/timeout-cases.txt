@@ -74,7 +74,6 @@ html/browsers/windows/auxiliary-browsing-contexts/opener-noopener.html
 html/browsers/windows/auxiliary-browsing-contexts/opener-noreferrer.html
 html/browsers/windows/auxiliary-browsing-contexts/opener-setter.html
 html/cross-origin-opener-policy/coop-same-origin-allow-popups-document-write.html
-html/dom/elements/global-attributes/cdata-dir_auto.html
 html/editing/the-hidden-attribute/beforematch-attribute-removal-001.html
 html/editing/the-hidden-attribute/beforematch-attribute-removal-002.html
 html/editing/the-hidden-attribute/beforematch-element-removal-001.html
