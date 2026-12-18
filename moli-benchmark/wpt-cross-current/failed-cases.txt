@@ -1627,7 +1627,6 @@ dom/events/webkit-animation-end-event.html
 dom/events/webkit-animation-iteration-event.html
 dom/events/webkit-animation-start-event.html
 dom/events/webkit-transition-end-event.html
-dom/observable/tentative/idlharness.html
 dom/ranges/tentative/OpaqueRange-geometry-basic.html
 dom/ranges/tentative/OpaqueRange-geometry-complexity-and-visibility.html
 dom/ranges/tentative/OpaqueRange-geometry-multiline-and-mutations.html
