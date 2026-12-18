@@ -1232,6 +1232,31 @@ fn page_supplied_urls_are_not_treated_as_address_bar_input() {
 }
 
 #[test]
+fn page_select_all_and_copy_shortcuts_copy_selectable_text_across_blocks() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title><body style="margin:0" oncopy="document.title='Copied'">
+        <div>First</div><div style="user-select:none">Skip</div><div>Last</div>"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    cx.simulate_click(origin + point(px(8.), px(8.)), Default::default());
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a cmd-c"
+    } else {
+        "ctrl-a ctrl-c"
+    });
+    wait_for_browser(&browser, &mut cx, "copy was not dispatched", |view| {
+        view.current().unwrap().title() == "Copied"
+    })?;
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("First\nLast")
+    );
+    Ok(())
+}
+
+#[test]
 fn text_menu_only_applies_inside_the_selection_and_dispatches_copy() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title>

@@ -1318,6 +1318,78 @@ fn editing_host_keyboard_deletion_uses_the_live_caret_after_beforeinput() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn select_all_shortcut_on_page_respects_keydown_and_selectstart_cancellation() {
+    use moli_input::InputModifiers;
+
+    for modifier in [InputModifiers::META, InputModifiers::CONTROL] {
+        let mut vm = new_parsed_test_vm(
+            "https://select-all-page.test/",
+            "<!doctype html><main>First <span>last</span></main>",
+        );
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.eval(
+            r#"
+            const sel = getSelection();
+            let starts = 0;
+            document.addEventListener("keydown", e => e.preventDefault(), { once: true });
+            document.addEventListener("selectstart", e => {
+                if (++starts === 1) e.preventDefault();
+            });
+            "#,
+        )
+        .unwrap();
+        let select_all = |vm: &mut StandaloneScriptVmHarness| {
+            vm.dispatch_key_event("keydown", "a", "KeyA", "", modifier.bits(), false, false)
+                .unwrap();
+        };
+        select_all(&mut vm);
+        assert_eq!(vm.eval("[starts, sel.rangeCount].join()").unwrap(), "0,0");
+        select_all(&mut vm);
+        assert_eq!(vm.eval("[starts, sel.rangeCount].join()").unwrap(), "1,0");
+        select_all(&mut vm);
+        assert_eq!(
+            vm.eval("[starts, sel.anchorNode === document.body, String(sel)].join()")
+                .unwrap(),
+            "2,true,First last"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn select_all_shortcut_stays_in_the_focused_editor_or_modal_dialog() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-all-focus.test/",
+        r#"<!doctype html>Outside<input id="field" value="abc">
+        <div id="editor" contenteditable>Inside</div><dialog id="modal">Dialog</dialog>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    for (setup, check, expected) in [
+        (
+            "field.focus()",
+            "[field.selectionStart, field.selectionEnd, getSelection().rangeCount].join()",
+            "0,3,0",
+        ),
+        ("editor.focus()", "String(getSelection())", "Inside"),
+        ("modal.showModal()", "String(getSelection())", "Dialog"),
+    ] {
+        vm.eval(setup).unwrap();
+        vm.dispatch_key_event(
+            "keydown",
+            "a",
+            "KeyA",
+            "",
+            moli_input::InputModifiers::META.bits(),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(vm.eval(check).unwrap(), expected, "{setup}");
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn select_all_start_precedes_keyboard_selection() {
     let mut vm = new_parsed_test_vm(
         "https://select-all-key.test/",
