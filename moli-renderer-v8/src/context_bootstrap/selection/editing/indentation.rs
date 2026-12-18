@@ -11,6 +11,7 @@ use crate::context_bootstrap::selection_value_for_window;
 use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{ContentEditableState, DomHost, Node, NodeType};
+use crate::native_bridge::document::DeletionSource;
 use crate::native_bridge::{
     PageScriptHost, SelectionBoundarySnapshot as Boundary, document::XHTML_NS,
 };
@@ -117,6 +118,7 @@ pub(super) fn backspace_at_block_start(
     runtime: &PageScriptHost,
     host: DomHandle,
     block: DomHandle,
+    source: DeletionSource,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<BackspaceEdit> {
     let dom = runtime.dom_host();
@@ -131,6 +133,11 @@ pub(super) fn backspace_at_block_start(
         .all(|node| ignorable_list_spacing(runtime, parent, node))
     {
         return Some(BackspaceEdit::LiftFirstItem(block));
+    }
+    // Only the legacy delete command outdents at a paragraph boundary.
+    // Backspace looks for a preceding line, even inside a blockquote.
+    if source == DeletionSource::Keyboard {
+        return None;
     }
     std::iter::successors(Some(block), |&node| dom.parent_node(node))
         .take_while(|&node| {
