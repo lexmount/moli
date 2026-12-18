@@ -10,20 +10,20 @@ use crate::{
 
 pub(crate) struct ScopedOutput {
     order: crate::stacking::OrderEdit,
-    pub(super) paint: Box<RetainedPaintData>,
+    prior: Box<RetainedOutput>,
     pub(crate) prefix: usize,
     pub(crate) affected: Vec<LayoutBoxId>,
 }
 
 impl ScopedOutput {
     pub(crate) fn new<N: Copy + Debug + Eq + Hash>(
-        paint: Box<RetainedPaintData>,
+        prior: Box<RetainedOutput>,
         world: &LayoutWorld<N>,
         root: LayoutBoxId,
     ) -> Self {
         Self {
             order: crate::stacking::OrderEdit::new(world, root),
-            paint,
+            prior,
             prefix: world.len(),
             affected: Vec::new(),
         }
@@ -75,7 +75,7 @@ fn tail_target(fragment: &LayoutFragment, prefix: usize) -> bool {
 }
 
 impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
-    pub(super) fn index_screen_paint(&mut self, scroll: &mut ScrollProjection<N>) {
+    pub(super) fn index_screen_output(&mut self, scroll: &mut ScrollProjection<N>) {
         let publication = Arc::new(());
         scroll.publication = Some(publication.clone());
         self.paint_metadata.index = Some(Box::new(PaintIndex {
@@ -96,7 +96,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         previous: &FrozenLayoutTree<N>,
         output: &mut ScopedOutput,
     ) -> Option<(Self, FragmentPatch)> {
-        let old = &mut output.paint.paint_metadata;
+        let old = &mut output.prior.paint_metadata;
         let prefix = output.prefix;
         let index = old.index.as_deref_mut()?;
         let prior = publication(previous)?;
@@ -134,7 +134,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             previous,
             overflow,
             offset,
-            &output.paint,
+            &output.prior,
             prefix,
             &output.affected,
         )?;
@@ -155,12 +155,12 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             geometry,
             rects: Vec::new(),
         };
-        let meta = &mut output.paint.paint_metadata.boxes;
+        let meta = &mut output.prior.paint_metadata.boxes;
         meta.truncate(prefix);
         meta.reserve_exact(world.len() - prefix);
         meta.resize_with(world.len(), Default::default);
         projection.stage_clips(previous, meta)?;
-        projection.paint_metadata = std::mem::take(&mut output.paint.paint_metadata);
+        projection.paint_metadata = std::mem::take(&mut output.prior.paint_metadata);
         for (control, old) in projection
             .scrollbar_controls
             .iter_mut()

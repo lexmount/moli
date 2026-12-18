@@ -91,7 +91,7 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     frames: &mut F,
     overflow_projection: Option<LayoutResults>,
     print_breaks: Option<Box<crate::PrintBreaks>>,
-    scoped_output: Option<Box<ScopedOutput>>,
+    plan: ProjectionPlan,
     with_previous: impl FnOnce(&mut dyn FnMut(&FrozenLayoutTree<N>)),
     phase_metrics: LayoutPassPhaseMetrics,
 ) -> Result<ScreenLayoutPass<N>, LayoutError>
@@ -103,12 +103,19 @@ where
     let projection_started = Instant::now();
     // Reuse the overflow geometry refreshed by a retained numeric pass.
     let overflow = overflow_projection.unwrap_or_else(|| LayoutResults::new(&world, viewport));
+    // A geometry reader pays for the publication index only once a local
+    // edit actually occurs. It never needs pixel data to patch fragments.
+    let retain_output_index = retain_screen_paint
+        || (retain_layout_world
+            && retain_scroll_projection
+            && paint_capture.is_none()
+            && matches!(plan, ProjectionPlan::Scoped(_)));
     let mut updated = None;
     if paint_capture.is_none()
-        && retain_screen_paint
+        && retain_output_index
         && retain_scroll_projection
         && embedded_viewports.is_empty()
-        && let Some(mut output) = scoped_output
+        && let ProjectionPlan::Scoped(Some(mut output)) = plan
     {
         with_previous(&mut |previous| {
             updated = OutputProjection::update_screen(
@@ -128,8 +135,8 @@ where
         projection.build_boxes(&overflow, |node| source.scroll_offset(node));
         let mut scroll_projection = projection
             .build_coordinate_spaces(paint_capture.is_some(), retain_scroll_projection)?;
-        if retain_screen_paint && let Some(scroll) = &mut scroll_projection {
-            projection.index_screen_paint(scroll);
+        if retain_output_index && let Some(scroll) = &mut scroll_projection {
+            projection.index_screen_output(scroll);
         }
         projection.build_clips_and_events();
         projection.build_fragments();
@@ -277,11 +284,15 @@ where
     embedded_frames.sort_unstable_by_key(|frame| frame.parent_box);
     let reusable_layout = retain_layout_world && crate::builder::can_retain_root(&world);
     let reuse_published_paint = retain_published_paint && reusable_layout;
-    let paint = (retain_screen_paint || reuse_published_paint).then(|| {
-        let data = Box::new(RetainedPaintData {
+    let output = (retain_output_index || reuse_published_paint).then(|| {
+        let data = Box::new(RetainedOutput {
             paint_metadata: std::mem::take(&mut projection.paint_metadata),
             diagnostics: projection.diagnostics.clone(),
-            retains_resources: retain_screen_paint,
+            paint: if retain_screen_paint {
+                PaintSupport::Screen
+            } else {
+                PaintSupport::None
+            },
             svg_images: RefCell::default(),
         });
         if let (Some(request), Some(snapshot)) = (paint_capture, &paint_snapshot) {
@@ -312,12 +323,19 @@ where
             reusable_layout,
             Some(overflow),
         );
-        retained.paint =
-            if retain_screen_paint || retained.world.release_paint_storage(reuse_published_paint) {
-                paint
-            } else {
-                None
-            };
+        retained.output = output;
+        if !retain_screen_paint {
+            let paint_available = retained
+                .world
+                .release_paint_storage(reuse_published_paint, retain_output_index);
+            if reuse_published_paint && paint_available {
+                if let Some(output) = &mut retained.output {
+                    output.paint = PaintSupport::Published;
+                }
+            } else if !retain_output_index {
+                retained.output = None;
+            }
+        }
         Box::new(retained)
     });
     let pass = LayoutPassResult::new(
@@ -332,20 +350,34 @@ where
     Ok(ScreenLayoutPass::new(pass, pending))
 }
 
-/// Additional inputs for painting one published screen layout.
-pub(crate) struct RetainedPaintData {
+/// A scoped solve can seed an index even when no previous one is available.
+pub(crate) enum ProjectionPlan {
+    Document,
+    Scoped(Option<Box<ScopedOutput>>),
+}
+
+#[derive(PartialEq, Eq)]
+enum PaintSupport {
+    None,
+    Published,
+    Screen,
+}
+
+/// The order and fragment references belong to the geometry publication.
+/// Only complete paint inputs can be used to produce an image.
+pub(crate) struct RetainedOutput {
     diagnostics: Vec<PaintDiagnostic>,
     paint_metadata: PaintMetadata,
-    retains_resources: bool,
+    paint: PaintSupport,
     svg_images: RefCell<Vec<crate::PaintSvgImageResource>>,
 }
 
-impl RetainedPaintData {
+impl RetainedOutput {
     // An SVG resource indexes layouts weakly by viewport. Keep the latest
     // screen's scenes alive between non-overlapping captures. The source
     // still resolves every image, including a replacement or a new size.
     fn retain_svg_layouts(&self, request: PaintCaptureRequest, snapshot: &PaintSnapshot) {
-        if self.retains_resources
+        if self.retains_resources()
             && matches!(
                 request.region,
                 crate::PaintCaptureRegion::Viewport
@@ -359,7 +391,15 @@ impl RetainedPaintData {
     }
 
     pub(crate) fn retains_resources(&self) -> bool {
-        self.retains_resources
+        self.paint == PaintSupport::Screen
+    }
+
+    pub(crate) fn supports_paint(&self) -> bool {
+        self.paint != PaintSupport::None
+    }
+
+    pub(crate) fn has_index(&self) -> bool {
+        self.paint_metadata.index.is_some()
     }
 }
 
@@ -464,21 +504,21 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         {
             return None;
         }
-        let include_paint = self.paint.is_some();
+        let include_output = self.output.is_some();
         let viewport = self.viewport;
         let project = |world: &LayoutWorld<N>| {
             let overflow = LayoutResults::new(world, viewport);
             let mut projection = OutputProjection::new(world, viewport);
             projection.build_boxes(&overflow, scroll_offset);
             let mut scroll = projection.build_coordinate_spaces(false, true).ok()?;
-            if include_paint && let Some(scroll) = &mut scroll {
-                projection.index_screen_paint(scroll);
+            if include_output && let Some(scroll) = &mut scroll {
+                projection.index_screen_output(scroll);
             }
             projection.build_fragments();
             projection.assign_clip_and_paint_order();
             let size = projection.document_content_size();
-            let metadata = include_paint.then(|| std::mem::take(&mut projection.paint_metadata));
-            let diagnostics = include_paint.then(|| projection.diagnostics.clone());
+            let metadata = include_output.then(|| std::mem::take(&mut projection.paint_metadata));
+            let diagnostics = include_output.then(|| projection.diagnostics.clone());
             let mut tree = projection.into_frozen_tree(old.source_root(), size, Vec::new(), scroll);
             let mut svg = old.published_svg_layouts.clone();
             for layout in svg.iter_mut().flat_map(|svg| &mut svg.layouts) {
@@ -497,7 +537,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         if let Some(results) = &mut self.world.layout_results {
             **results = overflow;
         }
-        if let Some(paint) = &mut self.paint {
+        if let Some(paint) = &mut self.output {
             paint.diagnostics = diagnostics.expect("existing paint diagnostics");
             paint.paint_metadata = metadata.expect("existing paint metadata");
         }
@@ -697,8 +737,9 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         ) -> Result<Option<PaintSnapshot>, LayoutError>,
     ) -> Result<PaintSnapshot, LayoutError> {
         let paint = self
-            .paint
+            .output
             .as_deref()
+            .filter(|output| output.supports_paint())
             .ok_or(LayoutError::PaintProjectionNotRequested)?;
         let scroll = tree.scroll_projection.as_deref().ok_or_else(|| {
             LayoutError::source_contract("screen paint", "missing published box placements")
@@ -2060,7 +2101,7 @@ mod dependency_tests {
             world,
             viewport: LayoutViewport::new(100, 100, 1.0),
             reusable_layout: true,
-            paint: None,
+            output: None,
         };
         let mut painted = (*computed).clone();
         painted

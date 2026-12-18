@@ -10,7 +10,7 @@ use crate::{
     style::ResolvedLayoutTransform,
 };
 
-use super::{OutputProjection, PaintSpace, RetainedPaintData, ScrollProjection};
+use super::{OutputProjection, PaintSpace, RetainedOutput, ScrollProjection};
 
 #[derive(Clone, Default)]
 pub(crate) struct BoxPaintMetadata {
@@ -132,7 +132,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
 
     pub(super) fn from_publication(
         world: &'a LayoutWorld<N>,
-        paint: &'a RetainedPaintData,
+        paint: &'a RetainedOutput,
         tree: &'a FrozenLayoutTree<N>,
         scroll: &'a ScrollProjection<N>,
         paint_spaces: &'a [PaintSpace],

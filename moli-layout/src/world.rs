@@ -1055,7 +1055,11 @@ where
 
     /// Release pass-local paint resources. A lightweight publication keeps the
     /// accepted lines it needs for repaint independently of the numeric cache.
-    pub(crate) fn release_paint_storage(&mut self, retain_published_paint: bool) -> bool {
+    pub(crate) fn release_paint_storage(
+        &mut self,
+        retain_published_paint: bool,
+        indexed: bool,
+    ) -> bool {
         let mut paint_inputs_survive = self.collapsed_table_borders.is_empty();
         self.collapsed_table_borders = HashMap::new();
         if let Some(numeric) = &mut self.inline_numeric_reuse {
@@ -1066,13 +1070,14 @@ where
                     .is_some_and(|context| context.laid_out.is_some())
             });
         }
-        // A closed subtree can reuse accepted geometry outside
-        // its scope, including paragraphs with inline objects. Keep those
-        // results for layout even when nobody has requested paint.
-        let preserve_accepted_geometry = self
-            .relayout_boundaries
-            .as_ref()
-            .is_some_and(|layouts| !layouts.is_empty());
+        // Scoped layout depends on the accepted line and atomic placements,
+        // both to reuse siblings and to compare the edited owner's old order.
+        // The output index needs those placements even for geometry alone.
+        let preserve_accepted_geometry = indexed
+            || self
+                .relayout_boundaries
+                .as_ref()
+                .is_some_and(|layouts| !layouts.is_empty());
         let retain_published_paint = retain_published_paint && paint_inputs_survive;
         for (id, layout_box) in self.boxes.keyed_mut() {
             let preserve_paint_lines = retain_published_paint

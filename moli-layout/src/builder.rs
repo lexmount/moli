@@ -1461,8 +1461,32 @@ where
             None,
         );
         anonymous.inline_formatting_context = true;
-        let id = world.allocate(anonymous);
-        world.replace_children(id, std::mem::take(run))?;
+        // A text run in a flex/grid item has no DOM handle of its own.
+        // Its first leaf still points to the old wrapper. Keep the slot only
+        // for the same container and exact run, never the old shaped text.
+        let id = if let Some(retained) = &mut self.retained
+            && matches!(
+                run_role,
+                AnonymousInlineRunRole::FlexItem | AnonymousInlineRunRole::GridItem
+            )
+            && let Some(id) = world.boxes[run[0]].parent
+            && let old = &world.boxes[id]
+            && old.kind == run_role.box_kind()
+            && old.owner == Some(owner)
+            && old.parent.is_some()
+            && old.parent == world.source_box(owner)
+            && old.children == *run
+            && retained.rebuilt_in_place.insert(id)
+        {
+            world.invalidate_retained_inline(id);
+            world.replace_retained_box(id, anonymous);
+            run.clear();
+            id
+        } else {
+            let id = world.allocate(anonymous);
+            world.replace_children(id, std::mem::take(run))?;
+            id
+        };
         output.push(id);
         Ok(())
     }
