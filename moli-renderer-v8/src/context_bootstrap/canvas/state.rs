@@ -4,6 +4,7 @@
 //! dropping the isolate also drops every remaining entry without needing GC.
 
 use moli_canvas::TextBaseline;
+use moli_layout::LayoutTransform2D;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use style::color::AbsoluteColor;
 
@@ -45,6 +46,14 @@ pub(super) enum CanvasStyle {
 
 struct DrawingState {
     path: Rc<RefCell<Canvas2dPathState>>,
+    saved: Vec<SavedDrawingState>,
+    fill: CanvasStyle,
+    stroke: CanvasStyle,
+    text_baseline: TextBaseline,
+}
+
+struct SavedDrawingState {
+    transform: LayoutTransform2D,
     fill: CanvasStyle,
     stroke: CanvasStyle,
     text_baseline: TextBaseline,
@@ -125,6 +134,7 @@ fn with_canvas_state<'s, T>(
             object,
             CanvasResource::Drawing(DrawingState {
                 path: Rc::default(),
+                saved: Vec::new(),
                 fill: CanvasStyle::Color(AbsoluteColor::BLACK),
                 stroke: CanvasStyle::Color(AbsoluteColor::BLACK),
                 text_baseline: TextBaseline::default(),
@@ -175,7 +185,7 @@ pub(super) fn canvas_style<'s>(
 }
 
 impl StyleSlot {
-    fn pattern_key(self) -> &'static str {
+    const fn pattern_key(self) -> &'static str {
         match self {
             Self::Fill => "__moliFillPattern",
             Self::Stroke => "__moliStrokePattern",
@@ -242,14 +252,80 @@ pub(super) fn set_canvas_text_baseline<'s>(
     with_canvas_state(scope, context, |state| state.text_baseline = baseline);
 }
 
+// Keep JS objects (including pattern wrappers) reachable only through the
+// context. Each private frame links to its predecessor via the final slot.
+const SAVED_STATE: &str = "__moliCanvasSavedState";
+const DRAWING_SLOTS: [&str; 14] = [
+    super::CANVAS_CONTEXT_FONT_SLOT,
+    super::CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
+    super::CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
+    super::CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT,
+    super::CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
+    super::CANVAS_CONTEXT_LINE_WIDTH_SLOT,
+    super::CANVAS_CONTEXT_LINE_CAP_SLOT,
+    super::CANVAS_CONTEXT_LINE_JOIN_SLOT,
+    super::CANVAS_CONTEXT_MITER_LIMIT_SLOT,
+    super::CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT,
+    super::context2d::CANVAS_CONTEXT_LINE_DASH_SLOT,
+    StyleSlot::Fill.pattern_key(),
+    StyleSlot::Stroke.pattern_key(),
+    SAVED_STATE,
+];
+
+pub(super) fn save_canvas_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    let values = DRAWING_SLOTS.map(|slot| {
+        get_private_value(scope, context, slot).unwrap_or_else(|| v8::undefined(scope).into())
+    });
+    let frame = v8::Array::new_with_elements(scope, &values);
+    set_private_value(scope, context, SAVED_STATE, frame.into());
+    with_canvas_state(scope, context, |state| {
+        // The default path and the bitmap survive restore(). Only the
+        // transform used when adding future segments belongs to the stack.
+        state.saved.push(SavedDrawingState {
+            transform: state.path.borrow().transform(),
+            fill: state.fill.clone(),
+            stroke: state.stroke.clone(),
+            text_baseline: state.text_baseline,
+        });
+    });
+}
+
+pub(super) fn restore_canvas_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    let Some(frame) = get_private_object(scope, context, SAVED_STATE) else {
+        return;
+    };
+    for (index, slot) in DRAWING_SLOTS.iter().enumerate() {
+        let value = frame
+            .get_index(scope, index as u32)
+            .expect("private canvas state slot");
+        set_private_value(scope, context, slot, value);
+    }
+    with_canvas_state(scope, context, |state| {
+        let saved = state.saved.pop().expect("matching native canvas frame");
+        let [a, b, c, d, e, f] = saved.transform.coefficients;
+        state.path.borrow_mut().set_transform(a, b, c, d, e, f);
+        state.fill = saved.fill;
+        state.stroke = saved.stroke;
+        state.text_baseline = saved.text_baseline;
+    });
+}
+
 pub(super) fn reset_canvas_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) {
     if get_private_value(scope, context, CANVAS_STATE_SLOT).is_some() {
+        set_private_value(scope, context, SAVED_STATE, v8::undefined(scope).into());
         StyleSlot::Fill.set_color(scope, context, AbsoluteColor::BLACK);
         StyleSlot::Stroke.set_color(scope, context, AbsoluteColor::BLACK);
         with_canvas_state(scope, context, |state| {
+            state.saved.clear();
             *state.path.borrow_mut() = Canvas2dPathState::default();
             state.text_baseline = TextBaseline::default();
         });

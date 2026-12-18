@@ -251,8 +251,7 @@ fn canvas_path_records_each_commands_coordinate_system() {
 
 #[test]
 fn canvas_current_transform_changes_stroke_metrics_not_path_position() {
-    // Same contract as WPT 2d.path.stroke.scale1/scale2, without depending on
-    // the separately unsupported save/restore implementation.
+    // Same contract as WPT 2d.path.stroke.scale1/scale2.
     canvas_pixels(
         "ctx.moveTo(10,20);ctx.lineTo(30,20);ctx.scale(2,3);ctx.lineWidth=4;ctx.stroke();",
         &[(15, 15), (15, 20), (15, 25), (15, 27), (40, 60)],
@@ -675,5 +674,64 @@ fn canvas_stroke_rect_respects_destination_out_on_both_surface_types() {
         "ctx.fillRect(0,0,96,96);ctx.globalCompositeOperation='destination-out';ctx.strokeRect(10,10,40,40);",
         &[(10, 30), (25, 25), (80, 80)],
         &[0, 255, 255],
+    );
+}
+
+#[test]
+fn canvas_nested_save_restores_drawing_state_without_restoring_the_path_or_bitmap() {
+    canvas_pixels(
+        r#"
+          ctx.restore();
+          ctx.save();
+          ctx.translate(0,27);
+          ctx.rect(0,0,10,10);
+          ctx.save();
+          ctx.translate(0,20);
+          ctx.fillRect(0,0,10,10);
+          ctx.restore();
+          ctx.fillRect(15,0,10,10);
+          ctx.restore();
+          ctx.fill();
+          ctx.fillRect(30,0,10,10);
+        "#,
+        &[(5, 5), (5, 32), (5, 52), (20, 32), (35, 5), (35, 32)],
+        &[0, 255, 255, 255, 255, 0],
+    );
+}
+
+#[test]
+fn canvas_saved_styles_keep_pattern_identity_and_clear_on_resize() {
+    let mut vm = new_storage_test_vm("https://canvas-state.test/");
+    let result = vm
+        .eval(
+            r#"(() => {
+        const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
+        const pattern = ctx.createPattern(document.createElement('canvas'), 'repeat');
+        ctx.fillStyle = pattern;
+        ctx.strokeStyle = 'red';
+        ctx.textBaseline = 'hanging';
+        ctx.font = '16px serif';
+        ctx.setLineDash([2,4]);
+        ctx.globalAlpha = .5;
+        ctx.save();
+        ctx.fillStyle = 'blue';
+        ctx.strokeStyle = pattern;
+        ctx.textBaseline = 'top';
+        ctx.font = '10px sans-serif';
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        ctx.restore();
+        const restored = [ctx.fillStyle === pattern, ctx.strokeStyle, ctx.textBaseline,
+                          ctx.font, ctx.getLineDash(), ctx.globalAlpha];
+        ctx.save();
+        canvas.width = canvas.width;
+        ctx.restore();
+        return JSON.stringify([...restored, ctx.fillStyle, ctx.globalAlpha]);
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r##"[true,"#ff0000","hanging","16px serif",[2,4],0.5,"#000000",1]"##
     );
 }

@@ -21,9 +21,9 @@ use super::canvas::{
     canvas_context_line_join_setter_callback, canvas_context_line_width_getter_callback,
     canvas_context_line_width_setter_callback, canvas_context_measure_text_callback,
     canvas_context_miter_limit_getter_callback, canvas_context_miter_limit_setter_callback,
-    canvas_context_noop_callback, canvas_context_put_image_data_callback,
-    canvas_context_reset_callback, canvas_context_reset_transform_callback,
-    canvas_context_rotate_callback, canvas_context_scale_callback,
+    canvas_context_put_image_data_callback, canvas_context_reset_callback,
+    canvas_context_reset_transform_callback, canvas_context_restore_callback,
+    canvas_context_rotate_callback, canvas_context_save_callback, canvas_context_scale_callback,
     canvas_context_set_line_dash_callback, canvas_context_set_transform_callback,
     canvas_context_stroke_callback, canvas_context_stroke_rect_callback,
     canvas_context_stroke_style_getter_callback, canvas_context_stroke_style_setter_callback,
@@ -231,10 +231,10 @@ struct CanvasRenderingContext2dTemplateDeclaration {
     )]
     stroke_text: (),
 
-    #[webapi(method = "save", length = 0, callback = canvas_context_noop_callback)]
+    #[webapi(method = "save", length = 0, callback = canvas_context_save_callback)]
     save: (),
 
-    #[webapi(method = "restore", length = 0, callback = canvas_context_noop_callback)]
+    #[webapi(method = "restore", length = 0, callback = canvas_context_restore_callback)]
     restore: (),
 
     #[webapi(method = "scale", length = 2, callback = canvas_context_scale_callback)]
