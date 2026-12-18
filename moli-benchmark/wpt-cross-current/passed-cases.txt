@@ -7883,6 +7883,7 @@ html/semantics/embedded-content/the-img-element/img.complete.html
 html/semantics/embedded-content/the-img-element/invalid-src.html
 html/semantics/embedded-content/the-img-element/invisible-image.html
 html/semantics/embedded-content/the-img-element/move-element-and-scroll.html
+html/semantics/embedded-content/the-img-element/natural-size-orientation.html
 html/semantics/embedded-content/the-img-element/non-active-document.html
 html/semantics/embedded-content/the-img-element/nonexistent-image.html
 html/semantics/embedded-content/the-img-element/not-rendered-below-viewport-image-loading-lazy.html
