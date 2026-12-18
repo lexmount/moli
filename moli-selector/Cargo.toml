@@ -10,6 +10,7 @@ cssparser = "0.38"
 dom = { package = "stylo_dom", version = "0.22" }
 euclid = "0.22"
 moli-dom = { path = "../moli-dom" }
+moli-encoding = { path = "../moli-encoding" }
 moli-svg = { path = "../moli-svg" }
 indexmap = "2.14.2"
 parking_lot = "0.13.0"
