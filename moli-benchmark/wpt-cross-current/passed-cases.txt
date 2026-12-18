@@ -9945,10 +9945,12 @@ resource-timing/initiator-type/frameset.html
 resource-timing/initiator-type/iframe.html
 resource-timing/initiator-type/img-srcset.html
 resource-timing/initiator-type/img.html
+resource-timing/initiator-type/input.html
 resource-timing/initiator-type/picture.html
 resource-timing/initiator-type/script.html
 resource-timing/initiator-type/style.html
 resource-timing/initiator-type/svg.html
+resource-timing/initiator-type/workers.html
 resource-timing/internal-resources-not-counted.html
 resource-timing/link-sequence-of-events.html
 resource-timing/nested-context-navigations-embed.html
@@ -9966,7 +9968,13 @@ resource-timing/script-rt-entries.html
 resource-timing/shared-worker-rt-entry.html
 resource-timing/tentative/initiator-url/event-handler-overwritten.html
 resource-timing/tentative/initiator-url/event-handler.html
+resource-timing/tentative/initiator-url/external-script-in-posted-task.html
+resource-timing/tentative/initiator-url/external-script.html
 resource-timing/tentative/initiator-url/iframe-post-message.html
+resource-timing/tentative/initiator-url/inline-document-write.html
+resource-timing/tentative/initiator-url/inline-script.html
+resource-timing/tentative/initiator-url/post-message-shared-worker.html
+resource-timing/tentative/initiator-url/post-message-worker.html
 resource-timing/tentative/initiator-url/post-task.html
 resource-timing/tentative/initiator-url/promise.html
 resource-timing/tentative/initiator-url/queue-microtask.html
@@ -9974,6 +9982,7 @@ resource-timing/tentative/initiator-url/request-animation-frame.html
 resource-timing/tentative/initiator-url/request-idle-callback.html
 resource-timing/tentative/initiator-url/set-interval.html
 resource-timing/tentative/initiator-url/set-timeout.html
+resource-timing/tentative/initiator-url/static-resource.html
 resource-timing/tentative/initiator-url/xml-http-request.html
 resource-timing/tojson.html
 scheduler/post-task-then-detach.html
