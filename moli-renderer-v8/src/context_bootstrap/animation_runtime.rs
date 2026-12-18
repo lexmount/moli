@@ -146,8 +146,16 @@ struct CssTransitionAccessors {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Document, enumerable)]
 struct DocumentAnimationAccessors {
+    #[webapi(method, length = 0, callback = root_get_animations_callback)]
+    get_animations: (),
     #[webapi(accessor_property,getter=document_timeline_getter)]
     timeline: (),
+}
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::ShadowRoot, enumerable)]
+struct ShadowRootAnimationMethods {
+    #[webapi(method, length = 0, callback = root_get_animations_callback)]
+    get_animations: (),
 }
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface=web_api_interfaces::AnimationTimeline,enumerable)]
@@ -171,6 +179,7 @@ pub(super) fn install_animation_template_bindings<'s>(
         "CSSAnimation" => CssAnimationAccessors::initialize_prototype_template(scope, prototype),
         "CSSTransition" => CssTransitionAccessors::initialize_prototype_template(scope, prototype),
         "Document" => DocumentAnimationAccessors::initialize_prototype_template(scope, prototype),
+        "ShadowRoot" => ShadowRootAnimationMethods::initialize_prototype_template(scope, prototype),
         "AnimationTimeline" => TimelineAccessors::initialize_prototype_template(scope, prototype),
         "KeyframeEffect" => {
             KeyframeEffectPrototypeDeclaration::initialize_prototype_template(scope, prototype);
@@ -564,20 +573,67 @@ fn element_animate_callback<'s>(
     rv.set(animation.into());
 }
 
+#[derive(Default, crate::webidl::WebIdlDictionary)]
+#[webidl(prefix = "GetAnimationsOptions")]
+struct GetAnimationsOptions {
+    subtree: Option<bool>,
+}
+
 fn element_get_animations_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    use crate::webidl;
+    let options = match webidl::convert::<webidl::Dictionary<GetAnimationsOptions>>(
+        scope,
+        args.get(0),
+        webidl::Context::argument("getAnimations", 1),
+    ) {
+        Ok(options) => options.0,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    return_animations(
+        scope,
+        args.this(),
+        options.subtree.unwrap_or(false),
+        &mut rv,
+    );
+}
+
+fn root_get_animations_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    return_animations(scope, args.this(), true, &mut rv);
+}
+
+fn return_animations<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    subtree: bool,
+    rv: &mut v8::ReturnValue<'_, v8::Value>,
+) {
     let mut values = Vec::new();
-    if let Ok((runtime, handle)) = node_runtime_and_handle_from_object(scope, args.this()) {
-        let animations = crate::native_bridge::animation::sampling::animations_for_element(
-            unsafe { &*runtime },
-            handle,
-        );
-        promises::synchronize_cancellations(scope, unsafe { &*runtime });
+    if let Ok((runtime, handle)) = node_runtime_and_handle_from_object(scope, receiver) {
+        let runtime = unsafe { &*runtime };
+        // Changing the embedding frame's size can change the matching
+        // animation rules in the receiver's document synchronously.
+        if let Some(crate::native_bridge::OwnerDispatchScope::Child(frame)) =
+            runtime.owner_dispatch_scope_for_node(handle)
+            && !super::window_accessors::prepare_child_viewport_read(scope, runtime, frame)
+        {
+            return;
+        }
+        let animations =
+            crate::native_bridge::animation::sampling::get_animations(runtime, handle, subtree);
+        promises::synchronize_cancellations(scope, runtime);
         for instance in animations {
-            if let Some(object) = wrappers::wrapper(scope, args.this(), &instance) {
+            if let Some(object) = wrappers::wrapper(scope, receiver, &instance) {
                 values.push(object.into());
             }
         }

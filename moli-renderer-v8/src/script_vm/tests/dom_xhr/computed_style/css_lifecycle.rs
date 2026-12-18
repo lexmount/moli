@@ -3,6 +3,7 @@ use super::*;
 mod animation_lists;
 mod command_sequences;
 mod computed_keyframes;
+mod discovery;
 mod document_batch;
 mod effect_conversion;
 mod initial_observation;

@@ -573,6 +573,28 @@ fn realtime_cssom_child_color_observes_current_parent_viewport() {
 }
 
 #[test]
+fn realtime_child_animation_queries_observe_current_parent_viewport() {
+    for receiver in ["target", "target.ownerDocument"] {
+        let mut vm = realtime_vm(
+            "<!doctype html><iframe id=frame style='width:200px;height:40px;border:0'></iframe>",
+        );
+        vm.eval(r#"
+            const child = frame.contentDocument;
+            child.open();
+            child.write('<!doctype html><style>@keyframes tint{to{color:green}}@media(min-width:300px){div{animation:tint 1s both paused}}</style><div></div>');
+            child.close();
+            window.target = child.querySelector('div');
+        "#).unwrap();
+        let query = format!("{receiver}.getAnimations().length");
+        assert_eq!(vm.eval(&query).unwrap(), "0");
+        vm.eval("frame.style.width='400px'").unwrap();
+        assert_eq!(vm.eval(&query).unwrap(), "1", "{receiver}");
+        vm.eval("frame.style.width='200px'").unwrap();
+        assert_eq!(vm.eval(&query).unwrap(), "0", "{receiver}");
+    }
+}
+
+#[test]
 fn realtime_cssom_grid_tracks_share_current_geometry() {
     let mut vm = realtime_vm(
         "<!doctype html><div id=target style='display:grid;width:200px;grid-template-columns:1fr 1fr'><div>A</div><div>B</div></div>",

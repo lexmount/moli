@@ -292,6 +292,19 @@ impl AnimationService {
             entries.push(std::rc::Rc::downgrade(animation));
         }
     }
+    pub(super) fn effect_targets(&self, owner: WindowDocumentOwner) -> HashSet<DomHandle> {
+        let mut targets = self
+            .effects
+            .borrow()
+            .keys()
+            .copied()
+            .collect::<HashSet<_>>();
+        if let Some(css) = self.css(owner) {
+            targets.extend(css.elements.keys().copied());
+        }
+        targets
+    }
+
     pub(crate) fn effects_for_target(&self, target: DomHandle) -> Vec<Animation> {
         self.effects
             .borrow()
