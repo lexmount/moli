@@ -1918,8 +1918,6 @@ html/semantics/document-metadata/the-style-element/tentative/style-element-csp-n
 html/semantics/document-metadata/the-style-element/tentative/style-element-csp-script-src-allowed.html
 html/semantics/document-metadata/the-style-element/tentative/style-element-fixed.html
 html/semantics/embedded-content/the-embed-element/embed-change-src-2.html
-html/semantics/embedded-content/the-embed-element/embed-in-object-fallback-2.html
-html/semantics/embedded-content/the-embed-element/embed-in-object-fallback.html
 html/semantics/embedded-content/the-embed-element/embed-svg-navigation-resets-size.html
 html/semantics/embedded-content/the-iframe-element/iframe-allow.html
 html/semantics/embedded-content/the-iframe-element/iframe-allowfullscreen.html
@@ -1942,7 +1940,6 @@ html/semantics/embedded-content/the-img-element/sizes/parse-a-sizes-attribute-qu
 html/semantics/embedded-content/the-img-element/sizes/sizes-auto-dynamic-attributes.html
 html/semantics/embedded-content/the-img-element/svg-img-density-vs-zoom.html
 html/semantics/embedded-content/the-object-element/object-attributes.html
-html/semantics/embedded-content/the-object-element/object-in-object-fallback-2.html
 html/semantics/embedded-content/the-object-element/usemap-casing.html
 html/semantics/forms/form-submission-0/form-double-submit-requestsubmit.html
 html/semantics/forms/form-submission-target/rel-button-target.html
