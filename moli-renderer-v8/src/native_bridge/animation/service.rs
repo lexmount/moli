@@ -216,7 +216,12 @@ pub(super) fn advance_active_animations(
     }
     let batch = runtime.animation_service().advance(owner, now);
     if !batch.is_empty() {
-        runtime.invalidate_animation_layout();
+        // Script can retarget an effect independently of its CSS event owner.
+        runtime.invalidate_sampled_animations(
+            batch
+                .iter()
+                .map(|update| update.animation.borrow().target()),
+        );
     }
     let mut updates = AnimationUpdates::default();
     for update in batch {

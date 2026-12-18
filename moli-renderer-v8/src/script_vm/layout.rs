@@ -248,7 +248,13 @@ impl ScriptVm {
             return host.common.animation_clock.enter_script_time(sample);
         }
         if host.animation_service().has_ticking_effects() {
-            host.invalidate_animation_layout();
+            // A timer-driven capture needs a new visual token. Realtime
+            // already checks the animation sample in its screen revisions.
+            if host.layout_policy().is_realtime() {
+                host.invalidate_layout_projection();
+            } else {
+                host.invalidate_animation_layout();
+            }
         }
         host.common
             .animation_clock

@@ -487,6 +487,11 @@ impl PageScriptHost {
                         // Only the main Document without embedded placements
                         // can defer ownership transfer until publication.
                         debug_assert!(frame.is_none());
+                        // Resolving styles in this pass can start or reverse a
+                        // transition. The patch already reflects this sample.
+                        // Leave the original inputs intact for source validation.
+                        let mut input = input;
+                        input.revisions.animation_sample = self.animation_layout_sample();
                         update.fragments = Some((input, patch));
                         continue;
                     }
@@ -721,7 +726,8 @@ impl PageScriptHost {
                     .revisions
                     .is_some_and(|revisions| revisions.animation_sample.is_some());
             }
-            if let Some((_, patch)) = &update.fragments {
+            if let Some((input, patch)) = &update.fragments {
+                sampled_animation |= input.revisions.animation_sample.is_some();
                 let current = layout
                     .latest_layout
                     .get(context.document)
