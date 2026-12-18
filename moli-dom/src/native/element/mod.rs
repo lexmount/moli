@@ -27,7 +27,7 @@ use super::{DomStringValue, NativeDom};
 use crate::custom_elements::is_valid_custom_element_name;
 use crate::forms::{
     ButtonTypeState, InputType, InputValueSanitizationContext, is_valid_number_input_value,
-    sanitize_input_value_for_type_with_context,
+    sanitize_input_dom_string_for_type_with_context, sanitize_input_value_for_type_with_context,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -623,8 +623,23 @@ impl Element {
         }
         self.control_state()
             .input_value()
+            .map(DomStringValue::as_str_lossy)
             .unwrap_or_default()
             .to_owned()
+    }
+
+    pub fn input_value_dom_string(&self) -> DomStringValue {
+        if self.is_html_input()
+            && self.input_type().is_checkable()
+            && !self.input_value_dirty()
+            && self.attribute("value").is_none()
+        {
+            return "on".into();
+        }
+        self.control_state()
+            .input_value()
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn input_value_dirty(&self) -> bool {
@@ -716,17 +731,21 @@ impl Element {
         self.is_html_element("link") && self.control_state().link_created_by_parser()
     }
 
+    fn input_sanitization_context(&self) -> InputValueSanitizationContext<'_> {
+        InputValueSanitizationContext {
+            multiple: self.has_attribute("multiple"),
+            min: self.attribute("min"),
+            max: self.attribute("max"),
+            step: self.attribute("step"),
+            value_attribute: self.attribute("value"),
+        }
+    }
+
     fn sanitized_input_value(&self, value: &str) -> String {
         sanitize_input_value_for_type_with_context(
             self.input_type(),
             value,
-            InputValueSanitizationContext {
-                multiple: self.has_attribute("multiple"),
-                min: self.attribute("min"),
-                max: self.attribute("max"),
-                step: self.attribute("step"),
-                value_attribute: self.attribute("value"),
-            },
+            self.input_sanitization_context(),
         )
     }
 
@@ -740,7 +759,8 @@ impl Element {
             .set_input_value_with_dirty(&value, false)
     }
 
-    pub fn set_input_value(&mut self, value: &str) -> bool {
+    pub fn set_input_value(&mut self, value: impl Into<DomStringValue>) -> bool {
+        let value = value.into();
         if !self.is_html_input() && !self.is_html_textarea() {
             return false;
         }
@@ -751,11 +771,15 @@ impl Element {
             return self.set_selected_files(Vec::new());
         }
         let value = if self.is_html_input() {
-            self.sanitized_input_value(value)
+            sanitize_input_dom_string_for_type_with_context(
+                self.input_type(),
+                &value,
+                self.input_sanitization_context(),
+            )
         } else {
-            value.to_owned()
+            value
         };
-        self.control_state_mut().set_input_value(&value)
+        self.control_state_mut().set_input_value(value)
     }
 
     pub fn set_input_value_with_dirty(&mut self, value: &str, dirty: bool) -> bool {

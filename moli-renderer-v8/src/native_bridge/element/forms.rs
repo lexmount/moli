@@ -50,6 +50,30 @@ pub(in crate::native_bridge::element) use submission::dispatch_form_reset_event;
 mod text_control;
 mod validation;
 
+pub(in crate::native_bridge::element) fn form_dom_string_property_utf16_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+    owner: &'static str,
+    property: &'static str,
+    treat_null_as_empty_string: bool,
+) -> Option<crate::dom::native::DomStringValue> {
+    let options = webidl::StringOptions {
+        treat_null_as_empty_string,
+    };
+    match webidl::convert_with_options::<webidl::DomString16>(
+        scope,
+        value,
+        webidl::Context::member(owner, property),
+        &options,
+    ) {
+        Ok(value) => Some(crate::dom::native::DomStringValue::from_utf16(&value.0)),
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            None
+        }
+    }
+}
+
 pub(in crate::native_bridge::element) fn form_dom_string_property_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
