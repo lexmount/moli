@@ -78,7 +78,7 @@ pub(super) struct StyleDocumentGenerationSnapshot {
     pub(super) target_context_epoch: u64,
 }
 
-const MAX_PENDING_SCREEN_RESTYLES: usize = 1_024;
+const MAX_PENDING_RESTYLES: usize = 1_024;
 
 #[derive(Default)]
 pub(super) enum ScreenStyleInvalidation {
@@ -119,6 +119,10 @@ pub(super) struct StyleDocumentState {
     screen_style_context_generation: Cell<u64>,
     screen_style_coverage: RefCell<Option<ScreenStyleCoverage>>,
     pub(super) screen_style_invalidation: RefCell<ScreenStyleInvalidation>,
+    // A style read or a screen publication may precede the animation phase.
+    // Keep its work independent, including in Documents without screen layout.
+    // None means no previous reconciliation, or its coverage is no longer valid.
+    animation_restyles: RefCell<Option<IndexMap<DomHandle, StyleInvalidationScope>>>,
     // The damage itself belongs to Stylo ElementData. Keep the touched nodes
     // through a full-layout fallback so a successful publication can clear them.
     pub(super) screen_damage_nodes: RefCell<IndexSet<DomHandle>>,
@@ -151,6 +155,7 @@ impl StyleDocumentState {
             screen_style_context_generation: Cell::new(0),
             screen_style_coverage: RefCell::default(),
             screen_style_invalidation: RefCell::default(),
+            animation_restyles: RefCell::default(),
             screen_damage_nodes: RefCell::default(),
             style_paths: StylePathCache::default(),
             #[cfg(debug_assertions)]
@@ -238,6 +243,49 @@ impl StyleDocumentState {
         }
     }
 
+    pub(super) fn note_animation_restyle(&self, handle: DomHandle, scope: StyleInvalidationScope) {
+        let mut pending = self.animation_restyles.borrow_mut();
+        if let Some(targets) = pending.as_mut() {
+            let target = targets.entry(handle).or_insert(scope);
+            *target = (*target).max(scope);
+            if targets.len() > MAX_PENDING_RESTYLES {
+                *pending = None;
+            }
+        }
+    }
+
+    pub(super) fn include_animation_descendants(
+        &self,
+        handle: DomHandle,
+        affected: impl FnOnce() -> bool,
+    ) {
+        if let Some(targets) = self.animation_restyles.borrow_mut().as_mut()
+            && let Some(scope) = targets.get_mut(&handle)
+            && *scope == StyleInvalidationScope::Element
+            && affected()
+        {
+            *scope = StyleInvalidationScope::Subtree;
+        }
+    }
+
+    pub(super) fn animation_restyle_elements(&self) -> Vec<DomHandle> {
+        self.animation_restyles
+            .borrow()
+            .iter()
+            .flat_map(|targets| {
+                targets.iter().filter_map(|(&handle, &scope)| {
+                    (scope == StyleInvalidationScope::Element).then_some(handle)
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn take_animation_restyles(
+        &self,
+    ) -> Option<IndexMap<DomHandle, StyleInvalidationScope>> {
+        self.animation_restyles.replace(Some(IndexMap::new()))
+    }
+
     pub(super) fn record_style_targets(
         &self,
         host: &DomHost,
@@ -266,6 +314,7 @@ impl StyleDocumentState {
             if scope == StyleInvalidationScope::Subtree {
                 self.style_paths.invalidate_subtree(handle);
             }
+            self.note_animation_restyle(handle, scope);
             // The canonical layout also needs restyles discovered while
             // draining native mutations or serving CSSOM reads.
             if host.is_connected(handle)
@@ -279,7 +328,7 @@ impl StyleDocumentState {
             {
                 let target = targets.entry(handle).or_insert(scope);
                 *target = (*target).max(scope);
-                if targets.len() > MAX_PENDING_SCREEN_RESTYLES {
+                if targets.len() > MAX_PENDING_RESTYLES {
                     *screen = ScreenStyleInvalidation::Full;
                 }
             }
@@ -310,7 +359,7 @@ impl StyleDocumentState {
             *change = Self::pending_screen_style_invalidation(self.style_paths.generation());
         }
         let mut nodes = self.screen_damage_nodes.borrow_mut();
-        if nodes.len() == MAX_PENDING_SCREEN_RESTYLES && !nodes.contains(&handle) {
+        if nodes.len() == MAX_PENDING_RESTYLES && !nodes.contains(&handle) {
             *change = ScreenStyleInvalidation::Full;
             return ServoRestyleDamage::empty();
         }
@@ -383,6 +432,7 @@ impl StyleDocumentState {
     }
 
     pub(super) fn invalidate_screen_style_comparisons(&self) {
+        self.animation_restyles.replace(None);
         // A temporary observation can replace canonical styles while the
         // frozen geometry remains valid. Expire comparison evidence, and
         // require a rebuild when there is work waiting to use it.

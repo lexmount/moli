@@ -12,7 +12,7 @@ use crate::{
     document_runtime::DomHandle,
     dom_presentation::suppresses_noscript_box,
     native_bridge::{
-        PageScriptHost, animation::css::element_tree_has_inline_css_lifecycle,
+        PageScriptHost, animation::css::document_has_inline_css_lifecycle,
         element::StyleObservation,
     },
     style_engine::{
@@ -74,7 +74,7 @@ pub(super) fn with_layout_style_observation<R>(
     let runtime = observation.runtime();
     if runtime.animation_service().has_effects()
         || runtime.document_has_css_lifecycle_style_sources(document)
-        || element_tree_has_inline_css_lifecycle(runtime, document)
+        || document_has_inline_css_lifecycle(runtime, document)
     {
         // Animation sampling can resolve keyframes and re-cascade inherited
         // values. Those operations need to bind the Stylo adapter themselves.

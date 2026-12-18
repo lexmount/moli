@@ -2735,23 +2735,8 @@ impl PageScriptHost {
                 None,
             );
         }
-        if effects.iter().any(|effect| match effect {
-            StyleMutationEffect::Attribute { element, name, .. }
-                if name.eq_ignore_ascii_case("style") =>
-            {
-                crate::native_bridge::animation::css::element_has_inline_css_lifecycle(
-                    self, *element,
-                )
-            }
-            StyleMutationEffect::ConnectedSubtrees { roots } => roots.iter().any(|root| {
-                crate::native_bridge::animation::css::element_tree_has_inline_css_lifecycle(
-                    self, *root,
-                )
-            }),
-            _ => false,
-        }) {
-            self.queue_animation_transition_scan();
-        } else if !effects.is_empty() {
+        if !effects.is_empty() {
+            crate::native_bridge::animation::css::note_style_mutations(self, effects);
             self.queue_animation_transition_scan_for_style_invalidation();
         }
     }
@@ -2765,11 +2750,8 @@ impl PageScriptHost {
         let dom_host = self.dom_host() as *const _;
         self.style_engine
             .invalidate_inline_style_subtree(unsafe { &*dom_host }, root);
-        if crate::native_bridge::animation::css::element_has_inline_css_lifecycle(self, root) {
-            self.queue_animation_transition_scan();
-        } else {
-            self.queue_animation_transition_scan_for_style_invalidation();
-        }
+        crate::native_bridge::animation::css::note_inline_style_change(self, root);
+        self.queue_animation_transition_scan_for_style_invalidation();
     }
 
     pub(crate) fn note_style_subtree_context_change(&mut self, root: DomHandle) {

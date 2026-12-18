@@ -10,7 +10,7 @@ use crate::{
     },
 };
 use moli_animation::{AdvanceMode, AnimationPhase, FillMode};
-use std::time::Instant;
+use std::{collections::HashSet, time::Instant};
 
 pub(crate) fn queue_animation_start_for_listener_target(
     scope: &mut v8::PinScope<'_, '_>,
@@ -43,6 +43,7 @@ pub(crate) fn document_may_have_css_lifecycle(
         .css(owner)
         .is_some_and(|state| !state.elements.is_empty())
         || runtime.document_has_css_lifecycle_style_sources(document)
+        || document_has_inline_css_lifecycle(runtime, document)
 }
 
 pub(crate) fn element_has_inline_css_lifecycle(
@@ -67,13 +68,83 @@ pub(crate) fn element_has_inline_css_lifecycle(
     css_lifecycle_source_may_apply(attribute.value())
 }
 
-pub(crate) fn element_tree_has_inline_css_lifecycle(
+pub(crate) fn document_has_inline_css_lifecycle(
     runtime: &PageScriptHost,
-    root: DomHandle,
+    document: DomHandle,
 ) -> bool {
-    document_elements_in_tree_order(runtime, root)
-        .into_iter()
-        .any(|handle| element_has_inline_css_lifecycle(runtime, handle))
+    let owner = service::animation_owner_for_node(runtime, document);
+    if let Some(css) = owner.and_then(|owner| runtime.animation_service().css(owner))
+        && let Some(sources) = &css.inline_sources
+    {
+        return !sources.is_empty();
+    }
+    let mut sources = runtime
+        .dom_host()
+        .shadow_including_subtree(document)
+        .filter(|&handle| element_has_inline_css_lifecycle(runtime, handle));
+    let Some(owner) = owner else {
+        return sources.next().is_some();
+    };
+    let sources = sources.collect::<HashSet<_>>();
+    let present = !sources.is_empty();
+    runtime.animation_service().css_mut(owner).inline_sources = Some(sources);
+    present
+}
+
+pub(crate) fn note_inline_style_change(runtime: &PageScriptHost, handle: DomHandle) {
+    if !runtime.dom_host().is_connected(handle) {
+        return;
+    }
+    if let Some(owner) = service::animation_owner_for_node(runtime, handle)
+        && let Some(sources) = &mut runtime.animation_service().css_mut(owner).inline_sources
+    {
+        if element_has_inline_css_lifecycle(runtime, handle) {
+            sources.insert(handle);
+        } else {
+            sources.remove(&handle);
+        }
+    }
+}
+
+pub(crate) fn note_style_mutations(
+    runtime: &PageScriptHost,
+    effects: &[crate::style_engine::StyleMutationEffect],
+) {
+    use crate::style_engine::StyleMutationEffect;
+    let host = runtime.dom_host();
+    for effect in effects {
+        if let StyleMutationEffect::DisconnectedSubtrees { roots } = effect {
+            for &root in roots.iter() {
+                runtime
+                    .animation_service()
+                    .note_disconnected_subtree(host.shadow_including_subtree(root));
+            }
+        }
+    }
+    for effect in effects {
+        match effect {
+            StyleMutationEffect::Attribute { element, name, .. }
+                if name.eq_ignore_ascii_case("style") =>
+            {
+                note_inline_style_change(runtime, *element);
+            }
+            StyleMutationEffect::ConnectedSubtrees { roots } => {
+                for &root in roots.iter() {
+                    if let Some(owner) = service::animation_owner_for_node(runtime, root)
+                        && let Some(sources) =
+                            &mut runtime.animation_service().css_mut(owner).inline_sources
+                    {
+                        sources.extend(
+                            host.shadow_including_subtree(root).filter(|&handle| {
+                                element_has_inline_css_lifecycle(runtime, handle)
+                            }),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Ordinary style updates reconcile declarations into the same instances that
@@ -200,13 +271,6 @@ pub(crate) fn synchronize_css_animation_style(runtime: &PageScriptHost, animatio
     }
 }
 
-/// Run one coalesced CSS animation/transition rescan for the Document.
-///
-/// Animations that newly apply dispatch `animationstart`; animations whose
-/// declared active duration has elapsed dispatch `animationend`; animations
-/// removed before completion dispatch `animationcancel`. Transitions compare
-/// each transitioned property against the previous scan and dispatch
-/// `transitionrun`/`transitionstart`/`transitionend`/`transitioncancel`.
 /// Reconcile the Document's CSS effects before delivering any events to script.
 pub(super) fn reconcile_document(
     runtime: &PageScriptHost,
@@ -214,13 +278,21 @@ pub(super) fn reconcile_document(
     owner: WindowDocumentOwner,
     now: Instant,
 ) -> AnimationUpdates {
-    let handles = document_elements_in_tree_order(runtime, document);
-    let connected = handles.iter().copied().collect();
+    let mut observation = StyleObservation::new(runtime);
+    let handles = reconciliation_targets(runtime, document, &mut observation);
+    #[cfg(test)]
+    runtime
+        .animation_service()
+        .reconciled_elements
+        .update(|visits| visits + handles.len());
+    let host = runtime.dom_host();
     let (changed_at, removed) = {
         let mut css = runtime.animation_service().css_mut(owner);
         (
             css.begin_reconciliation(now),
-            css.take_disconnected(&connected),
+            css.take_disconnected(|handle| {
+                host.is_connected(handle) && host.owner_document_handle(handle) == Some(document)
+            }),
         )
     };
     let mut updates = AnimationUpdates::default();
@@ -234,11 +306,7 @@ pub(super) fn reconcile_document(
             updates.append(events::cancel_css_animation(&animation, handle, now));
         }
     }
-    let mut observation = StyleObservation::new(runtime);
     for handle in handles.iter().copied() {
-        if runtime.dom_host().owner_document_handle(handle) != Some(document) {
-            continue;
-        }
         let style = observation.read_for_animation_reconciliation(handle);
         updates.append(reconcile_css_element(
             runtime, &style, owner, now, changed_at,
@@ -254,33 +322,67 @@ pub(super) fn reconcile_document(
     updates
 }
 
-fn document_elements_in_tree_order(
+/// Ancestors must reconcile before descendants. Process disjoint roots in
+/// shadow-including order, skipping any subtree covered by an earlier root.
+fn reconciliation_targets(
     runtime: &PageScriptHost,
-    document_handle: DomHandle,
+    document: DomHandle,
+    observation: &mut StyleObservation<'_>,
 ) -> Vec<DomHandle> {
-    let mut out = Vec::new();
-    let mut stack = vec![document_handle];
-    while let Some(handle) = stack.pop() {
-        let Some(node) = runtime.dom_host().node(handle) else {
+    use crate::style_engine::StyleInvalidationScope;
+    let host = runtime.dom_host();
+    let elements = |root| {
+        host.shadow_including_subtree(root)
+            .filter(|&h| host.element(h).is_some())
+    };
+    let Some(restyles) =
+        observation.with_resolution_pass(document, |pass| pass.take_animation_restyles())
+    else {
+        return elements(document).collect();
+    };
+    let mut roots = restyles
+        .into_iter()
+        .filter(|(root, _)| {
+            host.is_connected(*root) && host.owner_document_handle(*root) == Some(document)
+        })
+        .map(|(mut root, scope)| {
+            // The light children of a slot's host inherit through the
+            // shadow branch, outside its DOM subtree. Include both sides
+            // of that boundary, including slots forwarded to another host.
+            if scope == StyleInvalidationScope::Subtree {
+                while let Some(shadow) = host.containing_shadow_root(root)
+                    && host
+                        .shadow_including_subtree(root)
+                        .any(|h| host.is_html_element_named(h, "slot"))
+                    && let Some(parent) = host.shadow_root_host(shadow)
+                {
+                    root = parent;
+                }
+            }
+            (root, scope)
+        })
+        .collect::<Vec<_>>();
+    roots.sort_unstable_by(|(a, scope_a), (b, scope_b)| {
+        host.compare_handles_in_shadow_including_tree_order(*a, *b)
+            .then_with(|| scope_b.cmp(scope_a))
+    });
+    let mut targets = Vec::new();
+    let mut covered = None;
+    for (root, scope) in roots {
+        if covered.is_some_and(|ancestor| {
+            host.dom()
+                .is_host_including_inclusive_ancestor(ancestor, root)
+        }) {
             continue;
-        };
-        if node.as_element().is_some() {
-            out.push(handle);
         }
-        let mut children = runtime.dom_host().child_handles(handle).collect::<Vec<_>>();
-        if node.as_element().is_some()
-            && let Some(shadow_root) = runtime.dom_host().shadow_root_handle(handle)
-        {
-            let mut shadow_children = runtime
-                .dom_host()
-                .child_handles(shadow_root)
-                .collect::<Vec<_>>();
-            shadow_children.append(&mut children);
-            children = shadow_children;
+        if scope == StyleInvalidationScope::Subtree {
+            targets.extend(elements(root));
+            covered = Some(root);
+        } else if host.element(root).is_some() {
+            targets.push(root);
         }
-        stack.extend(children.into_iter().rev());
     }
-    out
+    targets
 }
 
 /// Establish the complete native association before timing can produce events.
@@ -339,6 +441,13 @@ fn reconcile_css_element(
         owner,
         sampling::animation_origin_samples(&samples),
     ));
+    if let std::collections::hash_map::Entry::Occupied(entry) =
+        state.css_mut(owner).elements.entry(handle)
+        && entry.get().effects().next().is_none()
+        && entry.get().completed_transitions.is_empty()
+    {
+        entry.remove();
+    }
     if let Some(before) = before {
         state
             .css_mut(owner)
