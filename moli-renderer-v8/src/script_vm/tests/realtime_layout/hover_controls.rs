@@ -3,7 +3,7 @@ use crate::runtime::RendererScreencastPaintSession;
 use moli_layout::{LayoutFlushReason, LayoutPassRequest, PaintCaptureRequest, PaintSnapshot};
 
 fn paint(
-    vm: &mut StandaloneScriptVmHarness,
+    vm: &mut crate::script_vm::ScriptVm,
     session: &RendererScreencastPaintSession,
 ) -> PaintSnapshot {
     let host = vm.context_host_weak_for_test().upgrade().unwrap();
@@ -19,7 +19,7 @@ fn paint(
     .unwrap()
 }
 
-fn check_fresh_paint(vm: &StandaloneScriptVmHarness, snapshot: &PaintSnapshot, edit: &str) {
+fn check_fresh_paint(vm: &crate::script_vm::ScriptVm, snapshot: &PaintSnapshot, edit: &str) {
     let host = vm.context_host_weak_for_test().upgrade().unwrap();
     let host = host.borrow();
     let document = host.document_handle();
@@ -944,4 +944,90 @@ async fn realtime_hover_controls_replace_a_paragraph_without_renumbering_its_nei
             let snapshot = paint(&mut vm, &session);
             check_fresh_paint(&vm, &snapshot, "retry after rejected paragraph");
     }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_retain_paint_across_transition_samples() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let loader =
+                crate::network::ResourceRequestClient::new(&moli_fetch::FetchConfig::default())
+                    .unwrap();
+            let mut vm = new_parsed_page_task_executor_test_vm(
+                "https://transition.test/",
+                r#"<!doctype html><style>
+                    body { margin:0 }
+                    ul { display:flex; list-style:none; margin:0; padding:0 }
+                    #mark { display:inline-flex; width:124px; height:30px; background:#ddd;
+                            color:black; transition:color 1s, background-color 1s }
+                    #mark.hot { background:#777; color:white }
+                    #hint { position:absolute; left:8px; top:44px; width:144px; height:24px;
+                            padding:0; border:0; margin:0; z-index:5 }
+                    #hint::before { content:"!" }
+                </style>
+                <ul><li><a id=mark><span id=label>Notifications</span></a><span
+                    id=hint popover=manual>Helpful text</span></li></ul>
+                <main>Unrelated content</main>"#,
+                &loader,
+            );
+            vm.set_layout_policy(LayoutPolicy::Realtime);
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            paint(&mut vm, &session);
+            vm.eval(
+                r#"globalThis.heights = [];
+                   function step() {
+                     const open = heights.length % 2 === 0;
+                     mark.classList.toggle('hot', open);
+                     open ? hint.showPopover() : hint.hidePopover();
+                     heights.push(hint.getBoundingClientRect().height);
+                     if (heights.length < 7) requestAnimationFrame(step);
+                   }
+                   requestAnimationFrame(step)"#,
+            )
+            .unwrap();
+            let common = host.borrow().common.clone();
+            let start = std::time::Instant::now();
+            let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+            for frame in 0..7 {
+                // Both paints must see this frame's time. Advance the clock
+                // between frames so an earlier sample cannot satisfy the read.
+                let time = start + std::time::Duration::from_millis(frame * 50);
+                let _sample = common.animation_clock.enter_script_time(time);
+                let prior = host.borrow().fragment_updates_for_test();
+                let before = solves();
+                assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+                let _capture = vm.enter_screencast_sample(None);
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(
+                    vm.eval("heights.at(-1)").unwrap(),
+                    if frame % 2 == 0 { "24" } else { "0" },
+                );
+                assert_eq!(host.borrow().fragment_updates_for_test(), prior + 1);
+                assert_eq!(solves(), before + 1, "extra solve in frame {frame}");
+                check_fresh_paint(&vm, &snapshot, "transition and popover");
+            }
+            // A tick with no DOM changes still updates the button and its
+            // inherited text color. It need not reconstruct the page.
+            {
+                let time = start + std::time::Duration::from_millis(350);
+                let _sample = common.animation_clock.enter_script_time(time);
+                let prior = host.borrow().fragment_updates_for_test();
+                assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(host.borrow().fragment_updates_for_test(), prior + 1);
+                check_fresh_paint(&vm, &snapshot, "transition alone");
+            }
+            let _sample = common
+                .animation_clock
+                .enter_script_time(start + std::time::Duration::from_secs(2));
+            assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "finished transition");
+            assert_eq!(
+                vm.eval("getComputedStyle(label).color").unwrap(),
+                "rgb(255, 255, 255)"
+            );
+        })
+        .await;
 }

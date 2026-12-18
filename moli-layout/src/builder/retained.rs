@@ -587,10 +587,9 @@ fn float_is_isolated<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
         && !std::iter::successors(Some(root), |&id| world.boxes[id].parent).any(|id| id == owner)
 }
 
-/// An out-of-flow child can appear or disappear without giving us a
-/// previous box to use as a relayout boundary. Refresh the formatting
-/// context that owns its placeholder. The viewport still runs normal
-/// sizing and positioning, including the child's containing block.
+/// Refresh a single inline formatting context, including animated children
+/// and out-of-flow placeholders. Normal viewport sizing and positioning
+/// still run and validate the resulting geometry before local publication.
 pub(crate) fn inline_update_scope<S, R>(
     source: &S,
     styles: &mut R,
@@ -632,12 +631,9 @@ where
     for &change in changes {
         let node = match change {
             LayoutSourceChange::Scroll(node) if node == source.root() => continue,
-            LayoutSourceChange::ElementStyle(node) => node,
-            LayoutSourceChange::Node(node) | LayoutSourceChange::Subtree(node)
-                if node == target =>
-            {
-                node
-            }
+            LayoutSourceChange::ElementStyle(node)
+            | LayoutSourceChange::Node(node)
+            | LayoutSourceChange::Subtree(node) => node,
             _ => return None,
         };
         if source.flat_parent(node) != Some(owner)
@@ -649,33 +645,17 @@ where
             return None;
         }
     }
-    // A hidden element has no previous box. Check the incoming position
-    // in that case, and the published position when it disappears.
-    let positioned = match world.source_box(target) {
-        Some(id) => world.boxes[id].style.is_absolute_positioned(),
-        None => {
-            source.element_semantics(target)?;
-            styles
-                .element_styles(target)
-                .ok()??
-                .into_parts()
-                .0
-                .is_absolute_positioned()
-        }
-    };
-    if !positioned
-        || members.iter().any(|&id| {
-            let b = &world.boxes[id];
-            (b.owner == Some(owner) && b.pseudo.is_some())
-                || (id != root
-                    && (validate_scope_member(b).is_err()
-                        || b.layout_parent
-                            .is_some_and(|parent| !members.contains(&parent))))
-        })
-        || !world
-            .numeric_tree
-            .as_ref()?
-            .allows_inline_edit(|id| float_is_isolated(world, &world.boxes[id], root))
+    if members.iter().any(|&id| {
+        let b = &world.boxes[id];
+        (b.owner == Some(owner) && b.pseudo.is_some())
+            || (id != root
+                && (validate_scope_member(b).is_err()
+                    || b.layout_parent
+                        .is_some_and(|parent| !members.contains(&parent))))
+    }) || !world
+        .numeric_tree
+        .as_ref()?
+        .allows_inline_edit(|id| float_is_isolated(world, &world.boxes[id], root))
     {
         return None;
     }

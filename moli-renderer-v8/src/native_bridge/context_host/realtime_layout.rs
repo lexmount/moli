@@ -600,6 +600,34 @@ impl PageScriptHost {
         }
     }
 
+    /// Advancing a known effect invalidates its sampled style, including
+    /// inherited values. Record the target even on the final tick, when it
+    /// may already be absent from the active animation set. Keep the last
+    /// screen available only as input to the next validated layout.
+    pub(in crate::native_bridge) fn invalidate_sampled_animations(
+        &self,
+        targets: impl Iterator<Item = Option<DomHandle>>,
+    ) {
+        let Some(state) = self.realtime_layout_state.as_ref() else {
+            return self.invalidate_animation_layout();
+        };
+        let document = self.document_handle();
+        let host = self.dom_host();
+        if !self.child_browsing_contexts.is_empty() {
+            return self.invalidate_animation_layout();
+        }
+        for target in targets {
+            let Some(target) = target.filter(|&node| {
+                host.is_connected(node) && host.owner_document_handle(node) == Some(document)
+            }) else {
+                return self.invalidate_animation_layout();
+            };
+            host.note_tracked_inline_style_target(target);
+        }
+        state.invalidate();
+        self.invalidate_layout_projection();
+    }
+
     /// Called at native source commits, before any callback can observe them.
     /// Legacy modes do not allocate state, advance revisions, or enqueue work.
     pub(crate) fn note_realtime_layout_input_change(&self) {

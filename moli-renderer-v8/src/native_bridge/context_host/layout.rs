@@ -254,7 +254,7 @@ impl PageScriptHost {
         }
     }
 
-    pub(super) fn invalidate_layout_projection(&self) {
+    pub(crate) fn invalidate_layout_projection(&self) {
         self.clear_layout_rect_cache();
         self.document_layout_state
             .borrow_mut()
