@@ -242,13 +242,9 @@ async fn animation_internal_callback_state_ignores_public_spoofing() {
             if vm.eval("__animationCallbackEvents.length").unwrap() == "1" {
                 break;
             }
-            if !vm
-                .run_one_oldest_ready_page_task_executor_turn(&loader)
+            wait_for_one_selected_page_task_executor_test_turn(&mut vm, &loader)
                 .await
-                .unwrap()
-            {
-                assert!(vm.wait_for_task_executor_work_arrival().await);
-            }
+                .unwrap();
         }
     })
     .await
