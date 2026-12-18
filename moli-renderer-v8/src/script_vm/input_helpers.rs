@@ -134,10 +134,8 @@ pub(crate) struct PreparedScriptRunInput {
 }
 
 pub(crate) enum PreparedScriptRunBody {
-    LoadedSource {
-        source: String,
-        source_bytes: Option<Vec<u8>>,
-    },
+    PreparedSource,
+    FetchedSource(Box<crate::planning::PreparedScript>),
     ExternalModuleGraph,
 }
 

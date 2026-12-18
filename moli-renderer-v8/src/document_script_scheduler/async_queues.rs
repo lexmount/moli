@@ -3,10 +3,7 @@ use crate::dom::NodeId;
 
 use crate::{
     frame_owner_model::MainDocumentScriptLoadDelayLease,
-    planning::{
-        PreparedScript, PreparedScriptSourceLoadOutcome, SharedScriptSourceLoad,
-        prepared_script_with_loaded_source,
-    },
+    planning::{PreparedScript, PreparedScriptSourceLoadOutcome, SharedScriptSourceLoad},
     types::{ScriptKind, ScriptMode, ScriptSourceKind},
 };
 
@@ -32,7 +29,7 @@ pub(super) struct AsyncFallbackEntry {
     pub(super) awaiting_completion: bool,
     pub(super) source_load: Option<SharedScriptSourceLoad>,
     pub(super) source_network_result: Option<crate::types::SharedNavigationResponseResult>,
-    pub(super) load_failure: Option<PreparedScriptSourceLoadOutcome>,
+    pub(super) load_failure: Option<String>,
 }
 
 /// Parse-time async queue: owns classic external async scripts that can become
@@ -354,15 +351,8 @@ impl AsyncFallbackQueue {
             load_delay_binding,
             awaiting_completion: false,
             source_load: None,
-            source_network_result: None,
-            load_failure: Some(PreparedScriptSourceLoadOutcome {
-                response_provenance: crate::planning::ClassicScriptResponseProvenance::Network,
-                fetch_timing: None,
-                source_result: Err(error),
-                source_bytes: None,
-                network_result,
-                muted_errors: false,
-            }),
+            source_network_result: network_result,
+            load_failure: Some(error),
         });
     }
 
@@ -397,31 +387,9 @@ impl AsyncFallbackQueue {
             .iter_mut()
             .find(|entry| entry.awaiting_completion && entry.script.node_id == completion.node_id)
         {
-            entry.script.source_fetch_timing = completion.outcome.fetch_timing.clone();
-            match completion.outcome.source_result {
-                Ok(source) => {
-                    entry.script = prepared_script_with_loaded_source(
-                        entry.script.clone(),
-                        source,
-                        completion.outcome.source_bytes,
-                        completion.outcome.muted_errors,
-                        completion.outcome.fetch_timing,
-                    );
-                    entry.load_failure = None;
-                    entry.source_network_result = completion.outcome.network_result;
-                }
-                Err(error) => {
-                    entry.load_failure = Some(PreparedScriptSourceLoadOutcome {
-                        response_provenance:
-                            crate::planning::ClassicScriptResponseProvenance::Network,
-                        fetch_timing: None,
-                        source_result: Err(error),
-                        source_bytes: completion.outcome.source_bytes,
-                        network_result: completion.outcome.network_result,
-                        muted_errors: false,
-                    });
-                }
-            }
+            let (result, network_result) = completion.outcome.apply_to(&mut entry.script);
+            entry.source_network_result = network_result;
+            entry.load_failure = result.err();
             entry.awaiting_completion = false;
             entry.source_load = None;
         }
@@ -440,13 +408,11 @@ impl AsyncFallbackQueue {
                         entry.load_delay_binding,
                     );
                 }
-                if let Some(outcome) = entry.load_failure
-                    && let Err(error) = outcome.source_result
-                {
+                if let Some(error) = entry.load_failure {
                     return PostParseDocumentScriptTask::async_script_load_failure(
                         entry.script,
                         error,
-                        outcome.network_result,
+                        entry.source_network_result,
                         entry.load_delay_binding,
                     );
                 }
@@ -510,26 +476,11 @@ fn parse_time_task_from_load_outcome(
     outcome: PreparedScriptSourceLoadOutcome,
     load_delay_binding: Option<MainDocumentScriptLoadDelayLease>,
 ) -> ParseTimeDocumentScriptTask {
-    let PreparedScriptSourceLoadOutcome {
-        response_provenance: _,
-        source_result,
-        source_bytes,
-        network_result,
-        muted_errors,
-        fetch_timing,
-        ..
-    } = outcome;
     let mut script = script;
-    script.source_fetch_timing = fetch_timing.clone();
-    match source_result {
-        Ok(source) => ParseTimeDocumentScriptTask::classic_async_script(
-            prepared_script_with_loaded_source(
-                script,
-                source,
-                source_bytes,
-                muted_errors,
-                fetch_timing,
-            ),
+    let (result, network_result) = outcome.apply_to(&mut script);
+    match result {
+        Ok(()) => ParseTimeDocumentScriptTask::classic_async_script(
+            script,
             network_result,
             load_delay_binding,
         ),
@@ -547,29 +498,12 @@ fn async_phase_page_task_from_load_outcome(
     outcome: PreparedScriptSourceLoadOutcome,
     load_delay_binding: Option<MainDocumentScriptLoadDelayLease>,
 ) -> PostParseDocumentScriptTask {
-    let PreparedScriptSourceLoadOutcome {
-        response_provenance: _,
-        source_result,
-        source_bytes,
-        network_result,
-        muted_errors,
-        fetch_timing,
-        ..
-    } = outcome;
     let mut script = script;
-    script.source_fetch_timing = fetch_timing.clone();
-    match source_result {
-        Ok(source) => PostParseDocumentScriptTask::async_script(
-            prepared_script_with_loaded_source(
-                script,
-                source,
-                source_bytes,
-                muted_errors,
-                fetch_timing,
-            ),
-            network_result,
-            load_delay_binding,
-        ),
+    let (result, network_result) = outcome.apply_to(&mut script);
+    match result {
+        Ok(()) => {
+            PostParseDocumentScriptTask::async_script(script, network_result, load_delay_binding)
+        }
         Err(error) => PostParseDocumentScriptTask::async_script_load_failure(
             script,
             error,
@@ -580,48 +514,25 @@ fn async_phase_page_task_from_load_outcome(
 }
 
 fn fallback_entry_from_parse_time_entry(mut entry: ParseTimeAsyncEntry) -> AsyncFallbackEntry {
-    if let Some(outcome) = entry.completion.as_ref() {
-        entry.original.source_fetch_timing = outcome.fetch_timing.clone();
-    }
-    match entry.completion {
-        Some(PreparedScriptSourceLoadOutcome {
-            response_provenance: _,
-            source_result: Ok(source),
-            source_bytes,
-            network_result,
-            muted_errors,
-            fetch_timing,
-            ..
-        }) => AsyncFallbackEntry {
-            script: prepared_script_with_loaded_source(
-                entry.original,
-                source,
-                source_bytes,
-                muted_errors,
-                fetch_timing,
-            ),
-            load_delay_binding: entry.load_delay_binding,
-            awaiting_completion: false,
-            source_load: None,
-            source_network_result: network_result,
-            load_failure: None,
+    let awaiting_completion = entry.completion.is_none();
+    let (load_failure, source_network_result) = match entry.completion {
+        Some(outcome) => {
+            let (result, network_result) = outcome.apply_to(&mut entry.original);
+            (result.err(), network_result)
+        }
+        None => (None, None),
+    };
+    AsyncFallbackEntry {
+        script: entry.original,
+        load_delay_binding: entry.load_delay_binding,
+        awaiting_completion,
+        source_load: if awaiting_completion {
+            entry.source_load
+        } else {
+            None
         },
-        Some(outcome) => AsyncFallbackEntry {
-            script: entry.original,
-            load_delay_binding: entry.load_delay_binding,
-            awaiting_completion: false,
-            source_load: None,
-            source_network_result: None,
-            load_failure: Some(outcome),
-        },
-        None => AsyncFallbackEntry {
-            script: entry.original,
-            load_delay_binding: entry.load_delay_binding,
-            awaiting_completion: true,
-            source_load: entry.source_load,
-            source_network_result: None,
-            load_failure: None,
-        },
+        source_network_result,
+        load_failure,
     }
 }
 

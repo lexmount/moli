@@ -13,7 +13,6 @@ use crate::{
     planning::{
         PreparedScript, PreparedScriptSourceLoadOutcome, ScriptSource,
         load_service_worker_aware_external_script_source_outcome,
-        prepared_script_with_loaded_source,
     },
     types::{ScriptKind, ScriptSourceKind},
 };
@@ -526,14 +525,9 @@ impl FragmentStream {
                             .to_owned(),
                     );
                 }
-                let source = outcome.source_result?;
-                Ok(prepared_script_with_loaded_source(
-                    script,
-                    source,
-                    outcome.source_bytes,
-                    outcome.muted_errors,
-                    outcome.fetch_timing,
-                ))
+                let mut script = script;
+                outcome.apply_to(&mut script).0?;
+                Ok(script)
             });
             let event = match loaded {
                 Ok(script) => {

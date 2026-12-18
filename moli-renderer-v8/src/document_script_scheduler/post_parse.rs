@@ -2,9 +2,7 @@ use std::collections::HashSet;
 
 use crate::{
     frame_owner_model::DocumentLoadDelayTokenId,
-    planning::{
-        PreparedScript, PreparedScriptSourceLoadOutcome, prepared_script_with_loaded_source,
-    },
+    planning::{PreparedScript, PreparedScriptSourceLoadOutcome},
     stylesheet_blocking::DocumentBlockingStylesheetSignature,
     types::{ScriptKind, ScriptMode, ScriptSourceKind, SharedNavigationResponseResult},
 };
@@ -103,25 +101,9 @@ impl ResolvedDeferPhaseScript {
         ) {
             return false;
         }
-        let PreparedScriptSourceLoadOutcome {
-            response_provenance: _,
-            source_result,
-            source_bytes,
-            network_result,
-            muted_errors,
-            fetch_timing,
-            ..
-        } = outcome;
-        self.script.source_fetch_timing = fetch_timing.clone();
-        match source_result {
-            Ok(source) => {
-                self.script = prepared_script_with_loaded_source(
-                    self.script.clone(),
-                    source,
-                    source_bytes,
-                    muted_errors,
-                    fetch_timing,
-                );
+        let (result, network_result) = outcome.apply_to(&mut self.script);
+        match result {
+            Ok(()) => {
                 self.classic_source_state = ParserDeferredClassicSourceState::Ready(network_result);
             }
             Err(error) => {

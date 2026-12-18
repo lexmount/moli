@@ -119,18 +119,20 @@ impl ScriptVm {
                 body: PreparedScriptRunBody::ExternalModuleGraph,
             }));
         }
-        let (source, source_bytes) = match &script.source {
-            crate::planning::ScriptSource::Loaded(source) => (source.clone(), None),
-            crate::planning::ScriptSource::LoadedBinary { source, bytes } => {
-                (source.clone(), Some(bytes.clone()))
+        use crate::planning::ScriptSource;
+        let (body, source_len) = match &script.source {
+            ScriptSource::Inline(source)
+            | ScriptSource::Loaded(source)
+            | ScriptSource::LoadedBinary { source, .. } => {
+                (PreparedScriptRunBody::PreparedSource, source.len())
             }
-            _ => {
+            ScriptSource::External => {
                 let document_character_set =
                     self.document_runtime.document_character_set().to_owned();
                 let outcome =
                     crate::planning::load_prepared_script_source_outcome_with_document_character_set(
                         script,
-&self.current_main_document_resource_loader().expect("script load requires its Document authority").fetch_context().request_origin(),
+                        &self.current_main_document_resource_loader().expect("script load requires its Document authority").fetch_context().request_origin(),
                         loader,
                         Some(&document_character_set),
                         None,
@@ -143,7 +145,9 @@ impl ScriptVm {
                     script,
                     outcome.network_result.as_deref(),
                 )?;
-                let source = outcome.source_result.map_err(|message| {
+                let mut fetched = Box::new(script.clone());
+                let source_len = outcome.source_result.as_ref().map_or(0, String::len);
+                outcome.apply_to(&mut fetched).0.map_err(|message| {
                     if script.kind == ScriptKind::Module {
                         PreparedScriptExecutionError::from_top_level_module_source_load_failure(
                             message,
@@ -152,12 +156,12 @@ impl ScriptVm {
                         PreparedScriptExecutionError::from_message(message)
                     }
                 })?;
-                (source, outcome.source_bytes)
+                (PreparedScriptRunBody::FetchedSource(fetched), source_len)
             }
         };
         debug!(
             url = %script.url,
-            source_len = source.len(),
+            source_len,
             elapsed_ms = load_started.elapsed().as_millis(),
             "execute_prepared_script_once source loaded"
         );
@@ -166,7 +170,7 @@ impl ScriptVm {
                 target: "moli_cdp_nav_timing",
                 url = %script.url,
                 elapsed_ms = load_started.elapsed().as_millis(),
-                source_len = source.len(),
+                source_len,
                 kind = ?script.kind,
                 mode = ?script.mode,
                 source_kind = ?script.source_kind,
@@ -177,10 +181,7 @@ impl ScriptVm {
             current_script,
             parser_write_insertion_point_active: script.kind == ScriptKind::Classic
                 && script.mode == ScriptMode::Normal,
-            body: PreparedScriptRunBody::LoadedSource {
-                source,
-                source_bytes,
-            },
+            body,
         }))
     }
 
@@ -465,19 +466,24 @@ impl ScriptVm {
         script: &PreparedScript,
         body: PreparedScriptRunBody,
     ) -> std::result::Result<LoadedScriptExecutionOutcome, PreparedScriptExecutionError> {
-        match body {
-            PreparedScriptRunBody::LoadedSource {
-                source,
-                source_bytes,
-            } => {
-                self.execute_loaded_prepared_script_source(script, &source, source_bytes.as_deref())
-                    .await
-            }
+        use crate::planning::ScriptSource;
+
+        let script = match &body {
+            PreparedScriptRunBody::PreparedSource => script,
+            PreparedScriptRunBody::FetchedSource(fetched) => fetched.as_ref(),
             PreparedScriptRunBody::ExternalModuleGraph => {
-                self.execute_external_prepared_module_script_graph(script)
-                    .await
+                return self
+                    .execute_external_prepared_module_script_graph(script)
+                    .await;
             }
-        }
+        };
+        let (source, bytes) = match &script.source {
+            ScriptSource::Inline(source) | ScriptSource::Loaded(source) => (source, None),
+            ScriptSource::LoadedBinary { source, bytes } => (source, Some(bytes.as_slice())),
+            ScriptSource::External => unreachable!("prepared script run requires a loaded source"),
+        };
+        self.execute_loaded_prepared_script_source(script, source, bytes)
+            .await
     }
 
     pub(super) async fn execute_external_prepared_module_script_graph(

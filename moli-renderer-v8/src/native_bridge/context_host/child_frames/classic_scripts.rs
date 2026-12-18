@@ -434,13 +434,8 @@ impl PageScriptHost {
             .is_some_and(crate::frame_owner_model::FrameDocumentTaskRealmCurrentness::names_current_document_realm);
         let document_script_admission = if owner_current {
             self.queue_child_classic_script_resource_timing(completion);
-            let mut fetch_metadata = pending.script.fetch_metadata;
-            fetch_metadata.muted_errors = completion.outcome.muted_errors;
-            let script_base_url = if fetch_metadata.muted_errors {
-                url::Url::parse("about:blank").expect("valid muted script base URL")
-            } else {
-                pending.script.base_url
-            };
+            let mut script = pending.script;
+            completion.outcome.apply_fetch_metadata(&mut script);
             let work = PendingChildExternalClassicDocumentScript {
                 child_handle: pending.child_handle,
                 owner: pending.owner,
@@ -448,9 +443,9 @@ impl PageScriptHost {
                 script_handle: pending.script_handle,
                 load_delay: pending.load_delay,
                 source_result: completion.outcome.source_result.clone(),
-                script_url: pending.script.url,
-                script_base_url,
-                script_fetch_metadata: fetch_metadata,
+                script_url: script.url,
+                script_base_url: script.base_url,
+                script_fetch_metadata: script.fetch_metadata,
             };
             self.queue_ready_child_external_classic_document_script(work)
         } else {

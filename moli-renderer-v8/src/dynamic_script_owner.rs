@@ -21,7 +21,6 @@ use super::{
         PreparedScript, PreparedScriptSourceLoadOutcome,
         load_prepared_script_source_outcome_with_document_character_set,
         load_service_worker_aware_external_script_source_outcome,
-        prepared_script_with_loaded_source,
     },
     types::{
         ScriptErrorValue, ScriptKind, ScriptMode, ScriptSourceKind, SharedNavigationResponseResult,
@@ -2044,23 +2043,13 @@ impl DynamicScriptOwner {
             return;
         };
         let order = self.next_ready_order;
-        let outcome = completion.outcome;
-        entry.ready_state = match outcome.source_result {
-            Ok(source) => {
-                entry.script = prepared_script_with_loaded_source(
-                    entry.script.clone(),
-                    source,
-                    outcome.source_bytes,
-                    outcome.muted_errors,
-                    outcome.fetch_timing,
-                );
-                DynamicScriptReadyState::Ready {
-                    order,
-                    source_network_result: outcome.network_result,
-                }
-            }
+        let (result, source_network_result) = completion.outcome.apply_to(&mut entry.script);
+        entry.ready_state = match result {
+            Ok(()) => DynamicScriptReadyState::Ready {
+                order,
+                source_network_result,
+            },
             Err(message) => {
-                entry.script.source_fetch_timing = outcome.fetch_timing;
                 on_load_failure(entry.script.url.as_str(), &message);
                 let failure = DynamicScriptFailure::with_kind(
                     message,
@@ -2070,7 +2059,7 @@ impl DynamicScriptOwner {
                     ),
                     Some(ModuleFailurePolicy::TopLevelLoadFailure),
                 )
-                .with_source_network_result(outcome.network_result);
+                .with_source_network_result(source_network_result);
                 DynamicScriptReadyState::Failed { failure, order }
             }
         };

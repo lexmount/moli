@@ -31,6 +31,9 @@ mod child_module_records;
 #[path = "dynamic_import_credentials.rs"]
 mod dynamic_import_credentials;
 
+#[path = "dynamic_import_redirect.rs"]
+mod dynamic_import_redirect;
+
 #[path = "dynamic_import_referrer.rs"]
 mod dynamic_import_referrer;
 
@@ -250,6 +253,8 @@ fn fixture_response(
         "/csp-connect-policy.html" | "/csp-connect-resource" => {
             csp_connect_policy::fixture_response(path, query)
         }
+        "/classic-base/page.html" | "/classic-base/start.js" | "/classic-base/target.js" | "/final/classic.js"
+        | "/final/target.js" => dynamic_import_redirect::fixture_response(path, query, cross),
         "/import-referrer.js" => dynamic_import_referrer::fixture_response(query),
         "/local-referrer-worker.js" | "/local-referrer-page.html" => {
             local_worker_referrer::fixture_response(path, query, request.referer.as_deref())
