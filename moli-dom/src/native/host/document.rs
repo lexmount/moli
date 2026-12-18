@@ -1066,7 +1066,9 @@ impl DomHost {
         if root == self.document_handle() {
             return self.element_handle_by_name(name);
         }
-        self.element_handle_in_subtree(root, |element| element.attribute("name") == Some(name))
+        self.element_handle_in_subtree(root, |element| {
+            element.attribute_ns("", "name") == Some(name)
+        })
     }
 
     fn element_handle_in_subtree(
