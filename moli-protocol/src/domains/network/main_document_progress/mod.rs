@@ -1903,7 +1903,7 @@ impl MainDocumentProgressEventTarget {
     // before publication gates can delay delivery to the protocol client.
     fn at_headers(mut self, metadata: &NetworkResponseMetadata) -> Self {
         if let Some(timing) = metadata.connection.as_ref().and_then(|c| c.timing.as_ref()) {
-            let start = super::events::request_time_seconds(timing.request_start);
+            let start = super::events::event_time_seconds(timing.request_start);
             self.timestamp = self
                 .timestamp
                 .max(start + timing.headers_end_us as f64 / 1e6);

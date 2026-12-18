@@ -16,7 +16,7 @@ use super::events::{
     emit_request_will_be_sent, emit_request_will_be_sent_extra_info, emit_response_received,
     emit_websocket_closed, emit_websocket_created, emit_websocket_frame,
     emit_websocket_frame_error, emit_websocket_handshake_response_received,
-    emit_websocket_will_send_handshake_request,
+    emit_websocket_will_send_handshake_request, event_time_seconds,
 };
 use super::output_queue::{
     PendingNetworkBacklogDeliveryItem, PendingNetworkBacklogDeliverySnapshot,
@@ -169,7 +169,6 @@ fn emit_subresource_network_delivery_record(
                 event_session_ids,
                 owner,
                 frame_id,
-                base_timestamp,
             )
         }
         TargetSubresourceNetworkDeliveryOutput::RequestUpdated(output) => {
@@ -184,7 +183,6 @@ fn emit_subresource_network_delivery_record(
                 event_session_ids,
                 owner,
                 frame_id,
-                base_timestamp,
             )
         }
         TargetSubresourceNetworkDeliveryOutput::ResponseStarted(output) => {
@@ -195,7 +193,6 @@ fn emit_subresource_network_delivery_record(
                 event_session_ids,
                 owner,
                 frame_id,
-                base_timestamp,
             )
         }
         TargetSubresourceNetworkDeliveryOutput::DataReceived(output) => {
@@ -206,15 +203,10 @@ fn emit_subresource_network_delivery_record(
                     output.output().data_length(),
                 );
             }
-            emit_staged_subresource_data_received(out, output, event_session_ids, base_timestamp)
+            emit_staged_subresource_data_received(out, output, event_session_ids)
         }
         TargetSubresourceNetworkDeliveryOutput::EventSourceMessageReceived(output) => {
-            emit_staged_subresource_event_source_message_received(
-                out,
-                output,
-                event_session_ids,
-                base_timestamp,
-            )
+            emit_staged_subresource_event_source_message_received(out, output, event_session_ids)
         }
         TargetSubresourceNetworkDeliveryOutput::BodyFinished(output) => {
             emit_staged_subresource_body_finished(
@@ -224,7 +216,6 @@ fn emit_subresource_network_delivery_record(
                 event_session_ids,
                 owner,
                 frame_id,
-                base_timestamp,
             )
         }
     }
@@ -234,11 +225,10 @@ fn emit_staged_subresource_data_received(
     out: &mut Vec<BackgroundProtocolEvent>,
     delivery_output: &TargetSubresourceDataNetworkDeliveryOutput,
     event_session_ids: &[Option<String>],
-    base_timestamp: f64,
 ) -> bool {
     let initial_output_len = out.len();
     let output = delivery_output.output();
-    let timestamp = base_timestamp + ((output.index() + 1) as f64 * 0.000_001);
+    let timestamp = event_time_seconds(output.observed_at());
     for event_session_id in event_session_ids {
         emit_data_received(
             out,
@@ -256,11 +246,10 @@ fn emit_staged_subresource_event_source_message_received(
     out: &mut Vec<BackgroundProtocolEvent>,
     delivery_output: &TargetSubresourceEventSourceMessageNetworkDeliveryOutput,
     event_session_ids: &[Option<String>],
-    base_timestamp: f64,
 ) -> bool {
     let initial_output_len = out.len();
     let output = delivery_output.output();
-    let timestamp = base_timestamp + ((output.index() + 1) as f64 * 0.000_001);
+    let timestamp = event_time_seconds(output.observed_at());
     for event_session_id in event_session_ids {
         emit_event_source_message_received(
             out,
@@ -320,6 +309,14 @@ fn emit_complete_subresource_network_delivery_record(
         request.body_bytes.as_ref(),
         event_session_ids,
     );
+    // A completed record has no earlier queue observation. Preserve the
+    // transport start when available instead of dating it at delivery.
+    let request_time = output
+        .network_metadata()
+        .connection
+        .as_ref()
+        .and_then(|c| c.timing.as_ref())
+        .map_or(timestamp, |timing| event_time_seconds(timing.request_start));
     if !request_was_announced_by_fetch_pause {
         let request_headers = request.headers.to_byte_strings();
         for event_session_id in event_session_ids {
@@ -329,7 +326,7 @@ fn emit_complete_subresource_network_delivery_record(
                 request_id,
                 record_frame_id,
                 loader_id,
-                timestamp,
+                request_time,
                 record_document_url,
                 &request.url,
                 &request.method,
@@ -352,14 +349,6 @@ fn emit_complete_subresource_network_delivery_record(
     }
     if let Some(network_request_headers) = output.network_request_headers() {
         let request_cookie_report = request.cookie_report.clone().unwrap_or_default();
-        let request_time = output
-            .network_metadata()
-            .connection
-            .as_ref()
-            .and_then(|c| c.timing.as_ref())
-            .map_or(timestamp, |timing| {
-                super::events::request_time_seconds(timing.request_start)
-            });
         for event_session_id in event_session_ids {
             emit_request_will_be_sent_extra_info(
                 out,
@@ -494,7 +483,6 @@ fn emit_staged_subresource_request_started(
     event_session_ids: &[Option<String>],
     owner: &CommandOwnerScope,
     frame_id: &str,
-    base_timestamp: f64,
 ) -> bool {
     let initial_output_len = out.len();
     if event_session_ids.is_empty() {
@@ -505,7 +493,7 @@ fn emit_staged_subresource_request_started(
     let request = output.snapshot();
     let record_frame_id = request.frame_id().unwrap_or(frame_id);
     let loader_id = output.loader_id();
-    let timestamp = base_timestamp + ((output.index() + 1) as f64 * 0.000_001);
+    let timestamp = event_time_seconds(request.observed_at());
     let resource_type = request.resource_type().into();
     // The staged start and final delivery share the same announcement. Only
     // final delivery retires it, including when Network has no subscribers.
@@ -577,7 +565,6 @@ fn emit_staged_subresource_request_extra_info(
     event_session_ids: &[Option<String>],
     owner: &CommandOwnerScope,
     frame_id: &str,
-    base_timestamp: f64,
 ) -> bool {
     if event_session_ids.is_empty() {
         return false;
@@ -585,7 +572,11 @@ fn emit_staged_subresource_request_extra_info(
     let initial_output_len = out.len();
     let request_id = delivery_output.request_id();
     let output = delivery_output.output();
-    let timestamp = base_timestamp + ((output.index() + 1) as f64 * 0.000_001);
+    let timestamp = event_time_seconds(
+        output
+            .request_start()
+            .unwrap_or_else(|| output.request().snapshot().observed_at()),
+    );
     emit_unannounced_staged_subresource_redirects(
         conn,
         out,
@@ -597,11 +588,6 @@ fn emit_staged_subresource_request_extra_info(
         output.request(),
         output.redirects(),
     );
-    // A parser request can deliver its extra info together with the response.
-    // DevTools uses connectTiming.requestTime to update the row's start time.
-    let request_time = output
-        .request_start()
-        .map_or(timestamp, super::events::request_time_seconds);
     for event_session_id in event_session_ids {
         emit_request_will_be_sent_extra_info(
             out,
@@ -609,7 +595,7 @@ fn emit_staged_subresource_request_extra_info(
             request_id,
             output.request_headers(),
             output.request_cookie_report(),
-            request_time,
+            timestamp,
         );
     }
     out.len() > initial_output_len
@@ -668,7 +654,6 @@ fn emit_staged_subresource_response_started(
     event_session_ids: &[Option<String>],
     owner: &CommandOwnerScope,
     frame_id: &str,
-    base_timestamp: f64,
 ) -> bool {
     let initial_output_len = out.len();
     if event_session_ids.is_empty() {
@@ -680,7 +665,7 @@ fn emit_staged_subresource_response_started(
     let snapshot = request.snapshot();
     let record_frame_id = snapshot.frame_id().unwrap_or(frame_id);
     let loader_id = request.loader_id();
-    let timestamp = base_timestamp + ((output.index() + 1) as f64 * 0.000_001);
+    let timestamp = event_time_seconds(output.observed_at);
     let resource_type = snapshot.resource_type().into();
     emit_unannounced_staged_subresource_redirects(
         conn,
@@ -750,7 +735,6 @@ fn emit_staged_subresource_body_finished(
     event_session_ids: &[Option<String>],
     owner: &CommandOwnerScope,
     frame_id: &str,
-    base_timestamp: f64,
 ) -> bool {
     let initial_output_len = out.len();
     let request_id = delivery_output.request_id();
@@ -779,7 +763,7 @@ fn emit_staged_subresource_body_finished(
     let snapshot = request.snapshot();
     let record_frame_id = snapshot.frame_id().unwrap_or(frame_id);
     let loader_id = request.loader_id();
-    let timestamp = base_timestamp + ((output.index() + 1) as f64 * 0.000_001);
+    let timestamp = event_time_seconds(output.observed_at);
     let resource_type = snapshot.resource_type().into();
     match output.result() {
         SubresourceBodyFinishedResult::Ready(response_body) => {
@@ -1208,9 +1192,9 @@ fn emit_websocket_network_delivery_record(
 mod tests {
     use moli_core::page::{
         NavigationRedirect, ScriptNetworkOutputItem, SubresourceBodyFinished,
-        SubresourceNetworkRecord, SubresourceNetworkRequestHandle, SubresourceRequestInitiatorType,
-        SubresourceRequestSnapshot, SubresourceResourceType, SubresourceResponseBody,
-        SubresourceResponseStarted,
+        SubresourceDataReceived, SubresourceNetworkRecord, SubresourceNetworkRequestHandle,
+        SubresourceRequestInitiatorType, SubresourceRequestSnapshot, SubresourceResourceType,
+        SubresourceResponseBody, SubresourceResponseStarted,
     };
     use url::Url;
 
@@ -1273,6 +1257,55 @@ mod tests {
             .into_iter()
             .find(|event| event.protocol_method() == Some("Network.loadingFinished"))
             .expect("successful XHR should emit loadingFinished")
+    }
+
+    #[test]
+    fn batched_subresource_events_keep_their_producer_timestamps() {
+        let handle = SubresourceNetworkRequestHandle::new(1);
+        let document = Url::parse("https://example.test/").unwrap();
+        let url = document.join("script.js").unwrap();
+        let request = SubresourceRequestSnapshot::new(
+            handle,
+            None,
+            document,
+            url.clone(),
+            "GET".to_owned(),
+            Vec::new().into(),
+            None,
+            SubresourceResourceType::Script,
+            SubresourceRequestInitiatorType::Parser,
+            None,
+        );
+        let response = SubresourceResponseStarted::new(handle, vec![], url, 200, vec![], vec![]);
+        let chunk = SubresourceDataReceived::new(handle, 4, 4);
+        let body = SubresourceBodyFinished::ready_after_streaming(
+            handle,
+            SubresourceResponseBody::from_bytes(b"done".to_vec()),
+        );
+        let expected = [
+            ("Network.requestWillBeSent", request.observed_at()),
+            ("Network.responseReceived", response.observed_at()),
+            ("Network.dataReceived", chunk.observed_at()),
+            ("Network.loadingFinished", body.observed_at()),
+        ];
+        // The helper deliberately uses a different time base for delivery.
+        let events = emitted_events_for(vec![
+            ScriptNetworkOutputItem::SubresourceRequestStarted(Box::new(request)),
+            ScriptNetworkOutputItem::SubresourceResponseStarted(Box::new(response)),
+            ScriptNetworkOutputItem::SubresourceDataReceived(chunk),
+            ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(body)),
+        ]);
+        let mut timed = events.into_iter().filter_map(|event| {
+            let message = event.into_parts().0;
+            let time = message["params"]["timestamp"].as_f64()?;
+            Some((message, time))
+        });
+        for (method, at) in expected {
+            let (message, time) = timed.next().expect(method);
+            assert_eq!(message["method"], method);
+            assert_eq!(time, super::event_time_seconds(at), "{method}");
+        }
+        assert!(timed.next().is_none());
     }
 
     #[test]

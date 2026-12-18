@@ -1465,6 +1465,7 @@ impl TargetSubresourceRequestExtraInfoOutput {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TargetSubresourceResponseStartedOutput {
+    pub(super) observed_at: Instant,
     delivery_order_index: usize,
     index: usize,
     request: Arc<TargetSubresourceRequestOutput>,
@@ -1487,6 +1488,7 @@ impl TargetSubresourceResponseStartedOutput {
         response: &SubresourceResponseStarted,
     ) -> Self {
         Self {
+            observed_at: response.observed_at(),
             delivery_order_index,
             index,
             request,
@@ -1562,9 +1564,14 @@ pub(crate) struct TargetSubresourceDataReceivedOutput {
     delivery_order_index: usize,
     index: usize,
     data: SubresourceDataReceived,
+    from_cache: bool,
 }
 
 impl TargetSubresourceDataReceivedOutput {
+    pub(super) fn observed_at(&self) -> Instant {
+        self.data.observed_at()
+    }
+
     pub(crate) fn delivery_order_index(&self) -> usize {
         self.delivery_order_index
     }
@@ -1582,7 +1589,11 @@ impl TargetSubresourceDataReceivedOutput {
     }
 
     pub(crate) fn encoded_data_length(&self) -> usize {
-        self.data.encoded_data_length()
+        if self.from_cache {
+            0
+        } else {
+            self.data.encoded_data_length()
+        }
     }
 }
 
@@ -1594,6 +1605,10 @@ pub(crate) struct TargetSubresourceEventSourceMessageReceivedOutput {
 }
 
 impl TargetSubresourceEventSourceMessageReceivedOutput {
+    pub(super) fn observed_at(&self) -> Instant {
+        self.message.observed_at()
+    }
+
     fn from_page_event_source_message_received(
         delivery_order_index: usize,
         index: usize,
@@ -1633,6 +1648,7 @@ impl TargetSubresourceEventSourceMessageReceivedOutput {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TargetSubresourceBodyFinishedOutput {
+    pub(super) observed_at: Instant,
     delivery_order_index: usize,
     index: usize,
     request: Arc<TargetSubresourceRequestOutput>,
@@ -1650,6 +1666,7 @@ impl TargetSubresourceBodyFinishedOutput {
         body: &SubresourceBodyFinished,
     ) -> Self {
         Self {
+            observed_at: body.observed_at(),
             delivery_order_index,
             index,
             request,
@@ -2998,11 +3015,8 @@ impl TargetNetworkOutputQueue {
         let output = TargetSubresourceDataReceivedOutput {
             delivery_order_index,
             index,
-            data: if cached {
-                SubresourceDataReceived::new(data.handle(), data.data_length(), 0)
-            } else {
-                data.clone()
-            },
+            data: data.clone(),
+            from_cache: cached,
         };
         self.delivery_outputs
             .push_subresource(TargetSubresourcePlanOutput::DataReceived(output));
