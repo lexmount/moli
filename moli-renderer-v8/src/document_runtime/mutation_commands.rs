@@ -2870,6 +2870,9 @@ fn style_state_impact_for_attribute_mutation(
     if name == "open" && host.is_html_element_named(handle, "dialog") {
         return StyloElementState::MODAL;
     }
+    if name == "switch" && host.is_html_element_named(handle, "input") {
+        return StyloElementState::INDETERMINATE;
+    }
     style_state_impact_for_attribute(&name)
 }
 
