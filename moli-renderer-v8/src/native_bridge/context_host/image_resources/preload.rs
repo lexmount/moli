@@ -87,11 +87,11 @@ impl ScannedImagePreloadOutcome {
         self.encoded.clone()
     }
 
-    pub(super) fn decoded_for(
+    pub(super) fn source_for(
         &self,
         descriptor: &super::ImageResponseDescriptor,
         encoded: &crate::resource::EncodedImage,
-    ) -> Option<Arc<crate::resource::DecodedImage>> {
+    ) -> Option<Arc<crate::resource::ImageSource>> {
         let resource = self.resource.as_ref()?;
         if !self
             .encoded
@@ -103,7 +103,7 @@ impl ScannedImagePreloadOutcome {
         {
             return None;
         }
-        resource.decoded.clone()
+        resource.source.clone()
     }
 }
 
@@ -368,7 +368,7 @@ impl SharedScannedImagePreloadLoad {
                     ImageDecodeResult::Ready(ready) => {
                         let resource = Arc::new(ReadyImageResource {
                             descriptor,
-                            decoded: Some(ready),
+                            source: Some(ready),
                         });
                         load.finish(ScannedImagePreloadOutcome {
                             network_result,

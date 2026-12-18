@@ -15,10 +15,7 @@ use super::{
 };
 use crate::native_bridge::context_host::visual_resource_generation::VisualResourceGeneration;
 use crate::types::ImageRequestKey;
-use crate::{
-    document_runtime::DomHandle,
-    resource::{DecodedImage, DecodedImageContent},
-};
+use crate::{document_runtime::DomHandle, resource::ImageSource};
 
 pub(in crate::native_bridge::context_host) struct ImageResourceStore {
     slots: HashMap<DomHandle, ImageResourceSlot>,
@@ -61,7 +58,7 @@ struct ImageLayoutBinding {
 
 #[derive(Clone)]
 struct LayoutImage {
-    decoded: Option<Arc<DecodedImage>>,
+    source: Option<Arc<ImageSource>>,
     intrinsic_size: (f32, f32),
 }
 
@@ -71,7 +68,7 @@ impl ImageResourceSlot {
             return None;
         };
         Some(LayoutImage {
-            decoded: resource.decoded.clone(),
+            source: resource.source.clone(),
             intrinsic_size: intrinsic_dimensions(resource, self.identity.request_key.density()),
         })
     }
@@ -79,27 +76,25 @@ impl ImageResourceSlot {
 
 pub(super) struct ReadyImageResource {
     pub(super) descriptor: ImageResponseDescriptor,
-    pub(super) decoded: Option<Arc<DecodedImage>>,
+    pub(super) source: Option<Arc<ImageSource>>,
 }
 
 impl ReadyImageResource {
     pub(super) fn for_layout(&self, density: f64) -> Option<LayoutImageResource> {
         Some(layout_image(
-            self.decoded.as_deref()?,
+            self.source.as_deref()?,
             intrinsic_dimensions(self, density),
         ))
     }
 }
 
 fn layout_image(
-    decoded: &DecodedImage,
+    decoded: &ImageSource,
     (intrinsic_width, intrinsic_height): (f32, f32),
 ) -> LayoutImageResource {
-    let content = match &decoded.content {
-        DecodedImageContent::Raster(pixels) => LayoutImageContent::Raster(pixels.clone()),
-        DecodedImageContent::Svg { document, .. } => {
-            LayoutImageContent::SvgSource(document.clone())
-        }
+    let content = match decoded {
+        ImageSource::Raster(source) => LayoutImageContent::Raster(source.pixels.image.clone()),
+        ImageSource::Svg { document, .. } => LayoutImageContent::SvgSource(document.clone()),
     };
     LayoutImageResource {
         intrinsic_width,
@@ -111,7 +106,7 @@ fn layout_image(
 /// Weak per-Document exact-request index shared by HTML image slots and CSS
 /// image slots: each Document's HTML "list of available images".
 ///
-/// The index owns no decoded resource. It only lets independent consumers of
+/// The index owns no drawable source. It only lets independent consumers of
 /// the same URL/CORS/density tuple in one Document reuse an immutable resource
 /// while at least one slot of that Document still retains it.
 ///
@@ -148,17 +143,17 @@ impl ReadyImageResourceSnapshot {
             .and_then(Weak::upgrade)
     }
 
-    /// CSS paint may only reuse content that has actually been decoded.
+    /// CSS paint needs a drawable source.
     /// An HTML image slot can be metadata-ready under `Mock` layout; treating
     /// that entry as paint-ready would suppress the CSS consumer's fetch while
     /// providing neither pixels nor a vector tree.
-    pub(super) fn get_decoded(
+    pub(super) fn get_drawable(
         &self,
         document: DomHandle,
         request: &ImageRequestKey,
     ) -> Option<Arc<ReadyImageResource>> {
         self.get(document, request)
-            .filter(|resource| resource.decoded.is_some())
+            .filter(|resource| resource.source.is_some())
     }
 }
 
@@ -175,12 +170,12 @@ impl ReadyImageResourceIndex {
         self.inner.lock().get(document, request)
     }
 
-    pub(super) fn get_decoded(
+    pub(super) fn get_drawable(
         &self,
         document: DomHandle,
         request: &ImageRequestKey,
     ) -> Option<Arc<ReadyImageResource>> {
-        self.inner.lock().get_decoded(document, request)
+        self.inner.lock().get_drawable(document, request)
     }
 
     pub(super) fn insert(
@@ -347,14 +342,14 @@ impl ImageResourceStore {
             let bindings = self.bindings.get_mut();
             let Some(decoded) = bindings
                 .get(&identity.element)
-                .and_then(|binding| binding.displayed.as_ref()?.decoded.as_ref())
+                .and_then(|binding| binding.displayed.as_ref()?.source.as_ref())
             else {
                 return;
             };
             let matching: Vec<_> = bindings
                 .iter()
                 .filter_map(|(&element, binding)| {
-                    Arc::ptr_eq(binding.displayed.as_ref()?.decoded.as_ref()?, decoded)
+                    Arc::ptr_eq(binding.displayed.as_ref()?.source.as_ref()?, decoded)
                         .then_some(element)
                 })
                 .collect();
@@ -364,7 +359,7 @@ impl ImageResourceStore {
                         .get_mut(&element)
                         .and_then(|binding| binding.displayed.as_mut())
                     {
-                        image.decoded = None;
+                        image.source = None;
                     }
                 }
                 self.visual_generation.bump();
@@ -384,7 +379,7 @@ impl ImageResourceStore {
     pub(super) fn complete_decode(
         &mut self,
         identity: &ImageResourceRequestIdentity,
-        ready: Arc<DecodedImage>,
+        ready: Arc<ImageSource>,
     ) -> bool {
         let descriptor = match self.slots.get(&identity.element) {
             Some(ImageResourceSlot {
@@ -411,7 +406,7 @@ impl ImageResourceStore {
             .filter(|slot| slot.identity == *identity)
             .and_then(|slot| slot.scanned_preload.as_ref())
             .and_then(|load| load.try_outcome())
-            .and_then(|outcome| outcome.decoded_for(descriptor, encoded))
+            .and_then(|outcome| outcome.source_for(descriptor, encoded))
         else {
             return false;
         };
@@ -422,7 +417,7 @@ impl ImageResourceStore {
         &mut self,
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
-        decoded: Option<Arc<DecodedImage>>,
+        source: Option<Arc<ImageSource>>,
     ) -> bool {
         let Some(slot) = self.slots.get_mut(&identity.element) else {
             return false;
@@ -430,10 +425,7 @@ impl ImageResourceStore {
         if slot.identity != *identity {
             return false;
         }
-        let resource = Arc::new(ReadyImageResource {
-            descriptor,
-            decoded,
-        });
+        let resource = Arc::new(ReadyImageResource { descriptor, source });
         self.ready_by_request.insert(
             identity.document_handle,
             identity.request_key.clone(),
@@ -473,7 +465,7 @@ impl ImageResourceStore {
         &self,
         element: DomHandle,
         svg_image: bool,
-    ) -> Weak<DecodedImage> {
+    ) -> Weak<ImageSource> {
         if !svg_image
             && !self
                 .bindings
@@ -484,7 +476,7 @@ impl ImageResourceStore {
             return Weak::new();
         }
         self.layout_image(element)
-            .and_then(|image| image.decoded)
+            .and_then(|image| image.source)
             .as_ref()
             .map(Arc::downgrade)
             .unwrap_or_default()
@@ -492,10 +484,7 @@ impl ImageResourceStore {
 
     pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<LayoutImageResource> {
         let image = self.layout_image(element)?;
-        Some(layout_image(
-            image.decoded.as_deref()?,
-            image.intrinsic_size,
-        ))
+        Some(layout_image(image.source.as_deref()?, image.intrinsic_size))
     }
 
     pub(super) fn canvas_image_pixels(
@@ -517,20 +506,17 @@ impl ImageResourceStore {
         let density = slot.identity.request_key.density();
         let density = if density > 0.0 { density } else { 1.0 };
         let (pixels, presentation_size) = match (
-            &resource.decoded.as_ref()?.content,
+            resource.source.as_deref()?,
             resource.descriptor.decode_metadata,
         ) {
-            (DecodedImageContent::Raster(pixels), super::ImageDecodeMetadata::Raster(metadata)) => {
+            (ImageSource::Raster(source), super::ImageDecodeMetadata::Raster(metadata)) => {
                 let (width, height) = metadata.presentation_dimensions();
                 (
-                    pixels.clone(),
+                    source.pixels.image.clone(),
                     (f64::from(width) / density, f64::from(height) / density),
                 )
             }
-            (
-                DecodedImageContent::Svg { document, .. },
-                super::ImageDecodeMetadata::Svg(metadata),
-            ) => {
+            (ImageSource::Svg { document, .. }, super::ImageDecodeMetadata::Svg(metadata)) => {
                 let (viewport, bitmap) = svg_canvas_sizes(metadata, size)?;
                 let raster =
                     moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
@@ -932,8 +918,8 @@ mod tests {
             .unwrap();
         assert!(store.complete_decode(
             &first,
-            Arc::new(DecodedImage::new(
-                DecodedImageContent::Raster(pixels),
+            Arc::new(ImageSource::for_test(
+                pixels,
                 budget.reserve_decoded(4).unwrap(),
             ))
         ));
@@ -952,7 +938,7 @@ mod tests {
             .ready_by_request
             .get(first.document_handle, &first.request_key)
             .unwrap()
-            .decoded
+            .source
             .clone()
             .unwrap();
         store.retire_request(first.element);
@@ -1071,7 +1057,7 @@ mod tests {
 
         let resource = ReadyImageResource {
             descriptor,
-            decoded: None,
+            source: None,
         };
         assert_eq!(intrinsic_dimensions(&resource, 1.0), (300.0, 37.5));
         assert_eq!(intrinsic_dimensions(&resource, 2.0), (150.0, 18.75));

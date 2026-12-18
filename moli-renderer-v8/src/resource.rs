@@ -29,7 +29,7 @@ impl<T> Resource<T> {
     /// can keep alive. The decoded payload has a separate, shared byte permit.
     pub(crate) fn derived_storage_bytes(&self) -> usize {
         self.image_decode.as_ref().map_or(0, |slot| {
-            std::mem::size_of_val(&*slot.0) + size_of::<DecodedImage>()
+            std::mem::size_of_val(&*slot.0) + size_of::<ImageSource>()
         })
     }
 
@@ -67,44 +67,87 @@ impl ImageDecodeMetadata {
 /// a response version. A coordinator can also key a slot by verified input
 /// after all consumers have passed their own Fetch checks.
 #[derive(Clone, Default, Debug)]
-pub(crate) struct SharedImageDecode(Arc<tokio::sync::Mutex<Weak<DecodedImage>>>);
+pub(crate) struct SharedImageDecode(Arc<tokio::sync::Mutex<Weak<ImageSource>>>);
 
-pub(crate) struct DecodedImage {
-    pub(crate) content: DecodedImageContent,
-    permit: ImageDecodedBytesPermit,
-}
-
-impl DecodedImage {
-    pub(crate) fn new(content: DecodedImageContent, permit: ImageDecodedBytesPermit) -> Self {
-        Self { content, permit }
-    }
-
-    fn matches(&self, metadata: ImageDecodeMetadata, svg_base_url: Option<&url::Url>) -> bool {
-        match (&self.content, metadata) {
-            (DecodedImageContent::Raster(_), ImageDecodeMetadata::Raster(_)) => true,
-            (DecodedImageContent::Svg { base_url, .. }, ImageDecodeMetadata::Svg(_)) => {
-                base_url.as_deref() == svg_base_url
-            }
-            _ => false,
-        }
-    }
-}
-
-impl Drop for DecodedImage {
-    fn drop(&mut self) {
-        match &self.content {
-            DecodedImageContent::Raster(pixels) => self.permit.retire_with(pixels),
-            DecodedImageContent::Svg { document, .. } => self.permit.retire_with(document),
-        }
-    }
-}
-
-pub(crate) enum DecodedImageContent {
-    Raster(Arc<moli_image::RgbaImage>),
+/// A shareable response version. Request URL, permissions, source density and
+/// load events always stay with the consumer. Neither kind borrows a Document.
+pub(crate) enum ImageSource {
+    Raster(RasterSource),
     Svg {
         document: Arc<moli_svg_dom::SvgImageDocument>,
         base_url: Option<Arc<url::Url>>,
+        permit: ImageDecodedBytesPermit,
     },
+}
+
+/// Retain the parkable handle, never its reader lease. The bytes can be
+/// parked even while the response is displayed or a capture retains it.
+pub(crate) struct RasterSource {
+    pub(crate) encoded: ParkableImage,
+    pub(crate) metadata: moli_image::RasterImageMetadata,
+    pub(crate) pixels: DecodedPixels,
+}
+
+/// A transient pixel allocation has a separate lifetime from its input.
+pub(crate) struct DecodedPixels {
+    pub(crate) image: Arc<moli_image::RgbaImage>,
+    pub(crate) permit: ImageDecodedBytesPermit,
+}
+
+impl Drop for DecodedPixels {
+    fn drop(&mut self) {
+        self.permit.retire_with(&self.image);
+    }
+}
+
+impl ImageSource {
+    fn matches(
+        &self,
+        budget: &SharedImageResourceBudget,
+        metadata: ImageDecodeMetadata,
+        svg_base_url: Option<&url::Url>,
+    ) -> bool {
+        match (self, metadata) {
+            (Self::Raster(source), ImageDecodeMetadata::Raster(metadata)) => {
+                source.pixels.permit.belongs_to(budget) && source.metadata == metadata
+            }
+            (
+                Self::Svg {
+                    base_url, permit, ..
+                },
+                ImageDecodeMetadata::Svg(_),
+            ) => permit.belongs_to(budget) && base_url.as_deref() == svg_base_url,
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        image: Arc<moli_image::RgbaImage>,
+        permit: ImageDecodedBytesPermit,
+    ) -> Self {
+        let bytes = moli_image::encode_png(&image).unwrap().bytes;
+        Self::Raster(RasterSource {
+            metadata: moli_image::probe_raster_image(&bytes).unwrap(),
+            encoded: moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes),
+            pixels: DecodedPixels { image, permit },
+        })
+    }
+}
+
+impl Drop for ImageSource {
+    fn drop(&mut self) {
+        match self {
+            Self::Svg {
+                document, permit, ..
+            } => permit.retire_with(document),
+            Self::Raster(source) => tracing::trace!(
+                encoded_bytes = source.encoded.len(),
+                resident_bytes = source.encoded.retained_memory_bytes(),
+                "released raster source"
+            ),
+        }
+    }
 }
 
 impl SharedImageDecode {
@@ -119,12 +162,11 @@ impl SharedImageDecode {
         budget: &SharedImageResourceBudget,
         metadata: ImageDecodeMetadata,
         svg_base_url: Option<&url::Url>,
-        decode: impl Future<Output = Result<Arc<DecodedImage>, String>>,
-    ) -> Result<Arc<DecodedImage>, String> {
+        decode: impl Future<Output = Result<Arc<ImageSource>, String>>,
+    ) -> Result<Arc<ImageSource>, String> {
         let mut slot = self.0.lock().await;
         if let Some(decoded) = slot.upgrade()
-            && decoded.permit.belongs_to(budget)
-            && decoded.matches(metadata, svg_base_url)
+            && decoded.matches(budget, metadata, svg_base_url)
         {
             return Ok(decoded);
         }

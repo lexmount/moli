@@ -11,7 +11,7 @@ use crate::{
     document_runtime::DomHandle,
     frame_owner_model::FrameDocumentTaskOwner,
     native_bridge::context_host::visual_resource_generation::VisualResourceGeneration,
-    resource::DecodedImage,
+    resource::ImageSource,
     types::{ImageRequestCorsMode, ImageRequestKey},
 };
 
@@ -93,7 +93,7 @@ impl CssImagePaintSnapshot {
         // by another consumer of the same request.
         self.shared_ready
             .as_ref()
-            .and_then(|ready| ready.get_decoded(document, &css_image_request_key(url.to_owned())))
+            .and_then(|ready| ready.get_drawable(document, &css_image_request_key(url.to_owned())))
             .map_or(LayoutCssImageState::Unrequested, |resource| {
                 ready_for_paint(&resource)
             })
@@ -160,7 +160,7 @@ impl CssImageResourceStore {
         };
         let shared_ready = self
             .ready_by_request
-            .get_decoded(identity.document_handle, &identity.request_key);
+            .get_drawable(identity.document_handle, &identity.request_key);
         let reused = shared_ready.is_some();
         let state = shared_ready
             .map(CssImageResourceState::Ready)
@@ -219,7 +219,7 @@ impl CssImageResourceStore {
     pub(super) fn complete_decode(
         &self,
         identity: &CssImageResourceRequestIdentity,
-        ready: Arc<DecodedImage>,
+        ready: Arc<ImageSource>,
     ) -> bool {
         let mut inner = self.inner.lock();
         let Some(slot) = current_slot_mut(&mut inner, identity) else {
@@ -231,7 +231,7 @@ impl CssImageResourceStore {
         };
         let resource = Arc::new(ReadyImageResource {
             descriptor,
-            decoded: Some(ready),
+            source: Some(ready),
         });
         self.ready_by_request.insert(
             identity.document_handle,
@@ -364,13 +364,11 @@ mod tests {
         )
     }
 
-    fn ready_red_pixel() -> Arc<DecodedImage> {
-        use crate::resource::{DecodedImageContent, image_budget::SharedImageResourceBudget};
+    fn ready_red_pixel() -> Arc<ImageSource> {
+        use crate::resource::image_budget::SharedImageResourceBudget;
         let budget = SharedImageResourceBudget::default();
-        Arc::new(DecodedImage::new(
-            DecodedImageContent::Raster(Arc::new(
-                moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap(),
-            )),
+        Arc::new(ImageSource::for_test(
+            Arc::new(moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap()),
             budget.reserve_decoded(4).unwrap(),
         ))
     }
@@ -519,7 +517,7 @@ mod tests {
         );
         let metadata_only = Arc::new(ReadyImageResource {
             descriptor,
-            decoded: None,
+            source: None,
         });
         ready_index.insert(DomHandle::new(40), metadata_only_key, &metadata_only);
         assert!(matches!(
