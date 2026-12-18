@@ -1938,9 +1938,6 @@ html/semantics/embedded-content/the-img-element/svg-img-density-vs-zoom.html
 html/semantics/embedded-content/the-object-element/object-attributes.html
 html/semantics/embedded-content/the-object-element/usemap-casing.html
 html/semantics/forms/form-submission-0/form-double-submit-requestsubmit.html
-html/semantics/forms/form-submission-target/rel-button-target.html
-html/semantics/forms/form-submission-target/rel-form-target.html
-html/semantics/forms/form-submission-target/rel-input-target.html
 html/semantics/forms/the-select-element/customizable-select/base-appearance-inheritance.html
 html/semantics/forms/the-select-element/customizable-select/select-base-appearance-computed-style.html
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-mutations.html
