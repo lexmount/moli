@@ -57,13 +57,8 @@ pub(crate) fn paint_fragment(
             let blend = to_backend_blend_mode(*blend_mode, *composite);
             let filter = filter.as_ref().and_then(backend_filter).map(Arc::new);
             let opacity = sanitize_unit(*opacity);
-            // Preserve PushLayer isolation when Vello CPU would use only a clip.
-            // This guard is adapted from Blitz's destination mask compositing.
-            let opacity = if opacity == 1.0 && blend == BlendMode::default() && filter.is_none() {
-                1.0 - f32::EPSILON
-            } else {
-                opacity
-            };
+            // Vello CPU records a real group for push_layer, including a
+            // neutral SrcOver group. Preserve the exact authored opacity.
             scene.push_layer(
                 blend,
                 opacity,

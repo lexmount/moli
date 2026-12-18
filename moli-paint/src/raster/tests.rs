@@ -1831,3 +1831,77 @@ fn raster_damage_repaints_changed_image_rows_with_exact_pixels() {
         .position(|(actual, expected)| actual != expected);
     assert_eq!(first_difference, None, "first mismatched BGRA pixel");
 }
+
+#[test]
+fn opaque_neutral_layer_isolates_blending_and_destination_masks() {
+    let area = PaintShape::Rect(PaintRect::new(0.0, 0.0, 16.0, 8.0));
+    let layer = |blend_mode, composite| PaintFragment::PushLayer {
+        blend_mode,
+        composite,
+        opacity: 1.0,
+        transform: PaintTransform2D::IDENTITY,
+        clip: area.clone(),
+        filter: None,
+    };
+    let fill = |width, color| PaintFragment::Fill {
+        shape: PaintShape::Rect(PaintRect::new(0.0, 0.0, width, 8.0)),
+        brush: PaintBrush::Solid(color),
+        fill_rule: moli_layout::PaintFillRule::NonZero,
+        transform: PaintTransform2D::IDENTITY,
+    };
+    let mut scene = snapshot(16, 8, 1.0);
+    scene.fragments = vec![
+        fill(16.0, PaintColor::new(1.0, 0.0, 0.0, 1.0)),
+        layer(PaintBlendMode::Normal, PaintCompositeMode::SrcOver),
+        layer(PaintBlendMode::PlusLighter, PaintCompositeMode::SrcOver),
+        fill(16.0, PaintColor::new(0.0, 1.0, 0.0, 1.0)),
+        PaintFragment::PopLayer,
+        layer(PaintBlendMode::Normal, PaintCompositeMode::DestIn),
+        fill(8.0, PaintColor::BLACK),
+        PaintFragment::PopLayer,
+        PaintFragment::PopLayer,
+    ];
+    let image = raster_snapshot(&scene).unwrap();
+    assert_eq!(image.rgba[0..4], [0, 255, 0, 255]);
+    assert_eq!(image.rgba[48..52], [255, 0, 0, 255]);
+}
+
+#[test]
+fn clipping_preserves_the_parent_backdrop_and_still_clips_later_siblings() {
+    let area = |x, w| PaintShape::Rect(PaintRect::new(x, 0.0, w, 8.0));
+    let clip = |x, w| PaintFragment::PushClip {
+        shape: area(x, w),
+        transform: PaintTransform2D::IDENTITY,
+    };
+    let fill = |x, color| PaintFragment::Fill {
+        shape: area(x, 24.0 - x),
+        brush: PaintBrush::Solid(color),
+        fill_rule: moli_layout::PaintFillRule::NonZero,
+        transform: PaintTransform2D::IDENTITY,
+    };
+    let mut scene = snapshot(24, 8, 1.0);
+    scene.fragments = vec![
+        fill(0.0, PaintColor::new(1.0, 0.0, 0.0, 1.0)),
+        clip(4.0, 20.0),
+        clip(0.0, 16.0),
+        PaintFragment::PushLayer {
+            blend_mode: PaintBlendMode::PlusLighter,
+            composite: PaintCompositeMode::SrcOver,
+            opacity: 1.0,
+            transform: PaintTransform2D::IDENTITY,
+            clip: area(0.0, 24.0),
+            filter: None,
+        },
+        fill(0.0, PaintColor::new(0.0, 1.0, 0.0, 1.0)),
+        PaintFragment::PopLayer,
+        fill(12.0, PaintColor::BLACK),
+        PaintFragment::PopLayer,
+        PaintFragment::PopLayer,
+    ];
+    let image = raster_snapshot(&scene).unwrap();
+    let pixel = |x: usize| &image.rgba[x * 4..x * 4 + 4];
+    assert_eq!(pixel(2), [255, 0, 0, 255]);
+    assert_eq!(pixel(8), [255, 255, 0, 255]);
+    assert_eq!(pixel(14), [0, 0, 0, 255]);
+    assert_eq!(pixel(20), [255, 0, 0, 255]);
+}
