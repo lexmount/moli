@@ -1,8 +1,9 @@
-//! A positioned subtree has a different paint slot than its DOM range.
-//! Reuse a sorted sequence only if the surviving stacking inputs match.
+//! A positioned child belongs to a CSS stacking context, not its parent's
+//! paint range. Index insertion points once and retain the original stream.
 use super::*;
+use std::collections::HashMap;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct OrderNode {
     id: LayoutBoxId,
     parent: Option<LayoutBoxId>,
@@ -10,56 +11,16 @@ struct OrderNode {
     flattened: bool,
     inline: bool,
     borders: bool,
+    atomic: Option<(LayoutBoxId, usize)>,
+    mixed: bool,
+    caret: bool,
+    runs: Vec<(PaintOrderEvent, usize)>,
 }
 
-// Scoped reconstruction can change the order of its in-flow children even
-// when all of their handles survive. Compare the ordered formatting subtree,
-// and account separately for atomic baselines and mixed-IFC paint entries.
 pub(crate) struct OrderEdit {
     root: LayoutBoxId,
     nodes: Vec<OrderNode>,
-}
-
-#[derive(Default, PartialEq)]
-pub(crate) struct MixedOrder {
-    owners: Vec<(LayoutBoxId, bool)>,
-    atoms: Vec<(LayoutBoxId, LayoutBoxId, usize)>,
-    runs: Vec<(LayoutBoxId, PaintOrderEvent, usize)>,
-}
-
-impl MixedOrder {
-    fn new<N: Copy + Debug + Eq + Hash>(world: &LayoutWorld<N>, inline: &InlineOrder) -> Self {
-        let mut result = Self::default();
-        for index in 0..world.len() {
-            if inline.split[index] {
-                let id = world.boxes.id_at(index);
-                let caret = world.boxes[id]
-                    .inline_layout
-                    .as_ref()
-                    .is_some_and(|c| matches!(c.selection, Some(InlineSelection::Caret { .. })));
-                result.owners.push((id, caret));
-            }
-            if let Some((owner, line)) = inline.atomic_lines[index] {
-                result.atoms.push((world.boxes.id_at(index), owner, line));
-            }
-            for &event in &inline.entries[index] {
-                let line = match event {
-                    PaintOrderEvent::InlineBox { owner, fragment } => {
-                        world.boxes[owner]
-                            .inline_layout
-                            .as_ref()
-                            .unwrap()
-                            .fragments
-                            .boxes[fragment]
-                            .line_index
-                    }
-                    _ => 0,
-                };
-                result.runs.push((world.boxes.id_at(index), event, line));
-            }
-        }
-        result
-    }
+    closed: bool,
 }
 
 fn collect<N: Copy + Debug + Eq + Hash>(
@@ -75,9 +36,91 @@ fn collect<N: Copy + Debug + Eq + Hash>(
         flattened: b.inline_flattened,
         inline: b.inline_layout.is_some(),
         borders: world.collapsed_table_borders.contains_key(&id),
+        atomic: None,
+        mixed: false,
+        caret: false,
+        runs: Vec::new(),
     });
     for &child in ordered_children(world, id).iter() {
         collect(world, child, nodes);
+    }
+}
+
+pub(crate) struct Insertion {
+    pub(crate) root: LayoutBoxId,
+    pub(crate) slot: usize,
+    pub(crate) events: Vec<PaintOrderEvent>,
+}
+
+pub(crate) enum OrderChange {
+    Keep,
+    Insert(Insertion),
+    Remove,
+}
+
+#[derive(Default)]
+struct Slots {
+    before: Vec<((i32, usize), usize)>,
+    end: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct OrderIndex {
+    sequence: Vec<usize>,
+    contexts: HashMap<LayoutBoxId, Slots>,
+    pub(crate) insertion: Option<Insertion>,
+}
+
+impl OrderIndex {
+    pub(crate) fn build<N: Copy + Debug + Eq + Hash>(
+        &mut self,
+        world: &LayoutWorld<N>,
+        events: &[PaintOrderEvent],
+        sequence: Vec<usize>,
+    ) {
+        use PaintOrderEvent::*;
+        self.sequence = sequence;
+        // Static-position probes follow the formatting boxes in storage.
+        // They are recreated by the numeric pass and have no paint rank.
+        if let Some(tree) = &world.numeric_tree {
+            self.sequence
+                .truncate(world.len() - tree.static_placeholder_count());
+        }
+        let mut stack: Vec<(LayoutBoxId, Slots)> = Vec::new();
+        for (i, &event) in events.iter().enumerate() {
+            match event {
+                PushStackingContext(id) => {
+                    if let Some((_, parent)) = stack.last_mut()
+                        && let Role::Context(z) = role(world, id)
+                        && z >= 0
+                    {
+                        parent
+                            .before
+                            .push(((z, self.sequence[world.boxes.index_of(id)]), i));
+                    }
+                    stack.push((id, Slots::default()));
+                }
+                PopStackingContext(id) => {
+                    let (owner, mut slots) = stack.pop().unwrap();
+                    debug_assert_eq!(owner, id);
+                    let mut end = i;
+                    while matches!(events[end - 1], BoxOutline(_) | Scrollbar(_)) {
+                        end -= 1;
+                    }
+                    slots.end = end;
+                    self.contexts.insert(id, slots);
+                }
+                BoxOutsetShadow(id) if role(world, id) == Role::Positioned => {
+                    stack
+                        .last_mut()
+                        .unwrap()
+                        .1
+                        .before
+                        .push(((0, self.sequence[world.boxes.index_of(id)]), i));
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -86,51 +129,102 @@ impl OrderEdit {
         world: &LayoutWorld<N>,
         root: LayoutBoxId,
     ) -> Self {
-        let mut nodes = Vec::new();
-        collect(world, root, &mut nodes);
-        Self { root, nodes }
+        Self::snapshot(world, root).0
     }
 
-    fn splice<N: Copy + Debug + Eq + Hash>(
+    fn snapshot<N: Copy + Debug + Eq + Hash>(
+        world: &LayoutWorld<N>,
+        root: LayoutBoxId,
+    ) -> (Self, InlineOrder) {
+        let mut nodes = Vec::new();
+        collect(world, root, &mut nodes);
+        let slots = nodes.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+        let inline = InlineOrder::collect(world, nodes.iter().map(|b| b.id), Some(slots));
+        // The extra slot collects references outside the formatting context.
+        let closed =
+            inline.atomic_lines[nodes.len()].is_none() && inline.entries[nodes.len()].is_empty();
+        for (i, b) in nodes.iter_mut().enumerate() {
+            b.atomic = inline.atomic_lines[i];
+            b.mixed = inline.split[i];
+            b.caret = b.mixed
+                && world.boxes[b.id]
+                    .inline_layout
+                    .as_ref()
+                    .is_some_and(|c| matches!(c.selection, Some(InlineSelection::Caret { .. })));
+            for &event in &inline.entries[i] {
+                let line = match event {
+                    PaintOrderEvent::InlineBox { owner, fragment } => {
+                        world.boxes[owner]
+                            .inline_layout
+                            .as_ref()
+                            .unwrap()
+                            .fragments
+                            .boxes[fragment]
+                            .line_index
+                    }
+                    _ => 0,
+                };
+                b.runs.push((event, line));
+            }
+        }
+        (
+            Self {
+                root,
+                nodes,
+                closed,
+            },
+            inline,
+        )
+    }
+
+    pub(crate) fn change<N: Copy + Debug + Eq + Hash>(
         &self,
         world: &LayoutWorld<N>,
-        sequence: &[usize],
-        inline: &InlineOrder,
-        nodes: &[OrderNode],
-        events: &[PaintOrderEvent],
-    ) -> Option<Vec<PaintOrderEvent>> {
-        let old = &self.nodes;
-        let start = old.iter().zip(nodes).take_while(|(a, b)| a == b).count();
-        let delta = old.len().abs_diff(nodes.len());
-        let mut events = events.to_vec();
-        events.retain(|e| !matches!(e, PaintOrderEvent::Scrollbar(_)));
-        if nodes.len() <= old.len() {
-            if old[start + delta..] != nodes[start..] {
-                return None;
-            }
-            // A stable traversal with a deleted subtree keeps all relative
-            // ranks. Check generations before looking at retired handles.
-            if delta != 0 {
-                if old[start..start + delta]
-                    .iter()
-                    .any(|b| world.boxes.get(b.id).is_some())
-                {
-                    return None;
-                }
-                events.retain(|e| world.boxes.get(e.owner()).is_some());
-            }
-            return Some(events);
-        }
-        if old[start..] != nodes[start + delta..] {
+        index: &OrderIndex,
+        prefix: usize,
+    ) -> Option<OrderChange> {
+        let (updated, inline) = Self::snapshot(world, self.root);
+        if !self.closed || !updated.closed {
             return None;
         }
-        let node = nodes[start];
-        let rank = |id| sequence[world.boxes.index_of(id)];
-        // All inserted nodes must be in a single out-of-flow branch.
+        let old = &self.nodes;
+        let nodes = &updated.nodes;
+        let start = old.iter().zip(nodes).take_while(|(a, b)| a == b).count();
+        let delta = old.len().abs_diff(nodes.len());
+        if delta == 0 {
+            // The numeric tree may have been rebuilt just to change an
+            // automatic inset. Its regenerated probes have no paint ranks.
+            return (old == nodes
+                && (prefix == world.len()
+                    || prefix + world.numeric_tree.as_ref()?.static_placeholder_count()
+                        == world.len()))
+            .then_some(OrderChange::Keep);
+        }
+        if nodes.len() < old.len() {
+            let removed = &old[start..start + delta];
+            return (old[start + delta..] == nodes[start..]
+                && removed[0].id == index.insertion.as_ref()?.root
+                && prefix == index.sequence.len()
+                && prefix + world.numeric_tree.as_ref()?.static_placeholder_count()
+                    == world.len()
+                && removed.iter().all(|n| world.boxes.get(n.id).is_none()))
+            .then_some(OrderChange::Remove);
+        }
+        if old[start..] != nodes[start + delta..]
+            || start == 0
+            || index.insertion.is_some()
+            || index.sequence.len() != prefix
+            || nodes[start..start + delta]
+                .iter()
+                .any(|b| world.boxes.index_of(b.id) < prefix)
+        {
+            return None;
+        }
+        let node = &nodes[start];
         if !world.boxes[node.id].style.is_absolute_positioned()
             || nodes[start + 1..start + delta]
                 .iter()
-                .any(|b| b.parent.is_none_or(|p| rank(p) < rank(node.id)))
+                .any(|b| b.parent.is_none_or(|p| inline.slot(world, p) < start))
         {
             return None;
         }
@@ -143,124 +237,38 @@ impl OrderEdit {
             Role::Positioned => 0,
             _ => return None,
         };
-        let mut stacking = StackingDescendants::default();
-        collect_subtree(
-            world,
-            node.id,
-            sequence,
-            inline,
-            &mut FlowCollection::default(),
-            &mut stacking,
-        );
+        let bucket = index.contexts.get(&context)?;
+        // The retained prefix has the same pre-order. The new group follows
+        // its predecessor and precedes any existing entry of the next rank.
+        let predecessor = index.sequence[world.boxes.index_of(nodes[start - 1].id)];
+        let slot = bucket
+            .before
+            .iter()
+            .find(|(key, _)| *key > (z, predecessor))
+            .map_or(bucket.end, |&(_, i)| i);
+        let sequence = (0..nodes.len()).collect::<Vec<_>>();
         let mut added = Vec::new();
         if z > 0 {
-            emit_context(world, node.id, sequence, inline, &mut added);
+            emit_context(world, node.id, &sequence, &inline, &mut added);
         } else {
-            // Escaping descendants at another stack level would need an
-            // additional insertion point.
+            let mut stacking = StackingDescendants::default();
+            collect_subtree(
+                world,
+                node.id,
+                &sequence,
+                &inline,
+                &mut FlowCollection::default(),
+                &mut stacking,
+            );
             if !stacking.negative.is_empty() || !stacking.positive.is_empty() {
                 return None;
             }
-            emit_entries(world, stacking.positioned, sequence, inline, &mut added);
+            emit_entries(world, stacking.positioned, &sequence, &inline, &mut added);
         }
-        let slot = Self::insertion_slot(&events, context, rank, (z, rank(node.id)), |id| {
-            role(world, id)
-        })?;
-        events.splice(slot..slot, added);
-        Some(events)
+        Some(OrderChange::Insert(Insertion {
+            root: node.id,
+            slot,
+            events: added,
+        }))
     }
-
-    fn insertion_slot(
-        events: &[PaintOrderEvent],
-        context: LayoutBoxId,
-        rank: impl Fn(LayoutBoxId) -> usize,
-        key: (i32, usize),
-        role: impl Fn(LayoutBoxId) -> Role,
-    ) -> Option<usize> {
-        use PaintOrderEvent::*;
-        let start = events
-            .iter()
-            .position(|&e| e == PushStackingContext(context))?;
-        let mut depth = 0;
-        for (i, &e) in events.iter().enumerate().skip(start + 1) {
-            match e {
-                PushStackingContext(id) => {
-                    if depth == 0 {
-                        let Role::Context(z) = role(id) else {
-                            return None;
-                        };
-                        if (z, rank(id)) > key {
-                            return Some(i);
-                        }
-                    }
-                    depth += 1;
-                }
-                PopStackingContext(id) if id == context => {
-                    // emit_context ends with outstanding flow outlines,
-                    // the context outline, and then the pop.
-                    let mut end = i;
-                    while matches!(events[end - 1], BoxOutline(_)) {
-                        end -= 1;
-                    }
-                    return Some(end);
-                }
-                PopStackingContext(_) => depth -= 1,
-                BoxOutsetShadow(id)
-                    if depth == 0 && (0, rank(id)) > key && role(id) == Role::Positioned =>
-                {
-                    return Some(i);
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-}
-
-impl PaintOrderEvent {
-    fn owner(self) -> LayoutBoxId {
-        use PaintOrderEvent::*;
-        match self {
-            BoxOutsetShadow(id)
-            | PushStackingContext(id)
-            | BoxBackground(id)
-            | TableCollapsedBorders(id)
-            | BoxContents(id)
-            | InlineContents(id)
-            | BoxText(id)
-            | BoxCaret(id)
-            | BoxOutline(id)
-            | EndBoxGroup(id)
-            | Scrollbar(id)
-            | PopStackingContext(id) => id,
-            InlineSelection { owner, .. } | InlineBox { owner, .. } | InlineText { owner, .. } => {
-                owner
-            }
-        }
-    }
-}
-
-/// Reuse the normal paint buckets and CSS tree order. A changed mixed IFC
-/// or an edit spanning more than one group takes the full emitter.
-pub(crate) fn retained_order<N: Copy + Debug + Eq + Hash>(
-    world: &LayoutWorld<N>,
-    previous: Option<(&OrderEdit, &MixedOrder, &[PaintOrderEvent])>,
-) -> (MixedOrder, Vec<PaintOrderEvent>) {
-    let mut sequence = vec![0; world.len()];
-    assign_tree_order(world, world.root, &mut sequence, &mut 0);
-    let inline = InlineOrder::new(world);
-    let mixed = MixedOrder::new(world, &inline);
-    if let Some((edit, prior, events)) = previous
-        && *prior == mixed
-    {
-        let mut nodes = Vec::new();
-        collect(world, edit.root, &mut nodes);
-        if let Some(events) = edit.splice(world, &sequence, &inline, &nodes, events) {
-            debug_assert_eq!(events, build_paint_order(world));
-            return (mixed, events);
-        }
-    }
-    let mut events = Vec::with_capacity(world.len() * 4);
-    emit_context(world, world.root, &sequence, &inline, &mut events);
-    (mixed, events)
 }

@@ -1,66 +1,19 @@
 //! Prepare a replacement for the tail of a retained document's fragment array.
 //! The live tree remains readable until the renderer accepts the entire update.
-use std::{ops::Range, sync::Arc};
+use crate::stacking::OrderChange;
+use std::sync::Arc;
 
 use super::*;
 use crate::{LayoutCssImageReference, LayoutTreeRetentionMetrics};
 
 pub(crate) struct InlineOutput {
     order: crate::stacking::OrderEdit,
-    paint: Box<RetainedPaintData>,
+    pub(super) paint: Box<RetainedPaintData>,
     pub(super) prefix: usize,
     pub(crate) affected: Vec<LayoutOutputBoxId>,
 }
 
-/// A matched publication can lend local geometry for the stable prefix.
-/// Clear a bit if the box needs rebuilding, even when its size is unchanged.
-pub(super) struct PriorBoxes<'a, N> {
-    pub(super) tree: &'a FrozenLayoutTree<N>,
-    pub(super) scroll: &'a ScrollProjection<N>,
-    pub(super) reused: Vec<bool>,
-}
-
 impl InlineOutput {
-    pub(super) fn previous<'a, N: Copy + Debug + Eq + Hash>(
-        &self,
-        tree: &'a FrozenLayoutTree<N>,
-        count: usize,
-    ) -> Option<PriorBoxes<'a, N>> {
-        let old = &self.paint.paint_metadata;
-        let scroll = tree.scroll_projection.as_deref()?;
-        if !Arc::ptr_eq(
-            scroll.publication.as_ref()?,
-            &old.index.as_ref()?.publication,
-        ) || tree.embedded_frames().next().is_some()
-            || tree.boxes.len() != old.boxes.len()
-            || self.prefix > old.boxes.len().min(count)
-        {
-            return None;
-        }
-        let mut reused = vec![true; self.prefix];
-        for id in &self.affected {
-            if let Some(bit) = reused.get_mut(id.index()) {
-                *bit = false;
-            }
-        }
-        Some(PriorBoxes {
-            tree,
-            scroll,
-            reused,
-        })
-    }
-
-    pub(super) fn previous_order(
-        &self,
-    ) -> Option<(
-        &crate::stacking::OrderEdit,
-        &crate::stacking::MixedOrder,
-        &[PaintOrderEvent],
-    )> {
-        let old = &self.paint.paint_metadata;
-        Some((&self.order, &old.index.as_ref()?.mixed, &old.events))
-    }
-
     pub(crate) fn new(
         paint: Box<RetainedPaintData>,
         overflow: Option<&crate::overflow::InlineOverflow>,
@@ -76,10 +29,13 @@ impl InlineOutput {
     }
 }
 
-/// Ordinals are dense, but a paint event can have zero, one or several hits.
-/// A scrollbar consumes an ordinal without a fragment.
+pub(super) const STRIDE: u32 = 256;
+
 pub(super) struct PaintIndex {
-    pub(super) mixed: crate::stacking::MixedOrder,
+    pub(super) order: crate::stacking::OrderIndex,
+    pub(super) last_clip: Option<usize>,
+    pub(super) diagnostic_owners: Vec<usize>,
+    pub(super) mixed_events: HashMap<LayoutBoxId, Vec<usize>>,
     publication: Arc<()>,
     pub(super) hits: Vec<(u32, Option<LayoutFragmentId>)>,
 }
@@ -89,7 +45,7 @@ pub(super) struct FragmentPatch {
     boxes: usize,
     pub(super) fragments: usize,
     models: usize,
-    order_changes: Vec<(LayoutFragmentId, u32)>,
+    geometry: local::PlacementEdit,
     rects: Vec<(LayoutFragmentId, LayoutRect)>,
 }
 
@@ -106,51 +62,41 @@ fn tail_target(fragment: &LayoutFragment, prefix: usize) -> bool {
     }
 }
 
-fn differing_ranges<T: PartialEq>(old: &[T], new: &[T]) -> (Range<usize>, Range<usize>) {
-    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let suffix = old[start..]
-        .iter()
-        .rev()
-        .zip(new[start..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    (start..old.len() - suffix, start..new.len() - suffix)
-}
-
-impl<N: Copy + Debug + Eq + Hash> OutputProjection<'_, N> {
+impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
     pub(super) fn index_screen_paint(&mut self, scroll: &mut ScrollProjection<N>) {
         let publication = Arc::new(());
         scroll.publication = Some(publication.clone());
         self.paint_metadata.index = Some(Box::new(PaintIndex {
-            mixed: Default::default(),
+            order: Default::default(),
+            mixed_events: Default::default(),
+            last_clip: None,
+            diagnostic_owners: std::mem::take(&mut self.diagnostic_owners),
             publication,
             hits: Vec::new(),
         }));
     }
 
-    pub(super) fn reuse_fragments(
-        &mut self,
+    pub(super) fn update_screen(
+        world: &'a LayoutWorld<N>,
+        viewport: LayoutViewport,
+        overflow: &OverflowProjection,
+        offset: impl Fn(N) -> LayoutPoint,
         previous: &FrozenLayoutTree<N>,
         output: &mut InlineOutput,
-    ) -> Option<FragmentPatch> {
-        let old = &mut output.paint.paint_metadata;
+    ) -> Option<(Self, FragmentPatch)> {
+        let old = &output.paint.paint_metadata;
         let prefix = output.prefix;
+        let index = old.index.as_deref()?;
         let prior = publication(previous)?;
-        if self.paint_metadata.index.is_none()
-            || self.clip_chain != previous.clip_chain
-            || self.scrollbar_controls.len() != previous.scrollbar_controls.len()
-            || self
-                .scrollbar_controls
-                .iter()
-                .zip(&previous.scrollbar_controls)
-                .any(|(a, b)| a.owner != b.owner || a.owner.index() >= prefix)
-            || (0..prefix).any(|i| {
-                self.boxes[i].geometry.clip_chain != previous.boxes[i].geometry.clip_chain
-                    || self.paint_metadata.boxes[i].content_clip != old.boxes[i].content_clip
-            })
+        if !Arc::ptr_eq(prior, &index.publication)
+            || previous.embedded_frames().next().is_some()
+            || old.boxes.len() != previous.boxes.len()
+            || prefix > world.len().min(previous.boxes.len())
+            || index.last_clip.is_some_and(|i| i >= prefix)
         {
             return None;
         }
+        let change = output.order.change(world, &index.order, prefix)?;
         // Every owner emits a contiguous range in dense box order. A reference
         // crossing the cut requires rebuilding both sides of the registration.
         let fragments = previous
@@ -166,128 +112,89 @@ impl<N: Copy + Debug + Eq + Hash> OutputProjection<'_, N> {
         }
         let models = previous.inline_box_models.len()
             - tail.iter().filter(|f| f.inline_box_model.is_some()).count();
-        let patch = FragmentPatch {
+        let mut projection = Self::allocate(world, viewport, true);
+        let geometry = projection.stage_records(previous, overflow, offset, output)?;
+        let mut patch = FragmentPatch {
             prior: prior.clone(),
             boxes: prefix,
             fragments,
             models,
-            order_changes: Vec::new(),
+            geometry,
             rects: Vec::new(),
         };
-        let result = self.prepare_suffix(previous, old, patch, &output.affected);
-        if result.is_none() {
-            // A rejected attempt can have registered temporary local IDs.
-            self.clear_local_fragments();
-        }
-        result
-    }
-
-    fn clear_local_fragments(&mut self) {
-        for (i, b) in self.boxes.iter_mut().enumerate() {
-            b.geometry.fragments = Vec::new();
-            let meta = &mut self.paint_metadata.boxes[i];
-            meta.direct_fragment = None;
-            meta.inline_fragments = 0..0;
-        }
-        self.fragments.clear();
-        self.inline_box_models.clear();
-        self.paint_order_count = 0;
-        if let Some(index) = &mut self.paint_metadata.index {
-            index.hits.clear();
-        }
-    }
-
-    fn prepare_suffix(
-        &mut self,
-        previous: &FrozenLayoutTree<N>,
-        old: &mut PaintMetadata,
-        mut patch: FragmentPatch,
-        affected: &[LayoutOutputBoxId],
-    ) -> Option<FragmentPatch> {
-        let prefix = patch.boxes;
-        let (removed, inserted) = differing_ranges(&old.events, &self.paint_metadata.events);
-        // Insertions can be in the middle of the stacking order. An edit
-        // touching a surviving hit (including a scrollbar) requires a full sort.
-        let index = old.index.as_mut()?;
-        let start = index
-            .hits
-            .partition_point(|&(e, _)| (e as usize) < removed.start);
-        let end = index
-            .hits
-            .partition_point(|&(e, _)| (e as usize) < removed.end);
-        if index.hits[start..end]
-            .iter()
-            .any(|(_, f)| f.is_none_or(|id| id.index() < patch.fragments))
-            || self.paint_metadata.events[inserted.clone()]
-                .iter()
-                .any(|e| match *e {
-                    PaintOrderEvent::BoxBackground(owner)
-                    | PaintOrderEvent::InlineContents(owner)
-                    | PaintOrderEvent::BoxText(owner)
-                    | PaintOrderEvent::InlineBox { owner, .. }
-                    | PaintOrderEvent::InlineText { owner, .. } => {
-                        self.world.boxes.index_of(owner) < prefix
-                    }
-                    PaintOrderEvent::Scrollbar(_) => true,
-                    _ => false,
-                })
-        {
-            return None;
-        }
-
-        // Re-evaluate only invalidated owners. Ancestor overflow can change
-        // without changing their local line boxes or producing new fragments.
-        for i in affected.iter().map(|id| id.index()).filter(|&i| i < prefix) {
-            if !self.matches_owner(previous, &old.boxes[i], i, &mut patch) {
-                return None;
-            }
-        }
-        // The text runs hitting a fragment may change even if the rectangle
-        // and the number of events stayed the same (bidi, clamping, ligatures).
-        if !self.matches_inline_hits(old, &removed, &inserted) {
-            return None;
-        }
-        let index = old.index.as_mut()?;
-        self.clear_local_fragments();
-        for i in prefix..self.boxes.len() {
-            self.build_box_fragments(i);
-        }
-        if self.fragments.iter().any(|f| !tail_target(f, prefix)) {
-            return None;
-        }
-        self.paint_order_count = start;
-        self.assign_orders(inserted.clone());
-        self.offset_tail(&patch);
-        self.paint_metadata.boxes[..prefix].clone_from_slice(&old.boxes[..prefix]);
-        let next = self.paint_metadata.index.as_mut()?;
-        let new_end = start + next.hits.len();
-        let mut hits = std::mem::take(&mut index.hits);
-        hits.splice(start..end, next.hits.drain(..));
-        if removed.len() != inserted.len() || new_end != end {
-            for (offset, (event, fragment)) in hits[new_end..].iter_mut().enumerate() {
-                *event = *event - removed.len() as u32 + inserted.len() as u32;
-                if new_end != end
-                    && let Some(id) = *fragment
-                {
-                    patch.order_changes.push((id, (new_end + offset) as u32));
-                }
-            }
-        }
-        next.hits = hits;
-        for (new, old) in self
+        projection.paint_metadata = std::mem::take(&mut output.paint.paint_metadata);
+        projection.paint_metadata.boxes.truncate(prefix);
+        projection
+            .paint_metadata
+            .boxes
+            .reserve_exact(world.len() - prefix);
+        projection
+            .paint_metadata
+            .boxes
+            .resize_with(world.len(), Default::default);
+        projection.stage_clips(previous)?;
+        for (control, old) in projection
             .scrollbar_controls
             .iter_mut()
             .zip(&previous.scrollbar_controls)
         {
-            new.paint_order = old.paint_order.map(|order| {
-                if (order as usize) < start {
-                    order
-                } else {
-                    order - end as u32 + new_end as u32
-                }
-            });
+            control.paint_order = old.paint_order;
         }
-        Some(patch)
+        for i in output
+            .affected
+            .iter()
+            .map(|id| id.index())
+            .filter(|&i| i < prefix)
+        {
+            let metadata = std::mem::take(&mut projection.paint_metadata.boxes[i]);
+            projection.paint_metadata.boxes[i].content_clip = metadata.content_clip;
+            if !projection.matches_owner(previous, &metadata, i, &mut patch) {
+                return None;
+            }
+            projection.paint_metadata.boxes[i] = metadata;
+        }
+        projection.fragments.clear();
+        projection.inline_box_models.clear();
+        for i in prefix..world.len() {
+            projection.build_box_fragments(i);
+        }
+        if projection.fragments.iter().any(|f| !tail_target(f, prefix)) {
+            return None;
+        }
+        let index = projection.paint_metadata.index.as_mut()?;
+        index.publication = patch.geometry.publication.clone();
+        match change {
+            OrderChange::Keep => {}
+            OrderChange::Remove => index.order.insertion = None,
+            OrderChange::Insert(mut group) => {
+                // The gap is bounded. An unusually large group or a mixed
+                // formatting context is emitted using the normal full path.
+                if group.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        PaintOrderEvent::InlineBox { .. } | PaintOrderEvent::InlineText { .. }
+                    )
+                }) {
+                    return None;
+                }
+                let start = index
+                    .hits
+                    .partition_point(|(e, _)| (*e as usize) < group.slot);
+                let rank = start.checked_mul(STRIDE as usize)?;
+                projection.paint_order_count = rank + 1;
+                let mut retained = projection.paint_metadata.index.take()?;
+                std::mem::swap(&mut projection.paint_metadata.events, &mut group.events);
+                projection.assign_orders(0..projection.paint_metadata.events.len());
+                std::mem::swap(&mut projection.paint_metadata.events, &mut group.events);
+                if projection.paint_order_count > rank + STRIDE as usize {
+                    return None;
+                }
+                retained.order.insertion = Some(group);
+                projection.paint_metadata.index = Some(retained);
+            }
+        }
+        projection.offset_tail(&patch);
+        Some((projection, patch))
     }
 
     fn matches_owner(
@@ -303,7 +210,7 @@ impl<N: Copy + Debug + Eq + Hash> OutputProjection<'_, N> {
         }
         if b.inline_layout.is_none() && metadata.inline_fragments == (0..0) {
             if let Some(id) = metadata.direct_fragment {
-                let rect = self.boxes[i].geometry.border_box;
+                let rect = self.boxes[self.record_slot(i)].geometry.border_box;
                 if previous.fragments[id.index()].rect != rect {
                     patch.rects.push((id, rect));
                 }
@@ -326,7 +233,7 @@ impl<N: Copy + Debug + Eq + Hash> OutputProjection<'_, N> {
         {
             return false;
         }
-        current.iter().zip(old).all(|(a, b)| {
+        if !current.iter().zip(old).all(|(a, b)| {
             if a.rect != b.rect {
                 patch.rects.push((b.id, a.rect));
             }
@@ -336,54 +243,46 @@ impl<N: Copy + Debug + Eq + Hash> OutputProjection<'_, N> {
                     .map(|m| self.inline_box_models[m.get() as usize - 1])
                     == b.inline_box_model
                         .map(|m| previous.inline_box_models[m.get() as usize - 1])
-        })
-    }
-
-    fn matches_inline_hits(
-        &mut self,
-        old: &PaintMetadata,
-        removed: &Range<usize>,
-        inserted: &Range<usize>,
-    ) -> bool {
-        if self.fragments.is_empty() {
+        }) {
+            return false;
+        }
+        let owner = self.world.boxes.id_at(i);
+        let Some(context) = &self.world.boxes[i].inline_layout else {
+            return true;
+        };
+        let index = self.paint_metadata.index.as_ref().unwrap();
+        if let Some(events) = index.mixed_events.get(&owner) {
+            let local = self.paint_metadata.boxes[i].inline_fragments.start;
+            for e in events.clone() {
+                let index = self.paint_metadata.index.as_ref().unwrap();
+                let start = index.hits.partition_point(|(id, _)| (*id as usize) < e);
+                let stored = index.hits.len();
+                self.assign_orders(e..e + 1);
+                let hits = &mut self.paint_metadata.index.as_mut().unwrap().hits;
+                let count = hits.len() - stored;
+                let matches = hits[start..stored]
+                    .iter()
+                    .take_while(|(id, _)| *id as usize == e)
+                    .map(|&(_, f)| f.unwrap().index() - metadata.inline_fragments.start)
+                    .eq(hits[stored..]
+                        .iter()
+                        .map(|&(_, f)| f.unwrap().index() - local));
+                hits.truncate(stored);
+                self.paint_order_count -= count;
+                if !matches {
+                    return false;
+                }
+            }
             return true;
         }
-        let previous = &old.index.as_ref().unwrap().hits;
-        for e in 0..self.paint_metadata.events.len() {
-            let owner = match self.paint_metadata.events[e] {
-                PaintOrderEvent::InlineContents(owner)
-                | PaintOrderEvent::BoxText(owner)
-                | PaintOrderEvent::InlineBox { owner, .. }
-                | PaintOrderEvent::InlineText { owner, .. } => self.world.boxes.index_of(owner),
-                _ => continue,
-            };
-            let current = &self.paint_metadata.boxes[owner].inline_fragments;
-            if current.is_empty() {
-                continue;
+        let visible = context.visible_lines(context.fragments.lines.len());
+        old.iter().take(current.len()).all(|f| match f.kind {
+            LayoutFragmentKind::Text { line_index, .. }
+            | LayoutFragmentKind::InlineBox { line_index, .. } => {
+                (line_index < visible) == f.paint_order.is_some()
             }
-            let local = current.start;
-            let stored = old.boxes[owner].inline_fragments.start;
-            let old_event = if e < inserted.start {
-                e
-            } else {
-                e - inserted.len() + removed.len()
-            };
-            let start = previous.partition_point(|(id, _)| (*id as usize) < old_event);
-            let expected = previous[start..]
-                .iter()
-                .take_while(|(id, _)| *id as usize == old_event)
-                .map(|(_, f)| f.unwrap().index() - stored);
-            self.assign_orders(e..e + 1);
-            let hits = &mut self.paint_metadata.index.as_mut().unwrap().hits;
-            if !hits
-                .drain(..)
-                .map(|(_, f)| f.unwrap().index() - local)
-                .eq(expected)
-            {
-                return false;
-            }
-        }
-        true
+            _ => true,
+        })
     }
 
     fn offset_tail(&mut self, patch: &FragmentPatch) {
@@ -396,7 +295,11 @@ impl<N: Copy + Debug + Eq + Hash> OutputProjection<'_, N> {
                 f.inline_box_model = NonZeroU32::new(model.get() + patch.models as u32);
             }
         }
-        for b in &mut self.boxes[patch.boxes..] {
+        for b in self
+            .boxes
+            .iter_mut()
+            .filter(|b| b.id.index() >= patch.boxes)
+        {
             b.geometry.fragments.iter_mut().for_each(offset);
         }
         for meta in &mut self.paint_metadata.boxes[patch.boxes..] {
@@ -406,11 +309,6 @@ impl<N: Copy + Debug + Eq + Hash> OutputProjection<'_, N> {
             if meta.inline_fragments != (0..0) {
                 meta.inline_fragments.start += patch.fragments;
                 meta.inline_fragments.end += patch.fragments;
-            }
-        }
-        for (_, fragment) in &mut self.paint_metadata.index.as_mut().unwrap().hits {
-            if let Some(id) = fragment {
-                offset(id);
             }
         }
     }
@@ -481,19 +379,39 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
             return None;
         }
         let mut result = self.pass.retention_metrics();
-        let refs: usize = tree.boxes[..self.patch.boxes]
-            .iter()
-            .map(|b| b.fragments.capacity())
-            .sum();
+
         fn growth<T>(old: &Vec<T>, prefix: usize, tail: &Vec<T>) -> isize {
             let final_capacity = old.capacity().max(prefix + tail.len());
             (final_capacity as isize - tail.capacity() as isize) * size_of::<T>() as isize
         }
         let suffix = &self.pass.tree;
+        let changed = suffix
+            .boxes
+            .partition_point(|b| b.id.index() < self.patch.boxes);
+        let total = self.patch.boxes - changed + suffix.boxes.len();
+        let scroll = tree.scroll_projection.as_deref()?;
+        result.box_count += self.patch.boxes - changed;
         result.fragment_count += self.patch.fragments;
         result.estimated_geometry_bytes = result
             .estimated_geometry_bytes
-            .saturating_add(refs * size_of::<LayoutFragmentId>())
+            .saturating_add(self.patch.geometry.retained_bytes)
+            .saturating_add(tree.clip_chain.capacity() * size_of::<LayoutClipNode>())
+            .saturating_add(tree.image_sources.capacity() * size_of::<N>())
+            .saturating_add_signed(growth(
+                &tree.boxes,
+                self.patch.boxes - changed,
+                &suffix.boxes,
+            ))
+            .saturating_add(scroll.estimated_bytes())
+            .saturating_add(scroll.local_space_growth(total))
+            .saturating_add(
+                total.saturating_sub(scroll.placements.capacity()) * size_of::<BoxPlacement>(),
+            )
+            .saturating_add(if scroll.sticky.is_empty() {
+                0
+            } else {
+                total.saturating_sub(scroll.layout_origins.capacity()) * size_of::<LayoutPoint>()
+            })
             .saturating_add_signed(growth(
                 &tree.fragments,
                 self.patch.fragments,
@@ -523,12 +441,59 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
             *tail = std::mem::take(old);
         }
         let tree = &mut pass.tree;
-        for (new, old) in tree.boxes[..patch.boxes]
-            .iter_mut()
-            .zip(&mut previous.boxes)
-        {
-            new.geometry.fragments = std::mem::take(&mut old.geometry.fragments);
+        let mut scroll = previous
+            .scroll_projection
+            .take()
+            .expect("matching publication");
+        scroll.publication = Some(patch.geometry.publication);
+        scroll.viewport_translation = patch.geometry.viewport_translation;
+        let count = tree.boxes.partition_point(|b| b.id.index() < patch.boxes);
+        let appended = tree.boxes.len() - count;
+        scroll.placements.truncate(patch.boxes);
+        scroll.placements.reserve_exact(appended);
+        let sticky = !scroll.sticky.is_empty();
+        if sticky {
+            scroll.layout_origins.truncate(patch.boxes);
+            scroll.layout_origins.reserve_exact(appended);
         }
+        let allocation = patch.geometry.retained_bytes + tree.box_allocations();
+        scroll.allocation_bytes = std::sync::OnceLock::from(allocation);
+        for ((new, base), origin) in tree
+            .boxes
+            .iter()
+            .zip(patch.geometry.placements)
+            .zip(patch.geometry.origins)
+        {
+            let i = new.id.index();
+            if i >= patch.boxes {
+                scroll.placements.push(base);
+                if sticky {
+                    scroll.layout_origins.push(origin);
+                }
+            } else {
+                scroll.placements[i] = base;
+                if sticky {
+                    scroll.layout_origins[i] = origin;
+                }
+            }
+        }
+        scroll.splice_local_spaces(patch.boxes);
+        tree.scroll_projection = Some(scroll);
+        tree.clip_chain = std::mem::take(&mut previous.clip_chain);
+        tree.image_sources = std::mem::take(&mut previous.image_sources);
+        if let Some(old) = previous.published_svg_layouts.take() {
+            for s in &old.layouts {
+                previous.boxes[s.viewport.owner.index()].svg_layout = None;
+            }
+        }
+        for mut b in tree.boxes.drain(..count) {
+            let old = &mut previous.boxes[b.id.index()];
+            b.geometry.fragments = std::mem::take(&mut old.geometry.fragments);
+            *old = b;
+        }
+        replace_tail(&mut previous.boxes, patch.boxes, &mut tree.boxes);
+        let svg = tree.published_svg_layouts.take();
+        tree.install_svg_layouts(svg);
         replace_tail(
             &mut previous.fragments,
             patch.fragments,
@@ -541,9 +506,6 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         );
         for (id, rect) in patch.rects {
             tree.fragments[id.index()].rect = rect;
-        }
-        for (id, order) in patch.order_changes {
-            tree.fragments[id.index()].paint_order = Some(order);
         }
         #[cfg(debug_assertions)]
         debug_assert_eq!(expected, Some(tree.retention_metrics()));
