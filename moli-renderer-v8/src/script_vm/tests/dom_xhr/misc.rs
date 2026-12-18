@@ -866,6 +866,22 @@ fn node_move_before_updates_name_and_window_maps() {
     assert_eq!(result, "1:true|0|true|true|true|2:true");
 }
 #[test]
+fn node_move_before_preserves_the_default_option_in_a_single_select() {
+    let mut vm = new_parsed_test_vm(
+        "https://move-before-default-option.test/",
+        "<!doctype html><select><option>A</option><option>B</option></select>",
+    );
+    let observed = vm.eval(r#"
+        const select = document.querySelector('select');
+        const [first, second] = select.options;
+        const before = select.value;
+        select.moveBefore(second, first);
+        JSON.stringify([before, select.value, select.selectedIndex, first.selected, second.selected]);
+    "#).unwrap();
+    assert_eq!(observed, r#"["A","A",1,true,false]"#);
+}
+
+#[test]
 fn node_move_before_preserves_option_selectedness() {
     let mut vm = new_storage_test_vm("https://node-move-before-option-selectedness.test/");
 
