@@ -1080,7 +1080,8 @@ fn adjacent_deletion(
         }
         if !forward
             && at_block_start
-            && let Some(action) = backspace_at_block_start(runtime, host, block, is_editable)
+            && let Some(action) =
+                backspace_at_block_start(runtime, host, block, source, is_editable)
         {
             // At the start of a second list, a key press joins the two
             // adjacent items before considering an outdent.
@@ -1255,6 +1256,24 @@ fn adjacent_deletion(
                     && editing_block(runtime, host, point.container) != block
                 {
                     return join_at(point);
+                }
+                // Entering a previous noneditable block from a different
+                // paragraph requires an editable line on its far side.
+                // An inline noneditable object is still a deletion unit.
+                if !forward
+                    && source == DeletionSource::Keyboard
+                    && is_editing_block_display(style.display)
+                    && (element.has_attribute("inert") || !is_editable(runtime, child))
+                    && editing_block(runtime, host, point.container) != block
+                {
+                    return block_after_noneditable_content(
+                        runtime,
+                        host,
+                        block,
+                        false,
+                        is_editable,
+                    )
+                    .and_then(join_at);
                 }
                 let atom = || {
                     let point = hidden_edge.unwrap_or(point);

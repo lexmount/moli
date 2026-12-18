@@ -1915,6 +1915,66 @@ fn keyboard_backspace_joins_list_items_at_the_reported_boundary() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_backspace_joins_an_indented_paragraph_at_the_previous_line() {
+    let mut vm = new_parsed_test_vm(
+        "https://backspace-indented-block.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(r#"
+        const host = document.querySelector("div");
+        const selection = getSelection();
+        host.focus();
+        const cases = [
+          ["<pre>a</pre>\n<blockquote><b>b<br>c</b></blockquote>", "<pre>a<b>b</b></pre><blockquote><b>c</b></blockquote>"],
+          ["<p>a</p><blockquote><p>b</p><p>c</p></blockquote>", "<p>ab</p><blockquote><p>c</p></blockquote>"],
+          ["<blockquote><p>a</p><p>b</p></blockquote>", "<blockquote><p>ab</p></blockquote>"],
+          ['<p>a</p><div style="margin-left:40px">b</div>', '<p>ab</p>'],
+          ["<p>a</p><p contenteditable=\"false\">x</p><blockquote>b</blockquote>", "<p>ab</p>"],
+          ["<blockquote><p>b</p></blockquote>"],
+          ['<div style="margin-left:40px">b</div>'],
+          ['<p contenteditable="false">x</p><blockquote>b</blockquote>'],
+        ];
+        let before, input, start, initial;
+        function prepare(i) {
+          host.innerHTML = initial = cases[i][0];
+          const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode() && walker.currentNode.data !== "b") {}
+          start = walker.currentNode;
+          selection.collapse(start, 0);
+          before = input = "";
+        }
+        host.onbeforeinput = e => {
+          const [range] = e.getTargetRanges();
+          if (range && range.startContainer !== range.endContainer) before = e.inputType;
+        };
+        host.oninput = e => input = e.inputType;
+        function check(i) {
+          const expected = cases[i][1];
+          if (!selection.isCollapsed || host.innerHTML !== (expected || initial)) return host.innerHTML;
+          if (!expected)
+            return !input && selection.anchorNode === start && selection.anchorOffset === 0 ? "ok" : "edited";
+          if (before !== "deleteContentBackward" || input !== before) return "events " + before + "/" + input;
+          if (selection.anchorNode.data !== "a" || selection.anchorOffset !== 1) return "caret";
+          if (!document.execCommand("undo") || host.innerHTML !== initial) return "undo " + host.innerHTML;
+          if (!document.execCommand("redo") || host.innerHTML !== expected) return "redo " + host.innerHTML;
+          return "ok";
+        }
+    "#).unwrap();
+    let count: usize = vm.eval("cases.length").unwrap().parse().unwrap();
+    for index in 0..count {
+        vm.eval(&format!("prepare({index})")).unwrap();
+        vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval(&format!("check({index})")).unwrap(),
+            "ok",
+            "case {index}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_joins_only_the_first_line_of_the_next_block() {
     let mut vm = new_parsed_test_vm(
         "https://join-first-line.test/",
