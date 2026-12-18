@@ -273,6 +273,28 @@ fn selection_collapse_focuses_contenteditable_editing_host() {
     );
 }
 #[test]
+fn detached_document_commands_cannot_edit_the_active_document() {
+    let mut vm = new_storage_html_test_vm(
+        "https://detached-document-commands-cannot-edit-the-active-document.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const other = document.implementation.createHTMLDocument('detached');
+          const input = document.body.appendChild(document.createElement('input'));
+          input.value = 'abc';
+          input.focus();
+          input.setSelectionRange(1, 2);
+          for (const command of ['insertText', 'insertHTML', 'delete', 'forwardDelete']) {
+            if (other.queryCommandEnabled(command) || other.execCommand(command, false, 'x')) return false;
+            if (input.value !== 'abc' || input.selectionStart !== 1 || input.selectionEnd !== 2) return false;
+          }
+          return document.execCommand('insertText', false, 'x') && input.value === 'axc';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn selection_modify_extend_word_updates_focus_and_associated_range() {
     let mut vm = new_storage_test_vm("https://selection-modify-extend-word.test/");
 
@@ -446,6 +468,31 @@ fn selection_modify_skips_contenteditable_false_islands() {
         "forward:direct:middle:0:middle:0|forward:direct:trailing:0:trailing:0|right:direct:middle:0:middle:0|right:direct:trailing:0:trailing:0|backward:direct:preceding:1:preceding:1|backward:direct:middle:8:middle:8|left:direct:preceding:1:preceding:1|left:direct:middle:8:middle:8|forward:after-selectAll:middle:0:middle:0|forward:after-selectAll:trailing:0:trailing:0|right:after-selectAll:middle:0:middle:0|right:after-selectAll:trailing:0:trailing:0|backward:after-selectAll:preceding:1:preceding:1|backward:after-selectAll:middle:8:middle:8|left:after-selectAll:preceding:1:preceding:1|left:after-selectAll:middle:8:middle:8"
     );
 }
+#[test]
+fn editing_commands_respect_readonly_text_controls() {
+    let mut vm =
+        new_storage_html_test_vm("https://editing-commands-respect-readonly-text-controls.test/");
+    let result = vm.eval(r#"
+        (() => {
+          for (const tag of ['input', 'textarea']) {
+            const field = document.body.appendChild(document.createElement(tag));
+            field.value = 'abc';
+            field.readOnly = true;
+            field.focus();
+            field.setSelectionRange(0, 1);
+            for (const command of ['insertText', 'delete', 'forwardDelete']) {
+              if (document.queryCommandEnabled(command) || document.execCommand(command, false, 'x')) return false;
+              if (field.value !== 'abc' || field.selectionStart !== 0 || field.selectionEnd !== 1) return false;
+            }
+            field.readOnly = false;
+            if (!document.queryCommandEnabled('delete') || !document.execCommand('delete') || field.value !== 'bc') return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
 #[test]
 fn exec_command_delete_preserves_inert_selection_endpoint_contents() {
     let mut vm = new_storage_test_vm("https://exec-command-delete-inert-selection.test/");
