@@ -985,6 +985,7 @@ impl PageScriptHost {
             .style_engine
             .set_document_adopted_style_sheet_installations(document, installations)
         {
+            self.note_animation_style_change(document);
             self.request_realtime_rendering_opportunity();
         }
     }
@@ -1044,6 +1045,7 @@ impl PageScriptHost {
         let mut linked_attribute_owners = Vec::new();
         for change in changes {
             let owner = change.owner();
+            self.note_animation_stylesheet_change(owner);
             if unsafe { &*dom_host }.is_inline_style_sheet_owner(owner) && !owners.contains(&owner)
             {
                 owners.push(owner);
@@ -1168,6 +1170,7 @@ impl PageScriptHost {
             owner,
             stylesheet_id,
         ) {
+            self.note_animation_stylesheet_change(owner);
             self.request_realtime_rendering_opportunity();
             let host_ptr = self as *mut Self;
             unsafe { &mut *self.document_runtime }
@@ -1179,6 +1182,7 @@ impl PageScriptHost {
             owner,
             stylesheet_id,
         ) {
+            self.note_animation_stylesheet_change(owner);
             self.request_realtime_rendering_opportunity();
             self.clear_layout_rect_cache();
             self.queue_stylesheet_source_css_projection(owner);
@@ -1206,6 +1210,7 @@ impl PageScriptHost {
             stylesheet_id,
         );
         if refreshed {
+            self.note_animation_stylesheet_change(owner);
             self.request_realtime_rendering_opportunity();
             self.clear_layout_rect_cache();
         }
@@ -1275,6 +1280,7 @@ impl PageScriptHost {
                 prepared.source().clone(),
                 live_stylesheet,
             );
+        self.note_animation_stylesheet_change(owner);
         self.request_realtime_rendering_opportunity();
         self.queue_stylesheet_source_css_projection(owner);
     }
@@ -1400,6 +1406,7 @@ impl PageScriptHost {
                 installations,
             )
         {
+            self.note_animation_style_change(root);
             self.request_realtime_rendering_opportunity();
         }
     }
@@ -2610,6 +2617,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn note_style_mutation_effects(&mut self, effects: &[StyleMutationEffect]) {
+        self.note_animation_mutations(effects);
         // The native DOM revision already covers removals from a live tree,
         // even when the removed roots themselves are now disconnected.
         if self.layout_policy().is_realtime()
@@ -2656,6 +2664,7 @@ impl PageScriptHost {
     pub(crate) fn note_element_inline_style_subtree_activity(&mut self, root: DomHandle) {
         if self.dom_host().is_connected(root) {
             self.dom_host().note_tracked_inline_style_target(root);
+            self.note_animation_style_change(root);
             self.request_realtime_rendering_opportunity();
         }
         self.clear_layout_rect_cache();

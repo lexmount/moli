@@ -189,6 +189,48 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         self.context.world.document
     }
 
+    /// An element under display: none has no running CSS animations. prepare()
+    /// resolves the style-parent chain, including any enclosing shadow host.
+    pub(crate) fn animation_style(
+        &mut self,
+        handle: DomHandle,
+    ) -> Option<ServoArc<ComputedValues>> {
+        let element = self.prepare(handle)?;
+        let style = element.borrow_data()?.styles.primary().clone();
+        if !style.get_ui().specifies_animations() || style.clone_display().is_none() {
+            return None;
+        }
+        let mut current = element.traversal_parent();
+        while let Some(parent) = current {
+            if parent
+                .borrow_data()?
+                .styles
+                .primary()
+                .clone_display()
+                .is_none()
+            {
+                return None;
+            }
+            current = parent.traversal_parent();
+        }
+        Some(style)
+    }
+
+    /// Resolve a computed animation name in the element's actual tree scope.
+    pub(crate) fn has_keyframes(&mut self, handle: DomHandle, name: &style::Atom) -> bool {
+        self.context.install_shadow_cascade();
+        self.context
+            .adapter
+            .element(self.host, handle)
+            .is_some_and(|element| {
+                self.context
+                    .shared
+                    .stylist
+                    .lookup_keyframes(name, element)
+                    .is_some()
+            })
+    }
+
     pub(crate) fn print_page_style(
         &mut self,
         margins: [f32; 4],

@@ -502,6 +502,9 @@ impl PageScriptHost {
             .map(str::to_owned)
             .collect();
         for event_type in types {
+            if event_type == "animationend" {
+                self.observe_animation_end(target);
+            }
             self.events.set_handler(
                 target,
                 &event_type,
@@ -574,6 +577,9 @@ impl PageScriptHost {
             present.then_some(HandlerValue::Uncompiled(handle)),
         ) {
             self.release_event_callback(previous);
+        }
+        if present && event_type == "animationend" {
+            self.observe_animation_end(target);
         }
     }
 }

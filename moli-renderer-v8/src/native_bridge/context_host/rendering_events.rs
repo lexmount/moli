@@ -26,7 +26,7 @@ impl RenderingEventPhase {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum RenderingEvent {
     #[cfg(feature = "molio")]
     VisualViewportScroll,
@@ -39,17 +39,24 @@ pub(super) enum RenderingEvent {
     },
     PostParseAutofocus,
     AnimationStartScan(EventTargetHandle),
+    AnimationEnd {
+        element: DomHandle,
+        name: style::Atom,
+        elapsed: f64,
+    },
     FullscreenError(DomHandle),
 }
 
 impl RenderingEvent {
-    fn phase(self) -> RenderingEventPhase {
+    fn phase(&self) -> RenderingEventPhase {
         match self {
             #[cfg(feature = "molio")]
             Self::VisualViewportScroll => RenderingEventPhase::Scroll,
             Self::DocumentScroll { .. } | Self::ElementScroll { .. } => RenderingEventPhase::Scroll,
             Self::PostParseAutofocus => RenderingEventPhase::Autofocus,
-            Self::AnimationStartScan(_) => RenderingEventPhase::Animation,
+            Self::AnimationStartScan(_) | Self::AnimationEnd { .. } => {
+                RenderingEventPhase::Animation
+            }
             Self::FullscreenError(_) => RenderingEventPhase::Fullscreen,
         }
     }
@@ -84,8 +91,11 @@ impl RenderingEvents {
     }
 
     pub(super) fn extend(&mut self, target: RenderingUpdateTarget, payloads: &[RenderingEvent]) {
-        for &payload in payloads {
-            self.queue(PreparedRenderingEvent { target, payload });
+        for payload in payloads {
+            self.queue(PreparedRenderingEvent {
+                target,
+                payload: payload.clone(),
+            });
         }
     }
 
@@ -152,12 +162,14 @@ impl PageScriptHost {
     }
 
     pub(crate) fn has_rendering_events(&self) -> bool {
-        self.rendering
-            .rendering_events
-            .borrow()
-            .pending
-            .iter()
-            .any(|event| event.resolve(self).is_some())
+        self.has_pending_css_animation_events()
+            || self
+                .rendering
+                .rendering_events
+                .borrow()
+                .pending
+                .iter()
+                .any(|event| event.resolve(self).is_some())
     }
 
     pub(crate) fn take_rendering_events(
@@ -166,12 +178,21 @@ impl PageScriptHost {
         phase: RenderingEventPhase,
     ) -> Vec<PreparedRenderingEvent> {
         let state = &self.rendering;
-        let Some(target) = phase.target(self, target) else {
+        let Some(address) = phase.target(self, target) else {
             return Vec::new();
         };
         // Like Blink's ScriptedAnimationController::DispatchEvents, remove
         // the entire filtered batch before any callback can enqueue more.
-        state.rendering_events.borrow_mut().take(target, phase)
+        let mut batch = state.rendering_events.borrow_mut().take(address, phase);
+        if phase == RenderingEventPhase::Animation {
+            self.sample_css_animations(target, |payload| {
+                batch.push(PreparedRenderingEvent {
+                    target: address,
+                    payload,
+                });
+            });
+        }
+        batch
     }
 
     pub(crate) fn restore_rendering_events(&self, mut uncalled: Vec<PreparedRenderingEvent>) {
@@ -277,6 +298,31 @@ impl PageScriptHost {
                     event_target,
                 )
             }
+            RenderingEvent::AnimationEnd {
+                element,
+                name,
+                elapsed,
+            } => {
+                self.dom_host().is_connected(element)
+                    && self.dom_host().owner_document_handle(element) == Some(document)
+                    && moli_webapi::events::value::construct_native_animation_event(
+                        scope,
+                        "animationend",
+                        &name,
+                        elapsed,
+                    )
+                    .is_some_and(|event| {
+                        moli_webapi::events::state::mark_event_trusted(scope, event);
+                        self.dispatch_public_event_best_effort(
+                            scope,
+                            host_ptr,
+                            EventTargetHandle::Node(element),
+                            event,
+                            "CSS animation end",
+                        )
+                        .is_ok()
+                    })
+            }
         };
         target.dispatch_scope().restore(scope, previous_scope);
         dispatched
@@ -301,7 +347,10 @@ mod tests {
         let document = RenderingUpdateTarget::document_for_test(3);
         let other_document = RenderingUpdateTarget::document_for_test(4);
         let phase = RenderingEventPhase::Scroll;
-        let event = |target, payload| PreparedRenderingEvent { target, payload };
+        let event = |target, payload: &RenderingEvent| PreparedRenderingEvent {
+            target,
+            payload: payload.clone(),
+        };
         let first = RenderingEvent::DocumentScroll { end: false };
         let uncalled = RenderingEvent::DocumentScroll { end: true };
         let next_uncalled = RenderingEvent::ElementScroll {
@@ -313,21 +362,24 @@ mod tests {
             end: true,
         };
         let mut events = RenderingEvents::default();
-        events.queue(event(document, first));
-        events.queue(event(other_document, first));
-        events.queue(event(document, uncalled));
-        events.queue(event(document, next_uncalled));
+        events.queue(event(document, &first));
+        events.queue(event(other_document, &first));
+        events.queue(event(document, &uncalled));
+        events.queue(event(document, &next_uncalled));
 
         let batch = events.take(document, phase);
         let payloads = |entries: &[PreparedRenderingEvent]| {
             entries
                 .iter()
-                .map(|event| event.payload)
+                .map(|event| event.payload.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(payloads(&batch), [first, uncalled, next_uncalled]);
-        events.queue(event(document, reentrant));
-        events.queue(event(document, uncalled));
+        assert_eq!(
+            payloads(&batch),
+            [first.clone(), uncalled.clone(), next_uncalled.clone()]
+        );
+        events.queue(event(document, &reentrant));
+        events.queue(event(document, &uncalled));
         events.restore(batch.into_iter().skip(1).collect());
 
         assert_eq!(
