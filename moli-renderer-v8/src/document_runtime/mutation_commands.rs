@@ -410,12 +410,14 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
     ) -> bool {
-        let (effects, prepublished_removals) =
-            if unsafe { &*host_ptr }.has_dom_debugger_dom_breakpoints() {
-                self.normalize_effects_with_dom_debugger(host_ptr, handle)
-            } else {
-                (self.dom_host.normalize_effects(handle), Vec::new())
-            };
+        let host = unsafe { &*host_ptr };
+        let (effects, prepublished_removals) = if host.has_dom_debugger_dom_breakpoints()
+            || host.has_character_data_utf16_overrides()
+        {
+            self.normalize_effects_with_renderer_state(host_ptr, handle)
+        } else {
+            (self.dom_host.normalize_effects(handle), Vec::new())
+        };
         self.apply_runtime_mutation_effects_with_prepublished_removals(
             scope,
             host_ptr,
@@ -425,7 +427,7 @@ impl DocumentRuntime {
         )
     }
 
-    fn normalize_effects_with_dom_debugger(
+    fn normalize_effects_with_renderer_state(
         &mut self,
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
@@ -492,29 +494,13 @@ impl DocumentRuntime {
                     {
                         break;
                     }
-                    let sibling_value = self
-                        .dom_host
-                        .node(sibling_handle)
-                        .and_then(Node::node_value)
-                        .unwrap_or_default()
-                        .to_owned();
-                    if !sibling_value.is_empty() {
-                        let mut merged = self
-                            .dom_host
-                            .node(child_handle)
-                            .and_then(Node::node_value)
-                            .unwrap_or_default()
-                            .to_owned();
-                        merged.push_str(&sibling_value);
-                        let character_effects = self
-                            .dom_host
-                            .set_text_content_effects(child_handle, &merged);
-                        if character_effects.did_change() {
-                            unsafe { &mut *host_ptr }
-                                .break_on_dom_debugger_character_data_modified(child_handle);
-                        }
-                        effects.merge(character_effects);
+                    let character_effects = unsafe { &mut *host_ptr }
+                        .append_text_node_for_normalize(child_handle, sibling_handle);
+                    if character_effects.did_change() {
+                        unsafe { &mut *host_ptr }
+                            .break_on_dom_debugger_character_data_modified(child_handle);
                     }
+                    effects.merge(character_effects);
                     prepublished_removals.extend(self.break_on_dom_debugger_before_tree_removal(
                         host_ptr,
                         container,

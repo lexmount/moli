@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn normalize_coalesces_adjacent_text_using_original_code_units() {
+    let mut vm = new_storage_html_test_vm("https://normalize-text-utf16.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const xml = document.implementation.createDocument(null, 'root', null);
+  return [document, xml].every(doc => {
+    const root = doc.createElement('root');
+    const text = value => {
+      const node = doc.createTextNode('');
+      node.data = value;
+      return node;
+    };
+    const first = text('\uD83D');
+    const second = text('\uDE00!');
+    const boundary = doc.createComment('separator');
+    const unpaired = text('\uD800');
+    const tail = doc.createTextNode(' end');
+    for (const child of [doc.createTextNode(''), first, second, boundary, unpaired, tail]) {
+      root.appendChild(child);
+    }
+    root.normalize();
+    return root.childNodes.length === 3 && root.firstChild === first &&
+      first.data === '\u{1F600}!' && second.data === '\uDE00!' &&
+      root.childNodes[1] === boundary && root.lastChild === unpaired &&
+      unpaired.data === '\uD800 end' && tail.data === ' end';
+  });
+})()
+"#,
+        )
+        .expect("normalization should preserve UTF-16 in live and detached trees");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn child_document_create_text_and_comment_nodes_work() {
     let mut vm = new_storage_test_vm("https://child-window-detached-text.test/");
 
