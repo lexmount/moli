@@ -1577,6 +1577,39 @@ fn detached_form_submit_and_reset_methods_use_local_events() {
 }
 
 #[test]
+fn reset_restores_only_html_value_checked_and_selected_defaults() {
+    let mut vm = new_storage_html_test_vm(
+        "https://reset-restores-only-html-value-checked-and-selected-defaults.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const form = document.createElement("form");
+          form.innerHTML = '<input><input type="checkbox"><select><option>A</option><option>B</option></select>';
+          document.body.append(form);
+          const [text, box, select] = form.elements;
+          text.setAttributeNS("urn:other", "value", "foreign");
+          text.setAttributeNS(null, "value", "original");
+          box.setAttributeNS("urn:other", "checked", "");
+          select.lastChild.setAttributeNS("urn:other", "selected", "");
+          text.value = "edited";
+          box.checked = true;
+          select.selectedIndex = 1;
+          form.reset();
+          if (text.value !== "original" || box.checked || select.selectedIndex !== 0) return false;
+          text.removeAttributeNS(null, "value");
+          box.setAttributeNS(null, "checked", "");
+          select.lastChild.setAttributeNS(null, "selected", "");
+          text.value = "changed";
+          box.checked = false;
+          select.selectedIndex = 0;
+          form.reset();
+          return text.value === "" && box.checked && select.selectedIndex === 1;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn form_reset_clears_option_selectedness_dirty_flag() {
     let mut vm = new_storage_test_vm("https://form-reset-option-dirty.test/");
 
