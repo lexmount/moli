@@ -424,12 +424,24 @@ impl Node {
     }
 
     pub fn is_equal_node_in(&self, dom: &NativeDom, other: &Node, other_dom: &NativeDom) -> bool {
+        self.is_equal_node_with_overrides(dom, other, other_dom, |_, _| true)
+    }
+
+    /// Compares the tree and its node data, including any string overrides
+    /// held by the caller outside the native DOM.
+    pub fn is_equal_node_with_overrides(
+        &self,
+        dom: &NativeDom,
+        other: &Node,
+        other_dom: &NativeDom,
+        mut overrides_equal: impl FnMut(NativeNodeId, NativeNodeId) -> bool,
+    ) -> bool {
         let mut stack = vec![(self.id(), other.id())];
         while let Some((left_id, right_id)) = stack.pop() {
             let (Some(left), Some(right)) = (dom.node(left_id), other_dom.node(right_id)) else {
                 return false;
             };
-            if !node_data_is_equal(left, right) {
+            if !node_data_is_equal(left, right) || !overrides_equal(left_id, right_id) {
                 return false;
             }
 
