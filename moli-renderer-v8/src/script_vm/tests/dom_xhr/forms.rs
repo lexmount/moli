@@ -379,6 +379,51 @@ fn form_submission_target_reflection() {
 }
 
 #[test]
+fn empty_label_for_suppresses_implicit_association_and_click_forwarding() {
+    let mut vm = new_parsed_test_vm("https://labels.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  for (const doc of [document, document.implementation.createHTMLDocument()]) {
+    const form = doc.body.appendChild(doc.createElement('form'));
+    form.innerHTML = '<label for=""><input type="checkbox" id=""></label>';
+    const label = form.firstChild;
+    const input = label.firstChild;
+    const labels = input.labels;
+    function check(associated) {
+      if (label.control !== (associated ? input : null)) throw Error('control');
+      if (label.form !== (associated ? form : null)) throw Error('form');
+      if (labels.length !== Number(associated) || (associated && labels[0] !== label))
+        throw Error('live labels');
+    }
+    check(false);
+    input.id = 'box';
+    check(false);
+    label.removeAttribute('for');
+    check(true);
+    label.htmlFor = '';
+    check(false);
+    if (doc === document) {
+      label.click();
+      if (input.checked) throw Error('forwarded click for empty for');
+    }
+    label.htmlFor = 'box';
+    check(true);
+    if (doc === document) {
+      label.click();
+      if (!input.checked) throw Error('missing forwarded click');
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn labels_follow_connected_controls_owner_document_across_child_frames() {
     for depth in [1, 2] {
         let mut vm = new_parsed_test_vm(
