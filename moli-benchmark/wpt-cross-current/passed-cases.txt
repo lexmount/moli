@@ -9228,6 +9228,12 @@ js/builtins/Promise-subclassing.html
 js/builtins/WeakMap.prototype-properties.html
 loading/preloader-link-media.html
 loading/preloader-template.html
+longtask-timing/containerNames.html
+longtask-timing/longtask-detach-frame.html
+longtask-timing/longtask-in-childiframe.html
+longtask-timing/longtask-in-parentiframe.html
+longtask-timing/longtask-in-sibling-iframe.html
+longtask-timing/shared-renderer/longtask-in-new-window.html
 magnetometer/Magnetometer_insecure_context.html
 media-capabilities/decodingInfoEncryptedMedia.http.html
 navigation-api/currententrychange-event/anchor-click.html
