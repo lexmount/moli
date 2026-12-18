@@ -95,7 +95,8 @@ pub(super) fn image_element_pixels<'s>(
     {
         return None;
     }
-    unsafe { &*host }.canvas_image_pixels(handle, &origin, size)
+    let input = unsafe { &*host }.canvas_image_source(handle, &origin)?;
+    input.pixels(size)
 }
 
 fn canvas_window_origin(context: v8::Local<'_, v8::Context>) -> Option<moli_url::WebOrigin> {

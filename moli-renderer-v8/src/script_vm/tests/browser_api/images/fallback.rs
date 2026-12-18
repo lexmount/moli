@@ -753,6 +753,7 @@ async fn numeric_layout_can_attach_and_detach_an_image_before_geometry_publicati
     )
     .unwrap();
     run_next_image_event_task(&mut page, &loader, "preloaded").await;
+    page.eval("image.decode()").unwrap();
     let publications = page.layout_pass_observability_for_test().1;
     page.eval("document.body.append(image)").unwrap();
     page._context_host.borrow().accept_numeric_layout_for_test();
@@ -922,6 +923,7 @@ async fn losing_the_image_box_drops_only_the_old_display_during_replacement() {
             )
             .unwrap();
             run_next_image_event_task(&mut page, &loader, "first image").await;
+            page.eval("image.decode()").unwrap();
             page.publish_layout_for_test().unwrap();
             page.eval(
                 "globalThis.events = []; image.onload = image.onerror = e => events.push(e.type);

@@ -6,7 +6,7 @@ use std::{collections::HashMap, fmt, sync::Arc};
 use hashlink::LinkedHashMap;
 use moli_image::{RasterImageMetadata, RgbaImage};
 use moli_layout::{ImageUnavailable, PaintImageSource};
-use moli_parkable_image::ParkableImage;
+use moli_parkable_image::{ParkableImage, ParkableImageKey};
 use parking_lot::{Condvar, Mutex};
 
 use super::{
@@ -15,6 +15,40 @@ use super::{
 };
 
 const MAX_ENTRIES: usize = 4096;
+// Separate from queued inputs and RGBA. Charge each backing once for as
+// long as it could be resident. Overflow inputs must be recoverable on disk.
+const SOURCE_MEMORY_LIMIT: usize = 256 * 1024 * 1024;
+
+#[derive(Default)]
+struct Sources {
+    bytes: usize,
+    handles: HashMap<ParkableImageKey, (usize, usize)>,
+}
+
+impl Sources {
+    fn retain(&mut self, encoded: &ParkableImage, bytes: usize) -> bool {
+        if let Some((count, _)) = self.handles.get_mut(&encoded.storage_key()) {
+            *count += 1;
+            return true;
+        }
+        if bytes > SOURCE_MEMORY_LIMIT - self.bytes {
+            return false;
+        }
+        self.bytes += bytes;
+        self.handles.insert(encoded.storage_key(), (1, bytes));
+        true
+    }
+
+    fn release(&mut self, encoded: &ParkableImage) {
+        let key = encoded.storage_key();
+        let (count, charge) = self.handles.get_mut(&key).expect("live encoded backing");
+        *count -= 1;
+        if *count == 0 {
+            self.bytes -= *charge;
+            self.handles.remove(&key);
+        }
+    }
+}
 pub(crate) const IMAGE_DECODE_CONCURRENCY: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,6 +111,7 @@ impl Index {
 pub(crate) struct RasterCache {
     budget: SharedImageResourceBudget,
     index: Mutex<Index>,
+    sources: Mutex<Sources>,
     active: Mutex<usize>,
     available: Condvar,
 }
@@ -95,6 +130,7 @@ impl RasterCache {
         Arc::new(Self {
             budget,
             index: Mutex::default(),
+            sources: Mutex::default(),
             active: Mutex::default(),
             available: Condvar::new(),
         })
@@ -124,16 +160,22 @@ impl RasterCache {
     }
 }
 
+struct DecodeInput {
+    snapshot: moli_parkable_image::ParkableImageSnapshot,
+    _permit: super::image_budget::ImageEncodedBytesPermit,
+}
+
 pub(crate) struct RasterSource {
     pub(crate) encoded: ParkableImage,
-    key: Content,
+    metadata: RasterImageMetadata,
+    key: Mutex<Option<Content>>,
     cache: Arc<RasterCache>,
 }
 
 impl fmt::Debug for RasterSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RasterSource")
-            .field("metadata", &self.key.metadata)
+            .field("metadata", &self.metadata)
             .finish_non_exhaustive()
     }
 }
@@ -143,15 +185,65 @@ impl RasterSource {
         cache: Arc<RasterCache>,
         encoded: ParkableImage,
         metadata: RasterImageMetadata,
-        digest: [u8; 32],
-    ) -> Arc<Self> {
-        let key = Content { digest, metadata };
-        *cache.index.lock().users.entry(key).or_default() += 1;
-        Arc::new(Self {
+    ) -> Result<Arc<Self>, String> {
+        let bytes = encoded.retained_memory_bytes().max(encoded.len());
+        let retained = cache.sources.lock().retain(&encoded, bytes);
+        if !retained {
+            // The caller runs on a worker. No registry lock is held for I/O.
+            if !encoded
+                .park_under_pressure()
+                .map_err(|error| error.to_string())?
+            {
+                return Err("encoded image cannot be retained in memory or parked".into());
+            }
+            cache.sources.lock().retain(&encoded, 0);
+        }
+        Ok(Arc::new(Self {
             encoded,
-            key,
+            metadata,
+            key: Mutex::default(),
             cache,
+        }))
+    }
+
+    fn read_input(&self) -> Result<DecodeInput, ImageUnavailable> {
+        let permit = self
+            .cache
+            .budget
+            .reserve_encoded(self.encoded.len())
+            .map_err(|_| ImageUnavailable)?;
+        let snapshot = self
+            .encoded
+            .decode_snapshot()
+            .map_err(|_| ImageUnavailable)?;
+        Ok(DecodeInput {
+            snapshot,
+            _permit: permit,
         })
+    }
+
+    fn content(&self) -> Result<(Content, Option<DecodeInput>), ImageUnavailable> {
+        let mut key = self.key.lock();
+        if let Some(key) = *key {
+            return Ok((key, None));
+        }
+        let _lane = self.cache.lane();
+        let input = self.read_input()?;
+        let content = Content {
+            digest: moli_crypto::sha256_digest(&input.snapshot),
+            metadata: self.metadata,
+        };
+        *self.cache.index.lock().users.entry(content).or_default() += 1;
+        *key = Some(content);
+        // A parked response must only be read once on a cold miss.
+        Ok((content, Some(input)))
+    }
+
+    pub(crate) fn needs_worker(&self) -> bool {
+        const INLINE_LIMIT: usize = 64 * 1024;
+        self.metadata.decoded_byte_len() > INLINE_LIMIT
+            || self.encoded.len() > INLINE_LIMIT
+            || self.encoded.retained_memory_bytes() == 0
     }
 
     pub(crate) fn matches(
@@ -159,11 +251,13 @@ impl RasterSource {
         budget: &SharedImageResourceBudget,
         metadata: RasterImageMetadata,
     ) -> bool {
-        self.cache.budget.shares_domain(budget) && self.key.metadata == metadata
+        self.cache.budget.shares_domain(budget) && self.metadata == metadata
     }
 
+    #[cfg(test)]
     pub(crate) fn prime(&self, decoded: DecodedPixels) {
-        let slot = self.cache.index.lock().lookup(self.key);
+        let (key, _) = self.content().unwrap();
+        let slot = self.cache.index.lock().lookup(key);
         if let Ok(slot) = slot {
             let mut slot = slot.lock();
             if matches!(*slot, Pixels::Cold) {
@@ -175,11 +269,12 @@ impl RasterSource {
 
 impl PaintImageSource for RasterSource {
     fn dimensions(&self) -> (u32, u32) {
-        (self.key.metadata.width, self.key.metadata.height)
+        (self.metadata.width, self.metadata.height)
     }
 
     fn pixels(&self) -> Result<Option<Arc<RgbaImage>>, ImageUnavailable> {
-        let slot = self.cache.index.lock().lookup(self.key)?;
+        let (key, input) = self.content()?;
+        let slot = self.cache.index.lock().lookup(key)?;
         let mut pixels = slot.lock();
         match &*pixels {
             Pixels::Ready(p) => return Ok(Some(p.image.clone())),
@@ -187,18 +282,17 @@ impl PaintImageSource for RasterSource {
             Pixels::Cold => {}
         }
         let _lane = self.cache.lane();
-        let metadata = self.key.metadata;
+        let metadata = self.metadata;
         let permit = self
             .cache
             .reserve(metadata.decoded_byte_len())
             .map_err(|_| ImageUnavailable)?;
-        let _input = self
-            .cache
-            .budget
-            .reserve_encoded(self.encoded.len())
-            .map_err(|_| ImageUnavailable)?;
-        let snapshot = self.encoded.snapshot().map_err(|_| ImageUnavailable)?;
-        let decoded = match moli_image::decode_raster_image_with_metadata(&snapshot, metadata) {
+        let input = match input {
+            Some(input) => input,
+            None => self.read_input()?,
+        };
+        let snapshot = &input.snapshot;
+        let decoded = match moli_image::decode_raster_image_with_metadata(snapshot, metadata) {
             Ok(decoded) => decoded,
             Err(error) => {
                 tracing::debug!(%error, "invalid image pixel stream");
@@ -218,12 +312,16 @@ impl PaintImageSource for RasterSource {
 
 impl Drop for RasterSource {
     fn drop(&mut self) {
+        self.cache.sources.lock().release(&self.encoded);
+        let Some(key) = *self.key.get_mut() else {
+            return;
+        };
         let mut index = self.cache.index.lock();
-        let users = index.users.get_mut(&self.key).expect("live raster source");
+        let users = index.users.get_mut(&key).expect("live raster source");
         *users -= 1;
         if *users == 0 {
-            index.users.remove(&self.key);
-            index.entries.remove(&self.key);
+            index.users.remove(&key);
+            index.entries.remove(&key);
         }
     }
 }
@@ -236,13 +334,44 @@ mod tests {
         let image = RgbaImage::try_new(1, 1, vec![red, 0, 0, 255]).unwrap();
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
         let metadata = moli_image::probe_raster_image(&bytes).unwrap();
-        let digest = moli_crypto::sha256_digest(&bytes);
         RasterSource::new(
             cache.clone(),
             moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes),
             metadata,
-            digest,
         )
+        .unwrap()
+    }
+
+    #[test]
+    fn retained_storage_is_charged_once_and_pressure_never_drops_a_live_input() {
+        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let a = source(&cache, 7);
+        let b = RasterSource::new(cache.clone(), a.encoded.clone(), a.metadata).unwrap();
+        assert_eq!(cache.sources.lock().handles.len(), 1);
+        drop(a);
+        assert!(cache.sources.lock().bytes > 0);
+        drop(b);
+        assert_eq!(cache.sources.lock().bytes, 0);
+
+        cache.sources.lock().bytes = SOURCE_MEMORY_LIMIT;
+        let image = RgbaImage::try_new(1, 1, vec![255; 4]).unwrap();
+        let bytes = moli_image::encode_png(&image).unwrap().bytes;
+        let metadata = moli_image::probe_raster_image(&bytes).unwrap();
+        let resident =
+            moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes.clone());
+        assert!(RasterSource::new(cache.clone(), resident, metadata).is_err());
+        let manager = moli_parkable_image::ParkableImageManager::new(
+            Some(moli_disk_pool::DiskPool::new(None).unwrap()),
+            moli_parkable_image::ParkableImagePolicy {
+                min_size_to_park: 1,
+                ..Default::default()
+            },
+        );
+        let source =
+            RasterSource::new(cache.clone(), manager.from_frozen_bytes(bytes), metadata).unwrap();
+        assert_eq!(manager.diagnostics().parked_count, 1);
+        assert_eq!(*source.pixels().unwrap().unwrap(), image);
+        assert_eq!(manager.diagnostics().parked_count, 1);
     }
 
     #[test]

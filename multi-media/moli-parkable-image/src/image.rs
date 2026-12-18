@@ -10,6 +10,10 @@ use parking_lot::Mutex;
 
 use crate::manager::ParkableImageManager;
 
+/// Identity of one backing allocation, valid while a handle is alive.
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+pub struct ParkableImageKey(usize);
+
 /// Encoded image bytes that can move between memory and one disk extent.
 #[derive(Clone)]
 pub struct ParkableImage {
@@ -145,6 +149,39 @@ impl ParkableImage {
     /// Returns whether two handles refer to the same encoded image backing.
     pub fn shares_storage_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    pub fn storage_key(&self) -> ParkableImageKey {
+        ParkableImageKey(Arc::as_ptr(&self.inner) as usize)
+    }
+
+    /// Synchronously attempt to free the resident bytes of this source.
+    /// A busy reader, an ineligible image, or a full pool can prevent parking.
+    pub fn park_under_pressure(&self) -> io::Result<bool> {
+        self.force_park()?;
+        Ok(self.retained_memory_bytes() == 0)
+    }
+
+    /// Read a parked input directly into the caller's transient decode budget.
+    /// Avoid restoring a second, persistent memory cache on top of the pixels.
+    pub fn decode_snapshot(&self) -> io::Result<ParkableImageSnapshot> {
+        let disk = {
+            let state = self.inner.state.lock();
+            match &state.storage {
+                FrozenImageStorage::Parked { disk } => Some(disk.clone()),
+                _ => None,
+            }
+        };
+        match disk {
+            None => self.snapshot(),
+            Some(disk) => Ok(ParkableImageSnapshot {
+                data: Arc::new(disk.to_vec()?),
+                // The independent read holds no resident reader lease.
+                lease: SnapshotLease {
+                    owner: WeakParkableImage { inner: Weak::new() },
+                },
+            }),
+        }
     }
 
     /// Returns a zero-copy read-only snapshot of resident bytes. A parked image

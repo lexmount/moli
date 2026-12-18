@@ -99,23 +99,45 @@ pub(crate) fn paint_fragment(
         }
         PaintFragment::Stroke(stroke) => paint_stroke(scene, stroke, scale),
         PaintFragment::Border {
+            fallback_for,
             rect,
             widths,
             colors,
             styles,
             radii,
             transform,
-        } => paint_border(
-            scene,
-            *rect,
-            *widths,
-            *colors,
-            *styles,
-            *radii,
-            device_transform(*transform, scale),
-            snapshot.pixel_grid(),
-            resources.fill_rounded_borders,
-        ),
+        } => {
+            let transform = device_transform(*transform, scale);
+            if let Some(id) = fallback_for {
+                if let Some(rect) = crate::geometry::to_backend_rect(*rect) {
+                    let bounds = transform.transform_rect_bbox(rect);
+                    if bounds.is_finite() && bounds.expand().intersect(input).is_zero_area() {
+                        return Ok(());
+                    }
+                }
+                let resource = snapshot
+                    .image(*id)
+                    .ok_or(crate::PaintError::MissingImageResource { index: id.index() })?;
+                if resource
+                    .pixels()
+                    .map_err(|_| crate::PaintError::ImageUnavailable)?
+                    .is_some()
+                {
+                    return Ok(());
+                }
+            }
+            paint_border(
+                scene,
+                *rect,
+                *widths,
+                *colors,
+                *styles,
+                *radii,
+                transform,
+                snapshot.pixel_grid(),
+                resources.fill_rounded_borders,
+            );
+        }
         PaintFragment::BoxShadow(shadow) => {
             paint_box_shadow(scene, shadow, scale, input, resources)?;
         }
