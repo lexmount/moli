@@ -352,7 +352,7 @@ pub(crate) fn accepts_drop_default_action<'s>(
     };
     if element.is_html_input() && element.input_type() == InputType::File {
         let count = crate::context_bootstrap::native_data_transfer_file_count(scope, data_transfer);
-        return count > 0 && (element.has_attribute("multiple") || count == 1);
+        return count > 0 && (element.has_attribute_ns("", "multiple") || count == 1);
     }
     let has_text =
         crate::context_bootstrap::native_data_transfer_has_type(scope, data_transfer, "text/plain");
@@ -394,7 +394,7 @@ pub(crate) fn perform_drop_default_action<'s>(
         };
         (
             is_file_input,
-            element.attribute("multiple").is_some(),
+            element.has_attribute_ns("", "multiple"),
             is_text_target,
             editing_host,
             focus_handle,
