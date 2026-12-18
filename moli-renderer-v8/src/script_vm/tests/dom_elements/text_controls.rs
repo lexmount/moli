@@ -1694,6 +1694,41 @@ fn exec_command_insert_html_matches_chromium_text_control_matrix() {
 }
 
 #[test]
+fn input_value_writes_follow_the_content_attribute_in_default_modes() {
+    let mut vm = new_storage_html_test_vm(
+        "https://input-value-writes-follow-the-content-attribute-in-default-modes.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const input = document.createElement("input");
+          input.value = "edited";
+          input.defaultValue = "initial";
+          if (input.value !== "edited") return false;
+          return ["hidden", "image", "submit", "reset", "button", "checkbox", "radio"].every(type => {
+            const changed = document.createElement("input");
+            changed.defaultValue = "initial";
+            changed.value = "typed";
+            changed.type = type;
+            changed.value = "initial";
+            if (changed.value !== "initial" || changed.getAttribute("value") !== "initial") return false;
+            changed.defaultValue = "updated";
+            if (changed.value !== "updated") return false;
+
+            const item = document.createElement("input");
+            item.type = type;
+            item.value = "first";
+            if (item.getAttribute("value") !== "first" || item.defaultValue !== "first") return false;
+            item.defaultValue = "second";
+            if (item.value !== "second") return false;
+            item.removeAttribute("value");
+            return item.value === (type === "checkbox" || type === "radio" ? "on" : "");
+          });
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn input_file_value_setter_rejects_non_empty_values() {
     let mut vm = new_storage_test_vm("https://forms-input-file-value.test/");
 
