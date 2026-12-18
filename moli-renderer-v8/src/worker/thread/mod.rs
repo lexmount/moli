@@ -34,7 +34,7 @@ use crate::network::{
     loads::{ResourceLoadDisposition, ResourceLoadKind},
 };
 use crate::network_host::{
-    BlobUrlFetchEnvironment, CapturedBlobUrl, local_url_response_with_blob_entry,
+    BlobUrlFetchEnvironment, CapturedBlobResource, local_url_response_result,
 };
 use crate::runtime::RendererWorkerContextRuntime;
 use crate::scheduling::WorkerScheduledTasks;
@@ -789,13 +789,21 @@ fn start_worker_module_graph_fetch(
     }
     // Local modules use the same policy and completion queue as HTTP modules,
     // without applying transport emulation or recording an HTTP script resource.
-    let blob = CapturedBlobUrl::capture(request.url()).map(|entry| {
-        let environment = BlobUrlFetchEnvironment::for_worker(scope);
-        entry.for_environment(environment.as_ref())
-    });
-    if let Some(response) =
-        local_url_response_with_blob_entry(request.url(), "GET", &[], blob.as_ref())
+    // Dynamic roots were resolved when import() was called. Static dependencies
+    // have their own URLs and must acquire their own backing.
+    let local_response = if let Some(resource) = request
+        .blob_resource()
+        .cloned()
+        .or_else(|| CapturedBlobResource::capture(request.url()))
     {
+        let environment = BlobUrlFetchEnvironment::for_worker(scope);
+        resource
+            .for_fetch_environment(environment.as_ref())
+            .response_blocking(request.url())
+    } else {
+        local_url_response_result(request.url(), "GET", &[])
+    };
+    if let Some(response) = local_response {
         let result = response
             .map_err(|error| error.to_string())
             .and_then(|response| {

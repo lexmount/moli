@@ -821,12 +821,12 @@ impl NativeModuleGraphJob {
             .map(|tree_job| tree_job.chromium_tree().tree_id())
     }
 
-    pub(crate) fn dynamic_import(request: PendingDynamicModuleImport) -> Self {
+    pub(crate) fn dynamic_import(mut request: PendingDynamicModuleImport) -> Self {
         let resource_timing_initiator = request.resource_timing_initiator().cloned();
         Self {
             tree_job: None,
+            blob_resource: request.blob_resource.take(),
             kind: NativeModuleGraphJobKind::DynamicImport(Box::new(request)),
-            blob_resource: None,
             resource_timing_initiator,
         }
     }
@@ -856,7 +856,7 @@ impl NativeModuleGraphJob {
         &mut self,
         vm: &mut ScriptVm,
     ) -> std::result::Result<NativeModuleGraphJobAdvance, ModuleLoadError> {
-        let mut advance = match self.kind {
+        match self.kind {
             NativeModuleGraphJobKind::ParserOwned => {
                 self.advance_owner_lane(vm, NATIVE_PARSER_MODULE_GRAPH_JOB)
             }
@@ -866,19 +866,7 @@ impl NativeModuleGraphJob {
             NativeModuleGraphJobKind::DynamicImport(_) => {
                 self.advance_owner_lane(vm, NATIVE_DYNAMIC_IMPORT_GRAPH_JOB)
             }
-        }?;
-        if let NativeModuleGraphJobAdvance::NeedFetches(requests) = &mut advance {
-            for request in requests {
-                if self
-                    .blob_resource
-                    .as_ref()
-                    .is_some_and(|resource| resource.matches(&request.source_url))
-                {
-                    request.blob_resource = self.blob_resource.take();
-                }
-            }
         }
-        Ok(advance)
     }
 
     pub(crate) fn advance_dynamic_import_owner_lane(
@@ -1246,7 +1234,15 @@ impl NativeModuleGraphJob {
                         owner.mark_module_failed(key, error.clone());
                         return Err(error);
                     }
-                    let request = request.with_csp_context(Some(context));
+                    let mut request = request.with_csp_context(Some(context));
+                    if request.is_top_level_tree_fetch()
+                        && self
+                            .blob_resource
+                            .as_ref()
+                            .is_some_and(|resource| resource.matches(&request.source_url))
+                    {
+                        request.blob_resource = self.blob_resource.take();
+                    }
                     trace_module_tree_fetch_emitted(fetch.request(), &key);
                     requests.push(request);
                 }

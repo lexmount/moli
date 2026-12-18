@@ -841,6 +841,55 @@ async fn worker_blob_url_loads_script_like_chromium() {
 }
 
 #[tokio::test]
+async fn dynamic_import_retains_blob_urls_across_immediate_revocation() {
+    run_page_vm_async_test(async move {
+        let mut page_vm = test_page_vm_with_document_url(Url::parse("https://example.com/").unwrap());
+        let local_executor = page_vm.local_executor.clone();
+        let result = local_executor.run(async move {
+            page_vm.vm_mut().eval(r#"
+                async function probe() {
+                    const makeURL = text => URL.createObjectURL(new Blob([text], {type:'text/javascript'}));
+                    const url = makeURL('export const answer = 42;');
+                    const pending = Promise.all([import(url), import(url)]);
+                    URL.revokeObjectURL(url);
+                    const [first, second] = await pending;
+                    const cached = await import(url);
+                    const revoked = makeURL('export const answer = 0;');
+                    URL.revokeObjectURL(revoked);
+                    const error = await import(revoked).then(() => 'loaded', e => e.name);
+                    return [first.answer, first === second, first === cached, error];
+                }
+                async function runWorker(type) {
+                    const source = '(' + probe.toString() + ')().then(postMessage.bind(self), e => postMessage(String(e)))';
+                    const url = URL.createObjectURL(new Blob([source], {type:'text/javascript'}));
+                    const worker = new Worker(url, {type});
+                    try {
+                        return await new Promise((resolve, reject) => {
+                            worker.onmessage = event => resolve(event.data);
+                            worker.onerror = event => reject(event.message);
+                        });
+                    } finally {
+                        worker.terminate();
+                        URL.revokeObjectURL(url);
+                    }
+                }
+                Promise.all([probe(), runWorker('classic'), runWorker('module')]).then(
+                    results => globalThis.blobImportResults = JSON.stringify(results),
+                    error => globalThis.blobImportResults = String(error)
+                );
+            "#)?;
+            drive_websocket_until_done(
+                &mut page_vm,
+                "String(globalThis.blobImportResults !== undefined)",
+                "in-flight Blob imports should settle",
+            ).await?;
+            page_vm.vm_mut().eval("globalThis.blobImportResults")
+        }).await.expect("Blob import results");
+        assert_eq!(result, r#"[[42,true,true,"TypeError"],[42,true,true,"TypeError"],[42,true,true,"TypeError"]]"#);
+    }).await;
+}
+
+#[tokio::test]
 async fn worker_dynamic_import_loads_window_blob_module_graphs() {
     run_page_vm_async_test(async move {
         let mut page_vm = test_page_vm_with_document_url(Url::parse("https://example.com/").unwrap());

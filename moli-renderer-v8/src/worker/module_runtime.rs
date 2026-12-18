@@ -26,6 +26,7 @@ use crate::module_runtime::{
     set_synthetic_default_export, throw_synthetic_module_error, throw_wasm_link_error,
     wasm_dependency_export_value,
 };
+use crate::network_host::CapturedBlobResource;
 use crate::util::{v8_string, v8str};
 use crate::wasm_module_support::{prepare_wasm_module_record, wasm_evaluation_import_modules};
 use moli_fetch::{BrowserRequestMetadata, RequestCredentialsMode};
@@ -408,7 +409,7 @@ pub(super) fn evaluate_module_worker_bootstrap_source(
         target: WorkerModuleTreeTarget::Bootstrap,
         options: WorkerModuleGraphFetchOptions {
             worklet: None,
-            root_source_location: None,
+            root_metadata: None,
             referrer_url: root_url.clone(),
             initiator_url: static_import_initiator_url.unwrap_or(root_url),
             csp_source: WorkerModuleGraphFetchCspSource::StaticModuleGraph,
@@ -754,7 +755,7 @@ pub(super) fn run_next_worker_dynamic_module_import(scope: &mut v8::PinScope<'_,
     let Some(imports) = context.get_slot::<RefCell<WorkerDynamicModuleResolver>>() else {
         return false;
     };
-    let Some(job) = imports.borrow_mut().pending_imports.pop_front() else {
+    let Some(mut job) = imports.borrow_mut().pending_imports.pop_front() else {
         return false;
     };
     let modules = context
@@ -793,9 +794,15 @@ pub(super) fn run_next_worker_dynamic_module_import(scope: &mut v8::PinScope<'_,
     });
     let options = WorkerModuleGraphFetchOptions {
         worklet,
-        root_source_location: tree::native_key(&job.key)
-            .ok()
-            .map(|key| (key, job.source_location.clone())),
+        root_metadata: tree::native_key(&job.key).ok().map(|key| {
+            (
+                key,
+                WorkerModuleRootMetadata {
+                    source_location: job.source_location.clone(),
+                    blob_resource: job.blob_resource.take(),
+                },
+            )
+        }),
         referrer_url: job.base_url.clone(),
         initiator_url: job.fetch_initiator_url.clone(),
         csp_source: WorkerModuleGraphFetchCspSource::DynamicImportGraph,
@@ -1336,6 +1343,7 @@ impl WorkerDynamicModuleResolver {
                 tree_id: module_tree::ModuleTreeId(self.next_import_id),
                 context,
                 destination,
+                blob_resource: CapturedBlobResource::capture(&key.url),
                 key,
                 base_url,
                 fetch_initiator_url,
@@ -1354,6 +1362,7 @@ struct WorkerDynamicModuleImportJob {
     tree_id: module_tree::ModuleTreeId,
     context: v8::Global<v8::Context>,
     destination: WorkerModuleImportDestination,
+    blob_resource: Option<CapturedBlobResource>,
     key: module_tree::ModuleMapKey,
     base_url: Url,
     fetch_initiator_url: Url,
@@ -1381,6 +1390,12 @@ struct WorkerDynamicModuleEvaluation {
 }
 
 #[derive(Clone)]
+struct WorkerModuleRootMetadata {
+    source_location: ContentSecurityPolicySourceLocation,
+    blob_resource: Option<CapturedBlobResource>,
+}
+
+#[derive(Clone)]
 struct WorkerModuleGraphFetchOptions {
     worklet: Option<Arc<super::audio_worklet::ModuleSettings>>,
     initiator_url: Url,
@@ -1388,7 +1403,7 @@ struct WorkerModuleGraphFetchOptions {
     csp_source: WorkerModuleGraphFetchCspSource,
     referrer_policy: Option<String>,
     browser_request_metadata: BrowserRequestMetadata,
-    root_source_location: Option<(WorkerModuleKey, ContentSecurityPolicySourceLocation)>,
+    root_metadata: Option<(WorkerModuleKey, WorkerModuleRootMetadata)>,
 }
 
 #[derive(Clone)]
@@ -1402,7 +1417,7 @@ pub(super) struct WorkerModuleGraphFetchRequest {
     credentials_mode: RequestCredentialsMode,
     referrer_policy: Option<String>,
     browser_request_metadata: BrowserRequestMetadata,
-    source_location: Option<ContentSecurityPolicySourceLocation>,
+    root_metadata: Option<WorkerModuleRootMetadata>,
     wait_for_queued_import: Option<module_tree::ModuleTreeId>,
 }
 
@@ -1433,21 +1448,19 @@ impl WorkerModuleGraphFetchRequest {
             credentials_mode,
             referrer_policy,
             browser_request_metadata,
-            source_location: None,
+            root_metadata: None,
             wait_for_queued_import: None,
         }
     }
 
-    fn with_source_location(
-        mut self,
-        source_location: ContentSecurityPolicySourceLocation,
-    ) -> Self {
-        self.source_location = Some(source_location);
-        self
+    pub(super) fn blob_resource(&self) -> Option<&CapturedBlobResource> {
+        self.root_metadata.as_ref()?.blob_resource.as_ref()
     }
 
     pub(super) fn source_location(&self) -> Option<&ContentSecurityPolicySourceLocation> {
-        self.source_location.as_ref()
+        self.root_metadata
+            .as_ref()
+            .map(|metadata| &metadata.source_location)
     }
 
     pub(super) fn module_key(&self) -> WorkerModuleKey {

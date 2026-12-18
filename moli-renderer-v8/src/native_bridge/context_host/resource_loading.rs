@@ -209,8 +209,13 @@ impl PageScriptHost {
 
     pub(crate) fn queue_native_dynamic_module_import(
         &mut self,
-        request: PendingDynamicModuleImport,
+        mut request: PendingDynamicModuleImport,
     ) {
+        // The script can revoke the URL before the queued graph starts.
+        let identity = request.owner().execution_context();
+        request.capture_blob_resource(|| {
+            crate::network_host::BlobUrlFetchEnvironment::for_identity(self, identity)
+        });
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
         unsafe { &mut *self.document_runtime }.queue_native_dynamic_module_import(request);
     }
