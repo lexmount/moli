@@ -1319,6 +1319,33 @@ impl PageScriptHost {
             .document_has_adopted_style_sheet_sources(document)
     }
 
+    pub(crate) fn has_author_white_space(
+        &self,
+        values: &style::properties::ComputedValues,
+    ) -> bool {
+        use style::properties::{LonghandId, PropertyDeclarationId};
+        use style::rule_tree::CascadeOrigin;
+
+        let lock = self.style_engine.author_shared_lock();
+        let guard = lock.read();
+        values.rules().self_and_ancestors().any(|rule| {
+            let level = rule.cascade_level();
+            level.origin() == CascadeOrigin::Author
+                && rule.style_source().is_some_and(|source| {
+                    let declarations = source.read(&guard);
+                    [LonghandId::WhiteSpaceCollapse, LonghandId::TextWrapMode]
+                        .into_iter()
+                        .any(|id| {
+                            declarations
+                                .get(PropertyDeclarationId::Longhand(id))
+                                .is_some_and(|(_, importance)| {
+                                    importance.important() == level.is_important()
+                                })
+                        })
+                })
+        })
+    }
+
     pub(crate) fn document_has_style_state(&self, document: DomHandle) -> bool {
         self.style_engine.document_has_style_state(document)
     }
