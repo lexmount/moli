@@ -489,12 +489,11 @@ impl ImageResourceStore {
         Some(layout_image(image.source.as_deref()?, image.intrinsic_size))
     }
 
-    pub(super) fn canvas_image_pixels(
+    pub(super) fn canvas_image_source(
         &self,
         element: DomHandle,
         origin: &moli_url::WebOrigin,
-        size: super::CanvasImageSize,
-    ) -> Option<(Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
+    ) -> Option<CanvasImageSource> {
         let slot = self.slots.get(&element)?;
         let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
@@ -507,34 +506,12 @@ impl ImageResourceStore {
         }
         let density = slot.identity.request_key.density();
         let density = if density > 0.0 { density } else { 1.0 };
-        let (pixels, presentation_size) = match (
-            resource.source.as_deref()?,
-            resource.descriptor.decode_metadata,
-        ) {
-            (ImageSource::Raster(source), super::ImageDecodeMetadata::Raster(metadata)) => {
-                let (width, height) = metadata.presentation_dimensions();
-                (
-                    moli_layout::PaintImageSource::pixels(source.as_ref()).ok()??,
-                    (f64::from(width) / density, f64::from(height) / density),
-                )
-            }
-            (ImageSource::Svg { document, .. }, super::ImageDecodeMetadata::Svg(metadata)) => {
-                let (viewport, bitmap) = svg_canvas_sizes(metadata, size)?;
-                let raster =
-                    moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
-                        .ok()?;
-                let scene =
-                    document.layout(moli_layout::LayoutSize::new(viewport.0, viewport.1))?;
-                let image =
-                    moli_paint::raster_svg_scene(&scene, raster.width, raster.height).ok()?;
-                let pixels = Arc::new(
-                    moli_image::RgbaImage::try_new(image.width, image.height, image.rgba).ok()?,
-                );
-                (pixels, (f64::from(bitmap.0), f64::from(bitmap.1)))
-            }
-            _ => return None,
-        };
-        Some((pixels, presentation_size, readable))
+        Some(CanvasImageSource {
+            source: resource.source.clone()?,
+            metadata: resource.descriptor.decode_metadata,
+            density,
+            readable,
+        })
     }
 
     pub(super) fn ready(&self, element: DomHandle) -> Option<&ReadyImageResource> {
@@ -850,6 +827,52 @@ pub(super) fn intrinsic_dimensions(resource: &ReadyImageResource, density: f64) 
     (width / density, height / density)
 }
 
+/// A capability-checked input that can be read after releasing the host borrow.
+pub(crate) struct CanvasImageSource {
+    source: Arc<ImageSource>,
+    metadata: super::ImageDecodeMetadata,
+    density: f64,
+    readable: bool,
+}
+
+impl CanvasImageSource {
+    pub(crate) fn pixels(
+        self,
+        size: super::CanvasImageSize,
+    ) -> Option<(Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
+        let Self {
+            source,
+            metadata,
+            density,
+            readable,
+        } = self;
+        let (pixels, presentation_size) = match (source.as_ref(), metadata) {
+            (ImageSource::Raster(source), super::ImageDecodeMetadata::Raster(metadata)) => {
+                let (width, height) = metadata.presentation_dimensions();
+                (
+                    moli_layout::PaintImageSource::pixels(source.as_ref()).ok()??,
+                    (f64::from(width) / density, f64::from(height) / density),
+                )
+            }
+            (ImageSource::Svg { document, .. }, super::ImageDecodeMetadata::Svg(metadata)) => {
+                let (viewport, bitmap) = svg_canvas_sizes(metadata, size)?;
+                let raster =
+                    moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
+                        .ok()?;
+                let scene =
+                    document.layout(moli_layout::LayoutSize::new(viewport.0, viewport.1))?;
+                let image =
+                    moli_paint::raster_svg_scene(&scene, raster.width, raster.height).ok()?;
+                let pixels = Arc::new(
+                    moli_image::RgbaImage::try_new(image.width, image.height, image.rgba).ok()?,
+                );
+                (pixels, (f64::from(bitmap.0), f64::from(bitmap.1)))
+            }
+            _ => return None,
+        };
+        Some((pixels, presentation_size, readable))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,7 +12,7 @@ mod manager;
 mod policy;
 mod registry;
 
-pub use image::{ParkableImage, ParkableImageSnapshot};
+pub use image::{ParkableImage, ParkableImageKey, ParkableImageSnapshot};
 pub use manager::{ParkableImageManager, ParkableImageManagerDiagnostics};
 pub use policy::ParkableImagePolicy;
 
