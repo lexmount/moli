@@ -51,8 +51,8 @@ impl PatternState {
 struct PatternArgs<'s> {
     #[webidl(required, interface = CanvasImageSource)]
     source: v8::Local<'s, v8::Object>,
-    #[webidl(required, nullable)]
-    repetition: Option<String>,
+    #[webidl(required, treat_null_as_empty_string)]
+    repetition: String,
 }
 
 pub(crate) fn canvas_context_create_pattern_callback<'s>(
@@ -80,7 +80,7 @@ pub(crate) fn canvas_context_create_pattern_callback<'s>(
         rv.set_null();
         return;
     };
-    let Ok(repetition) = repetition.as_deref().unwrap_or_default().parse() else {
+    let Ok(repetition) = repetition.parse() else {
         webidl::throw_dom_exception(scope, "SyntaxError", "Invalid pattern repetition.");
         return;
     };
