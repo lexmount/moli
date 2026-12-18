@@ -17,6 +17,26 @@ fn realtime_vm(markup: &str) -> StandaloneScriptVmHarness {
 }
 
 #[test]
+fn retained_anonymous_table_keeps_collapsed_borders_across_sibling_edits() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+          table { display:block; border-collapse:collapse }
+          td { padding:0; border:2px solid }
+        </style><div><table id=tbl><tr><td><div style="height:20px"></div></td></tr></table></div>
+        <div id=other></div>"#,
+    );
+    let heights = vm
+        .eval(
+            r#"[0, 1, 2, 3].map(h => {
+                other.style.height = h + 'px';
+                return tbl.getBoundingClientRect().height;
+            }).join(',')"#,
+        )
+        .unwrap();
+    assert_eq!(heights, "24,24,24,24");
+}
+
+#[test]
 fn closed_details_keep_charts_measurable_but_hide_them_when_switching_summaries() {
     let mut vm = realtime_vm(
         r#"<!doctype html>

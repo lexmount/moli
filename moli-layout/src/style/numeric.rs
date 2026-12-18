@@ -554,6 +554,11 @@ impl<'a> LayoutStyleView<'a> {
         }
     }
 
+    /// Border widths before layout applies numeric overrides such as collapsed edges.
+    pub(crate) fn source_border(&self) -> Rect<LengthPercentage> {
+        self.css_or(CoreStyle::border, |style| style.border)
+    }
+
     fn grid_rows(&self) -> Option<&GridTracks> {
         self.overrides?.grid_tracks.height.as_deref()
     }
@@ -812,7 +817,7 @@ impl CoreStyle for LayoutStyleView<'_> {
     fn border(&self) -> Rect<LengthPercentage> {
         self.overrides
             .and_then(|edges| edges.border)
-            .unwrap_or_else(|| self.css_or(CoreStyle::border, |style| style.border))
+            .unwrap_or_else(|| self.source_border())
     }
 }
 
