@@ -467,11 +467,15 @@ where
                     });
                 let effect_clip = expanded_filter_clip(effect_source_clip, &filters.effects);
                 let mut effect_layers = 0usize;
-                // An identity-only filter list still isolates its descendants
-                // from the backdrop, including their mix-blend-mode effects.
+                // Blending stops at the nearest stacking context, even for
+                // transforms and z-index. The root canvas, masks and actual
+                // filter layers already provide an isolated backdrop.
+                let isolate_blending =
+                    id != root && !mask_layer && cull_plan.has_blending_child(event_index);
                 let needs_effect_layer = style.opacity() < 1.0
                     || style.blend_mode() != crate::PaintBlendMode::Normal
-                    || (filters.has_identity_effect && filters.effects.is_empty());
+                    || (filters.effects.is_empty()
+                        && (filters.has_identity_effect || isolate_blending));
                 if needs_effect_layer {
                     snapshot.push_fragment(PaintFragment::PushLayer {
                         opacity: style.opacity(),

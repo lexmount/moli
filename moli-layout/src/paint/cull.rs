@@ -4,7 +4,7 @@
 //! an infinite rect below effects that can move pixels. Moli has a linear
 //! paint-order stream instead of retained paint chunks, so this module builds
 //! the equivalent one-shot sidecar: exact event ink bounds, balanced stacking
-//! context ranges, and the few boundaries where descendant culling must stop.
+//! context ranges, blend isolation, and boundaries where descendant culling must stop.
 
 use std::{fmt::Debug, hash::Hash};
 
@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     LayoutBoxId, LayoutFragmentKind, LayoutPoint, LayoutRect, LayoutReplacedKind,
-    LayoutTransform2D, PaintEdgeSizes, PaintFilter, PaintFragment, PaintPixelGrid,
+    LayoutTransform2D, PaintBlendMode, PaintEdgeSizes, PaintFilter, PaintFragment, PaintPixelGrid,
     inline::InlinePaintBounds, projection::PaintProjection, stacking::PaintOrderEvent,
 };
 
@@ -98,6 +98,7 @@ struct PaintCullPlanEntry {
     bounds: PaintCullBounds,
     matching_pop: Option<usize>,
     disables_descendant_culling: bool,
+    has_blending_child: bool,
 }
 
 impl Default for PaintCullPlanEntry {
@@ -106,6 +107,7 @@ impl Default for PaintCullPlanEntry {
             bounds: PaintCullBounds::Unbounded,
             matching_pop: None,
             disables_descendant_culling: false,
+            has_blending_child: false,
         }
     }
 }
@@ -148,27 +150,23 @@ impl PaintCullPlan {
                     debug_assert_eq!(context.id, id);
                     let (bounds, disables_descendant_culling) =
                         context_output_bounds(projection, id, context.bounds);
-                    entries[context.push_index] = PaintCullPlanEntry {
-                        bounds,
-                        matching_pop: Some(index),
-                        disables_descendant_culling,
-                    };
-                    entries[index] = PaintCullPlanEntry {
-                        bounds,
-                        matching_pop: None,
-                        disables_descendant_culling: false,
-                    };
+                    let push = &mut entries[context.push_index];
+                    push.bounds = bounds;
+                    push.matching_pop = Some(index);
+                    push.disables_descendant_culling = disables_descendant_culling;
+                    entries[index].bounds = bounds;
                     if let Some(parent) = contexts.last_mut() {
                         parent.bounds.include(bounds);
+                        // Only the enclosing stacking context supplies this child's
+                        // backdrop. Blending inside the child stays local to it.
+                        if projection.world.boxes[id].style.blend_mode() != PaintBlendMode::Normal {
+                            entries[parent.push_index].has_blending_child = true;
+                        }
                     }
                 }
                 _ => {
                     let bounds = event_ink_bounds(projection, inline_images, event);
-                    entries[index] = PaintCullPlanEntry {
-                        bounds,
-                        matching_pop: None,
-                        disables_descendant_culling: false,
-                    };
+                    entries[index].bounds = bounds;
                     if let Some(context) = contexts.last_mut() {
                         context.bounds.include(bounds);
                     }
@@ -190,6 +188,10 @@ impl PaintCullPlan {
 
     pub(super) fn disables_descendant_culling(&self, index: usize) -> bool {
         self.entries[index].disables_descendant_culling
+    }
+
+    pub(super) fn has_blending_child(&self, index: usize) -> bool {
+        self.entries[index].has_blending_child
     }
 }
 
