@@ -7698,7 +7698,10 @@ html/semantics/embedded-content/the-img-element/current-pixel-density/basic.html
 html/semantics/embedded-content/the-img-element/current-pixel-density/error.html
 html/semantics/embedded-content/the-img-element/currentSrc-blob-cache.html
 html/semantics/embedded-content/the-img-element/data-url.html
+html/semantics/embedded-content/the-img-element/decode/image-decode-image-document.html
 html/semantics/embedded-content/the-img-element/decode/image-decode-path-changes.html
+html/semantics/embedded-content/the-img-element/decode/image-decode-picture.html
+html/semantics/embedded-content/the-img-element/decode/image-decode-with-quick-attach.html
 html/semantics/embedded-content/the-img-element/decode/image-decode.html
 html/semantics/embedded-content/the-img-element/delay-load-event-detached.html
 html/semantics/embedded-content/the-img-element/delay-load-event-until-move-to-empty-source.html
