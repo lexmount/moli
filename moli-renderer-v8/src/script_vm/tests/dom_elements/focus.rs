@@ -869,3 +869,48 @@ fn focus_within_tracks_modal_dialog_top_layer_membership() {
         r#"[[true,false,true,true,"rgb(255, 0, 0)"],[true,true,true,false,"rgb(0, 0, 0)"],[true,false,true,true,"rgb(255, 0, 0)"],[true,false,true,true,"rgb(255, 0, 0)"]]"#
     );
 }
+
+#[test]
+fn select_focuses_text_controls_and_preserves_focus_listener_changes() {
+    let mut vm = new_storage_html_test_vm(
+        "https://select-focuses-text-controls-and-preserves-focus-listener-changes.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const other = document.body.appendChild(document.createElement("button"));
+          for (const tag of ["input", "textarea"]) {
+            const control = document.createElement(tag);
+            control.value = "ab🐦cd";
+            other.focus();
+            control.select();
+            if (document.activeElement !== other) return false;
+            document.body.appendChild(control);
+            control.disabled = true;
+            control.select();
+            if (document.activeElement !== other) return false;
+            control.disabled = false;
+            control.setSelectionRange(2, 2);
+            let onFocus;
+            control.addEventListener("focus", () => {
+              onFocus = [control.selectionStart, control.selectionEnd].join(",");
+              control.setSelectionRange(1, 3);
+            }, {once: true});
+            control.select();
+            if (onFocus !== "0,6" || document.activeElement !== control ||
+                control.selectionStart !== 1 || control.selectionEnd !== 3) return false;
+            control.select();
+            if (control.selectionStart !== 0 || control.selectionEnd !== 6) return false;
+            other.focus();
+            control.addEventListener("focus", () => other.focus(), {once: true});
+            control.select();
+            if (document.activeElement !== other) return false;
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
