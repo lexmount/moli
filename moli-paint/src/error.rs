@@ -14,6 +14,8 @@ use std::{error::Error, fmt};
 /// Failure while validating or rendering a paint snapshot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaintError {
+    /// An encoded source could not be restored or decoded within the budget.
+    ImageUnavailable,
     /// At least one capture-surface dimension was non-finite or not positive.
     InvalidCaptureSurfaceDimensions {
         /// Width in CSS pixels.
@@ -84,6 +86,9 @@ pub enum PaintError {
 impl fmt::Display for PaintError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ImageUnavailable => {
+                formatter.write_str("image pixels are temporarily unavailable")
+            }
             Self::InvalidCaptureSurfaceDimensions { width, height } => {
                 write!(
                     formatter,

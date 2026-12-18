@@ -11,8 +11,7 @@ fn broken_image_icon(
         snapshot.image(image.image).filter(|resource| {
             image.destination.width == 16.0
                 && image.destination.height == 16.0
-                && resource.image.width == 32
-                && resource.image.height == 32
+                && resource.dimensions() == (32, 32)
         })
     })
 }
@@ -378,10 +377,7 @@ async fn image_fallback_tracks_resource_state_and_alt_mutations_at_render_checkp
         "alt mutation must retain the last layout until rendering"
     );
     let with_alt = fallback_snapshot(&mut page);
-    assert!(std::sync::Arc::ptr_eq(
-        &icon.image,
-        &broken_image_icon(&with_alt).unwrap().image
-    ));
+    assert!(icon.same_source(broken_image_icon(&with_alt).unwrap()));
     assert!(
         with_alt
             .fragments
@@ -519,7 +515,7 @@ async fn image_selection_without_a_candidate_enters_fallback_without_a_fetch() {
         )
         .unwrap();
         run_next_image_event_task(&mut page, &loader, "picture source").await;
-        assert_eq!(fallback_snapshot(&mut page).images[0].image.width, 1);
+        assert_eq!(fallback_snapshot(&mut page).images[0].dimensions().0, 1);
         page.eval("document.querySelector('source').remove()")
             .unwrap();
         assert!(
@@ -997,10 +993,7 @@ async fn pending_image_replacements_keep_the_last_painted_pixels_until_ready_or_
         for src in ["superseded.png", "new.png"] {
             page.eval(&format!("image.src = '{src}'")).unwrap();
             let loading = fallback_snapshot(&mut page);
-            assert!(std::sync::Arc::ptr_eq(
-                &original.images[0].image,
-                &loading.images[0].image
-            ));
+            assert!(original.images[0].same_source(&loading.images[0]));
             assert_eq!(page.eval(dimensions).unwrap(), "1|1|0|false");
         }
         let requests = page.take_pending_subresource_fetch_infos();
@@ -1015,11 +1008,11 @@ async fn pending_image_replacements_keep_the_last_painted_pixels_until_ready_or_
         .unwrap();
         run_next_image_event_task(&mut page, &loader, "new image").await;
         let new = fallback_snapshot(&mut page);
-        assert_eq!(new.images[0].image.width, 2);
+        assert_eq!(new.images[0].dimensions().0, 2);
         assert_eq!(page.eval(dimensions).unwrap(), "2|3|2|true");
         page.eval("image.src = 'missing.png'").unwrap();
         let pending = page.take_pending_subresource_fetch_infos();
-        assert_eq!(fallback_snapshot(&mut page).images[0].image.width, 2);
+        assert_eq!(fallback_snapshot(&mut page).images[0].dimensions().0, 2);
         page.fulfill_pending_subresource_fetch(
             pending[0].internal_id,
             404,

@@ -55,7 +55,12 @@ pub(super) fn paint_tiles(
         let Some(resource) = snapshot.image(id) else {
             return Ok(());
         };
-        let image = &resource.image;
+        let Some(image) = resource
+            .pixels()
+            .map_err(|_| PaintError::ImageUnavailable)?
+        else {
+            return Ok(());
+        };
         if image.width == 0 || image.height == 0 {
             return Ok(());
         }
@@ -66,7 +71,7 @@ pub(super) fn paint_tiles(
                 .iter()
                 .all(|axis| axis.step == axis.size)
         {
-            let brush = raster_brush(image, sampling, Extend::Repeat, Extend::Repeat);
+            let brush = raster_brush(&image, sampling, Extend::Repeat, Extend::Repeat);
             let tile = Rect::from_origin_size(
                 (grid.x.axis.start, grid.y.axis.start),
                 (grid.x.axis.size, grid.y.axis.size),

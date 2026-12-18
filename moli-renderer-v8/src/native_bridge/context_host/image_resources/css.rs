@@ -469,7 +469,7 @@ mod tests {
         let moli_layout::LayoutImageContent::Raster(pixels) = replacement.content else {
             panic!("replacement decoded raster");
         };
-        assert_eq!(pixels.rgba, [255, 0, 0, 255]);
+        assert_eq!(pixels.pixels().unwrap().unwrap().rgba, [255, 0, 0, 255]);
         assert!(matches!(
             store.paint_snapshot(false).image(second_document, url),
             LayoutCssImageState::Unrequested

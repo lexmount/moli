@@ -613,10 +613,61 @@ impl PaintImageId {
     }
 }
 
-/// One immutable decoded image shared with the renderer resource owner.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PaintImageResource {
-    pub image: std::sync::Arc<moli_image::RgbaImage>,
+/// A recoverable bitmap. Implementations must be independent of the page
+/// thread: a capture may run after the Document and its executor are gone.
+pub trait PaintImageSource: std::fmt::Debug + Send + Sync {
+    fn dimensions(&self) -> (u32, u32);
+    /// A corrupt stream has no pixels. Transient failures must propagate to
+    /// the output consumer, so a partial capture cannot be reported as complete.
+    fn pixels(&self) -> Result<Option<std::sync::Arc<moli_image::RgbaImage>>, ImageUnavailable>;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ImageUnavailable;
+
+#[derive(Clone, Debug)]
+pub enum PaintImageResource {
+    Pixels(std::sync::Arc<moli_image::RgbaImage>),
+    Source(std::sync::Arc<dyn PaintImageSource>),
+}
+
+impl From<std::sync::Arc<moli_image::RgbaImage>> for PaintImageResource {
+    fn from(image: std::sync::Arc<moli_image::RgbaImage>) -> Self {
+        Self::Pixels(image)
+    }
+}
+
+impl PaintImageResource {
+    pub fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Pixels(image) => (image.width, image.height),
+            Self::Source(source) => source.dimensions(),
+        }
+    }
+
+    pub fn pixels(
+        &self,
+    ) -> Result<Option<std::sync::Arc<moli_image::RgbaImage>>, ImageUnavailable> {
+        match self {
+            Self::Pixels(image) => Ok(Some(image.clone())),
+            Self::Source(source) => source.pixels(),
+        }
+    }
+
+    pub fn same_source(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Pixels(a), Self::Pixels(b)) => std::sync::Arc::ptr_eq(a, b),
+            (Self::Source(a), Self::Source(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl PartialEq for PaintImageResource {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_source(other)
+            || matches!((self, other), (Self::Pixels(a), Self::Pixels(b)) if a == b)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1192,9 +1243,9 @@ impl PaintSnapshot {
     /// reference, so an O(n) interning scan would cost CPU without eliminating
     /// table entries. Callers that emit repeated fragments should reuse the
     /// returned identifier themselves.
-    pub fn add_image(&mut self, image: std::sync::Arc<moli_image::RgbaImage>) -> PaintImageId {
+    pub fn add_image(&mut self, image: impl Into<PaintImageResource>) -> PaintImageId {
         let id = PaintImageId::from_index(self.images.len());
-        self.images.push(PaintImageResource { image });
+        self.images.push(image.into());
         id
     }
 
@@ -1263,7 +1314,7 @@ impl PaintSnapshot {
         let image_ids = child
             .images
             .iter()
-            .map(|resource| self.add_image(resource.image.clone()))
+            .map(|resource| self.add_image(resource.clone()))
             .collect::<Vec<_>>();
         let svg_image_ids = child
             .svg_images
