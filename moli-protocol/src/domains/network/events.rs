@@ -678,7 +678,7 @@ pub(super) fn emit_response_started(
             response_protocol: network_metadata
                 .negotiated_http_version
                 .map(|version| version.protocol_name().to_owned()),
-            encoded_data_length: Some(encoded_data_length),
+            encoded_data_length: Some(if from_cache { 0 } else { encoded_data_length }),
             from_cache,
             has_extra_info,
             error_text: None,
@@ -693,6 +693,23 @@ pub(super) fn emit_response_started(
     );
 }
 
+// CDP keeps the size exposed to the page separate from bytes transferred.
+// DevTools uses a zero transfer size to recognize a cached response.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BodyLengths {
+    pub(super) data: usize,
+    pub(super) encoded: usize,
+}
+
+impl BodyLengths {
+    pub(crate) fn new(data: usize, from_cache: bool) -> Self {
+        Self {
+            data,
+            encoded: if from_cache { 0 } else { data },
+        }
+    }
+}
+
 pub(crate) fn emit_body_finished(
     out: &mut impl CdpNetworkAutomationEventSink,
     session_id: Option<&str>,
@@ -700,7 +717,7 @@ pub(crate) fn emit_body_finished(
     frame_id: &str,
     loader_id: &str,
     timestamp: f64,
-    encoded_data_length: usize,
+    lengths: BodyLengths,
     resource_type: DevToolsNetworkResourceType,
 ) {
     emit_data_received(
@@ -708,8 +725,8 @@ pub(crate) fn emit_body_finished(
         session_id,
         request_id,
         timestamp,
-        encoded_data_length,
-        encoded_data_length,
+        lengths.data,
+        lengths.encoded,
     );
     emit_loading_finished(
         out,
@@ -718,7 +735,7 @@ pub(crate) fn emit_body_finished(
         frame_id,
         loader_id,
         timestamp,
-        encoded_data_length,
+        lengths.encoded,
         resource_type,
     );
 }
@@ -1968,7 +1985,7 @@ mod tests {
             "FRAME-1",
             "LOADER-1",
             44.0,
-            256,
+            super::BodyLengths::new(256, false),
             DevToolsNetworkResourceType::Xhr,
         );
         assert!(events[0].clone().into_parts().1.is_none());
@@ -2016,7 +2033,7 @@ mod tests {
             "FRAME-1",
             "LOADER-1",
             44.0,
-            0,
+            super::BodyLengths::new(0, false),
             DevToolsNetworkResourceType::Xhr,
         );
         let out = protocol_messages_from_background_events(events);

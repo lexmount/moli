@@ -975,7 +975,7 @@ pub(super) fn emit_service_worker_fetch_diagnostic_events(
                     target_id,
                     &loader_id,
                     timestamp + 0.000_001,
-                    *body_len,
+                    network::BodyLengths::new(*body_len, false),
                     resource_type,
                 );
                 for event in &mut out[body_finished_event_start..] {

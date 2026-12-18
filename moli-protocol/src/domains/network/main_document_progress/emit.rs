@@ -327,7 +327,7 @@ pub(super) fn emit_body_finished(
     frame_id: &str,
     loader_id: &str,
     timestamp: f64,
-    encoded_data_length: usize,
+    lengths: super::BodyLengths,
 ) {
     super::super::events::emit_body_finished(
         output,
@@ -336,7 +336,7 @@ pub(super) fn emit_body_finished(
         frame_id,
         loader_id,
         timestamp,
-        encoded_data_length,
+        lengths,
         DevToolsNetworkResourceType::Document,
     );
 }

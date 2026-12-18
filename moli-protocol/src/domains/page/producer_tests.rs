@@ -2066,12 +2066,19 @@ async fn child_frame_activity_emits_document_network_events_before_load_completi
     assert_eq!(response["params"]["response"]["status"], json!(200));
     assert_eq!(response["params"]["response"]["fromDiskCache"], json!(true));
 
+    let data = out
+        .iter()
+        .find(|message| message["method"] == json!("Network.dataReceived"))
+        .expect("child document dataReceived event");
+    assert_eq!(data["params"]["requestId"], json!("LID-CHILD-1"));
+    assert_eq!(data["params"]["dataLength"], json!(3));
+    assert_eq!(data["params"]["encodedDataLength"], json!(0));
     let finished = out
         .iter()
         .find(|message| message["method"] == json!("Network.loadingFinished"))
         .expect("child document loadingFinished event");
     assert_eq!(finished["params"]["requestId"], json!("LID-CHILD-1"));
-    assert_eq!(finished["params"]["encodedDataLength"], json!(3));
+    assert_eq!(finished["params"]["encodedDataLength"], json!(0));
     assert!(out.iter().any(|message| {
         message["sessionId"] == json!("SID-ATTACHED")
             && message["method"] == json!("Network.loadingFinished")

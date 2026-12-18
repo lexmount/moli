@@ -4,6 +4,7 @@ mod gate;
 #[cfg(test)]
 mod tests;
 
+use super::BodyLengths;
 use document_network::{
     DocumentNetworkObservations, DocumentNetworkResponse, document_hop_progress_events,
     observed_response_metadata,
@@ -870,9 +871,9 @@ impl MainDocumentBodyProgressSource {
         }
     }
 
-    pub(crate) fn emit_body_finished(&self, encoded_data_length: usize) {
+    pub(crate) fn emit_body_finished(&self, lengths: BodyLengths) {
         if let Some(live_source) = self.live_source.as_ref() {
-            live_source.emit_body_finished(encoded_data_length);
+            live_source.emit_body_finished(lengths);
         }
     }
 
@@ -1071,7 +1072,7 @@ impl StreamingMainDocumentProgress {
         );
         Some(MainDocumentNavigationProgressEvent::LoadingFinished {
             target: self.target?.at_completion(),
-            encoded_data_length,
+            lengths: BodyLengths::new(encoded_data_length, self.response_from_cache),
         })
     }
 }
@@ -1245,12 +1246,12 @@ impl MainDocumentLiveNetworkProgressSource {
         );
     }
 
-    pub(crate) fn emit_body_finished(&self, encoded_data_length: usize) {
+    pub(crate) fn emit_body_finished(&self, lengths: BodyLengths) {
         self.send_progress_events(
             MainDocumentProgressPhase::BodyFinished,
             vec![MainDocumentNavigationProgressEvent::LoadingFinished {
                 target: self.progress_target().at_completion(),
-                encoded_data_length,
+                lengths,
             }],
         );
     }
@@ -1543,7 +1544,7 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
     );
     output.emit_event(MainDocumentNavigationProgressEvent::LoadingFinished {
         target: target.at_completion(),
-        encoded_data_length: network.encoded_data_length,
+        lengths: BodyLengths::new(network.encoded_data_length, network.from_cache),
     });
 }
 
@@ -1690,7 +1691,7 @@ fn observed_navigation_finished_event(
             frame_id: state.frame_id.clone(),
             timestamp: state.timestamp,
         },
-        encoded_data_length: 0,
+        lengths: BodyLengths::new(0, false),
     })
 }
 
@@ -1774,7 +1775,10 @@ impl CompletedMainDocumentProgressContext {
         MainDocumentNavigationProgressEventBatches::new(
             self.request_and_redirect_progress_events(events),
             self.response_received_progress_events(events, final_url, encoded_data_length),
-            self.loading_finished_progress_events(encoded_data_length),
+            self.loading_finished_progress_events(BodyLengths::new(
+                encoded_data_length,
+                events.response_from_cache,
+            )),
         )
     }
 
@@ -1857,14 +1861,14 @@ impl CompletedMainDocumentProgressContext {
 
     fn loading_finished_progress_events(
         &self,
-        encoded_data_length: usize,
+        lengths: BodyLengths,
     ) -> Vec<MainDocumentNavigationProgressEvent> {
         let Some(target) = self.progress_target() else {
             return Vec::new();
         };
         vec![MainDocumentNavigationProgressEvent::LoadingFinished {
             target: target.at_completion(),
-            encoded_data_length,
+            lengths,
         }]
     }
 
@@ -1954,7 +1958,7 @@ enum MainDocumentNavigationProgressEvent {
     },
     LoadingFinished {
         target: MainDocumentProgressEventTarget,
-        encoded_data_length: usize,
+        lengths: BodyLengths,
     },
     LoadingFailed {
         target: MainDocumentProgressEventTarget,
@@ -2167,10 +2171,7 @@ impl MainDocumentNavigationProgressEvent {
                     );
                 }
             }
-            Self::LoadingFinished {
-                target,
-                encoded_data_length,
-            } => {
+            Self::LoadingFinished { target, lengths } => {
                 for session_id in &target.session_ids {
                     emit::emit_body_finished(
                         output,
@@ -2179,7 +2180,7 @@ impl MainDocumentNavigationProgressEvent {
                         &target.frame_id,
                         &target.loader_id,
                         target.timestamp,
-                        encoded_data_length,
+                        lengths,
                     );
                 }
             }

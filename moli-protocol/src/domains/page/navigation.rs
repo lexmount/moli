@@ -547,7 +547,6 @@ impl BackgroundMainDocumentBodyCompletion {
                     self.response_from_cache,
                     body.clone(),
                 );
-                let encoded_data_length = body.len();
                 network::record_completed_main_document_response_body(
                     conn,
                     &self.state.protocol_scope(),
@@ -556,7 +555,10 @@ impl BackgroundMainDocumentBodyCompletion {
                     &body,
                 );
                 self.body_progress_source
-                    .emit_body_finished(encoded_data_length);
+                    .emit_body_finished(network::BodyLengths::new(
+                        body.len(),
+                        self.response_from_cache,
+                    ));
             }
             (Err(error), _) => {
                 tracing::debug!(

@@ -32,7 +32,7 @@ use crate::conn::state::{
     InitialDocumentPageBuildWaiter, RendererPageResidenceIdentity, TargetPageAbsenceReason,
 };
 use crate::domains::network::{
-    CompletedDocumentProgressTransfer, CompletedDownloadProgressTransfer,
+    BodyLengths, CompletedDocumentProgressTransfer, CompletedDownloadProgressTransfer,
     CompletedMainDocumentNetworkEvents, MainDocumentBodyNetworkProgress,
     MainDocumentBodyProgressSource, MainDocumentProgressGate, StreamingMainDocumentCapture,
 };
@@ -770,7 +770,10 @@ impl ResponseCommitReady {
             })?;
             if prepared_progress.is_none() {
                 self.body_progress_source
-                    .emit_body_finished(captured_body.len());
+                    .emit_body_finished(BodyLengths::new(
+                        captured_body.len(),
+                        self.response_from_cache,
+                    ));
             }
             CompletedDocumentProgressTransfer::new_captured(
                 captured_body,
