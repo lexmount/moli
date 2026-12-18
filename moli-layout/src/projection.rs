@@ -13,6 +13,7 @@
 
 mod coordinates;
 mod incremental;
+mod local;
 pub(crate) use incremental::InlineOutput;
 pub use incremental::{ScreenLayoutPass, ScreenLayoutUpdate};
 mod paint_space;
@@ -21,7 +22,6 @@ mod scroll;
 mod sticky;
 
 use coordinates::{BoxPlacement, resolve_coordinate_spaces};
-use incremental::PriorBoxes;
 pub(crate) use paint_space::PaintSpace;
 pub(crate) use paint_view::PaintProjection;
 use paint_view::{BoxPaintMetadata, InlineSvgPaint, PaintMetadata};
@@ -52,11 +52,6 @@ use crate::{
     LayoutWorld, PaintCaptureRequest, PaintDiagnostic, PaintDiagnosticSeverity, PaintPixelGrid,
     PaintSnapshot, RetainedLayoutWorld,
 };
-
-type PreparedOutput<N> = (
-    Option<Box<ScrollProjection<N>>>,
-    Option<incremental::FragmentPatch>,
-);
 
 pub(crate) struct LayoutPassPhaseMetrics {
     pub(crate) box_tree_elapsed: std::time::Duration,
@@ -108,43 +103,39 @@ where
     let projection_started = Instant::now();
     // Reuse the overflow geometry refreshed by a retained numeric pass.
     let overflow = overflow_projection.unwrap_or_else(|| OverflowProjection::new(&world, viewport));
-    let mut projection = OutputProjection::new(&world, viewport);
-    let mut prepared = None;
+    let mut updated = None;
     if paint_capture.is_none()
         && retain_screen_paint
+        && retain_scroll_projection
         && embedded_viewports.is_empty()
         && let Some(mut output) = inline_output
     {
         with_previous(&mut |previous| {
-            if prepared.is_none()
-                && let Some(prior) = output.previous(previous, world.len())
-            {
-                prepared = Some(projection.prepare_output(
-                    &overflow,
-                    |node| source.scroll_offset(node),
-                    false,
-                    retain_scroll_projection,
-                    true,
-                    Some((prior, &mut output)),
-                ));
-            }
+            updated = OutputProjection::update_screen(
+                &world,
+                viewport,
+                &overflow,
+                |node| source.scroll_offset(node),
+                previous,
+                &mut output,
+            );
         });
     }
-    let (scroll_projection, pending) = match prepared {
-        Some(result) => result?,
-        None => projection.prepare_output(
-            &overflow,
-            |node| source.scroll_offset(node),
-            paint_capture.is_some(),
-            retain_scroll_projection,
-            retain_screen_paint,
-            None,
-        )?,
-    };
-    if pending.is_none() {
+    let (mut projection, scroll_projection, pending) = if let Some((projection, patch)) = updated {
+        (projection, None, Some(patch))
+    } else {
+        let mut projection = OutputProjection::new(&world, viewport);
+        projection.build_boxes(&overflow, |node| source.scroll_offset(node));
+        let mut scroll_projection = projection
+            .build_coordinate_spaces(paint_capture.is_some(), retain_scroll_projection)?;
+        if retain_screen_paint && let Some(scroll) = &mut scroll_projection {
+            projection.index_screen_paint(scroll);
+        }
+        projection.build_clips_and_events();
         projection.build_fragments();
         projection.assign_orders(0..projection.paint_metadata.events.len());
-    }
+        (projection, scroll_projection, None)
+    };
 
     let content_size = projection.document_content_size();
     let mut embedded_frames = HashMap::new();
@@ -249,7 +240,7 @@ where
             .saturating_sub(embedded_frame_elapsed),
         numeric_layout_pass_count: phase_metrics.numeric_layout_pass_count,
         subtree_layout_root_count: phase_metrics.subtree_layout_root_count,
-        box_count: projection.boxes.len(),
+        box_count: world.len(),
         retained_box_count: phase_metrics.retained_box_count,
         pruned_source_count: phase_metrics.pruned_source_count,
         retained_embedded_box_count: embedded_frames
@@ -303,7 +294,13 @@ where
         embedded_frames,
         scroll_projection,
     );
-    tree.install_svg_layouts(published_svg_layouts);
+    if pending.is_some() {
+        // Staged box records still have document IDs. Link SVG slots once
+        // all the dense arrays have been committed together.
+        tree.published_svg_layouts = published_svg_layouts;
+    } else {
+        tree.install_svg_layouts(published_svg_layouts);
+    }
     let retained_layout = (reusable_layout || retain_screen_paint).then(|| {
         if let Some(boundaries) = &mut world.relayout_boundaries {
             boundaries.accept(source, &world.boxes);
@@ -472,8 +469,8 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let project = |world: &LayoutWorld<N>| {
             let overflow = OverflowProjection::new(world, viewport);
             let mut projection = OutputProjection::new(world, viewport);
-            projection.build_boxes(&overflow, scroll_offset, None);
-            let mut scroll = projection.build_coordinate_spaces(false, true, None).ok()?;
+            projection.build_boxes(&overflow, scroll_offset);
+            let mut scroll = projection.build_coordinate_spaces(false, true).ok()?;
             if include_paint && let Some(scroll) = &mut scroll {
                 projection.index_screen_paint(scroll);
             }
@@ -716,7 +713,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let coordinates = resolve_coordinate_spaces(
             world.output_id(world.root),
             tree.viewport_scroll,
-            0..tree.boxes.len(),
+            tree.boxes.len(),
             Some(PaintPixelGrid::new(tree.viewport.device_pixel_ratio)),
             |index| Ok(scroll.placement(index)),
             |id| {
@@ -783,6 +780,9 @@ where
     pub(crate) world: &'a LayoutWorld<N>,
     pub(crate) viewport: LayoutViewport,
     viewport_scroll: LayoutPoint,
+    // A staged publication stores only changed records in output ID order.
+    staged: bool,
+    staging_cut: usize,
     boxes: Vec<FrozenLayoutBox<N>>,
     image_sources: Vec<N>,
     split_inline_boxes: HashMap<N, Vec<LayoutOutputBoxId>>,
@@ -797,6 +797,7 @@ where
     paint_order_count: usize,
     paint_event: usize,
     pub(crate) diagnostics: Vec<PaintDiagnostic>,
+    diagnostic_owners: Vec<usize>,
     resolved_transforms: Vec<ResolvedLayoutTransform>,
     paint_metadata: PaintMetadata,
 }
@@ -806,7 +807,11 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     fn new(world: &'a LayoutWorld<N>, viewport: LayoutViewport) -> Self {
-        let count = world.boxes.len();
+        Self::allocate(world, viewport, false)
+    }
+
+    fn allocate(world: &'a LayoutWorld<N>, viewport: LayoutViewport, staged: bool) -> Self {
+        let count = if staged { 0 } else { world.len() };
         let scroll_proxy_links = world
             .display_contents_mapping
             .iter()
@@ -823,6 +828,8 @@ where
             world,
             viewport,
             viewport_scroll: LayoutPoint::ZERO,
+            staged,
+            staging_cut: 0,
             boxes: Vec::with_capacity(count),
             image_sources: Vec::new(),
             split_inline_boxes: HashMap::new(),
@@ -835,7 +842,8 @@ where
             paint_order_count: 0,
             paint_event: 0,
             diagnostics: Vec::new(),
-            resolved_transforms: vec![ResolvedLayoutTransform::IDENTITY; count],
+            diagnostic_owners: Vec::new(),
+            resolved_transforms: Vec::with_capacity(count),
             paint_metadata: PaintMetadata {
                 boxes: (0..count).map(|_| BoxPaintMetadata::default()).collect(),
                 events: Vec::new(),
@@ -913,56 +921,52 @@ where
         }
     }
 
-    fn prepare_output(
-        &mut self,
-        overflow: &OverflowProjection,
-        scroll_offset: impl Fn(N) -> LayoutPoint,
-        paint: bool,
-        retain_scroll: bool,
-        retain_paint: bool,
-        mut prior: Option<(PriorBoxes<'_, N>, &mut InlineOutput)>,
-    ) -> Result<PreparedOutput<N>, LayoutError> {
-        let mut reusable = prior.as_mut().map(|(records, _)| records);
-        self.build_boxes(overflow, scroll_offset, reusable.as_deref_mut());
-        let mut scroll = self.build_coordinate_spaces(paint, retain_scroll, reusable.as_deref())?;
-        if retain_paint && let Some(scroll) = &mut scroll {
-            self.index_screen_paint(scroll);
-        }
-        self.build_clips_and_events(prior.as_ref().map(|(_, output)| &**output));
-        let pending =
-            prior.and_then(|(previous, output)| self.reuse_fragments(previous.tree, output));
-        Ok((scroll, pending))
-    }
-
     // Build the published records directly. Fragments, clips and paint then
     // use exactly the same geometry and scroll data as screen queries.
     fn build_boxes(
         &mut self,
         overflow: &OverflowProjection,
         scroll_offset: impl Fn(N) -> LayoutPoint,
-        mut previous: Option<&mut PriorBoxes<'_, N>>,
     ) {
         let world = self.world;
         assert_eq!(overflow.len(), self.world.boxes.len());
         let layout_origins = self.world.global_layout_origins();
-        for (index, (box_id, layout_box)) in world.boxes.keyed().enumerate() {
-            for diagnostic in layout_box.capability_diagnostics() {
-                self.diagnostics.push(PaintDiagnostic::new(
-                    diagnostic.code(),
-                    format!(
-                        "{} uses a conservative layout/paint fallback for {}",
-                        layout_box.source_label,
-                        diagnostic.code()
-                    ),
-                    PaintDiagnosticSeverity::Warning,
-                ));
-            }
-            let id = LayoutOutputBoxId::from_index(index);
-            let (geometry, _) = overflow.geometry_and_overflow(index);
-            let resolved = geometry.resolved_transform;
-            self.resolved_transforms[index] = resolved;
-            if resolved.has_unsupported_3d {
-                self.diagnostics.push(PaintDiagnostic::new(
+        for (index, origin) in layout_origins.into_iter().enumerate() {
+            self.build_record(index, origin, overflow, &scroll_offset);
+        }
+        self.viewport_scroll = self.boxes[world.boxes.index_of(world.root)]
+            .scroll_extent
+            .applied_offset;
+    }
+
+    fn build_record(
+        &mut self,
+        index: usize,
+        origin: LayoutPoint,
+        overflow: &OverflowProjection,
+        scroll_offset: &impl Fn(N) -> LayoutPoint,
+    ) {
+        let world = self.world;
+        let box_id = world.boxes.id_at(index);
+        let layout_box = &world.boxes[index];
+        let diagnostic_start = self.diagnostics.len();
+        for diagnostic in layout_box.capability_diagnostics() {
+            self.diagnostics.push(PaintDiagnostic::new(
+                diagnostic.code(),
+                format!(
+                    "{} uses a conservative layout/paint fallback for {}",
+                    layout_box.source_label,
+                    diagnostic.code()
+                ),
+                PaintDiagnosticSeverity::Warning,
+            ));
+        }
+        let id = LayoutOutputBoxId::from_index(index);
+        let (geometry, _) = overflow.geometry_and_overflow(index);
+        let resolved = geometry.resolved_transform;
+        self.resolved_transforms.push(resolved);
+        if resolved.has_unsupported_3d {
+            self.diagnostics.push(PaintDiagnostic::new(
                     "transform-3d-geometry-fallback",
                     format!(
                         "{} contains a 3D transform or perspective that cannot be represented by the Phase 5 2D coordinate space",
@@ -970,148 +974,116 @@ where
                     ),
                     PaintDiagnosticSeverity::Warning,
                 ));
-            }
-            // The retained prefix has stable handles. Only copy records outside
-            // the numeric and overflow change set. Source indexes, scroll inputs
-            // and grid data still use the ordinary builder where applicable.
-            if let Some(prior) = previous.as_deref_mut()
-                && let Some(reuse) = prior.reused.get_mut(index)
-                && std::mem::take(reuse)
-                && let old = &prior.tree.boxes[index]
-                && !old.scroll_extent.is_scroll_container
-                && old.scroll_extent.scrollbar_controls_index().is_none()
-                && old.resolved_grid_tracks.is_none()
-                && old.position != crate::LayoutPosition::Sticky
-                && prior.scroll.location(index)
-                    == LayoutPoint::new(
-                        layout_box.final_layout.location.x,
-                        layout_box.final_layout.location.y,
-                    )
-                && layout_box.kind != crate::LayoutBoxKind::InlineContinuation
-                && !layout_box
-                    .element_semantics()
-                    .is_some_and(|s| s.is_html_element("img"))
-                && box_id != world.root
-                && old.layout_parent == layout_box.layout_parent.map(|id| world.output_id(id))
-                && old.parent == layout_box.parent.map(|id| world.output_id(id))
-                && old.structural_parent
-                    == layout_box.structural_parent.map(|id| world.output_id(id))
-            {
-                *reuse = true;
-                self.boxes.push(FrozenLayoutBox {
-                    geometry: LayoutBoxGeometry {
-                        fragments: Vec::new(),
-                        clip_chain: None,
-                        layout_origin_in_document: layout_origins[index],
-                        ..old.geometry
-                    },
-                    scroll_extent: old.scroll_extent.clone(),
-                    resolved_grid_tracks: None,
-                    svg_layout: None,
-                    ..*old
-                });
-                continue;
-            }
-            let geometry_source = match layout_box.anonymous_reason {
-                Some(LayoutAnonymousReason::InlineSplitContinuation) => layout_box.owner,
-                _ => layout_box.source,
-            };
-            let hit_source = layout_box.source.or_else(|| {
-                (layout_box.pseudo.is_some()
-                    || layout_box.anonymous_reason
-                        == Some(LayoutAnonymousReason::InlineSplitContinuation))
-                .then_some(layout_box.owner)
-                .flatten()
-            });
-            let semantics = layout_box.element_semantics();
-            let geometry = LayoutBoxGeometry {
-                id,
-                effective_zoom: layout_box.style.effective_zoom(),
-                structural_parent: layout_box
-                    .structural_parent
-                    .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
-                parent: layout_box
-                    .parent
-                    .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
-                layout_parent: layout_box
-                    .layout_parent
-                    .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
-                position: layout_box.style.position(),
-                coordinate_space: LayoutCoordinateSpaceId::from_index(index + 1),
-                clip_chain: None,
-                content_box: geometry.content_box,
-                padding_box: geometry.padding_box,
-                border_box: geometry.border_box,
-                margin_box: geometry.margin_box,
-                fragments: Vec::new(),
-                layout_origin_in_document: layout_origins[index],
-                is_body_element: semantics.is_some_and(|element| element.is_html_element("body")),
-                is_table_offset_parent: semantics.is_some_and(|element| {
-                    element.is_html_element("table")
-                        || element.is_html_element("td")
-                        || element.is_html_element("th")
-                }),
-                establishes_positioned_containing_block: self
-                    .world
-                    .establishes_positioned_containing_block(box_id),
-                establishes_fixed_containing_block: self
-                    .world
-                    .establishes_fixed_containing_block(box_id),
-                visible: layout_box.style.is_visible(),
-                pointer_events: layout_box.style.accepts_pointer_events(),
-            };
-            let principal_source = layout_box.source;
-            let scroll_extent = self.scroll_extent(overflow, &scroll_offset, index, box_id);
-            if let Some(source) = principal_source
-                && layout_box
-                    .element_semantics()
-                    .is_some_and(|element| element.is_html_element("img"))
-            {
-                self.image_sources.push(source);
-            }
-            if layout_box.kind == crate::LayoutBoxKind::InlineContinuation
-                && let Some(owner) = geometry_source
-            {
-                self.split_inline_boxes.entry(owner).or_default();
-            }
-            let display = layout_box.style.display();
-            let css_sizing = (principal_source.is_some()
-                && !matches!(
-                    display,
-                    crate::LayoutDisplay::None | crate::LayoutDisplay::Contents
-                )
-                && (!display.is_inline_flow() || layout_box.is_replaced()))
-            .then_some(CssSizing {
-                box_kind: match layout_box.style.numeric().box_sizing() {
-                    taffy::BoxSizing::ContentBox => CssSizingBox::Content,
-                    taffy::BoxSizing::BorderBox => CssSizingBox::Border,
-                },
-                horizontal: layout_box.style.uses_horizontal_writing_mode(),
-            });
-            let resolved_grid_tracks = world
-                .grid_layout_outputs
-                .get(&box_id)
-                .and_then(|output| output.resolved_tracks.as_ref())
-                .cloned();
-            self.boxes.push(FrozenLayoutBox {
-                display,
-                list_marker_position: layout_box.style.list_marker_position(),
-                geometry,
-                scroll_extent,
-                coordinate_space: FrozenCoordinateSpace::VIEWPORT,
-                geometry_source,
-                principal_source,
-                hit_source,
-                pseudo: layout_box.pseudo,
-                css_sizing,
-                is_event_layer: world.has_event_layer(box_id),
-                svg_layout: None,
-                resolved_grid_tracks,
-            });
         }
-        self.viewport_scroll = self.boxes[world.boxes.index_of(world.root)]
-            .scroll_extent
-            .applied_offset;
+        if self.diagnostics.len() != diagnostic_start {
+            self.diagnostic_owners.resize(self.diagnostics.len(), index);
+        }
+        let geometry_source = match layout_box.anonymous_reason {
+            Some(LayoutAnonymousReason::InlineSplitContinuation) => layout_box.owner,
+            _ => layout_box.source,
+        };
+        let hit_source = layout_box.source.or_else(|| {
+            (layout_box.pseudo.is_some()
+                || layout_box.anonymous_reason
+                    == Some(LayoutAnonymousReason::InlineSplitContinuation))
+            .then_some(layout_box.owner)
+            .flatten()
+        });
+        let semantics = layout_box.element_semantics();
+        let geometry = LayoutBoxGeometry {
+            id,
+            effective_zoom: layout_box.style.effective_zoom(),
+            structural_parent: layout_box
+                .structural_parent
+                .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
+            parent: layout_box
+                .parent
+                .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
+            layout_parent: layout_box
+                .layout_parent
+                .map(|parent| LayoutOutputBoxId::from_index(self.world.boxes.index_of(parent))),
+            position: layout_box.style.position(),
+            coordinate_space: LayoutCoordinateSpaceId::from_index(index + 1),
+            clip_chain: None,
+            content_box: geometry.content_box,
+            padding_box: geometry.padding_box,
+            border_box: geometry.border_box,
+            margin_box: geometry.margin_box,
+            fragments: Vec::new(),
+            layout_origin_in_document: origin,
+            is_body_element: semantics.is_some_and(|element| element.is_html_element("body")),
+            is_table_offset_parent: semantics.is_some_and(|element| {
+                element.is_html_element("table")
+                    || element.is_html_element("td")
+                    || element.is_html_element("th")
+            }),
+            establishes_positioned_containing_block: self
+                .world
+                .establishes_positioned_containing_block(box_id),
+            establishes_fixed_containing_block: self
+                .world
+                .establishes_fixed_containing_block(box_id),
+            visible: layout_box.style.is_visible(),
+            pointer_events: layout_box.style.accepts_pointer_events(),
+        };
+        let principal_source = layout_box.source;
+        let scroll_extent = self.scroll_extent(overflow, scroll_offset, index, box_id);
+        if let Some(source) = principal_source
+            && layout_box
+                .element_semantics()
+                .is_some_and(|element| element.is_html_element("img"))
+        {
+            self.image_sources.push(source);
+        }
+        if layout_box.kind == crate::LayoutBoxKind::InlineContinuation
+            && let Some(owner) = geometry_source
+        {
+            self.split_inline_boxes.entry(owner).or_default();
+        }
+        let display = layout_box.style.display();
+        let css_sizing = (principal_source.is_some()
+            && !matches!(
+                display,
+                crate::LayoutDisplay::None | crate::LayoutDisplay::Contents
+            )
+            && (!display.is_inline_flow() || layout_box.is_replaced()))
+        .then_some(CssSizing {
+            box_kind: match layout_box.style.numeric().box_sizing() {
+                taffy::BoxSizing::ContentBox => CssSizingBox::Content,
+                taffy::BoxSizing::BorderBox => CssSizingBox::Border,
+            },
+            horizontal: layout_box.style.uses_horizontal_writing_mode(),
+        });
+        let resolved_grid_tracks = world
+            .grid_layout_outputs
+            .get(&box_id)
+            .and_then(|output| output.resolved_tracks.as_ref())
+            .cloned();
+        self.boxes.push(FrozenLayoutBox {
+            display,
+            list_marker_position: layout_box.style.list_marker_position(),
+            geometry,
+            scroll_extent,
+            coordinate_space: FrozenCoordinateSpace::VIEWPORT,
+            geometry_source,
+            principal_source,
+            hit_source,
+            pseudo: layout_box.pseudo,
+            css_sizing,
+            is_event_layer: world.has_event_layer(box_id),
+            svg_layout: None,
+            resolved_grid_tracks,
+        });
+    }
+
+    fn record_slot(&self, index: usize) -> usize {
+        if self.staged {
+            self.boxes
+                .binary_search_by_key(&index, |b| b.id.index())
+                .expect("staged output")
+        } else {
+            index
+        }
     }
 
     fn scroll_extent(
@@ -1274,7 +1246,6 @@ where
         &mut self,
         paint: bool,
         retain: bool,
-        previous: Option<&PriorBoxes<'_, N>>,
     ) -> Result<Option<Box<ScrollProjection<N>>>, LayoutError> {
         let world = self.world;
         let boxes = &self.boxes;
@@ -1288,24 +1259,20 @@ where
                     transform: self.resolved_transforms[index],
                     fixed: node.style.is_fixed_positioned(),
                 },
-                sticky::prepare_constraints(index, world, boxes)?,
+                sticky::prepare_constraints(index, world, |i| &boxes[i])?,
             ))
         };
+        let mut retained = retain
+            .then(|| ScrollProjection::new(world, boxes, placements))
+            .transpose()?;
         let paint_grid = paint.then(|| PaintPixelGrid::new(self.viewport.device_pixel_ratio));
-        let (mut retained, start) = if retain {
-            let (projection, start) =
-                ScrollProjection::new(world, boxes, placements, previous, self.viewport_scroll)?;
-            (Some(projection), start)
-        } else {
-            (None, 0)
-        };
         let resolved = if let Some(retained) = &mut retained {
-            retained.resolve_initial(world, self.viewport_scroll, boxes, paint_grid, start)?
+            retained.resolve_initial(world, self.viewport_scroll, boxes, paint_grid)?
         } else {
             resolve_coordinate_spaces(
                 world.output_id(world.root),
                 self.viewport_scroll,
-                0..world.boxes.len(),
+                world.boxes.len(),
                 paint_grid,
                 placements,
                 |id| {
@@ -1315,26 +1282,11 @@ where
                 |_, _| {},
             )?
         };
-        if let Some(prior) = previous
-            && start > 0
-        {
-            let sticky = prior.scroll.has_sticky();
-            for (i, &copy) in prior.reused.iter().enumerate() {
-                if !copy {
-                    self.boxes[i].coordinate_space = prior.tree.boxes[i].coordinate_space;
-                }
-                if sticky {
-                    self.boxes[i].geometry.layout_origin_in_document =
-                        prior.tree.boxes[i].geometry.layout_origin_in_document;
-                }
-            }
-        }
         for ((item, offset), space) in self
             .boxes
             .iter_mut()
             .zip(resolved.position_adjustments)
             .zip(resolved.spaces)
-            .skip(start)
         {
             item.geometry.layout_origin_in_document.x += offset.x;
             item.geometry.layout_origin_in_document.y += offset.y;
@@ -1374,7 +1326,7 @@ where
             let fragment = self.push_fragment(LayoutFragment {
                 id: LayoutFragmentId::from_index(0),
                 kind: LayoutFragmentKind::Box { box_id: output_box },
-                rect: self.boxes[index].geometry.border_box,
+                rect: self.boxes[self.record_slot(index)].geometry.border_box,
                 inline_box_model: None,
                 coordinate_space,
                 clip_chain: None,
@@ -1433,7 +1385,7 @@ where
                 clip_chain: None,
                 paint_order: None,
             });
-            self.boxes[index].geometry.fragments.push(fragment);
+            self.register_box_fragment(index, fragment);
         }
         let inline_start = self.fragments.len();
         for inline in &context.fragments.boxes {
@@ -1483,7 +1435,13 @@ where
     }
 
     fn register_box_fragment(&mut self, box_index: usize, fragment: LayoutFragmentId) {
-        self.boxes[box_index].geometry.fragments.push(fragment);
+        // Surviving owners are checked against the previous publication.
+        // Only new fragments need to register their IDs.
+        if self.staged && box_index < self.staging_cut {
+            return;
+        }
+        let slot = self.record_slot(box_index);
+        self.boxes[slot].geometry.fragments.push(fragment);
     }
 
     fn push_fragment(&mut self, mut fragment: LayoutFragment) -> LayoutFragmentId {
@@ -1494,11 +1452,11 @@ where
     }
 
     fn assign_clip_and_paint_order(&mut self) {
-        self.build_clips_and_events(None);
+        self.build_clips_and_events();
         self.assign_orders(0..self.paint_metadata.events.len());
     }
 
-    fn build_clips_and_events(&mut self, previous: Option<&InlineOutput>) {
+    fn build_clips_and_events(&mut self) {
         let viewport_space = LayoutCoordinateSpaceId::from_index(0);
         let viewport_clip = self.push_clip(
             None,
@@ -1514,18 +1472,38 @@ where
             viewport_clip,
             &mut Vec::new(),
         );
-        if let Some(index) = &mut self.paint_metadata.index {
-            (index.mixed, self.paint_metadata.events) = crate::stacking::retained_order(
-                self.world,
-                previous.and_then(InlineOutput::previous_order),
-            );
-        } else {
-            self.paint_metadata.events = build_paint_order(self.world);
-        }
+        let (events, sequence) = build_paint_order(self.world);
+        self.paint_metadata.events = events;
         self.place_scrollbar_events();
+        if let Some(index) = &mut self.paint_metadata.index {
+            index
+                .order
+                .build(self.world, &self.paint_metadata.events, sequence);
+            for (i, event) in self.paint_metadata.events.iter().enumerate() {
+                if let PaintOrderEvent::InlineBox { owner, .. }
+                | PaintOrderEvent::InlineText { owner, .. } = *event
+                {
+                    index.mixed_events.entry(owner).or_default().push(i);
+                }
+            }
+            index.last_clip = self
+                .clip_chain
+                .iter()
+                .filter_map(|clip| clip.kind.owner().map(|id| id.index()))
+                .max();
+        }
     }
 
     fn assign_orders(&mut self, events: std::ops::Range<usize>) {
+        // Each candidate hit consumes at most one fragment or one control.
+        // Fall back to dense ranks if the extra insertion space cannot fit.
+        if !self.staged
+            && self.paint_metadata.index.is_some()
+            && self.fragments.len() + self.scrollbar_controls.len()
+                >= (u32::MAX / incremental::STRIDE) as usize
+        {
+            self.paint_metadata.index = None;
+        }
         let mut text_owners = HashMap::new();
         for event_index in events {
             self.paint_event = event_index;
@@ -1536,7 +1514,7 @@ where
                     if let Some(fragment) = self.paint_metadata.boxes[index].direct_fragment {
                         self.assign_fragment_paint_metadata(
                             fragment,
-                            self.boxes[index].geometry.clip_chain,
+                            self.boxes[self.record_slot(index)].geometry.clip_chain,
                         );
                     }
                 }
@@ -1883,7 +1861,15 @@ where
         let order = u32::try_from(self.paint_order_count)
             .expect("one frozen layout tree exceeded the u32 paint-order limit");
         self.paint_order_count = self.paint_order_count.saturating_add(1);
-        order
+        // Keep relative ranks stable on insertion. The retained fragment
+        // budget fits with room between consecutive hits, including controls.
+        if self.paint_metadata.index.is_some() && !self.staged {
+            (order + 1)
+                .checked_mul(incremental::STRIDE)
+                .expect("retained hit rank limit")
+        } else {
+            order
+        }
     }
 
     fn push_clip(
@@ -1906,6 +1892,7 @@ where
     pub(crate) fn document_content_size(&self) -> LayoutSize {
         let root = self.world.boxes.index_of(self.world.root);
         let root_layout = self.world.boxes[root].final_layout.location;
+        let root = self.record_slot(root);
         let layout_translation = LayoutTransform2D::translation(root_layout.x, root_layout.y);
         let overflow = layout_translation
             .concatenate(self.resolved_transforms[root].transform)
@@ -2128,7 +2115,7 @@ mod dependency_tests {
         world.boxes[2].final_layout.location.y = 40.0;
         let mut projection = OutputProjection::new(&world, LayoutViewport::new(100, 100, 1.0));
         let overflow = OverflowProjection::new(&world, projection.viewport);
-        projection.build_boxes(&overflow, |_| LayoutPoint::ZERO, None);
+        projection.build_boxes(&overflow, |_| LayoutPoint::ZERO);
         for (index, item) in projection.boxes.iter_mut().enumerate() {
             item.scroll_extent = LayoutScrollExtent {
                 scrollport: LayoutRect::new(0.0, 0.0, 100.0, 100.0),
@@ -2145,9 +2132,7 @@ mod dependency_tests {
                 scrollbar_controls: None,
             };
         }
-        projection
-            .build_coordinate_spaces(false, false, None)
-            .unwrap();
+        projection.build_coordinate_spaces(false, false).unwrap();
         let sticky = projection.boxes[1].coordinate_space;
         assert_eq!(
             sticky.local_to_viewport.map_point(LayoutPoint::ZERO).y,

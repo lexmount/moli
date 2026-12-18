@@ -28,6 +28,39 @@ pub(crate) struct PaintMetadata {
     pub(crate) events: Vec<PaintOrderEvent>,
 }
 
+impl PaintMetadata {
+    fn insertion(&self) -> Option<&crate::stacking::Insertion> {
+        self.index.as_ref()?.order.insertion.as_ref()
+    }
+
+    pub(crate) fn event_count(&self) -> usize {
+        self.events.len() + self.insertion().map_or(0, |group| group.events.len())
+    }
+
+    pub(crate) fn event(&self, index: usize) -> PaintOrderEvent {
+        if let Some(group) = self.insertion()
+            && index >= group.slot
+        {
+            if let Some(event) = group.events.get(index - group.slot) {
+                return *event;
+            }
+            return self.events[index - group.events.len()];
+        }
+        self.events[index]
+    }
+
+    pub(crate) fn ordered_events(&self) -> impl Iterator<Item = PaintOrderEvent> + '_ {
+        let (slot, events) = self
+            .insertion()
+            .map_or((0, &[][..]), |group| (group.slot, group.events.as_slice()));
+        self.events[..slot]
+            .iter()
+            .chain(events)
+            .chain(&self.events[slot..])
+            .copied()
+    }
+}
+
 enum PaintTransforms<'a, N> {
     LayoutPass(&'a [ResolvedLayoutTransform]),
     Published(&'a ScrollProjection<N>),

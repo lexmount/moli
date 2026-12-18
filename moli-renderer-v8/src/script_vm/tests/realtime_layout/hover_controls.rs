@@ -517,3 +517,97 @@ async fn realtime_hover_controls_preserve_sticky_and_fixed_coordinates_across_ed
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_patch_scrolled_groups_without_moving_siblings() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0; height:2000px }
+                    header { position:sticky; top:0; height:20px }
+                    aside { position:fixed; top:110px; height:20px; overflow:hidden; clip:rect(0px,40px,20px,0px) }
+                    nav { display:flex } a { display:inline-flex; height:30px }
+                    #tip { position:absolute; margin:0; left:10px; top:80px;
+                        width:90px; height:20px; padding:0; border:0; background:orange; z-index:5 }
+                    #tip::after { content:""; position:absolute; top:-3px; left:10px;
+                        width:6px; height:6px; background:orange }
+                    section { width:100px; height:42px; overflow:scroll }
+                    footer { position:absolute; z-index:10; top:400px }
+                </style><header id=bar>sticky</header><aside id=side>fixed</aside>
+                <nav><div><a><span>Action</span></a><span id=tip popover>Hint</span></div></nav>
+                <section id=scroller><p style="height:150px">scroll</p></section>
+                <footer>Later in hit order</footer>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            vm.eval("tip.showPopover(); scroller.scrollTop=13").unwrap();
+            paint(&mut vm, &session);
+            let unchanged = || {
+                let host = host.borrow();
+                host.with_latest_layout_tree_for_document(host.document_handle(), |tree| {
+                    // Warm storage has room for either state. An edit must not
+                    // replace the arrays or renumber the later hit targets.
+                    (
+                        tree.boxes.as_ptr(),
+                        tree.fragments.as_ptr(),
+                        tree.clip_chain.as_ptr(),
+                        tree.fragments.iter().filter_map(|f| f.paint_order).max(),
+                    )
+                }).unwrap()
+            };
+            // Start the retained stream closed and reserve the tail on its first insertion.
+            vm.eval("tip.hidePopover(); bar.offsetHeight").unwrap();
+            paint(&mut vm, &session);
+            vm.eval("tip.showPopover(); bar.offsetHeight").unwrap();
+            paint(&mut vm, &session);
+            let warm = unchanged();
+            for delta in [7, 23, 0] {
+                for (edit, height) in [("tip.hidePopover()",0),("tip.showPopover()",20)] {
+                    let prior = host.borrow().fragment_updates_for_test();
+                    let rects = vm.eval(&format!(
+                        "scrollTo(0,{delta}); {edit}; [tip.getBoundingClientRect().height, bar.getBoundingClientRect().top, side.getBoundingClientRect().top, scroller.scrollTop].join(',')"
+                    )).unwrap();
+                    assert_eq!(rects, format!("{height},0,110,13"), "{delta} {edit}");
+                    assert_eq!(host.borrow().fragment_updates_for_test(), prior+1,"{delta} {edit}");
+                    assert_eq!(unchanged(), warm);
+                    let snapshot = paint(&mut vm, &session);
+                    check_fresh_paint(&vm, &snapshot, edit);
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_insert_into_an_existing_local_scroll_space() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0 }
+                    section { position:relative; overflow:auto; height:120px; width:200px }
+                    nav { display:flex } a { display:inline-flex; height:30px }
+                    #tip { position:absolute; margin:0; left:10px; top:50px;
+                        width:90px; height:20px; padding:0; border:0; background:orange; z-index:5 }
+                    #tip::after { content:""; position:absolute; top:-3px; left:10px;
+                        width:6px; height:6px; background:orange }
+                </style><section id=scroller><nav><div><a><span>Action</span></a>
+                <span id=tip popover>Hint</span></div></nav><div style="height:600px"></div></section>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            let before = host.borrow().fragment_updates_for_test();
+            vm.eval("tip.showPopover(); tip.offsetHeight").unwrap();
+            assert_eq!(host.borrow().fragment_updates_for_test(), before + 1);
+            for offset in [0, 15, 23, 0] {
+                let script = format!(
+                    "scroller.scrollTop={offset}; [tip.getBoundingClientRect().top, document.elementFromPoint(16, 54-{offset}).id].join(',')"
+                );
+                assert_eq!(vm.eval(&script).unwrap(), format!("{},tip", 50 - offset));
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, "scroll inserted content");
+            }
+        }).await;
+}

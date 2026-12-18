@@ -67,13 +67,13 @@ struct ContainingBlockConstraint {
     far_edge: LayoutPoint,
 }
 
-pub(super) fn prepare_constraints<N>(
+pub(super) fn prepare_constraints<'a, N>(
     index: usize,
     world: &LayoutWorld<N>,
-    boxes: &[FrozenLayoutBox<N>],
+    boxes: impl Fn(usize) -> &'a FrozenLayoutBox<N>,
 ) -> Result<Option<StickyConstraints>, LayoutError>
 where
-    N: Copy + Debug + Eq + Hash,
+    N: Copy + Debug + Eq + Hash + 'a,
 {
     let layout_box = &world.boxes[index];
     if layout_box.style.position() != crate::LayoutPosition::Sticky {
@@ -94,7 +94,7 @@ where
         }
         remaining -= 1;
         if candidate == world.root
-            || boxes[world.boxes.index_of(candidate)]
+            || boxes(world.boxes.index_of(candidate))
                 .scroll_extent
                 .is_scroll_container
         {
@@ -103,7 +103,7 @@ where
         }
         ancestor = candidate_box.parent;
     }
-    let scrollport = boxes[world.boxes.index_of(scroll_container)]
+    let scrollport = boxes(world.boxes.index_of(scroll_container))
         .scroll_extent
         .scrollport;
     let layout = layout_box.final_layout;
@@ -114,11 +114,11 @@ where
         let mut right = containing.size.width - containing.border.right;
         let mut bottom = containing.size.height - containing.border.bottom;
         if parent != world.root
-            && boxes[world.boxes.index_of(parent)]
+            && boxes(world.boxes.index_of(parent))
                 .scroll_extent
                 .is_scroll_container
         {
-            let extent = &boxes[world.boxes.index_of(parent)].scroll_extent;
+            let extent = &boxes(world.boxes.index_of(parent)).scroll_extent;
             right = right.max(extent.scrollport.x + extent.scroll_size.width);
             bottom = bottom.max(extent.scrollport.y + extent.scroll_size.height);
         }
