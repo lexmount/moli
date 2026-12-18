@@ -98,8 +98,6 @@ permissions-policy/policy-extends-to-sandbox.html
 permissions-policy/reporting/sync-xhr-report-only.html
 preload/preload-link-cached-stylesheet-different-doc.html
 requestidlecallback/callback-suspended.html
-resource-timing/event-source-timing.html
-resource-timing/input-sequence-of-events.html
 resource-timing/tentative/stylesheet-initiated.html
 scroll-to-text-fragment/find-range-from-text-directive-no-reveal.html
 selection/crashtests/selectall-and-find-svg-text-on-selectstart.html
