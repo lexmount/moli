@@ -291,6 +291,14 @@ where
             grid_inputs = space.into_layout_input();
         }
     }
+    if world.boxes[root].style.is_out_of_flow()
+        && context.writing_mode.is_horizontal()
+        && grid_inputs.known_dimensions.height.is_none()
+    {
+        // The parent left height open for the row solver. Resolve the
+        // table's own preferred height against the positioning area here.
+        grid_inputs.sizing_mode = SizingMode::InherentSize;
+    }
     let grid_inputs = context.resolve_row_tracks(world, grid_inputs, measured_sizes.as_deref_mut());
     let mut output = {
         let mut wrapper = TableTreeWrapper {

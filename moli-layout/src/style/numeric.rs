@@ -81,6 +81,7 @@ pub(super) struct BoxAdjustments {
 
 impl BoxAdjustments {
     const CLEAR_INSETS: u8 = 1 << 0;
+    const MEASURE_TABLE_HEIGHT: u8 = 1 << 1;
     const TABLE: u8 = 1 << 2;
     const REPLACED: u8 = 1 << 3;
     const COMPRESSIBLE_REPLACED: u8 = 1 << 4;
@@ -627,6 +628,11 @@ impl<'a> LayoutStyleView<'a> {
         self.adjustments.has(BoxAdjustments::TABLE)
     }
 
+    pub(crate) fn measure_table_height(&mut self) {
+        self.adjustments
+            .set(BoxAdjustments::MEASURE_TABLE_HEIGHT, true);
+    }
+
     pub(super) fn same_scalar_values(&self, other: &Self) -> bool {
         let left = self;
         let right = other;
@@ -735,9 +741,14 @@ impl CoreStyle for LayoutStyleView<'_> {
     }
 
     fn size(&self) -> Size<Dimension> {
-        self.overrides
+        let mut size = self
+            .overrides
             .and_then(|edges| edges.size)
-            .unwrap_or_else(|| self.css_or(CoreStyle::size, |style| style.size))
+            .unwrap_or_else(|| self.css_or(CoreStyle::size, |style| style.size));
+        if self.adjustments.has(BoxAdjustments::MEASURE_TABLE_HEIGHT) {
+            size.height = Dimension::auto();
+        }
+        size
     }
 
     fn min_size(&self) -> Size<LengthPercentageAuto> {

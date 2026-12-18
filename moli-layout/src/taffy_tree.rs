@@ -3169,7 +3169,16 @@ impl<N: Copy + Debug + Eq + Hash> taffy::LayoutContainingBlock for LayoutWorld<N
     where
         Self: 'a;
     fn get_oof_item_style(&self, node: NodeId) -> Self::OofItemStyle<'_> {
-        self.get_core_container_style(node)
+        let mut style = self.get_core_container_style(node);
+        // An authored table height is a minimum for the rows. Let the OOF
+        // solver request their used height before resolving the position.
+        if style.is_table() && !self.is_viewport_taffy_node(node) {
+            let item = &self.boxes[LayoutBoxId::from_taffy(node)];
+            if item.kind.is_table_wrapper() && item.style.uses_horizontal_writing_mode() {
+                style.measure_table_height();
+            }
+        }
+        style
     }
     fn get_detailed_layout_info(&self, node: NodeId) -> &taffy::DetailedLayoutInfo<Atom> {
         if self.is_viewport_taffy_node(node) {

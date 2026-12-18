@@ -724,3 +724,30 @@ fn realtime_publication_temporary_media_failure_preserves_screen_geometry() {
     assert!(matches!(error, LayoutError::SourceContract { .. }));
     assert_eq!(vm.layout_pass_observability_for_test().1, builds + 1);
 }
+
+#[test]
+fn realtime_publication_positioned_table_tracks_rows_and_pins_header_cells() {
+    let (mut vm, _) = fixture(
+        r#"<!doctype html><style>
+          body { margin: 0 }
+          #scroller { overflow: auto; position: relative; width: 200px; height: 100px }
+          table { position: absolute; inset: 0; width: 100%; height: 100%; table-layout: fixed; border-spacing: 0 }
+          thead { position: sticky; top: 0; background: white; z-index: 2 }
+          th, td { padding: 0 }
+          th { height: 24px }
+          td { height: 200px }
+        </style>
+        <div id=scroller><table id=grid><thead id=head><tr id=row><th id=label>Name</th></tr></thead>
+        <tbody><tr><td id=cell>Body</td></tr></tbody></table></div>"#,
+    );
+    let read = "JSON.stringify([grid.offsetHeight, scroller.scrollTop,
+        ...[head, row, label, cell].map(el => el.getBoundingClientRect().y),
+        document.elementFromPoint(10, 10).id])";
+    assert_eq!(vm.eval(read).unwrap(), r#"[224,0,0,0,0,24,"label"]"#);
+    vm.eval("scroller.scrollTop = 51").unwrap();
+    assert_eq!(vm.eval(read).unwrap(), r#"[224,51,0,0,0,-27,"label"]"#);
+    vm.eval("scroller.scrollTop = 500").unwrap();
+    assert_eq!(vm.eval(read).unwrap(), r#"[224,124,0,0,0,-100,"label"]"#);
+    vm.eval("cell.style.height = '20px'").unwrap();
+    assert_eq!(vm.eval("grid.offsetHeight").unwrap(), "100");
+}
