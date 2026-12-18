@@ -8630,6 +8630,7 @@ html/semantics/text-level-semantics/the-a-element/a-download-click-404.html
 html/semantics/text-level-semantics/the-a-element/a-download-click-redirect-to-javascript.html
 html/semantics/text-level-semantics/the-a-element/a-download-click.html
 html/semantics/text-level-semantics/the-a-element/a-stringifier.html
+html/semantics/text-level-semantics/the-a-element/a-type.historical.html
 html/semantics/text-level-semantics/the-a-element/a.text-getter-01.html
 html/semantics/text-level-semantics/the-a-element/a.text-setter-01.html
 html/semantics/text-level-semantics/the-ruby-element/rt-without-ruby-crash.html

@@ -2087,7 +2087,6 @@ html/semantics/scripting-1/the-script-element/execution-timing/128.html
 html/semantics/sections/headingoffset-and-headingreset.html
 html/semantics/selectors/pseudo-classes/valid-invalid.html
 html/semantics/text-level-semantics/historical.html
-html/semantics/text-level-semantics/the-a-element/a-type.historical.html
 html/semantics/the-button-element/command-and-commandfor/button-event-dispatch.html
 html/semantics/the-button-element/command-and-commandfor/button-type-behavior.html
 html/semantics/the-button-element/command-and-commandfor/on-dialog-behavior.html
