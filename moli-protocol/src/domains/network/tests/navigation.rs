@@ -344,6 +344,11 @@ async fn main_document_navigation_emits_network_events_and_captures_response_bod
         "127.0.0.1"
     );
     assert_eq!(response["params"]["response"]["remotePort"], addr.port());
+    let document = &response["params"]["response"];
+    assert!(document["connectionId"].as_u64().unwrap() > 0);
+    assert_eq!(document["connectionReused"], false);
+    assert!(document["timing"]["connectEnd"].as_f64().unwrap() > 0.0);
+    assert_eq!(document["timing"]["sslStart"].as_f64(), Some(-1.0));
 
     for method in [
         "Page.frameNavigated",
@@ -895,6 +900,14 @@ async fn main_document_navigation_redirect_emits_second_request_with_redirect_re
     assert_eq!(
         redirected_request["params"]["redirectResponse"]["remotePort"],
         addr.port()
+    );
+    let redirect = &redirected_request["params"]["redirectResponse"];
+    let destination = &response["params"]["response"];
+    assert!(redirect["connectionId"].as_u64().unwrap() > 0);
+    assert_ne!(redirect["connectionId"], destination["connectionId"]);
+    assert!(
+        redirect["timing"]["requestTime"].as_f64().unwrap()
+            < destination["timing"]["requestTime"].as_f64().unwrap()
     );
     assert_eq!(response["params"]["response"]["remotePort"], addr.port());
     assert_eq!(response["params"]["hasExtraInfo"], json!(true));

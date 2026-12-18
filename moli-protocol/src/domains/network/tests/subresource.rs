@@ -189,6 +189,8 @@ fetch('/api')
     }
 
     async fn api(headers: axum::http::HeaderMap) -> impl IntoResponse {
+        // Make waiting for response headers distinct from sending the request.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         let received = headers
             .get("x-cdp-test")
             .and_then(|value| value.to_str().ok())
@@ -297,6 +299,22 @@ fetch('/api')
         .expect("response timestamp");
     assert!(request_time >= request_timestamp);
     assert!(request_time <= response_timestamp);
+    let payload = &response["params"]["response"];
+    assert!(payload["connectionId"].as_u64().unwrap() > 0);
+    let timing = &payload["timing"];
+    let start = timing["requestTime"].as_f64().unwrap();
+    let sent = timing["sendEnd"].as_f64().unwrap();
+    let first = timing["receiveHeadersStart"].as_f64().unwrap();
+    let end = timing["receiveHeadersEnd"].as_f64().unwrap();
+    assert!(sent >= timing["sendStart"].as_f64().unwrap());
+    assert!(first - sent >= 10.0, "{timing}");
+    assert!(end >= first);
+    assert!(start + end / 1000.0 <= response_timestamp, "{response}");
+    if payload["connectionReused"] == true {
+        for field in ["dnsStart", "dnsEnd", "connectStart", "connectEnd"] {
+            assert_eq!(timing[field].as_f64(), Some(-1.0));
+        }
+    }
     assert_eq!(response["params"]["hasExtraInfo"], true);
     let response_extra_info = messages
         .iter()
