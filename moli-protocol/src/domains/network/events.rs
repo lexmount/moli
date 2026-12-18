@@ -1396,6 +1396,13 @@ fn apply_connection_metadata(
     let Some(connection) = connection else {
         return;
     };
+    if let Some(id) = connection.id {
+        response["connectionId"] = json!(id);
+    }
+    response["connectionReused"] = json!(connection.reused);
+    if let Some(timing) = &connection.timing {
+        response["timing"] = resource_timing(timing, connection.reused);
+    }
     if let Some(tls) = connection.tls.as_deref() {
         response["securityDetails"] = json!({
             "protocol": tls.protocol,
@@ -1420,6 +1427,40 @@ fn apply_connection_metadata(
         response["remoteIPAddress"] = json!(address);
         response["remotePort"] = json!(peer.port());
     }
+}
+
+pub(super) fn request_time_seconds(start: std::time::Instant) -> f64 {
+    moli_time::monotonic_epoch_millis_at(start) / 1000.0
+}
+
+fn resource_timing(timing: &moli_fetch::NetworkResponseTiming, reused: bool) -> Value {
+    // CDP uses monotonic seconds for the origin, millisecond offsets for
+    // individual phases, and -1 for operations skipped on this hop.
+    let ms = |micros: u64| micros as f64 / 1000.0;
+    let dns = !reused && timing.dns_end_us != 0;
+    let connect = !reused && timing.connect_end_us != 0;
+    let tls = connect && timing.tls_end_us != 0;
+    json!({
+        "requestTime": request_time_seconds(timing.request_start),
+        "proxyStart": -1,
+        "proxyEnd": -1,
+        "dnsStart": if dns { 0.0 } else { -1.0 },
+        "dnsEnd": if dns { ms(timing.dns_end_us) } else { -1.0 },
+        "connectStart": if connect { ms(timing.dns_end_us) } else { -1.0 },
+        "connectEnd": if connect { ms(timing.connect_end_us.max(timing.tls_end_us)) } else { -1.0 },
+        "sslStart": if tls { ms(timing.connect_end_us) } else { -1.0 },
+        "sslEnd": if tls { ms(timing.tls_end_us) } else { -1.0 },
+        "workerStart": -1,
+        "workerReady": -1,
+        "workerFetchStart": -1,
+        "workerRespondWithSettled": -1,
+        "sendStart": ms(timing.send_start_us),
+        "sendEnd": ms(timing.send_end_us),
+        "pushStart": 0,
+        "pushEnd": 0,
+        "receiveHeadersStart": ms(timing.headers_start_us),
+        "receiveHeadersEnd": ms(timing.headers_end_us),
+    })
 }
 
 fn network_redirect_response_payload(response: &NetworkRedirectResponseEvent) -> Value {
@@ -1743,7 +1784,8 @@ mod tests {
         assert_eq!(response["method"], json!("Network.responseReceived"));
         assert_eq!(response["params"]["response"]["fromDiskCache"], json!(true));
         let cached = &response["params"]["response"];
-        for field in ["remoteIPAddress", "remotePort", "securityDetails"] {
+        assert_eq!(cached["connectionId"], 0);
+        for field in ["remoteIPAddress", "remotePort", "securityDetails", "timing"] {
             assert!(cached.get(field).is_none());
         }
         assert!(matches!(
