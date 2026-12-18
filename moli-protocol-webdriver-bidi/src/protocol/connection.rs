@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::user_context::bidi_user_context_from_browser_context_id;
 use moli_protocol::{
@@ -27,8 +27,9 @@ use super::events::{BidiBrowsingContextEventState, BidiDownloadEventState, BidiL
 use super::types::{
     BidiCommand, BidiCommandOutcome, BidiDevToolsCommandContext, BidiDevToolsCommandDispatch,
     BidiError, BidiErrorCode, BidiInputCommand, BidiInputCommandDispatch, BidiSessionRegistry,
-    BidiSubscription, bidi_event_subscribed_channels, bidi_message_with_channel,
-    is_automation_command, is_event_subscribed_by, is_known_session_command, parse_bidi_command,
+    BidiSubscription, bidi_event_context, bidi_event_subscribed_channels, bidi_event_user_context,
+    bidi_message_with_channel, is_automation_command, is_event_subscribed_by,
+    is_known_session_command, parse_bidi_command,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,8 @@ pub struct BidiConnectionState {
     web_socket_url: Option<String>,
     next_subscription_number: u64,
     subscriptions: Vec<BidiSubscription>,
+    announced_realms: BTreeMap<String, BTreeMap<Option<String>, RealmEventScope>>,
+    realm_replays: BTreeMap<String, BTreeSet<String>>,
     browsing_context_events: BidiBrowsingContextEventState,
     download_events: BidiDownloadEventState,
     log_events: BidiLogEventState,
@@ -47,6 +50,12 @@ pub struct BidiConnectionState {
     frame_index: FrameIndex,
     known_user_contexts: BTreeSet<String>,
     unhandled_prompt_behavior: BidiUnhandledPromptBehavior,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RealmEventScope {
+    context: Option<String>,
+    user_context: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +221,8 @@ impl Default for BidiConnectionState {
             web_socket_url: None,
             next_subscription_number: 0,
             subscriptions: Vec::new(),
+            announced_realms: BTreeMap::new(),
+            realm_replays: BTreeMap::new(),
             browsing_context_events: BidiBrowsingContextEventState::default(),
             download_events: BidiDownloadEventState::default(),
             log_events: BidiLogEventState::default(),
@@ -498,6 +509,8 @@ impl BidiConnectionState {
             registry.release_session(&session_id);
         }
         self.subscriptions.clear();
+        self.announced_realms.clear();
+        self.realm_replays.clear();
         self.browsing_context_events = BidiBrowsingContextEventState::default();
         self.log_events = BidiLogEventState::default();
         self.network_events = BidiNetworkEventState::default();
@@ -675,6 +688,7 @@ impl BidiConnectionState {
         };
         match result {
             Ok(removed_log_subscriptions) => {
+                self.prune_bidi_realm_delivery();
                 self.pending_unsubscribe_event_source_hook_plan =
                     Some(self.unsubscribe_hook_plan_preserving_log_buffer_sources(
                         &removed_log_subscriptions,
@@ -799,7 +813,12 @@ impl BidiConnectionState {
             ) {
                 self.record_bidi_context_user_context(&event);
                 events.extend(
-                    self.subscribed_bidi_event_messages_with_context(&event, owner_context),
+                    match self.route_bidi_realm_event(&event, owner_context, None) {
+                        Some(events) => events,
+                        None => {
+                            self.subscribed_bidi_event_messages_with_context(&event, owner_context)
+                        }
+                    },
                 );
                 events.extend(self.forget_destroyed_bidi_context(&event));
             }
@@ -889,6 +908,10 @@ impl BidiConnectionState {
                     event["params"]["source"] = source;
                 }
                 self.record_bidi_context_user_context(&event);
+                if let Some(events) = self.route_bidi_realm_event(&event, owner_context, None) {
+                    bidi_events.extend(events);
+                    continue;
+                }
                 let channels =
                     self.subscribed_bidi_event_channels_with_context(&event, owner_context);
                 if !channels.is_empty() {
@@ -1327,15 +1350,165 @@ impl BidiConnectionState {
         self.contexts_for_bidi_event(method)
     }
 
-    pub fn replay_contexts_for_bidi_event(&self, method: &str) -> Option<Vec<String>> {
-        self.contexts_for_bidi_event(method)
+    pub fn begin_bidi_realm_replay(&mut self, subscription: &str) {
+        self.realm_replays
+            .entry(subscription.to_owned())
+            .or_default();
+    }
+
+    pub fn complete_bidi_realm_replay(
+        &mut self,
+        subscription: &str,
+        inventory: Vec<(Option<String>, Vec<Value>)>,
+    ) -> Vec<Value> {
+        let Some(destroyed) = self.realm_replays.remove(subscription) else {
+            return Vec::new();
+        };
+        let Some(channel) = self
+            .subscriptions
+            .iter()
+            .find(|sub| sub.id == subscription)
+            .map(|sub| sub.channel.clone())
+        else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        for (context, realms) in inventory {
+            for realm in realms {
+                if !realm["params"]["realm"]
+                    .as_str()
+                    .is_some_and(|id| destroyed.contains(id))
+                    && let Some(replay) =
+                        self.route_bidi_realm_event(&realm, context.as_deref(), Some(&channel))
+                {
+                    events.extend(replay);
+                }
+            }
+        }
+        events
+    }
+
+    fn prune_bidi_realm_delivery(&mut self) {
+        let active = self
+            .subscriptions
+            .iter()
+            .filter(|sub| sub.events.contains("script.realmCreated"))
+            .map(|sub| sub.id.as_str())
+            .collect::<BTreeSet<_>>();
+        self.realm_replays
+            .retain(|id, _| active.contains(id.as_str()));
+        self.announced_realms.retain(|_, channels| {
+            channels.retain(|channel, scope| {
+                self.subscriptions.iter().any(|sub| {
+                    sub.channel == *channel
+                        && sub.matches_event(
+                            "script.realmCreated",
+                            scope.context.as_deref(),
+                            scope.user_context.as_deref(),
+                            &self.frame_index,
+                        )
+                })
+            });
+            !channels.is_empty()
+        });
+    }
+
+    /// A live notification and the initial inventory announce the same realm.
+    /// Overlapping subscriptions share one notification on each channel.
+    fn route_bidi_realm_event(
+        &mut self,
+        event: &Value,
+        context: Option<&str>,
+        replay_channel: Option<&Option<String>>,
+    ) -> Option<Vec<Value>> {
+        let realm = event["params"]["realm"].as_str()?;
+        match event["method"].as_str()? {
+            "script.realmDestroyed" => {
+                self.announced_realms.remove(realm);
+                for destroyed in self.realm_replays.values_mut() {
+                    destroyed.insert(realm.to_owned());
+                }
+                Some(self.subscribed_bidi_event_messages_with_context(event, context))
+            }
+            "script.realmCreated" => {
+                let context = bidi_event_context(event).or(context);
+                let user_context = bidi_event_user_context(event, context, &self.frame_index);
+                let channels = self
+                    .subscriptions
+                    .iter()
+                    .filter_map(|sub| {
+                        (replay_channel.is_none_or(|channel| channel == &sub.channel)
+                            && sub.matches_event(
+                                "script.realmCreated",
+                                context,
+                                user_context,
+                                &self.frame_index,
+                            ))
+                        .then_some(&sub.channel)
+                    })
+                    .collect::<BTreeSet<_>>();
+                let mut output = Vec::new();
+                if !channels.is_empty() {
+                    let announced = self.announced_realms.entry(realm.to_owned()).or_default();
+                    for channel in channels {
+                        if let Entry::Vacant(entry) = announced.entry(channel.clone()) {
+                            entry.insert(RealmEventScope {
+                                context: context.map(str::to_owned),
+                                user_context: user_context.map(str::to_owned),
+                            });
+                            output
+                                .push(bidi_message_with_channel(event.clone(), channel.as_deref()));
+                        }
+                    }
+                }
+                Some(output)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn realm_replay_contexts_for_bidi_subscription(&self, id: &str) -> Option<Vec<String>> {
+        let subscription = self
+            .subscriptions
+            .iter()
+            .find(|subscription| subscription.id == id)?;
+        let mut scope =
+            self.contexts_for_bidi_event_matching("script.realmCreated", |sub| sub.id == id)?;
+        // A pending replay can still be cancelled by its subscriber. Only
+        // initialized subscriptions can satisfy another subscription's scope.
+        if let Some(initialized) =
+            self.contexts_for_bidi_event_matching("script.realmCreated", |sub| {
+                sub.id != id
+                    && sub.channel == subscription.channel
+                    && !self.realm_replays.contains_key(&sub.id)
+            })
+        {
+            if initialized.is_empty() {
+                return None;
+            }
+            if !scope.is_empty() {
+                scope.retain(|context| initialized.binary_search(context).is_err());
+                if scope.is_empty() {
+                    return None;
+                }
+            }
+        }
+        Some(scope)
     }
 
     fn contexts_for_bidi_event(&self, method: &str) -> Option<Vec<String>> {
+        self.contexts_for_bidi_event_matching(method, |_| true)
+    }
+
+    fn contexts_for_bidi_event_matching(
+        &self,
+        method: &str,
+        matches_subscription: impl Fn(&BidiSubscription) -> bool,
+    ) -> Option<Vec<String>> {
         let mut global = false;
         let mut contexts = BTreeSet::new();
         for subscription in &self.subscriptions {
-            if !subscription.events.contains(method) {
+            if !subscription.events.contains(method) || !matches_subscription(subscription) {
                 continue;
             }
             if !subscription.contexts.is_empty() {
@@ -1967,16 +2140,6 @@ impl BidiConnectionState {
         self.forget_bidi_context_mapping(context);
         events
     }
-}
-
-fn bidi_event_context(event: &Value) -> Option<&str> {
-    let params = event.get("params")?;
-    params.get("context").and_then(Value::as_str).or_else(|| {
-        params
-            .get("source")
-            .and_then(|source| source.get("context"))
-            .and_then(Value::as_str)
-    })
 }
 
 fn is_bidi_runtime_event_with_owner_context(event: &Value) -> bool {
