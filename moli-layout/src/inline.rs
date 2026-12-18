@@ -603,16 +603,51 @@ impl InlineFormattingContext {
             .and_then(|index| self.objects.get(index))
     }
 
+    fn repaint_brush(brushes: &[(usize, TextBrush)], slot: usize) -> Option<&TextBrush> {
+        let index = brushes
+            .binary_search_by_key(&slot, |(index, _)| *index)
+            .ok()?;
+        Some(&brushes[index].1)
+    }
+
     pub(crate) fn paint_brush<'a>(&'a self, slot: usize, original: &'a TextBrush) -> &'a TextBrush {
         self.repaint_brushes
             .as_deref()
-            .and_then(|brushes| {
-                brushes
-                    .binary_search_by_key(&slot, |(index, _)| *index)
-                    .ok()
-                    .map(|index| &brushes[index].1)
-            })
+            .and_then(|brushes| Self::repaint_brush(brushes, slot))
             .unwrap_or(original)
+    }
+
+    /// Check all changed underlines in one pass. A single style can use
+    /// multiple fallback fonts, each with its own underline thickness.
+    pub(crate) fn offset_underlines_fit(&self, brushes: &[(usize, TextBrush)]) -> bool {
+        // A clamp marker paints from a separate layout with its own metrics.
+        let (Some(layout), None) = (&self.laid_out, &self.line_clamp) else {
+            return false;
+        };
+        for item in layout.lines().flat_map(|line| line.items()) {
+            let PositionedLayoutItem::GlyphRun(glyphs) = item else {
+                continue;
+            };
+            let slot = glyphs.style_index() as usize;
+            let Some(next) = Self::repaint_brush(brushes, slot) else {
+                continue;
+            };
+            let Some(offset) = next.decoration.underline_offset else {
+                continue;
+            };
+            let previous = self.paint_brush(slot, &glyphs.style().brush);
+            if previous.decoration.underline == next.decoration.underline {
+                continue;
+            }
+            let run = glyphs.run();
+            let thickness = run.font_metrics().underline_size.max(1.0);
+            if !offset.is_finite()
+                || decoration_outset(offset, thickness) > glyph_paint_guard(run.font_size())
+            {
+                return false;
+            }
+        }
+        true
     }
 
     fn style_parent(&self, index: usize) -> LayoutBoxId {
@@ -979,7 +1014,7 @@ pub(crate) fn build_inline_fragments(
                 // style sidecar adds CSS stroke, shadow, and decoration
                 // ink. This work happens once, alongside final
                 // fragment materialization, not during every paint.
-                let glyph_guard = run.font_size().max(0.0) * 2.0 + 1.0;
+                let glyph_guard = glyph_paint_guard(run.font_size());
                 let line = &mut fragments.lines[line_index];
                 match style_paint_outsets.get(style_index).copied().flatten() {
                     Some(outsets) => line.paint_bounds.include(outsets.outset(rect, glyph_guard)),
@@ -1078,7 +1113,7 @@ pub(crate) fn build_inline_fragments(
             let guard = marker
                 .get(0)
                 .and_then(|line| line.runs().next())
-                .map_or(1.0, |run| run.font_size().max(0.0) * 2.0 + 1.0);
+                .map_or(1.0, |run| glyph_paint_guard(run.font_size()));
             line.paint_bounds.include(outsets.outset(rect, guard));
         } else {
             line.paint_bounds = InlinePaintBounds::Unbounded;
@@ -1168,6 +1203,14 @@ impl TextPaintOutsets {
     }
 }
 
+fn glyph_paint_guard(font_size: f32) -> f32 {
+    font_size.max(0.0) * 2.0 + 1.0
+}
+
+fn decoration_outset(offset: f32, thickness: f32) -> f32 {
+    offset.abs() + thickness.max(0.0) * 3.0 + 1.0
+}
+
 fn text_style_paint_outsets(style: &parley::layout::Style<TextBrush>) -> Option<TextPaintOutsets> {
     let mut outsets = TextPaintOutsets::default();
     if let Some(stroke) = &style.brush.stroke {
@@ -1210,9 +1253,10 @@ fn text_style_paint_outsets(style: &parley::layout::Style<TextBrush>) -> Option<
     if decoration.underline || decoration.overline || decoration.line_through {
         // Normal decoration ink remains inside the guarded typographic box.
         // Authored underline offsets can move it arbitrarily far away.
-        let displaced = decoration.underline_offset.unwrap_or_default().abs()
-            + decoration.thickness.unwrap_or(1.0).max(0.0) * 3.0
-            + 1.0;
+        let displaced = decoration_outset(
+            decoration.underline_offset.unwrap_or_default(),
+            decoration.thickness.unwrap_or(1.0),
+        );
         outsets.top = outsets.top.max(displaced);
         outsets.bottom = outsets.bottom.max(displaced);
     }

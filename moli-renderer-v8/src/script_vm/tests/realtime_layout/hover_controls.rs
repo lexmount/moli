@@ -231,6 +231,44 @@ async fn realtime_hover_controls_repeated_popover_geometry_and_paint_match_fresh
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn scrolling_a_link_under_the_pointer_repaints_its_offset_underline() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0; height:2000px; font:16px/40px monospace }
+                    a { text-decoration:none; text-underline-offset:.05rem }
+                    a:hover { text-decoration:underline }
+                    #raised { text-underline-offset:-.2em }
+                </style><div><a href="/">Website</a></div>
+                <div><a id=raised href="/">Raised</a></div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for scroll in [0, 40, 80, 40, 0, 80] {
+                let builds = vm.layout_pass_observability_for_test().1;
+                let edit = format!("scrollTo(0,{scroll})");
+                vm.eval(&edit).unwrap();
+                let hit = vm.mouse_input_surface_hit(10., 20., "mousemove").unwrap();
+                host.borrow_mut().set_stationary_hover(hit.hover_source());
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(vm.layout_pass_observability_for_test().1, builds, "{edit}");
+                assert_eq!(
+                    snapshot.fragments.iter().any(|fragment| matches!(
+                        fragment,
+                        moli_layout::PaintFragment::TextDecoration(_)
+                    )),
+                    scroll != 80,
+                    "{edit}"
+                );
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_diff_decoration_and_timing_together() {
     tokio::task::LocalSet::new()
         .run_until(async {
