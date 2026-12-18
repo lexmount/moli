@@ -162,6 +162,15 @@ pub(crate) struct ImageDecodedBytesPermit {
 }
 
 impl ImageDecodedBytesPermit {
+    /// Release the temporary decode surface after the final output is ready.
+    pub(crate) fn shrink_to(&mut self, bytes: usize) {
+        assert!(bytes <= self.decoded_bytes);
+        if self.decoded_bytes != bytes {
+            self.budget.state.lock().decoded_bytes -= self.decoded_bytes - bytes;
+            self.decoded_bytes = bytes;
+        }
+    }
+
     pub(crate) fn record_raster(
         &self,
         source: moli_image::RasterImageMetadata,

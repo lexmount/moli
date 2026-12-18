@@ -620,6 +620,38 @@ fn solid_image_url(size: u32, red: u8, corrupt: bool) -> String {
 }
 
 #[tokio::test]
+async fn draw_image_never_bypasses_the_pixel_budget_for_inline_images() {
+    use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+    use moli_page_types::LayoutPolicy;
+    for (policy, fetch) in [
+        (LayoutPolicy::Mock, true),
+        (LayoutPolicy::Lazy, false),
+        (LayoutPolicy::Lazy, true),
+        (LayoutPolicy::Realtime, true),
+    ] {
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(fetch);
+        let mut vm =
+            new_storage_page_task_executor_test_vm_with_loader("https://draw-image.test/", &loader);
+        vm.set_layout_policy(policy);
+        let budget = vm._context_host.borrow().image_decode_budget_for_test();
+        let url = solid_image_url(16, 23, false);
+        vm.eval(&format!("globalThis.image = new Image(); image.src='{url}'; globalThis.ctx = document.createElement('canvas').getContext('2d')")).unwrap();
+        run_next_image_event_task(&mut vm, &loader, "data image ready").await;
+        let occupied = budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES)
+            .unwrap();
+        let draw = "(() => { try { ctx.drawImage(image, 0, 0); return ctx.getImageData(0,0,1,1).data.join(); } catch(e) { return e.name; } })()";
+        assert_eq!(vm.eval(draw).unwrap(), "InvalidStateError", "{policy:?}");
+        assert_eq!(budget.raster_stats().0, 0);
+        drop(occupied);
+        assert_eq!(vm.eval(draw).unwrap(), "23,30,40,255");
+        assert_eq!(vm.eval(draw).unwrap(), "23,30,40,255");
+        assert_eq!(budget.raster_stats().0, 1);
+    }
+}
+
+#[tokio::test]
 async fn metadata_and_geometry_do_not_decode_hidden_images_or_offscreen_fragments() {
     use moli_page_types::LayoutPolicy;
     let urls = (0..66)

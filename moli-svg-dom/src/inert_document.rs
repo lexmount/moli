@@ -53,6 +53,7 @@ pub struct SvgImageDocument {
     stylesheets: ImageStylesheets,
     embedded_images: HashMap<NativeNodeId, EmbeddedImage>,
     embedded_bytes: usize,
+    deferred_bytes: usize,
     depth: usize,
     layouts: Mutex<HashMap<[u32; 2], Weak<SvgPaintScene>>>,
 }
@@ -124,7 +125,7 @@ impl SvgImageDocument {
             .ok_or(SvgImageDocumentError::InvalidDocument)?;
         let depth = checked_depth(&host, root)?;
         let stylesheets = ImageStylesheets::parse(&host, document, &url);
-        let (embedded_images, embedded_bytes) =
+        let (embedded_images, embedded_bytes, deferred_bytes) =
             embedded_images(&host, embedded_budget, embedding_depth, raster);
         let initial_nodes = host.dom().len();
         use_tree::initialize_image_uses(&mut host);
@@ -141,6 +142,7 @@ impl SvgImageDocument {
             stylesheets,
             embedded_images,
             embedded_bytes,
+            deferred_bytes,
             depth,
             layouts: Mutex::default(),
         })
@@ -150,8 +152,8 @@ impl SvgImageDocument {
         self.metadata
     }
 
-    /// Counts the fixed node storage and decoded embedded images in addition
-    /// to the encoded-source estimate for attributes and stylesheets.
+    /// Deferred pixels count towards the SVG safety limit, but their host
+    /// already budgets encoded storage and charges actual pixels on demand.
     pub fn retained_byte_estimate(&self, encoded_len: usize) -> usize {
         let nodes = self
             .dom
@@ -161,7 +163,7 @@ impl SvgImageDocument {
             .saturating_mul(2)
             .saturating_add(nodes)
             .saturating_add(size_of_val(self.shadow_bindings.as_slice()))
-            .saturating_add(self.embedded_bytes)
+            .saturating_add(self.embedded_bytes - self.deferred_bytes)
     }
 
     pub fn layout(&self, size: LayoutSize) -> Option<Arc<SvgPaintScene>> {
@@ -281,7 +283,8 @@ fn embedded_images(
     budget: usize,
     embedding_depth: usize,
     raster: &RasterFactory<'_>,
-) -> (HashMap<NativeNodeId, EmbeddedImage>, usize) {
+) -> (HashMap<NativeNodeId, EmbeddedImage>, usize, usize) {
+    let mut deferred_bytes = 0;
     let mut remaining = budget;
     let images = host
         .dom()
@@ -317,7 +320,11 @@ fn embedded_images(
                     raster,
                 )
                 .ok()?;
-                remaining = remaining.checked_sub(svg.retained_byte_estimate(bytes.len()))?;
+                let cost = svg
+                    .retained_byte_estimate(bytes.len())
+                    .checked_add(svg.deferred_bytes)?;
+                remaining = remaining.checked_sub(cost)?;
+                deferred_bytes += svg.deferred_bytes;
                 return Some((node.id(), EmbeddedImage::Svg(Arc::new(svg))));
             }
             let metadata = moli_image::probe_raster_image(&bytes).ok()?;
@@ -326,10 +333,13 @@ fn embedded_images(
             }
             let image = raster(bytes, metadata)?;
             remaining -= metadata.decoded_byte_len();
+            if matches!(image, moli_layout::PaintImageResource::Source(_)) {
+                deferred_bytes += metadata.decoded_byte_len();
+            }
             Some((node.id(), EmbeddedImage::Raster(image)))
         })
         .collect();
-    (images, budget - remaining)
+    (images, budget - remaining, deferred_bytes)
 }
 
 struct ImageLayoutSource<'a> {
