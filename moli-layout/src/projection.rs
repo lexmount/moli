@@ -570,6 +570,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 .unwrap_or_default()
                 .to_vec();
             let mut changed = false;
+            let mut check_offset_underlines = false;
             for (slot, (shaped, parent)) in shaped
                 .styles()
                 .iter()
@@ -588,11 +589,10 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 let mut repaint = original.clone();
                 repaint.color = current.color;
                 repaint.decoration.color = current.decoration.color;
-                // A normal underline fits the retained line's glyph guard.
-                // Custom offsets and thicknesses need fresh ink bounds.
-                if current.decoration.underline_offset.is_none()
+                if repaint.decoration.underline != current.decoration.underline
                     && current.decoration.thickness.is_none()
                 {
+                    check_offset_underlines |= current.decoration.underline_offset.is_some();
                     repaint.decoration.underline = current.decoration.underline;
                 }
                 if repaint != current || inline.selection.is_some() {
@@ -603,6 +603,9 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     Err(index) => brushes.insert(index, (slot, current)),
                 }
                 changed = true;
+            }
+            if check_offset_underlines && !inline.offset_underlines_fit(&brushes) {
+                return None;
             }
             if changed {
                 brush_updates.push((index, brushes.into_boxed_slice()));
