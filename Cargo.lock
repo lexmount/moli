@@ -6162,6 +6162,7 @@ dependencies = [
  "euclid",
  "indexmap",
  "moli-dom",
+ "moli-encoding",
  "moli-svg",
  "parking_lot 0.13.0",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
