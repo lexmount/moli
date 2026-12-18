@@ -2372,8 +2372,6 @@ webrtc-priority/RTCPeerConnection-ondatachannel.html
 webrtc-priority/RTCRtpParameters-encodings.html
 webusb/usb-supported-by-permissions-policy.html
 workers/interfaces/SharedWorkerGlobalScope/onconnect.html
-workers/semantics/structured-clone/dedicated.html
-workers/semantics/structured-clone/shared.html
 worklets/animation-worklet-service-worker-interception.https.html
 worklets/audio-worklet-service-worker-interception.https.html
 worklets/layout-worklet-service-worker-interception.https.html
