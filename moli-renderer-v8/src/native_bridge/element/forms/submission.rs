@@ -1290,16 +1290,21 @@ fn resolve_form_submission_action(
 ) -> String {
     submitter
         .and_then(|handle| {
-            element_attribute(runtime, handle, "formaction").map(|value| {
-                if value.is_empty() {
-                    form_owner_document_url(runtime, form_handle)
-                } else {
-                    resolve_url_like_attribute(runtime, handle, "formaction")
-                }
-            })
+            runtime
+                .dom_host()
+                .get_attribute_ns(handle, None, "formaction")
+                .map(|value| {
+                    if value.is_empty() {
+                        form_owner_document_url(runtime, form_handle)
+                    } else {
+                        resolve_url_like_attribute(runtime, handle, "formaction")
+                    }
+                })
         })
         .or_else(|| {
-            element_attribute(runtime, form_handle, "action")
+            runtime
+                .dom_host()
+                .get_attribute_ns(form_handle, None, "action")
                 .filter(|value| !value.is_empty())
                 .map(|_| resolve_url_like_attribute(runtime, form_handle, "action"))
         })

@@ -5948,6 +5948,36 @@ document.getElementById('editor').focus();
 }
 
 #[test]
+fn submission_action_ignores_foreign_attributes_on_form_and_submitter() {
+    for (mutation, expected) in [
+        ("", "https://action-source.test/form?"),
+        (
+            "button.formAction = '/override'",
+            "https://action-source.test/override?",
+        ),
+        ("button.formAction = ''", "https://action-source.test/page?"),
+    ] {
+        let mut vm = new_storage_html_test_vm("https://action-source.test/page");
+        vm.eval(
+            r#"
+            const form = document.body.appendChild(document.createElement('form'));
+            const button = form.appendChild(document.createElement('button'));
+            form.setAttributeNS('urn:other', 'action', '');
+            form.action = '/form';
+            button.setAttributeNS('urn:other', 'formaction', '/foreign');
+        "#,
+        )
+        .unwrap();
+        vm.eval(mutation).unwrap();
+        vm.eval("form.requestSubmit(button)").unwrap();
+        let pending = vm
+            .take_pending_location_navigation_with_seed()
+            .expect("form navigation");
+        assert_eq!(pending.url.as_str(), expected, "{mutation}");
+    }
+}
+
+#[test]
 fn empty_get_form_submit_replaces_existing_action_query() {
     let mut vm = new_storage_test_vm("https://form-empty-get.test/path/index.html");
 
