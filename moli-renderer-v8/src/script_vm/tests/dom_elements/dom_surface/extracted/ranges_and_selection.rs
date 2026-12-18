@@ -4878,6 +4878,83 @@ fn exec_command_delete_rebalances_spaces_in_the_surviving_text() {
 }
 
 #[test]
+fn exec_command_delete_rebalances_spaces_across_a_block_join() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-spaces.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  const spaces = s => s.replaceAll("~", "\u00a0");
+  const show = s => s.replaceAll("\u00a0", "~");
+  editor.focus();
+  for (const [prefix, suffix, expected] of [
+    ["😀~~~", "~~~b", "😀~ ~ ~ b"],
+    ["a~", "~b", "a~ b"],
+    ["a~", "b", "a b"],
+    ["a", "~b", "a b"],
+    ["a~~~", "~~~", "a~ ~ ~~"],
+    ["~", "~", "~~"],
+  ]) {
+    for (const command of ["delete", "forwardDelete", "range"]) {
+      editor.innerHTML = spaces("<div>" + prefix + "</div><div>" + suffix + "</div>");
+      const original = editor.innerHTML;
+      const left = editor.firstChild.firstChild;
+      const right = editor.lastChild.firstChild;
+      const live = document.createRange();
+      live.selectNodeContents(left);
+      const observer = new MutationObserver(() => {});
+      observer.observe(left, {characterData: true});
+      observer.observe(right, {characterData: true});
+      selection.collapse(left, left.length);
+      if (command === "delete") selection.collapse(right, 0);
+      if (command === "range") selection.extend(right, 0);
+      const ok = document.execCommand(command === "range" ? "delete" : command);
+      const changes = observer.takeRecords().map(record => record.target);
+      observer.disconnect();
+      if (!ok || editor.firstChild.firstChild !== left || left.nextSibling !== right ||
+          show(editor.textContent) !== expected || left.length !== prefix.length ||
+          live.startContainer !== left || live.endOffset !== prefix.length ||
+          live.toString() !== left.data || !selection.isCollapsed ||
+          selection.anchorNode !== left || selection.anchorOffset !== prefix.length ||
+          changes.filter(node => node === left).length !== Number(prefix !== show(left.data)) ||
+          changes.filter(node => node === right).length !== Number(suffix !== show(right.data))) {
+        failures.push([prefix, suffix, command, editor.innerHTML, selection.anchorOffset, changes.length]);
+      }
+      const joined = editor.innerHTML;
+      if (!document.execCommand("undo") || editor.innerHTML !== original ||
+          !document.execCommand("redo") || editor.innerHTML !== joined) {
+        failures.push(["history", prefix, suffix, command, editor.innerHTML]);
+      }
+    }
+  }
+  for (const command of ["delete", "forwardDelete"]) {
+    editor.innerHTML = spaces("<div><br><div>~~~b</div></div>");
+    const block = editor.firstChild.lastChild;
+    selection.collapse(command === "delete" ? block.firstChild : editor.firstChild, 0);
+    document.execCommand(command);
+    if (!block.isConnected || show(editor.textContent) !== "~ ~b") failures.push([command, editor.innerHTML]);
+  }
+  for (const [markup, expected] of [
+    ["<div><b>a~~~</b></div><div>~~~b</div>", "<div><b>a~ ~</b>~ ~b</div>"],
+    ["<div><b>a~</b></div><div>~b</div>", "<div><b>a~</b>~b</div>"],
+    ["<pre>a~~~</pre><pre>~~~b</pre>", "<pre>a~~~~~~b</pre>"]
+  ]) {
+    editor.innerHTML = spaces(markup);
+    selection.collapse(editor.lastChild.firstChild, 0);
+    document.execCommand("delete");
+    if (editor.innerHTML.replaceAll("&nbsp;", "~") !== expected) failures.push([markup, editor.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#).expect("a paragraph join should preserve visible spaces and live offsets");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_delete_at_adjacent_text_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://delete-adjacent-text.test/",
