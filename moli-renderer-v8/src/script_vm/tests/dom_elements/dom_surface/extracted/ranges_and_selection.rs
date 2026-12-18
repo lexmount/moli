@@ -9684,6 +9684,67 @@ fn keyboard_caret_respects_graphemes_hard_breaks_and_editing_islands() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_typing_after_joining_at_a_link_keeps_only_the_text_formatting() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-at-link.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(r#"
+        const host = document.querySelector("div");
+        const selection = getSelection();
+        host.focus();
+        const cases = [
+          ['<p><a href="/">a</a></p>', '<p><a href="/">a</a>xy<i>b</i></p>'],
+          ['<p><a href="/"><b>a</b><br></a></p>', '<p><a href="/"><b>a</b></a><b>xy</b><i>b</i></p>'],
+          ['<p><b><a href="/">a<br></a></b></p>', '<p><b><a href="/">a</a>xy</b><i>b</i></p>'],
+          ['<a href="/"><b>a</b></a><br>', '<a href="/"><b>a</b></a><b>xy</b><i>b</i>'],
+          ['<a href="/">a<br></a>', '<a href="/">a</a>xy<i>b</i>'],
+        ];
+        let link, linked, text, tracked, initial;
+        function prepare(i, backspace) {
+          host.innerHTML = initial = cases[i][0] + "<p><i>b</i></p>";
+          link = host.querySelector("a");
+          linked = link.firstChild;
+          text = linked.firstChild || linked;
+          tracked = document.createRange();
+          tracked.selectNodeContents(text);
+          if (backspace) selection.collapse(host.querySelector("i").firstChild, 0);
+          else selection.collapse(text, 1);
+        }
+        function check(i) {
+          if (host.innerHTML !== cases[i][1]) return host.innerHTML;
+          if (!selection.isCollapsed || selection.anchorOffset !== 2 ||
+              link !== host.querySelector("a") || linked !== link.firstChild ||
+              tracked.startContainer !== text || tracked.toString() !== "a") return "range";
+          for (let n = 0; n < 3 && host.innerHTML !== initial; n++) {
+            if (!document.execCommand("undo")) return "undo " + host.innerHTML;
+          }
+          if (host.innerHTML !== initial) return "undo " + host.innerHTML;
+          return "ok";
+        }
+    "#).unwrap();
+    let count: usize = vm.eval("cases.length").unwrap().parse().unwrap();
+    for key in ["Backspace", "Delete"] {
+        for index in 0..count {
+            vm.eval(&format!("prepare({index}, {})", key == "Backspace"))
+                .unwrap();
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+            for (key, code) in [("x", "KeyX"), ("y", "KeyY")] {
+                vm.dispatch_key_event("keydown", key, code, key, 0, false, true)
+                    .unwrap();
+            }
+            assert_eq!(
+                vm.eval(&format!("check({index})")).unwrap(),
+                "ok",
+                "{key} case {index}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_typing_at_link_edges_preserves_link_identity_and_continuations() {
     let mut vm = new_parsed_test_vm(
         "https://typing-at-link-edges.test/",
