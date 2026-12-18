@@ -19,7 +19,7 @@ pub(super) enum ComponentName {
 }
 
 impl ComponentName {
-    fn parts<'s>(
+    pub(super) fn parts<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
         pattern: v8::Local<'s, v8::Object>,

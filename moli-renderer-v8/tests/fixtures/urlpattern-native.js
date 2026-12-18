@@ -32,6 +32,36 @@ function checkURLPattern(realm) {
   let componentConversions = 0;
   expectTypeError(() => compare({ toString() { ++componentConversions; return 'hash'; } }, null, pattern));
   assert(componentConversions === 1, 'convert the component once before validating the pattern arguments');
+  const generate = Pattern.prototype.generate;
+  assert(generate.length === 2, 'generation metadata');
+  const template = new URLPattern({pathname: '/files/{:file}.txt', hostname: ':host.example'});
+  assert(generate.call(template, 'pathname', {file:'📄 1'}) === '/files/%F0%9F%93%84%201.txt', 'generate across realms with a suffix');
+  assert(generate.call(template, 'hostname', {host:'🍅'}) === 'xn--fi8h.example', 'canonical hostname group');
+  assert(new Pattern('custom://test/:name').generate('pathname', {name:'a b'}) === '/a b', 'non-special path group');
+  assert(new Pattern({pathname: '/:name'}).generate('pathname', {name:'\ud800'}) === '/%EF%BF%BD', 'USVString substitution');
+  assert(new Pattern({pathname: '/:__proto__'}).generate('pathname', {['__proto__']:'ok'}) === '/ok', 'record keys');
+  assert(new Pattern({pathname:'/fixed'}).generate('pathname', {}) === '/fixed', 'fixed text');
+  for (const [component, value, expected] of [
+    ['protocol', 'WsS', 'wss'], ['username', 'u:v', 'u%3Av'], ['password', 'p@ss', 'p%40ss'],
+    ['port', '080', '80'], ['search', '?a b#', 'a%20b%23'], ['hash', '#a b', '#a%20b'],
+  ]) {
+    const single = new Pattern({ [component]: ':value' });
+    assert(single.generate(component, {value}) === expected, 'encode ' + component);
+  }
+  expectTypeError(() => generate.call(template, 'hostname', {host:'a.b'}));
+  expectTypeError(() => generate.call(template, 'pathname', {file:'a/b'}));
+  expectTypeError(() => generate.call(template, 'pathname', Object.create({file:'inherited'})));
+  expectTypeError(() => generate.call(template, 'pathname', null));
+  expectTypeError(() => generate.call(template, 'pathname'));
+  for (const pathname of ['/:file?', '/{x}+', '/*', '/(foo)', '/([^\\/]+?)']) {
+    expectTypeError(() => new Pattern({pathname}).generate('pathname', {file:'abc', 0:'abc'}));
+  }
+  let reads = 0;
+  const groups = { get extra() { ++reads; return 'unused'; }, get file() { ++reads; return 'f'; } };
+  expectTypeError(() => generate.call({}, 'pathname', groups));
+  expectTypeError(() => generate.call(template, 'pathName', groups));
+  assert(reads === 0, 'receiver and component precede record conversion');
+  assert(generate.call(template, 'pathname', groups) === '/files/f.txt' && reads === 2, 'read all own groups once');
   assert(pattern.protocol === 'https' && pattern.hostname === '*.example.test', 'canonical component strings');
   assert(pattern.pathname === '/users/:id' && !pattern.hasRegExpGroups, 'named group metadata');
   assert(pattern.test('https://api.example.test/users/42'), 'string match');

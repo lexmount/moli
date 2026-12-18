@@ -71,8 +71,7 @@ pub(super) fn parse(
         }
         value => quirks::process_construct_pattern_input(value, base)?,
     };
-    // Keep the pathname grammar selected by the final protocol matcher. A
-    // comparison should not have to run the author's protocol regexp again.
+    // Retain the final protocol match for both comparison and generation.
     let mut special_scheme = false;
     let pattern = quirks::parse_pattern_with_protocol_matcher::<PatternRegExpSource>(
         init,
@@ -85,8 +84,5 @@ pub(super) fn parse(
             Ok(special_scheme)
         },
     )?;
-    let hierarchical = special_scheme
-        || pattern.protocol.pattern_string.is_empty()
-        || pattern.pathname.pattern_string.starts_with('/');
-    Ok((pattern, hierarchical))
+    Ok((pattern, special_scheme))
 }

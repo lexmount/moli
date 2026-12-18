@@ -13,6 +13,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use v8::{self, RegExpCreationFlags};
 
 mod component;
+mod generate;
 mod input;
 mod parser;
 use component::ComponentName;
@@ -108,6 +109,7 @@ impl RoutingPatternInput {
 const COMPONENTS: &str = "__moliURLPatternComponents";
 const HAS_GROUPS: &str = "__moliURLPatternHasGroups";
 const HIERARCHICAL_PATH: &str = "__moliURLPatternHierarchicalPath";
+const SPECIAL_SCHEME: &str = "__moliURLPatternSpecialScheme";
 const PATTERN: &str = "__moliURLPatternString";
 const REGEXP: &str = "__moliURLPatternRegExp";
 const IGNORE_CASE: &str = "__moliURLPatternIgnoreCase";
@@ -122,6 +124,8 @@ struct PatternState<'s> {
     has_groups: bool,
     #[webapi(slot = HIERARCHICAL_PATH)]
     hierarchical_path: bool,
+    #[webapi(slot = SPECIAL_SCHEME)]
+    special_scheme: bool,
 }
 
 #[derive(WebApiObject)]
@@ -167,6 +171,8 @@ struct PatternTemplate {
     test: (),
     #[webapi(method, callback = exec, length = 0)]
     exec: (),
+    #[webapi(method, callback = generate::generate, length = 2)]
+    generate: (),
     #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, ComponentName::Protocol as i32))]
     protocol: (),
     #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, ComponentName::Username as i32))]
@@ -206,7 +212,7 @@ fn constructor<'s>(
         return;
     };
     let (base, options) = parsed.options;
-    let (pattern, hierarchical_path) =
+    let (pattern, special_scheme) =
         match parser::parse(scope, parsed.input, base.as_deref(), options.ignore_case) {
             Ok(pattern) => pattern,
             Err(error) => {
@@ -215,6 +221,11 @@ fn constructor<'s>(
             }
         };
     let has_groups = pattern.has_regexp_groups;
+    // An absolute path uses the hierarchical pattern grammar even when
+    // generation encodes its substitutions as non-special URL data.
+    let hierarchical_path = special_scheme
+        || pattern.protocol.pattern_string.is_empty()
+        || pattern.pathname.pattern_string.starts_with('/');
     let parts = [
         (ComponentName::Protocol, pattern.protocol),
         (ComponentName::Username, pattern.username),
@@ -260,7 +271,7 @@ fn constructor<'s>(
         components.push(component.into());
     }
     let components = v8::Array::new_with_elements(scope, &components);
-    if PatternState::new(components, has_groups, hierarchical_path)
+    if PatternState::new(components, has_groups, hierarchical_path, special_scheme)
         .initialize(scope, args.this())
         .is_ok()
     {
