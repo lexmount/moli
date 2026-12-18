@@ -34,6 +34,10 @@ publish the new fork release before updating the Git revision in `Cargo.toml`
 and `Cargo.lock`. For offline builds, point `RUSTY_V8_ARCHIVE` at a directory
 with the selected release archive, its Rust binding and `SHA256SUMS`.
 
+`moli-v8-init` selects the pointer-compressed V8 archive and bindings on
+every x86_64 and ARM64 release target, including Android, iOS and OHOS.
+ARMv7 uses native 32-bit pointers and the archive without a `_ptrcomp` suffix.
+
 The packager strips a staging copy and loads `.cargo/release.toml` to omit
 optional unwind tables for Rust crates built for GNU/Linux x86_64 and ARM64.
 Native backtraces through functions that omit these tables can be shorter.
@@ -41,10 +45,11 @@ Native backtraces through functions that omit these tables can be shorter.
 Because stripping invalidates a Mach-O signature, macOS staging
 binaries are ad-hoc signed again and verified before packaging. They are not
 Developer ID signed or notarized. Windows executables are not Authenticode
-signed. Linux x86_64 and both macOS targets use the allocator shim bundled in
-their pointer-compressed V8 archives, routing native allocations to
-PartitionAlloc. Targets without such an archive retain their existing
-allocator. Linux ARM64 and ARMv7 use jemalloc. Windows uses the system allocator.
+signed.
+
+On GNU/Linux and macOS, x86_64 and ARM64 releases use the allocator shim
+bundled with V8 to route native allocations to PartitionAlloc. Linux ARMv7
+uses jemalloc. Windows uses the system allocator.
 
 Release builds use one code-generation unit. The release workflow and the CI
 release-regression binaries both invoke Cargo with `--release`, so they consume
