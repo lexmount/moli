@@ -960,6 +960,66 @@ fn inline_transition_sources_follow_shadow_mutations_and_detachment() {
 }
 
 #[test]
+fn scoped_animation_queries_leave_all_pending_events_for_the_rendering_update() {
+    run_page_vm_large_stack_async_test("animation-query-tick", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = document_events_page(&loader, policy).await;
+            page.vm_mut()
+                .eval(
+                    r#"
+                document.body.innerHTML = `<style>
+                    @keyframes fade {to {opacity:0}}
+                    span, .active {animation:fade 60s paused}
+                </style><main><span id=light></span></main><aside id=sibling></aside>`;
+                const container = document.querySelector('main');
+                const shadow = container.attachShadow({mode:'open'});
+                shadow.innerHTML = '<div hidden><slot></slot></div>';
+                const events = [];
+                document.addEventListener('animationstart', e => events.push(e.target.id));
+            "#,
+                )
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            assert_eq!(
+                page.vm_mut()
+                    .eval(
+                        r#"JSON.stringify((() => {
+                    const query = () => container.getAnimations({subtree:true});
+                    const before = query().length;
+                    sibling.className = 'active';
+                    shadow.firstChild.hidden = false;
+                    const [a] = query();
+                    return [before, a.effect.target.id, query()[0] === a, events.length];
+                })())"#
+                    )
+                    .unwrap(),
+                r#"[0,"light",true,0]"#,
+                "{policy:?}"
+            );
+            drain_rendering_updates(&mut page, &loader).await;
+            assert_eq!(
+                page.vm_mut().eval("events.join()").unwrap(),
+                "light,sibling",
+                "{policy:?}"
+            );
+            assert_eq!(
+                page.vm_mut()
+                    .eval(
+                        r#"
+                    shadow.firstChild.hidden = true;
+                    container.getAnimations({subtree:true}).length
+                "#
+                    )
+                    .unwrap(),
+                "0",
+                "{policy:?}"
+            );
+        }
+    });
+}
+
+#[test]
 fn css_animation_restyle_reaches_light_children_of_a_hidden_slot() {
     run_page_vm_large_stack_async_test("animation-slot-restyle", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

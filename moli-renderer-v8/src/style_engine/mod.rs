@@ -18,6 +18,7 @@ pub(crate) struct ScreenProjectionStyleUpdates {
 
 mod active_stylesheets;
 mod animation;
+mod animation_restyles;
 #[cfg(test)]
 pub(crate) use active_stylesheets::{
     exact_rule_change_notification_count_for_test, full_cascade_update_fallback_count_for_test,
@@ -27,6 +28,7 @@ pub(crate) use animation::{
     AnimationStyleContext, TransitionDeclaration, sampled_root_font_basis_changed,
     transition_declarations, transition_endpoint, transition_endpoints,
 };
+pub(crate) use animation_restyles::AnimationRestyleScope;
 mod cache;
 mod cause;
 mod cleanup;

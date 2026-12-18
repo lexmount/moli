@@ -454,23 +454,9 @@ pub(crate) fn get_animations(
         let Some(owner) = service::animation_owner_for_node(runtime, document) else {
             return effects;
         };
-        let includes = |handle| root == handle || host.dom().is_ancestor(root, handle);
-        // Settle pending CSS declarations first, including newly matching
-        // elements that do not yet have an entry in the target index.
-        if css::document_may_have_css_lifecycle(runtime, document, owner) {
-            for handle in css::reconciliation_targets(
-                runtime,
-                document,
-                &mut observation,
-                moli_animation::AdvanceMode::Observe,
-            ) {
-                if includes(handle) {
-                    observation.read(handle);
-                }
-            }
-        }
+        css::ensure_animation_styles_current(&mut observation, root, document, owner);
         for handle in runtime.animation_service().effect_targets(owner) {
-            if includes(handle) {
+            if host.dom().contains(root, handle) {
                 collect(handle, &mut observation);
             }
         }

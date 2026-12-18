@@ -64,7 +64,8 @@ impl MoliStyleEngine {
             let mark_subtree = |&root: &DomHandle| {
                 world
                     .document_state
-                    .note_animation_restyle(root, super::StyleInvalidationScope::Subtree);
+                    .animation_restyles
+                    .note(root, super::StyleInvalidationScope::Subtree);
             };
             for effect in effects.iter() {
                 match effect {
