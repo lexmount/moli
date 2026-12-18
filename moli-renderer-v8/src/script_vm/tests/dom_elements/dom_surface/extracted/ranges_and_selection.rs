@@ -4676,6 +4676,67 @@ fn exec_command_delete_rebalances_spaces_in_the_surviving_text() {
 }
 
 #[test]
+fn exec_command_delete_at_adjacent_text_boundaries() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-adjacent-text.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  editor.focus();
+  for (const gap of [0, 1, 2]) {
+    for (const command of ["delete", "forwardDelete", "range"]) {
+      for (const editLeft of [false, true]) {
+        const left = new Text("😀\u00a0" + (editLeft ? "x" : ""));
+        const right = new Text((editLeft ? "" : "x") + "yz");
+        const empty = Array.from({length: gap}, () => new Text());
+        editor.replaceChildren(left, ...empty, right);
+        const tail = document.createRange();
+        tail.setStart(right, right.length - 2);
+        tail.setEnd(right, right.length);
+        const text = editLeft ? left : right;
+        const offset = editLeft ? 3 : 0;
+        selection.collapse(text, offset + (command === "forwardDelete" ? 0 : 1));
+        if (command === "range") selection.extend(text, offset);
+        document.execCommand(command === "range" ? "delete" : command);
+        if (editor.childNodes.length !== 2 || editor.firstChild !== left || editor.lastChild !== right ||
+            left.data !== "😀\u00a0" || right.data !== "yz" || !selection.isCollapsed ||
+            selection.anchorNode !== left || selection.anchorOffset !== 3 ||
+            tail.startContainer !== right || tail.startOffset !== 0 || tail.toString() !== "yz") {
+          failures.push([gap, command, editLeft, editor.innerHTML, selection.anchorOffset, tail.startOffset]);
+        }
+      }
+    }
+  }
+  const left = new Text("ab");
+  const empty = new Text();
+  const right = new Text("cdef");
+  editor.replaceChildren(left, empty, right);
+  selection.collapse(empty, 0);
+  document.execCommand("forwardDelete");
+  if (left.nextSibling !== right || right.data !== "def" ||
+      selection.anchorNode !== left || selection.anchorOffset !== 2) failures.push("empty caret");
+
+  editor.replaceChildren(left, empty, right);
+  selection.collapse(right, 1);
+  document.execCommand("forwardDelete");
+  if (left.nextSibling !== empty || empty.nextSibling !== right || right.data !== "df" ||
+      selection.anchorNode !== right || selection.anchorOffset !== 1) failures.push("inside text");
+
+  editor.innerHTML = "<span contenteditable=false>ab</span>cde";
+  selection.collapse(editor.lastChild, 1);
+  document.execCommand("delete");
+  if (selection.anchorNode !== editor.lastChild || selection.anchorOffset !== 0) failures.push("non-editable sibling");
+  return JSON.stringify(failures);
+})()
+"#).expect("deletion should preserve adjacent text and range offsets");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_delete_preserves_visible_whitespace_and_live_boundaries() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-whitespace.test/");
     let result = vm

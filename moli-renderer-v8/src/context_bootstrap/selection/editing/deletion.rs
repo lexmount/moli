@@ -346,6 +346,9 @@ pub(crate) fn delete_editable_selection(
 
     // The caret's live range follows removals. Each cleanup rechecks native
     // ownership because removing a selected element can run author code.
+    if within_text {
+        prune_intervening_empty_text(scope, runtime_ptr, host, from, &is_editable);
+    }
     if !keep_text_caret {
         for point in [from, to] {
             prune_empty_boundary(scope, runtime_ptr, host, point.container, &is_editable);
@@ -1906,7 +1909,7 @@ fn is_empty_or_comment(dom: &DomHost, node: DomHandle) -> bool {
         node.node_type() == NodeType::Comment
             || node
                 .character_data_value()
-                .is_some_and(|data| data.utf16_units().is_empty())
+                .is_some_and(|data| data.is_empty())
     })
 }
 
@@ -2162,6 +2165,55 @@ pub(super) fn prune_empty_editor<'s>(
     Some(())
 }
 
+// Only a deletion reaching the edge of a text node touches the empty
+// siblings between it and the next run. Keep both surviving nodes intact
+// so live ranges in either one still refer to the same text.
+fn prune_intervening_empty_text(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    host: DomHandle,
+    point: Boundary,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) {
+    for forward in [false, true] {
+        let runtime = unsafe { &*runtime_ptr };
+        let dom = runtime.dom_host();
+        let sibling = |node| {
+            if forward {
+                dom.next_sibling(node)
+            } else {
+                dom.previous_sibling(node)
+            }
+        };
+        let empty = |&node: &DomHandle| is_text(runtime, node) && is_empty_or_comment(dom, node);
+        let Some(first) = sibling(point.container).filter(empty) else {
+            continue;
+        };
+        let Some(text) = dom.node(point.container) else {
+            return;
+        };
+        let edge = if forward {
+            editing_boundary_length(dom, text, point.container)
+        } else {
+            0
+        };
+        if point.offset as usize != edge {
+            continue;
+        }
+        let mut gap = vec![first];
+        let mut next = sibling(first);
+        while let Some(node) = next.filter(empty) {
+            gap.push(node);
+            next = sibling(node);
+        }
+        if next.is_some_and(|node| is_text(runtime, node)) {
+            for child in gap {
+                prune_empty_boundary(scope, runtime_ptr, host, child, is_editable);
+            }
+        }
+    }
+}
+
 pub(super) fn prune_empty_boundary(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -2178,7 +2230,7 @@ pub(super) fn prune_empty_boundary(
         let empty = dom.node(node).is_some_and(|data| {
             if is_text(runtime, node) {
                 data.character_data_value()
-                    .is_some_and(|data| data.utf16_units().is_empty())
+                    .is_some_and(|data| data.is_empty())
             } else {
                 // A formatting element can be the paragraph that owns the
                 // caret, for example a span that is a flex or grid item.
@@ -2257,7 +2309,12 @@ fn remove_joining_break(
 
 fn canonical_caret(runtime: &PageScriptHost, host: DomHandle, caret: Boundary) -> Boundary {
     let dom = runtime.dom_host();
-    let previous = trailing_inline_content(dom, adjacent_child(dom, caret, false));
+    let previous = if caret.offset == 0 && is_text(runtime, caret.container) {
+        dom.previous_sibling(caret.container)
+            .filter(|&node| is_text(runtime, node) && !is_empty_or_comment(dom, node))
+    } else {
+        trailing_inline_content(dom, adjacent_child(dom, caret, false))
+    };
     if let Some(container) = previous.filter(|&node| is_text(runtime, node))
         && let Some(text) = dom
             .node(container)
