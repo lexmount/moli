@@ -11,7 +11,8 @@ use std::{fmt::Debug, hash::Hash};
 use super::{
     PaintSpace,
     border::border_image_area,
-    filters::{expanded_filter_clip, project_filters},
+    effects::ContextEffects,
+    filters::expanded_filter_clip,
     geometry::BoxAreas,
     inline_boxes::InlineBorderImages,
     text::{caret_rect, range_selection_rects},
@@ -96,18 +97,15 @@ impl PaintCullRegion {
 #[derive(Clone, Copy, Debug)]
 struct PaintCullPlanEntry {
     bounds: PaintCullBounds,
-    matching_pop: Option<usize>,
-    disables_descendant_culling: bool,
-    has_blending_child: bool,
+    // Only read for PushStackingContext.
+    context: usize,
 }
 
 impl Default for PaintCullPlanEntry {
     fn default() -> Self {
         Self {
             bounds: PaintCullBounds::Unbounded,
-            matching_pop: None,
-            disables_descendant_culling: false,
-            has_blending_child: false,
+            context: 0,
         }
     }
 }
@@ -117,10 +115,18 @@ struct ContextAccumulator {
     push_index: usize,
     id: LayoutBoxId,
     bounds: PaintCullBounds,
+    has_blending_child: bool,
+}
+
+pub(super) struct ContextPlan {
+    pub(super) matching_pop: usize,
+    pub(super) disables_descendant_culling: bool,
+    pub(super) effects: ContextEffects,
 }
 
 pub(super) struct PaintCullPlan {
     entries: Vec<PaintCullPlanEntry>,
+    plans: Vec<ContextPlan>,
 }
 
 impl PaintCullPlan {
@@ -133,6 +139,7 @@ impl PaintCullPlan {
     {
         let mut entries = vec![PaintCullPlanEntry::default(); projection.metadata.event_count()];
         let mut contexts = Vec::<ContextAccumulator>::new();
+        let mut plans = Vec::new();
 
         for (index, event) in projection.metadata.ordered_events().enumerate() {
             match event {
@@ -141,6 +148,7 @@ impl PaintCullPlan {
                         push_index: index,
                         id,
                         bounds: PaintCullBounds::Empty,
+                        has_blending_child: false,
                     });
                 }
                 PaintOrderEvent::PopStackingContext(id) => {
@@ -148,19 +156,31 @@ impl PaintCullPlan {
                         continue;
                     };
                     debug_assert_eq!(context.id, id);
-                    let (bounds, disables_descendant_culling) =
-                        context_output_bounds(projection, id, context.bounds);
+                    let effects = ContextEffects::plan(
+                        &projection.world.boxes[id].style,
+                        id != projection.world.root && context.has_blending_child,
+                    );
+                    let (bounds, disables_descendant_culling) = context_output_bounds(
+                        projection,
+                        id,
+                        context.bounds,
+                        &effects.filters.effects,
+                    );
                     let push = &mut entries[context.push_index];
                     push.bounds = bounds;
-                    push.matching_pop = Some(index);
-                    push.disables_descendant_culling = disables_descendant_culling;
+                    push.context = plans.len();
+                    plans.push(ContextPlan {
+                        matching_pop: index,
+                        disables_descendant_culling,
+                        effects,
+                    });
                     entries[index].bounds = bounds;
                     if let Some(parent) = contexts.last_mut() {
                         parent.bounds.include(bounds);
                         // Only the enclosing stacking context supplies this child's
                         // backdrop. Blending inside the child stays local to it.
                         if projection.world.boxes[id].style.blend_mode() != PaintBlendMode::Normal {
-                            entries[parent.push_index].has_blending_child = true;
+                            parent.has_blending_child = true;
                         }
                     }
                 }
@@ -175,23 +195,15 @@ impl PaintCullPlan {
         }
 
         debug_assert!(contexts.is_empty(), "paint-order contexts must be balanced");
-        Self { entries }
+        Self { entries, plans }
     }
 
     pub(super) fn event_misses(&self, index: usize, region: PaintCullRegion) -> bool {
         self.entries[index].bounds.misses(region)
     }
 
-    pub(super) fn matching_pop(&self, index: usize) -> Option<usize> {
-        self.entries[index].matching_pop
-    }
-
-    pub(super) fn disables_descendant_culling(&self, index: usize) -> bool {
-        self.entries[index].disables_descendant_culling
-    }
-
-    pub(super) fn has_blending_child(&self, index: usize) -> bool {
-        self.entries[index].has_blending_child
+    pub(super) fn context(&self, index: usize) -> &ContextPlan {
+        &self.plans[self.entries[index].context]
     }
 }
 
@@ -498,12 +510,12 @@ fn context_output_bounds<N>(
     projection: &PaintProjection<'_, N>,
     id: LayoutBoxId,
     source_bounds: PaintCullBounds,
+    filters: &[PaintFilter],
 ) -> (PaintCullBounds, bool)
 where
     N: Copy + Debug + Eq + Hash,
 {
-    let filters = project_filters(&projection.world.boxes[id].style);
-    let moves_pixels = filters.effects.iter().any(filter_moves_pixels);
+    let moves_pixels = filters.iter().any(filter_moves_pixels);
     let unsupported_transform = projection.resolved_transform_has_unsupported_3d(id);
     if unsupported_transform {
         return (PaintCullBounds::Unbounded, true);
@@ -525,10 +537,7 @@ where
         return (PaintCullBounds::Unbounded, true);
     }
     (
-        map_rect(
-            transform,
-            expanded_filter_clip(local_bounds, &filters.effects),
-        ),
+        map_rect(transform, expanded_filter_clip(local_bounds, filters)),
         true,
     )
 }

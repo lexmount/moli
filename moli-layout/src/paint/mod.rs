@@ -2,6 +2,7 @@ mod background;
 mod border;
 mod clip_path;
 mod cull;
+mod effects;
 pub(crate) mod filters;
 mod form_controls;
 mod geometry;
@@ -17,14 +18,11 @@ use std::{collections::HashMap, fmt::Debug, hash::Hash};
 
 use background::{project_background_color, project_background_layers};
 use border::{BorderImageGeometry, border_image_area, project_box_border};
-use clip_path::{ClipPathUnsupported, project_clip_path};
 use cull::{PaintCullPlan, PaintCullRegion};
-use filters::{expanded_filter_clip, project_filters};
 use form_controls::project_form_control_appearance;
 use geometry::{BoxAreas, BoxModelBox, canonical_shape, inset_radii};
 use image::project_replaced_image;
 use inline_boxes::{InlineBorderImages, inline_border_images, project_inline_box_fragments};
-use mask::{CssMaskPlan, inspect_css_mask, project_css_mask};
 use scrollbar::project_scrollbars;
 use style::values::generics::image::GenericImage;
 use table::project_collapsed_table_borders;
@@ -34,22 +32,13 @@ use text::{
 
 use crate::{
     LayoutBoxId, LayoutClipChainId, LayoutClipKind, LayoutElementCategory, LayoutError,
-    LayoutFormControlKind, LayoutImageContent, LayoutInputControlKind, LayoutOutputBoxId,
-    LayoutRect, LayoutReplacedKind, LayoutWorld, PaintColor, PaintDiagnostic,
-    PaintDiagnosticSeverity, PaintEdgeSizes, PaintFragment, PaintPixelGrid, PaintShape,
-    PaintSnapshot,
+    LayoutFormControlKind, LayoutInputControlKind, LayoutOutputBoxId, LayoutRect,
+    LayoutReplacedKind, LayoutWorld, PaintColor, PaintDiagnostic, PaintDiagnosticSeverity,
+    PaintEdgeSizes, PaintFragment, PaintPixelGrid, PaintShape, PaintSnapshot,
     capture::ResolvedPaintCapture,
     projection::{PaintProjection, PaintSpace},
     stacking::PaintOrderEvent,
 };
-
-#[derive(Clone, Copy, Debug, Default)]
-struct ContextPaintState {
-    effect_layers: usize,
-    filter_output_clips: usize,
-    mask_layer: bool,
-    clip_path_layer: bool,
-}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PaintProjectionMetrics {
@@ -288,9 +277,9 @@ where
             // Context boundaries reset per-fragment clips even when the
             // complete balanced range is outside this capture.
             active_clips.clear(&mut snapshot);
-            if cull_plan.event_misses(event_index, current_cull)
-                && let Some(pop_index) = cull_plan.matching_pop(event_index)
-            {
+            let context = cull_plan.context(event_index);
+            if cull_plan.event_misses(event_index, current_cull) {
+                let pop_index = context.matching_pop;
                 metrics.culled_event_count = metrics
                     .culled_event_count
                     .saturating_add(pop_index - event_index + 1);
@@ -298,7 +287,7 @@ where
                 continue;
             }
             context_cull_regions.push(current_cull);
-            if cull_plan.disables_descendant_culling(event_index) {
+            if context.disables_descendant_culling {
                 // Like Blink's infinite cull rect below a pixel-moving
                 // filter/perspective boundary: source pixels outside the
                 // capture may still contribute to visible output.
@@ -346,164 +335,13 @@ where
                 project_outset_box_shadows(projection, id, &mut snapshot);
             }
             PaintOrderEvent::PushStackingContext(id) => {
-                let layout_box = &projection.world.boxes[id];
-                let style = &layout_box.style;
-                let geometry = projection.geometry(projection.world.boxes.index_of(id));
-                let space = &projection.paint_spaces[geometry.coordinate_space.index()];
-                let viewport_transform = space.local_transform();
-                let paint_space = space.with_outer_transform(capture.viewport_to_surface);
-                let transform = paint_space.local_transform();
-                let areas = BoxAreas::for_box(projection, id);
-                let filters = project_filters(style);
-                let has_filter_group = filters.has_identity_effect || !filters.effects.is_empty();
-                // Filter source paint may sample outside a CSS clip. Keep the
-                // rectangle around the filtered output and omit it from the
-                // per-fragment clip chain until this context closes.
-                let filter_output_clips = if has_filter_group {
-                    active_clips.push_filter_output_clips(
-                        projection,
-                        projection
-                            .geometry(projection.world.boxes.index_of(id))
-                            .clip_chain,
-                        &mut snapshot,
-                    )
-                } else {
-                    0
-                };
-                let clip_path_layer = match project_clip_path(style, areas) {
-                    Ok(Some(shape)) => {
-                        snapshot.push_fragment(PaintFragment::PushClip { shape, transform });
-                        true
-                    }
-                    Ok(None) => false,
-                    Err(reason) => {
-                        let (code, capability) = match reason {
-                            ClipPathUnsupported::UrlReference => (
-                                "clip-path-url-reference-unsupported",
-                                "URL-referenced clip paths",
-                            ),
-                        };
-                        push_diagnostic_once(
-                            &mut snapshot,
-                            code,
-                            format!("{} uses unsupported {capability}", layout_box.source_label),
-                        );
-                        false
-                    }
-                };
-                let mask_plan = inspect_css_mask(style);
-                let mask_layer = match mask_plan {
-                    CssMaskPlan::None => false,
-                    CssMaskPlan::Supported { luminance_fallback } => {
-                        if luminance_fallback {
-                            push_diagnostic_once(
-                                &mut snapshot,
-                                "mask-mode-luminance-fallback",
-                                format!(
-                                    "{} uses mask-mode:luminance; software paint currently applies the image alpha channel",
-                                    layout_box.source_label
-                                ),
-                            );
-                        }
-                        snapshot.push_fragment(PaintFragment::PushLayer {
-                            opacity: 1.0,
-                            blend_mode: crate::PaintBlendMode::Normal,
-                            composite: crate::PaintCompositeMode::SrcOver,
-                            clip: paint_space.pixel_snapped_box_clip(
-                                areas.shape(BoxModelBox::Border),
-                                snapshot.pixel_grid(),
-                            ),
-                            transform: paint_space.property_transform(),
-                            filter: None,
-                        });
-                        true
-                    }
-                    CssMaskPlan::ResourceDeferred => {
-                        push_diagnostic_once(
-                            &mut snapshot,
-                            "mask-image-type-unsupported",
-                            format!(
-                                "{} uses an unsupported computed mask image type",
-                                layout_box.source_label
-                            ),
-                        );
-                        false
-                    }
-                };
-                if filters.skipped_url {
-                    push_diagnostic_once(
-                        &mut snapshot,
-                        "filter-url-reference-unsupported",
-                        format!(
-                            "{} uses a URL-referenced filter that software paint cannot resolve",
-                            layout_box.source_label
-                        ),
-                    );
-                }
-                if filters.has_backdrop_filter {
-                    push_diagnostic_once(
-                        &mut snapshot,
-                        "backdrop-filter-unsupported",
-                        format!(
-                            "{} uses backdrop-filter, which the CPU backend does not implement",
-                            layout_box.source_label
-                        ),
-                    );
-                }
-                // A stacking-context effect applies to every pixel produced by
-                // the context, including visible descendant overflow, outset
-                // shadows, and outlines. Blitz currently clips this layer to
-                // the root border box; that loses valid ink. Map the current
-                // raster viewport back into this context instead. The raster
-                // target remains the natural resource bound, while filter
-                // expansion keeps off-edge source pixels available.
-                let effect_source_clip = viewport_transform
-                    .inverse()
-                    .map_or(areas.border_rect, |inverse| {
-                        inverse.map_rect(capture.viewport_rect).bounding_rect()
-                    });
-                let effect_clip = expanded_filter_clip(effect_source_clip, &filters.effects);
-                let mut effect_layers = 0usize;
-                // Blending stops at the nearest stacking context, even for
-                // transforms and z-index. The root canvas, masks and actual
-                // filter layers already provide an isolated backdrop.
-                let isolate_blending =
-                    id != root && !mask_layer && cull_plan.has_blending_child(event_index);
-                let needs_effect_layer = style.opacity() < 1.0
-                    || style.blend_mode() != crate::PaintBlendMode::Normal
-                    || (filters.effects.is_empty()
-                        && (filters.has_identity_effect || isolate_blending));
-                if needs_effect_layer {
-                    snapshot.push_fragment(PaintFragment::PushLayer {
-                        opacity: style.opacity(),
-                        blend_mode: style.blend_mode(),
-                        composite: crate::PaintCompositeMode::SrcOver,
-                        clip: PaintShape::Rect(effect_clip),
-                        transform,
-                        filter: None,
-                    });
-                    effect_layers += 1;
-                }
-                // CSS applies filter functions in list order. Nest the list in
-                // reverse so pop order evaluates f1, f2, ... while every CPU
-                // layer contains one backend-supported filter node.
-                for filter in filters.effects.iter().rev() {
-                    snapshot.push_fragment(PaintFragment::PushLayer {
-                        opacity: 1.0,
-                        blend_mode: crate::PaintBlendMode::Normal,
-                        composite: crate::PaintCompositeMode::SrcOver,
-                        clip: PaintShape::Rect(effect_clip),
-                        transform,
-                        filter: Some(filter.clone()),
-                    });
-                    effect_layers += 1;
-                }
-                context_layers.push(ContextPaintState {
-                    effect_layers,
-                    filter_output_clips,
-                    mask_layer,
-                    clip_path_layer,
-                });
+                context_layers.push(cull_plan.context(event_index).effects.open(
+                    projection,
+                    id,
+                    capture,
+                    &mut active_clips,
+                    &mut snapshot,
+                ));
             }
             PaintOrderEvent::BoxBackground(id) => {
                 let index = projection.world.boxes.index_of(id);
@@ -695,57 +533,10 @@ where
             }
             PaintOrderEvent::PopStackingContext(id) => {
                 active_clips.clear(&mut snapshot);
-                let state = context_layers
+                context_layers
                     .pop()
-                    .expect("stacking events are structurally balanced");
-                for _ in 0..state.effect_layers {
-                    snapshot.push_fragment(PaintFragment::PopLayer);
-                }
-                if state.mask_layer {
-                    let layout_box = &projection.world.boxes[id];
-                    let geometry = projection.geometry(projection.world.boxes.index_of(id));
-                    let paint_space = projection.paint_spaces[geometry.coordinate_space.index()]
-                        .with_outer_transform(capture.viewport_to_surface);
-                    let areas = BoxAreas::for_box(projection, id);
-                    snapshot.push_fragment(PaintFragment::PushLayer {
-                        opacity: 1.0,
-                        blend_mode: crate::PaintBlendMode::Normal,
-                        composite: crate::PaintCompositeMode::DestIn,
-                        clip: paint_space.pixel_snapped_box_clip(
-                            areas.shape(BoxModelBox::Border),
-                            snapshot.pixel_grid(),
-                        ),
-                        transform: paint_space.property_transform(),
-                        filter: None,
-                    });
-                    let native_mask = layout_box.element_semantics().is_some_and(|semantics| {
-                        semantics.replaced == Some(crate::LayoutReplacedKind::Svg)
-                    }) && projection.replaced_image(id).is_some_and(|resource| {
-                        let LayoutImageContent::SvgScene(scene) = &resource.content else {
-                            return false;
-                        };
-                        let destination = paint_space.pre_transform_rect(areas.content_rect);
-                        let transform = paint_space.property_transform().concatenate(
-                            crate::LayoutTransform2D::translation(destination.x, destination.y),
-                        );
-                        scene.paint_root_mask(&mut snapshot, transform)
-                    });
-                    if !native_mask {
-                        project_css_mask(
-                            layout_box,
-                            areas,
-                            paint_space,
-                            projection.css_images,
-                            &mut snapshot,
-                        );
-                    }
-                    snapshot.push_fragment(PaintFragment::PopLayer); // DestIn mask
-                    snapshot.push_fragment(PaintFragment::PopLayer); // isolation
-                }
-                if state.clip_path_layer {
-                    snapshot.push_fragment(PaintFragment::PopLayer);
-                }
-                active_clips.pop_filter_output_clips(state.filter_output_clips, &mut snapshot);
+                    .expect("stacking events are structurally balanced")
+                    .close(projection, id, capture, &mut active_clips, &mut snapshot);
                 debug_assert!(projection.world.boxes[id].creates_stacking_context(
                     id == projection.world.root,
                     projection.world.boxes[id].parent.is_some_and(|parent| {
