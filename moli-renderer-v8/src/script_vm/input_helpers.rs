@@ -127,38 +127,16 @@ pub(super) fn clear_input_dispatch_state(vm: &mut ScriptVm) {
     vm._context_host.borrow_mut().clear_pointer_capture_state();
 }
 
-pub(crate) struct PreparedScriptRunInput<'script> {
+pub(crate) struct PreparedScriptRunInput {
     pub(crate) current_script: Option<DomHandle>,
     pub(crate) parser_write_insertion_point_active: bool,
-    pub(crate) body: PreparedScriptRunBody<'script>,
+    pub(crate) body: PreparedScriptRunBody,
 }
 
-pub(crate) enum PreparedScriptRunBody<'script> {
-    Prepared {
-        source: &'script str,
-        source_bytes: Option<&'script [u8]>,
-    },
-    Fetched {
-        source: String,
-        source_bytes: Option<bytes::Bytes>,
-    },
+pub(crate) enum PreparedScriptRunBody {
+    PreparedSource,
+    FetchedSource(Box<crate::planning::PreparedScript>),
     ExternalModuleGraph,
-}
-
-impl PreparedScriptRunBody<'_> {
-    pub(super) fn source(&self) -> Option<(&str, Option<&[u8]>)> {
-        match self {
-            Self::Prepared {
-                source,
-                source_bytes,
-            } => Some((*source, *source_bytes)),
-            Self::Fetched {
-                source,
-                source_bytes,
-            } => Some((source.as_str(), source_bytes.as_deref())),
-            Self::ExternalModuleGraph => None,
-        }
-    }
 }
 
 #[derive(Debug)]

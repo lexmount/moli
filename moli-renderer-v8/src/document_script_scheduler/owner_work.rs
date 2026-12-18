@@ -2,10 +2,7 @@ use crate::{
     dynamic_script_owner::DynamicScriptPageTaskClaim,
     frame_owner_model::MainDocumentScriptLoadDelayLease,
     host::ModuleFailurePolicy,
-    planning::{
-        PreparedScript, PreparedScriptSourceLoadOutcome, SharedScriptSourceLoad,
-        prepared_script_with_loaded_source,
-    },
+    planning::{PreparedScript, PreparedScriptSourceLoadOutcome, SharedScriptSourceLoad},
     types::{ScriptErrorValue, SharedNavigationResponseResult},
 };
 
@@ -350,27 +347,12 @@ fn page_owned_document_script_work_from_source_load_outcome(
     outcome: PreparedScriptSourceLoadOutcome,
     load_delay_binding: Option<MainDocumentScriptLoadDelayLease>,
 ) -> PageOwnedDocumentScriptWork {
-    let PreparedScriptSourceLoadOutcome {
-        response_provenance: _,
-        source_result,
-        source_bytes,
-        network_result,
-        muted_errors,
-        fetch_timing,
-        ..
-    } = outcome;
     let mut script = script;
-    script.source_fetch_timing = fetch_timing.clone();
-    match source_result {
-        Ok(source) => PageOwnedDocumentScriptWork::Script {
+    let (result, network_result) = outcome.apply_to(&mut script);
+    match result {
+        Ok(()) => PageOwnedDocumentScriptWork::Script {
             lane,
-            script: Box::new(prepared_script_with_loaded_source(
-                script,
-                source,
-                source_bytes,
-                muted_errors,
-                fetch_timing,
-            )),
+            script: Box::new(script),
             runtime_script_claim,
             source_network_result: network_result,
             load_delay_binding,

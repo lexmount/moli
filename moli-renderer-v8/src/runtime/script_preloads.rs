@@ -28,8 +28,7 @@ use crate::parser::{PreparedScript, ScriptSource};
 use crate::parser_script::main_document::MainParserClassicSource;
 use crate::planning::{
     SharedScriptSourceLoad, external_script_credentials_mode, external_script_request_mode,
-    has_document_preload_for_script, prepared_script_with_loaded_source,
-    script_preload_network_result,
+    has_document_preload_for_script,
 };
 use crate::runtime::RendererBrowserContextRuntime;
 use crate::runtime::page_vm::{
@@ -837,24 +836,13 @@ impl BufferedDocumentPreloadState {
                 stage = "script_preload_wait_done",
             );
         }
-        match outcome {
-            Some(outcome) => match outcome.source_result {
-                Ok(source) => {
-                    *script = prepared_script_with_loaded_source(
-                        script.clone(),
-                        source,
-                        outcome.source_bytes,
-                        outcome.muted_errors,
-                        outcome.fetch_timing,
-                    );
-                    Some(AppliedPreloadedScriptSource {
-                        network_result: script_preload_network_result(outcome.network_result),
-                    })
-                }
-                Err(_) => None,
-            },
-            None => None,
+        let outcome = outcome?;
+        if outcome.source_result.is_err() {
+            return None;
         }
+        let (result, network_result) = outcome.apply_to(script);
+        result.ok()?;
+        Some(AppliedPreloadedScriptSource { network_result })
     }
 }
 

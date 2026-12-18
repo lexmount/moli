@@ -110,11 +110,11 @@ async fn prepared_script_execution_borrows_loaded_source_and_bytes() {
             .await
             .expect("prepare source")
             .expect("live script");
-        let (source, source_bytes) = input.body.source().expect("already loaded source");
-        assert!(std::ptr::eq(original, source));
+        let source = input.body.source(&script).expect("already loaded source");
+        assert!(std::ptr::eq(original, source.text));
         assert_eq!(
             original_bytes.map(<[u8]>::as_ptr),
-            source_bytes.map(<[u8]>::as_ptr)
+            source.bytes.map(<[u8]>::as_ptr)
         );
     }
 }
@@ -240,13 +240,11 @@ async fn muted_classic_script_exceptions_expose_only_cross_origin_safe_details()
         script.url = Url::parse(&format!("https://cross-origin.test/script-{position}.js"))
             .expect("cross-origin script URL");
         script.base_url = script.url.clone();
-        let script = crate::planning::prepared_script_with_loaded_source(
-            script,
-            source.to_owned(),
-            None,
-            true,
-            None,
-        );
+        let mut outcome = crate::planning::SharedScriptSourceLoad::ready_ok(source)
+            .try_outcome()
+            .unwrap();
+        outcome.muted_errors = true;
+        outcome.apply_to(&mut script).0.unwrap();
 
         let outcome = vm
             .execute_loaded_prepared_script_source(&script, source, None)
@@ -292,13 +290,11 @@ async fn opaque_classic_script_functions_keep_muted_errors_in_later_window_callb
         let mut script = ready_dynamic_runtime_script(40);
         script.url = Url::parse("https://cdn.test/opaque-classic.js").unwrap();
         script.base_url = script.url.clone();
-        let script = crate::planning::prepared_script_with_loaded_source(
-            script,
-            source.to_owned(),
-            None,
-            muted,
-            None,
-        );
+        let mut outcome = crate::planning::SharedScriptSourceLoad::ready_ok(source)
+            .try_outcome()
+            .unwrap();
+        outcome.muted_errors = muted;
+        outcome.apply_to(&mut script).0.unwrap();
         vm.execute_loaded_prepared_script_source(&script, source, None)
             .await
             .expect("script defining the later callback");

@@ -1,38 +1,66 @@
 use super::*;
 
+pub(super) struct LoadedScriptSource<'a> {
+    script: &'a PreparedScript,
+    pub(super) text: &'a str,
+    pub(super) bytes: Option<&'a [u8]>,
+}
+
+impl PreparedScriptRunBody {
+    pub(super) fn source<'a>(
+        &'a self,
+        prepared: &'a PreparedScript,
+    ) -> Option<LoadedScriptSource<'a>> {
+        use crate::planning::ScriptSource;
+
+        let script = match self {
+            Self::PreparedSource => prepared,
+            Self::FetchedSource(fetched) => fetched.as_ref(),
+            Self::ExternalModuleGraph => return None,
+        };
+        let (text, bytes) = match &script.source {
+            ScriptSource::Inline(source) | ScriptSource::Loaded(source) => (source, None),
+            ScriptSource::LoadedBinary { source, bytes } => (source, Some(bytes.as_slice())),
+            ScriptSource::External => unreachable!("prepared script run requires a loaded source"),
+        };
+        Some(LoadedScriptSource {
+            script,
+            text,
+            bytes,
+        })
+    }
+}
+
 impl ScriptVm {
-    pub(crate) async fn prepare_prepared_script_run<'script>(
+    pub(crate) async fn prepare_prepared_script_run(
         &mut self,
         loader: &ResourceRequestClient,
-        script: &'script PreparedScript,
-    ) -> std::result::Result<Option<PreparedScriptRunInput<'script>>, PreparedScriptExecutionError>
-    {
+        script: &PreparedScript,
+    ) -> std::result::Result<Option<PreparedScriptRunInput>, PreparedScriptExecutionError> {
         self.prepare_prepared_script_run_with_options(loader, script, true, None)
             .await
     }
 
-    pub(crate) async fn prepare_prepared_script_run_without_blocker_wait<'script>(
+    pub(crate) async fn prepare_prepared_script_run_without_blocker_wait(
         &mut self,
         loader: &ResourceRequestClient,
-        script: &'script PreparedScript,
-    ) -> std::result::Result<Option<PreparedScriptRunInput<'script>>, PreparedScriptExecutionError>
-    {
+        script: &PreparedScript,
+    ) -> std::result::Result<Option<PreparedScriptRunInput>, PreparedScriptExecutionError> {
         self.prepare_prepared_script_run_with_options(loader, script, false, None)
             .await
     }
 
-    pub(super) async fn prepare_prepared_script_run_with_options<'script>(
+    pub(super) async fn prepare_prepared_script_run_with_options(
         &mut self,
         loader: &ResourceRequestClient,
-        script: &'script PreparedScript,
+        script: &PreparedScript,
         wait_for_blocking_stylesheets: bool,
         blocking_signatures_before: Option<
             &std::collections::HashSet<
                 crate::stylesheet_blocking::DocumentBlockingStylesheetSignature,
             >,
         >,
-    ) -> std::result::Result<Option<PreparedScriptRunInput<'script>>, PreparedScriptExecutionError>
-    {
+    ) -> std::result::Result<Option<PreparedScriptRunInput>, PreparedScriptExecutionError> {
         if !self.prepared_script_is_live_for_execution(script) {
             return Ok(None);
         }
@@ -122,27 +150,20 @@ impl ScriptVm {
                 body: PreparedScriptRunBody::ExternalModuleGraph,
             }));
         }
-        let body = match &script.source {
-            crate::planning::ScriptSource::Inline(source)
-            | crate::planning::ScriptSource::Loaded(source) => PreparedScriptRunBody::Prepared {
-                source,
-                source_bytes: None,
-            },
-            crate::planning::ScriptSource::LoadedBinary { source, bytes } => {
-                PreparedScriptRunBody::Prepared {
-                    source,
-                    source_bytes: Some(bytes),
-                }
+        use crate::planning::ScriptSource;
+        let (body, source_len) = match &script.source {
+            ScriptSource::Inline(source)
+            | ScriptSource::Loaded(source)
+            | ScriptSource::LoadedBinary { source, .. } => {
+                (PreparedScriptRunBody::PreparedSource, source.len())
             }
-            crate::planning::ScriptSource::External => {
+            ScriptSource::External => {
                 let document_character_set =
                     self.document_runtime.document_character_set().to_owned();
                 let outcome =
                     crate::planning::load_prepared_script_source_outcome_with_document_character_set(
                         script,
-                        &self.current_main_document_resource_loader()
-                            .expect("script load requires its Document authority")
-                            .fetch_context().request_origin(),
+                        &self.current_main_document_resource_loader().expect("script load requires its Document authority").fetch_context().request_origin(),
                         loader,
                         Some(&document_character_set),
                         None,
@@ -155,7 +176,9 @@ impl ScriptVm {
                     script,
                     outcome.network_result.as_deref(),
                 )?;
-                let source = outcome.source_result.map_err(|message| {
+                let mut fetched = Box::new(script.clone());
+                let source_len = outcome.source_result.as_ref().map_or(0, String::len);
+                outcome.apply_to(&mut fetched).0.map_err(|message| {
                     if script.kind == ScriptKind::Module {
                         PreparedScriptExecutionError::from_top_level_module_source_load_failure(
                             message,
@@ -164,13 +187,9 @@ impl ScriptVm {
                         PreparedScriptExecutionError::from_message(message)
                     }
                 })?;
-                PreparedScriptRunBody::Fetched {
-                    source,
-                    source_bytes: outcome.source_bytes,
-                }
+                (PreparedScriptRunBody::FetchedSource(fetched), source_len)
             }
         };
-        let source_len = body.source().map_or(0, |(text, _)| text.len());
         debug!(
             url = %script.url,
             source_len,
@@ -476,18 +495,15 @@ impl ScriptVm {
     pub(super) async fn execute_prepared_script_run_body(
         &mut self,
         script: &PreparedScript,
-        body: PreparedScriptRunBody<'_>,
+        body: PreparedScriptRunBody,
     ) -> std::result::Result<LoadedScriptExecutionOutcome, PreparedScriptExecutionError> {
-        match body.source() {
-            Some((source, bytes)) => {
-                self.execute_loaded_prepared_script_source(script, source, bytes)
-                    .await
-            }
-            None => {
-                self.execute_external_prepared_module_script_graph(script)
-                    .await
-            }
-        }
+        let Some(source) = body.source(script) else {
+            return self
+                .execute_external_prepared_module_script_graph(script)
+                .await;
+        };
+        self.execute_loaded_prepared_script_source(source.script, source.text, source.bytes)
+            .await
     }
 
     pub(super) async fn execute_external_prepared_module_script_graph(

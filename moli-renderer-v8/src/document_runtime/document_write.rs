@@ -1642,7 +1642,7 @@ impl DocumentRuntime {
                 )
                 .await;
                 let mut script = script;
-                script.source_fetch_timing = outcome.fetch_timing;
+                outcome.apply_fetch_metadata(&mut script);
                 let _ = completion_tx.send_document_write_external_script(
                     crate::types::DocumentWriteExternalScriptLoadCompletion::new(
                         target,
@@ -1776,7 +1776,7 @@ impl DocumentRuntime {
                 )
                 .await;
             let mut script = script_for_load;
-            script.source_fetch_timing = outcome.fetch_timing;
+            outcome.apply_fetch_metadata(&mut script);
             let _ = completion_tx.send_document_write_external_script(
                 crate::types::DocumentWriteExternalScriptLoadCompletion::new(
                     target,
@@ -2051,7 +2051,7 @@ impl DocumentRuntime {
             ..
         } = pending;
         let ParserInsertionWork::ExternalScript {
-            start,
+            mut start,
             ready_completion: Some(completion),
             ..
         } = work
@@ -2068,6 +2068,12 @@ impl DocumentRuntime {
                 "rejecting document.write external-script terminal for a stale parser suspension"
             );
             return super::DocumentWriteExternalScriptLoadApplication::RejectedStaleTarget;
+        }
+        // A preload may have been prepared for a different script element.
+        // Transfer only response-derived state to the actual parser script.
+        if let Some(loaded) = completion.script() {
+            start.script.base_url.clone_from(&loaded.base_url);
+            start.script.fetch_metadata.muted_errors = loaded.fetch_metadata.muted_errors;
         }
         match completion.into_result() {
             Ok(source) => {

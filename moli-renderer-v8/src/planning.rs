@@ -249,33 +249,6 @@ impl SharedScriptSourceLoad {
     }
 }
 
-pub(crate) fn prepared_script_with_loaded_source(
-    mut script: PreparedScript,
-    source: String,
-    source_bytes: Option<bytes::Bytes>,
-    muted_errors: bool,
-    fetch_timing: Option<Arc<moli_parser::ScriptSourceFetchTiming>>,
-) -> PreparedScript {
-    script.source_fetch_timing = fetch_timing;
-    debug_assert!(
-        !muted_errors
-            || (script.kind == ScriptKind::Classic
-                && script.source_kind == crate::types::ScriptSourceKind::External),
-        "only external classic scripts can carry muted errors"
-    );
-    script.fetch_metadata.muted_errors = muted_errors;
-    if muted_errors {
-        script.base_url = Url::parse("about:blank").expect("about:blank should be a valid URL");
-    }
-    if script.kind == ScriptKind::Module
-        && is_webassembly_module_script_url(&script.url)
-        && let Some(bytes) = source_bytes
-    {
-        return script.with_loaded_binary_source(source, bytes.into());
-    }
-    script.with_loaded_source(source)
-}
-
 pub(crate) fn is_webassembly_module_script_url(url: &url::Url) -> bool {
     url.path().to_ascii_lowercase().ends_with(".wasm")
 }
@@ -290,10 +263,50 @@ pub(crate) struct PreparedScriptSourceLoadOutcome {
     pub(crate) fetch_timing: Option<Arc<moli_parser::ScriptSourceFetchTiming>>,
 }
 
-pub(crate) fn script_preload_network_result(
-    network_result: Option<SharedNavigationResponseResult>,
-) -> Option<SharedNavigationResponseResult> {
-    network_result
+impl PreparedScriptSourceLoadOutcome {
+    pub(crate) fn apply_fetch_metadata(&self, script: &mut PreparedScript) {
+        script.source_fetch_timing = self.fetch_timing.clone();
+        if self.source_result.is_err()
+            || script.kind != ScriptKind::Classic
+            || script.source_kind != crate::types::ScriptSourceKind::External
+        {
+            return;
+        }
+
+        // HTML creates a classic script with the response URL as its base and
+        // the request URL as its source URL. Muted scripts use about:blank.
+        script.fetch_metadata.muted_errors = self.muted_errors;
+        if self.muted_errors {
+            script.base_url = Url::parse("about:blank").expect("valid muted script base URL");
+        } else if let Some(Ok(response)) = self.network_result.as_deref() {
+            script.base_url.clone_from(&response.final_url);
+        }
+    }
+
+    pub(crate) fn apply_to(
+        self,
+        script: &mut PreparedScript,
+    ) -> (
+        std::result::Result<(), String>,
+        Option<SharedNavigationResponseResult>,
+    ) {
+        self.apply_fetch_metadata(script);
+        let result = self.source_result.map(|source| {
+            script.source = match self.source_bytes {
+                Some(bytes)
+                    if script.kind == ScriptKind::Module
+                        && is_webassembly_module_script_url(&script.url) =>
+                {
+                    ScriptSource::LoadedBinary {
+                        source,
+                        bytes: bytes.into(),
+                    }
+                }
+                _ => ScriptSource::Loaded(source),
+            };
+        });
+        (result, self.network_result)
+    }
 }
 
 pub(crate) async fn load_prepared_script_source_outcome_with_document_character_set(
@@ -1482,16 +1495,42 @@ mod tests {
         let script =
             prepared_external_script_with_initiator(script_url, ScriptKind::Classic, document_url);
 
-        let loaded = prepared_script_with_loaded_source(
-            script,
-            "throw new Error('secret')".to_owned(),
+        let response = script_response(&script.url, Vec::new());
+        let outcome = external_script_source_load_outcome_from_response(
+            &script,
+            &moli_url::WebOrigin::from_url(&script.initiator_url),
+            response,
             None,
-            true,
-            None,
+            false,
         );
-
+        let mut loaded = script;
+        outcome.apply_to(&mut loaded).0.unwrap();
         assert!(loaded.fetch_metadata.muted_errors);
         assert_eq!(loaded.base_url.as_str(), "about:blank");
+    }
+
+    #[test]
+    fn redirected_classic_script_preserves_source_url_and_uses_response_base() {
+        let request = Url::parse("https://example.test/request/start.js").unwrap();
+        let target = Url::parse("https://example.test/final/entry.js").unwrap();
+        let mut script = prepared_external_script(request.as_str(), ScriptKind::Classic);
+        let mut response = script_response(&target, Vec::new());
+        response.redirected = true;
+        response
+            .redirect_chain
+            .push(script_redirect(&request, &target));
+        let outcome = external_script_source_load_outcome_from_response(
+            &script,
+            &moli_url::WebOrigin::from_url(&script.initiator_url),
+            response,
+            None,
+            false,
+        );
+
+        outcome.apply_to(&mut script).0.unwrap();
+        assert_eq!(script.url, request);
+        assert_eq!(script.base_url, target);
+        assert!(!script.fetch_metadata.muted_errors);
     }
 
     #[test]
