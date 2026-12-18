@@ -32,6 +32,11 @@ impl<N> LayoutBoxes<N> {
         self.insert(value);
     }
 
+    pub(crate) fn remove(&mut self, id: LayoutBoxId) -> LayoutBox<N> {
+        self.storage_revision += 1;
+        self.entries.remove(id).expect("retiring a live box")
+    }
+
     pub(crate) fn pop(&mut self) -> Option<LayoutBox<N>> {
         let id = *self.entries.keys_as_slice().last()?;
         self.storage_revision += 1;

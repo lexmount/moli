@@ -159,6 +159,7 @@ pub(crate) enum ScopeAttempt {
     Applied {
         overflow: LayoutResults,
         graph_rebuilt: bool,
+        affected: Vec<LayoutBoxId>,
     },
     RetryDocument(DocumentLayoutMode),
 }
@@ -530,10 +531,12 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         let members = &self.members;
         let profile = moli_trace::cpu_profile_enabled();
         let graph_started = profile.then(Instant::now);
-        let graph_rebuilt = !world
+        let topology_changed = !world
             .numeric_tree
             .as_ref()
-            .is_some_and(|tree| tree.covers(world.boxes.len()));
+            .is_some_and(|tree| tree.covers(world.len()));
+        super::reconnect_scope(world, self.root, members)?;
+        let graph_rebuilt = world.numeric_tree.is_none();
         if graph_rebuilt {
             let tree = rebuild_numeric_tree(world, false)?;
             let compatible = restore_outside_static_positions(
@@ -576,12 +579,14 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             world.clear_layout_caches(id);
         }
         let solve_started = profile.then(Instant::now);
+        let mut baseline_changed = false;
         let compatible = match &self.snapshot.inputs {
             BoundaryInputs::InFlow { inputs, output } => {
                 let updated = world.compute_child_layout(self.root.to_taffy(), *inputs);
                 world.boxes[self.root]
                     .unrounded_layout
                     .scrollable_overflow_rect = updated.scrollable_overflow_rect;
+                baseline_changed = output.baselines != updated.baselines;
                 same_in_flow_layout(output, &updated, world, self.root)
             }
             BoundaryInputs::Positioned(constraint) => constraint.replay(world, self.root),
@@ -598,7 +603,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             // numeric cache key. Vertical block positions have already been
             // converted to physical coordinates by the previous document pass.
             // A document retry recomputes block static-position probes.
-            let can_reuse_outside = !graph_rebuilt
+            let can_reuse_outside = !topology_changed
                 && world.numeric_tree.as_ref().is_some_and(|tree| {
                     world.layout_results.is_some()
                         && tree.table_roots.is_empty()
@@ -626,8 +631,9 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             ));
         }
         let solve_us = solve_started.map(|started| started.elapsed().as_micros());
-        if self.snapshot.permits_root_style_change() {
-            // Future document solves must see the positioned child's new overflow.
+        if baseline_changed || self.snapshot.permits_root_style_change() {
+            // A future ancestor solve must see the new last baseline or
+            // positioned overflow even if today's placements are unchanged.
             let mut parent = self.parent;
             while let Some(id) = parent {
                 world.invalidate_layout_output(id);
@@ -644,7 +650,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             .layout_results
             .take()
             .expect("validated layout results");
-        overflow.refresh(world, viewport, &touched);
+        let affected = overflow.refresh(world, viewport, &touched);
         if let Some(started) = overflow_started {
             tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_numeric",
                 root = ?self.root, kind = ?self.snapshot.kind(), root_count = 1, member_count = members.len(),
@@ -659,6 +665,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         Ok(ScopeAttempt::Applied {
             overflow,
             graph_rebuilt,
+            affected,
         })
     }
 }
@@ -760,6 +767,29 @@ fn same_in_flow_layout<N: Copy + Debug + Eq + Hash>(
     // Only the table adapter consumes the internal flow content edge.
     current.block_content_end = previous.block_content_end;
     current.scrollable_overflow_rect = previous.scrollable_overflow_rect;
+    // A wrapping paragraph may move the last baseline without changing
+    // any outside placement. Only horizontal, in-flow block ancestors can
+    // pass this change all the way to the viewport without consuming it.
+    if previous.baselines.last != current.baselines.last
+        && previous.baselines.last.is_some()
+        && current.baselines.last.is_some()
+        && std::iter::successors(world.boxes[root].layout_parent, |&id| {
+            world.boxes[id].layout_parent
+        })
+        .all(|id| {
+            let b = &world.boxes[id];
+            matches!(
+                b.kind,
+                LayoutBoxKind::PrincipalBlock | LayoutBoxKind::PrincipalFlowRoot
+            ) && b.style.uses_horizontal_writing_mode()
+                && !b.inline_formatting_context
+                && b.inline_context_owner.is_none()
+                && !b.style.is_out_of_flow()
+                && !b.style.is_floated()
+        })
+    {
+        current.baselines.last = previous.baselines.last;
+    }
     *previous == current
 }
 

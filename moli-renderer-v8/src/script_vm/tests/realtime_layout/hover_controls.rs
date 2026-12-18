@@ -222,6 +222,7 @@ async fn realtime_hover_controls_repeated_popover_geometry_and_paint_match_fresh
                         "{step} {edit} {metrics:?}"
                     );
                     assert!(metrics.reused_overflow_projection, "{step} {edit} {metrics:?}");
+                    assert!(metrics.retained_numeric_tree, "{step} {edit} {metrics:?}");
                     assert_eq!(host.borrow().fragment_updates_for_test(),prior+1,"{step} {edit}");
                     if width == 0 {
                         assert_eq!(metrics.box_count, initial);
@@ -476,18 +477,19 @@ async fn realtime_hover_controls_retire_furthest_overflow_and_static_probes() {
 async fn realtime_hover_controls_retain_results_when_an_earlier_sibling_retires() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let mut vm = realtime_vm(
-                r#"<!doctype html><style>
+            for overflow in ["auto", "hidden"] {
+            let html = r#"<!doctype html><style>
                     body { margin:0 }
-                    #scroller { width:180px; height:100px; overflow:auto }
+                    #scroller { width:180px; height:100px; overflow:OVERFLOW }
                     #owner { position:relative }
                     [popover] { position:absolute; margin:0; top:10px; width:60px;
                         height:24px; padding:0; border:0; background:orange }
                     #first { left:340px }
                     #second { left:210px }
                 </style><div id=scroller><div id=owner><span>Action</span><span id=first popover=manual>A</span><span id=second popover=manual>B</span></div></div>
-                <div>Unrelated text</div>"#,
-            );
+                <div>Unrelated text</div>"#.replace("OVERFLOW", overflow);
+            let mut vm = realtime_vm(&html);
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
             let session = RendererScreencastPaintSession::default();
             paint(&mut vm, &session);
             for (edit, expected) in [
@@ -500,12 +502,18 @@ async fn realtime_hover_controls_retain_results_when_an_earlier_sibling_retires(
                 ("second.hidePopover()", "400,340,0"),
                 ("first.hidePopover()", "180,0,0"),
             ] {
+                let prior = host.borrow().fragment_updates_for_test();
                 let script = format!("{edit}; [scroller.scrollWidth,first.getBoundingClientRect().left,second.getBoundingClientRect().left].join(',')");
                 assert_eq!(vm.eval(&script).unwrap(), expected, "{edit}");
                 let snapshot = paint(&mut vm, &session);
                 let metrics = vm.layout_pass_observability_for_test().3.unwrap();
                 assert!(metrics.reused_overflow_projection, "{edit} {metrics:?}");
+                assert!(metrics.retained_numeric_tree,"{edit} {metrics:?}");
+                if overflow == "hidden" {
+                    assert_eq!(host.borrow().fragment_updates_for_test(),prior+1,"{edit}");
+                }
                 check_fresh_paint(&vm, &snapshot, edit);
+            }
             }
         })
         .await;
@@ -526,6 +534,7 @@ async fn realtime_hover_controls_scope_is_independent_of_a_sibling_table() {
                   <tr><td>Keep borders</td></tr></table>
                   <section id=panel><div style="width:20px;height:5px"></div></section>"#,
             );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
             let session = RendererScreencastPaintSession::default();
             paint(&mut vm, &session);
             vm.eval("window.extra=document.createElement('div');extra.style.height='6px'")
@@ -536,6 +545,7 @@ async fn realtime_hover_controls_scope_is_independent_of_a_sibling_table() {
                 ("inside.append(extra)", "6", false),
                 ("extra.remove()", "0", false),
             ] {
+                let old = host.borrow().fragment_updates_for_test();
                 assert_eq!(
                     vm.eval(&format!("{edit}; panel.offsetHeight; extra.offsetHeight"))
                         .unwrap(),
@@ -550,6 +560,8 @@ async fn realtime_hover_controls_scope_is_independent_of_a_sibling_table() {
                 );
                 if scoped {
                     assert!(metrics.reused_overflow_projection);
+                    assert!(metrics.retained_numeric_tree);
+                    assert_eq!(host.borrow().fragment_updates_for_test(), old + 1, "{edit}");
                 }
                 check_fresh_paint(&vm, &snapshot, edit);
             }
@@ -597,7 +609,7 @@ async fn realtime_hover_controls_reproject_transforms_in_the_published_fragment_
             let host = vm.context_host_weak_for_test().upgrade().unwrap();
             let document = host.borrow().document_handle();
             let storage = || host.borrow().with_latest_layout_tree_for_document(document, |tree| {
-                (tree.boxes.as_ptr(), tree.fragments.as_ptr())
+                (tree.boxes.as_ptr(), std::ptr::from_ref(tree.fragments.iter().next().unwrap()))
             }).unwrap();
             let grid_tracks = || host.borrow().with_latest_layout_tree_for_document(document, |tree| {
                 tree.boxes.iter().find_map(|b| b.resolved_grid_tracks.clone()).unwrap()
@@ -797,7 +809,7 @@ async fn realtime_hover_controls_patch_scrolled_groups_without_moving_siblings()
                     // replace the arrays or renumber the later hit targets.
                     (
                         tree.boxes.as_ptr(),
-                        tree.fragments.as_ptr(),
+                        std::ptr::from_ref(tree.fragments.iter().next().unwrap()),
                         tree.clip_chain.as_ptr(),
                         tree.fragments.iter().filter_map(|f| f.paint_order).max(),
                     )
@@ -857,4 +869,79 @@ async fn realtime_hover_controls_insert_into_an_existing_local_scroll_space() {
                 check_fresh_paint(&vm, &snapshot, "scroll inserted content");
             }
         }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_replace_a_paragraph_without_renumbering_its_neighbor() {
+    tokio::task::LocalSet::new().run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0; font:16px/20px monospace }
+                    section { display:flow-root; overflow:hidden; width:320px; height:180px }
+                    #para { width:300px }
+                    footer { height:40px; background:blue }
+                </style><section><div id=para>one two three four five six</div></section><footer id=last>Unrelated text</footer>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            paint(&mut vm, &session);
+            let sample = || {
+                let host = host.borrow();
+                host.with_latest_layout_tree_for_document(host.document_handle(), |tree| {
+                    let neighbor = tree.fragments.iter().last().unwrap();
+                    assert_eq!(tree.fragments.iter().count(), tree.fragments.len());
+                    for fragment in tree.fragments.iter() {
+                        assert_eq!(tree.fragment(fragment.id), Some(fragment));
+                    }
+                    for b in &tree.boxes {
+                        for &id in &b.fragments {
+                            assert!(tree.fragment(id).is_some());
+                        }
+                    }
+                    (
+                        std::ptr::from_ref(neighbor),
+                        neighbor.id,
+                        tree.fragments.len(),
+                    )
+                })
+                .unwrap()
+            };
+            let initial = sample();
+            for width in [65, 160, 300, 65] {
+                let before = host.borrow().fragment_updates_for_test();
+                let edit = format!("para.style.width='{width}px'");
+                let height = vm
+                    .eval(&format!("{edit}; document.elementFromPoint(10,185); para.offsetHeight"))
+                    .unwrap()
+                    .parse::<i32>()
+                    .unwrap();
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 1, "{edit} {metrics:?}");
+                assert_eq!(
+                    host.borrow().fragment_updates_for_test(),
+                    before + 1,
+                    "{edit}"
+                );
+                let after = sample();
+                assert_eq!((after.0, after.1), (initial.0, initial.1));
+                assert_eq!(after.2 > initial.2, width < 300);
+                assert_eq!(height > 20, width < 300);
+                assert_eq!(
+                    vm.eval("document.elementFromPoint(10,185).id").unwrap(),
+                    "last"
+                );
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+            let before = sample();
+            host.borrow().reject_fragment_update_for_test();
+            assert!(
+                vm.eval("para.style.width='300px'; document.elementFromPoint(10,185); para.offsetHeight")
+                    .is_err()
+            );
+            assert_eq!(before, sample());
+            assert_eq!(vm.eval("document.elementFromPoint(10,185); para.offsetHeight").unwrap(), "20");
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "retry after rejected paragraph");
+    }).await;
 }

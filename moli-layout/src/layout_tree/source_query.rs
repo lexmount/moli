@@ -1432,7 +1432,7 @@ mod tests {
             layout_box.geometry.fragments = vec![fragment.id];
             layout_box.principal_source = None;
             tree.boxes.push(layout_box);
-            tree.fragments.push(fragment);
+            tree.fragments.base.push(fragment);
         }
         tree.split_inline_boxes
             .insert(1, vec![principal, earlier_continuation, later_continuation]);

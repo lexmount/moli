@@ -196,6 +196,13 @@ fn forced_visit_paths<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
     Some(paths)
 }
 
+struct ScopeEdit<'a, N> {
+    root: LayoutBoxId,
+    old: &'a HashSet<LayoutBoxId>,
+    new: &'a HashSet<LayoutBoxId>,
+    sources: &'a HashSet<N>,
+}
+
 impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> {
     fn take(
         world: &mut LayoutWorld<N>,
@@ -226,12 +233,13 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
         mut images: Vec<LayoutCssImageReference<N>>,
         mut previous_contents: HashMap<N, Vec<LayoutBoxId>>,
         seen_sources: &HashMap<N, N>,
-        replaced_sources: Option<&HashSet<N>>,
-        output_prefix: &mut Option<usize>,
+        scope: Option<ScopeEdit<N>>,
+        mut output_prefix: Option<&mut usize>,
     ) -> Result<Option<(usize, usize, bool)>, LayoutError> {
         let mut sources = std::mem::take(&mut world.source_mapping);
         let rebuilt_sources = sources.len();
-        if let Some(replaced_sources) = replaced_sources {
+        if let Some(edit) = scope {
+            let replaced_sources = edit.sources;
             for node in replaced_sources {
                 self.sources.remove(node);
                 previous_contents.remove(node);
@@ -251,8 +259,14 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
                 .css_image_references
                 .retain(|image| !replaced_sources.contains(&image.source));
             world.css_image_references.append(&mut images);
+            let changed = edit.old != edit.new || world.boxes.len() != self.original_count;
+            let can_relink = world
+                .numeric_tree
+                .as_mut()
+                .is_some_and(|tree| tree.finish_edit(changed));
             if let Some(tree) = &world.numeric_tree
                 && tree.covers(world.boxes.len())
+                && !changed
             {
                 // Every change to the formatting links retires the numeric
                 // tree. When it survives, the previously reachable boxes
@@ -264,6 +278,63 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
                 world.source_mapping = sources;
                 return Ok(Some((count, pruned, false)));
             }
+            if can_relink
+                && world.boxes[edit.root].layout_parent.is_some()
+                && edit.new.iter().all(|&id| {
+                    let item = &world.boxes[id];
+                    (edit.old.contains(&id) || world.boxes.index_of(id) >= self.original_count)
+                        && item
+                            .element_semantics()
+                            .is_none_or(|e| e.replaced.is_none())
+                        && (id == edit.root
+                            || item
+                                .structural_parent
+                                .is_some_and(|p| edit.new.contains(&p)))
+                })
+            {
+                // Appended construction boxes may include discarded wrappers.
+                // Capture all removals before DenseSlotMap starts moving slots.
+                let retired: Vec<_> = edit
+                    .old
+                    .difference(edit.new)
+                    .copied()
+                    .chain(
+                        world
+                            .boxes
+                            .keys()
+                            .skip(self.original_count)
+                            .filter(|id| !edit.new.contains(id)),
+                    )
+                    .collect();
+                let mut count = self.original_count
+                    - self.rebuilt_in_place.len()
+                    - world
+                        .numeric_tree
+                        .as_ref()
+                        .unwrap()
+                        .static_placeholder_count();
+                for &id in &retired {
+                    let i = world.boxes.index_of(id);
+                    if i < self.original_count && !self.rebuilt_in_place.contains(&id) {
+                        count -= 1;
+                    }
+                    if let Some(prefix) = output_prefix.as_deref_mut() {
+                        *prefix = (*prefix).min(i);
+                    }
+                }
+                world.source_mapping = sources;
+                for id in retired {
+                    world.numeric_tree.as_mut().unwrap().forget_owner(id);
+                    world.retire_scoped_box(id);
+                }
+                world.validate_scope(edit.root, edit.new)?;
+                return Ok(Some((
+                    count,
+                    world.source_mapping.len() - rebuilt_sources,
+                    false,
+                )));
+            }
+            world.numeric_tree = None;
         } else {
             world.css_image_references = images;
         }
@@ -322,24 +393,14 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
                 .map(|(id, _, _)| (id, ()))
                 .collect::<slotmap::SecondaryMap<_, _>>();
             if let Some(prefix) = output_prefix {
-                // Allocation only appends. Dense retention cannot move any
-                // survivor if all retired original boxes form a suffix.
-                let added = world
-                    .boxes
-                    .keys()
-                    .skip(self.original_count)
-                    .filter(|&id| live.contains_key(id))
-                    .count();
-                *prefix = live_count - added;
-                if world
+                // Dense removal can move a surviving sibling. Only slots
+                // preceding the first removal are guaranteed unchanged.
+                *prefix = world
                     .boxes
                     .keys()
                     .take(self.original_count)
-                    .skip(*prefix)
-                    .any(|id| live.contains_key(id))
-                {
-                    *output_prefix = None;
-                }
+                    .take_while(|&id| live.contains_key(id))
+                    .count();
             }
             world.retain_reachable(&live);
         }
@@ -507,11 +568,8 @@ where
 }
 
 pub(crate) struct InlineScope {
-    pub(crate) order: crate::stacking::OrderEdit,
     pub(crate) root: LayoutBoxId,
     pub(crate) members: HashSet<LayoutBoxId>,
-    /// Only the flat published snapshot needs a stable dense prefix.
-    pub(crate) output_prefix: Option<usize>,
 }
 
 /// A float in another flow root cannot affect the line widths in this
@@ -614,19 +672,14 @@ where
                         || b.layout_parent
                             .is_some_and(|parent| !members.contains(&parent))))
         })
-        || world.boxes.values().any(|b| {
-            !b.style.uses_horizontal_writing_mode()
-                || (b.style.is_floated() && !float_is_isolated(world, b, root))
-        })
+        || !world
+            .numeric_tree
+            .as_ref()?
+            .allows_inline_edit(|id| float_is_isolated(world, &world.boxes[id], root))
     {
         return None;
     }
-    Some(InlineScope {
-        order: crate::stacking::OrderEdit::new(world, root),
-        root,
-        members,
-        output_prefix: None,
-    })
+    Some(InlineScope { root, members })
 }
 
 pub(crate) enum BoxScope<'a, N> {
@@ -641,15 +694,17 @@ pub(crate) fn refresh_box_scope<S, R>(
     styles: &mut R,
     world: &mut LayoutWorld<S::NodeId>,
     mut scope: BoxScope<'_, S::NodeId>,
+    output_prefix: Option<&mut usize>,
 ) -> Result<Option<(usize, usize)>, LayoutError>
 where
     S: LayoutSource,
     R: LayoutStyleResolver<S::NodeId>,
 {
-    let (root, previous_members) = match &scope {
-        BoxScope::Boundary(s) => (s.root, &s.members),
-        BoxScope::Inline(s) => (s.root, &s.members),
+    let (root, previous) = match &mut scope {
+        BoxScope::Boundary(s) => (s.root, std::mem::take(&mut s.members)),
+        BoxScope::Inline(s) => (s.root, std::mem::take(&mut s.members)),
     };
+    let previous_members = &previous;
     let node = world.boxes[root]
         .source
         .expect("selected boundary has a source");
@@ -686,6 +741,7 @@ where
                 .flatten()
         })
         .collect();
+    crate::taffy_tree::NumericTree::begin_edit(world, root, previous_members);
     let retained = RetainedBoxes::take(world, split_inline_sources, None);
     let previous_contents = std::mem::take(&mut world.display_contents_mapping);
     builder.retained = Some(retained);
@@ -732,14 +788,18 @@ where
         scope.capture_static_placeholders_if_topology_changed(world);
     }
     let retained = builder.retained.take().expect("scoped retained update");
-    let mut output_prefix = matches!(scope, BoxScope::Inline(_)).then_some(retained.original_count);
     let Some((count, pruned, _)) = retained.finish(
         world,
         std::mem::take(&mut builder.css_image_references),
         previous_contents,
         &builder.seen_sources,
-        Some(&previous_sources),
-        &mut output_prefix,
+        Some(ScopeEdit {
+            root,
+            old: previous_members,
+            new: &members,
+            sources: &previous_sources,
+        }),
+        output_prefix,
     )?
     else {
         RelayoutRejection::IncompatibleStructure.trace("refresh", None);
@@ -747,10 +807,7 @@ where
     };
     match scope {
         BoxScope::Boundary(s) => s.members = members,
-        BoxScope::Inline(s) => {
-            s.members = members;
-            s.output_prefix = output_prefix;
-        }
+        BoxScope::Inline(s) => s.members = members,
     }
     Ok(Some((count, pruned)))
 }
@@ -855,7 +912,7 @@ where
         previous_contents,
         &builder.seen_sources,
         None,
-        &mut None,
+        None,
     )?
     else {
         return Ok(None);
@@ -1002,7 +1059,7 @@ where
             let structure_changed =
                 roots.as_slice() != [id] || world.boxes[id].children != old_children;
             if structure_changed || world.boxes[id].inline_formatting_context != was_ifc {
-                world.numeric_tree = None;
+                crate::taffy_tree::NumericTree::invalidate(&mut world.numeric_tree);
             }
             changed |= structure_changed;
             parent.boxes.extend(roots);

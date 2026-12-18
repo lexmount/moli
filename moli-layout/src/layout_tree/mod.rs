@@ -4,6 +4,7 @@
 //! the query modules derive short-lived CSSOM, scroll, hit-test, and caret
 //! views. `pass_result` is deliberately outside the retained-tree boundary.
 
+mod fragments;
 mod hit_test;
 mod model;
 mod pass_result;
@@ -13,6 +14,8 @@ mod source_query;
 mod source_view;
 mod tree;
 
+pub use fragments::LayoutFragments;
+pub(crate) use fragments::OwnerFragments;
 pub use hit_test::*;
 pub use model::*;
 pub use pass_result::*;

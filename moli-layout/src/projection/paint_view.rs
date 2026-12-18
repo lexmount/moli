@@ -29,34 +29,42 @@ pub(crate) struct PaintMetadata {
 }
 
 impl PaintMetadata {
-    fn insertion(&self) -> Option<&crate::stacking::Insertion> {
-        self.index.as_ref()?.order.insertion.as_ref()
+    fn insertions(&self) -> &[crate::stacking::Insertion] {
+        self.index.as_ref().map_or(&[], |i| &i.order.insertions)
     }
 
     pub(crate) fn event_count(&self) -> usize {
-        self.events.len() + self.insertion().map_or(0, |group| group.events.len())
+        self.events.len()
+            + self
+                .insertions()
+                .iter()
+                .map(|g| g.events.len())
+                .sum::<usize>()
     }
 
-    pub(crate) fn event(&self, index: usize) -> PaintOrderEvent {
-        if let Some(group) = self.insertion()
-            && index >= group.slot
-        {
+    pub(crate) fn event(&self, mut index: usize) -> PaintOrderEvent {
+        for group in self.insertions() {
+            if index < group.slot {
+                break;
+            }
             if let Some(event) = group.events.get(index - group.slot) {
                 return *event;
             }
-            return self.events[index - group.events.len()];
+            index -= group.events.len();
         }
         self.events[index]
     }
 
     pub(crate) fn ordered_events(&self) -> impl Iterator<Item = PaintOrderEvent> + '_ {
-        let (slot, events) = self
-            .insertion()
-            .map_or((0, &[][..]), |group| (group.slot, group.events.as_slice()));
-        self.events[..slot]
+        self.insertions()
             .iter()
-            .chain(events)
-            .chain(&self.events[slot..])
+            .map(|g| (g.slot, g.events.as_slice()))
+            .chain(std::iter::once((self.events.len(), &[][..])))
+            .scan(0, |start, (end, group)| {
+                let from = std::mem::replace(start, end);
+                Some(self.events[from..end].iter().chain(group))
+            })
+            .flatten()
             .copied()
     }
 }
@@ -74,6 +82,11 @@ pub(super) struct InlineSvgPaint<'a, N: Copy + Debug + Eq + Hash> {
     pub(super) retain_world: bool,
 }
 
+enum FragmentView<'a> {
+    Pass(&'a [LayoutFragment]),
+    Published(&'a crate::LayoutFragments),
+}
+
 pub(crate) struct PaintProjection<'a, N>
 where
     N: Copy + Debug + Eq + Hash,
@@ -82,7 +95,7 @@ where
     pub(crate) viewport: LayoutViewport,
     pub(crate) paint_spaces: &'a [PaintSpace],
     pub(crate) clip_chain: &'a [LayoutClipNode],
-    pub(crate) fragments: &'a [LayoutFragment],
+    fragments: FragmentView<'a>,
     pub(crate) diagnostics: &'a [PaintDiagnostic],
     pub(crate) metadata: &'a PaintMetadata,
     pub(crate) css_images: &'a CssImageLookup<'a>,
@@ -105,7 +118,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
             viewport: pass.viewport,
             paint_spaces: &pass.paint_spaces,
             clip_chain: &pass.clip_chain,
-            fragments: &pass.fragments,
+            fragments: FragmentView::Pass(&pass.fragments),
             diagnostics: &pass.diagnostics,
             metadata: &pass.paint_metadata,
             css_images,
@@ -132,7 +145,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
             viewport: tree.viewport,
             paint_spaces,
             clip_chain: &tree.clip_chain,
-            fragments: &tree.fragments,
+            fragments: FragmentView::Published(&tree.fragments),
             diagnostics: &paint.diagnostics,
             metadata: &paint.paint_metadata,
             css_images,
@@ -215,9 +228,29 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
     }
 
     pub(crate) fn inline_fragments(&self, id: LayoutBoxId) -> &[LayoutFragment] {
-        &self.fragments[self.metadata.boxes[self.world.boxes.index_of(id)]
+        let range = self.metadata.boxes[self.world.boxes.index_of(id)]
             .inline_fragments
-            .clone()]
+            .clone();
+        match self.fragments {
+            FragmentView::Published(store) => store.slice(range),
+            FragmentView::Pass(fragments) => &fragments[range],
+        }
+    }
+
+    pub(crate) fn fragment_runs(&self) -> impl Iterator<Item = &[LayoutFragment]> {
+        let (pass, published) = match self.fragments {
+            FragmentView::Published(store) => (None, Some(store)),
+            FragmentView::Pass(fragments) => (Some(fragments), None),
+        };
+        pass.into_iter()
+            .chain(published.into_iter().flat_map(crate::LayoutFragments::runs))
+    }
+
+    pub(crate) fn fragment(&self, id: LayoutFragmentId) -> &LayoutFragment {
+        match self.fragments {
+            FragmentView::Published(store) => &store[id.index()],
+            FragmentView::Pass(fragments) => &fragments[id.index()],
+        }
     }
 
     pub(crate) fn resolved_transform_has_unsupported_3d(&self, id: LayoutBoxId) -> bool {

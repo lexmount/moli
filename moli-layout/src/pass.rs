@@ -8,7 +8,7 @@ use crate::{
     layout_tree::PublishedSvgLayouts,
     list::prepare_list_markers,
     overflow::LayoutResults,
-    projection::{InlineOutput, RetainedPaintData, ScreenLayoutPass, finish_layout_pass},
+    projection::{RetainedPaintData, ScopedOutput, ScreenLayoutPass, finish_layout_pass},
     taffy_tree::{
         DocumentLayoutMode, compute_full_numeric_layout, prepare_world_layout,
         relayout_scope::{RelayoutRejection, RelayoutScope, ScopeAttempt},
@@ -341,8 +341,8 @@ where
 
 enum NumericLayoutPlan<N> {
     Document(DocumentLayoutMode),
-    Subtree(Box<RelayoutScope<N>>),
-    Inline(InlineScope, Box<RetainedPaintData>),
+    Subtree(Box<RelayoutScope<N>>, Option<Box<ScopedOutput>>),
+    Inline(InlineScope, Box<ScopedOutput>),
 }
 
 /// A complete retained box update includes every changed native and style
@@ -504,7 +504,7 @@ where
     reused_inline_contexts: usize,
     numeric_layout_elapsed: Duration,
     numeric_metrics: NumericLayoutMetrics,
-    inline_output: Option<Box<InlineOutput>>,
+    scoped_output: Option<Box<ScopedOutput>>,
     overflow_projection: Option<LayoutResults>,
     print_breaks: Option<Box<crate::PrintBreaks>>,
 }
@@ -795,6 +795,14 @@ where
                 Some((scope, selection_started.map(|t| t.elapsed().as_micros())))
             });
         if let Some((mut scope, selection_us)) = scope {
+            let mut output =
+                (retained.has_full_paint() && request.retains_screen_paint()).then(|| {
+                    Box::new(ScopedOutput::new(
+                        retained.paint.take().unwrap(),
+                        &retained.world,
+                        scope.root,
+                    ))
+                });
             // Keep the accepted line fragments of the other formatting contexts.
             let mut world = retained.world;
             let refresh_started = profile.then(Instant::now);
@@ -803,6 +811,7 @@ where
                 styles,
                 &mut world,
                 BoxScope::Boundary(&mut scope),
+                output.as_mut().map(|o| &mut o.prefix),
             )? {
                 Some((count, pruned)) => {
                     if let Some(t) = refresh_started {
@@ -814,7 +823,7 @@ where
                         world,
                         count,
                         pruned,
-                        NumericLayoutPlan::Subtree(Box::new(scope)),
+                        NumericLayoutPlan::Subtree(Box::new(scope), output),
                     ))
                 }
                 // This world may contain only part of the new formatting
@@ -827,20 +836,25 @@ where
                 crate::builder::inline_update_scope(source, styles, &retained.world, changes)
             })
         {
-            let paint = retained.paint.expect("checked screen paint");
+            let mut output = Box::new(ScopedOutput::new(
+                retained.paint.expect("checked screen paint"),
+                &retained.world,
+                scope.root,
+            ));
             let mut world = retained.world;
             crate::builder::refresh_box_scope(
                 source,
                 styles,
                 &mut world,
                 BoxScope::Inline(&mut scope),
+                Some(&mut output.prefix),
             )?
             .map(|(count, pruned)| {
                 (
                     world,
                     count,
                     pruned,
-                    NumericLayoutPlan::Inline(scope, paint),
+                    NumericLayoutPlan::Inline(scope, output),
                 )
             })
         } else {
@@ -963,8 +977,16 @@ where
             }
             world.inline_numeric_reuse = None;
             world.retained_inline_fonts = Some(Box::new(fonts));
-            if matches!(plan, NumericLayoutPlan::Subtree(_)) {
+            if matches!(plan, NumericLayoutPlan::Subtree(..)) {
                 RelayoutRejection::ExternalInputsChanged.trace("dispatch", None);
+            }
+            if world
+                .numeric_tree
+                .as_ref()
+                .is_some_and(|tree| !tree.covers(world.len()))
+            {
+                world.numeric_tree = None;
+                world.compact_reachable();
             }
             plan = NumericLayoutPlan::Document(DocumentLayoutMode::Fresh);
         }
@@ -974,26 +996,23 @@ where
             world.inline_numeric_reuse = Some(Box::new(crate::inline::InlineNumericReuse::new()));
         }
     }
-    if matches!(plan, NumericLayoutPlan::Document(_))
-        || !world
-            .numeric_tree
-            .as_ref()
-            .is_some_and(|tree| tree.covers(world.len()))
-    {
+    if matches!(plan, NumericLayoutPlan::Document(_)) || world.numeric_tree.is_none() {
         world.validate_invariants()?;
     }
     match plan {
-        NumericLayoutPlan::Subtree(scope) => measure_relayout_scope(prepared, services, *scope),
+        NumericLayoutPlan::Subtree(scope, output) => {
+            measure_relayout_scope(prepared, services, *scope, output)
+        }
         NumericLayoutPlan::Document(mode) => {
             measure_document_layout(prepared, services, mode, None)
         }
-        NumericLayoutPlan::Inline(scope, paint) => measure_document_layout(
+        NumericLayoutPlan::Inline(scope, output) => measure_document_layout(
             prepared,
             services,
             DocumentLayoutMode::Retained {
                 invalidated: Vec::new(),
             },
-            Some((scope, paint)),
+            Some((scope, output)),
         ),
     }
 }
@@ -1004,6 +1023,7 @@ fn measure_relayout_scope<N>(
     mut prepared: PreparedLayoutPass<N>,
     services: &mut DocumentLayoutServices,
     scope: RelayoutScope<N>,
+    mut output: Option<Box<ScopedOutput>>,
 ) -> Result<MeasuredLayoutPass<N>, LayoutError>
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
@@ -1024,7 +1044,13 @@ where
         ScopeAttempt::Applied {
             overflow,
             graph_rebuilt,
-        } => (overflow, graph_rebuilt),
+            affected,
+        } => {
+            if let Some(output) = &mut output {
+                output.affected = affected;
+            }
+            (overflow, graph_rebuilt)
+        }
         ScopeAttempt::RetryDocument(mode) => {
             let trial_elapsed = phase.elapsed();
             prepare_document_retry(world, &mode);
@@ -1048,7 +1074,7 @@ where
             relayout_root: Some(root),
             ..NumericLayoutMetrics::default()
         },
-        inline_output: None,
+        scoped_output: output,
         overflow_projection: Some(overflow),
         print_breaks: None,
     })
@@ -1076,7 +1102,7 @@ fn measure_document_layout<N>(
     mut prepared: PreparedLayoutPass<N>,
     services: &mut DocumentLayoutServices,
     mode: DocumentLayoutMode,
-    inline_scope: Option<(InlineScope, Box<RetainedPaintData>)>,
+    inline_scope: Option<(InlineScope, Box<ScopedOutput>)>,
 ) -> Result<MeasuredLayoutPass<N>, LayoutError>
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
@@ -1101,11 +1127,10 @@ where
     };
     let inline_preparation_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
-    let mut inline_output = None;
-    if let Some((scope, paint)) = inline_scope {
-        inline_output = scope
-            .output_prefix
-            .map(|prefix| Box::new(InlineOutput::new(paint, prefix, scope.order)));
+    let mut scoped_output = None;
+    if let Some((scope, output)) = inline_scope {
+        crate::taffy_tree::reconnect_scope(world, scope.root, &scope.members)?;
+        scoped_output = Some(output);
         // Keep accepted line and table geometry outside the refreshed stream.
         for id in scope.members {
             world.boxes[id].prepare_element_overflow();
@@ -1129,7 +1154,7 @@ where
             request.viewport,
             reuse_numeric_layout,
             &invalidated,
-            inline_output.as_deref_mut(),
+            scoped_output.as_deref_mut(),
         )?;
         (metrics, overflow, None)
     };
@@ -1163,7 +1188,7 @@ where
         reused_inline_contexts,
         numeric_layout_elapsed,
         numeric_metrics,
-        inline_output,
+        scoped_output,
         overflow_projection,
         print_breaks,
     })
@@ -1212,7 +1237,7 @@ where
         reused_inline_contexts,
         numeric_layout_elapsed,
         numeric_metrics,
-        inline_output,
+        scoped_output,
         overflow_projection,
         print_breaks,
     } = measured;
@@ -1322,7 +1347,7 @@ where
         frames,
         overflow_projection,
         print_breaks,
-        inline_output.filter(|_| numeric_metrics.reused_overflow_projection),
+        scoped_output.filter(|_| numeric_metrics.reused_overflow_projection),
         with_previous,
         crate::projection::LayoutPassPhaseMetrics {
             box_tree_elapsed,
@@ -1444,7 +1469,7 @@ fn compute_screen_layout<N>(
     viewport: PaintViewport,
     reuse_numeric_layout: bool,
     invalidated: &[crate::LayoutBoxId],
-    inline_output: Option<&mut InlineOutput>,
+    scoped_output: Option<&mut ScopedOutput>,
 ) -> Result<(NumericLayoutMetrics, Option<LayoutResults>), LayoutError>
 where
     N: Copy + std::fmt::Debug + Eq + Hash,
@@ -1474,7 +1499,7 @@ where
         let mut touched = world.finish_numeric_layout_tracking();
         touched.extend_from_slice(invalidated);
         let affected = projection.refresh(world, viewport, &touched);
-        if let Some(output) = inline_output {
+        if let Some(output) = scoped_output {
             output.affected = affected;
         }
         metrics.overflow_detection_elapsed = started.elapsed();

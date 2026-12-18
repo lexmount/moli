@@ -590,6 +590,7 @@ where
     /// Numeric caches, created only for boxes with actual stores.
     /// Flattened text boxes need no empty Taffy measurement arrays.
     pub(crate) box_caches: Vec<Cache>,
+    vacant_caches: Vec<NonZeroU32>,
     /// Winning collapsed-table edges, computed and consumed in this pass.
     /// Empty slots are not embedded in boxes that do not own a table.
     pub(crate) collapsed_table_borders: HashMap<LayoutBoxId, crate::table::CollapsedTableBorders>,
@@ -925,6 +926,7 @@ where
         Self {
             boxes,
             box_caches: Vec::new(),
+            vacant_caches: Vec::new(),
             collapsed_table_borders: HashMap::new(),
             table_structures: HashMap::new(),
             grid_layout_outputs: HashMap::new(),
@@ -1045,6 +1047,7 @@ where
         self.relayout_boundaries = None;
         self.retained_inline_fonts = None;
         self.box_caches = Vec::new();
+        self.vacant_caches = Vec::new();
         for layout_box in self.boxes.values_mut() {
             layout_box.cache_slot = None;
         }
@@ -1135,7 +1138,7 @@ where
                 replacement.layout_children = std::mem::take(&mut old.layout_children);
                 replacement.positioned_containing_block = old.positioned_containing_block;
             } else {
-                self.numeric_tree = None;
+                crate::taffy_tree::NumericTree::invalidate(&mut self.numeric_tree);
             }
         }
         self.boxes[id] = replacement;
@@ -1157,6 +1160,9 @@ where
 
     pub(crate) fn numeric_cache_mut(&mut self, id: LayoutBoxId) -> &mut Cache {
         let slot = if let Some(slot) = self.boxes[id].cache_slot {
+            slot
+        } else if let Some(slot) = self.vacant_caches.pop() {
+            self.boxes[id].cache_slot = Some(slot);
             slot
         } else {
             if self.box_caches.is_empty() {
@@ -1400,6 +1406,29 @@ where
         })
     }
 
+    /// A closed construction edit already knows every retired owner. Its source
+    /// entries have been replaced, and all outside numeric links are unchanged.
+    pub(crate) fn retire_scoped_box(&mut self, id: LayoutBoxId) {
+        if let Some(results) = &mut self.layout_results {
+            results.retire(id);
+        }
+        if let Some(boundaries) = &mut self.relayout_boundaries {
+            boundaries.remove(id);
+        }
+        if let Some(numeric) = &mut self.inline_numeric_reuse {
+            numeric.discard_owner(id);
+        }
+        self.inline_static_positions.remove(&id);
+        self.inline_containing_edges.remove(&id);
+        self.grid_layout_outputs.remove(&id);
+        let item = self.boxes.remove(id);
+        if let Some(slot) = item.cache_slot {
+            self.box_caches[(slot.get() - 1) as usize].clear();
+            self.vacant_caches.push(slot);
+        }
+        self.numeric_layout_touched_marks.pop();
+    }
+
     /// Retires unreachable boxes and keeps the stable handles of survivors.
     /// Dense positions may change. Local results retire with their owners.
     pub(crate) fn retain_reachable(&mut self, live: &slotmap::SecondaryMap<LayoutBoxId, ()>) {
@@ -1474,6 +1503,7 @@ where
     }
 
     fn compact_cache_slots(&mut self) {
+        self.vacant_caches.clear();
         let mut owners = vec![None; self.box_caches.len()];
         for (id, layout_box) in self.boxes.keyed() {
             if let Some(slot) = layout_box.cache_slot {
@@ -1646,6 +1676,34 @@ where
                     "viewport-defining body identity must name a principal HTML body box",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Recheck the edited branch with its actual document depth. Outside
+    /// parentage and source registrations were checked on the accepted tree.
+    pub(crate) fn validate_scope(
+        &self,
+        root: LayoutBoxId,
+        members: &HashSet<LayoutBoxId>,
+    ) -> Result<(), LayoutError> {
+        let outer =
+            std::iter::successors(self.boxes[root].parent, |&id| self.boxes[id].parent).count();
+        let mut count = 0;
+        for (id, item, depth) in self.boxes_in_subtree_order(&root) {
+            crate::error::check_layout_depth(outer + depth)?;
+            count += 1;
+            if count > members.len()
+                || !members.contains(&id)
+                || item
+                    .children
+                    .iter()
+                    .any(|&child| self.boxes[child].parent != Some(id))
+            {
+                return Err(LayoutError::InvalidBoxHandle { id });
+            }
+            self.validate_box_provenance(id, item)?;
+            self.validate_table_parentage(id, item)?;
         }
         Ok(())
     }
