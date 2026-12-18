@@ -6,6 +6,41 @@ use crate::{
 };
 
 impl DocumentRuntime {
+    // Snapshot once for a bulk removal. Looking up selectedness after each
+    // splice would make every following option the new implicit selection.
+    pub(crate) fn implicit_selection_before_child_replacement(
+        &self,
+        parent: DomHandle,
+    ) -> Option<DomHandle> {
+        if !self.dom_host.is_html_element_named(parent, "select") {
+            return None;
+        }
+        self.dom_host
+            .select_selected_option_elements(parent)
+            .into_iter()
+            .find(|&option| {
+                self.dom_host
+                    .node(option)
+                    .and_then(Node::as_element)
+                    .is_some_and(|element| !element.selected())
+            })
+    }
+
+    pub(crate) fn retain_removed_implicit_selection(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        selected: Option<DomHandle>,
+    ) {
+        if let Some(option) = selected {
+            self.preserve_selectedness_for_options_removed_from_select(
+                scope,
+                host_ptr,
+                &[(option, true)],
+            );
+        }
+    }
+
     pub(super) fn option_selectedness_before_insert(
         &self,
         roots: &[DomHandle],

@@ -329,6 +329,7 @@ impl DocumentRuntime {
                     )
             })
             .collect::<Vec<_>>();
+        let selected = self.implicit_selection_before_child_replacement(handle);
         let effects = self.dom_host.set_text_content_effects(handle, value);
         if effects.did_change()
             && let Some(units) = unpaired_units
@@ -347,6 +348,7 @@ impl DocumentRuntime {
             prepublished_removals,
         );
         if changed {
+            self.retain_removed_implicit_selection(scope, host_ptr, selected);
             self.reset_non_dirty_textarea_selection_after_child_list_change(handle);
             for root in disconnected_lifecycle_roots {
                 if self.dom_host.is_connected(root)
