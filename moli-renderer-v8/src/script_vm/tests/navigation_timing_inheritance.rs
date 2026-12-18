@@ -112,3 +112,20 @@ fn navigation_timing_json_reads_native_inherited_state_after_freezing_and_lifecy
         r#"{"identity":true,"inheritedContentType":true,"interfaceKeySets":true,"lifecycleUpdated":true,"snapshotsAgree":true,"authorReads":0,"frozen":true}"#
     );
 }
+
+#[test]
+fn resource_delivery_type_is_readonly_and_serializes_from_native_state() {
+    let mut vm = new_storage_html_test_vm("https://timing-cache-delivery.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const entry = performance.getEntriesByType('navigation')[0];
+            const proto = PerformanceResourceTiming.prototype;
+            const desc = Object.getOwnPropertyDescriptor(proto,'deliveryType');
+            if (!desc || !desc.enumerable || !desc.configurable || desc.set || entry.deliveryType !== '') return 'descriptor';
+            Object.defineProperty(entry, 'deliveryType', {get(){throw new Error('author getter');}});
+            if (desc.get.call(entry) !== '' || entry.toJSON().deliveryType !== '' || proto.toJSON.call(entry).deliveryType !== '') return 'serialization';
+            try {desc.get.call({}); return 'brand';} catch(e) {return e instanceof TypeError ? 'ok' : e.name;}
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

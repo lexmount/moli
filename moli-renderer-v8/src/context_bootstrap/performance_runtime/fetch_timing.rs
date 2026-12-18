@@ -58,9 +58,11 @@ impl FetchResourceTiming {
         if delivery.is_some_and(|delivery| delivery.service_worker_metadata().is_some()) {
             // Bytes delivered by a Service Worker are not a network transfer
             // to this global, even when respondWith forwards a fetched body.
+            entry.delivery_type.clear();
             entry.transfer_size = 0.0;
         }
         if !metadata.timing_allow_passed {
+            entry.delivery_type.clear();
             entry.transfer_size = 0.0;
             entry.encoded_body_size = 0.0;
             entry.decoded_body_size = 0.0;

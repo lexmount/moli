@@ -104,6 +104,9 @@ struct PerformanceResourceTimingSlotDeclaration {
     #[webapi(slot = PERFORMANCE_RESOURCE_RESPONSE_STATUS_SLOT)]
     response_status: f64,
 
+    #[webapi(slot = PERFORMANCE_RESOURCE_DELIVERY_TYPE_SLOT, constructor_default = "")]
+    delivery_type: &'static str,
+
     #[webapi(slot = PERFORMANCE_RESOURCE_CONTENT_TYPE_SLOT)]
     content_type: String,
 }
@@ -136,6 +139,7 @@ struct PerformanceResourceTimingJsonSnapshotDeclaration {
     render_blocking_status: String,
     response_status: f64,
     content_type: String,
+    delivery_type: String,
 }
 
 impl PerformanceEntryJsonSnapshotDeclaration {
@@ -214,6 +218,7 @@ impl PerformanceResourceTimingJsonSnapshotDeclaration {
             )?,
             performance_entry_slot_number(scope, entry, PERFORMANCE_RESOURCE_RESPONSE_STATUS_SLOT)?,
             performance_entry_slot_string(scope, entry, PERFORMANCE_RESOURCE_CONTENT_TYPE_SLOT)?,
+            performance_entry_slot_string(scope, entry, PERFORMANCE_RESOURCE_DELIVERY_TYPE_SLOT)?,
         ))
     }
 }
@@ -441,6 +446,13 @@ struct PerformanceResourceTimingPrototypeAccessorsDeclaration {
         enumerable
     )]
     content_type: (),
+    #[webapi(
+        accessor_property,
+        getter = performance_resource_timing_attribute_getter_callback,
+        data = callback_data_index_value(scope, 21),
+        enumerable
+    )]
+    delivery_type: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -666,6 +678,7 @@ const PERFORMANCE_RESOURCE_TIMING_ATTRIBUTE_SLOTS: &[&str] = &[
     PERFORMANCE_RESOURCE_RESPONSE_STATUS_SLOT,
     PERFORMANCE_RESOURCE_CONTENT_TYPE_SLOT,
     PERFORMANCE_RESOURCE_INITIATOR_URL_SLOT,
+    PERFORMANCE_RESOURCE_DELIVERY_TYPE_SLOT,
 ];
 
 pub fn create_performance_entry<'s>(
