@@ -2,13 +2,13 @@ These are the complete browser and JavaScript CDP schemas from
 [ChromeDevTools/devtools-protocol, revision 7245ec551bc9d450170193456ab3965bb7e716cb](https://github.com/ChromeDevTools/devtools-protocol/tree/7245ec551bc9d450170193456ab3965bb7e716cb/json)
 (Chromium revision 1724436, the last protocol roll before the Chrome 158 branch).
 
-The JS schema matches `vendor/v8-158.1.0/v8/include/js_protocol.pdl`
-(V8 15.8.62.23), converted with upstream `pdl.py` and
-`map_binary_to_string=True`. The vendored `js_protocol-1.3.json` is the older
-stable snapshot and does not describe all current Runtime commands and types.
+The JS schema matches [V8 15.8.62.23's `js_protocol.pdl`](https://github.com/lexmount/moli_v8/blob/moli-158.1.0/gen/include/js_protocol.pdl),
+converted with upstream `pdl.py` and `map_binary_to_string=True`.
+V8's `js_protocol-1.3.json` is the older stable snapshot and does not describe
+all current Runtime commands and types.
 
 Keep these files unchanged from upstream. When upgrading V8, update both from a
-matching pinned protocol revision and recheck the JS schema against the vendored
+matching pinned protocol revision and recheck the JS schema against the fork's
 PDL. The build merges `protocol_extensions.json`, selects commands and events
 using `moli-protocol-cdp-defs`, and validates definitions, type references, and
 domain dependencies. The dispatcher uses the same action enum types as this
