@@ -889,6 +889,7 @@ fn register_aborts_pending_unregistration_and_starts_update() {
         1,
         second_queue.sender(),
     );
+    service.drain_registration_writes_for_test();
 
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.registration_count, 1);
@@ -959,6 +960,7 @@ fn same_options_register_aborts_pending_unregistration_fast_path() {
         1,
         completion_queue.sender(),
     );
+    service.drain_registration_writes_for_test();
     let completion = pop_register_completion(&mut completion_queue);
     assert_eq!(completion.request_id, request_id_for_test(33));
     let snapshot = completion
@@ -1166,6 +1168,7 @@ fn resource_store_failure_aborts_identical_update_check_register_job() {
             false,
         )),
     );
+    service.drain_registration_writes_for_test();
 
     let completion = pop_register_completion(&mut completion_queue);
     assert_eq!(completion.request_id, request_id_for_test(77));
@@ -3092,4 +3095,76 @@ fn preload_belongs_to_one_registration_even_with_the_same_scope_and_replacement(
         service.navigation_preload_state_for_registration(replacement),
         Some(ServiceWorkerNavigationPreloadState::default())
     );
+}
+
+#[test]
+fn paused_registration_writes_leave_scopes_responsive_and_publish_in_order() {
+    let service = new_service_worker_runtime_service();
+    let scope = url("https://example.test/a/");
+    let id = ServiceWorkerRegistrationId(1);
+    let version = ServiceWorkerVersionId(1);
+    let other = ServiceWorkerRegistrationId(2);
+    insert_registered_version(
+        &service,
+        id,
+        version,
+        url("https://example.test/a/sw.js"),
+        scope.clone(),
+        [url("https://example.test/a/page")],
+    );
+    insert_registered_version(
+        &service,
+        other,
+        ServiceWorkerVersionId(2),
+        url("https://example.test/b/sw.js"),
+        url("https://example.test/b/"),
+        [],
+    );
+    make_version_persistable(&service, version);
+    assert!(
+        service
+            .store_registration_resources_for_test(id, version)
+            .unwrap()
+    );
+    let key = ServiceWorkerRegistrationKey::for_scope_url(&scope);
+    let store = &service.inner.resource_store;
+    let resume = store.pause_writes_for_test();
+    let (send, receive) = std::sync::mpsc::channel();
+    for change in [
+        NavigationPreloadChange::Enabled(true),
+        NavigationPreloadChange::Header("custom".to_owned()),
+    ] {
+        let reply = send.clone();
+        service.change_navigation_preload(id, change, move |result| reply.send(result).unwrap());
+    }
+    let mut replies = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
+    assert_eq!(
+        service.start_unregistration(&scope, request_id_for_test(84), 1, replies.sender()),
+        ServiceWorkerUnregisterStart::Queued
+    );
+    // These are owner-side operations. None may require the open SQL gate.
+    assert!(receive.try_recv().is_err());
+    assert_eq!(
+        service.navigation_preload_state_for_registration(id),
+        Some(Default::default())
+    );
+    assert_eq!(
+        service.navigation_preload_state_for_registration(other),
+        Some(Default::default())
+    );
+    assert!(service.registration_snapshot_by_id(other).is_some());
+    resume.send(()).unwrap();
+    service.wait_for_scope_write(&key);
+    assert_eq!(receive.try_recv().unwrap(), Ok(()));
+    assert_eq!(receive.try_recv().unwrap(), Ok(()));
+    assert!(pop_unregister_completion(&mut replies).result.unwrap());
+    assert!(
+        service
+            .navigation_preload_state_for_registration(id)
+            .is_none()
+    );
+    let state = service.inner.state.lock();
+    let preload = &state.registrations[&id].navigation_preload_state;
+    assert!(preload.enabled);
+    assert_eq!(preload.header_value, "custom");
 }

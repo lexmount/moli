@@ -80,6 +80,11 @@ impl ServiceWorkerRuntimeService {
     }
 
     #[cfg(test)]
+    pub(super) fn take_completion_for_test(&self) -> impl FnOnce(&Self) + Send + 'static {
+        self.service_lane().state.lock().events.pop_front().unwrap()
+    }
+
+    #[cfg(test)]
     pub(crate) fn keep_service_lane_ready_for_test(&self) -> tokio::sync::oneshot::Sender<()> {
         use tokio::sync::oneshot::{self, error::TryRecvError};
 

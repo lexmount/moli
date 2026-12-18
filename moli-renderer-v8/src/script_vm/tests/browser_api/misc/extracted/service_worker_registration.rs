@@ -489,8 +489,9 @@ async fn navigator_service_worker_register_changed_main_script_fires_updatefound
         .await
         .expect("service worker changed update server should finish");
 }
-async fn activate_service_worker_with_window_tasks_paused(
+async fn wait_with_window_tasks_paused(
     browser_context_runtime: &crate::runtime::RendererBrowserContextRuntime,
+    ready: impl Fn(&crate::service_worker_runtime::ServiceWorkerRuntimeService) -> bool,
 ) {
     let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
     browser_context_runtime.add_service_worker_owner_wake_sender(wake_tx);
@@ -498,14 +499,14 @@ async fn activate_service_worker_with_window_tasks_paused(
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             browser_context_runtime.drain_service_worker_service_lane();
-            if runtime.diagnostics_snapshot().activated_version_count == 1 {
+            if ready(&runtime) {
                 break;
             }
             wake_rx.recv().await.expect("service lane wake source");
         }
     })
     .await
-    .expect("worker should activate while the Window task source is paused");
+    .expect("worker transition should finish while Window tasks are paused");
 }
 
 #[tokio::test]
@@ -590,7 +591,10 @@ async fn assert_service_worker_retained_window_controller(observe_installing: bo
         .await;
     }
     vm.eval("installing.postMessage('finish')").unwrap();
-    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    wait_with_window_tasks_paused(&runtime, |service| {
+        service.diagnostics_snapshot().activated_version_count == 1
+    })
+    .await;
 
     vm.eval("frame.src = '/app/frame.html'").unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
@@ -1016,7 +1020,10 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
     )
     .expect("start register job");
 
-    activate_service_worker_with_window_tasks_paused(&browser_context_runtime).await;
+    wait_with_window_tasks_paused(&browser_context_runtime, |service| {
+        service.diagnostics_snapshot().activated_version_count == 1
+    })
+    .await;
     vm.eval(r#"
         globalThis.earlyController = sw.controller;
         sw.getRegistration().then(r => {
@@ -1098,7 +1105,10 @@ async fn service_worker_document_open_restores_registration_phase_after_owner_re
         "#,
     )
     .unwrap();
-    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    wait_with_window_tasks_paused(&runtime, |service| {
+        service.diagnostics_snapshot().activated_version_count == 1
+    })
+    .await;
     assert!(
         vm.run_one_service_worker_internal_task_executor_turn(&loader)
             .await
@@ -1132,7 +1142,10 @@ async fn service_worker_pending_lookups_survive_document_open_and_observe_clear(
             &loader,
         );
     registrar.eval("navigator.serviceWorker.register('worker.js').then(r => { globalThis.registrationToClear = r; }); 'queued'").unwrap();
-    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    wait_with_window_tasks_paused(&runtime, |service| {
+        service.diagnostics_snapshot().activated_version_count == 1
+    })
+    .await;
     while registrar
         .run_one_service_worker_internal_task_executor_turn(&loader)
         .await
@@ -1180,6 +1193,10 @@ async fn service_worker_pending_lookups_survive_document_open_and_observe_clear(
     registrar
         .eval("registrationToClear.unregister(); 'queued'")
         .unwrap();
+    wait_with_window_tasks_paused(&runtime, |service| {
+        service.diagnostics_snapshot().registration_count == 0
+    })
+    .await;
     while registrar
         .run_one_service_worker_internal_task_executor_turn(&loader)
         .await
@@ -1285,7 +1302,10 @@ async fn service_worker_late_register_cannot_subscribe_a_retired_document() {
         "true|true"
     );
     release_tx.send(()).unwrap();
-    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    wait_with_window_tasks_paused(&runtime, |service| {
+        service.diagnostics_snapshot().activated_version_count == 1
+    })
+    .await;
 
     vm.eval(
         r#"
@@ -1459,7 +1479,10 @@ async fn service_worker_registration_lifecycle_reaches_each_world() {
     );
     vm.eval("navigator.serviceWorker.register('one.js'); 'queued'")
         .unwrap();
-    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    wait_with_window_tasks_paused(&runtime, |service| {
+        service.diagnostics_snapshot().activated_version_count == 1
+    })
+    .await;
     while vm
         .run_one_service_worker_internal_task_executor_turn(&loader)
         .await
@@ -1723,7 +1746,10 @@ async fn service_worker_pending_ready_observes_clear_queued_before_its_wrapper_e
         )
         .unwrap();
 
-    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    wait_with_window_tasks_paused(&runtime, |service| {
+        service.diagnostics_snapshot().activated_version_count == 1
+    })
+    .await;
     while registrar
         .run_one_service_worker_internal_task_executor_turn(&loader)
         .await
@@ -1736,6 +1762,10 @@ async fn service_worker_pending_ready_observes_clear_queued_before_its_wrapper_e
         "#,
         )
         .unwrap();
+    wait_with_window_tasks_paused(&runtime, |service| {
+        service.diagnostics_snapshot().registration_count == 0
+    })
+    .await;
     while registrar
         .run_one_service_worker_internal_task_executor_turn(&loader)
         .await
@@ -1805,7 +1835,10 @@ async fn service_worker_cache_mode_publication_hides_identical_script_comparison
     registrar
         .eval("navigator.serviceWorker.register('worker.js'); 'started'")
         .unwrap();
-    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    wait_with_window_tasks_paused(&runtime, |service| {
+        service.diagnostics_snapshot().activated_version_count == 1
+    })
+    .await;
     while registrar
         .run_one_service_worker_internal_task_executor_turn(&loader)
         .await

@@ -77,8 +77,8 @@ pub(crate) use owner_wake::{
 };
 pub(crate) use path_restriction::verify_service_worker_registration_urls;
 pub(crate) use registration::{
-    ServiceWorkerNavigationPreloadState, ServiceWorkerNavigationPreloadStateError,
-    ServiceWorkerUpdateViaCache,
+    NavigationPreloadChange, ServiceWorkerNavigationPreloadState,
+    ServiceWorkerNavigationPreloadStateError, ServiceWorkerUpdateViaCache,
 };
 pub(crate) use resource_store::InstalledScript;
 pub use resource_store::ServiceWorkerResourceStore;
