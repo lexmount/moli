@@ -2000,7 +2000,6 @@ html/dom/partial-updates/tentative/template-for-shadow-root.html
 html/dom/partial-updates/tentative/template-for-shadow.html
 html/dom/partial-updates/tentative/template-for-style-in-head.html
 html/dom/partial-updates/tentative/template-for-style.html
-html/dom/reflection-tabular.html
 html/editing/dnd/target-origin/202.html
 html/editing/dnd/the-dropzone-attribute/dropzone_attribute.html
 html/editing/the-hidden-attribute/beforematch-element-fragment-navigation.html

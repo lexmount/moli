@@ -7397,6 +7397,7 @@ html/dom/reflection-metadata.html
 html/dom/reflection-misc.html
 html/dom/reflection-obsolete.html
 html/dom/reflection-sections.html
+html/dom/reflection-tabular.html
 html/dom/reflection-text.html
 html/editing/activation/click.html
 html/editing/dnd/crashtests/DataTransfer-getData-RefCell-already-borrowed.html
