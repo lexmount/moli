@@ -5827,6 +5827,7 @@ dependencies = [
  "idna",
  "indexmap",
  "kurbo",
+ "libc",
  "lopdf",
  "markup5ever",
  "moli-action-window",
