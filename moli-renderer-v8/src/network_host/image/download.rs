@@ -20,12 +20,20 @@ impl BlobSource for ImageBytes {
 }
 
 impl crate::native_bridge::ImageResponseDescriptor {
+    pub(crate) fn download_headers(headers: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-disposition"))
+            .cloned()
+            .collect()
+    }
+
     /// Capture the representation delivered by the image loader, including a
     /// service worker's response. Only successfully decoded elements expose it.
     pub(crate) fn with_download(
         mut self,
         url: &url::Url,
-        headers: &[(String, Vec<u8>)],
+        download_headers: Vec<(String, Vec<u8>)>,
         encoded: &ParkableImage,
     ) -> Self {
         if !matches!(url.scheme(), "http" | "https") {
@@ -37,11 +45,7 @@ impl crate::native_bridge::ImageResponseDescriptor {
             // This is a local blob download. A valid image can have arrived
             // with an HTTP error status, which still fails ordinary downloads.
             status: 200,
-            headers: headers
-                .iter()
-                .filter(|(name, _)| name.eq_ignore_ascii_case("content-disposition"))
-                .cloned()
-                .collect(),
+            headers: download_headers,
             body: RendererDownloadBody::Blob(body),
         }));
         self

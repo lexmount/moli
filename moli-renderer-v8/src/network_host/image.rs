@@ -451,7 +451,11 @@ pub(crate) fn image_response_descriptor_from_parkable(
     let descriptor = image_response_descriptor_from_bytes(&response.headers, &snapshot)?
         .with_response_url(&response.final_url);
     #[cfg(feature = "molio")]
-    let descriptor = descriptor.with_download(&response.final_url, &response.headers, encoded);
+    let descriptor = descriptor.with_download(
+        &response.final_url,
+        crate::native_bridge::ImageResponseDescriptor::download_headers(&response.headers),
+        encoded,
+    );
     Some(descriptor)
 }
 

@@ -52,6 +52,8 @@ tracing = "0.1.41"
 url = "2.5.7"
 
 [dev-dependencies]
+axum = "0.8.6"
+moli-image = { path = "../moli-image" }
 moli-storage-service = { path = "../moli-storage-service", features = ["test-support"] }
 moli-web-storage = { path = "../moli-web-storage", features = ["test-support"] }
 moli-indexeddb = { path = "../moli-indexeddb" }

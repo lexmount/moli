@@ -1552,6 +1552,179 @@ async fn viewport_cancel_uses_the_press_window_and_respects_mouse_suppression() 
     Ok(())
 }
 
+fn bitmap_document_browser() -> Result<Browser> {
+    Browser::new(
+        BrowserConfig::default()
+            .with_layout_policy(LayoutPolicy::Realtime)
+            .with_image_fetch_enabled(true),
+    )
+}
+
+async fn bitmap_document_url(policy: &'static str) -> Result<String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/photo.png", listener.local_addr()?);
+    let png = moli_image::encode_png_rgba8(160, 80, &[255, 0, 0, 255].repeat(160 * 80))?.bytes;
+    let app = axum::Router::new().route(
+        "/photo.png",
+        axum::routing::get(async move || {
+            (
+                [
+                    ("content-type", "image/png"),
+                    ("content-security-policy", policy),
+                ],
+                png,
+            )
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Ok(url)
+}
+
+#[tokio::test]
+async fn viewport_bitmap_document_fits_under_a_restrictive_style_policy() -> Result<()> {
+    let browser = bitmap_document_browser()?;
+    let url = bitmap_document_url("style-src 'none'").await?;
+    let mut page = browser.fetch(&url).await?;
+    let surface = ViewportSurface {
+        inner_width: 80,
+        inner_height: 80,
+        ..ViewportSurface::default()
+    };
+    let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+    frame(&mut frames, |frame| frame.snapshot.is_some()).await?;
+    let layout = page
+        .evaluate_runtime_expression_async(
+            r#"
+            const image = document.images[0];
+            const rect = image.getBoundingClientRect();
+            [image.naturalWidth, rect.x, rect.y, rect.width, rect.height,
+             getComputedStyle(document.body).backgroundColor].join('|')
+            "#,
+        )
+        .await?;
+    assert_eq!(layout["value"], "160|0|20|80|40|rgb(34, 34, 34)");
+    let margin = page
+        .evaluate_runtime_expression_async(
+            r#"
+            document.body.setAttribute('style', 'margin: 17px');
+            getComputedStyle(document.body).marginLeft
+            "#,
+        )
+        .await?;
+    assert_eq!(
+        margin["value"], "0px",
+        "the response CSP still blocks author style"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_bitmap_document_pixels_are_readable_from_its_origin() -> Result<()> {
+    let browser = bitmap_document_browser()?;
+    let url = bitmap_document_url("style-src 'none'").await?;
+    let mut page = browser.fetch(&url).await?;
+    let pixels = page
+        .evaluate_runtime_expression_with_await_async(
+            r#"
+            (async () => {
+                const image = document.images[0];
+                await image.decode();
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 1;
+                const ctx = canvas.getContext('2d');
+                function sample(source) {
+                    ctx.clearRect(0, 0, 1, 1);
+                    ctx.drawImage(source, 0, 0);
+                    return Array.from(ctx.getImageData(0, 0, 1, 1).data).join(',');
+                }
+                return sample(image) + '|' + sample(await createImageBitmap(image));
+            })()
+            "#,
+            true,
+        )
+        .await?;
+    assert_eq!(pixels["value"], "255,0,0,255|255,0,0,255", "{pixels}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_bitmap_document_sandbox_does_not_grant_pixel_access() -> Result<()> {
+    let browser = bitmap_document_browser()?;
+    let url = bitmap_document_url("sandbox allow-scripts").await?;
+    let mut page = browser.fetch(&url).await?;
+    let result = page
+        .evaluate_runtime_expression_with_await_async(
+            r#"
+            (async () => {
+                const image = document.images[0];
+                await image.decode();
+                const result = await createImageBitmap(image).then(() => 'readable', e => e.name);
+                return self.origin + '|' + result;
+            })()
+            "#,
+            true,
+        )
+        .await?;
+    assert_eq!(result["value"], "null|InvalidStateError", "{result}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewport_bitmap_documents_keep_the_url_and_ignore_response_markup() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser.fetch(&html_url("<title>First</title>")).await?;
+    let mut frames = page
+        .subscribe_viewport_frames(ViewportSurface::default(), 1)
+        .await?;
+    let mut document = frame(&mut frames, |frame| frame.snapshot.is_some())
+        .await?
+        .document;
+
+    for (url, expected) in [
+        (
+            "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+            "image/gif|1|true|1|1|0",
+        ),
+        (
+            "data:image/png,%3Cscript%3Edocument.title%3D%27markup%27%3C/script%3E",
+            "image/png|1|true|0|0|0",
+        ),
+    ] {
+        let pending = page.start_viewport_navigation(Some(url.to_owned()))?;
+        assert!(page.finish_viewport_navigation(pending.wait().await?)?);
+        document = frame(&mut frames, |frame| {
+            frame.document != document && frame.snapshot.is_some()
+        })
+        .await?
+        .document;
+        let result = page.evaluate_runtime_expression_async(r#"[
+            document.contentType, document.images.length, document.images[0].src === location.href,
+            document.images[0].naturalWidth, document.images[0].naturalHeight, document.scripts.length
+        ].join("|")"#).await?;
+        assert_eq!(result["value"], expected);
+        let body = page
+            .evaluate_runtime_expression_async("document.body.textContent")
+            .await?;
+        assert_eq!(body["value"], "", "image bytes must never become body text");
+    }
+
+    let svg = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E";
+    let pending = page.start_viewport_navigation(Some(svg.to_owned()))?;
+    assert!(page.finish_viewport_navigation(pending.wait().await?)?);
+    frame(&mut frames, |frame| {
+        frame.document != document && frame.snapshot.is_some()
+    })
+    .await?;
+    let root = page
+        .evaluate_runtime_expression_async(
+            "document.contentType + '|' + document.documentElement.localName",
+        )
+        .await?;
+    assert_eq!(root["value"], "image/svg+xml|svg");
+    Ok(())
+}
+
 #[tokio::test]
 async fn viewport_frames_follow_realtime_animation_and_document_replacement() -> Result<()> {
     let browser =

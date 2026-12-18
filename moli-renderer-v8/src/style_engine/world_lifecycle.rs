@@ -155,6 +155,7 @@ pub(super) fn ensure_retained_style_system(
 
     let retained = build_retained_style_system(
         host,
+        retained_document,
         key.clone(),
         inputs,
         &shared_lock,

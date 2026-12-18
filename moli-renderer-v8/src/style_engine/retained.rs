@@ -21,7 +21,7 @@ use super::{
         moli_ua_stylesheet_base_url, new_style_device_with_viewport, new_stylist_with_viewport,
     },
     stylesheet_resources::StylesheetResourceManifest,
-    ua::HTML_STYLESHEET as MOLI_UA_STYLESHEET,
+    ua,
     world_key::StyleWorldKey,
     world_update::IncrementalStyleWorldUpdate,
 };
@@ -79,6 +79,7 @@ impl RetainedStyleInvalidations {
 
 pub(super) fn build_retained_style_system(
     host: &DomHost,
+    document: DomHandle,
     key: StyleWorldKey,
     inputs: &FullStyleWorldSnapshot,
     shared_lock: &SharedRwLock,
@@ -92,14 +93,16 @@ pub(super) fn build_retained_style_system(
         AuthorStylesEnabled::Yes
     });
     register_script_custom_properties(&mut stylist, inputs);
-    append_stylesheet_to_stylist(
-        &mut stylist,
-        shared_lock,
-        MOLI_UA_STYLESHEET,
-        moli_ua_stylesheet_base_url(),
-        Origin::UserAgent,
-        key.quirks_mode,
-    );
+    for css in ua::stylesheets(host.document_content_type_for_handle(document)) {
+        append_stylesheet_to_stylist(
+            &mut stylist,
+            shared_lock,
+            css,
+            moli_ua_stylesheet_base_url(),
+            Origin::UserAgent,
+            key.quirks_mode,
+        );
+    }
     let document_stylesheets = install_active_stylesheets(
         host,
         shared_lock,
