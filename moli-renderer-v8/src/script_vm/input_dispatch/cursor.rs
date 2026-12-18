@@ -89,7 +89,7 @@ impl ScriptVm {
 fn auto_cursor_uses_text(
     hit: InputSurfaceHit,
     style_owner: DomHandle,
-    mut select: UserSelect,
+    select: UserSelect,
     styles: &mut StyleObservation<'_>,
 ) -> bool {
     let host = styles.runtime();
@@ -105,22 +105,12 @@ fn auto_cursor_uses_text(
         {
             return false;
         }
-        let mut parent = if source.pseudo.is_some() {
+        let parent = if source.pseudo.is_some() {
             Some(style_owner)
         } else {
             dom.flat_tree_parent(style_owner)
         };
-        while select == UserSelect::Auto {
-            let Some(element) = parent.filter(|&node| dom.element(node).is_some()) else {
-                break;
-            };
-            let Some(style) = styles.read(element).computed_values() else {
-                break;
-            };
-            select = style.get_ui().user_select;
-            parent = dom.flat_tree_parent(element);
-        }
-        select != UserSelect::None
+        styles.allows_text_selection(parent, select)
     });
     selectable_text
         || hit.target.is_some_and(|target| {

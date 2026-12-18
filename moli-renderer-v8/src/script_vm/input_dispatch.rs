@@ -12,8 +12,8 @@ mod ace_page_tasks;
 mod boundary;
 #[cfg(feature = "molio")]
 mod cursor;
+mod document_selection;
 mod drag_source;
-mod editing_host_selection;
 mod stationary;
 mod text_boundaries;
 mod text_control_selection;
@@ -21,8 +21,9 @@ mod touch_tap;
 mod wheel;
 use crate::native_bridge::element::InputSurfaceHit;
 use boundary::update_mouse_boundary;
+use document_selection::DocumentMouseSelection;
+pub(super) use document_selection::PendingSelectionCollapse;
 use drag_source::dispatch_drag_source_event;
-pub(super) use editing_host_selection::PendingSelectionCollapse;
 use text_control_selection::TextControlMouseSelection;
 use touch_tap::dispatch_touch_tap_activation;
 
@@ -133,6 +134,7 @@ impl InputPosition {
 pub(super) enum PrimaryMouseGesture {
     DragCandidate(PendingDragGesture),
     ControlSelection(TextControlMouseSelection),
+    DocumentSelection(DocumentMouseSelection),
 }
 
 #[derive(Clone, Copy)]
@@ -531,6 +533,23 @@ fn drop_drag_target<'s>(
     }
 }
 
+fn draggable_element(runtime: &PageScriptHost, start: DomHandle) -> Option<DomHandle> {
+    let host = runtime.dom_host();
+    let mut current = Some(start);
+    while let Some(handle) = current {
+        if host
+            .element(handle)
+            .is_some_and(|element| element.is_draggable())
+        {
+            return Some(handle);
+        }
+        current = host
+            .parent_node(handle)
+            .or_else(|| host.shadow_root_host(handle));
+    }
+    None
+}
+
 fn native_drag_source(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut crate::native_bridge::PageScriptHost,
@@ -541,31 +560,8 @@ fn native_drag_source(
     if !host.is_connected(gesture.handle) {
         return None;
     }
-    let mut candidate = None;
-    let mut current = Some(gesture.handle);
-    while let Some(handle) = current {
-        if let Some(element) = host.node(handle).and_then(Node::as_element) {
-            let is_image = element.is_html_element("img");
-            let is_link = element.is_html_element("a") && element.has_attribute("href");
-            if element.is_draggable() {
-                candidate = Some((
-                    handle,
-                    if is_image {
-                        Some("src")
-                    } else if is_link {
-                        Some("href")
-                    } else {
-                        None
-                    },
-                ));
-                break;
-            }
-        }
-        current = host
-            .parent_node(handle)
-            .or_else(|| host.shadow_root_host(handle));
-    }
-    if candidate.is_none_or(|(_, attribute)| attribute != Some("src"))
+    let candidate = draggable_element(runtime, gesture.handle);
+    if candidate.is_none_or(|handle| !host.is_html_element_named(handle, "img"))
         && let Some(data) = super::native_drag_data::selection_drag_data_at_point(
             scope,
             runtime_ptr,
@@ -576,7 +572,7 @@ fn native_drag_source(
     {
         return Some((gesture.handle, data));
     }
-    let (source, _) = candidate?;
+    let source = candidate?;
     Some((
         source,
         super::native_drag_data::element_drag_data(runtime, source),
@@ -1647,7 +1643,7 @@ impl ScriptVm {
             }
             return Ok(input_dispatch_outcome(false));
         };
-        use PrimaryMouseGesture::{ControlSelection, DragCandidate};
+        use PrimaryMouseGesture::{ControlSelection, DocumentSelection, DragCandidate};
         let mut gesture = self.primary_mouse_gesture.take();
         let mut drag_start = None;
         if event_name == "mousemove"
@@ -1981,14 +1977,14 @@ impl ScriptVm {
                         // actual hit target rather than a pointer-capture
                         // target retained from an earlier event.
                         let hit = routed_target.unwrap_or(initial_target);
-                        let place_dom_caret = button == 0
+                        let select_document_text = button == 0
                             && click_count <= 1
                             && modifiers == 0
                             && mouse_dispatch_handle == hit
                             && runtime().layout_policy().is_realtime();
                         // Sample after mousedown handlers, immediately before focus callbacks.
                         let selection_before_focus =
-                            if place_dom_caret {
+                            if select_document_text {
                                 runtime().dom_host().owner_document_handle(hit).and_then(
                                     |document| runtime().document_selection_snapshot(document),
                                 )
@@ -2010,18 +2006,19 @@ impl ScriptVm {
                                 untouched_range,
                             )? {
                                 gesture = Some(ControlSelection(selection));
-                            } else if place_dom_caret
+                            } else if select_document_text
                                 && let Some(DragCandidate(press)) = &mut gesture
+                                && let Some(selection) = document_selection::begin(
+                                    scope,
+                                    runtime_ptr,
+                                    hit,
+                                    surface_hit,
+                                    client_point,
+                                    selection_before_focus,
+                                    press,
+                                )?
                             {
-                                press.deferred_caret =
-                                    editing_host_selection::place_mouse_caret_in_editing_host(
-                                        scope,
-                                        runtime_ptr,
-                                        hit,
-                                        surface_hit.hover_source(),
-                                        client_point,
-                                        selection_before_focus,
-                                    )?;
+                                gesture = Some(DocumentSelection(selection));
                             }
                         }
                     } else if event_name == "mouseup" && button == 0 {
@@ -2041,12 +2038,19 @@ impl ScriptVm {
                             }
                             _ => {}
                         }
-                    } else if event_name == "mousemove"
-                        && buttons & 1 != 0
-                        && let Some(ControlSelection(selection)) = &mut gesture
-                        && !selection.extend(scope, runtime_ptr, position)?
-                    {
-                        gesture = None;
+                    } else if event_name == "mousemove" && buttons & 1 != 0 {
+                        let active = match &mut gesture {
+                            Some(ControlSelection(selection)) => {
+                                selection.extend(scope, runtime_ptr, position)?
+                            }
+                            Some(DocumentSelection(selection)) => {
+                                selection.extend(scope, runtime_ptr, position)?
+                            }
+                            _ => true,
+                        };
+                        if !active {
+                            gesture = None;
+                        }
                     }
                 }
             }

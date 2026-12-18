@@ -250,7 +250,7 @@ pub(crate) use navigation_traversal_coordinator::abort_history_traversal_admissi
 pub(crate) use navigation_traversal_execution::apply_authorized_history_traversal_task;
 pub(crate) use selection_callbacks::{delete_editing_host_selection, select_all_children};
 #[cfg(feature = "devtools")]
-pub(crate) use selection_surface::set_editing_host_caret;
+pub(crate) use selection_surface::set_document_selection;
 pub(crate) use selection_surface::window_selection_is_collapsed;
 pub(crate) use selection_surface::{
     bind_isolated_window_selection_owner, focus_editing_host_selection, selection_value_for_window,
