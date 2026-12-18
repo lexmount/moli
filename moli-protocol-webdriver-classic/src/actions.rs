@@ -372,7 +372,7 @@ pub fn element_send_keys_prepare_target_command(
             // Read-only date and time inputs still receive keys. Assigning the
             // value directly would discard the key events and replace the date.
             const isDateOrTime = ['date', 'datetime-local', 'month', 'time', 'week'].includes(type);
-            const isWholeValueInput = ['color', 'number', 'range'].includes(type) ||
+            const isWholeValueInput = ['color', 'range'].includes(type) ||
                 (isDateOrTime && !this.readOnly);
             if (isWholeValueInput) {
                 this.value = arguments[0];

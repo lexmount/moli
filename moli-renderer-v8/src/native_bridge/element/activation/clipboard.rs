@@ -86,7 +86,7 @@ fn selected_control_text(runtime: &PageScriptHost, handle: DomHandle) -> Option<
         return None;
     }
     let element = runtime.dom_host().node(handle)?.as_element()?;
-    let units = utf16_units(&text_control_value(runtime, handle));
+    let units = utf16_units(&runtime.dom_host().text_control_editing_text(handle));
     let start = (element.selection_start() as usize).min(units.len());
     let end = (element.selection_end() as usize).min(units.len());
     (start < end).then(|| String::from_utf16_lossy(&units[start..end]))

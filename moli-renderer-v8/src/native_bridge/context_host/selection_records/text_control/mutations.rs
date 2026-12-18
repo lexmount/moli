@@ -1,4 +1,4 @@
-use super::{PageScriptHost, TextControlSelection, text_control_value_dom_string};
+use super::{PageScriptHost, TextControlSelection};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::DomMutationEffects;
 
@@ -55,7 +55,7 @@ impl PageScriptHost {
             }
         }
         for &(control, _) in &changed {
-            let value = text_control_value_dom_string(self, control);
+            let value = self.dom_host().text_control_editing_value(control);
             let document = self.dom_host().owner_document_handle(control);
             if let Some(selected) = document
                 .and_then(|document| {

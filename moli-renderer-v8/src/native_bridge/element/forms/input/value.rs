@@ -183,7 +183,7 @@ fn set_input_value_and_selection(
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .map(Element::input_value_dom_string)
+        .map(Element::input_editor_value_dom_string)
         .unwrap_or_default();
     let runtime = unsafe { &mut *runtime_ptr };
     let _ = runtime.set_input_value(handle, next_value);

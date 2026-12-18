@@ -1834,7 +1834,7 @@ wait_until = "load"
 timeout_ms = 5000
 suite = "smoke"
 tags = ["forms", "html", "validation", "input", "number", "actions"]
-notes = "Manual compat port for number input badInput provenance: script-set invalid number strings sanitize to empty without badInput, while manifest-driven insert-text of invalid number text sets validity.badInput and makes the control/form invalid until a valid user edit replaces it."
+notes = "Manual compat port for number input badInput provenance: script-set invalid number strings sanitize to empty without badInput, while inserting an incomplete exponent accepted by the number editor sets validity.badInput and makes the control/form invalid until a valid user edit replaces it."
 
 [[test.actions]]
 type = "evaluate"
@@ -1851,7 +1851,7 @@ __lmBadInputNumber.focus();
 
 [[test.actions]]
 type = "insert-text"
-text = "abc"
+text = "1.e"
 
 [[test.actions]]
 type = "evaluate"

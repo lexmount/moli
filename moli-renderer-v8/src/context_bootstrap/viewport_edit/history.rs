@@ -3,7 +3,6 @@
 use super::{PageScriptHost, Range, active_target, editor::Editor};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::DomStringValue;
-use crate::native_bridge::element::text_control_value_dom_string;
 
 pub(super) struct PendingControlEdit {
     before: DomStringValue,
@@ -21,7 +20,7 @@ impl PendingControlEdit {
             return None;
         }
         Some(Self {
-            before: text_control_value_dom_string(host, editor.target),
+            before: host.dom_host().text_control_editing_value(editor.target),
             range,
             reversed: editor.reversed,
         })
