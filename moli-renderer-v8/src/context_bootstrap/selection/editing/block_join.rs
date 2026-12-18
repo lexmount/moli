@@ -396,7 +396,36 @@ pub(super) fn preserve_joined_white_space(
     let runtime = unsafe { &*runtime_ptr };
     let value = joined_white_space(runtime, right);
     let destination = joined_white_space(runtime, left);
-    if value.is_empty() || destination.is_empty() || value == destination {
+    if value.is_empty() || destination.is_empty() {
+        return Some(());
+    }
+
+    // Moving a styled child can invalidate its selector even when the two
+    // blocks agree. In that case preserve its own author rule, without
+    // copying a PRE's default white-space onto unstyled descendants.
+    for &node in children.iter() {
+        let runtime = unsafe { &*runtime_ptr };
+        let dom = runtime.dom_host();
+        if !dom.node(node).is_some_and(is_inline_formatting)
+            || dom.parent_node(node) != Some(right)
+            || !is_editable(runtime, node)
+            || raw_inline_style_property_value(runtime, node, "white-space").is_some()
+        {
+            continue;
+        }
+        let style = ComputedStyleRead::new(runtime, node);
+        let own = style.property("white-space");
+        if !own.is_empty()
+            && own != destination
+            && (value != destination
+                || style
+                    .computed_values()
+                    .is_some_and(|values| runtime.has_author_white_space(&values)))
+        {
+            write_editing_style(scope, runtime_ptr, node, "white-space", &own, false)?;
+        }
+    }
+    if value == destination {
         return Some(());
     }
 
@@ -412,31 +441,22 @@ pub(super) fn preserve_joined_white_space(
         let run = &remaining[..count];
         remaining = &remaining[count..];
         let dom = runtime.dom_host();
-        if dom.parent_node(node) != Some(right) || !is_editable(runtime, node) {
+        if !is_text(runtime, node)
+            || dom.parent_node(node) != Some(right)
+            || !is_editable(runtime, node)
+        {
             moved.extend_from_slice(run);
             continue;
         }
-        if is_text(runtime, node) {
-            let wrapper = create_block_style_wrapper(
-                unsafe { &mut *runtime_ptr },
-                document,
-                "white-space",
-                &value,
-                None,
-            );
-            wrap_inline_run(scope, runtime_ptr, right, wrapper, run)?;
-            moved.push(wrapper);
-        } else {
-            if dom.node(node).is_some_and(is_inline_formatting)
-                && raw_inline_style_property_value(runtime, node, "white-space").is_none()
-            {
-                let own = ComputedStyleRead::new(runtime, node).property("white-space");
-                if !own.is_empty() && own != destination {
-                    write_editing_style(scope, runtime_ptr, node, "white-space", &own, false)?;
-                }
-            }
-            moved.push(node);
-        }
+        let wrapper = create_block_style_wrapper(
+            unsafe { &mut *runtime_ptr },
+            document,
+            "white-space",
+            &value,
+            None,
+        );
+        wrap_inline_run(scope, runtime_ptr, right, wrapper, run)?;
+        moved.push(wrapper);
     }
     *children = moved;
     Some(())

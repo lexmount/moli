@@ -1998,7 +1998,11 @@ fn keyboard_deletion_preserves_inherited_white_space_when_joining_blocks() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(
             "https://join-white-space.test/",
-            r#"<!doctype html><style>.lines { white-space: pre-line } pre.styled { white-space: pre }</style><div contenteditable></div>"#,
+            r#"<!doctype html><style>
+            .lines { white-space: pre-line }
+            pre.styled { white-space: pre }
+            [contenteditable] > div:nth-child(2) > .scoped { white-space: pre-wrap }
+        </style><div contenteditable></div>"#,
         );
         vm.eval(r#"
             const host = document.querySelector("div");
@@ -2009,6 +2013,8 @@ fn keyboard_deletion_preserves_inherited_white_space_when_joining_blocks() {
               ['<div style="white-space:pre-wrap">a</div><div>b</div>', 'normal', 'SPAN'],
               ['<div>a</div><div style="white-space:nowrap"><b>b</b></div>', 'nowrap', 'B'],
               ['<div>a</div><div class="lines"><span style="white-space:pre-wrap">b</span></div>', 'pre-wrap', 'SPAN'],
+              ['<div>a</div><div><span class="scoped">b</span></div>', 'pre-wrap', 'SPAN'],
+              ['<div>a</div><pre><b>b</b></pre>', 'normal', 'B'],
               ['<div>a</div><pre>b</pre>', 'normal', 'DIV'],
               ['<div>a</div><pre class="styled">b</pre>', 'pre', 'SPAN'],
               ['<div class="lines">a</div><div class="lines">b</div>', 'pre-line', 'DIV'],
