@@ -164,6 +164,95 @@ impl OrderEdit {
         Self::snapshot(world, root).0
     }
 
+    /// If capture starts with visible overlays, their paint events already
+    /// belong to the initial stream. Give those groups the same lifetime as
+    /// later insertions. Require a closed run in both storage and paint order.
+    pub(crate) fn separate_contexts<N: Copy + Debug + Eq + Hash>(
+        &self,
+        world: &LayoutWorld<N>,
+        index: &mut OrderIndex,
+        events: &mut Vec<PaintOrderEvent>,
+        last_clip: Option<usize>,
+    ) -> Option<usize> {
+        use PaintOrderEvent::*;
+        if !self.closed || !index.insertions.is_empty() {
+            return None;
+        }
+        let root = index.contexts.get_mut(&world.root)?;
+        let mut end = root.end;
+        let mut base = index.sequence.len();
+        let mut limit = self.nodes.len();
+        let mut groups = Vec::new();
+        for &((z, _), start) in root.before.iter().rev() {
+            let PushStackingContext(id) = events[start] else {
+                break;
+            };
+            let first = world.boxes.index_of(id);
+            if z <= 0
+                || !world.boxes[id].style.is_absolute_positioned()
+                || events[end - 1] != PopStackingContext(id)
+                || first >= base
+                || last_clip.is_some_and(|clip| clip >= first)
+            {
+                break;
+            }
+            let Some(pos) = self.nodes[..limit].iter().rposition(|b| b.id == id) else {
+                break;
+            };
+            let count = base - first;
+            if pos == 0 || pos + count > limit || (!groups.is_empty() && pos + count != limit) {
+                break;
+            }
+            // In preorder a complete subtree consumes one pending child per
+            // node. Neither a sibling nor a static probe can fill a hole.
+            let mut pending = 1;
+            let members = &self.nodes[pos..pos + count];
+            if members.iter().any(|b| {
+                if pending == 0 || b.mixed || !(first..base).contains(&world.boxes.index_of(b.id)) {
+                    return true;
+                }
+                pending = pending - 1 + world.boxes[b.id].children.len();
+                false
+            }) || pending != 0
+            {
+                break;
+            }
+            groups.push((id, z, start..end, pos, count));
+            (base, end, limit) = (first, start, pos);
+        }
+        if groups.is_empty() {
+            return None;
+        }
+        let prev = world.boxes.index_of(self.nodes[limit - 1].id);
+        let predecessor = *index.sequence.get(..base)?.get(prev)?;
+        for (root, z, range, pos, count) in groups.into_iter().rev() {
+            for node in &self.nodes[pos..pos + count] {
+                index.flows.remove(&node.id);
+            }
+            index.insertions.push(Insertion {
+                root,
+                key: (z, predecessor),
+                count,
+                slot: end,
+                events: events[range].to_vec(),
+            });
+        }
+        // Only deferred outlines and root controls follow the positive
+        // contexts. Earlier anchors and all surviving hit ranks stay valid.
+        for [_, _, outline] in index.flows.values_mut() {
+            if *outline > root.end {
+                *outline -= root.end - end;
+            }
+        }
+        events.drain(end..root.end);
+        root.end = end;
+        root.before
+            .truncate(root.before.len() - index.insertions.len());
+        index.contexts.retain(|_, slots| slots.end <= end);
+        index.sequence.truncate(base);
+        Some(end)
+    }
+
     fn snapshot<N: Copy + Debug + Eq + Hash>(
         world: &LayoutWorld<N>,
         root: LayoutBoxId,

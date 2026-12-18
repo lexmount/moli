@@ -17,12 +17,22 @@ pub(crate) struct ScopedOutput {
 
 impl ScopedOutput {
     pub(crate) fn new<N: Copy + Debug + Eq + Hash>(
-        prior: Box<RetainedOutput>,
+        mut prior: Box<RetainedOutput>,
         world: &LayoutWorld<N>,
         root: LayoutBoxId,
     ) -> Self {
+        let order = crate::stacking::OrderEdit::new(world, root);
+        let meta = &mut prior.paint_metadata;
+        if let Some(index) = &mut meta.index
+            && let Some(slot) =
+                order.separate_contexts(world, &mut index.order, &mut meta.events, index.last_clip)
+        {
+            index
+                .hits
+                .truncate(index.hits.partition_point(|(e, _)| (*e as usize) < slot));
+        }
         Self {
-            order: crate::stacking::OrderEdit::new(world, root),
+            order,
             prior,
             prefix: world.len(),
             affected: Vec::new(),
