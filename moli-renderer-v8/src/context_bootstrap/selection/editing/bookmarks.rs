@@ -41,7 +41,7 @@ pub(super) fn split_bookmarked_element(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     point: Boundary,
-    bookmarks: &mut [SelectionBookmark; 2],
+    bookmarks: &mut [SelectionBookmark],
 ) -> Option<Boundary> {
     let dom = unsafe { &*runtime_ptr }.dom_host();
     let (before, after) = node_edges(dom, point.container)?;
