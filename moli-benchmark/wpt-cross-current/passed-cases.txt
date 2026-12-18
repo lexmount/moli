@@ -7594,6 +7594,8 @@ html/semantics/embedded-content/the-embed-element/embed-document-under-content-v
 html/semantics/embedded-content/the-embed-element/embed-document-under-content-visibility-gbcr.html
 html/semantics/embedded-content/the-embed-element/embed-document.html
 html/semantics/embedded-content/the-embed-element/embed-ignored-in-media-element.html
+html/semantics/embedded-content/the-embed-element/embed-in-object-fallback-2.html
+html/semantics/embedded-content/the-embed-element/embed-in-object-fallback.html
 html/semantics/embedded-content/the-embed-element/embed-javascript-url.html
 html/semantics/embedded-content/the-embed-element/embed-named-attribute-detached-context-crash.html
 html/semantics/embedded-content/the-embed-element/embed-represent-nothing-04.html
@@ -7795,10 +7797,12 @@ html/semantics/embedded-content/the-object-element/document-getters-return-null-
 html/semantics/embedded-content/the-object-element/historical.html
 html/semantics/embedded-content/the-object-element/object-constraint-validation.html
 html/semantics/embedded-content/the-object-element/object-construct-in-document-with-null-browsing-context-crash.html
+html/semantics/embedded-content/the-object-element/object-events.html
 html/semantics/embedded-content/the-object-element/object-handler.html
 html/semantics/embedded-content/the-object-element/object-ignored-in-media-element.html
 html/semantics/embedded-content/the-object-element/object-image-display-none-loading.html
 html/semantics/embedded-content/the-object-element/object-in-display-none-load-event.html
+html/semantics/embedded-content/the-object-element/object-in-object-fallback-2.html
 html/semantics/embedded-content/the-object-element/object-javascript-url.html
 html/semantics/embedded-content/the-object-element/object-remove-param-crash.html
 html/semantics/embedded-content/the-object-element/object-setcustomvalidity.html
