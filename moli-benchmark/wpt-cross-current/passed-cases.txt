@@ -8009,6 +8009,7 @@ html/semantics/forms/the-button-element/button-menu-historical.html
 html/semantics/forms/the-button-element/button-setcustomvalidity.html
 html/semantics/forms/the-button-element/button-submit-children.html
 html/semantics/forms/the-button-element/button-submit-remove-children-jssubmit.html
+html/semantics/forms/the-button-element/button-submit-remove-children.html
 html/semantics/forms/the-button-element/button-submit-remove-jssubmit.html
 html/semantics/forms/the-button-element/button-type-enumerated-ascii-case-insensitive.html
 html/semantics/forms/the-button-element/button-type.html
