@@ -60,9 +60,10 @@ pub(crate) struct NumericTree {
     inline_containing_fragments: HashMap<LayoutBoxId, HashSet<LayoutBoxId>>,
     split_inline_continuations: HashMap<LayoutBoxId, Vec<LayoutBoxId>>,
     table_roots: Vec<LayoutBoxId>,
+    grid_roots: Vec<LayoutBoxId>,
+    outside_list_markers: Vec<LayoutBoxId>,
+    control_contents: Vec<LayoutBoxId>,
     has_frames: bool,
-    pub(crate) overflow: Option<Box<crate::overflow::OverflowProjection>>,
-    pub(crate) overflow_dirty: std::collections::HashSet<LayoutBoxId>,
 }
 
 impl NumericTree {
@@ -92,7 +93,6 @@ pub(crate) enum DocumentLayoutMode {
 
 pub(crate) struct PreparedWorldLayout {
     pub(crate) reused_tree: bool,
-    outside_list_markers: Vec<LayoutBoxId>,
 }
 
 impl PreparedWorldLayout {
@@ -104,15 +104,17 @@ impl PreparedWorldLayout {
     ) where
         N: Copy + Debug + Eq + Hash,
     {
-        if changed_boxes.is_empty() {
+        let tree = world.numeric_tree.as_ref().expect("prepared numeric tree");
+        if changed_boxes.is_empty() && tree.grid_roots.is_empty() && self.reused_tree {
             return;
         }
+        // Native track details are solve-local, including for outside grids.
         let mut visited = vec![false; world.boxes.len()];
         let mut worklist = changed_boxes.to_vec();
+        worklist.extend_from_slice(&tree.grid_roots);
         if !self.reused_tree {
             // Rebuilt block probes have no cached static position, even
             // when the formatting container that places them was untouched.
-            let tree = world.numeric_tree.as_ref().expect("prepared numeric tree");
             worklist.extend(tree.positioned_static_placeholders());
         }
         while let Some(id) = worklist.pop() {
@@ -139,37 +141,21 @@ pub(crate) fn prepare_world_layout<N>(
 where
     N: Copy + Debug + Eq + Hash,
 {
-    prepare_world_layout_with_overflow(world, viewport, reuse_numeric_layout, None)
-}
-
-pub(crate) fn prepare_world_layout_with_overflow<N: Copy + Debug + Eq + Hash>(
-    world: &mut LayoutWorld<N>,
-    viewport: PaintViewport,
-    reuse_numeric_layout: bool,
-    overflow: Option<crate::overflow::InlineOverflow>,
-) -> Result<PreparedWorldLayout, LayoutError> {
     let separate_fixed_viewport =
         viewport.frame_size() != (viewport.css_width, viewport.css_height);
     let retained_tree = world.numeric_tree.take().filter(|tree| {
         tree.covers(world.boxes.len()) && tree.separate_fixed_viewport == separate_fixed_viewport
     });
     let reused_tree = retained_tree.is_some();
-    let preserve_final_layout = reuse_numeric_layout
-        && (overflow.is_some()
-            || retained_tree
-                .as_ref()
-                .is_some_and(|tree| tree.overflow.is_some()));
-
+    let preserve_final_layout = reuse_numeric_layout && world.layout_results.is_some();
     reset_numeric_caches(world, reuse_numeric_layout);
-    let mut outside_list_markers = Vec::new();
-    for (id, layout_box) in world.boxes.keyed_mut() {
-        reset_box_geometry(layout_box, reuse_numeric_layout, preserve_final_layout);
-        if layout_box.outside_list_marker {
-            outside_list_markers.push(id);
+    if !preserve_final_layout {
+        for layout_box in world.boxes.values_mut() {
+            reset_box_geometry(layout_box, reuse_numeric_layout);
         }
     }
 
-    let mut tree = if let Some(tree) = retained_tree {
+    let tree = if let Some(tree) = retained_tree {
         tree
     } else {
         world.table_structures.clear();
@@ -177,21 +163,8 @@ pub(crate) fn prepare_world_layout_with_overflow<N: Copy + Debug + Eq + Hash>(
     };
     update_viewport_layout_styles(world, viewport);
     prepare_tables(world, &tree.table_roots);
-    if let Some(overflow) = overflow {
-        overflow.attach(world, viewport, &mut tree);
-        if tree.overflow.is_none() {
-            // A changed overflow edge invalidates the candidate. Start with
-            // the same final geometry as a normal graph rebuild.
-            for item in world.boxes.values_mut() {
-                item.final_layout = Layout::with_order(0);
-            }
-        }
-    }
     world.numeric_tree = Some(tree);
-    Ok(PreparedWorldLayout {
-        reused_tree,
-        outside_list_markers,
-    })
+    Ok(PreparedWorldLayout { reused_tree })
 }
 
 fn reset_numeric_caches<N: Copy + Debug + Eq + Hash>(
@@ -215,17 +188,11 @@ fn reset_numeric_caches<N: Copy + Debug + Eq + Hash>(
     }
 }
 
-fn reset_box_geometry<N>(
-    layout_box: &mut crate::LayoutBox<N>,
-    preserve_unrounded: bool,
-    preserve_final: bool,
-) {
+fn reset_box_geometry<N>(layout_box: &mut crate::LayoutBox<N>, preserve_unrounded: bool) {
     if !preserve_unrounded {
         layout_box.unrounded_layout = Layout::with_order(0);
     }
-    if !preserve_final {
-        layout_box.final_layout = Layout::with_order(0);
-    }
+    layout_box.final_layout = Layout::with_order(0);
 }
 
 /// Discard the first solve's numeric results while keeping its prepared inputs,
@@ -233,7 +200,7 @@ fn reset_box_geometry<N>(
 pub(crate) fn reset_full_numeric_layout<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>) {
     reset_numeric_caches(world, false);
     for layout_box in world.boxes.values_mut() {
-        reset_box_geometry(layout_box, false, false);
+        reset_box_geometry(layout_box, false);
         if let Some(inline) = &mut layout_box.inline_layout {
             inline.prepare_for_retention(false);
             inline.content_widths = InlineContentWidthsMemo::default();
@@ -269,9 +236,10 @@ fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
         inline_containing_fragments: HashMap::new(),
         split_inline_continuations: HashMap::new(),
         table_roots: Vec::new(),
+        grid_roots: Vec::new(),
+        outside_list_markers: Vec::new(),
+        control_contents: Vec::new(),
         has_frames,
-        overflow: None,
-        overflow_dirty: HashSet::new(),
     };
     prepare_layout_tree(world, &mut tree);
     for (&child, &source) in tree.static_sources.iter() {
@@ -336,10 +304,9 @@ fn viewport_layout_style((width, height): (u32, u32)) -> Style<Atom> {
 pub(crate) fn compute_full_numeric_layout<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
     viewport: PaintViewport,
-    prepared: &PreparedWorldLayout,
 ) {
     compute_numeric_layout(world, viewport);
-    finish_numeric_layout(world, prepared);
+    finish_numeric_layout(world);
 }
 
 fn compute_numeric_layout<N: Copy + Debug + Eq + Hash>(
@@ -374,12 +341,14 @@ fn compute_numeric_layout<N: Copy + Debug + Eq + Hash>(
     }
 }
 
-fn finish_numeric_layout<N: Copy + Debug + Eq + Hash>(
-    world: &mut LayoutWorld<N>,
-    prepared: &PreparedWorldLayout,
-) {
-    finish_form_control_contents(world);
-    finish_outside_list_markers(world, &prepared.outside_list_markers);
+fn finish_numeric_layout<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>) {
+    // These owners belong to the numeric graph. The finishing passes need
+    // mutable access to the world while they lay out their detached children.
+    let tree = world.numeric_tree.as_mut().expect("prepared numeric tree");
+    let controls = std::mem::take(&mut tree.control_contents);
+    let markers = std::mem::take(&mut tree.outside_list_markers);
+    finish_form_control_contents(world, &controls);
+    finish_outside_list_markers(world, &markers);
     let root = world.viewport_taffy_node();
     round_layout_to_css_subpixels(world, root);
     if world.fixed_viewport_layout.is_some() {
@@ -390,9 +359,12 @@ fn finish_numeric_layout<N: Copy + Debug + Eq + Hash>(
     // otherwise Taffy would allocate them a normal-flow row. Round each
     // detached numeric root explicitly so paint consumes the geometry written
     // by `finish_outside_list_markers` rather than its zeroed final layout.
-    for &marker in &prepared.outside_list_markers {
+    for &marker in &markers {
         round_layout_to_css_subpixels(world, marker.to_taffy());
     }
+    let tree = world.numeric_tree.as_mut().expect("prepared numeric tree");
+    tree.control_contents = controls;
+    tree.outside_list_markers = markers;
 }
 
 impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
@@ -779,8 +751,28 @@ where
 
     // Apply CSS order to the numeric flex and grid children. A stable sort
     // preserves document order for equal order values.
+    let mut results = world.layout_results.take();
     for parent_index in 0..world.boxes.len() {
-        let display = world.boxes[parent_index].style.display();
+        // All numeric parents (including table parts and probes) are final
+        // here. Observe changed edges during the existing child-order pass.
+        if let Some(results) = &mut results {
+            let id = world.boxes.id_at(parent_index);
+            results.observe_parent(id, crate::overflow::overflow_parent(world, id));
+        }
+        let item = &world.boxes[parent_index];
+        if item.outside_list_marker {
+            tree.outside_list_markers
+                .push(world.boxes.id_at(parent_index));
+        }
+        if item.anonymous_reason == Some(crate::LayoutAnonymousReason::FormControlContent)
+            && item.kind == LayoutBoxKind::AnonymousBlock
+        {
+            tree.control_contents.push(world.boxes.id_at(parent_index));
+        }
+        let display = item.style.display();
+        if display.is_grid_container() {
+            tree.grid_roots.push(world.boxes.id_at(parent_index));
+        }
         if !display.is_flex_container() && !display.is_grid_container() {
             continue;
         }
@@ -788,6 +780,7 @@ where
         children.sort_by_key(|child| world.boxes[*child].style.order());
         world.boxes[parent_index].layout_children = children;
     }
+    world.layout_results = results;
     // The table adapter consumes parts in box-tree order after the wrapper's
     // ordinary numeric children (for example its positioned descendants).
     for (table, child) in table_children {
@@ -999,20 +992,11 @@ where
     }
 }
 
-fn finish_form_control_contents<N>(world: &mut LayoutWorld<N>)
+fn finish_form_control_contents<N>(world: &mut LayoutWorld<N>, contents: &[LayoutBoxId])
 where
     N: Copy + Debug + Eq + Hash,
 {
-    let contents = world
-        .boxes
-        .keyed()
-        .filter_map(|(id, layout_box)| {
-            (layout_box.anonymous_reason == Some(crate::LayoutAnonymousReason::FormControlContent)
-                && layout_box.kind == LayoutBoxKind::AnonymousBlock)
-                .then_some(id)
-        })
-        .collect::<Vec<_>>();
-    for content in contents {
+    for &content in contents {
         let Some(control) = world.boxes[content].layout_parent else {
             continue;
         };

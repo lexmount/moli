@@ -13,8 +13,7 @@ use taffy::{
 use crate::{
     LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutDisplay, LayoutElementCategory, LayoutError,
     LayoutNamespace, LayoutReplacedKind, LayoutSource, LayoutViewport, LayoutWorld,
-    ResolvedLayoutStyle, overflow::OverflowProjection, style::LayoutOverflowMode,
-    world::LayoutBoxes,
+    ResolvedLayoutStyle, overflow::LayoutResults, style::LayoutOverflowMode, world::LayoutBoxes,
 };
 
 use super::{
@@ -141,7 +140,7 @@ pub(crate) enum RelayoutRejection {
     ExternalInputsChanged,
     OpenDependencies,
     UnsupportedMember,
-    DocumentHasTable,
+    TableDependency,
     DocumentHasFrame,
     IncompatibleStructure,
     OuterLayoutChanged,
@@ -158,7 +157,7 @@ impl RelayoutRejection {
 
 pub(crate) enum ScopeAttempt {
     Applied {
-        overflow: OverflowProjection,
+        overflow: LayoutResults,
         graph_rebuilt: bool,
     },
     RetryDocument(DocumentLayoutMode),
@@ -413,13 +412,19 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             .as_ref()
             .ok_or(RelayoutRejection::ExternalInputsChanged)?;
         if !tree.covers(world.boxes.len())
-            || tree.overflow.is_none()
+            || world.layout_results.is_none()
             || tree.separate_fixed_viewport
         {
             return Err(RelayoutRejection::ExternalInputsChanged);
         }
-        if !tree.table_roots.is_empty() {
-            return Err(RelayoutRejection::DocumentHasTable);
+        // A geometry-only publication can release the winning border edges
+        // while keeping the half-widths used by layout. A scoped solve cannot
+        // rebuild that paint input from those widths.
+        if tree.table_roots.iter().any(|id| {
+            world.boxes[*id].collapsed_table_border_part
+                && !world.collapsed_table_borders.contains_key(id)
+        }) {
+            return Err(RelayoutRejection::TableDependency);
         }
         Ok(tree)
     }
@@ -433,6 +438,19 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
     ) -> Result<Self, RelayoutRejection> {
         if boundary_kind(world, root) != Some(snapshot.kind()) {
             return Err(RelayoutRejection::ExternalInputsChanged);
+        }
+        // The entire old and new scope is checked by validate_scope_member.
+        // A table above the boundary could consume intrinsic cell measurements.
+        // A sibling table has no such dependency and keeps its accepted geometry.
+        if !tree.table_roots.is_empty() {
+            let mut ancestor = world.boxes[root].parent;
+            while let Some(id) = ancestor {
+                let item = &world.boxes[id];
+                if crate::table::is_table_root(item.kind) {
+                    return Err(RelayoutRejection::TableDependency);
+                }
+                ancestor = item.parent;
+            }
         }
         let item = &world.boxes[root];
         let probe_style = match snapshot.inputs {
@@ -518,14 +536,13 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             .is_some_and(|tree| tree.covers(world.boxes.len()));
         if graph_rebuilt {
             let tree = rebuild_numeric_tree(world, false)?;
-            let compatible = tree.table_roots.is_empty()
-                && restore_outside_static_positions(
-                    world,
-                    &tree.static_sources,
-                    self.root,
-                    members,
-                    self.placeholders,
-                );
+            let compatible = restore_outside_static_positions(
+                world,
+                &tree.static_sources,
+                self.root,
+                members,
+                self.placeholders,
+            );
             world.numeric_tree = Some(tree);
             if !compatible {
                 return Ok(ScopeAttempt::retry_fresh(
@@ -583,7 +600,9 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             // A document retry recomputes block static-position probes.
             let can_reuse_outside = !graph_rebuilt
                 && world.numeric_tree.as_ref().is_some_and(|tree| {
-                    tree.overflow.is_some() && tree.static_placeholder_count() == 0
+                    world.layout_results.is_some()
+                        && tree.table_roots.is_empty()
+                        && tree.static_placeholder_count() == 0
                 })
                 && !world.boxes.values().any(|item| {
                     item.style.is_floated() || !item.style.uses_horizontal_writing_mode()
@@ -618,19 +637,14 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         }
         round_subtree(world, self.root);
         let overflow_started = profile.then(Instant::now);
-        let tree = world
-            .numeric_tree
-            .as_mut()
-            .expect("scope has numeric relationships");
-        touched.extend(tree.overflow_dirty.drain());
         touched.extend(members.iter().copied());
-        let overflow = tree.overflow.take().map_or_else(
-            || OverflowProjection::new(world, viewport),
-            |mut previous| {
-                previous.refresh(world, viewport, &touched);
-                *previous
-            },
-        );
+        // The admission check requires accepted box results. Rebuilding
+        // numeric links (including probes) does not discard those results.
+        let mut overflow = *world
+            .layout_results
+            .take()
+            .expect("validated layout results");
+        overflow.refresh(world, viewport, &touched);
         if let Some(started) = overflow_started {
             tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_numeric",
                 root = ?self.root, kind = ?self.snapshot.kind(), root_count = 1, member_count = members.len(),

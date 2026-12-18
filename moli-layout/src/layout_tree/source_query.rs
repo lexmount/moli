@@ -370,7 +370,7 @@ where
     /// geometry, normalized out of the container's effective CSS zoom.
     pub fn used_grid_tracks_for_source(&self, source: N) -> Option<LayoutResolvedGridTracks> {
         let (_, layout_box) = self.principal_box_for_source(source)?;
-        let mut grid = layout_box.resolved_grid_tracks.clone()?;
+        let mut grid = layout_box.resolved_grid_tracks.as_deref()?.clone();
         let unzoom = CssomAbsoluteZoom::new(layout_box.geometry.effective_zoom);
         for tracks in [&mut grid.rows, &mut grid.columns] {
             for size in &mut tracks.used_track_sizes {

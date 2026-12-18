@@ -17,12 +17,13 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
     pub(super) fn stage_records(
         &mut self,
         previous: &FrozenLayoutTree<N>,
-        overflow: &OverflowProjection,
+        overflow: &LayoutResults,
         offset: impl Fn(N) -> LayoutPoint,
-        output: &InlineOutput,
+        prior: &RetainedPaintData,
+        prefix: usize,
+        affected: &[LayoutBoxId],
     ) -> Option<PlacementEdit> {
         let world = self.world;
-        let prefix = output.prefix;
         let scroll = previous.scroll_projection.as_deref()?;
         let root = world.output_id(world.root);
         // Changes to scroll ownership, embedded documents and split inline
@@ -64,7 +65,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         ];
         let mut ids = HashSet::new();
         ids.insert(root.index());
-        ids.extend(output.affected.iter().map(|id| id.index()));
+        ids.extend(affected.iter().map(|&id| world.boxes.index_of(id)));
         ids.extend(prefix..world.len());
         // Preserve the published scrollbar slots. Most scroll containers
         // have no controls and require only an offset check.
@@ -80,7 +81,10 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             box_placement(
                 world,
                 i,
-                overflow.geometry_and_overflow(i).0.resolved_transform,
+                overflow
+                    .geometry_and_overflow(world.boxes.id_at(i))
+                    .0
+                    .resolved_transform,
             )
         };
         let mut descendants = Vec::new();
@@ -107,7 +111,21 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                             .map(|&id| world.boxes.index_of(id)),
                     );
                 }
-                descendants.extend(overflow.children_of(i).iter().map(|child| child.index()));
+                // A fixed descendant of a transformed containing block
+                // moves with it, even though it contributes no overflow.
+                descendants.extend(
+                    world.boxes[i]
+                        .layout_children
+                        .iter()
+                        .filter(|&&id| world.boxes[id].style.is_fixed_positioned())
+                        .map(|&id| world.boxes.index_of(id)),
+                );
+                descendants.extend(
+                    overflow
+                        .children_of(world.boxes.id_at(i))
+                        .iter()
+                        .map(|&child| world.boxes.index_of(child)),
+                );
             }
         }
         let mut work: Vec<_> = ids.iter().copied().collect();
@@ -149,7 +167,6 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         }
         // A retained warning is part of the output too. Compare only
         // diagnostics owned by replaced records, including the retired tail.
-        let prior = &output.paint;
         let diagnostics = prior
             .paint_metadata
             .index
@@ -164,7 +181,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             return None;
         }
         self.image_sources.clear();
-        self.diagnostics.clone_from(&output.paint.diagnostics);
+        self.diagnostics.clone_from(&prior.diagnostics);
         for b in &self.boxes {
             let i = b.id.index();
             if i >= prefix {
@@ -247,7 +264,11 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         Some(edit)
     }
 
-    pub(super) fn stage_clips(&mut self, previous: &FrozenLayoutTree<N>) -> Option<()> {
+    pub(super) fn stage_clips(
+        &mut self,
+        previous: &FrozenLayoutTree<N>,
+        meta: &mut [BoxPaintMetadata],
+    ) -> Option<()> {
         let world = self.world;
         let viewport = Some(LayoutClipChainId::from_index(0));
         for b in &mut self.boxes {
@@ -259,7 +280,6 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 // formatting traversal and have no corresponding clip.
                 continue;
             }
-            let meta = &self.paint_metadata.boxes;
             // New descendants can precede their parent in storage.
             // No new clip owners are admitted, so follow the relevant
             // containing blocks back to an already published content clip.
@@ -331,7 +351,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             } else if clips {
                 return None;
             } else {
-                self.paint_metadata.boxes[i].content_clip = clip;
+                meta[i].content_clip = clip;
             }
             b.geometry.clip_chain = clip;
             if let Some(slot) = b.scroll_extent.scrollbar_controls_index() {
@@ -339,5 +359,122 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             }
         }
         Some(())
+    }
+}
+
+impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
+    /// Update the paired publication in place when only visual placement
+    /// changed. Numeric results, fragment ownership and paint order survive.
+    pub fn refresh_screen_styles(
+        &mut self,
+        tree: &mut FrozenLayoutTree<N>,
+        styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
+        offset: impl Fn(N) -> LayoutPoint,
+    ) -> bool {
+        if self.try_update_placement(tree, &styles, &offset).is_some() {
+            return true;
+        }
+        let Some(next) = self.project_screen_styles(tree, styles, offset) else {
+            return false;
+        };
+        *tree = next;
+        true
+    }
+
+    fn try_update_placement(
+        &mut self,
+        tree: &mut FrozenLayoutTree<N>,
+        styles: &[(N, style::servo_arc::Arc<style::properties::ComputedValues>)],
+        offset: &impl Fn(N) -> LayoutPoint,
+    ) -> Option<()> {
+        let paint = self.paint.as_deref_mut()?;
+        let index = paint.paint_metadata.index.as_ref()?;
+        let prior = tree.scroll_projection.as_ref()?.publication.as_ref()?;
+        if !Arc::ptr_eq(prior, &index.publication)
+            || tree.published_svg_layouts.is_some()
+            || tree.embedded_frames().next().is_some()
+            || self.viewport != tree.viewport
+            || self.world.len() != tree.boxes.len()
+        {
+            return None;
+        }
+        let role = |world: &LayoutWorld<N>, id| {
+            (
+                crate::stacking::role(world, id),
+                world.boxes[id].style.order(),
+            )
+        };
+        let owners = styles
+            .iter()
+            .map(|(node, _)| self.world.source_box(*node))
+            .collect::<Option<Vec<_>>>()?;
+        let before: Vec<_> = owners.iter().map(|&id| role(&self.world, id)).collect();
+        let mut results = self.world.layout_results.take()?;
+        let applied =
+            Self::update_published_styles(&mut self.world, styles.iter().cloned(), None, |world| {
+                if owners
+                    .iter()
+                    .zip(before)
+                    .any(|(&id, old)| role(world, id) != old)
+                {
+                    return None;
+                }
+                let changed = results.refresh(world, tree.viewport, &owners);
+                let mut projection = OutputProjection::allocate(world, tree.viewport, true);
+                let edit = projection.stage_records(
+                    tree,
+                    &results,
+                    offset,
+                    paint,
+                    world.len(),
+                    &changed,
+                )?;
+                // No boxes were inserted. Validate the existing clip chains
+                // against the candidate styles without changing their ownership.
+                projection.stage_clips(tree, &mut paint.paint_metadata.boxes)?;
+                let scroll = tree.scroll_projection.as_mut()?;
+                let index = paint.paint_metadata.index.as_mut()?;
+                tree.content_size = projection.document_content_size();
+                tree.viewport_scroll = projection.viewport_scroll;
+                scroll.viewport_translation = edit.viewport_translation;
+                scroll.publication = Some(edit.publication.clone());
+                index.publication = edit.publication;
+                for ((b, placement), origin) in projection
+                    .boxes
+                    .into_iter()
+                    .zip(edit.placements)
+                    .zip(edit.origins)
+                {
+                    let i = b.id.index();
+                    let old = &mut tree.boxes[i];
+                    old.scroll_extent = b.scroll_extent;
+                    old.coordinate_space = b.coordinate_space;
+                    old.geometry.layout_origin_in_document = b.geometry.layout_origin_in_document;
+                    old.is_event_layer = b.is_event_layer;
+                    scroll.placements[i] = placement;
+                    if let Some(base) = scroll.layout_origins.get_mut(i) {
+                        *base = origin;
+                    }
+                }
+                for (control, new) in tree
+                    .scrollbar_controls
+                    .iter_mut()
+                    .zip(projection.scrollbar_controls)
+                {
+                    let order = control.paint_order;
+                    *control = new;
+                    control.paint_order = order;
+                }
+                Some(())
+            });
+        // A failed attempt rolled back the styles. Recompute the same
+        // owners in that case, before a later solve can consume them.
+        if applied.is_none() {
+            for id in owners {
+                results.invalidate(id);
+            }
+        }
+        self.world.layout_results = Some(results);
+        applied
     }
 }

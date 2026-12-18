@@ -82,7 +82,8 @@ pub struct FrozenLayoutBox<N> {
     pub(crate) is_event_layer: bool,
     /// Index into this tree's SVG layout publication.
     pub(crate) svg_layout: Option<InlineSvgLayoutId>,
-    pub resolved_grid_tracks: Option<super::model::LayoutResolvedGridTracks>,
+    /// Shared with the numeric result. A placement update keeps these tracks.
+    pub resolved_grid_tracks: Option<Arc<super::model::LayoutResolvedGridTracks>>,
 }
 
 /// Placement of a child browsing context in this Document's layout.
@@ -259,8 +260,8 @@ impl<N: Copy + Debug + Eq + Hash> PublishedSvgLayouts<N> {
 /// they preserve results that cannot be reconstructed after the working tree,
 /// Taffy caches, Parley state, and computed styles are dropped. Source and
 /// hit-test indexes are derived from the box provenance and fragments.
-/// A scroll refresh updates the coordinate mappings and scroll extents for
-/// the existing box structure, local sizes, and fragments.
+/// Scrolling and compatible visual changes can refresh placement and scroll
+/// extents in place. Box identities, local sizes and fragments survive.
 pub struct FrozenLayoutTree<N> {
     source_root: N,
     pub viewport: LayoutViewport,
@@ -651,7 +652,11 @@ where
                             },
                         )
                     });
-            numeric_bytes.saturating_add(line_name_bytes)
+            // The Arc allocation includes its strong and weak reference counts.
+            size_of::<super::model::LayoutResolvedGridTracks>()
+                .saturating_add(2 * size_of::<usize>())
+                .saturating_add(numeric_bytes)
+                .saturating_add(line_name_bytes)
         });
         fragment_bytes.saturating_add(grid_bytes)
     }
