@@ -68,6 +68,10 @@ async function writeCloneProbe(prefix = 'write-clone-probe') {
       writeThrows(`${label}: uncloneable value`, () => out[method](() => {}, 'function'), 'DataCloneError');
       writeThrows(`${label}: invalid inline key`, () => store[method]({id: null, tag: 'invalid'}), 'DataError');
       writeThrows(`${label}: invalid explicit key`, () => out[method]({}, null), 'DataError');
+      writeThrows(`${label}: inline explicit key preserves clone exception`, () => store[method]({get id() { throw sentinel; }}, 1), sentinel);
+      let inlineKeyClones = 0;
+      writeThrows(`${label}: inline explicit key rejected after clone`, () => store[method]({get id() { inlineKeyClones++; return 7; }}, 1), 'DataError');
+      writeCheck(`${label}: inline explicit key clones once`, inlineKeyClones === 1, inlineKeyClones);
       writeThrows(`${label}: injection through undefined`, () => nested[method]({a: undefined}), 'DataError');
       writeThrows(`${label}: injection through primitive`, () => nested[method]({a: {b: 'text'}}), 'DataError');
       const throwingKey = [];
