@@ -2,13 +2,10 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::{self, BufReader},
+    io::{self, BufReader, Read},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Weak},
 };
-
-#[cfg(test)]
-use std::io::Read;
 
 use anyhow::{Context, Result, anyhow};
 use parking_lot::Mutex;
@@ -26,11 +23,41 @@ use crate::{
 };
 
 /// A completed cache entry loaded from disk.
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpCachedEntry {
     pub metadata: HttpCacheEntryMetadata,
     pub body: Vec<u8>,
+}
+
+/// Identity of one cache publication. This does not pin an entry, hold an
+/// open file, or allow a later response with the same cache key to stand in.
+#[derive(Debug, Clone)]
+pub struct HttpCacheBodyRef(pub(crate) Arc<PathBuf>);
+
+impl HttpCacheBodyRef {
+    /// Only read a complete, still published body. Never initiates a fetch,
+    /// refreshes freshness metadata or writes to the cache.
+    pub fn read(&self, limit: usize) -> Result<Option<HttpCachedEntry>> {
+        let Some(dir) = self.0.parent() else {
+            return Ok(None);
+        };
+        let Ok(metadata) = read_metadata_file(&dir.join(META_FILE)) else {
+            return Ok(None);
+        };
+        if !safe_body_file_name(&metadata.body_file)
+            || self.0.file_name() != Some(metadata.body_file.as_ref())
+        {
+            return Ok(None);
+        }
+        let Ok(file) = File::open(self.0.as_path()) else {
+            return Ok(None);
+        };
+        HttpCachedEntryReader {
+            metadata,
+            body: BufReader::new(file),
+        }
+        .try_into_bytes(limit)
+    }
 }
 
 /// A completed cache entry whose body can be consumed incrementally.
@@ -68,7 +95,6 @@ impl HttpCachedEntryReader {
     }
 
     /// Materializes a cached body only up to an explicit caller-owned limit.
-    #[cfg(test)]
     pub fn try_into_bytes(mut self, max_body_bytes: usize) -> Result<Option<HttpCachedEntry>> {
         if self
             .body_len()
@@ -230,6 +256,17 @@ impl HttpCacheStore {
     /// Returns true when the store can address an entry for `key`.
     pub fn contains_entry_path(&self, key: &str) -> bool {
         self.try_entry_dir(key).is_some_and(|path| path.is_dir())
+    }
+
+    /// Refer to the exact body selected by a cache hit, including a 304.
+    pub fn body_reference(
+        &self,
+        key: &str,
+        metadata: &HttpCacheEntryMetadata,
+    ) -> Option<HttpCacheBodyRef> {
+        let dir = self.try_entry_dir(key)?;
+        safe_body_file_name(&metadata.body_file)
+            .then(|| HttpCacheBodyRef(Arc::new(dir.join(&metadata.body_file))))
     }
 
     /// Loads a completed cache entry and opens its body for incremental reads.

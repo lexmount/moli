@@ -466,6 +466,8 @@ pub(crate) use self::page_vm::PageVm;
 use self::page_vm::PageVmDropTracker;
 pub(crate) use self::page_vm::PageVmEnvConfig;
 pub(crate) use self::page_vm::PageVmRuntimeHooks;
+#[cfg(feature = "molio")]
+pub use self::page_vm::ViewportDocumentSource;
 #[cfg(test)]
 pub(crate) use self::page_vm::deferred_page_vm_drop_pending_count_for_testing;
 pub(crate) use self::page_vm::{

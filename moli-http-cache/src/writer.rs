@@ -25,6 +25,11 @@ pub struct HttpCacheBodyWriter {
 }
 
 impl HttpCacheBodyWriter {
+    /// The reference is unreadable until this writer publishes successfully.
+    pub fn body_reference(&self) -> crate::HttpCacheBodyRef {
+        crate::HttpCacheBodyRef(self.body_path.clone().into())
+    }
+
     /// Appends body bytes to an unpublished body stream.
     pub fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
         if self.body_write_would_exceed_store_limit(bytes.len()) {

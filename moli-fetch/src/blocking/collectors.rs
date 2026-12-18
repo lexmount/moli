@@ -574,6 +574,7 @@ impl StreamingResponseCollector {
         self.started = true;
         if let Some(start_tx) = self.start_tx.take() {
             let _ = start_tx.send(Ok(StreamingHtmlResponseStart {
+                navigation_cache_body: None,
                 body_backing: None,
                 final_url: current_url,
                 status: self.status,
@@ -926,13 +927,17 @@ impl RawStreamingResponseCollector {
         if declared_body_length == Some(0) {
             self.response_progress.commit();
         }
+        let navigation = self
+            .cache_plan
+            .as_ref()
+            .is_some_and(|plan| plan.request.is_top_level_navigation_request());
         self.maybe_create_cache_body_writer();
         let is_redirect_response =
             next_redirect_url_from_parts(&current_url, self.status, &self.headers, 0)
                 .ok()
                 .flatten()
                 .is_some();
-        self.maybe_emit_start(is_redirect_response);
+        self.maybe_emit_start(is_redirect_response, navigation);
         if self.started && (response_body_ends_at_headers(self.status) || is_redirect_response) {
             // Manual redirects expose their head with an empty body. Stop the
             // transport here so neither streaming nor buffered callers wait
@@ -963,7 +968,7 @@ impl RawStreamingResponseCollector {
         }
     }
 
-    fn maybe_emit_start(&mut self, is_redirect_response: bool) {
+    fn maybe_emit_start(&mut self, is_redirect_response: bool, navigation: bool) {
         if self.started || self.response_too_large {
             return;
         }
@@ -979,6 +984,11 @@ impl RawStreamingResponseCollector {
         self.started = true;
         if let Some(start_tx) = self.start_tx.take() {
             let _ = start_tx.send(Ok(StreamingHtmlResponseStart {
+                navigation_cache_body: self
+                    .cache_body_writer
+                    .as_ref()
+                    .filter(|_| navigation && !is_redirect_response)
+                    .map(HttpCacheBodyWriter::body_reference),
                 body_backing: None,
                 final_url: current_url,
                 status: self.status,

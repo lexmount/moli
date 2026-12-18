@@ -3,9 +3,9 @@ use anyhow::Result;
 use std::sync::Arc;
 
 use moli_core::page::{
-    CompletedPageCommand, PendingPageCommand, RendererMainDocumentResource,
-    RendererResourceContentBody, RendererResourceOutcome, RendererResourceRequest,
-    RendererResourceSearch, RendererTextSearchMatch,
+    CompletedPageCommand, PendingPageCommand, RendererDevToolsAgentToken,
+    RendererMainDocumentResource, RendererResourceContentBody, RendererResourceOutcome,
+    RendererResourceRequest, RendererResourceSearch, RendererTextSearchMatch,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -37,27 +37,66 @@ struct SearchInResourceParams {
     is_regex: bool,
 }
 
-pub(super) struct PendingResourceCommand {
-    pending: PendingPageCommand,
+pub(super) enum DocumentSource {
+    Captured(RendererMainDocumentResource),
+    #[cfg(feature = "molio")]
+    Viewport(moli_core::page::ViewportDocumentSource),
 }
 
-pub(super) struct CompletedResourceCommand {
-    completed: Result<CompletedPageCommand>,
+impl DocumentSource {
+    fn read(self, limit: usize) -> Result<RendererResourceOutcome> {
+        match self {
+            Self::Captured(resource) => Ok(resource.read(limit)),
+            #[cfg(feature = "molio")]
+            Self::Viewport(source) => match source.read(limit)? {
+                Some(content) => Ok(RendererResourceOutcome::Content {
+                    content,
+                    base64_encoded: false,
+                }),
+                None => anyhow::bail!(
+                    "Content unavailable. Resource was not cached. Reload the page in DevTools to view its source."
+                ),
+            },
+        }
+    }
+}
+
+pub(super) struct DocumentRead {
+    agent: RendererDevToolsAgentToken,
+    request: RendererResourceRequest,
+}
+
+pub(super) enum PendingResourceCommand {
+    Renderer(PendingPageCommand),
+    Document(Box<DocumentRead>, DocumentSource),
+}
+
+pub(super) enum CompletedResourceCommand {
+    Renderer(Result<CompletedPageCommand>),
+    Document(DocumentRead, Result<RendererResourceOutcome>),
 }
 
 impl CompletedResourceCommand {
     pub(super) fn renderer_output_predecessor(&self) -> Option<moli_core::RendererOutputFence> {
-        self.completed
-            .as_ref()
-            .ok()
-            .and_then(CompletedPageCommand::renderer_output_predecessor)
+        match self {
+            Self::Renderer(completed) => completed
+                .as_ref()
+                .ok()
+                .and_then(CompletedPageCommand::renderer_output_predecessor),
+            Self::Document(..) => None,
+        }
     }
 }
 
 impl PendingResourceCommand {
     pub(super) async fn wait(self) -> CompletedResourceCommand {
-        CompletedResourceCommand {
-            completed: self.pending.wait().await,
+        match self {
+            Self::Renderer(pending) => CompletedResourceCommand::Renderer(pending.wait().await),
+            Self::Document(read, source) => {
+                let limit = read.request.materialize_limit;
+                let result = crate::conn::run_body_storage_work(move || source.read(limit)).await;
+                CompletedResourceCommand::Document(*read, result)
+            }
         }
     }
 }
@@ -82,6 +121,7 @@ pub(super) fn try_start_resource_command(
         (
             params.resource,
             Some(RendererResourceSearch {
+                content: None,
                 query: params.query,
                 case_sensitive: params.case_sensitive,
                 is_regex: params.is_regex,
@@ -108,8 +148,6 @@ pub(super) fn try_start_resource_command(
     else {
         return PageCommandTaskStep::Complete(CommandOutputPlan::error(-31998, "TargetNotLoaded"));
     };
-    // The browser network owner retains the exact response body by loader.
-    // Pass its immutable handle; source selection and decoding belong to the renderer.
     let main_document = conn
         .current_main_document_resource_for_session_owner(cmd.session_id)
         .map(|resource| RendererMainDocumentResource {
@@ -127,53 +165,96 @@ pub(super) fn try_start_resource_command(
         url: params.url,
         search,
         materialize_limit: conn.response_body_materialize_limit(),
-        main_document,
     };
     let owner = CommandOwnerScope::capture(conn, cmd.session_id);
     let Some(page) = conn.loaded_page_mut_for_owner(&owner) else {
         return complete_error(CONTENT_UNAVAILABLE);
     };
-    // Sources must remain usable while the inspected document is running
-    // script or paused in the debugger. Its published response is immutable.
-    #[cfg(feature = "molio")]
-    if request.search.is_none()
-        && request.frame_id == request.root_frame_id
-        && let Some(source) = page.viewport_document_source(&request.url)
-    {
-        if source.len() > request.materialize_limit {
-            return complete_error(CONTENT_UNAVAILABLE);
+    // Keep cache I/O off the protocol loop and the inspected renderer. A
+    // debugger pause must not prevent the frontend from displaying source.
+    if request.frame_id == request.root_frame_id {
+        let captured = main_document
+            .filter(|resource| resource.matches(&request))
+            .map(DocumentSource::Captured);
+        #[cfg(feature = "molio")]
+        let captured = page
+            .viewport_document_source(&request.url)
+            .cloned()
+            .map(DocumentSource::Viewport)
+            .or(captured);
+        if let Some(source) = captured {
+            let read = DocumentRead {
+                agent: page.renderer_devtools_agent_token(),
+                request,
+            };
+            return pending_read(
+                cmd.id,
+                owner,
+                PendingResourceCommand::Document(Box::new(read), source),
+            );
         }
-        return complete_content(source, false);
     }
+    start_renderer_read(page, cmd.id, owner, request)
+}
+
+fn pending_read(
+    command_id: Option<u64>,
+    owner_scope: CommandOwnerScope,
+    read: PendingResourceCommand,
+) -> PageCommandTaskStep {
+    PageCommandTaskStep::Pending(PendingPageCommandDispatch {
+        command_id,
+        owner_scope,
+        kind: Box::new(PendingPageCommandKind::ReadResource(read)),
+    })
+}
+
+fn start_renderer_read(
+    page: &moli_core::page::Page,
+    command_id: Option<u64>,
+    owner: CommandOwnerScope,
+    request: RendererResourceRequest,
+) -> PageCommandTaskStep {
     match page.start_resource_read(request) {
-        Ok(pending) => PageCommandTaskStep::Pending(PendingPageCommandDispatch {
-            command_id: cmd.id,
-            owner_scope: owner,
-            kind: Box::new(PendingPageCommandKind::ReadResource(
-                PendingResourceCommand { pending },
-            )),
-        }),
+        Ok(pending) => pending_read(command_id, owner, PendingResourceCommand::Renderer(pending)),
         Err(error) => complete_error(format!("Failed to read resource: {error}")),
     }
 }
 
 pub(super) fn complete_resource_command(
     conn: &mut CdpConnection,
-    _command_id: Option<u64>,
+    command_id: Option<u64>,
     owner: &CommandOwnerScope,
     completed: CompletedResourceCommand,
 ) -> PageCommandTaskStep {
     let Some(page) = conn.loaded_page_mut_for_owner(owner) else {
         return complete_error(CONTENT_UNAVAILABLE);
     };
-    let completion = match completed.completed {
-        Ok(completion) => completion,
-        Err(message) => return complete_error(format!("Failed to read resource: {message}")),
+    let outcome = match completed {
+        CompletedResourceCommand::Renderer(Ok(completion)) => {
+            if page.renderer_agent_attachment_id() != completion.renderer_agent_attachment_id() {
+                return complete_error(CONTENT_UNAVAILABLE);
+            }
+            page.finish_resource_read(completion)
+        }
+        CompletedResourceCommand::Renderer(Err(message)) => Err(message),
+        CompletedResourceCommand::Document(read, result) => {
+            let DocumentRead { agent, mut request } = read;
+            if page.renderer_devtools_agent_token() != agent {
+                return complete_error(CONTENT_UNAVAILABLE);
+            }
+            match (request.search.as_mut(), result) {
+                (Some(search), Ok(RendererResourceOutcome::Content { content, .. })) => {
+                    // Regex matching still belongs to the renderer's isolated V8 context.
+                    search.content = Some(content);
+                    return start_renderer_read(page, command_id, owner.clone(), request);
+                }
+                (_, Err(error)) => return complete_error(error),
+                (_, result) => result,
+            }
+        }
     };
-    if page.renderer_agent_attachment_id() != completion.renderer_agent_attachment_id() {
-        return complete_error(CONTENT_UNAVAILABLE);
-    }
-    match page.finish_resource_read(completion) {
+    match outcome {
         Ok(RendererResourceOutcome::Content {
             content,
             base64_encoded,

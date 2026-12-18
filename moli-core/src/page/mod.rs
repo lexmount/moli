@@ -51,6 +51,8 @@ pub use devtools::{
 };
 pub use moli_renderer_v8::RendererPageRequestPolicyUpdate;
 #[cfg(feature = "molio")]
+pub use moli_renderer_v8::ViewportDocumentSource;
+#[cfg(feature = "molio")]
 pub use viewport::ViewportFrames;
 #[cfg(feature = "molio")]
 pub use viewport_buffer::{

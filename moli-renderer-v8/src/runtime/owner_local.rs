@@ -626,8 +626,10 @@ impl RendererPageHandle {
     }
 
     #[cfg(feature = "molio")]
-    pub fn viewport_document_source(&self, url: &str) -> Option<&str> {
-        self.viewport_document_source.as_ref()?.get(url)
+    pub fn viewport_document_source(&self, url: &str) -> Option<&super::ViewportDocumentSource> {
+        self.viewport_document_source
+            .as_ref()
+            .filter(|source| source.matches(url))
     }
 
     #[cfg(feature = "molio")]

@@ -31,13 +31,13 @@ pub use self::{
         response_cache_policy, unix_now_ms,
     },
     revalidation::{merge_not_modified_headers, validation_headers_from_headers},
-    store::{HttpCacheEntryInfo, HttpCacheStats, HttpCacheStore, HttpCachedEntryReader},
+    store::{
+        HttpCacheBodyRef, HttpCacheEntryInfo, HttpCacheStats, HttpCacheStore, HttpCachedEntry,
+        HttpCachedEntryReader,
+    },
     vary::response_vary_header_names,
     writer::HttpCacheBodyWriter,
 };
-
-#[cfg(test)]
-pub use self::store::HttpCachedEntry;
 
 #[cfg(test)]
 mod tests;

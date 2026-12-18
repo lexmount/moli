@@ -275,11 +275,7 @@ impl ConcurrentParseTimeRuntime {
             .activate_main_parser_continuation(parser_document_owner);
         Self {
             #[cfg(feature = "molio")]
-            viewport_source: page_vm
-                .devtools
-                .viewport_document_source
-                .as_ref()
-                .map(|_| String::new()),
+            viewport_source: None,
             loader,
             stage,
             state,

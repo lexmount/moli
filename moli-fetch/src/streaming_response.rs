@@ -184,6 +184,8 @@ pub struct StreamingRawResponse {
     body_chunks: mpsc::Receiver<Vec<u8>>,
     body_waker: Option<curl::multi::MultiWaker>,
     body_backing: Option<moli_file_api::body_data::BodyData>,
+    /// An evictable reference to the exact HTTP cache entry for this navigation.
+    pub navigation_cache_body: Option<moli_http_cache::HttpCacheBodyRef>,
     cancel_handle: FetchCancelHandle,
     completion: Option<oneshot::Receiver<Result<()>>>,
     lifetime_lease: Option<StreamingResponseLifetimeLease>,
@@ -269,6 +271,7 @@ impl StreamingRawResponse {
             body_chunks,
             body_waker: None,
             body_backing: None,
+            navigation_cache_body: None,
             cancel_handle,
             completion: Some(completion),
             lifetime_lease: None,
