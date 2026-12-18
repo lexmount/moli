@@ -12,7 +12,7 @@ use crate::{
 /// GIF and WebP are decoded to their first composited frame. Moli has no
 /// animation timeline/compositor, so later frames deliberately remain outside
 /// this codec contract.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum RasterImageFormat {
     Png,
     Jpeg,
@@ -34,7 +34,7 @@ impl RasterImageFormat {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct RasterImageMetadata {
     pub format: RasterImageFormat,
     pub width: u32,

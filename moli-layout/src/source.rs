@@ -560,7 +560,7 @@ pub struct LayoutImageResource {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LayoutImageContent {
-    Raster(Arc<moli_image::RgbaImage>),
+    Raster(crate::PaintImageResource),
     SvgSource(Arc<dyn crate::svg::SvgImageSource>),
     SvgScene(Arc<crate::svg::SvgPaintScene>),
 }

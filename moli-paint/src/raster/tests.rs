@@ -1803,8 +1803,8 @@ fn raster_damage_repaints_changed_image_rows_with_exact_pixels() {
         PaintColor::new(1.0, 1.0, 0.0, 0.3),
     ));
     let mut second = first.clone();
-    second.images[image.index()].image =
-        Arc::new(moli_image::RgbaImage::try_new(1, 1, vec![0, 255, 0, 180]).unwrap());
+    second.images[image.index()] =
+        Arc::new(moli_image::RgbaImage::try_new(1, 1, vec![0, 255, 0, 180]).unwrap()).into();
     let layout = raster_buffer_layout(96.0, 120.0, 2.0).unwrap();
     let mut different_dpr = first.clone();
     different_dpr.viewport.device_pixel_ratio = 2.0;

@@ -2,6 +2,8 @@
 //! A Document owns its request descriptor, canvas permissions and events.
 
 pub(crate) mod image_budget;
+pub(crate) mod raster_cache;
+use self::raster_cache::RasterSource;
 
 use std::sync::{Arc, Weak};
 
@@ -72,20 +74,12 @@ pub(crate) struct SharedImageDecode(Arc<tokio::sync::Mutex<Weak<ImageSource>>>);
 /// A shareable response version. Request URL, permissions, source density and
 /// load events always stay with the consumer. Neither kind borrows a Document.
 pub(crate) enum ImageSource {
-    Raster(RasterSource),
+    Raster(Arc<RasterSource>),
     Svg {
         document: Arc<moli_svg_dom::SvgImageDocument>,
         base_url: Option<Arc<url::Url>>,
         permit: ImageDecodedBytesPermit,
     },
-}
-
-/// Retain the parkable handle, never its reader lease. The bytes can be
-/// parked even while the response is displayed or a capture retains it.
-pub(crate) struct RasterSource {
-    pub(crate) encoded: ParkableImage,
-    pub(crate) metadata: moli_image::RasterImageMetadata,
-    pub(crate) pixels: DecodedPixels,
 }
 
 /// A transient pixel allocation has a separate lifetime from its input.
@@ -109,7 +103,7 @@ impl ImageSource {
     ) -> bool {
         match (self, metadata) {
             (Self::Raster(source), ImageDecodeMetadata::Raster(metadata)) => {
-                source.pixels.permit.belongs_to(budget) && source.metadata == metadata
+                source.matches(budget, metadata)
             }
             (
                 Self::Svg {
@@ -127,11 +121,14 @@ impl ImageSource {
         permit: ImageDecodedBytesPermit,
     ) -> Self {
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
-        Self::Raster(RasterSource {
-            metadata: moli_image::probe_raster_image(&bytes).unwrap(),
-            encoded: moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes),
-            pixels: DecodedPixels { image, permit },
-        })
+        let source = RasterSource::new(
+            raster_cache::RasterCache::new(permit.budget.clone()),
+            moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes.clone()),
+            moli_image::probe_raster_image(&bytes).unwrap(),
+            moli_crypto::sha256_digest(&bytes),
+        );
+        source.prime(DecodedPixels { image, permit });
+        Self::Raster(source)
     }
 }
 

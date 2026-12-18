@@ -93,7 +93,9 @@ fn layout_image(
     (intrinsic_width, intrinsic_height): (f32, f32),
 ) -> LayoutImageResource {
     let content = match decoded {
-        ImageSource::Raster(source) => LayoutImageContent::Raster(source.pixels.image.clone()),
+        ImageSource::Raster(source) => {
+            LayoutImageContent::Raster(moli_layout::PaintImageResource::Source(source.clone()))
+        }
         ImageSource::Svg { document, .. } => LayoutImageContent::SvgSource(document.clone()),
     };
     LayoutImageResource {
@@ -336,7 +338,7 @@ impl ImageResourceStore {
         let Some(DecodeMessage::Reserve(request)) = inbox.lock().take() else {
             return false;
         };
-        request.fulfill(self.decode.budget(), || {
+        request.fulfill(self.decode.cache(), || {
             // Only pressure warrants scanning the bindings. A live request or
             // CSS consumer still holding this decode protects every display.
             let bindings = self.bindings.get_mut();
@@ -512,7 +514,7 @@ impl ImageResourceStore {
             (ImageSource::Raster(source), super::ImageDecodeMetadata::Raster(metadata)) => {
                 let (width, height) = metadata.presentation_dimensions();
                 (
-                    source.pixels.image.clone(),
+                    moli_layout::PaintImageSource::pixels(source.as_ref()).ok()??,
                     (f64::from(width) / density, f64::from(height) / density),
                 )
             }

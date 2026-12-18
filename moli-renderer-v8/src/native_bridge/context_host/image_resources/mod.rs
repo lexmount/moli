@@ -463,6 +463,21 @@ impl super::PageScriptHost {
         self.image_resources.is_ready(element)
     }
 
+    pub(super) fn image_pixels_available(&self, element: DomHandle) -> bool {
+        match self
+            .image_resources
+            .ready(element)
+            .and_then(|resource| resource.source.as_deref())
+        {
+            Some(crate::resource::ImageSource::Raster(source)) => matches!(
+                moli_layout::PaintImageSource::pixels(source.as_ref()),
+                Ok(Some(_))
+            ),
+            // Vector images are parsed at load. Keep the existing metadata-only policy for Mock.
+            _ => true,
+        }
+    }
+
     pub(in crate::native_bridge) fn image_resource_failed(&self, element: DomHandle) -> bool {
         // A policy-skipped load has no resource slot, even after its load event.
         self.image_resources.potential_availability(element) == Some(false)

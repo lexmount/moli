@@ -95,7 +95,7 @@ pub(crate) fn native_replaced_image(
             Some(LayoutImageResource {
                 intrinsic_width: pixels.width as f32,
                 intrinsic_height: pixels.height as f32,
-                content: LayoutImageContent::Raster(pixels),
+                content: LayoutImageContent::Raster(pixels.into()),
             })
         }
         #[cfg(all(
@@ -108,7 +108,7 @@ pub(crate) fn native_replaced_image(
             Some(LayoutImageResource {
                 intrinsic_width: pixels.width as f32,
                 intrinsic_height: pixels.height as f32,
-                content: LayoutImageContent::Raster(pixels),
+                content: LayoutImageContent::Raster(pixels.into()),
             })
         }
         _ => None,
