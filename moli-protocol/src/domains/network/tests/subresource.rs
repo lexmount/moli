@@ -2445,6 +2445,20 @@ async fn parser_external_script_emits_subresource_network_events_and_captures_bo
     assert_eq!(script_response["params"]["type"], "Script");
     assert_eq!(script_response["params"]["response"]["url"], script_url);
     assert_eq!(script_response["params"]["response"]["status"], 200);
+    let script_extra = messages
+        .iter()
+        .find(|message| {
+            message["method"] == "Network.requestWillBeSentExtraInfo"
+                && message["params"]["requestId"] == script_request_id
+        })
+        .expect("parser script extra info");
+    let start = script_response["params"]["response"]["timing"]["requestTime"]
+        .as_f64()
+        .unwrap();
+    assert_eq!(
+        script_extra["params"]["connectTiming"]["requestTime"].as_f64(),
+        Some(start)
+    );
     assert_eq!(
         script_response["params"]["response"]["headers"]["x-script"],
         "ok"
