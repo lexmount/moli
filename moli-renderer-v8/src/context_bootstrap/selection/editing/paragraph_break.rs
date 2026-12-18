@@ -317,15 +317,18 @@ fn wrap_inline_run<'s>(
     };
     let ends_run = |child, stop_at_break| {
         dom.node(child).is_none_or(|node| {
-            is_prohibited_paragraph_child(node)
-                || stop_at_break && node.is_html_element_named("br")
-                || node.is_element()
-                    && ComputedStyleRead::new(runtime, child)
-                        .rendered_style_facts()
-                        .is_some_and(|style| {
-                            style.display != ComputedDisplayKind::None
-                                && !is_inline_container(style.display)
-                        })
+            if stop_at_break && node.is_html_element_named("br") {
+                return true;
+            }
+            if !node.is_element() {
+                return false;
+            }
+            match ComputedStyleRead::new(runtime, child).rendered_style_facts() {
+                Some(style) if style.display != ComputedDisplayKind::None => {
+                    !is_inline_container(style.display)
+                }
+                _ => is_prohibited_paragraph_child(node),
+            }
         })
     };
     let mut first = before
@@ -352,6 +355,17 @@ fn wrap_inline_run<'s>(
     while end > after && is_collapsed_whitespace(runtime, parent, dom.node(children[end - 1])?) {
         end -= 1;
     }
+    // Display determines which nodes share the line, but a p still cannot
+    // contain an inline-styled div or another p.
+    let separator = if insertion.separator == "p"
+        && children[first..end]
+            .iter()
+            .any(|&child| dom.node(child).is_some_and(is_prohibited_paragraph_child))
+    {
+        "div"
+    } else {
+        insertion.separator
+    };
     let start = SelectionBoundarySnapshot {
         container: parent,
         offset: first as u32,
@@ -370,7 +384,7 @@ fn wrap_inline_run<'s>(
         range_insert_node_at_boundary(scope, run, parent_node, offset, content)?;
         return None;
     }
-    let block = create_paragraph(runtime, insertion, insertion.separator);
+    let block = create_paragraph(runtime, insertion, separator);
     let block_node = node_wrapper_from_handle(scope, block)?;
     range_insert_node_at_boundary(scope, run, block_node, 0, content)?;
     insert_node(scope, insertion.edit.range, parent, start.offset, block)?;
