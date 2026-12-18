@@ -534,13 +534,20 @@ fn relayout_scope_retains_outside_geometry_across_child_insertion() {
     after.set_size(6, 20.007, 20.011);
 
     for retain_paint in [false, true] {
-        let request = request(true).with_screen_paint(retain_paint);
+        let request = request(true)
+            .with_scroll_projection(true)
+            .with_screen_paint(retain_paint);
         let mut services =
             DocumentLayoutServices::with_system_font_policy(crate::SystemFontPolicy::Disabled);
         let prior = before
             .cold(&mut services, request)
             .take_retained_layout()
             .unwrap();
+        // A geometry-only first layout does not preallocate the index.
+        assert_eq!(prior.output.is_some(), retain_paint);
+        // Asking for a screenshot later cannot restore missing paint inputs
+        // outside the edited subtree.
+        let request = request.with_published_paint(true);
         let outside = prior.world.source_box(2).unwrap();
         let root = prior.world.source_box(3).unwrap();
         let prepared = prepare_layout_pass_reusing(
@@ -558,12 +565,17 @@ fn relayout_scope_retains_outside_geometry_across_child_insertion() {
         let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
         assert_eq!(measured.numeric_metrics.relayout_root, Some(root));
         assert_eq!(measured.numeric_metrics.pass_count, 1);
+        let measured = measured.with_publication_request(request).unwrap();
         let mut retained = finish_and_compare(measured, &after, request, &mut services);
         assert!(retained.used_grid_tracks_for_source(2).is_some());
-        assert_eq!(
-            retained.take_retained_layout().unwrap().has_full_paint(),
-            retain_paint
+        let work = retained.take_retained_layout().unwrap();
+        assert!(
+            work.output
+                .as_deref()
+                .is_some_and(RetainedOutput::has_index)
         );
+        assert_eq!(work.has_paint(), retain_paint);
+        assert_eq!(work.has_full_paint(), retain_paint);
     }
 }
 

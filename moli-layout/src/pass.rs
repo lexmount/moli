@@ -8,7 +8,9 @@ use crate::{
     layout_tree::PublishedSvgLayouts,
     list::prepare_list_markers,
     overflow::LayoutResults,
-    projection::{RetainedPaintData, ScopedOutput, ScreenLayoutPass, finish_layout_pass},
+    projection::{
+        ProjectionPlan, RetainedOutput, ScopedOutput, ScreenLayoutPass, finish_layout_pass,
+    },
     taffy_tree::{
         DocumentLayoutMode, compute_full_numeric_layout, prepare_world_layout,
         relayout_scope::{RelayoutRejection, RelayoutScope, ScopeAttempt},
@@ -342,7 +344,7 @@ where
 enum NumericLayoutPlan<N> {
     Document(DocumentLayoutMode),
     Subtree(Box<RelayoutScope<N>>, Option<Box<ScopedOutput>>),
-    Inline(InlineScope, Box<ScopedOutput>),
+    Inline(InlineScope, Option<Box<ScopedOutput>>),
 }
 
 /// A complete retained box update includes every changed native and style
@@ -395,7 +397,7 @@ fn source_update_paths<S: LayoutSource>(
     Some(paths)
 }
 
-/// Document-owned working tree with optional paint inputs for its publication.
+/// Document-owned working tree with an optional index of its last publication.
 pub struct RetainedLayoutWorld<N>
 where
     N: Copy + std::fmt::Debug + Eq + Hash,
@@ -403,7 +405,7 @@ where
     pub(crate) world: LayoutWorld<N>,
     pub(crate) viewport: LayoutViewport,
     pub(crate) reusable_layout: bool,
-    pub(crate) paint: Option<Box<RetainedPaintData>>,
+    pub(crate) output: Option<Box<RetainedOutput>>,
 }
 
 impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
@@ -430,7 +432,7 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
             world,
             viewport,
             reusable_layout,
-            paint: None,
+            output: None,
         }
     }
 
@@ -439,20 +441,33 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
         self.reusable_layout
     }
 
-    pub const fn has_paint(&self) -> bool {
-        self.paint.is_some()
+    pub fn has_paint(&self) -> bool {
+        self.output
+            .as_deref()
+            .is_some_and(RetainedOutput::supports_paint)
     }
 
     pub fn has_full_paint(&self) -> bool {
-        self.paint
+        self.output
             .as_ref()
             .is_some_and(|paint| paint.retains_resources())
     }
 
+    fn take_scoped_output(&mut self, root: crate::LayoutBoxId) -> Option<Box<ScopedOutput>> {
+        if !self.output.as_deref()?.has_index() {
+            return None;
+        }
+        Some(Box::new(ScopedOutput::new(
+            self.output.take()?,
+            &self.world,
+            root,
+        )))
+    }
+
     /// Release the old publication's paint inputs while retaining layout caches.
     pub fn discard_paint(&mut self) {
-        if let Some(paint) = self.paint.take() {
-            self.world.release_paint_storage(false);
+        if let Some(paint) = self.output.take() {
+            self.world.release_paint_storage(false, false);
             if paint.retains_resources() {
                 self.world.inline_svg_layouts.get_mut().discard_paint();
             }
@@ -504,7 +519,7 @@ where
     reused_inline_contexts: usize,
     numeric_layout_elapsed: Duration,
     numeric_metrics: NumericLayoutMetrics,
-    scoped_output: Option<Box<ScopedOutput>>,
+    projection: ProjectionPlan,
     overflow_projection: Option<LayoutResults>,
     print_breaks: Option<Box<crate::PrintBreaks>>,
 }
@@ -596,7 +611,11 @@ where
                 "numeric inputs changed",
             ));
         }
-        self.prepared.request = request;
+        // Resuming a measurement may change the output demand, but cannot
+        // supply paint inputs that a scoped solve did not collect.
+        self.prepared.request = request.with_published_paint(
+            request.retains_published_paint() && previous.retains_published_paint(),
+        );
         Ok(self)
     }
 
@@ -752,6 +771,7 @@ where
     let profile = moli_trace::cpu_profile_enabled();
     let reusable =
         retained.filter(|retained| request.retains_layout_world() && retained.can_reuse_layout());
+    let prior_paint = reusable.as_ref().is_some_and(|prior| prior.has_paint());
     let reused = if let Some(mut retained) = reusable {
         let viewport_changed = retained.viewport != request.viewport;
         // DOM damage does not describe media-query or viewport-unit changes.
@@ -782,27 +802,15 @@ where
                     .collect::<Vec<_>>()
             });
         let changes = local_changes.as_deref().or(changes);
-        let scope = changes
-            .filter(|_| !request.requests_paint())
-            .and_then(|changes| {
-                let selection_started = profile.then(Instant::now);
-                let scope = crate::builder::select_relayout_scope(
-                    source,
-                    styles,
-                    &retained.world,
-                    changes,
-                )?;
-                Some((scope, selection_started.map(|t| t.elapsed().as_micros())))
-            });
+        let scoped_changes = changes.filter(|_| !request.requests_paint());
+        let scope = scoped_changes.and_then(|changes| {
+            let selection_started = profile.then(Instant::now);
+            let scope =
+                crate::builder::select_relayout_scope(source, styles, &retained.world, changes)?;
+            Some((scope, selection_started.map(|t| t.elapsed().as_micros())))
+        });
         if let Some((mut scope, selection_us)) = scope {
-            let mut output =
-                (retained.has_full_paint() && request.retains_screen_paint()).then(|| {
-                    Box::new(ScopedOutput::new(
-                        retained.paint.take().unwrap(),
-                        &retained.world,
-                        scope.root,
-                    ))
-                });
+            let mut output = retained.take_scoped_output(scope.root);
             // Keep the accepted line fragments of the other formatting contexts.
             let mut world = retained.world;
             let refresh_started = profile.then(Instant::now);
@@ -830,24 +838,22 @@ where
                 // tree and source index. Rebuild with the source in hand.
                 None => None,
             }
-        } else if retained.has_full_paint()
-            && request.retains_screen_paint()
-            && let Some(mut scope) = changes.and_then(|changes| {
+        } else if request.retains_scroll_projection()
+            // Size reads prepare a paint-capable measurement even without
+            // a live capture. A complete lightweight publication suffices.
+            && (!request.retains_screen_paint() || prior_paint)
+            && let Some(mut scope) = scoped_changes.and_then(|changes| {
                 crate::builder::inline_update_scope(source, styles, &retained.world, changes)
             })
         {
-            let mut output = Box::new(ScopedOutput::new(
-                retained.paint.expect("checked screen paint"),
-                &retained.world,
-                scope.root,
-            ));
+            let mut output = retained.take_scoped_output(scope.root);
             let mut world = retained.world;
             crate::builder::refresh_box_scope(
                 source,
                 styles,
                 &mut world,
                 BoxScope::Inline(&mut scope),
-                Some(&mut output.prefix),
+                output.as_mut().map(|o| &mut o.prefix),
             )?
             .map(|(count, pruned)| {
                 (
@@ -903,6 +909,15 @@ where
             NumericLayoutPlan::Document(DocumentLayoutMode::Fresh),
         ),
     };
+    // A local edit does not resample released resources outside its scope.
+    if !prior_paint
+        && request.retains_published_paint()
+        && !matches!(numeric_plan, NumericLayoutPlan::Document(_))
+    {
+        request = request
+            .with_scroll_projection(true)
+            .with_published_paint(false);
+    }
     world.environment = request.environment;
     let box_tree_elapsed = phase_started.elapsed();
     debug_assert!(
@@ -1074,7 +1089,7 @@ where
             relayout_root: Some(root),
             ..NumericLayoutMetrics::default()
         },
-        scoped_output: output,
+        projection: ProjectionPlan::Scoped(output),
         overflow_projection: Some(overflow),
         print_breaks: None,
     })
@@ -1102,7 +1117,7 @@ fn measure_document_layout<N>(
     mut prepared: PreparedLayoutPass<N>,
     services: &mut DocumentLayoutServices,
     mode: DocumentLayoutMode,
-    inline_scope: Option<(InlineScope, Box<ScopedOutput>)>,
+    inline_scope: Option<(InlineScope, Option<Box<ScopedOutput>>)>,
 ) -> Result<MeasuredLayoutPass<N>, LayoutError>
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
@@ -1127,10 +1142,11 @@ where
     };
     let inline_preparation_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
+    let scoped = inline_scope.is_some();
     let mut scoped_output = None;
     if let Some((scope, output)) = inline_scope {
         crate::taffy_tree::reconnect_scope(world, scope.root, &scope.members)?;
-        scoped_output = Some(output);
+        scoped_output = output;
         // Keep accepted line and table geometry outside the refreshed stream.
         for id in scope.members {
             world.boxes[id].prepare_element_overflow();
@@ -1187,8 +1203,14 @@ where
         inline_preparation_elapsed,
         reused_inline_contexts,
         numeric_layout_elapsed,
+        projection: if scoped {
+            ProjectionPlan::Scoped(
+                scoped_output.filter(|_| numeric_metrics.reused_overflow_projection),
+            )
+        } else {
+            ProjectionPlan::Document
+        },
         numeric_metrics,
-        scoped_output,
         overflow_projection,
         print_breaks,
     })
@@ -1237,7 +1259,7 @@ where
         reused_inline_contexts,
         numeric_layout_elapsed,
         numeric_metrics,
-        scoped_output,
+        projection,
         overflow_projection,
         print_breaks,
     } = measured;
@@ -1347,7 +1369,7 @@ where
         frames,
         overflow_projection,
         print_breaks,
-        scoped_output.filter(|_| numeric_metrics.reused_overflow_projection),
+        projection,
         with_previous,
         crate::projection::LayoutPassPhaseMetrics {
             box_tree_elapsed,

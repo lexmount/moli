@@ -19,7 +19,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         previous: &FrozenLayoutTree<N>,
         overflow: &LayoutResults,
         offset: impl Fn(N) -> LayoutPoint,
-        prior: &RetainedPaintData,
+        prior: &RetainedOutput,
         prefix: usize,
         affected: &[LayoutBoxId],
     ) -> Option<PlacementEdit> {
@@ -387,7 +387,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         styles: &[(N, style::servo_arc::Arc<style::properties::ComputedValues>)],
         offset: &impl Fn(N) -> LayoutPoint,
     ) -> Option<()> {
-        let paint = self.paint.as_deref_mut()?;
+        let paint = self.output.as_deref_mut()?;
         let index = paint.paint_metadata.index.as_ref()?;
         let prior = tree.scroll_projection.as_ref()?.publication.as_ref()?;
         if !Arc::ptr_eq(prior, &index.publication)

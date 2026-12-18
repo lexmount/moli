@@ -570,6 +570,50 @@ async fn realtime_hover_controls_scope_is_independent_of_a_sibling_table() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_reconnect_inline_geometry_before_the_first_capture() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0 }
+                    #button { display:inline-flex; height:30px }
+                    #tip { position:absolute; margin:0; left:10px; top:80px;
+                        width:90px; height:20px; padding:0; border:0; background:orange }
+                    table { display:block; border-collapse:collapse } td { border:2px solid }
+                </style><nav><a id=button>Action</a><span id=tip popover=manual>Hint</span></nav>
+                <table id=tbl><tr><td>Keep the original border</td></tr></table>"#,
+            );
+            let initial = vm.eval("tbl.getBoundingClientRect().height").unwrap();
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let before = host.borrow().fragment_updates_for_test();
+            for open in [true, false, true, false, true] {
+                let action = if open { "showPopover" } else { "hidePopover" };
+                let hit = vm
+                    .eval(&format!(
+                        "tip.{action}(); document.elementFromPoint(20, 86) === tip"
+                    ))
+                    .unwrap();
+                assert_eq!(hit, open.to_string());
+                assert_eq!(
+                    vm.eval("tbl.getBoundingClientRect().height").unwrap(),
+                    initial
+                );
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert!(metrics.retained_numeric_tree, "{metrics:?}");
+                assert!(!vm.has_screencast_paint_for_test());
+            }
+            // The first edit seeds the index with a visible popover.
+            // Reopening after the first removal must keep the anonymous
+            // button text item and publish each subsequent edit locally.
+            assert_eq!(host.borrow().fragment_updates_for_test(), before + 3);
+            let session = RendererScreencastPaintSession::default();
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "first capture after inline changes");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_first_capture_after_a_geometry_only_table_layout() {
     tokio::task::LocalSet::new()
         .run_until(async {
