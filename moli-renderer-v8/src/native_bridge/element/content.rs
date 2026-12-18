@@ -1093,10 +1093,15 @@ impl HtmlInsertionPosition {
                 && !node.is_html_element_named("html")
         {
             parent
+        } else if let Some(fragment_host) = node
+            .as_document_fragment()
+            .and_then(|fragment| fragment.host())
+        {
+            fragment_host
         } else {
-            node.as_document_fragment()
-                .and_then(|fragment| fragment.host())
-                .ok_or(())?
+            // Sibling insertions without a parsing context are a no-op.
+            // The streaming methods reject a missing target separately.
+            return Ok(None);
         };
         let action = match self {
             Self::Before => HtmlInsertionAction::InsertBefore(Some(handle)),

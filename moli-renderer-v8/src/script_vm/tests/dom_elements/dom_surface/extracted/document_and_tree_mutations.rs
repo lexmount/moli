@@ -27,6 +27,49 @@ fn attr_owner_document_tracks_element_adoption() {
     assert_eq!(result, "true|true|true");
 }
 #[test]
+fn positional_html_skips_parents_without_a_parsing_context() {
+    let mut vm = new_storage_html_test_vm("https://positional-html.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument("");
+  const comment = doc.appendChild(doc.createComment("ref"));
+  const fragment = doc.createDocumentFragment();
+  const element = fragment.appendChild(doc.createElement("span"));
+  for (const ref of [comment, element, doc.body]) {
+    const parent = ref.parentNode;
+    const children = [...parent.childNodes];
+    for (const verb of ["before", "after", "replaceWith"]) {
+      for (const suffix of ["HTML", "HTMLUnsafe"]) {
+        const method = verb + suffix;
+        ref[method]("<b>ignored</b>");
+        if (parent.childNodes.length !== children.length ||
+            children.some((node, i) => parent.childNodes[i] !== node))
+          return method + " changed " + parent.nodeName;
+        const stream = "stream" + method[0].toUpperCase() + method.slice(1);
+        try {
+          ref[stream]();
+          return stream + " accepted " + parent.nodeName;
+        } catch (e) {
+          if (e.name !== "HierarchyRequestError") throw e;
+        }
+      }
+    }
+  }
+  doc.body.append(element);
+  element.afterHTML("<b>inserted</b>");
+  return doc.body.innerHTML;
+})()
+"#,
+        )
+        .expect("sibling HTML insertion should return silently without a parsing context");
+
+    assert_eq!(result, "<span></span><b>inserted</b>");
+}
+
+#[test]
 fn parent_node_append_prepend_validate_before_fragment_conversion() {
     let mut vm = new_storage_test_vm("https://parent-node-validation.test/");
 
