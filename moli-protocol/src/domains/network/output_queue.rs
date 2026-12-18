@@ -11,6 +11,7 @@ use moli_fetch::NetworkResponseMetadata;
 use moli_page_types::SubresourceRequestData;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::Instant;
 use url::Url;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -1425,25 +1426,12 @@ pub(crate) struct TargetSubresourceRequestExtraInfoOutput {
     redirects: Vec<NavigationRedirect>,
     request_headers: Vec<(String, String)>,
     request_cookie_report: StoredCookieQueryReport,
+    request_start: Option<Instant>,
 }
 
 impl TargetSubresourceRequestExtraInfoOutput {
-    fn new(
-        delivery_order_index: usize,
-        index: usize,
-        request: Arc<TargetSubresourceRequestOutput>,
-        redirects: Vec<NavigationRedirect>,
-        request_headers: Vec<(String, String)>,
-        request_cookie_report: StoredCookieQueryReport,
-    ) -> Self {
-        Self {
-            delivery_order_index,
-            index,
-            request,
-            redirects,
-            request_headers,
-            request_cookie_report,
-        }
+    pub(crate) fn request_start(&self) -> Option<Instant> {
+        self.request_start
     }
 
     pub(crate) fn delivery_order_index(&self) -> usize {
@@ -2685,6 +2673,7 @@ impl TargetNetworkOutputQueue {
                     *handle,
                     redirects,
                     info,
+                    None,
                 ) {
                     *subresource_index += 1;
                 }
@@ -2695,6 +2684,7 @@ impl TargetNetworkOutputQueue {
                     response.handle(),
                     response.redirect_chain(),
                     response.network_request_extra_info(),
+                    response.network_metadata(),
                 );
                 if self.append_subresource_response_started(*subresource_index, response) {
                     *subresource_index += 1;
@@ -2843,6 +2833,7 @@ impl TargetNetworkOutputQueue {
                     handle,
                     redirect_chain,
                     extra_info.as_ref(),
+                    record.network_metadata(),
                 );
                 let response = SubresourceResponseStarted::new(
                     handle,
@@ -2861,7 +2852,13 @@ impl TargetNetworkOutputQueue {
                 self.append_subresource_body_finished(index, &body);
             }
             SubresourceNetworkOutcome::Failure { error_text } => {
-                self.append_response_request_extra_info(index, handle, &[], extra_info.as_ref());
+                self.append_response_request_extra_info(
+                    index,
+                    handle,
+                    &[],
+                    extra_info.as_ref(),
+                    record.network_metadata(),
+                );
                 let body = SubresourceBodyFinished::failed(handle, error_text.clone());
                 self.append_subresource_body_finished(index, &body);
             }
@@ -2939,6 +2936,7 @@ impl TargetNetworkOutputQueue {
         handle: SubresourceNetworkRequestHandle,
         redirects: &[NavigationRedirect],
         final_request: Option<&moli_fetch::NetworkRequestExtraInfo>,
+        metadata: &NetworkResponseMetadata,
     ) {
         for (hop, redirect) in redirects.iter().enumerate() {
             if let Some(response) = redirect.response_extra_info.as_ref() {
@@ -2947,11 +2945,18 @@ impl TargetNetworkOutputQueue {
                     handle,
                     &redirects[..hop],
                     &response.request_extra_info,
+                    Some(&redirect.network_metadata),
                 );
             }
         }
         if let Some(extra_info) = final_request {
-            self.append_subresource_request_extra_info(index, handle, redirects, extra_info);
+            self.append_subresource_request_extra_info(
+                index,
+                handle,
+                redirects,
+                extra_info,
+                Some(metadata),
+            );
         }
     }
 
@@ -2961,6 +2966,7 @@ impl TargetNetworkOutputQueue {
         handle: SubresourceNetworkRequestHandle,
         redirects: &[NavigationRedirect],
         extra_info: &moli_fetch::NetworkRequestExtraInfo,
+        metadata: Option<&NetworkResponseMetadata>,
     ) -> bool {
         let Some(request) = self.staged_subresource_requests.get(&handle).cloned() else {
             return false;
@@ -2971,15 +2977,18 @@ impl TargetNetworkOutputQueue {
         {
             return false;
         }
-        let delivery_order_index = self.next_delivery_order_index();
-        let output = TargetSubresourceRequestExtraInfoOutput::new(
-            delivery_order_index,
+        let output = TargetSubresourceRequestExtraInfoOutput {
+            delivery_order_index: self.next_delivery_order_index(),
             index,
             request,
-            redirects.to_vec(),
-            extra_info.headers.clone(),
-            extra_info.cookie_report.clone(),
-        );
+            redirects: redirects.to_vec(),
+            request_headers: extra_info.headers.clone(),
+            request_cookie_report: extra_info.cookie_report.clone(),
+            request_start: metadata
+                .and_then(|m| m.connection.as_ref())
+                .and_then(|c| c.timing.as_ref())
+                .map(|timing| timing.request_start),
+        };
         self.delivery_outputs
             .push_subresource(TargetSubresourcePlanOutput::RequestExtraInfo(output));
         self.subresource_record_count = index + 1;

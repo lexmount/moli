@@ -352,6 +352,14 @@ fn emit_complete_subresource_network_delivery_record(
     }
     if let Some(network_request_headers) = output.network_request_headers() {
         let request_cookie_report = request.cookie_report.clone().unwrap_or_default();
+        let request_time = output
+            .network_metadata()
+            .connection
+            .as_ref()
+            .and_then(|c| c.timing.as_ref())
+            .map_or(timestamp, |timing| {
+                super::events::request_time_seconds(timing.request_start)
+            });
         for event_session_id in event_session_ids {
             emit_request_will_be_sent_extra_info(
                 out,
@@ -359,7 +367,7 @@ fn emit_complete_subresource_network_delivery_record(
                 request_id,
                 network_request_headers,
                 &request_cookie_report,
-                timestamp,
+                request_time,
             );
         }
     }
@@ -589,6 +597,11 @@ fn emit_staged_subresource_request_extra_info(
         output.request(),
         output.redirects(),
     );
+    // A parser request can deliver its extra info together with the response.
+    // DevTools uses connectTiming.requestTime to update the row's start time.
+    let request_time = output
+        .request_start()
+        .map_or(timestamp, super::events::request_time_seconds);
     for event_session_id in event_session_ids {
         emit_request_will_be_sent_extra_info(
             out,
@@ -596,7 +609,7 @@ fn emit_staged_subresource_request_extra_info(
             request_id,
             output.request_headers(),
             output.request_cookie_report(),
-            timestamp,
+            request_time,
         );
     }
     out.len() > initial_output_len
