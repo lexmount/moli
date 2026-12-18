@@ -2,6 +2,7 @@
 
 use super::*;
 mod hit_testing;
+mod round_rect;
 use super::{path::Canvas2dPathState, state::canvas_path_state};
 use crate::webidl;
 use hit_testing::{is_point_in_path_callback, is_point_in_stroke_callback};
@@ -33,6 +34,8 @@ macro_rules! canvas_path_declaration {
             ellipse: (),
             #[webapi(method = "rect", length = 4, callback = canvas_context_rect_callback)]
             rect: (),
+            #[webapi(method = "roundRect", length = 4, callback = round_rect::round_rect_callback)]
+            round_rect: (),
         }
     };
 }
