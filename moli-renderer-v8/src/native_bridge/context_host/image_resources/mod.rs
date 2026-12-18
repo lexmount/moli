@@ -318,7 +318,7 @@ impl super::PageScriptHost {
             return None;
         }
         let resource = self.image_resources.ready(element)?;
-        resource.source.as_ref()?;
+        resource.render_source()?;
         resource.descriptor.download.clone()
     }
 
@@ -471,8 +471,11 @@ impl super::PageScriptHost {
         std::sync::Arc<crate::resource::raster_cache::RasterSource>,
     )> {
         let sequence = self.image_resources.identity(element)?.sequence;
-        let crate::resource::ImageSource::Raster(source) =
-            self.image_resources.ready(element)?.source.as_deref()?
+        let crate::resource::ImageSource::Raster(source) = self
+            .image_resources
+            .ready(element)?
+            .render_source()?
+            .as_ref()
         else {
             return None;
         };
@@ -747,7 +750,10 @@ impl super::PageScriptHost {
             };
         }
 
-        if !self.image_resources.complete_metadata(identity, descriptor) {
+        if !self
+            .image_resources
+            .complete_metadata(identity, descriptor, encoded)
+        {
             return ImageResponseCompletion::Ignored;
         }
         let Some(pending) = self.pending_image_load_event_mut(element) else {
