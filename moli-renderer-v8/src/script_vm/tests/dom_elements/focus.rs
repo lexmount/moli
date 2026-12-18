@@ -77,6 +77,16 @@ fn focus_callbacks_can_redirect_or_cancel_a_transition() {
         ),
         (
             "a, 'blur'",
+            "document.implementation.createHTMLDocument().body.append(b)",
+            "a:blur:BODY:b,a:focusout:BODY:b,active=BODY",
+        ),
+        (
+            "a, 'blur'",
+            "b.hidden = true",
+            "a:blur:BODY:b,a:focusout:BODY:b,active=BODY",
+        ),
+        (
+            "a, 'blur'",
             "b.disabled = true",
             "a:blur:BODY:b,a:focusout:BODY:b,active=BODY",
         ),
@@ -150,6 +160,34 @@ fn dialog_autofocus_skips_foreign_attributes() {
         )
         .unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn shadow_root_active_element_tracks_focus_event_phases() {
+    let mut vm = new_storage_test_vm("https://shadow-focus-phases.test/");
+    let result = vm.eval(r#"
+(() => {
+  const root = document.documentElement || document.appendChild(document.createElement('html'));
+  const body = document.body || root.appendChild(document.createElement('body'));
+  body.innerHTML = '<div id=host></div>';
+  const host = document.getElementById('host');
+  const shadow = host.attachShadow({mode:'closed'});
+  shadow.innerHTML = '<input id=a><input id=b>';
+  const a = shadow.querySelector('#a'), b = shadow.querySelector('#b');
+  a.focus();
+  const events = [];
+  for (const node of [a, b]) for (const type of ['blur', 'focusout', 'focus', 'focusin'])
+    node.addEventListener(type, e => events.push([
+      type, document.activeElement === host, shadow.activeElement?.id ?? 'null', host.matches(':focus-within')
+    ].join(':')));
+  b.focus();
+  return events.join('|');
+})()
+"#).expect("shadow focus state fixture");
+    assert_eq!(
+        result,
+        "blur:false:null:true|focusout:false:null:true|focus:true:b:true|focusin:true:b:true"
+    );
 }
 
 #[test]
