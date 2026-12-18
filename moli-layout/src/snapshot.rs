@@ -617,9 +617,22 @@ impl PaintImageId {
 /// thread: a capture may run after the Document and its executor are gone.
 pub trait PaintImageSource: std::fmt::Debug + Send + Sync {
     fn dimensions(&self) -> (u32, u32);
+    fn pixels(&self) -> Result<Option<std::sync::Arc<moli_image::RgbaImage>>, ImageUnavailable> {
+        self.pixels_at_scale(1.)
+    }
+    /// Border fallback needs a validity decision, not a second surface.
+    fn is_drawable(&self) -> Result<bool, ImageUnavailable> {
+        Ok(self.pixels()?.is_some())
+    }
+
+    /// Maximum stretch in device pixels per original pixel. This affects
+    /// acquisition only. Layout and slicing still use the original dimensions.
     /// A corrupt stream has no pixels. Transient failures must propagate to
     /// the output consumer, so a partial capture cannot be reported as complete.
-    fn pixels(&self) -> Result<Option<std::sync::Arc<moli_image::RgbaImage>>, ImageUnavailable>;
+    fn pixels_at_scale(
+        &self,
+        scale: f64,
+    ) -> Result<Option<std::sync::Arc<moli_image::RgbaImage>>, ImageUnavailable>;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -645,12 +658,26 @@ impl PaintImageResource {
         }
     }
 
+    pub fn is_drawable(&self) -> Result<bool, ImageUnavailable> {
+        match self {
+            Self::Pixels(_) => Ok(true),
+            Self::Source(source) => source.is_drawable(),
+        }
+    }
+
     pub fn pixels(
         &self,
     ) -> Result<Option<std::sync::Arc<moli_image::RgbaImage>>, ImageUnavailable> {
+        self.pixels_at_scale(1.)
+    }
+
+    pub fn pixels_at_scale(
+        &self,
+        scale: f64,
+    ) -> Result<Option<std::sync::Arc<moli_image::RgbaImage>>, ImageUnavailable> {
         match self {
             Self::Pixels(image) => Ok(Some(image.clone())),
-            Self::Source(source) => source.pixels(),
+            Self::Source(source) => source.pixels_at_scale(scale),
         }
     }
 

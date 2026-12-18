@@ -4,7 +4,7 @@
 use std::{collections::HashMap, fmt, sync::Arc};
 
 use hashlink::LinkedHashMap;
-use moli_image::{RasterImageMetadata, RgbaImage};
+use moli_image::{RasterDecodePlan, RasterImageMetadata, RgbaImage};
 use moli_layout::{ImageUnavailable, PaintImageSource};
 use moli_parkable_image::{ImageResidencyBudget, ParkableImage, RetainedImage};
 use parking_lot::{Condvar, Mutex};
@@ -24,6 +24,16 @@ struct Content {
     metadata: RasterImageMetadata,
 }
 
+// These are whole, first-frame straight-alpha RGBA8 images. Translation,
+// clip and tile count do not affect the pixels produced for a given size.
+type PixelKey = (Content, (u32, u32));
+
+fn levels(dimensions: (u32, u32)) -> impl Iterator<Item = (u32, u32)> {
+    std::iter::successors(Some(dimensions), |&(w, h)| {
+        (w > 1 || h > 1).then(|| (w.div_ceil(2), h.div_ceil(2)))
+    })
+}
+
 enum Pixels {
     Decoding,
     Ready(DecodedPixels),
@@ -34,7 +44,7 @@ enum Pixels {
 struct Index {
     users: HashMap<Content, usize>,
     // Hits move to the back. A producer always runs independently of the page.
-    entries: LinkedHashMap<Content, Pixels>,
+    entries: LinkedHashMap<PixelKey, Pixels>,
     producers: usize,
 }
 
@@ -75,7 +85,7 @@ pub(crate) struct RasterCache {
 /// this guard can never depend on an event loop or a queued blocking job.
 struct Producer<'a> {
     cache: &'a RasterCache,
-    key: Content,
+    key: PixelKey,
     result: Option<Pixels>,
 }
 
@@ -257,7 +267,13 @@ impl RasterSource {
 
     pub(crate) fn cached_result(&self) -> Option<bool> {
         let key = (*self.key.try_lock()?)?;
-        match self.cache.index.lock().entries.to_back(&key)? {
+        match self
+            .cache
+            .index
+            .lock()
+            .entries
+            .to_back(&(key, self.dimensions()))?
+        {
             Pixels::Ready(_) => Some(true),
             Pixels::Invalid => Some(false),
             Pixels::Decoding => None,
@@ -271,19 +287,22 @@ impl RasterSource {
             .index
             .lock()
             .entries
-            .insert(key, Pixels::Ready(decoded));
+            .insert((key, self.dimensions()), Pixels::Ready(decoded));
     }
 
     pub(crate) fn warm(&self) -> Result<bool, AcquisitionError> {
-        Ok(self.acquire(false, |_| ())?.is_some())
+        Ok(self.acquire(1., false, |_| ())?.is_some())
     }
 
     fn acquire<T>(
         &self,
+        scale: f64,
         blocking: bool,
         consume: impl FnOnce(&Arc<RgbaImage>) -> T,
     ) -> Result<Option<T>, AcquisitionError> {
-        let (key, mut input) = self.content()?;
+        let (content, mut input) = self.content()?;
+        let plan = RasterDecodePlan::new(self.metadata, scale);
+        let key = (content, plan.dimensions());
         let cache = &self.cache;
         let mut index = cache.index.lock();
         let permit = loop {
@@ -294,8 +313,7 @@ impl RasterSource {
                 None => {
                     if index.producers < IMAGE_DECODE_CONCURRENCY
                         && (index.entries.len() < MAX_ENTRIES || index.evict_one())
-                        && let Ok(permit) =
-                            index.reserve(&cache.budget, self.metadata.decoded_byte_len())
+                        && let Ok(permit) = index.reserve(&cache.budget, plan.peak_rgba_bytes())
                     {
                         break permit;
                     }
@@ -320,7 +338,7 @@ impl RasterSource {
             key,
             result: None,
         };
-        let pixels = self.decode(input, permit)?;
+        let pixels = self.decode(input, plan, permit)?;
         let result = match &pixels {
             Pixels::Ready(p) => Some(consume(&p.image)),
             Pixels::Invalid => None,
@@ -333,21 +351,33 @@ impl RasterSource {
     fn decode(
         &self,
         input: Option<DecodeInput>,
-        permit: ImageDecodedBytesPermit,
+        plan: RasterDecodePlan,
+        mut permit: ImageDecodedBytesPermit,
     ) -> Result<Pixels, ImageUnavailable> {
         let input = match input {
             Some(input) => input,
             None => self.read_input()?,
         };
         let snapshot = &input.snapshot;
-        let decoded = match moli_image::decode_raster_image_with_metadata(snapshot, self.metadata) {
-            Ok(decoded) => decoded,
+        let mut result = plan.decode(snapshot);
+        if result.is_err()
+            && let Some(fallback) = plan.full_decode_fallback()
+        {
+            drop(permit);
+            permit = self
+                .cache
+                .reserve(fallback.peak_rgba_bytes())
+                .map_err(|_| ImageUnavailable)?;
+            result = fallback.decode(snapshot);
+        }
+        let image = match result {
+            Ok(image) => Arc::new(image),
             Err(error) => {
                 tracing::debug!(%error, "invalid image pixel stream");
                 return Ok(Pixels::Invalid);
             }
         };
-        let image = Arc::new(decoded.image);
+        permit.shrink_to(image.rgba.len());
         permit.record_raster(self.metadata, snapshot.len(), &image);
         Ok(Pixels::Ready(DecodedPixels { image, permit }))
     }
@@ -358,8 +388,26 @@ impl PaintImageSource for RasterSource {
         (self.metadata.width, self.metadata.height)
     }
 
-    fn pixels(&self) -> Result<Option<Arc<RgbaImage>>, ImageUnavailable> {
-        self.acquire(true, Arc::clone).map_err(|_| ImageUnavailable)
+    fn is_drawable(&self) -> Result<bool, ImageUnavailable> {
+        // Border tiles have already tried the appropriate scale. A cached
+        // thumbnail answers this question without another full-size decode.
+        if let Some(key) = *self.key.lock() {
+            let index = self.cache.index.lock();
+            for size in levels(self.dimensions()) {
+                match index.entries.get(&(key, size)) {
+                    Some(Pixels::Ready(_)) => return Ok(true),
+                    Some(Pixels::Invalid) => return Ok(false),
+                    _ => {}
+                }
+            }
+        }
+        // A border with no visible slices still needs a corrupt-image fallback.
+        Ok(self.pixels()?.is_some())
+    }
+
+    fn pixels_at_scale(&self, scale: f64) -> Result<Option<Arc<RgbaImage>>, ImageUnavailable> {
+        self.acquire(scale, true, Arc::clone)
+            .map_err(|_| ImageUnavailable)
     }
 }
 
@@ -373,7 +421,9 @@ impl Drop for RasterSource {
         *users -= 1;
         if *users == 0 {
             index.users.remove(&key);
-            index.entries.remove(&key);
+            for size in levels(self.dimensions()) {
+                index.entries.remove(&(key, size));
+            }
         }
     }
 }
@@ -461,7 +511,7 @@ mod tests {
         let (resume, gate) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             let producer = scope.spawn(move || {
-                a.acquire(true, |_| {
+                a.acquire(1., true, |_| {
                     started.send(()).unwrap();
                     gate.recv().unwrap();
                 })
@@ -507,6 +557,131 @@ mod tests {
         assert_eq!(
             cache.budget.counters().2,
             MAX_RETAINED_IMAGE_DECODED_BYTES - 4
+        );
+    }
+
+    #[test]
+    fn size_variants_charge_intermediate_and_retire_with_the_last_source() {
+        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let image = RgbaImage::try_new(5, 3, [67, 45, 80, 255].repeat(15)).unwrap();
+        let bytes = moli_image::encode_png(&image).unwrap().bytes;
+        let metadata = moli_image::probe_raster_image(&bytes).unwrap();
+        let encoded = moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes);
+        let source = RasterSource::new(cache.clone(), encoded.clone(), metadata).unwrap();
+        let alias = RasterSource::new(cache.clone(), encoded, metadata).unwrap();
+        // 60 bytes for the original plus 24 for the 3x2 output.
+        let pressure = cache
+            .budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 83)
+            .unwrap();
+        assert!(source.pixels_at_scale(0.5).is_err());
+        assert_eq!(cache.budget.raster_stats().0, 0);
+        drop(pressure);
+        let half = source.pixels_at_scale(0.5).unwrap().unwrap();
+        assert_eq!((half.width, half.height), (3, 2));
+        assert_eq!(cache.budget.counters().2, 24);
+        assert!(Arc::ptr_eq(
+            &half,
+            &alias.pixels_at_scale(0.26).unwrap().unwrap()
+        ));
+        let occupied = cache
+            .budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 24)
+            .unwrap();
+        assert!(source.is_drawable().unwrap());
+        assert_eq!(cache.budget.raster_stats().0, 1);
+        drop(occupied);
+        assert_eq!(*source.pixels().unwrap().unwrap(), image);
+        assert_eq!(alias.pixels_at_scale(0.125).unwrap().unwrap().width, 1);
+        assert_eq!(cache.budget.counters().2, 24 + 60 + 4);
+        drop(source);
+        assert_eq!(cache.budget.raster_stats().0, 3);
+        assert_eq!(cache.index.lock().entries.len(), 3);
+        drop(alias);
+        assert!(cache.index.lock().entries.is_empty());
+        assert_eq!(cache.budget.counters().2, 24);
+        drop(half);
+        assert_eq!(cache.budget.counters().2, 0);
+    }
+
+    #[test]
+    fn border_fallback_reuses_the_drawability_of_the_painted_tile() {
+        use moli_layout::{
+            PaintBorderColors, PaintColor, PaintEdgeSizes, PaintFragment, PaintImageResource,
+            PaintImageSampling, PaintRect, PaintSnapshot, PaintTileAxis, PaintTileGrid,
+            PaintTileSource, PaintTiles, PaintTransform2D, PaintViewport,
+        };
+
+        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let image = RgbaImage::try_new(128, 128, [221, 21, 19, 255].repeat(128 * 128)).unwrap();
+        let bytes = moli_image::encode_png(&image).unwrap().bytes;
+        let metadata = moli_image::probe_raster_image(&bytes).unwrap();
+        let encoded = moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes);
+        let source = RasterSource::new(cache.clone(), encoded, metadata).unwrap();
+        let mut frame = PaintSnapshot::new(PaintViewport::new(16, 16, 1.), PaintColor::WHITE);
+        let id = frame.add_image(PaintImageResource::Source(source));
+        let axis = PaintTileAxis::new(0., 16., 16., 1);
+        let rect = PaintRect::new(0., 0., 16., 16.);
+        frame.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+            source: PaintTileSource::Image(id, PaintImageSampling::Linear),
+            source_rect: PaintRect::new(0., 0., 128., 128.),
+            grid: PaintTileGrid {
+                x: axis,
+                y: axis,
+                coverage: rect,
+                snap_tiles: true,
+            },
+            transform: PaintTransform2D::IDENTITY,
+        })));
+        frame.push_fragment(PaintFragment::Border {
+            fallback_for: Some(id),
+            rect,
+            widths: PaintEdgeSizes::new(4., 4., 4., 4.),
+            colors: PaintBorderColors::all(PaintColor::BLACK),
+            styles: Default::default(),
+            radii: Default::default(),
+            transform: PaintTransform2D::IDENTITY,
+        });
+        let result = moli_paint::raster_snapshot(&frame).unwrap();
+        assert_eq!(&result.rgba[..4], &[221, 21, 19, 255]);
+        assert_eq!(cache.budget.raster_stats().0, 1);
+        assert_eq!(cache.budget.counters().2, 16 * 16 * 4);
+    }
+
+    #[test]
+    fn captures_release_disjoint_rows_under_pressure_and_fail_on_unsplittable_overlap() {
+        use moli_layout::{
+            PaintColor, PaintFragment, PaintImage, PaintImageResource, PaintImageSampling,
+            PaintRect, PaintSnapshot, PaintTransform2D, PaintViewport,
+        };
+        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let _pressure = cache
+            .budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
+            .unwrap();
+        let mut frame = PaintSnapshot::new(PaintViewport::new(4, 8, 1.), PaintColor::WHITE);
+        for (y, red) in [(0., 100), (4., 200)] {
+            let image = frame.add_image(PaintImageResource::Source(source(&cache, red)));
+            frame.push_fragment(PaintFragment::Image(PaintImage {
+                image,
+                destination: PaintRect::new(0., y, 4., 4.),
+                sampling: PaintImageSampling::Nearest,
+                transform: PaintTransform2D::IDENTITY,
+            }));
+        }
+        let output = moli_paint::raster_snapshot(&frame).unwrap();
+        assert_eq!(output.rgba[..64], [100, 0, 0, 255].repeat(16));
+        assert_eq!(output.rgba[64..], [200, 0, 0, 255].repeat(16));
+        // A live external loan cannot be evicted to make room for the first row.
+        let hold = frame.images[1].pixels().unwrap().unwrap();
+        assert!(matches!(
+            moli_paint::raster_snapshot(&frame),
+            Err(moli_paint::PaintError::ImageUnavailable)
+        ));
+        drop(hold);
+        assert_eq!(
+            moli_paint::raster_snapshot(&frame).unwrap().rgba,
+            output.rgba
         );
     }
 
