@@ -91,13 +91,12 @@ pub(super) struct ResolvedCoordinates {
 pub(super) fn resolve_coordinate_spaces(
     root: LayoutOutputBoxId,
     viewport_scroll: LayoutPoint,
-    required: std::ops::Range<usize>,
+    box_count: usize,
     paint_grid: Option<PaintPixelGrid>,
     placements: impl Fn(usize) -> Result<(BoxPlacement, Option<StickyConstraints>), LayoutError>,
     scroll_offset: impl Fn(LayoutOutputBoxId) -> Option<LayoutPoint>,
     box_resolved: impl FnMut(usize, Option<LayoutOutputBoxId>),
 ) -> Result<ResolvedCoordinates, LayoutError> {
-    let box_count = required.end;
     let mut resolver = CoordinateSpaceResolver {
         root,
         viewport_scroll,
@@ -112,9 +111,7 @@ pub(super) fn resolve_coordinate_spaces(
         state: vec![0; box_count],
         position_adjustments: vec![LayoutPoint::ZERO; box_count],
     };
-    // Resolve the requested suffix and its dependencies, including numeric
-    // parents and sticky scroll ancestors that precede the cut.
-    for index in required {
+    for index in 0..box_count {
         resolver.resolve(index)?;
     }
     Ok(ResolvedCoordinates {

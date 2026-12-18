@@ -619,45 +619,59 @@ where
         self.source_root
     }
 
+    pub(crate) fn box_bytes(layout_box: &FrozenLayoutBox<N>) -> usize {
+        fn allocation<T>(capacity: usize) -> usize {
+            capacity.saturating_mul(size_of::<T>())
+        }
+
+        let fragment_bytes = allocation::<LayoutFragmentId>(layout_box.fragments.capacity());
+        let grid_bytes = layout_box.resolved_grid_tracks.as_ref().map_or(0, |grid| {
+            let numeric_bytes = [
+                grid.rows.used_track_sizes.capacity(),
+                grid.columns.used_track_sizes.capacity(),
+            ]
+            .into_iter()
+            .fold(0usize, |bytes, capacity| {
+                bytes.saturating_add(allocation::<f32>(capacity))
+            });
+            let line_name_bytes =
+                [&grid.rows, &grid.columns]
+                    .into_iter()
+                    .fold(0usize, |bytes, tracks| {
+                        let outer =
+                            allocation::<Vec<String>>(tracks.explicit_line_names.capacity());
+                        tracks.explicit_line_names.iter().fold(
+                            bytes.saturating_add(outer),
+                            |bytes, names| {
+                                let atoms = allocation::<style::Atom>(names.capacity());
+                                let retained_text = names
+                                    .iter()
+                                    .fold(0usize, |bytes, name| bytes.saturating_add(name.len()));
+                                bytes.saturating_add(atoms).saturating_add(retained_text)
+                            },
+                        )
+                    });
+            numeric_bytes.saturating_add(line_name_bytes)
+        });
+        fragment_bytes.saturating_add(grid_bytes)
+    }
+
+    pub(crate) fn box_allocations(&self) -> usize {
+        let count = || self.boxes.iter().map(Self::box_bytes).sum();
+        match self.scroll_projection.as_deref() {
+            Some(scroll) if scroll.publication.is_some() => {
+                *scroll.allocation_bytes.get_or_init(count)
+            }
+            _ => count(),
+        }
+    }
+
     pub fn retention_metrics(&self) -> LayoutTreeRetentionMetrics {
         fn allocation<T>(capacity: usize) -> usize {
             capacity.saturating_mul(std::mem::size_of::<T>())
         }
 
-        let box_allocations = self.boxes.iter().fold(0usize, |bytes, layout_box| {
-            let fragment_bytes = allocation::<LayoutFragmentId>(layout_box.fragments.capacity());
-            let grid_bytes = layout_box.resolved_grid_tracks.as_ref().map_or(0, |grid| {
-                let numeric_bytes = [
-                    grid.rows.used_track_sizes.capacity(),
-                    grid.columns.used_track_sizes.capacity(),
-                ]
-                .into_iter()
-                .fold(0usize, |bytes, capacity| {
-                    bytes.saturating_add(allocation::<f32>(capacity))
-                });
-                let line_name_bytes =
-                    [&grid.rows, &grid.columns]
-                        .into_iter()
-                        .fold(0usize, |bytes, tracks| {
-                            let outer =
-                                allocation::<Vec<String>>(tracks.explicit_line_names.capacity());
-                            tracks.explicit_line_names.iter().fold(
-                                bytes.saturating_add(outer),
-                                |bytes, names| {
-                                    let atoms = allocation::<style::Atom>(names.capacity());
-                                    let retained_text = names.iter().fold(0usize, |bytes, name| {
-                                        bytes.saturating_add(name.len())
-                                    });
-                                    bytes.saturating_add(atoms).saturating_add(retained_text)
-                                },
-                            )
-                        });
-                numeric_bytes.saturating_add(line_name_bytes)
-            });
-            bytes
-                .saturating_add(fragment_bytes)
-                .saturating_add(grid_bytes)
-        });
+        let box_allocations = self.box_allocations();
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
             .saturating_add(allocation::<N>(self.image_sources.capacity()))

@@ -131,10 +131,10 @@ impl PaintCullPlan {
     where
         N: Copy + Debug + Eq + Hash,
     {
-        let mut entries = vec![PaintCullPlanEntry::default(); projection.metadata.events.len()];
+        let mut entries = vec![PaintCullPlanEntry::default(); projection.metadata.event_count()];
         let mut contexts = Vec::<ContextAccumulator>::new();
 
-        for (index, event) in projection.metadata.events.iter().copied().enumerate() {
+        for (index, event) in projection.metadata.ordered_events().enumerate() {
             match event {
                 PaintOrderEvent::PushStackingContext(id) => {
                     contexts.push(ContextAccumulator {

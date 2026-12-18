@@ -203,6 +203,10 @@ impl OverflowProjection {
         self.geometries.len()
     }
 
+    pub(crate) fn children_of(&self, index: usize) -> &[LayoutOutputBoxId] {
+        &self.children[index]
+    }
+
     pub(crate) fn geometry_and_overflow(&self, index: usize) -> (OverflowBoxGeometry, LayoutRect) {
         (self.geometries[index], self.scrollable_overflow[index])
     }
