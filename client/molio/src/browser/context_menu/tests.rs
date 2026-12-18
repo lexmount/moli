@@ -686,6 +686,87 @@ fn editor_menu_preserves_focus_for_paste_and_protects_passwords() -> Result<()> 
 }
 
 #[test]
+fn page_copy_link_buttons_write_to_the_desktop_clipboard() -> Result<()> {
+    use axum::{Router, response::Html, routing::get};
+
+    // Serve the demo on loopback so the page has a secure context for navigator.clipboard.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))?;
+    let url = format!("http://{}/", listener.local_addr()?);
+    let app = Router::new().route(
+        "/",
+        get(async || Html(include_str!("../../../tests/fixtures/copy-link.html"))),
+    );
+    let server = runtime.spawn(async move { axum::serve(listener, app).await });
+    let (browser, mut cx) = open_url(url, None)?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    let clipboard = cx.cx.clone();
+    for (method, y) in [("text", 42.), ("item", 98.), ("legacy", 154.)] {
+        clipboard.write_to_clipboard(ClipboardItem::new_string("original".into()));
+        cx.simulate_click(origin + point(px(60.), px(y)), Default::default());
+        let expected = format!("https://example.test/article?from={method}#section");
+        let title = format!("Copied {method}");
+        wait_for_browser(
+            &browser,
+            &mut cx,
+            &format!("copy link failed for {method}"),
+            |view| {
+                view.current().unwrap().title() == title
+                    && clipboard
+                        .read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref()
+                        == Some(expected.as_str())
+            },
+        )?;
+    }
+    server.abort();
+    Ok(())
+}
+
+#[test]
+fn page_copy_command_honors_copy_handlers_and_protects_passwords() -> Result<()> {
+    let (browser, mut cx) = page(
+        r#"<title>Ready</title>
+        <button style="width:160px;height:60px">Copy link</button>
+        <input id="secret" type="password" value="private">
+        <script>
+        document.querySelector('button').onclick = () => {
+            let nested;
+            document.addEventListener('copy', e => {
+                nested = document.execCommand('copy');
+                e.clipboardData.setData('text/plain', 'https://example.test/custom');
+                e.preventDefault();
+            }, {once: true});
+            const copied = document.execCommand('copy');
+            secret.select();
+            const password = document.execCommand('copy');
+            document.title = [copied, nested, password].join(',');
+        };
+        </script>"#,
+    )?;
+    let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    let clipboard = cx.cx.clone();
+    cx.simulate_click(origin + point(px(40.), px(32.)), Default::default());
+    wait_for_browser(
+        &browser,
+        &mut cx,
+        "unexpected copy command result",
+        |view| {
+            view.current().unwrap().title() == "true,false,false"
+                && clipboard
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref()
+                    == Some("https://example.test/custom")
+        },
+    )
+}
+
+#[test]
 fn editor_menu_targets_the_textarea_moved_under_the_pointer_on_mousedown() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title>

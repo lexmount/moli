@@ -12,7 +12,7 @@ use moli_webapi::events::subclasses::construct_native_composition_event;
 
 pub use self::clipboard::RendererViewportCopyTarget;
 pub(crate) use self::clipboard::{
-    clipboard_document, control_menu_selection, selected_viewport_text,
+    clipboard_document, control_menu_selection, exec_command_copy, selected_viewport_text,
 };
 use self::editor::{active_target, read_editor, replace_range, set_range, text_at};
 use crate::{

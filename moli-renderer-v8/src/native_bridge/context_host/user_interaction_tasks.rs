@@ -14,6 +14,11 @@ use super::{PageScriptHost, WindowDocumentTaskTarget};
 pub(crate) enum PendingUserInteractionTaskPayload {
     EventTarget(DomHandle),
     DataTransferString(DataTransferStringCallbackTask),
+    #[cfg(feature = "molio")]
+    ClipboardWrite {
+        resolver: v8::Global<v8::PromiseResolver>,
+        written: tokio::sync::oneshot::Receiver<bool>,
+    },
     FocusCheck,
 }
 
@@ -24,6 +29,70 @@ pub(super) type UserInteractionTaskState = ExactWindowDocumentTaskLedger<
 >;
 
 impl PageScriptHost {
+    /// Keep V8 handles on the owning page. The desktop only acknowledges the
+    /// write and wakes the exact Window/Document that requested it.
+    #[cfg(feature = "molio")]
+    pub(crate) fn write_viewport_clipboard(
+        &mut self,
+        target: WindowDocumentTaskTarget,
+        snapshot: crate::runtime::ClipboardSnapshot,
+        resolver: Option<v8::Global<v8::PromiseResolver>>,
+    ) -> bool {
+        let Some(document) = self.input_document_for_owner(target) else {
+            return false;
+        };
+        if !self.document_activity().visible || !self.document_has_focus(document) {
+            return false;
+        }
+        let Some(root_document) = self.root_document_lifecycle_identity() else {
+            return false;
+        };
+        let Some((_, bytes)) = snapshot
+            .representations
+            .iter()
+            .find(|(kind, _)| kind == "text/plain")
+        else {
+            return false;
+        };
+        let runtime = self.browser_context_runtime();
+        let Some(permit) = runtime
+            .viewport_clipboard()
+            .and_then(|tx| tx.try_reserve().ok())
+        else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let pending = resolver.map(|resolver| {
+            let (reply, written) = tokio::sync::oneshot::channel();
+            let id = self.user_interaction_tasks.insert(
+                target,
+                RendererPageUserInteractionTaskKind::ClipboardWrite,
+                PendingUserInteractionTaskPayload::ClipboardWrite { resolver, written },
+            );
+            (self.page_user_interaction_sender(), id, reply)
+        });
+        let context = runtime.clone();
+        permit.send(crate::runtime::RendererViewportClipboardWrite {
+            window: self.window_identity().clone(),
+            document: root_document,
+            text,
+            complete: Some(Box::new(move |success| {
+                if success {
+                    context.set_clipboard_snapshot(snapshot);
+                }
+                if let Some((sender, id, reply)) = pending {
+                    let _ = reply.send(success);
+                    let _ = sender.send(
+                        target,
+                        id,
+                        RendererPageUserInteractionTaskKind::ClipboardWrite,
+                    );
+                }
+            })),
+        });
+        true
+    }
+
     /// Queue one event on the stable HTML user-interaction task source.
     ///
     /// The event target determines exact Document ownership. A Document
@@ -225,6 +294,27 @@ impl PageScriptHost {
                     PageUserInteractionBodyEffect::NotApplied
                 }
             },
+            #[cfg(feature = "molio")]
+            (
+                RendererPageUserInteractionTaskKind::ClipboardWrite,
+                PendingUserInteractionTaskPayload::ClipboardWrite {
+                    resolver,
+                    mut written,
+                },
+            ) => {
+                let resolver = v8::Local::new(scope, resolver);
+                if written.try_recv().unwrap_or(false) {
+                    let _ = resolver.resolve(scope, v8::undefined(scope).into());
+                } else {
+                    let reason = crate::context_bootstrap::new_dom_exception_value(
+                        scope,
+                        "Clipboard write was cancelled.",
+                        "NotAllowedError",
+                    );
+                    let _ = resolver.reject(scope, reason);
+                }
+                PageUserInteractionBodyEffect::Applied
+            }
             (
                 RendererPageUserInteractionTaskKind::FocusCheck,
                 PendingUserInteractionTaskPayload::FocusCheck,

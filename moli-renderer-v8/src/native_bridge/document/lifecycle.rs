@@ -487,9 +487,20 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             return;
         }
         EditingCommand::Copy => {
-            let active =
-                unsafe { &*runtime_ptr }.document_has_transient_user_activation(document_handle);
-            rv.set(v8::Boolean::new(scope, active).into());
+            let runtime = unsafe { &*runtime_ptr };
+            let copied = runtime.document_has_transient_user_activation(document_handle);
+            #[cfg(feature = "molio")]
+            let copied = copied
+                && (runtime
+                    .browser_context_runtime()
+                    .viewport_clipboard()
+                    .is_none()
+                    || crate::context_bootstrap::viewport_edit::exec_command_copy(
+                        scope,
+                        runtime_ptr,
+                        document_handle,
+                    ));
+            rv.set(v8::Boolean::new(scope, copied).into());
             return;
         }
         EditingCommand::InsertText => {

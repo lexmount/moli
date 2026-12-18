@@ -584,6 +584,8 @@ impl PageScriptHost {
             event_callbacks: Default::default(),
             browser_context_runtime,
             window_identity,
+            #[cfg(feature = "molio")]
+            executing_copy: false,
             page_script_environment: None,
             top_level_navigation_handoff_tx,
             service_worker_task_tx,

@@ -51,6 +51,8 @@ impl RendererPageUserInteractionEventKind {
 pub(crate) enum RendererPageUserInteractionTaskKind {
     Event(RendererPageUserInteractionEventKind),
     DataTransferGetAsString,
+    #[cfg(feature = "molio")]
+    ClipboardWrite,
     FocusCheck,
 }
 

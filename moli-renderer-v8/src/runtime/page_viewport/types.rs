@@ -78,6 +78,32 @@ pub struct RendererViewportEdit {
     pub action: RendererViewportEditAction,
 }
 
+/// A page-initiated text write. Dropping the request rejects the JS promise
+/// if the desktop has lost focus, navigated, or closed before delivery.
+pub struct RendererViewportClipboardWrite {
+    pub window: crate::runtime::RendererPageWindowIdentity,
+    pub document: RendererDocumentLifecycleIdentity,
+    pub(crate) text: String,
+    pub(crate) complete: Option<Box<dyn FnOnce(bool) + Send>>,
+}
+
+impl RendererViewportClipboardWrite {
+    pub fn apply(mut self, write: impl FnOnce(String)) {
+        write(std::mem::take(&mut self.text));
+        if let Some(complete) = self.complete.take() {
+            complete(true);
+        }
+    }
+}
+
+impl Drop for RendererViewportClipboardWrite {
+    fn drop(&mut self) {
+        if let Some(complete) = self.complete.take() {
+            complete(false);
+        }
+    }
+}
+
 /// One native clipboard action, including its optional keydown and edit barrier.
 pub struct RendererViewportClipboard {
     pub document: RendererDocumentLifecycleIdentity,

@@ -19,12 +19,12 @@ mod types;
 pub use self::types::{
     RendererPageNavigationState, RendererViewportClipboard, RendererViewportClipboardAction,
     RendererViewportClipboardReply, RendererViewportClipboardResult,
-    RendererViewportClipboardSource, RendererViewportContextMenu, RendererViewportCopyTarget,
-    RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
-    RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
-    RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
-    RendererViewportPinch, RendererViewportPointerInput, RendererViewportState,
-    RendererViewportWheelInput, RendererViewportWheelPhase,
+    RendererViewportClipboardSource, RendererViewportClipboardWrite, RendererViewportContextMenu,
+    RendererViewportCopyTarget, RendererViewportCursor, RendererViewportCursorKind,
+    RendererViewportEdit, RendererViewportEditAction, RendererViewportEditReply,
+    RendererViewportEditor, RendererViewportFrame, RendererViewportMenuResource,
+    RendererViewportNavigation, RendererViewportPinch, RendererViewportPointerInput,
+    RendererViewportState, RendererViewportWheelInput, RendererViewportWheelPhase,
 };
 
 pub struct RendererViewportSubscription {
