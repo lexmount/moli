@@ -158,6 +158,34 @@ async fn screencast_awaiting_ack_and_stopped_generation_have_no_capture_work() {
                 .next_page_screencast_deadline()
                 .expect("first capture deadline");
             let capture_started = first_due + std::time::Duration::from_millis(100);
+            {
+                use super::{PageScreencastSchedule, ScreencastPresentation};
+
+                let interval = scheduler.page_screencasts[&session_key].interval;
+                let (source, latest) = tokio::sync::watch::channel(None);
+                let mut schedule = PageScreencastSchedule {
+                    registration: registration.clone(),
+                    interval,
+                    next_due_at: capture_started,
+                    known_visual_state: None,
+                    presentation: Some(ScreencastPresentation {
+                        latest,
+                        next_eligible: None,
+                    }),
+                };
+                schedule.note_started(capture_started, None);
+                let earliest = capture_started + interval;
+                source.send_replace(Some((capture_started + interval / 2).into_std()));
+                assert_eq!(schedule.capture_deadline(), earliest);
+                source.send_replace(Some((capture_started + interval * 3 / 4).into_std()));
+                assert_eq!(schedule.capture_deadline(), earliest);
+                let slot = schedule.observe_presentation();
+                assert_eq!(slot, Some(earliest));
+                schedule.note_started(earliest, slot);
+                let next = earliest + interval;
+                source.send_replace(Some((earliest + interval / 2).into_std()));
+                assert_eq!(schedule.capture_deadline(), next);
+            }
             let mut captures = scheduler.start_due_page_screencast_captures(capture_started);
             assert_eq!(
                 captures.len(),

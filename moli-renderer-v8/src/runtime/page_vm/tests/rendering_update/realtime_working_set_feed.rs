@@ -126,26 +126,6 @@ fn assert_no_io_task(page: &mut PageVm) {
     );
 }
 
-async fn drain_scroll_events(page: &mut PageVm, loader: &crate::network::ResourceRequestClient) {
-    let builds = page.vm().layout_pass_observability_for_test().1;
-    for _ in 0..4 {
-        let Some(task) = page
-            .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::RenderingUpdate)
-        else {
-            assert_eq!(page.vm().layout_pass_observability_for_test().1, builds);
-            return;
-        };
-        assert_eq!(
-            task.rendering_update_owner_and_kind().unwrap().1,
-            RendererPageRenderingUpdateTaskKind::FrameLifecycle,
-        );
-        page.run_claimed_selected_page_task_for_test(task, loader)
-            .await
-            .unwrap();
-    }
-    panic!("the finite scroll input must not create an unbounded event queue");
-}
-
 fn checkpoint(page: &mut PageVm) -> serde_json::Value {
     assert!(page.current_rendering_opportunity().is_none());
     assert!(
@@ -285,7 +265,6 @@ async fn feed_run(retention: Retention) -> FeedRun {
         // Identical, fixed scroll inputs in every retention variant. No
         // scrollHeight getter is used to choose or repair the scroll target.
         write_input(&mut page, &format!("feedBox.scrollTop={scroll_top}"));
-        drain_scroll_events(&mut page, &loader).await;
         let retained = if retention == Retention::Cold {
             evict_work(&page);
             None
@@ -293,7 +272,10 @@ async fn feed_run(retention: Retention) -> FeedRun {
             Some(main_metrics(&page))
         };
         let builds = page.vm().layout_pass_observability_for_test().1;
+        // Scroll events share the frame lifecycle. Admit that frame exactly
+        // once even when its deadline has already elapsed.
         run_opportunity(&mut page, &loader).await.unwrap();
+        assert!(page.current_rendering_opportunity().is_none());
         assert_eq!(
             page.vm().layout_pass_observability_for_test().1,
             builds,
