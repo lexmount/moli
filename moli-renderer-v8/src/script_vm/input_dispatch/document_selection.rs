@@ -1,22 +1,29 @@
-use super::InputDocument;
+use style::values::computed::UserSelect;
+
+use super::{InputDocument, InputPosition, PendingDragGesture, draggable_element};
 use crate::{
     context_bootstrap::{
-        selection_contains_point, selection_value_for_window, set_editing_host_caret,
+        selection_contains_point, selection_value_for_window, set_document_selection,
     },
     document_runtime::DomHandle,
-    native_bridge::{self, PageScriptHost, SelectionBoundarySnapshot},
+    native_bridge::{
+        self, DocumentSelectionSnapshot, PageScriptHost, SelectionBoundarySnapshot,
+        element::{InputSurfaceHit, StyleObservation},
+    },
 };
 
 #[derive(Clone, Copy)]
-struct MouseEditingHost {
-    editor: DomHandle,
+struct MouseSelectionTarget {
+    editor: Option<DomHandle>,
     document: InputDocument,
 }
 
-impl MouseEditingHost {
-    fn is_focused(self, host: &PageScriptHost) -> bool {
-        self.document.contains(host, self.editor)
-            && host.active_element_handle() == Some(self.editor)
+impl MouseSelectionTarget {
+    fn is_current(self, host: &PageScriptHost) -> bool {
+        self.document.is_current(host)
+            && self.editor.is_none_or(|editor| {
+                self.document.contains(host, editor) && host.active_element_handle() == Some(editor)
+            })
     }
 
     fn normalize_position(
@@ -29,8 +36,10 @@ impl MouseEditingHost {
         let dom = host.dom_host();
         if !self.document.contains(host, source)
             || dom.is_inert_in_document(source)
-            || native_bridge::element::contenteditable_editing_host(host, source)
-                != Some(self.editor)
+            || native_bridge::element::contenteditable_editing_host(host, source) != self.editor
+            || (self.editor.is_none()
+                && !StyleObservation::new(host)
+                    .allows_text_selection(dom.flat_tree_parent(source), UserSelect::Auto))
         {
             return None;
         }
@@ -64,24 +73,28 @@ impl MouseEditingHost {
         self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
-        position: SelectionBoundarySnapshot,
+        anchor: SelectionBoundarySnapshot,
+        focus: SelectionBoundarySnapshot,
     ) {
         let host = unsafe { &*host_ptr };
         if host
             .document_selection_snapshot(self.document.handle)
-            .is_some_and(|range| range.start == position && range.end == position)
+            .is_some_and(|range| {
+                (range.start == anchor && range.end == focus)
+                    || (range.start == focus && range.end == anchor)
+            })
         {
             return;
         }
         let Some(context) =
-            native_bridge::node_owner_document_relevant_context(scope, host_ptr, self.editor)
+            native_bridge::node_owner_document_relevant_context(scope, host_ptr, anchor.container)
         else {
             return;
         };
         let scope = &mut v8::ContextScope::new(scope, context);
         let window = scope.get_current_context().global(scope);
         if let Some(selection) = selection_value_for_window(scope, window) {
-            set_editing_host_caret(scope, selection, position.container, position.offset);
+            set_document_selection(scope, selection, anchor, focus);
         }
     }
 }
@@ -90,8 +103,8 @@ impl MouseEditingHost {
 /// resolve the insertion point only after the mouseup listeners have run.
 #[derive(Clone, Copy)]
 pub(in crate::script_vm) struct PendingSelectionCollapse {
-    target: MouseEditingHost,
-    selection: native_bridge::DocumentSelectionSnapshot,
+    target: MouseSelectionTarget,
+    selection: DocumentSelectionSnapshot,
 }
 
 impl PendingSelectionCollapse {
@@ -102,11 +115,11 @@ impl PendingSelectionCollapse {
         point: moli_layout::LayoutPoint,
     ) -> Result<(), moli_layout::LayoutError> {
         let host = unsafe { &*host_ptr };
-        if self.target.is_focused(host)
+        if self.target.is_current(host)
             && host.document_selection_snapshot(self.target.document.handle) == Some(self.selection)
             && let Some(position) = self.target.caret_at(host, point)?
         {
-            self.target.apply(scope, host_ptr, position);
+            self.target.apply(scope, host_ptr, position, position);
         }
         Ok(())
     }
@@ -114,31 +127,32 @@ impl PendingSelectionCollapse {
 
 /// Resolve the position after mousedown and focus handlers have run. Only
 /// mouse selection dispatches selectstart, including in an already focused host.
-pub(super) fn place_mouse_caret_in_editing_host(
+pub(super) fn begin(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut PageScriptHost,
     hit: DomHandle,
-    painted: Option<DomHandle>,
+    surface: InputSurfaceHit,
     point: moli_layout::LayoutPoint,
-    selection_before_focus: Option<native_bridge::DocumentSelectionSnapshot>,
-) -> Result<Option<PendingSelectionCollapse>, moli_layout::LayoutError> {
+    selection_before_focus: Option<DocumentSelectionSnapshot>,
+    press: &mut PendingDragGesture,
+) -> Result<Option<DocumentMouseSelection>, moli_layout::LayoutError> {
     use native_bridge::element::{
         construct_simple_event_for_target, contenteditable_editing_host, dispatch_public_event,
     };
 
     // SAFETY: the input dispatch owns the live host for the current isolate.
     let host = unsafe { &*host_ptr };
-    let dom = host.dom_host();
-    let Some(editor) = host.active_element_handle() else {
-        return Ok(None);
-    };
-    if contenteditable_editing_host(host, hit) != Some(editor) || !dom.is_connected(hit) {
-        return Ok(None);
-    }
     let Some(document) = InputDocument::for_target(host, hit) else {
         return Ok(None);
     };
-    let target = MouseEditingHost { editor, document };
+    let editor = contenteditable_editing_host(host, hit);
+    let target = MouseSelectionTarget { editor, document };
+    if !document.contains(host, hit) || !target.is_current(host) {
+        return Ok(None);
+    }
+    if editor.is_none() && draggable_element(host, hit).is_some() {
+        return Ok(None);
+    }
     let document = document.handle;
     let range = host
         .document_selection_snapshot(document)
@@ -147,10 +161,28 @@ pub(super) fn place_mouse_caret_in_editing_host(
     // outside it still fires selectstart, but neither press nor release
     // should collapse it.
     let selected_on_focus = range.is_some() && range != selection_before_focus;
+    // A background click clears the previous highlight. Only rendered DOM
+    // text starts a new drag outside an editor.
+    if editor.is_none()
+        && !surface
+            .painted_source
+            .is_some_and(|source| source.is_text && source.pseudo.is_none())
+    {
+        if range.is_some() && !selected_on_focus {
+            let caret = SelectionBoundarySnapshot {
+                container: hit,
+                offset: 0,
+            };
+            target.apply(scope, host_ptr, caret, caret);
+        }
+        return Ok(None);
+    }
     if let Some(selection) = range
         && selection_contains_point(scope, host, selection, point)
     {
-        return Ok((!selected_on_focus).then_some(PendingSelectionCollapse { target, selection }));
+        press.deferred_caret =
+            (!selected_on_focus).then_some(PendingSelectionCollapse { target, selection });
+        return Ok(None);
     }
 
     let Some(position) = target.caret_at(host, point)? else {
@@ -158,7 +190,8 @@ pub(super) fn place_mouse_caret_in_editing_host(
     };
     // Text hits target the text node. Blank space targets the hit element,
     // even when the nearest caret is at the end of a descendant's text.
-    let event_target = painted
+    let event_target = surface
+        .hover_source()
         .filter(|node| *node == position.container)
         .unwrap_or(hit);
     let Some(event) = construct_simple_event_for_target(
@@ -179,7 +212,7 @@ pub(super) fn place_mouse_caret_in_editing_host(
     }
 
     let host = unsafe { &*host_ptr };
-    if !target.is_focused(host) {
+    if !target.is_current(host) {
         return Ok(None);
     }
     let Some(position) =
@@ -193,10 +226,62 @@ pub(super) fn place_mouse_caret_in_editing_host(
     let visible = host.with_latest_layout_tree_for_document(document, |tree| {
         tree.is_caret_candidate(position.container, position.offset as usize)
     });
-    if visible == Some(true) {
-        target.apply(scope, host_ptr, position);
+    let anchor = if visible == Some(true) {
+        position
     } else if let Some(replacement) = target.caret_at(host, point)? {
-        target.apply(scope, host_ptr, replacement);
+        replacement
+    } else {
+        return Ok(None);
+    };
+    target.apply(scope, host_ptr, anchor, anchor);
+    let host = unsafe { &*host_ptr };
+    Ok(host
+        .document_selection_snapshot(document)
+        .filter(|range| range.start == anchor && range.end == anchor)
+        .map(|selection| DocumentMouseSelection {
+            target,
+            anchor,
+            selection,
+        }))
+}
+
+pub(in crate::script_vm) struct DocumentMouseSelection {
+    target: MouseSelectionTarget,
+    anchor: SelectionBoundarySnapshot,
+    selection: DocumentSelectionSnapshot,
+}
+
+impl DocumentMouseSelection {
+    pub(super) fn extend(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        position: InputPosition,
+    ) -> Result<bool, moli_layout::LayoutError> {
+        let host = unsafe { &*host_ptr };
+        let document = self.target.document.handle;
+        // A handler may have detached the press target or taken over the
+        // selection. Never overwrite a range that no longer belongs to us.
+        if host.mouse_button_press_handle(0).is_none()
+            || !self.target.is_current(host)
+            || host.document_selection_snapshot(document) != Some(self.selection)
+            || !self.target.document.contains(host, self.anchor.container)
+        {
+            return Ok(false);
+        }
+        let Some(transform) = host.input_frame_transform(document, None) else {
+            return Ok(false);
+        };
+        let point = transform.map_point(position.layout_point());
+        let Some(focus) = self.target.caret_at(host, point)? else {
+            // Moving across an image or a gap does not end the drag.
+            return Ok(true);
+        };
+        self.target.apply(scope, host_ptr, self.anchor, focus);
+        let Some(selection) = unsafe { &*host_ptr }.document_selection_snapshot(document) else {
+            return Ok(false);
+        };
+        self.selection = selection;
+        Ok(true)
     }
-    Ok(None)
 }

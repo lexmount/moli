@@ -39,10 +39,11 @@ impl<'a> NativeLayoutSourceView<'a> {
     pub(super) fn with_paint_resources(
         runtime: &'a PageScriptHost,
         root: DomHandle,
-        styles: StyleObservation<'a>,
+        mut styles: StyleObservation<'a>,
         paint_resources: bool,
         css_images: Option<&'a CssImagePaintSnapshot>,
     ) -> Self {
+        let text_selections = document_text_selections(runtime, root, &mut styles);
         Self {
             runtime,
             root,
@@ -50,7 +51,7 @@ impl<'a> NativeLayoutSourceView<'a> {
             styles: RefCell::new(styles),
             paint_resources,
             css_images,
-            text_selections: document_text_selections(runtime, root),
+            text_selections,
         }
     }
 
@@ -370,6 +371,7 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
 fn document_text_selections(
     runtime: &PageScriptHost,
     root: DomHandle,
+    styles: &mut StyleObservation<'_>,
 ) -> HashMap<DomHandle, LayoutTextSelection> {
     let host = runtime.dom_host();
     let document = host.owner_document_handle(root).or_else(|| {
@@ -386,6 +388,13 @@ fn document_text_selections(
     let (start, end) = selection
         .ordered_in_dom(host)
         .unwrap_or((selection.start, selection.end));
+    // A click in ordinary text anchors a potential drag without an insertion caret.
+    if start == end
+        && crate::native_bridge::element::contenteditable_editing_host(runtime, start.container)
+            .is_none()
+    {
+        return HashMap::new();
+    }
 
     let mut text_nodes = Vec::new();
     let mut stack = vec![root];
@@ -432,7 +441,14 @@ fn document_text_selections(
                 start.container,
                 start.offset,
             ) == Some(std::cmp::Ordering::Greater);
-            if !starts_before_end || !ends_after_start {
+            if !starts_before_end
+                || !ends_after_start
+                || !styles.allows_text_selection(
+                    host.flat_tree_parent(node),
+                    style::values::computed::UserSelect::Auto,
+                )
+                || host.is_inert_in_document(node)
+            {
                 return None;
             }
             let selected_start = if node == start.container {

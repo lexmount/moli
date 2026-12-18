@@ -1235,11 +1235,29 @@ fn page_supplied_urls_are_not_treated_as_address_bar_input() {
 fn text_menu_only_applies_inside_the_selection_and_dispatches_copy() -> Result<()> {
     let (browser, mut cx) = page(
         r#"<title>Ready</title>
-        <body style="margin:0;font:24px sans-serif" oncopy="document.title='copied'">
-        <span id="words">Hello world</span>
-        <script>getSelection().selectAllChildren(document.getElementById('words'))</script>"#,
+        <body style="margin:0;font:24px/36px sans-serif" oncopy="document.title='copied'">
+        <div>Hello <span>world</span></div>"#,
     )?;
     let origin = cx.debug_bounds("moli-surface").unwrap().origin;
+    let start = origin + point(px(1.), px(16.));
+    let end = origin + point(px(300.), px(16.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+    wait_for_browser(
+        &browser,
+        &mut cx,
+        "drag did not highlight the text",
+        |view| {
+            let tab = view.current().unwrap();
+            tab.connection.as_ref().unwrap().viewport.read(|frame| {
+                // The viewport publishes the default selection background in BGRA.
+                frame
+                    .pixels
+                    .is_some_and(|pixels| pixels.as_chunks::<4>().0.contains(&[255, 213, 180, 255]))
+            }) == Some(true)
+        },
+    )?;
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
     open_menu(&browser, &mut cx, origin + point(px(8.), px(12.)))?;
     browser.update(&mut cx, |view, _, _| {
         let Some(Popup::Context(menu)) = &view.popup else {

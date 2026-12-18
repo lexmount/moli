@@ -87,6 +87,124 @@ fn mouse_focus_still_reveals_a_shadow_delegate_outside_the_viewport() {
     );
 }
 
+fn document_mouse_selection_fixture() -> StandaloneScriptVmHarness {
+    let mut vm = new_parsed_test_vm(
+        "https://mouse-selection.test/",
+        r#"<!doctype html><body style="margin:0;font:20px/40px monospace">
+        <div id=first>one</div><div id=middle><span id=words>two</span></div><div id=last>three</div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(
+        r#"
+        const selection = getSelection();
+        const starts = [];
+        document.addEventListener('selectstart', e => {
+            starts.push([e.target === words.firstChild, e.isTrusted, e.cancelable]);
+        });
+        "#,
+    )
+    .unwrap();
+    vm
+}
+
+fn selection_mouse(vm: &mut StandaloneScriptVmHarness, event: &str, x: f64, y: f64) {
+    vm.dispatch_mouse_event_at_point(
+        x,
+        y,
+        event,
+        if event == "mousemove" { -1 } else { 0 },
+        Some(i32::from(event != "mouseup")),
+        0.0,
+        0.0,
+    )
+    .unwrap();
+}
+
+#[test]
+fn realtime_mouse_selection_keeps_its_anchor_when_reversing_across_blocks() {
+    let mut vm = document_mouse_selection_fixture();
+    selection_mouse(&mut vm, "mousedown", 1.0, 60.0);
+    selection_mouse(&mut vm, "mousemove", 250.0, 100.0);
+    let state = r#"JSON.stringify([selection.anchorNode === words.firstChild, selection.anchorOffset,
+        selection.focusNode.parentNode.id, selection.focusOffset, selection.direction, String(selection)])"#;
+    assert_eq!(
+        vm.eval(state).unwrap(),
+        r#"[true,0,"last",5,"forward","two\nthree"]"#
+    );
+    selection_mouse(&mut vm, "mousemove", 1.0, 20.0);
+    selection_mouse(&mut vm, "mouseup", 1.0, 20.0);
+    // The range ends at the start of the next block, including its line break.
+    assert_eq!(
+        vm.eval(state).unwrap(),
+        r#"[true,0,"first",0,"backward","one\n"]"#
+    );
+    assert_eq!(
+        vm.eval("JSON.stringify(starts)").unwrap(),
+        "[[true,true,true]]"
+    );
+    // Click the page background outside the painted text.
+    click_at(&mut vm, 250.0);
+    assert_eq!(vm.eval("selection.isCollapsed").unwrap(), "true");
+}
+
+#[test]
+fn realtime_mouse_selection_respects_page_defaults_and_native_drags() {
+    for (setup, starts) in [
+        ("middle.style.userSelect = 'none'", "0"),
+        ("middle.draggable = true", "0"),
+        ("middle.onmousedown = e => e.preventDefault()", "0"),
+        (
+            "document.addEventListener('selectstart', e => e.preventDefault())",
+            "1",
+        ),
+        (
+            "document.addEventListener('selectstart', () => words.remove())",
+            "1",
+        ),
+    ] {
+        let mut vm = document_mouse_selection_fixture();
+        vm.eval(setup).unwrap();
+        selection_mouse(&mut vm, "mousedown", 1.0, 60.0);
+        selection_mouse(&mut vm, "mousemove", 250.0, 100.0);
+        selection_mouse(&mut vm, "mouseup", 250.0, 100.0);
+        assert_eq!(vm.eval("starts.length").unwrap(), starts, "{setup}");
+        assert_eq!(vm.eval("selection.rangeCount").unwrap(), "0", "{setup}");
+    }
+}
+
+#[test]
+fn realtime_mouse_selection_skips_unselectable_text_in_both_paint_and_copy() {
+    let mut vm = document_mouse_selection_fixture();
+    vm.eval("middle.style.userSelect = 'none'").unwrap();
+    selection_mouse(&mut vm, "mousedown", 1.0, 20.0);
+    selection_mouse(&mut vm, "mousemove", 250.0, 100.0);
+    selection_mouse(&mut vm, "mouseup", 250.0, 100.0);
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one\nthree");
+
+    let snapshot = vm
+        .screenshot_layout_snapshot(moli_layout::PaintViewport::new(300, 120, 1.0))
+        .unwrap()
+        .unwrap();
+    let image = moli_paint::raster_snapshot(&snapshot).unwrap();
+    let highlighted: Vec<_> = image
+        .rgba
+        .chunks_exact(40 * image.width as usize * 4)
+        .map(|line| line.as_chunks::<4>().0.contains(&[180, 213, 255, 255]))
+        .collect();
+    assert_eq!(highlighted, [true, false, true]);
+}
+
+#[test]
+fn realtime_mouse_selection_stops_when_a_handler_replaces_the_range() {
+    let mut vm = document_mouse_selection_fixture();
+    vm.eval("document.addEventListener('mousemove', () => selection.selectAllChildren(first), {once:true})").unwrap();
+    selection_mouse(&mut vm, "mousedown", 1.0, 60.0);
+    selection_mouse(&mut vm, "mousemove", 100.0, 60.0);
+    selection_mouse(&mut vm, "mousemove", 250.0, 100.0);
+    selection_mouse(&mut vm, "mouseup", 250.0, 100.0);
+    assert_eq!(vm.eval("String(selection)").unwrap(), "one");
+}
+
 #[test]
 fn realtime_mouse_places_the_caret_in_a_revealed_editing_host() {
     let mut vm = new_parsed_test_vm(

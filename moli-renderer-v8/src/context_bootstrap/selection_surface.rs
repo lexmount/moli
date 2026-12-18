@@ -15,6 +15,7 @@ use super::selection_callbacks::{
     selection_set_position_callback,
 };
 use super::*;
+use crate::native_bridge::SelectionBoundarySnapshot;
 use crate::util::{callback_data_index_value, get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
@@ -236,22 +237,58 @@ pub(crate) fn focus_editing_host_selection(
     }
     let (start, offset) =
         crate::native_bridge::element::initial_contenteditable_caret(host, target);
-    set_editing_host_caret(scope, selection, start, offset);
+    let caret = SelectionBoundarySnapshot {
+        container: start,
+        offset,
+    };
+    set_document_selection(scope, selection, caret, caret);
 }
 
-pub(crate) fn set_editing_host_caret<'s>(
+pub(crate) fn set_document_selection<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     selection: v8::Local<'s, v8::Object>,
-    start: crate::document_runtime::DomHandle,
-    offset: u32,
+    anchor: SelectionBoundarySnapshot,
+    focus: SelectionBoundarySnapshot,
 ) {
-    if let Some(node) = crate::util::node_wrapper_from_handle(scope, start)
-        && let Some(document) = selection_owner_document(scope, selection)
-        && let Some(range) = super::range::new_range_for_document(scope, document)
-    {
-        selection_store(scope, selection, range, node, offset, node, offset, "none");
-        selection_dispatch_change(scope);
-    }
+    let Some(anchor_node) = crate::util::node_wrapper_from_handle(scope, anchor.container) else {
+        return;
+    };
+    let focus_node = if anchor.container == focus.container {
+        anchor_node
+    } else if let Some(node) = crate::util::node_wrapper_from_handle(scope, focus.container) {
+        node
+    } else {
+        return;
+    };
+    let direction = match super::range_algorithms::point_order(
+        scope,
+        anchor_node,
+        anchor.offset,
+        focus_node,
+        focus.offset,
+    ) {
+        Some(std::cmp::Ordering::Less) => "forward",
+        Some(std::cmp::Ordering::Greater) => "backward",
+        Some(std::cmp::Ordering::Equal) => "none",
+        None => return,
+    };
+    let Some(document) = selection_owner_document(scope, selection) else {
+        return;
+    };
+    let Some(range) = super::range::new_range_for_document(scope, document) else {
+        return;
+    };
+    selection_store(
+        scope,
+        selection,
+        range,
+        anchor_node,
+        anchor.offset,
+        focus_node,
+        focus.offset,
+        direction,
+    );
+    selection_dispatch_change(scope);
 }
 
 pub(crate) fn selection_value_for_window<'s>(

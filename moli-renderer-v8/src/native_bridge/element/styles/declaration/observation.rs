@@ -1,6 +1,6 @@
 use std::{cell::RefCell, collections::HashMap, ops::ControlFlow, rc::Rc};
 
-use style::{properties::ComputedValues, servo_arc::Arc as ServoArc};
+use style::{properties::ComputedValues, servo_arc::Arc as ServoArc, values::computed::UserSelect};
 
 use crate::{
     document_runtime::DomHandle,
@@ -323,6 +323,27 @@ impl<'a> StyleObservation<'a> {
 
     pub(crate) const fn runtime(&self) -> &'a PageScriptHost {
         self.runtime
+    }
+
+    /// The used value of user-select:auto follows flat-tree ancestors.
+    /// Cursor feedback, mouse selection and highlighting must agree.
+    pub(crate) fn allows_text_selection(
+        &mut self,
+        mut parent: Option<DomHandle>,
+        mut select: UserSelect,
+    ) -> bool {
+        let dom = self.runtime.dom_host();
+        while select == UserSelect::Auto {
+            let Some(element) = parent.filter(|&node| dom.element(node).is_some()) else {
+                break;
+            };
+            let Some(style) = self.read(element).computed_values() else {
+                break;
+            };
+            select = style.get_ui().user_select;
+            parent = dom.flat_tree_parent(element);
+        }
+        select != UserSelect::None
     }
 
     pub(crate) fn for_layout_subtree(&self) -> Self {
