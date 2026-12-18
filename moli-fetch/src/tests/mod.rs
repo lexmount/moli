@@ -3448,6 +3448,53 @@ fn critical_client_hints_restart_redirect_hop_before_following_location() -> Res
 }
 
 #[test]
+fn critical_color_scheme_client_hint_varies_with_the_page_preference() -> Result<()> {
+    let cache_dir = unique_test_cache_dir();
+    let variant = |body| {
+        ScriptedResponse::ok(body)
+            .with_header("Cache-Control", "max-age=60")
+            .with_header("Vary", "Sec-CH-Prefers-Color-Scheme")
+    };
+    let server = ScriptedHttpServer::spawn(vec![
+        ScriptedResponse::ok("retry")
+            .with_header("Accept-CH", "Sec-CH-Prefers-Color-Scheme")
+            .with_header("Critical-CH", "Sec-CH-Prefers-Color-Scheme"),
+        variant("dark"),
+        variant("light"),
+    ]);
+    let mut config = FetchConfig::default();
+    config.set_http_cache_dir(Some(cache_dir.display().to_string()));
+    let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+    let request = Request::get(&server.url())?.with_browser_identity(std::sync::Arc::new(
+        moli_browser_profile::BrowserIdentityProfile::new("Custom/1", "en"),
+    ));
+    for (dark, expected) in [(true, "dark"), (true, "dark"), (false, "light")] {
+        let response =
+            fetch_response_for_test(&client, request.clone().with_color_scheme_preference(dark))?;
+        assert_eq!(response.body_text(), expected);
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        !requests[0]
+            .to_ascii_lowercase()
+            .contains("sec-ch-prefers-color-scheme:")
+    );
+    for (request, scheme) in requests[1..].iter().zip(["dark", "light"]) {
+        let expected = format!("sec-ch-prefers-color-scheme: {scheme}");
+        assert!(
+            request
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case(&expected)),
+            "{request}"
+        );
+    }
+    server.shutdown();
+    let _ = fs::remove_dir_all(cache_dir);
+    Ok(())
+}
+
+#[test]
 fn critical_client_hint_vary_remains_cacheable_after_restart() -> Result<()> {
     let cache_dir = unique_test_cache_dir();
     let server = ScriptedHttpServer::spawn(vec![

@@ -990,6 +990,13 @@ impl NavigationEngine {
         self.page_network_policy.set_extra_http_headers(headers);
     }
 
+    pub fn set_navigation_color_scheme(&mut self, media: &EmulatedMediaOverrides) {
+        self.page_network_policy.set_prefers_dark_color_scheme(
+            self.browser_context_runtime()
+                .prefers_dark_color_scheme(media),
+        );
+    }
+
     pub fn set_network_offline(&mut self, offline: bool) {
         self.page_network_policy.set_network_offline(offline);
     }

@@ -4,7 +4,7 @@ use std::{
 };
 
 use moli_browser_profile::BrowserIdentityProfile;
-use moli_url::{is_potentially_trustworthy_url, origin_ascii_serialization};
+use moli_url::{is_potentially_trustworthy_url, origin_ascii_serialization, same_origin};
 use parking_lot::Mutex;
 use url::Url;
 
@@ -21,6 +21,7 @@ pub(crate) enum ClientHintResponseAction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ClientHint {
+    PrefersColorScheme,
     Ua,
     UaArch,
     UaBitness,
@@ -37,6 +38,7 @@ enum ClientHint {
 impl ClientHint {
     fn from_header_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
+            "sec-ch-prefers-color-scheme" => Some(Self::PrefersColorScheme),
             "sec-ch-ua" => Some(Self::Ua),
             "sec-ch-ua-arch" => Some(Self::UaArch),
             "sec-ch-ua-bitness" => Some(Self::UaBitness),
@@ -54,6 +56,7 @@ impl ClientHint {
 
     fn header_name(self) -> &'static str {
         match self {
+            Self::PrefersColorScheme => "Sec-CH-Prefers-Color-Scheme",
             Self::Ua => "Sec-CH-UA",
             Self::UaArch => "Sec-CH-UA-Arch",
             Self::UaBitness => "Sec-CH-UA-Bitness",
@@ -68,11 +71,22 @@ impl ClientHint {
         }
     }
 
-    fn value(self, identity: &BrowserIdentityProfile) -> Option<String> {
-        if !identity.has_user_agent_metadata() {
-            return None;
-        }
+    fn value(
+        self,
+        identity: &BrowserIdentityProfile,
+        request: &Request,
+        url: &Url,
+    ) -> Option<String> {
         match self {
+            Self::PrefersColorScheme => {
+                let scheme = if request.prefers_dark_color_scheme {
+                    "dark"
+                } else {
+                    "light"
+                };
+                allows_color_scheme_hint(request, url).then(|| scheme.to_owned())
+            }
+            _ if !identity.has_user_agent_metadata() => None,
             Self::Ua => identity.sec_ch_ua_value(),
             Self::UaArch => Some(quoted_header_value(identity.architecture())),
             Self::UaBitness => Some(quoted_header_value(identity.bitness())),
@@ -98,6 +112,21 @@ impl ClientHint {
     fn is_low_entropy(self) -> bool {
         matches!(self, Self::Ua | Self::UaMobile | Self::UaPlatform)
     }
+}
+
+// The default allowlist is 'self'. An opt-in learned in another tab must
+// not expose the preference when that origin is embedded as a third party.
+fn allows_color_scheme_hint(request: &Request, url: &Url) -> bool {
+    request.is_top_level_navigation_request()
+        || (request
+            .request_origin()
+            .is_some_and(|origin| origin.same_origin_url(url))
+            && request
+                .cookie_context
+                .browser_context
+                .top_frame_origin_url
+                .as_ref()
+                .is_none_or(|top| same_origin(top, url)))
 }
 
 #[derive(Debug, Default)]
@@ -215,7 +244,7 @@ pub(crate) fn prepare_client_hint_request(
         sent_hints.extend(
             [ClientHint::Ua, ClientHint::UaMobile, ClientHint::UaPlatform]
                 .into_iter()
-                .filter(|hint| hint.value(identity).is_some()),
+                .filter(|hint| hint.value(identity, request, request_url).is_some()),
         );
     }
 
@@ -225,7 +254,7 @@ pub(crate) fn prepare_client_hint_request(
             if hint.is_low_entropy() || sent_hints.contains(&hint) {
                 continue;
             }
-            let Some(value) = hint.value(identity) else {
+            let Some(value) = hint.value(identity, request, request_url) else {
                 continue;
             };
             effective_request
@@ -374,6 +403,51 @@ mod tests {
     }
 
     #[test]
+    fn color_scheme_hint_is_limited_to_the_opted_in_first_party() {
+        let config = FetchConfig::default();
+        let preferences = shared_preferences();
+        let restarts = shared_restarts();
+        let nav = Request::get("https://example.test/").unwrap();
+        let other = Url::parse("https://other.test/").unwrap();
+        let prepare = |request: &Request, url: &Url| {
+            prepare_client_hint_request(&preferences, &restarts, &config, request, url)
+        };
+        let first = prepare(&nav, &nav.url);
+        assert!(first.request.request_headers.is_empty());
+        assert_eq!(
+            first.response_policy.observe_response(
+                &nav.url,
+                &[
+                    ("Accept-CH".to_owned(), b"Sec-CH-UA".to_vec()),
+                    (
+                        "accept-ch".to_owned(),
+                        b"Sec-CH-Prefers-Color-Scheme".to_vec()
+                    ),
+                ],
+            ),
+            ClientHintResponseAction::Continue
+        );
+        assert!(prepare(&nav, &other).request.request_headers.is_empty());
+
+        let fetch = nav
+            .clone()
+            .with_request_mode(crate::RequestMode::Cors)
+            .with_browser_request_metadata(crate::BrowserRequestMetadata::Fetch)
+            .with_initiator_url(&nav.url)
+            .with_request_origin(moli_url::WebOrigin::from_url(&nav.url));
+        let headers = |request: &Request| prepare(request, &nav.url).request.request_headers;
+        assert!(
+            headers(&fetch)
+                .iter()
+                .any(|(name, value)| name == "Sec-CH-Prefers-Color-Scheme" && value == b"light")
+        );
+        assert!(headers(&fetch.clone().with_top_frame_origin_url(&other)).is_empty());
+        assert!(
+            headers(&fetch.with_request_origin(moli_url::WebOrigin::from_url(&other))).is_empty()
+        );
+    }
+
+    #[test]
     fn preferences_are_origin_scoped_and_clear_site_data_removes_them() {
         let config = FetchConfig::default();
         let request = Request::get("https://example.test/").unwrap();
@@ -458,23 +532,25 @@ mod tests {
             "Mozilla/5.0 Chrome/146.1.2.3 Safari/537.36",
             "fr-CA,fr;q=0.8",
         );
+        let request = Request::get("https://example.test/").unwrap();
+        let value = |hint: ClientHint| hint.value(&identity, &request, &request.url);
 
         assert_eq!(
-            ClientHint::Ua.value(&identity).as_deref(),
+            value(ClientHint::Ua).as_deref(),
             Some("\"Chromium\";v=\"146\", \"Not-A.Brand\";v=\"24\", \"Google Chrome\";v=\"146\"")
         );
         assert_eq!(
-            ClientHint::UaFullVersionList.value(&identity).as_deref(),
+            value(ClientHint::UaFullVersionList).as_deref(),
             Some(
                 "\"Chromium\";v=\"146.1.2.3\", \"Not-A.Brand\";v=\"24.0.0.0\", \"Google Chrome\";v=\"146.1.2.3\""
             )
         );
         assert_eq!(
-            ClientHint::UaFullVersion.value(&identity).as_deref(),
+            value(ClientHint::UaFullVersion).as_deref(),
             Some("\"146.1.2.3\"")
         );
         assert_eq!(
-            ClientHint::UaFormFactors.value(&identity).as_deref(),
+            value(ClientHint::UaFormFactors).as_deref(),
             Some("\"Desktop\"")
         );
     }

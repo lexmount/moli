@@ -61,7 +61,7 @@ impl ScriptVm {
         #[cfg(feature = "molio")]
         {
             let context = self._context_host.borrow().browser_context_runtime();
-            if overrides.color_scheme.is_none() && *context.viewport_prefers_dark().borrow() {
+            if overrides.color_scheme.is_none() && context.prefers_dark_color_scheme(overrides) {
                 let mut media = overrides.clone();
                 media.color_scheme = Some("dark".to_owned());
                 return Cow::Owned(media);

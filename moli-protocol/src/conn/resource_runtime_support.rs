@@ -80,6 +80,7 @@ impl CdpConnection {
         engine.set_http_no_proxy_override(http_no_proxy);
         engine.set_tls_verify_host(tls_verify_host);
         engine.set_extra_http_headers(&load_inputs.extra_http_headers);
+        engine.set_navigation_color_scheme(&load_inputs.emulated_media);
         engine.set_network_offline(load_inputs.network_offline);
         engine.set_blocked_url_patterns(&load_inputs.blocked_url_patterns);
         engine.set_subresource_interception(load_inputs.fetch_subresource_interception);

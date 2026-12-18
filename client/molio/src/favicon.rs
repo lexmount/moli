@@ -2,7 +2,7 @@ use std::{io::Cursor, sync::Arc};
 
 use gpui::RenderImage;
 use image::{Frame, ImageReader, Limits, RgbaImage};
-use moli_core::{RendererViewportNavigation, runtime::Browser};
+use moli_core::{RendererViewportNavigation, network::ResourceRequestClient, runtime::Browser};
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, Request, RequestCredentialsMode, RequestMode,
     RequestResourceType, ensure_http_status_success,
@@ -18,8 +18,16 @@ pub async fn load(
     browser: &Browser,
     navigation: &RendererViewportNavigation,
 ) -> Option<Arc<RenderImage>> {
+    // The browser fetches icons outside the Document loader. Keep this tab's
+    // emulated preference local to its icon requests.
+    let client = browser
+        .resource_request_client()
+        .fork_with_isolated_page_network_policy();
+    client
+        .page_network_policy()
+        .set_prefers_dark_color_scheme(navigation.prefers_dark_color_scheme);
     for url in navigation.favicon_urls.iter() {
-        let Ok((bytes, url)) = fetch_icon(browser, &navigation.url, url.clone()).await else {
+        let Ok((bytes, url)) = fetch_icon(&client, &navigation.url, url.clone()).await else {
             continue;
         };
         if let Ok(Some(icon)) = tokio::task::spawn_blocking(move || decode(&bytes, url)).await {
@@ -29,7 +37,11 @@ pub async fn load(
     None
 }
 
-async fn fetch_icon(browser: &Browser, document: &Url, url: Url) -> anyhow::Result<(Vec<u8>, Url)> {
+async fn fetch_icon(
+    client: &ResourceRequestClient,
+    document: &Url,
+    url: Url,
+) -> anyhow::Result<(Vec<u8>, Url)> {
     anyhow::ensure!(matches!(url.scheme(), "http" | "https" | "data"));
     let request = Request::new_browser("GET", url, None, Vec::new(), document.into())
         .with_initiator_url(document)
@@ -39,8 +51,7 @@ async fn fetch_icon(browser: &Browser, document: &Url, url: Url) -> anyhow::Resu
         .with_browser_request_metadata(BrowserRequestMetadata::Image)
         .with_resource_type(RequestResourceType::Image)
         .with_page_network_policy();
-    let mut response = browser
-        .resource_request_client()
+    let mut response = client
         .fetch_raw_stream_with_cancel(request, FetchCancelHandle::new())
         .await?;
     ensure_http_status_success(response.final_url.as_str(), response.status, false)?;
