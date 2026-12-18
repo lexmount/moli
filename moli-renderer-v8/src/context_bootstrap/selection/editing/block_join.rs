@@ -1,3 +1,5 @@
+mod first_line;
+
 use super::deletion::{
     editing_block, is_editing_block_display, prune_empty_boundary, trailing_break,
 };
@@ -17,6 +19,7 @@ use crate::native_bridge::element::{
     style_property_value,
 };
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot};
+pub(super) use first_line::{LineEnd, first_line_end};
 
 #[derive(PartialEq, Eq)]
 struct BlockStyle {
@@ -59,7 +62,7 @@ pub(super) enum BlockStylePolicy {
 
 pub(super) enum BlockJoin {
     All(BlockStylePolicy),
-    FirstLine(DomHandle),
+    FirstLine(LineEnd),
 }
 
 pub(super) fn preserve_sibling_block_formatting(
@@ -517,30 +520,38 @@ pub(super) fn join_blocks(
     let reference = child_within(dom, left, right);
     let source_branch = child_within(dom, right, left);
     let nested = reference.is_some() || source_branch.is_some();
-    let first = if let Some(branch) = source_branch {
-        dom.next_sibling(branch)
-    } else {
-        dom.first_child(right)
-    };
-    let left_accepts_blocks = !dom.node(left).is_some_and(is_paragraph_or_heading);
-    let mut separator = None;
-    let mut children = Vec::new();
-    for child in std::iter::successors(first, |&node| dom.next_sibling(node)) {
-        if matches!(join, BlockJoin::FirstLine(end) if child == end)
-            || (nested && dom.is_html_element_named(child, "br"))
-        {
-            separator = Some(child);
-            break;
-        }
-        if (nested && !is_inline(runtime, child))
-            || (!left_accepts_blocks && dom.node(child).is_some_and(is_prohibited_paragraph_child))
-        {
-            break;
-        }
-        children.push(child);
-    }
-
     with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        let stop = match join {
+            BlockJoin::FirstLine(end) => Some(end.split(scope, runtime_ptr, right)?),
+            BlockJoin::All(_) => None,
+        };
+        let runtime = unsafe { &*runtime_ptr };
+        let dom = runtime.dom_host();
+        let first = if let Some(branch) = source_branch {
+            dom.next_sibling(branch)
+        } else {
+            dom.first_child(right)
+        };
+        let left_accepts_blocks = !dom.node(left).is_some_and(is_paragraph_or_heading);
+        let mut separator = None;
+        let mut children = Vec::new();
+        for child in std::iter::successors(first, |&node| dom.next_sibling(node)) {
+            if Some(child) == stop {
+                break;
+            }
+            if nested && dom.is_html_element_named(child, "br") {
+                separator = Some(child);
+                break;
+            }
+            if (nested && !is_inline(runtime, child))
+                || (!left_accepts_blocks
+                    && dom.node(child).is_some_and(is_prohibited_paragraph_child))
+            {
+                break;
+            }
+            children.push(child);
+        }
+
         if !children.is_empty() {
             let runtime = unsafe { &mut *runtime_ptr };
             if let Some(line_break) = trailing_break(runtime.dom_host(), left, reference) {

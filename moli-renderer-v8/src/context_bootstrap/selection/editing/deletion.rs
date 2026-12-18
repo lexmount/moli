@@ -1,5 +1,6 @@
 use super::block_join::{
-    BlockJoin, BlockStylePolicy, blocks_to_join, child_within, is_inline, join_blocks,
+    BlockJoin, BlockStylePolicy, LineEnd, blocks_to_join, child_within, first_line_end, is_inline,
+    join_blocks,
 };
 use super::block_selection::{is_table_row_container, node_edges};
 use super::indentation::{
@@ -420,23 +421,31 @@ pub(crate) fn delete_editable_selection(
                 .into_iter()
                 .all(|block| runtime.dom_host().is_html_element_named(block, "li"))
         });
-    // A hard break inside the incoming item ends the line being joined.
-    // The following line still belongs to that item and its enclosing lists.
+    // Keep subsequent lines in their original block. List joins also
+    // have to preserve the nesting of the remaining items.
     let first_line = keyboard_blocks.and_then(|blocks| {
-        list_line_separator(runtime, blocks, &is_editable).map(|separator| (blocks, separator))
+        let end = if blocks
+            .into_iter()
+            .any(|block| runtime.dom_host().is_html_element_named(block, "li"))
+        {
+            list_line_separator(runtime, blocks, &is_editable).map(LineEnd::Break)
+        } else {
+            first_line_end(runtime, blocks, &is_editable)
+        }?;
+        Some((blocks, end))
     });
     let policy = match source {
         DeletionSource::Keyboard => BlockStylePolicy::KeepOnBlock,
         DeletionSource::ExecCommand => BlockStylePolicy::MoveToContent,
     };
-    if let Some((blocks, separator)) = first_line {
+    if let Some((blocks, end)) = first_line {
         let _ = join_blocks(
             scope,
             runtime_ptr,
             document,
             host,
             blocks,
-            BlockJoin::FirstLine(separator),
+            BlockJoin::FirstLine(end),
             &is_editable,
         );
     } else if let Some(blocks) = siblings {
@@ -1639,7 +1648,7 @@ fn has_inline_before_child_block(
     .is_some_and(|node| !is_rendered_block(runtime, node))
 }
 
-fn ignorable_line_edge(
+pub(super) fn ignorable_line_edge(
     dom: &DomHost,
     node: DomHandle,
     collapse: ComputedWhiteSpaceCollapseKind,

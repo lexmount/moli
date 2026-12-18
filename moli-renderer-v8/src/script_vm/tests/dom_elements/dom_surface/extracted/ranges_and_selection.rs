@@ -1839,6 +1839,85 @@ fn keyboard_backspace_joins_list_items_at_the_reported_boundary() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_joins_only_the_first_line_of_the_next_block() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-first-line.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(r#"
+        const host = document.querySelector("div");
+        const selection = getSelection();
+        host.focus();
+        const cases = [
+          ["normal", "b<br>c", "b", "c"],
+          ["normal", '<b id="b"><i>b<br>c</i></b>', '<b id="b"><i>b</i></b>', "<b><i>c</i></b>"],
+          ["normal", "b<div>c</div>", "b", "<div>c</div>"],
+          ["pre-line", "<b>b\nc</b>", "<b>b</b>", "<b>c</b>"],
+          ["pre-wrap", "b🙂\nc", "b🙂", "c"],
+          ["pre", "<b>b\n</b>c", "<b>b</b>", "c"],
+          ["break-spaces", "<b>b</b>\nc", "<b>b</b>", "c"],
+          ["normal", "b\nc", "b\nc", null],
+          ["normal", "b<i><br></i>c", "b", "c"],
+          ["normal", "<i>b</i><b><br>c</b>", "<i>b</i>", "<b>c</b>"],
+          ["normal", 'b<a href="/">d<br>c</a>', 'b<a href="/">d</a>', '<a href="/">c</a>'],
+          ["normal", 'b<span contenteditable="false">d<br>c</span>', 'b<span contenteditable="false">d<br>c</span>', null],
+          ["pre-wrap", "b\nc\nd", "b", "c\nd"],
+        ];
+        let left, right, initial, tail, lastChar;
+        function prepare(i, action) {
+          const [space, markup] = cases[i];
+          host.style.whiteSpace = space;
+          host.innerHTML = initial = "<div>a</div><div>" + markup + "</div>";
+          left = host.firstChild;
+          right = host.lastChild;
+          let first = right, last = right;
+          while (first.firstChild) first = first.firstChild;
+          while (last.lastChild) last = last.lastChild;
+          lastChar = last.data.slice(-1);
+          tail = document.createRange();
+          tail.setStart(last, last.length - 1);
+          tail.setEnd(last, last.length);
+          if (action === "Backspace") selection.collapse(first, 0);
+          else if (action === "Delete") selection.collapse(left.firstChild, 1);
+          else selection.setBaseAndExtent(left.firstChild, 1, first, 0);
+        }
+        function check(i) {
+          const [, , moved, remaining] = cases[i];
+          const result = host.innerHTML;
+          if (host.firstChild !== left || left.innerHTML !== "a" + moved ||
+              (remaining === null ? right.isConnected :
+                  host.lastChild !== right || right.innerHTML !== remaining ||
+                  !right.contains(tail.startContainer) || tail.toString() !== lastChar))
+            return "join " + result + " range " + tail;
+          if (!selection.isCollapsed || selection.anchorNode !== left.firstChild || selection.anchorOffset !== 1)
+            return "caret " + result;
+          if (!document.execCommand("undo") || host.innerHTML !== initial) return "undo " + host.innerHTML;
+          if (!document.execCommand("redo") || host.innerHTML !== result) return "redo " + host.innerHTML;
+          return "ok";
+        }
+    "#).unwrap();
+    let count: usize = vm.eval("cases.length").unwrap().parse().unwrap();
+    for action in ["Backspace", "Delete", "selection"] {
+        let key = if action == "selection" {
+            "Delete"
+        } else {
+            action
+        };
+        for index in 0..count {
+            vm.eval(&format!("prepare({index}, '{action}')")).unwrap();
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+            assert_eq!(
+                vm.eval(&format!("check({index})")).unwrap(),
+                "ok",
+                "{action} case {index}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_preserves_inherited_white_space_when_joining_blocks() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(
