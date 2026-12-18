@@ -18,7 +18,7 @@ fn path2d_native_geometry_copy_add_path_and_drawing_across_realms() {
         }})()"#,
         include_str!("path2d_native.js"),
     );
-    assert_eq!(vm.eval(&source).unwrap(), "1280");
+    assert_eq!(vm.eval(&source).unwrap(), "1440");
     assert_eq!(
         vm.eval("JSON.stringify(__path2dChecks.filter(row => !row.passed))")
             .unwrap(),

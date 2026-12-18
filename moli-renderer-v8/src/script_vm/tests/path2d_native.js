@@ -14,7 +14,7 @@
   const clear = () => {ctx.resetTransform(); ctx.clearRect(0,0,96,96); ctx.beginPath(); ctx.fillStyle = '#00f'; ctx.strokeStyle = '#00f'; ctx.lineWidth = 4; ctx.setLineDash([]);};
   const pixel = (x,y) => ctx.getImageData(x,y,1,1).data[3];
   const fill = (p, rule='nonzero') => cp.fill.call(ctx,p,rule);
-  const methods = [['closePath',0],['moveTo',2],['lineTo',2],['quadraticCurveTo',4],['bezierCurveTo',6],['arcTo',5],['arc',5],['ellipse',7],['rect',4],['addPath',1]];
+  const methods = [['closePath',0],['moveTo',2],['lineTo',2],['quadraticCurveTo',4],['bezierCurveTo',6],['arcTo',5],['arc',5],['ellipse',7],['rect',4],['roundRect',4],['addPath',1]];
 
   check('constructor metadata', () => P.length === 0 && P.name === 'Path2D' && proto.constructor === callee.Path2D);
   check('native empty construction', () => {const p = new P(); return Object.getPrototypeOf(p) === P.prototype && Object.keys(p).length === 0;});
@@ -49,7 +49,7 @@
       return typeError(() => proto[name].call(fake,...args)) && conversions===0 && traps===0;
     });
   }
-  for (const [name,args] of [['moveTo',[10,10]],['lineTo',[10,10]],['quadraticCurveTo',[10,10,20,20]],['bezierCurveTo',[10,10,20,20,30,30]],['arcTo',[10,10,20,20,5]],['arc',[20,20,5,0,Math.PI]],['ellipse',[20,20,5,10,0,0,Math.PI]],['rect',[10,10,20,20]]]) {
+  for (const [name,args] of [['moveTo',[10,10]],['lineTo',[10,10]],['quadraticCurveTo',[10,10,20,20]],['bezierCurveTo',[10,10,20,20,30,30]],['arcTo',[10,10,20,20,5]],['arc',[20,20,5,0,Math.PI]],['ellipse',[20,20,5,10,0,0,Math.PI]],['rect',[10,10,20,20]],['roundRect',[10,10,20,20]]]) {
     check(name+' arity', () => typeError(() => proto[name].call(new P(),...args.slice(0,-1))));
     check(name+' context receiver rejected', () => typeError(() => proto[name].call(ctx,...args)));
     check(name+' path receiver rejected by context method', () => typeError(() => cp[name].call(new P(),...args)));
@@ -60,6 +60,66 @@
   check('cubic curve', () => {const p=new P(); p.moveTo(10,30); p.bezierCurveTo(10,10,30,10,30,30); p.closePath(); clear(); fill(p); return pixel(20,25)===255 && pixel(20,10)===0;});
   check('circle', () => {const p=new P(); p.arc(20,20,10,0,Math.PI*2); clear(); fill(p); return pixel(20,20)===255 && pixel(40,20)===0;});
   check('ellipse', () => {const p=new P(); p.ellipse(30,30,20,10,0,0,Math.PI*2); clear(); fill(p); return pixel(30,30)===255 && pixel(30,45)===0;});
+  check('roundRect default radius', () => {
+    const p=new P(); proto.roundRect.call(p,10,10,40,40);
+    clear(); fill(p); return pixel(10,10)===255 && pixel(50,50)===0;
+  });
+  check('roundRect reflected corners and winding', () => {
+    const p=new P(); proto.roundRect.call(p,70,10,-60,60,[30,0,0,0]);
+    p.rect(30,30,20,20);
+    clear(); fill(p); return pixel(68,11)===0 && pixel(11,11)===255 && pixel(40,40)===0;
+  });
+  check('roundRect overflowing radius sums', () => {
+    const p=new P(); p.roundRect(10,10,60,60,Number.MAX_VALUE);
+    clear(); fill(p); return pixel(12,12)===0 && pixel(40,12)===255 && pixel(21,21)===255;
+  });
+  check('roundRect reentrant dictionary conversion precedes path transform', () => {
+    clear(); const order=[];
+    cp.roundRect.call(ctx,0,0,40,40,{
+      get [Symbol.iterator](){order.push('iterator');},
+      get w(){order.push('w');return 1;},
+      get x(){order.push('x');ctx.rect(5,5,5,5);ctx.translate(50,0);return 20;},
+      get y(){order.push('y');return 20;},
+      get z(){order.push('z');return 0;}
+    });
+    ctx.resetTransform(); ctx.fill();
+    return order.join()==='iterator,w,x,y,z' && pixel(6,6)===255 && pixel(20,20)===0 && pixel(51,1)===0 && pixel(70,20)===255;
+  });
+  check('roundRect iterable before dictionary', () => {
+    let reads=0; const p=new P();
+    proto.roundRect.call(p,10,10,60,60,{
+      get [Symbol.iterator](){reads++;return function*(){yield {x:30,y:30};yield 0;};},
+      get x(){throw Error('unexpected point conversion');}
+    });
+    clear(); fill(p); return reads===1 && pixel(12,12)===0 && pixel(67,12)===255 && pixel(67,67)===0;
+  });
+  check('roundRect sequence conversion precedes length validation', () => {
+    const sentinel={}, p=rect();
+    try {proto.roundRect.call(p,40,40,40,40,[1,2,3,4,{get z(){throw sentinel;}}]);}
+    catch(e) {clear(); fill(p); return e===sentinel && pixel(20,20)===255 && pixel(60,60)===0;}
+    return false;
+  });
+  check('roundRect invalid radii leave the path alone', () => {
+    const p=rect();
+    for (const radii of [[],[1,2,3,4,5],[-1,NaN],{x:1,y:-1}]) {
+      try {proto.roundRect.call(p,40,40,40,40,radii);return false;}
+      catch(e) {if (!(e instanceof callee.RangeError)) return false;}
+    }
+    clear(); fill(p); return pixel(20,20)===255 && pixel(60,60)===0;
+  });
+  check('roundRect nonfinite coordinates and radii', () => {
+    const p=rect(); p.roundRect(Infinity,0,1,1,[]);
+    p.roundRect(40,40,40,40,[NaN,-1]); p.roundRect(40,40,40,40,{x:-1,y:Infinity});
+    clear(); fill(p); return pixel(20,20)===255 && pixel(60,60)===0;
+  });
+  check('roundRect resumes at origin after closing', () => {
+    const p=new P(); p.roundRect(20,40,40,40,20); p.lineTo(20,10);
+    clear(); cp.stroke.call(ctx,p); return pixel(20,25)===255 && pixel(30,25)===0;
+  });
+  check('roundRect scales both axes for overlapping corners', () => {
+    const p=new P(); p.roundRect(10,10,60,60,[{x:60,y:30},60,0]);
+    clear(); return !ctx.isPointInPath(p,12,12) && ctx.isPointInPath(p,20,15) && ctx.isPointInPath(p,68,68);
+  });
   for (const [name,args] of [['arc',[20,20,-1,0,1]],['arcTo',[10,10,20,20,-1]],['ellipse',[20,20,-1,2,0,0,1]]])
     check(name+' negative radius', () => {try {proto[name].call(new P(),...args);} catch(e) {return e instanceof callee.DOMException && e.name==='IndexSizeError';} return false;});
   check('nonfinite path command ignored', () => {const p=rect(); p.rect(Infinity,50,20,20); clear(); fill(p); return pixel(20,20)===255 && pixel(60,60)===0;});

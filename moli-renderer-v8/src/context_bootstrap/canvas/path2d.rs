@@ -2,6 +2,7 @@
 
 use super::*;
 mod hit_testing;
+mod round_rect;
 use super::{path::Canvas2dPathState, state::canvas_path_state};
 use crate::webidl;
 use hit_testing::{is_point_in_path_callback, is_point_in_stroke_callback};
@@ -10,8 +11,6 @@ use moli_webapi::{
 };
 use moli_webapi_declare::WebApiInstance;
 use moli_webapi_declare::web_api_object_target;
-
-mod round_rect;
 
 macro_rules! canvas_path_declaration {
     ($name:ident, $interface:path) => {

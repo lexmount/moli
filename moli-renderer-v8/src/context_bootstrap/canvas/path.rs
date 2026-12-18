@@ -8,6 +8,7 @@ use moli_svg::StrokeQueryLimitExceeded;
 
 mod containment;
 pub(super) mod coordinates;
+mod round_rect;
 mod viewport;
 use coordinates::{Point, Scalar};
 
@@ -262,7 +263,7 @@ impl Canvas2dPathState {
         self.just_closed = true;
     }
 
-    fn rect_points(&self, x: f64, y: f64, width: f64, height: f64) -> Option<[Point; 4]> {
+    fn local_rect_points(&self, x: f64, y: f64, width: f64, height: f64) -> Option<[Point; 4]> {
         let matrix = kurbo::Affine::new(self.transform.coefficients);
         if ![x, y, x + width, y + height]
             .into_iter()
@@ -275,18 +276,21 @@ impl Canvas2dPathState {
         let top = Scalar::new(y);
         let right = left + Scalar::new(width);
         let bottom = top + Scalar::new(height);
-        Some(
-            [
-                Point { x: left, y: top },
-                Point { x: right, y: top },
-                Point {
-                    x: right,
-                    y: bottom,
-                },
-                Point { x: left, y: bottom },
-            ]
-            .map(|point| point.transform(matrix)),
-        )
+        Some([
+            Point { x: left, y: top },
+            Point { x: right, y: top },
+            Point {
+                x: right,
+                y: bottom,
+            },
+            Point { x: left, y: bottom },
+        ])
+    }
+
+    fn rect_points(&self, x: f64, y: f64, width: f64, height: f64) -> Option<[Point; 4]> {
+        let matrix = kurbo::Affine::new(self.transform.coefficients);
+        self.local_rect_points(x, y, width, height)
+            .map(|points| points.map(|point| point.transform(matrix)))
     }
 
     pub(super) fn rect_corners(
@@ -309,59 +313,6 @@ impl Canvas2dPathState {
         self.line_to_canvas(c);
         self.line_to_canvas(d);
         self.close_path();
-    }
-
-    pub(super) fn round_rect(
-        &mut self,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-        [tl, tr, br, bl]: [kurbo::Vec2; 4],
-    ) {
-        use std::f64::consts::FRAC_PI_2;
-        if self.inverse_transform().is_none()
-            || !(x + width).is_finite()
-            || !(y + height).is_finite()
-        {
-            return;
-        }
-        // All four sides constrain a single scale. Normalize by the larger
-        // radius first to avoid overflowing a sum of two finite radii.
-        let mut scale = 1.0_f64;
-        for (extent, a, b) in [
-            (width, tl.x, tr.x),
-            (height, tr.y, br.y),
-            (width, bl.x, br.x),
-            (height, tl.y, bl.y),
-        ] {
-            let large = a.max(b);
-            if large > 0.0 {
-                scale = scale.min((extent.abs() / large) / (1.0 + a.min(b) / large));
-            }
-        }
-        let sx = width.signum();
-        let sy = height.signum();
-        let sweep = sx * sy * FRAC_PI_2;
-        let mut angle = -sy * FRAC_PI_2;
-        self.move_to(x + sx * tl.x * scale, y);
-        for (cx, cy, dx, dy, radius) in [
-            (x + width, y, -sx, sy, tr),
-            (x + width, y + height, -sx, -sy, br),
-            (x, y + height, sx, -sy, bl),
-            (x, y, sx, sy, tl),
-        ] {
-            let r = radius * scale;
-            if r.x == 0.0 || r.y == 0.0 {
-                self.line_to(cx, cy);
-            } else {
-                let center = (cx + dx * r.x, cy + dy * r.y);
-                self.append_arc(kurbo::Arc::new(center, r, angle, sweep, 0.0));
-            }
-            angle += sweep;
-        }
-        self.close_path();
-        self.move_to(x, y);
     }
 
     /// Canvas arcs use positive angles clockwise in the screen's y-down space.
@@ -455,7 +406,6 @@ impl Canvas2dPathState {
     }
 
     fn append_arc(&mut self, arc: kurbo::Arc) {
-        use kurbo::{PathEl, Shape};
         if ![arc.center.x, arc.center.y, arc.radii.x, arc.radii.y]
             .into_iter()
             .all(f64::is_finite)
@@ -467,7 +417,6 @@ impl Canvas2dPathState {
             self.line_to(arc.center.x, arc.center.y);
             return;
         }
-        let tolerance = (0.01_f64.max(radius / 4096.0)) / radius;
         let (sin, cos) = arc.x_rotation.sin_cos();
         let ellipse = kurbo::Affine::new([
             arc.radii.x * cos,
@@ -479,13 +428,19 @@ impl Canvas2dPathState {
         ]);
         let transform = kurbo::Affine::new(self.transform.coefficients);
         let map = |p: kurbo::Point| Point::new(p.x, p.y).transform(ellipse).transform(transform);
-        let unit = kurbo::Arc::new(
-            (0.0, 0.0),
-            (1.0, 1.0),
-            arc.start_angle,
-            arc.sweep_angle,
-            0.0,
-        );
+        self.append_unit_arc(arc.start_angle, arc.sweep_angle, radius, map);
+    }
+
+    fn append_unit_arc(
+        &mut self,
+        start: f64,
+        sweep: f64,
+        radius: f64,
+        map: impl Fn(kurbo::Point) -> Point,
+    ) {
+        use kurbo::{PathEl, Shape};
+        let tolerance = (0.01_f64.max(radius / 4096.0)) / radius;
+        let unit = kurbo::Arc::new((0.0, 0.0), (1.0, 1.0), start, sweep, 0.0);
         for element in unit.path_elements(tolerance) {
             match element {
                 PathEl::MoveTo(p) => self.line_to_canvas(map(p)),
