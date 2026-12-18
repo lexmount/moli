@@ -153,9 +153,9 @@ pub struct ElementControlState {
     input_value_dirty: bool,
     input_value_user_edited: bool,
     user_validity: UserValidity,
-    // Retain a number editor's text only while it differs from the value
-    // exposed to scripts and form submission (e.g. "1." or "1e-").
-    number_edit: Option<Box<DomStringValue>>,
+    // Retain the editor's text only while it differs from the value
+    // exposed to scripts and form submission (e.g. "1e-" or " a@b ").
+    editor_value: Option<Box<DomStringValue>>,
     datalist_text_decoration_initial_value_dirty: Option<bool>,
     autofilled: bool,
     selected_files: Vec<SelectedFile>,
@@ -389,16 +389,8 @@ impl ElementControlState {
         self.user_validity == UserValidity::Pending
     }
 
-    pub fn input_bad_input(&self) -> bool {
-        self.number_edit.is_some()
-            && self
-                .input_value
-                .as_ref()
-                .is_some_and(DomStringValue::is_empty)
-    }
-
-    pub(super) fn number_edit(&self) -> Option<&DomStringValue> {
-        self.number_edit.as_deref()
+    pub(super) fn editor_value(&self) -> Option<&DomStringValue> {
+        self.editor_value.as_deref()
     }
 
     pub fn datalist_text_decoration_initial_value_dirty(&self) -> Option<bool> {
@@ -621,9 +613,9 @@ impl ElementControlState {
     pub(super) fn set_input_value_from_user_edit(
         &mut self,
         value: DomStringValue,
-        number_edit: Option<DomStringValue>,
+        editor_value: Option<DomStringValue>,
     ) -> bool {
-        self.set_input_value_with_state(value, true, true, number_edit)
+        self.set_input_value_with_state(value, true, true, editor_value)
     }
 
     pub fn prepare_datalist_text_decoration_for_value_mutation(
@@ -672,19 +664,19 @@ impl ElementControlState {
         value: DomStringValue,
         dirty: bool,
         user_edited: bool,
-        number_edit: Option<DomStringValue>,
+        editor_value: Option<DomStringValue>,
     ) -> bool {
         if self.input_value.as_ref() == Some(&value)
             && self.input_value_dirty == dirty
             && self.input_value_user_edited == user_edited
-            && self.number_edit() == number_edit.as_ref()
+            && self.editor_value() == editor_value.as_ref()
         {
             return false;
         }
         self.input_value = Some(value);
         self.input_value_dirty = dirty;
         self.input_value_user_edited = user_edited;
-        self.number_edit = number_edit.map(Box::new);
+        self.editor_value = editor_value.map(Box::new);
         true
     }
 
@@ -1115,7 +1107,7 @@ impl ElementControlState {
                     &source,
                     input_context,
                 ));
-                self.number_edit = None;
+                self.editor_value = None;
             }
             ("input", "min" | "max" | "step") if input_type == InputType::Range => {
                 let source = self.input_value.clone().unwrap_or_default();
@@ -1124,7 +1116,7 @@ impl ElementControlState {
                     &source,
                     input_context,
                 ));
-                self.number_edit = None;
+                self.editor_value = None;
             }
             ("input", "checked") => {
                 if !self.checked_dirty {
@@ -1167,7 +1159,7 @@ impl ElementControlState {
             _ => previous_value.clone(),
         };
         let value = sanitize_input_dom_string_for_type_with_context(current, &source, context);
-        self.number_edit = None;
+        self.editor_value = None;
         if current.supports_variable_length_selection() {
             if !previous.supports_variable_length_selection() {
                 self.set_selection_range_with_direction(0, 0, "none");

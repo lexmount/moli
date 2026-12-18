@@ -772,7 +772,7 @@ impl Element {
 
     pub fn input_editor_value_dom_string(&self) -> DomStringValue {
         self.control_state()
-            .number_edit()
+            .editor_value()
             .cloned()
             .unwrap_or_else(|| self.input_value_dom_string())
     }
@@ -854,7 +854,10 @@ impl Element {
     }
 
     pub fn input_bad_input(&self) -> bool {
-        self.control_state().input_bad_input()
+        let state = self.control_state();
+        state.editor_value().is_some()
+            && self.input_type() == InputType::Number
+            && state.input_value().is_some_and(DomStringValue::is_empty)
     }
 
     pub fn datalist_text_decoration_initial_value_dirty(&self) -> Option<bool> {
@@ -1056,33 +1059,37 @@ impl Element {
             return false;
         }
         let value = value.into();
-        let (value, number_edit) = if self.is_html_input() && self.input_type() == InputType::Number
-        {
-            // A leading plus and an unfinished fractional part are editable
-            // even though neither is accepted by the value setter.
-            let text = value.as_str_lossy();
-            let number = text
-                .strip_prefix('+')
-                .filter(|rest| !rest.starts_with('-'))
-                .unwrap_or(text);
-            let number = number.strip_suffix('.').unwrap_or(number);
-            let number = if is_valid_number_input_value(number) {
-                number
+        let (value, editor_value) =
+            if self.is_html_input() && self.input_type() == InputType::Number {
+                // A leading plus and an unfinished fractional part are editable
+                // even though neither is accepted by the value setter.
+                let text = value.as_str_lossy();
+                let number = text
+                    .strip_prefix('+')
+                    .filter(|rest| !rest.starts_with('-'))
+                    .unwrap_or(text);
+                let number = number.strip_suffix('.').unwrap_or(number);
+                let number = if is_valid_number_input_value(number) {
+                    number
+                } else {
+                    ""
+                };
+                if number == text {
+                    (value, None)
+                } else {
+                    (DomStringValue::from(number), Some(value))
+                }
+            } else if self.is_html_input() {
+                // Trimming each keystroke would turn "a@b c" into "a@bc" and
+                // discard the spaces around addresses in a multiple email input.
+                let sanitized = self.sanitized_input_value(&value);
+                let retain_text = self.input_type() == InputType::Email && sanitized != value;
+                (sanitized, retain_text.then_some(value))
             } else {
-                ""
-            };
-            if number == text {
                 (value, None)
-            } else {
-                (DomStringValue::from(number), Some(value))
-            }
-        } else if self.is_html_input() {
-            (self.sanitized_input_value(&value), None)
-        } else {
-            (value, None)
-        };
+            };
         let control_state = self.control_state_mut();
-        let value_changed = control_state.set_input_value_from_user_edit(value, number_edit);
+        let value_changed = control_state.set_input_value_from_user_edit(value, editor_value);
         let autofill_changed = control_state.set_autofilled(false);
         value_changed || autofill_changed
     }
