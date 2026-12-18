@@ -178,6 +178,7 @@ pub(crate) fn replace_editable_selection_text(
             document,
             host,
             [start, end],
+            whitespace::Preparation::Typing,
             &insertion_point_is_editable,
         )?
         .0
@@ -303,11 +304,10 @@ pub(crate) fn replace_editable_selection_text(
             (text, units.len() as u32)
         }
     };
-    if let Some(host) = typing_host.filter(|_| !units.is_empty()) {
+    if typing_host.is_some() && !units.is_empty() {
         whitespace::preserve_inserted_text(
             scope,
             runtime_ptr,
-            host,
             SelectionBoundarySnapshot {
                 container: caret,
                 offset,
@@ -651,6 +651,7 @@ pub(crate) fn replace_editable_selection_fragment(
             document,
             host,
             [start, end],
+            whitespace::Preparation::Normalize,
             &insertion_point_is_editable,
         )?
         .0;

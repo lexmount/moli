@@ -5115,6 +5115,56 @@ fn selection_text_observes_the_winning_user_select_and_preserved_spaces() {
 }
 
 #[test]
+fn exec_command_insert_text_keeps_spaces_in_the_edited_text_node() {
+    let mut vm = new_parsed_test_vm(
+        "https://insert-text-spaces.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  editor.focus();
+  function check(before, offset, input, after) {
+    editor.innerHTML = before;
+    const text = editor.querySelector("b").firstChild;
+    const sibling = editor.lastChild;
+    const observer = new MutationObserver(() => {});
+    observer.observe(sibling, { subtree: true, characterData: true });
+    const expectedTail = text.length + (offset < text.length ? input.length : 0);
+    const tail = document.createRange();
+    tail.setStart(text, text.length);
+    tail.collapse(true);
+    selection.collapse(text, offset);
+    const ok = document.execCommand("insertText", false, input);
+    if (!ok || editor.innerHTML !== after || observer.takeRecords().length ||
+        selection.anchorNode !== text || selection.anchorOffset !== offset + input.length ||
+        !selection.isCollapsed || tail.startContainer !== text ||
+        tail.startOffset !== expectedTail) {
+      failures.push([before, offset, input, editor.innerHTML, selection.anchorOffset, tail.startOffset]);
+    }
+    observer.disconnect();
+  }
+  check("a<b>b</b>c", 0, " ", "a<b>&nbsp;b</b>c");
+  check("<b>b</b><span>&nbsp;c</span>", 1, " ", "<b>b&nbsp;</b><span>&nbsp;c</span>");
+  check("<b>b&nbsp;</b> c", 2, " ", "<b>b&nbsp;&nbsp;</b> c");
+  check("<b>😀c</b>d", 2, "   ", "<b>😀&nbsp; &nbsp;c</b>d");
+  check("<b>a&nbsp;&nbsp;&nbsp;&nbsp;c</b>d", 2, "x", "<b>a x&nbsp; &nbsp;c</b>d");
+  check("<b style=\"white-space:pre\">b</b>c", 1, "   ", "<b style=\"white-space:pre\">b   </b>c");
+  check("<b style=\"white-space:nowrap\">b&nbsp;</b>c", 2, " ", "<b style=\"white-space:nowrap\">b &nbsp;</b>c");
+  editor.innerHTML = 'abc<span contenteditable="false">?</span>';
+  selection.collapse(editor.firstChild, 3);
+  document.execCommand("insertText", false, " ");
+  editor.lastChild.remove();
+  if (editor.innerHTML !== "abc&nbsp;") failures.push(editor.innerHTML);
+  return JSON.stringify(failures);
+})()
+"#).expect("typing should preserve visible spaces at text boundaries");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_insert_text_preserves_visible_spaces_and_live_ranges() {
     let mut vm = new_storage_html_test_vm("https://exec-command-insert-visible-spaces.test/");
     let result = vm

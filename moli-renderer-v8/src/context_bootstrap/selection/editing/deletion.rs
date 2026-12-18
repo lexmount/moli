@@ -123,6 +123,7 @@ pub(crate) fn delete_editable_selection(
             document,
             host,
             [start, start],
+            whitespace::Preparation::Normalize,
             &is_editable,
         )?;
         start = normalized_start;
@@ -240,6 +241,7 @@ pub(crate) fn delete_editable_selection(
         document,
         host,
         [from, to],
+        whitespace::Preparation::Normalize,
         &is_editable,
     )?;
     whitespace_changed |= changed;

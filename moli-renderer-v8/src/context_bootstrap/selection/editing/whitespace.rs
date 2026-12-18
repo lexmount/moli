@@ -10,7 +10,9 @@ use crate::dom::forms::InputType;
 use crate::dom::native::{Node, NodeType};
 use crate::native_bridge::element::ComputedStyleRead;
 use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary};
-use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
+use crate::style_engine::{
+    ComputedDisplayKind, ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind,
+};
 
 const SPACE: u16 = 0x20;
 const NBSP: u16 = 0xa0;
@@ -31,18 +33,27 @@ pub(super) fn is_collapsed_whitespace(
         .all(|unit| collapses_white_space(collapse, unit))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Preparation {
+    // Typing rebalances the modified text after insertion. Only trim already
+    // collapsed spaces beforehand, without restyling adjacent text nodes.
+    Typing,
+    Normalize,
+}
+
 pub(super) fn prepare_boundaries(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     host: DomHandle,
     [start, end]: [Boundary; 2],
+    preparation: Preparation,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<([Boundary; 2], bool)> {
     let runtime = unsafe { &*runtime_ptr };
-    let start_edits = edits_at(runtime, host, start, true, is_editable);
+    let start_edits = edits_at(runtime, host, start, Some(preparation), is_editable);
     let mut end_edits = if start != end {
-        edits_at(runtime, host, end, true, is_editable)
+        edits_at(runtime, host, end, Some(preparation), is_editable)
     } else {
         Vec::new()
     };
@@ -58,7 +69,13 @@ pub(super) fn prepare_boundaries(
             container: end.container,
             offset: end.offset,
         };
-        end_edits = edits_at(unsafe { &*runtime_ptr }, host, end, true, is_editable);
+        end_edits = edits_at(
+            unsafe { &*runtime_ptr },
+            host,
+            end,
+            Some(preparation),
+            is_editable,
+        );
     }
     changed |= apply_edits(scope, runtime_ptr, end_edits, is_editable);
     let points = range::native_range_boundary_handles(scope, tracked)?;
@@ -76,84 +93,101 @@ pub(super) fn preserve_at_caret(
     caret: Boundary,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) {
-    let edits = edits_at(unsafe { &*runtime_ptr }, host, caret, false, is_editable);
+    let edits = edits_at(unsafe { &*runtime_ptr }, host, caret, None, is_editable);
     apply_edits(scope, runtime_ptr, edits, is_editable);
 }
 
+// Rebalance the runs touching the edit inside this Text node. At either
+// edge an ordinary space could disappear if a sibling is moved or removed.
+// Leave neighboring nodes alone, even when they share the same inline run.
 pub(super) fn preserve_inserted_text(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    host: DomHandle,
     caret: Boundary,
     inserted: &[u16],
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) {
-    let Some(offset) = caret.offset.checked_sub(inserted.len() as u32) else {
+    let runtime = unsafe { &*runtime_ptr };
+    let node = caret.container;
+    let end = caret.offset as usize;
+    let Some(start) = end.checked_sub(inserted.len()) else {
         return;
     };
-    let start = Boundary {
-        container: caret.container,
-        offset,
+    let Some(mut text) = runtime.character_data_utf16_units(node) else {
+        return;
     };
-    let runtime = unsafe { &*runtime_ptr };
-    let mut edits = edits_at(runtime, host, start, false, is_editable);
-    // When the whole insertion is whitespace, its two endpoints belong to
-    // the same run. The start scan has already covered the complete run.
-    if inserted.iter().any(|&unit| !matches!(unit, SPACE | NBSP)) {
-        if let Some(edit) = internal_inserted_spaces(runtime, start, inserted) {
-            edits.push(edit);
-        }
-        edits.extend(edits_at(runtime, host, caret, false, is_editable));
+    if text.get(start..end) != Some(inserted) || !is_editable(runtime, node) {
+        return;
     }
-    apply_edits(scope, runtime_ptr, edits, is_editable);
-}
-
-fn internal_inserted_spaces(
-    runtime: &PageScriptHost,
-    start: Boundary,
-    inserted: &[u16],
-) -> Option<SpaceEdit> {
-    let is_space = |unit| matches!(unit, SPACE | NBSP);
-    let first = inserted.iter().position(|&unit| !is_space(unit))?;
-    let last = inserted.iter().rposition(|&unit| !is_space(unit))?;
-    let interior = inserted.get(first + 1..last)?;
-    if !interior.iter().any(|&unit| is_space(unit)) {
-        return None;
+    let is_space = |unit: &u16| matches!(*unit, SPACE | NBSP);
+    let from = start
+        - text[..start]
+            .iter()
+            .rev()
+            .take_while(|u| is_space(u))
+            .count();
+    let to = end + text[end..].iter().take_while(|u| is_space(u)).count();
+    if from == start && to == end && !inserted.iter().any(is_space) {
+        return;
     }
-    let parent = runtime.dom_host().parent_node(start.container)?;
-    let collapse = white_space(runtime, parent);
+    let Some(parent) = runtime.dom_host().parent_node(node) else {
+        return;
+    };
+    let style = ComputedStyleRead::new(runtime, parent).rendered_style_facts();
+    let collapse = style.map_or(ComputedWhiteSpaceCollapseKind::Collapse, |s| {
+        s.white_space_collapse
+    });
     if !collapses_white_space(collapse, SPACE) {
-        return None;
+        return;
     }
-    let is_line_break =
-        |unit| matches!(unit, 0x0a | 0x0d) && !collapses_white_space(collapse, unit);
-    let mut replacement = interior.to_vec();
-    let mut index = 0;
-    while index < interior.len() {
-        if !is_space(interior[index]) {
+    let wraps = style.is_none_or(|s| s.text_wrap_mode != ComputedTextWrapModeKind::NoWrap);
+    let is_break = |unit| matches!(unit, 0x0a | 0x0d) && !collapses_white_space(collapse, unit);
+    let mut changed = false;
+    let mut index = from;
+    while index < to {
+        if !is_space(&text[index]) {
             index += 1;
             continue;
         }
-        let end = index
-            + interior[index..]
-                .iter()
-                .take_while(|&&unit| is_space(unit))
-                .count();
-        replacement[index..end].copy_from_slice(&canonical_spaces(
-            end - index,
-            is_line_break(inserted[first + index]),
-            is_line_break(inserted[first + 1 + end]),
-        ));
-        index = end;
+        let limit = index + text[index..to].iter().take_while(|u| is_space(u)).count();
+        let at_start = index == 0 || is_break(text[index - 1]);
+        let at_end = limit == text.len() || is_break(text[limit]);
+        let run = &mut text[index..limit];
+        if !wraps || (index > start && limit < end) {
+            // Keep the usual space pattern within the input and where
+            // wrapping is disabled. Only rebalance at a soft-wrap boundary.
+            let spaces = canonical_spaces(run.len(), at_start, at_end);
+            if run != spaces {
+                run.copy_from_slice(&spaces);
+                changed = true;
+            }
+        } else {
+            changed |= rebalance_spaces(run, at_start, at_end);
+        }
+        index = limit;
     }
-    (replacement != interior).then(|| SpaceEdit {
-        original: SpaceSpan {
-            node: start.container,
-            start: start.offset as usize + first + 1,
-            units: interior.to_vec(),
-        },
-        replacement: replacement.into_iter().map(Some).collect(),
-    })
+    if changed {
+        // Only same-length substitutions, so live Range offsets stay put.
+        unsafe { &mut *runtime_ptr }.set_character_data_utf16_units_for_edit(
+            scope,
+            runtime_ptr,
+            node,
+            &text,
+        );
+    }
+}
+
+fn rebalance_spaces(run: &mut [u16], at_start: bool, at_end: bool) -> bool {
+    let count = run.len();
+    let mut changed = false;
+    for (index, unit) in run.iter_mut().enumerate() {
+        let non_breaking =
+            (index.is_multiple_of(2) && (count > 1 || at_start)) || (at_end && index + 1 == count);
+        let space = if non_breaking { NBSP } else { SPACE };
+        changed |= *unit != space;
+        *unit = space;
+    }
+    changed
 }
 
 struct SpaceSpan {
@@ -227,7 +261,7 @@ fn edits_at(
     runtime: &PageScriptHost,
     host: DomHandle,
     point: Boundary,
-    trim_collapsed: bool,
+    preparation: Option<Preparation>,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Vec<SpaceEdit> {
     let Some((spans, at_start, at_end)) =
@@ -242,7 +276,7 @@ fn edits_at(
         .flat_map(|span| span.units.iter().copied().map(Some))
         .collect::<Vec<_>>();
 
-    if trim_collapsed {
+    if preparation.is_some() {
         let mut collapse_next = at_start;
         for unit in &mut units {
             if *unit == Some(SPACE) {
@@ -262,8 +296,8 @@ fn edits_at(
         }
     }
 
-    let count = units.iter().flatten().count();
-    let mut canonical = canonical_spaces(count, at_start, at_end).into_iter();
+    let mut canonical = (preparation != Some(Preparation::Typing))
+        .then(|| canonical_spaces(units.iter().flatten().count(), at_start, at_end).into_iter());
     let crosses_nodes = spans
         .first()
         .zip(spans.last())
@@ -272,24 +306,19 @@ fn edits_at(
     let mut edits = Vec::new();
     for original in spans {
         let end = offset + original.units.len();
-        // An NBSP in another text node can belong to a distinct inline
-        // style or to the beginning of a block that just moved.
-        let keep_nbsp = crosses_nodes || (!trim_collapsed && original.node != point.container);
-        let replacement = units[offset..end]
-            .iter()
-            .map(|unit| {
-                unit.and_then(|unit| {
-                    canonical.next().map(|space| {
-                        if keep_nbsp && unit == NBSP {
-                            NBSP
-                        } else {
-                            space
-                        }
-                    })
-                })
-            })
-            .collect::<Vec<_>>();
+        let mut replacement = units[offset..end].to_vec();
         offset = end;
+        if let Some(spaces) = &mut canonical {
+            // An NBSP in another text node can belong to a distinct inline
+            // style or to the beginning of a block that just moved.
+            let keep_nbsp =
+                crosses_nodes || (preparation.is_none() && original.node != point.container);
+            for (unit, space) in replacement.iter_mut().flatten().zip(spaces) {
+                if !keep_nbsp || *unit != NBSP {
+                    *unit = space;
+                }
+            }
+        }
         if !replacement
             .iter()
             .copied()
