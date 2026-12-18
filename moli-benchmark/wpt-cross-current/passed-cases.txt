@@ -5517,6 +5517,7 @@ domparsing/insert_adjacent_html.html
 domparsing/outerhtml-01.html
 domparsing/outerhtml-02.html
 domparsing/style_attribute_html.html
+domparsing/tentative/positional-methods.html
 domparsing/tentative/stream-append-html-unsafe.html
 domparsing/tentative/stream-append-html.html
 domparsing/tentative/stream-html-custom-element.html
@@ -7488,6 +7489,7 @@ html/dom/partial-updates/tentative/template-for-append-text-and-element.html
 html/dom/partial-updates/tentative/template-for-append-to-head.html
 html/dom/partial-updates/tentative/template-for-empty-hash.html
 html/dom/partial-updates/tentative/template-for-gradual-append.html
+html/dom/partial-updates/tentative/template-for-html-setters.html
 html/dom/partial-updates/tentative/template-for-innerHTML-ambiguous.html
 html/dom/partial-updates/tentative/template-for-innerHTML-outside.html
 html/dom/partial-updates/tentative/template-for-innerHTML-within.html

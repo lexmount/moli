@@ -1634,7 +1634,6 @@ dom/ranges/tentative/OpaqueRange-highlightsFromPoint.html
 domparsing/XMLSerializer-serializeToString.html
 domparsing/tentative/all-stream-methods-with-trusted-types-no-policy.html
 domparsing/tentative/positional-methods-with-trusted-types.html
-domparsing/tentative/positional-methods.html
 domparsing/tentative/stream-html-sanitizer-safe.html
 domparsing/tentative/stream-html-sanitizer.html
 domparsing/tentative/stream-html-with-trusted-types-error-in-policy.html
@@ -1884,7 +1883,6 @@ html/cross-origin-opener-policy/coop-navigate-same-origin-csp-sandbox.html
 html/dom/documents/dom-tree-accessors/nameditem-names.html
 html/dom/elements/the-innertext-and-outertext-properties/getter.html
 html/dom/partial-updates/tentative/processing-instruction-attributes.html
-html/dom/partial-updates/tentative/template-for-html-setters.html
 html/dom/partial-updates/tentative/template-for-ignores-case.html
 html/dom/partial-updates/tentative/template-for-multiple-cases.html
 html/dom/partial-updates/tentative/template-for-mutation-records.html
