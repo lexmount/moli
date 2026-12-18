@@ -26,6 +26,62 @@ fn attr_owner_document_tracks_element_adoption() {
 
     assert_eq!(result, "true|true|true");
 }
+
+#[test]
+fn positional_html_distinguishes_detached_nodes_from_invalid_parents() {
+    let mut vm = new_storage_html_test_vm("https://positional-html.test/");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createHTMLDocument("");
+  const comment = doc.appendChild(doc.createComment("ref"));
+  const fragment = doc.createDocumentFragment();
+  const element = fragment.appendChild(doc.createElement("span"));
+  const template = doc.createElement("template");
+  const directChild = template.appendChild(doc.createTextNode("direct"));
+  const html = doc.createElement("html");
+  const child = html.appendChild(doc.createComment("child"));
+  const detached = doc.createElement("i");
+  for (const verb of ["before", "after", "replaceWith"]) {
+    for (const suffix of ["HTML", "HTMLUnsafe"]) {
+      const method = verb + suffix;
+      const stream = "stream" + method[0].toUpperCase() + method.slice(1);
+      if (detached[method]("<b>ignored</b>") !== undefined || detached.parentNode)
+        return method + " changed a detached node";
+
+      for (const ref of [comment, element, doc.head, doc.body, child, directChild]) {
+        const parent = ref.parentNode;
+        const children = [...parent.childNodes];
+        for (const name of [method, stream]) {
+          try {
+            if (name === stream) ref[name]();
+            else ref[name]("<b>ignored</b>");
+            return name + " accepted " + parent.nodeName;
+          } catch (e) {
+            if (!(e instanceof DOMException) || e.name !== "HierarchyRequestError") throw e;
+          }
+          if (parent.childNodes.length !== children.length ||
+              children.some((node, i) => parent.childNodes[i] !== node))
+            return name + " changed " + parent.nodeName;
+        }
+      }
+    }
+  }
+
+  template.content.append(element);
+  element.afterHTML("<b>inserted</b>");
+  doc.body.append(template.content);
+  return doc.body.innerHTML;
+})()
+"#,
+        )
+        .expect("sibling HTML insertion should validate the parent before mutating the tree");
+
+    assert_eq!(result, "<span></span><b>inserted</b>");
+}
+
 #[test]
 fn parent_node_append_prepend_validate_before_fragment_conversion() {
     let mut vm = new_storage_test_vm("https://parent-node-validation.test/");
