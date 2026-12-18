@@ -71,6 +71,7 @@ pub(super) fn prepare_constraints<N>(
     index: usize,
     world: &LayoutWorld<N>,
     boxes: &[FrozenLayoutBox<N>],
+    parent_origin: LayoutPoint,
 ) -> Result<Option<StickyConstraints>, LayoutError>
 where
     N: Copy + Debug + Eq + Hash,
@@ -122,11 +123,16 @@ where
             right = right.max(extent.scrollport.x + extent.scroll_size.width);
             bottom = bottom.max(extent.scrollport.y + extent.scroll_size.height);
         }
+        // A sticky row or cell is constrained by the whole table, even
+        // when its placement is relative to the enclosing group or row.
         ContainingBlockConstraint {
-            border_start: LayoutPoint::new(containing.border.left, containing.border.top),
+            border_start: LayoutPoint::new(
+                containing.border.left - parent_origin.x,
+                containing.border.top - parent_origin.y,
+            ),
             padding_start: LayoutPoint::new(containing.padding.left, containing.padding.top),
             padding_end: LayoutPoint::new(containing.padding.right, containing.padding.bottom),
-            far_edge: LayoutPoint::new(right, bottom),
+            far_edge: LayoutPoint::new(right - parent_origin.x, bottom - parent_origin.y),
         }
     });
     Ok(Some(StickyConstraints {

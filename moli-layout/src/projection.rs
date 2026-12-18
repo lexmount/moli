@@ -1168,14 +1168,31 @@ where
         let placements = |index: usize| {
             let node = &world.boxes[index];
             let location = node.final_layout.location;
+            // The numeric table grid places groups, rows and cells directly
+            // under the wrapper. Restore their visual ancestry so that a
+            // sticky section moves its rows and cells together.
+            let mut parent = node.layout_parent;
+            let mut parent_origin = LayoutPoint::ZERO;
+            if node.kind.is_internal_table_box()
+                && let Some(part) = node.parent
+                && crate::table::is_table_structural(world.boxes[part].kind)
+                && world.boxes[part].layout_parent == parent
+            {
+                let origin = world.boxes[part].final_layout.location;
+                parent = Some(part);
+                parent_origin = LayoutPoint::new(origin.x, origin.y);
+            }
             Ok((
                 BoxPlacement {
-                    parent: node.layout_parent.map(|id| world.output_id(id)),
-                    location: LayoutPoint::new(location.x, location.y),
+                    parent: parent.map(|id| world.output_id(id)),
+                    location: LayoutPoint::new(
+                        location.x - parent_origin.x,
+                        location.y - parent_origin.y,
+                    ),
                     transform: self.resolved_transforms[index],
                     fixed: node.style.is_fixed_positioned(),
                 },
-                sticky::prepare_constraints(index, world, boxes)?,
+                sticky::prepare_constraints(index, world, boxes, parent_origin)?,
             ))
         };
         let mut retained = retain
