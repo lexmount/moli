@@ -5178,6 +5178,7 @@ dom/historical-mutation-events.html
 dom/historical.html
 dom/interface-objects.html
 dom/lists/DOMTokenList-Iterable.html
+dom/lists/DOMTokenList-coverage-for-attributes.html
 dom/lists/DOMTokenList-iteration.html
 dom/lists/DOMTokenList-stringifier.html
 dom/lists/DOMTokenList-value.html
