@@ -1070,7 +1070,7 @@ impl StreamingMainDocumentProgress {
             body,
         );
         Some(MainDocumentNavigationProgressEvent::LoadingFinished {
-            target: self.target?,
+            target: self.target?.at_completion(),
             encoded_data_length,
         })
     }
@@ -1249,7 +1249,7 @@ impl MainDocumentLiveNetworkProgressSource {
         self.send_progress_events(
             MainDocumentProgressPhase::BodyFinished,
             vec![MainDocumentNavigationProgressEvent::LoadingFinished {
-                target: self.progress_target(),
+                target: self.progress_target().at_completion(),
                 encoded_data_length,
             }],
         );
@@ -1542,7 +1542,7 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
         network.response_body.as_ref(),
     );
     output.emit_event(MainDocumentNavigationProgressEvent::LoadingFinished {
-        target,
+        target: target.at_completion(),
         encoded_data_length: network.encoded_data_length,
     });
 }
@@ -1863,7 +1863,7 @@ impl CompletedMainDocumentProgressContext {
             return Vec::new();
         };
         vec![MainDocumentNavigationProgressEvent::LoadingFinished {
-            target,
+            target: target.at_completion(),
             encoded_data_length,
         }]
     }
@@ -1892,6 +1892,25 @@ pub(crate) struct MainDocumentProgressEventTarget {
     pub(crate) loader_id: String,
     pub(crate) frame_id: String,
     pub(crate) timestamp: f64,
+}
+
+impl MainDocumentProgressEventTarget {
+    // The target starts with the navigation timestamp. Capture later phases
+    // before publication gates can delay delivery to the protocol client.
+    fn at_headers(mut self, metadata: &NetworkResponseMetadata) -> Self {
+        if let Some(timing) = metadata.connection.as_ref().and_then(|c| c.timing.as_ref()) {
+            let start = super::events::request_time_seconds(timing.request_start);
+            self.timestamp = self
+                .timestamp
+                .max(start + timing.headers_end_us as f64 / 1e6);
+        }
+        self
+    }
+
+    fn at_completion(mut self) -> Self {
+        self.timestamp = crate::conn::monotonic_timestamp_seconds();
+        self
+    }
 }
 
 enum MainDocumentNavigationProgressEvent {

@@ -173,7 +173,7 @@ impl<'a> DocumentNetworkObservations<'a> {
             self.response_metadata(hop, response.status, response.headers);
         let cookie_set_reports = self.response_cookie_reports(hop, response.cookie_set_reports);
         MainDocumentNavigationProgressEvent::ResponseReceived {
-            target,
+            target: target.at_headers(&response.network_metadata),
             final_url: response.final_url.clone(),
             status: response.status,
             headers: response.headers.to_vec(),
@@ -238,7 +238,7 @@ pub(super) fn document_hop_progress_events(
         .enumerate()
         .skip(announced_redirects.saturating_sub(1))
     {
-        let target = target.clone();
+        let target = target.clone().at_headers(&redirect.network_metadata);
         let announce_redirect = index >= announced_redirects;
         let observed_response_available =
             announce_redirect && observations.response_available(index);

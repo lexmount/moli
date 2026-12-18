@@ -385,6 +385,10 @@ async fn main_document_navigation_emits_network_events_and_captures_response_bod
     assert_eq!(loading_finished["method"], "Network.loadingFinished");
     assert_eq!(loading_finished["sessionId"], "SID-1");
     assert_eq!(loading_finished["params"]["requestId"], request_id);
+    let request_time = request["params"]["timestamp"].as_f64().unwrap();
+    let headers_time = response["params"]["timestamp"].as_f64().unwrap();
+    let finished_time = loading_finished["params"]["timestamp"].as_f64().unwrap();
+    assert!(request_time < headers_time && headers_time <= finished_time);
     assert!(
         loading_finished["params"]["encodedDataLength"]
             .as_u64()
