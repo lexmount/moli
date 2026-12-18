@@ -4,8 +4,8 @@ use crate::page::PendingPageCommand;
 use crate::page::RendererNetworkResourceLoadPreparation;
 use crate::page::RendererPageCommand;
 use crate::page::RendererPageReply;
-use crate::page::RendererResourceSearchRequest;
-use crate::page::RendererResourceTextSearchOutcome;
+use crate::page::RendererResourceOutcome;
+use crate::page::RendererResourceRequest;
 use crate::{RendererDevToolsPageCommand, RendererDevToolsPageReply};
 use anyhow::Result;
 use url::Url;
@@ -43,26 +43,26 @@ impl Page {
 }
 
 impl Page {
-    /// Resolve and search immutable resource content on its renderer owner.
-    pub fn start_resource_search_by_lines(
+    /// Read or search the original resource on its renderer owner.
+    pub fn start_resource_read(
         &self,
-        request: RendererResourceSearchRequest,
+        request: RendererResourceRequest,
     ) -> Result<PendingPageCommand> {
         self.start_page_command(RendererPageCommand::DevTools(
-            RendererDevToolsPageCommand::SearchResourceByLines(Box::new(request)),
+            RendererDevToolsPageCommand::ReadResource(Box::new(request)),
         ))
     }
 
-    pub fn finish_resource_search_by_lines(
+    pub fn finish_resource_read(
         &mut self,
         completion: CompletedPageCommand,
-    ) -> Result<RendererResourceTextSearchOutcome> {
+    ) -> Result<RendererResourceOutcome> {
         let reply = self.finish_page_command(completion);
         expect_page_reply!(
             reply,
-            "resource text search",
-            "a resource text search outcome",
-            RendererPageReply::DevTools(RendererDevToolsPageReply::ResourceTextSearchOutcome(outcome)) => Ok(outcome),
+            "resource read",
+            "a resource read outcome",
+            RendererPageReply::DevTools(RendererDevToolsPageReply::ResourceOutcome(outcome)) => Ok(outcome),
         )
     }
 }

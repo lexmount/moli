@@ -6,6 +6,9 @@ use super::*;
 use crate::runtime::RendererPageStateCapturePolicy;
 
 pub(in crate::runtime) struct PageDevToolsState {
+    /// Original parser input for native navigations outside the CDP loader.
+    #[cfg(feature = "molio")]
+    pub(in crate::runtime) viewport_document_source: Option<ViewportDocumentSource>,
     #[cfg(feature = "devtools")]
     pub(in crate::runtime) overlay: crate::runtime::page_screenshot::overlay::OverlayState,
     pub(super) pending_dom_mutation_event_batches: Vec<RendererDomMutationEventBatch>,
@@ -15,8 +18,17 @@ pub(in crate::runtime) struct PageDevToolsState {
 }
 
 impl PageDevToolsState {
-    pub(super) fn new(env: &PageVmEnvConfig) -> Self {
+    pub(super) fn new(
+        env: &PageVmEnvConfig,
+        #[cfg(feature = "molio")] hooks: &PageVmRuntimeHooks,
+    ) -> Self {
         Self {
+            #[cfg(feature = "molio")]
+            viewport_document_source: (env.main_document_commit.is_none()
+                && hooks
+                    .browser_context_runtime
+                    .uses_interactive_viewport_navigation())
+            .then(ViewportDocumentSource::default),
             #[cfg(feature = "devtools")]
             overlay: Default::default(),
             pending_dom_mutation_event_batches: Vec::new(),

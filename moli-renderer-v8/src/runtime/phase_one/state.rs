@@ -136,6 +136,8 @@ impl PendingParsingBlockingWait {
 }
 
 pub(in crate::runtime) struct ConcurrentParseTimeRuntime {
+    #[cfg(feature = "molio")]
+    pub(super) viewport_source: Option<String>,
     pub(super) loader: ResourceRequestClient,
     pub(super) stage: PageVmInitStage,
     pub(super) state: ParseTimeDriverState,
@@ -272,6 +274,12 @@ impl ConcurrentParseTimeRuntime {
             .document_runtime
             .activate_main_parser_continuation(parser_document_owner);
         Self {
+            #[cfg(feature = "molio")]
+            viewport_source: page_vm
+                .devtools
+                .viewport_document_source
+                .as_ref()
+                .map(|_| String::new()),
             loader,
             stage,
             state,

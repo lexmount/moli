@@ -69,6 +69,8 @@ impl RendererAttachedPage {
             RendererPageHandle {
                 local_executor,
                 render_runtime,
+                #[cfg(feature = "molio")]
+                viewport_document_source: None,
                 token: Some(self.token),
                 devtools_agent_token: self.devtools_agent_token,
                 lifetime: PageLifetime::Owner(self.page_context_cancel_tx),
@@ -148,6 +150,8 @@ impl PageLifetime {
 }
 
 pub struct RendererPageHandle {
+    #[cfg(feature = "molio")]
+    viewport_document_source: Option<super::page_vm::ViewportDocumentSource>,
     local_executor: JsLocalExecutor,
     render_runtime: RenderRuntimeHandle,
     token: Option<RendererPageToken>,
@@ -593,6 +597,7 @@ impl RendererPageHandle {
         let creation_id = vm.creation_id;
         let agent = vm.devtools_agent_token();
         let target = vm.devtools_target();
+        let source = vm.devtools.viewport_document_source.clone();
         let dialogs = vm.javascript_dialog_broker();
         let lifecycle = vm.take_page_creation_artifacts();
         Arc::new(move |handle| {
@@ -606,6 +611,7 @@ impl RendererPageHandle {
             };
             handle.devtools_agent_token = agent;
             handle.devtools_target = target.clone();
+            handle.viewport_document_source = source.clone();
             handle.javascript_dialog_broker = dialogs.clone();
             Some((page, lifecycle.clone()))
         })
@@ -620,8 +626,14 @@ impl RendererPageHandle {
     }
 
     #[cfg(feature = "molio")]
+    pub fn viewport_document_source(&self, url: &str) -> Option<&str> {
+        self.viewport_document_source.as_ref()?.get(url)
+    }
+
+    #[cfg(feature = "molio")]
     pub fn viewport_handle(&self) -> Self {
         Self {
+            viewport_document_source: self.viewport_document_source.clone(),
             local_executor: self.local_executor.clone(),
             render_runtime: self.render_runtime.clone(),
             token: Some(self.token()),
@@ -756,6 +768,10 @@ impl RendererPageHandle {
         );
         // The old Document detached its Inspector bindings at commit. Detaching
         // by Page ID here would instead detach the new Document of the same Page.
+        #[cfg(feature = "molio")]
+        {
+            self.viewport_document_source = None;
+        }
         self.devtools_agent_token = replacement.devtools_agent_token;
         self.javascript_dialog_broker = replacement.javascript_dialog_broker;
         self.devtools_target = replacement.devtools_target;

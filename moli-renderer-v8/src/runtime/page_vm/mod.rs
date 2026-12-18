@@ -148,8 +148,11 @@ mod page_rendering_update_body_test_support;
 mod page_resource_completion;
 mod page_storage_task;
 mod resource_search;
+#[cfg(feature = "molio")]
+pub(super) use resource_search::ViewportDocumentSource;
 pub use resource_search::{
-    RendererMainDocumentResource, RendererResourceContentBody, RendererResourceSearchRequest,
+    RendererMainDocumentResource, RendererResourceContentBody, RendererResourceRequest,
+    RendererResourceSearch,
 };
 mod page_resource_completion_task_completion;
 #[cfg(test)]
@@ -4477,7 +4480,11 @@ impl PageVm {
             report_snapshot_cache: None,
             dom_agent_state,
             #[cfg(feature = "devtools")]
-            devtools: devtools::PageDevToolsState::new(env),
+            devtools: devtools::PageDevToolsState::new(
+                env,
+                #[cfg(feature = "molio")]
+                &runtime_hooks,
+            ),
             last_published_document_title: String::new(),
             page_task_queue,
             #[cfg(feature = "devtools")]

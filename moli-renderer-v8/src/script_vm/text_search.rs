@@ -3,7 +3,7 @@ use v8::RegExpCreationFlags;
 
 #[cfg(feature = "devtools")]
 use crate::{
-    runtime::{RendererResourceTextSearchOutcome, RendererTextSearchMatch},
+    runtime::{RendererResourceOutcome, RendererTextSearchMatch},
     util::v8_string,
 };
 
@@ -30,46 +30,32 @@ impl ScriptVm {
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn search_child_frame_resource_by_lines(
-        &mut self,
+    pub(crate) fn child_frame_resource(
+        &self,
         frame_id: &str,
         url: &str,
-        query: &str,
-        case_sensitive: bool,
-        is_regex: bool,
-    ) -> anyhow::Result<RendererResourceTextSearchOutcome> {
-        self.with_default_context_scope(|scope, host_ptr| {
-            let host = unsafe { &mut *host_ptr };
-            let Some(owner_handle) =
-                host.child_browsing_context_owner_node_id_by_frame_id(frame_id)
-            else {
-                return Ok(RendererResourceTextSearchOutcome::FrameNotFound);
-            };
-            let Some(current_url) = host.child_browsing_context_current_url(owner_handle) else {
-                return Ok(RendererResourceTextSearchOutcome::ContentUnavailable);
-            };
-            if !resource_urls_match(current_url.as_str(), url) {
-                return Ok(RendererResourceTextSearchOutcome::ResourceNotFound);
-            }
-            if current_url.scheme() == "about" {
-                return Ok(RendererResourceTextSearchOutcome::ResourceNotFound);
-            }
-            let Some(snapshot) = host.child_browsing_context_snapshot_markup(owner_handle) else {
-                return Ok(RendererResourceTextSearchOutcome::ContentUnavailable);
-            };
-            if snapshot.markup.is_empty() && !snapshot.resource_was_cached {
-                return Ok(RendererResourceTextSearchOutcome::ContentUnavailable);
-            }
-            Ok(RendererResourceTextSearchOutcome::Matches(
-                search_text_by_lines_in_scope(
-                    scope,
-                    &snapshot.markup,
-                    query,
-                    case_sensitive,
-                    is_regex,
-                ),
-            ))
-        })
+        materialize_limit: usize,
+    ) -> RendererResourceOutcome {
+        let mut host = self._context_host.borrow_mut();
+        let Some(owner_handle) = host.child_browsing_context_owner_node_id_by_frame_id(frame_id)
+        else {
+            return RendererResourceOutcome::FrameNotFound;
+        };
+        let Some(current_url) = host.child_browsing_context_current_url(owner_handle) else {
+            return RendererResourceOutcome::ContentUnavailable;
+        };
+        if current_url.scheme() == "about" || !resource_urls_match(current_url.as_str(), url) {
+            return RendererResourceOutcome::ResourceNotFound;
+        }
+        let Some(snapshot) = host.child_browsing_context_snapshot_markup(owner_handle) else {
+            return RendererResourceOutcome::ContentUnavailable;
+        };
+        if (snapshot.markup.is_empty() && !snapshot.resource_was_cached)
+            || snapshot.markup.len() > materialize_limit
+        {
+            return RendererResourceOutcome::ContentUnavailable;
+        }
+        RendererResourceOutcome::text(snapshot.markup)
     }
 }
 

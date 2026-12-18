@@ -428,7 +428,7 @@ pub use self::page_surface::{
     RendererPendingPopupActivation, RendererPendingSameDocumentNavigation,
     RendererPendingTopLevelHistoryTraversal, RendererPendingWindowOpenEvent,
     RendererPerformanceMetricSnapshot, RendererPointerEventProperties,
-    RendererPopupActivationSource, RendererPopupDisposition, RendererResourceTextSearchOutcome,
+    RendererPopupActivationSource, RendererPopupDisposition, RendererResourceOutcome,
     RendererRuntimeCommandOutput, RendererRuntimeEvaluationResult, RendererRuntimeHeapSpaceUsage,
     RendererRuntimeHeapUsage, RendererRuntimeInspectorAsyncCompletion,
     RendererRuntimeInspectorMessage, RendererRuntimeInspectorMessageBatch,
@@ -486,7 +486,8 @@ pub(in crate::runtime) use self::page_vm::{
     PageVmPreparedFollowedNavigationCommit, PageVmValidatedFollowedNavigationCommit,
 };
 pub use self::page_vm::{
-    RendererMainDocumentResource, RendererResourceContentBody, RendererResourceSearchRequest,
+    RendererMainDocumentResource, RendererResourceContentBody, RendererResourceRequest,
+    RendererResourceSearch,
 };
 pub use self::phase_one::ExternalRawDocumentBodyStream;
 use self::phase_one::PendingPhaseOneResidence;

@@ -109,6 +109,111 @@ async fn attach_created_target(
 }
 
 #[tokio::test]
+async fn sources_reads_the_original_native_document_while_paused() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        Some(60),
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/news/article/", listener.local_addr()?);
+    let html = format!(
+        "<!DOCTYPE html>\n<title>Original 文档</title>\n<!--{}-->\n<script>document.title = 'Changed'</script>",
+        "x".repeat(360_000)
+    );
+    navigate(&tab, &url)?;
+    let mut socket = accept_navigation(&listener, "/news/article/").await?;
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        html.len()
+    );
+    socket.write_all(head.as_bytes()).await?;
+    socket.write_all(html.as_bytes()).await?;
+    socket.shutdown().await?;
+    drop(listener);
+    wait_for_navigation(&tab, &url, "Changed").await?;
+    wait_for_address_bar_completion(&mut tab).await?;
+
+    // Attach after address-bar navigation, with no Network agent or live server.
+    let target = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client =
+        Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+    client.call("Page.enable", json!({})).await?;
+    let tree = client.call("Page.getResourceTree", json!({})).await?;
+    let frame = &tree["frameTree"]["frame"];
+    assert_eq!(frame["url"], url);
+    let params = json!({"frameId":frame["id"], "url":frame["url"]});
+    let matches = client
+        .call(
+            "Page.searchInResource",
+            json!({
+                "frameId":frame["id"], "url":frame["url"], "query":"Original"
+            }),
+        )
+        .await?;
+    assert_eq!(
+        matches["result"],
+        json!([{"lineNumber":1,"lineContent":"<title>Original 文档</title>"}])
+    );
+
+    client.call("Debugger.enable", json!({})).await?;
+    client.eval("setTimeout(() => { debugger; }, 0)").await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !client
+            .events
+            .iter()
+            .any(|e| e["method"] == "Debugger.paused")
+        {
+            let frame = client
+                .socket
+                .next()
+                .await
+                .context("closed before pause")??;
+            client
+                .events
+                .push(serde_json::from_slice(&frame.into_data())?);
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("waiting for debugger pause")??;
+    let result = client.call("Page.getResourceContent", params.clone()).await;
+    client.call("Debugger.resume", json!({})).await?;
+    let result = result?;
+    assert_eq!(result["base64Encoded"], false);
+    assert!(
+        result["content"] == html,
+        "expected the unmodified response body"
+    );
+    assert_eq!(client.eval("document.title").await?, "Changed");
+
+    let next = "data:text/html,<title>Next</title>";
+    navigate(&tab, next)?;
+    wait_for_navigation(&tab, next, "Next").await?;
+    let error = client
+        .call("Page.getResourceContent", params)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("No resource with given URL found"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn window_color_scheme_reaches_stylo_and_scripts_before_load_and_on_change() -> Result<()> {
     use gpui::WindowAppearance;
 

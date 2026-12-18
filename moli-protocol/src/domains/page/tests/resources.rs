@@ -962,6 +962,17 @@ async fn search_in_resource_uses_original_document_and_subresource_sources() {
         "about:blank",
     );
     ctx.process_async(json!({
+        "id": 100,
+        "method": "Page.getResourceContent",
+        "sessionId": "SID-RESOURCE-SEARCH",
+        "params": {"frameId": "TID-RESOURCE-SEARCH", "url": document_url}
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 100)["error"]["message"],
+        "Agent is not enabled."
+    );
+    ctx.process_async(json!({
         "id": 2,
         "method": "Page.searchInResource",
         "sessionId": "SID-RESOURCE-SEARCH",
@@ -993,6 +1004,24 @@ async fn search_in_resource_uses_original_document_and_subresource_sources() {
     .await;
     take_response_by_id(&mut ctx, 1);
     wait_until_frame_stopped_loading(&mut ctx, "TID-RESOURCE-SEARCH").await;
+
+    for (id, url) in [(101, &document_url), (102, &script_url)] {
+        ctx.process_async(json!({
+            "id": id, "method": "Page.getResourceContent",
+            "sessionId": "SID-RESOURCE-SEARCH",
+            "params": {"frameId": "TID-RESOURCE-SEARCH", "url": format!("{url}#ignored")}
+        }))
+        .await;
+        let response = take_response_by_id(&mut ctx, id);
+        assert_eq!(response["result"]["base64Encoded"], false, "{response}");
+        let content = response["result"]["content"].as_str().unwrap();
+        if url == &document_url {
+            assert!(content.starts_with("<!doctype html>\r\n<html>"));
+            assert!(!content.contains("data-runtime-only"));
+        } else {
+            assert_eq!(content, SEARCH_SCRIPT_BODY);
+        }
+    }
 
     ctx.process_async(json!({
         "id": 4,
@@ -1213,6 +1242,17 @@ async fn search_in_resource_routes_child_document_and_child_subresource_sources(
         &child_url,
     )
     .await;
+
+    ctx.process_async(json!({
+        "id": 103, "method": "Page.getResourceContent",
+        "sessionId": "SID-CHILD-RESOURCE-SEARCH",
+        "params": {"frameId":child_frame_id, "url":child_url}
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 103)["result"],
+        json!({"content": CHILD_DOCUMENT_BODY, "base64Encoded": false})
+    );
 
     ctx.process_async(json!({
         "id": 23,

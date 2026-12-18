@@ -218,7 +218,7 @@ impl RendererDevToolsPageCommand {
             | Self::FocusDocumentNode { .. }
             | Self::TriggerAutofill(..)
             | Self::SetFileInputFilesForBackendNodeId { .. }
-            | Self::SearchResourceByLines(..)
+            | Self::ReadResource(..)
             | Self::ContinuePendingSubresourceFetch { .. }
             | Self::ContinuePendingSubresourceAuth { .. }
             | Self::CancelPendingSubresourceAuth { .. }

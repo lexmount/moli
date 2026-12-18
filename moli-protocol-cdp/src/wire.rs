@@ -629,6 +629,7 @@ impl PageWireAction {
             | "createIsolatedWorld"
             | "getFrameTree"
             | "getResourceTree"
+            | "getResourceContent"
             | "searchInResource"
             | "getLayoutMetrics"
             | "printToPDF" => Self::MainThread,
@@ -1083,15 +1084,16 @@ mod tests {
     }
 
     #[test]
-    fn page_resource_search_waits_for_document_navigation() {
-        let command = parse(
+    fn page_resource_reads_wait_for_document_navigation() {
+        for request in [
+            r#"{"id":9,"method":"Page.getResourceContent","params":{"frameId":"F","url":"https://example.test/"},"sessionId":"s1"}"#,
             r#"{"id":10,"method":"Page.searchInResource","params":{"frameId":"F","url":"https://example.test/","query":"needle"},"sessionId":"s1"}"#,
-        );
-
-        assert_eq!(
-            command.renderer_access(),
-            CdpRendererCommandAccess::MainThread
-        );
+        ] {
+            assert_eq!(
+                parse(request).renderer_access(),
+                CdpRendererCommandAccess::MainThread
+            );
+        }
     }
 
     #[test]

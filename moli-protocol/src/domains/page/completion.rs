@@ -89,8 +89,8 @@ pub(crate) fn complete_finite(
             }
             CommandOutputPlan::success()
         }
-        CompletedPageCommandKind::SearchInResource(completed) => {
-            return resource_search::complete_search_in_resource_command(
+        CompletedPageCommandKind::ReadResource(completed) => {
+            return resource_search::complete_resource_command(
                 conn,
                 command_id,
                 &owner_scope,

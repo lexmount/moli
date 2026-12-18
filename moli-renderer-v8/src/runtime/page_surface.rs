@@ -5450,7 +5450,11 @@ pub struct RendererTextSearchMatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RendererResourceTextSearchOutcome {
+pub enum RendererResourceOutcome {
+    Content {
+        content: String,
+        base64_encoded: bool,
+    },
     Matches(Vec<RendererTextSearchMatch>),
     FrameNotFound,
     ResourceNotFound,

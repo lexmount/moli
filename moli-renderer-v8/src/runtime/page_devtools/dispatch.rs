@@ -336,8 +336,8 @@ impl PageVm {
                     .collect_renderer_document_isolate_garbage()?;
                 Ok(RendererPageReply::Unit)
             }
-            RendererDevToolsPageCommand::SearchResourceByLines(request) => Ok(
-                RendererPageReply::DevTools(RendererDevToolsPageReply::ResourceTextSearchOutcome(self.search_resource_by_lines(*request)?)),
+            RendererDevToolsPageCommand::ReadResource(request) => Ok(
+                RendererPageReply::DevTools(RendererDevToolsPageReply::ResourceOutcome(self.read_resource(*request)?)),
             ),
             RendererDevToolsPageCommand::ComputedStyleProperties { reference } => {
                 Ok(RendererPageReply::DevTools(RendererDevToolsPageReply::ComputedStyleProperties(

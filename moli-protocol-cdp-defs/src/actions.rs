@@ -367,6 +367,7 @@ pub enum PageAction {
     SetDocumentContent,
     GetFrameTree,
     GetResourceTree,
+    GetResourceContent,
     GetAppManifest,
     SearchInResource,
     GetLayoutMetrics,
