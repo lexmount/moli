@@ -7769,8 +7769,12 @@ html/semantics/embedded-content/the-img-element/srcset/select-an-image-source.ht
 html/semantics/embedded-content/the-img-element/srcset/srcset-media-dynamic.html
 html/semantics/embedded-content/the-img-element/update-media.html
 html/semantics/embedded-content/the-img-element/update-src-complete.html
+html/semantics/embedded-content/the-img-element/update-the-image-data/current-request-microtask-002.html
+html/semantics/embedded-content/the-img-element/update-the-image-data/current-request-microtask.html
 html/semantics/embedded-content/the-img-element/update-the-image-data/fail-to-resolve.html
+html/semantics/embedded-content/the-img-element/update-the-image-data/lazy-out-of-band-load.html
 html/semantics/embedded-content/the-img-element/update-the-image-data/not-broken-while-load-task-scheduled.html
+html/semantics/embedded-content/the-img-element/update-the-image-data/src-then-lazy-load.html
 html/semantics/embedded-content/the-img-element/update-the-source-set.html
 html/semantics/embedded-content/the-img-element/usemap-casing.html
 html/semantics/embedded-content/the-object-element/block-object-with-ruby-crash.html
