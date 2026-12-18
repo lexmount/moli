@@ -37,6 +37,8 @@ mod offline_audio_float;
 mod picture_in_picture_interfaces;
 mod processing_instruction_attributes;
 #[cfg(feature = "devtools")]
+mod scroll_input_listeners;
+#[cfg(feature = "devtools")]
 mod stationary_pointer;
 mod touch_native_receivers;
 #[cfg(feature = "devtools")]
