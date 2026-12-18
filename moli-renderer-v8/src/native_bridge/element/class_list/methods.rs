@@ -79,6 +79,11 @@ fn rel_list_supports_token(runtime: &PageScriptHost, handle: DomHandle, token: &
     } else if ["a", "area", "form"]
         .into_iter()
         .any(|name| runtime.dom_host().is_html_element_named(handle, name))
+        || runtime
+            .dom_host()
+            .node(handle)
+            .and_then(|node| node.as_element())
+            .is_some_and(|element| element.is_svg_element("a"))
     {
         NAVIGATION_REL_LIST_SUPPORTED_TOKENS
     } else {
