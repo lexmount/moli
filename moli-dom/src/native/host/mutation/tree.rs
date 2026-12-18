@@ -1029,8 +1029,9 @@ impl DomHost {
             self.dom
                 .replace_processing_instruction_attributes(handle, attributes);
         }
+        let parent = self.parent_node(handle);
         let textarea = if changed && is_text {
-            self.parent_node(handle).and_then(|parent| {
+            parent.and_then(|parent| {
                 self.textarea_value_excluding_children(parent, &[])
                     .map(|value| (parent, value))
             })
@@ -1060,7 +1061,7 @@ impl DomHost {
         };
         // DOM replace data runs the parent's children changed steps even for
         // comments, processing instructions and replacements with equal data.
-        if let Some(parent) = self.parent_node(handle) {
+        if let Some(parent) = parent {
             self.mark_stylesheet_owner_contents_change_for_parent(&mut effects, parent);
         }
         if should_record {
