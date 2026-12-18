@@ -56,7 +56,7 @@ pub(super) fn parse(
     input: Input,
     base: Option<&str>,
     ignore_case: bool,
-) -> Result<quirks::UrlPattern, Error> {
+) -> Result<(quirks::UrlPattern, bool), Error> {
     let mut matcher = |component: &Component<PatternRegExpSource>| {
         protocol_matches_special_scheme(scope, component)
     };
@@ -71,12 +71,22 @@ pub(super) fn parse(
         }
         value => quirks::process_construct_pattern_input(value, base)?,
     };
-    quirks::parse_pattern_with_protocol_matcher::<PatternRegExpSource>(
+    // Keep the pathname grammar selected by the final protocol matcher. A
+    // comparison should not have to run the author's protocol regexp again.
+    let mut special_scheme = false;
+    let pattern = quirks::parse_pattern_with_protocol_matcher::<PatternRegExpSource>(
         init,
         UrlPatternOptions {
             regex_syntax: RegexSyntax::EcmaScript,
             ignore_case,
         },
-        &mut matcher,
-    )
+        &mut |protocol| {
+            special_scheme = matcher(protocol)?;
+            Ok(special_scheme)
+        },
+    )?;
+    let hierarchical = special_scheme
+        || pattern.protocol.pattern_string.is_empty()
+        || pattern.pathname.pattern_string.starts_with('/');
+    Ok((pattern, hierarchical))
 }

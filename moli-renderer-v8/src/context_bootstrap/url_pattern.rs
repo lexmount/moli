@@ -12,9 +12,12 @@ use moli_v8_util::NativeRegExp;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use v8::{self, RegExpCreationFlags};
 
+mod component;
 mod input;
 mod parser;
+use component::ComponentName;
 use input::{ConstructorArgs, Input, MatchArgs};
+use webidl::WebIdlEnumSnapshot;
 
 pub(crate) struct RoutingPatternInput(RoutingPatternValue);
 
@@ -79,7 +82,7 @@ impl RoutingPatternInput {
             RoutingPatternValue::Input(input) => {
                 let input = input.with_router_base_url(base.as_str());
                 let base = matches!(input, Input::String(_)).then_some(base.as_str());
-                let pattern = parser::parse(scope, input, base, false)
+                let (pattern, _) = parser::parse(scope, input, base, false)
                     .map_err(|error| format!("Invalid router URLPattern: {error}"))?;
                 let sources = [
                     pattern.protocol,
@@ -104,13 +107,11 @@ impl RoutingPatternInput {
 
 const COMPONENTS: &str = "__moliURLPatternComponents";
 const HAS_GROUPS: &str = "__moliURLPatternHasGroups";
+const HIERARCHICAL_PATH: &str = "__moliURLPatternHierarchicalPath";
 const PATTERN: &str = "__moliURLPatternString";
 const REGEXP: &str = "__moliURLPatternRegExp";
 const IGNORE_CASE: &str = "__moliURLPatternIgnoreCase";
 const NAMES: &str = "__moliURLPatternGroupNames";
-const KEYS: [&str; 8] = [
-    "protocol", "username", "password", "hostname", "port", "pathname", "search", "hash",
-];
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::URLPattern)]
@@ -119,6 +120,8 @@ struct PatternState<'s> {
     components: v8::Local<'s, v8::Array>,
     #[webapi(slot = HAS_GROUPS)]
     has_groups: bool,
+    #[webapi(slot = HIERARCHICAL_PATH)]
+    hierarchical_path: bool,
 }
 
 #[derive(WebApiObject)]
@@ -158,25 +161,27 @@ struct MatchResult<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::URLPattern, constructor_callback = constructor, constructor_length = 0, enumerable)]
 struct PatternTemplate {
+    #[webapi(static_method, callback = component::compare, length = 3)]
+    compare_component: (),
     #[webapi(method, callback = test, length = 0)]
     test: (),
     #[webapi(method, callback = exec, length = 0)]
     exec: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 0))]
+    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, ComponentName::Protocol as i32))]
     protocol: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 1))]
+    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, ComponentName::Username as i32))]
     username: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 2))]
+    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, ComponentName::Password as i32))]
     password: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 3))]
+    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, ComponentName::Hostname as i32))]
     hostname: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 4))]
+    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, ComponentName::Port as i32))]
     port: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 5))]
+    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, ComponentName::Pathname as i32))]
     pathname: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 6))]
+    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, ComponentName::Search as i32))]
     search: (),
-    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 7))]
+    #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, ComponentName::Hash as i32))]
     hash: (),
     #[webapi(accessor_property, getter = has_groups_getter)]
     has_reg_exp_groups: (),
@@ -201,35 +206,42 @@ fn constructor<'s>(
         return;
     };
     let (base, options) = parsed.options;
-    let pattern = match parser::parse(scope, parsed.input, base.as_deref(), options.ignore_case) {
-        Ok(pattern) => pattern,
-        Err(error) => {
-            webidl::throw_type_error(scope, &format!("Invalid URLPattern: {error}"));
-            return;
-        }
-    };
+    let (pattern, hierarchical_path) =
+        match parser::parse(scope, parsed.input, base.as_deref(), options.ignore_case) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                webidl::throw_type_error(scope, &format!("Invalid URLPattern: {error}"));
+                return;
+            }
+        };
     let has_groups = pattern.has_regexp_groups;
     let parts = [
-        pattern.protocol,
-        pattern.username,
-        pattern.password,
-        pattern.hostname,
-        pattern.port,
-        pattern.pathname,
-        pattern.search,
-        pattern.hash,
+        (ComponentName::Protocol, pattern.protocol),
+        (ComponentName::Username, pattern.username),
+        (ComponentName::Password, pattern.password),
+        (ComponentName::Hostname, pattern.hostname),
+        (ComponentName::Port, pattern.port),
+        (ComponentName::Pathname, pattern.pathname),
+        (ComponentName::Search, pattern.search),
+        (ComponentName::Hash, pattern.hash),
     ];
-    let mut components = Vec::with_capacity(8);
-    for (index, part) in parts.into_iter().enumerate() {
+    let mut components = Vec::with_capacity(parts.len());
+    for (name, part) in parts {
+        debug_assert_eq!(components.len(), name as usize);
         let mut flags = RegExpCreationFlags::UNICODE_SETS;
         // Protocol, authority and port already use their canonical URL forms.
-        if options.ignore_case && index >= 5 {
+        if options.ignore_case
+            && matches!(
+                name,
+                ComponentName::Pathname | ComponentName::Search | ComponentName::Hash
+            )
+        {
             flags |= RegExpCreationFlags::IGNORE_CASE;
         }
         let Some(regexp) = NativeRegExp::new(scope, &part.regexp_string, flags) else {
             webidl::throw_type_error(
                 scope,
-                &format!("Invalid URLPattern {} expression", KEYS[index]),
+                &format!("Invalid URLPattern {} expression", name.snapshot_token()),
             );
             return;
         };
@@ -248,7 +260,7 @@ fn constructor<'s>(
         components.push(component.into());
     }
     let components = v8::Array::new_with_elements(scope, &components);
-    if PatternState::new(components, has_groups)
+    if PatternState::new(components, has_groups, hierarchical_path)
         .initialize(scope, args.this())
         .is_ok()
     {
