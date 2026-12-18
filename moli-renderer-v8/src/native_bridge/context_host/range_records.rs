@@ -171,7 +171,7 @@ impl RangeRecordRegistry {
         ids.into_iter().collect()
     }
 
-    fn live_record_ids_for_text_split(
+    fn live_record_ids_for_text_boundary_change(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         dom_host: &crate::dom::native::DomHost,
@@ -484,6 +484,44 @@ impl RangeRecordRegistry {
                         RangeBoundaryPoint::new(dom_host, parent, current.saturating_add(1))
                 {
                     *boundary = next_boundary;
+                }
+            });
+            let after = record.boundary_index_keys();
+            self.reindex_record_boundaries_if_changed(*id, before, after);
+        }
+    }
+
+    fn update_for_text_merge(
+        &mut self,
+        dom_host: &crate::dom::native::DomHost,
+        ids: &[RangeRecordId],
+        target: DomHandle,
+        removed_text: DomHandle,
+        target_length: u32,
+    ) {
+        let parent = dom_host.parent_node(removed_text);
+        let previous_sibling = dom_host.previous_sibling(removed_text);
+        for id in ids {
+            let Some(record) = self.records.get_mut(id).and_then(Option::as_mut) else {
+                continue;
+            };
+            let before = record.boundary_index_keys();
+            record.for_each_boundary_mut(|boundary| {
+                let offset = if boundary.container() == removed_text {
+                    boundary
+                        .offset(dom_host)
+                        .map(|offset| target_length.saturating_add(offset))
+                } else if parent == Some(boundary.container())
+                    && boundary.child_before() == previous_sibling
+                {
+                    Some(target_length)
+                } else {
+                    None
+                };
+                if let Some(point) =
+                    offset.and_then(|offset| RangeBoundaryPoint::new(dom_host, target, offset))
+                {
+                    *boundary = point;
                 }
             });
             let after = record.boundary_index_keys();
@@ -860,7 +898,7 @@ impl PageScriptHost {
         let dom_host = unsafe { &*runtime }.dom_host();
         let ids = self
             .range_record_registry
-            .live_record_ids_for_text_split(scope, dom_host, original);
+            .live_record_ids_for_text_boundary_change(scope, dom_host, original);
         if ids.is_empty() {
             return;
         }
@@ -871,6 +909,39 @@ impl PageScriptHost {
         );
         self.range_record_registry
             .update_for_text_split(dom_host, &ids, original, new_text, offset);
+        self.selection_record_registry.sync_linked_range_boundaries(
+            dom_host,
+            &self.range_record_registry,
+            selection_links,
+        );
+    }
+
+    pub(crate) fn update_live_range_records_for_text_merge(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        target: DomHandle,
+        removed_text: DomHandle,
+        target_length: u32,
+    ) {
+        let dom_host = unsafe { &*self.document_runtime }.dom_host();
+        let ids = self
+            .range_record_registry
+            .live_record_ids_for_text_boundary_change(scope, dom_host, removed_text);
+        if ids.is_empty() {
+            return;
+        }
+        let selection_links = self.selection_record_registry.linked_range_boundaries(
+            dom_host,
+            &self.range_record_registry,
+            true,
+        );
+        self.range_record_registry.update_for_text_merge(
+            dom_host,
+            &ids,
+            target,
+            removed_text,
+            target_length,
+        );
         self.selection_record_registry.sync_linked_range_boundaries(
             dom_host,
             &self.range_record_registry,
