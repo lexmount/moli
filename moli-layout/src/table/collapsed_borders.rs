@@ -6,7 +6,6 @@
 // color, and source order. The state remains pass-local and source-free.
 
 use std::{fmt::Debug, hash::Hash};
-use taffy::CoreStyle;
 
 use taffy::{Rect, ResolveOrZero, style_helpers};
 
@@ -509,9 +508,10 @@ fn border_edge(
     side: PhysicalSide,
     box_order: usize,
 ) -> Option<WinningEdge> {
+    // A retained cell can still have last pass's half edges after paint data was dropped.
     let widths = style
         .numeric()
-        .border()
+        .source_border()
         .resolve_or_zero(None, resolve_stylo_calc_value);
     let colors = style.border_colors();
     let styles = style.border_styles();
@@ -635,6 +635,24 @@ mod tests {
             style,
             box_order: order,
         }
+    }
+
+    #[test]
+    fn retained_cell_conflicts_use_the_original_border_after_paint_is_discarded() {
+        let widths = |width: f32| Rect::ZERO.map(|_| style_helpers::length(width));
+        let mut cell = ResolvedLayoutStyle::synthetic(
+            crate::LayoutDisplay::TableCell,
+            taffy::Style {
+                border: widths(3.0),
+                ..Default::default()
+            },
+            PaintColor::TRANSPARENT,
+        );
+        // A 4px border on the neighboring cell won the previous pass. Its
+        // half edge is still installed when the winners have to be rebuilt.
+        cell.numeric.set_border(widths(2.0));
+        let edge = border_edge(&cell, PhysicalSide::Right, 0).unwrap();
+        assert_eq!(edge.width, 3.0);
     }
 
     #[test]
