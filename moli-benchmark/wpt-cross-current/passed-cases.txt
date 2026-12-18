@@ -8330,8 +8330,11 @@ html/semantics/links/links-created-by-a-and-area-elements/target_blank_implicit_
 html/semantics/menu/tentative/button-invoke-menulist.html
 html/semantics/menu/tentative/menulist-popover-attribute.html
 html/semantics/permission-element/geolocation-element/iframe-use-after-free-crash.html
+html/semantics/popovers/button-type-popovertarget.html
 html/semantics/popovers/chrome-392042073-crash.html
 html/semantics/popovers/hide-other-popover-side-effects.html
+html/semantics/popovers/imperative-invokers.html
+html/semantics/popovers/input-type-popovertarget.html
 html/semantics/popovers/invoker-show-crash.html
 html/semantics/popovers/popover-active-document.html
 html/semantics/popovers/popover-auto-reentrant-crash.html
@@ -8344,6 +8347,8 @@ html/semantics/popovers/popover-hint-crash.html
 html/semantics/popovers/popover-hint-reentrant-crash.html
 html/semantics/popovers/popover-light-dismiss-on-scroll.html
 html/semantics/popovers/popover-manual-reentrant-crash.html
+html/semantics/popovers/popover-move-documents.html
+html/semantics/popovers/popover-nested-in-button.html
 html/semantics/popovers/popover-open-overflow-display-2.html
 html/semantics/popovers/popover-overlay.html
 html/semantics/popovers/popover-removal-2.html
