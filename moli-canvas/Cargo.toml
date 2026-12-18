@@ -12,6 +12,7 @@ half = { version = "2.7.1", default-features = false }
 moli-image = { path = "../multi-media/moli-image" }
 moli-web-mime = { path = "../moli-web-mime" }
 strum = { version = "0.28.0", features = ["derive"] }
+unicode-segmentation = "1.13.2"
 
 [dev-dependencies]
 base64 = "0.23.1"

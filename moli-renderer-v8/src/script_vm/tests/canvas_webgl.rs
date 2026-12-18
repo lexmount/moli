@@ -2571,6 +2571,86 @@ fn canvas_bitmap_text_honors_global_opacity_and_destination_out() {
 }
 
 #[test]
+fn canvas_text_spacing_tracks_the_current_font_and_native_drawing_state() {
+    let mut vm = new_storage_html_test_vm("https://canvas-spacing.test/");
+    vm.eval(
+        r#"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(160, 40)]) {
+  const ctx = canvas.getContext('2d');
+  for (const key of ['letterSpacing', 'wordSpacing']) {
+    const {get, set} = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx), key);
+    let conversions = 0;
+    const value = { toString() { ++conversions; return '+1.50EM'; } };
+    try { set.call({}, value); throw Error('missing receiver check'); }
+    catch (e) { if (!(e instanceof TypeError) || conversions) throw e; }
+    set.call(ctx, value);
+    for (const invalid of ['normal', '10%', '1s', '3px 4px', Infinity]) ctx[key] = invalid;
+    if (get.call(ctx) !== '1.5em' || conversions !== 1) throw Error(key + ' conversion');
+    try { ctx[key] = Symbol(); throw Error('missing conversion error'); }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  ctx.save();
+  ctx.letterSpacing = ctx.wordSpacing = '0px';
+  const text = 'a\u0301\t\ud83d\ude00\u00a0';
+  const plain = ctx.measureText(text);
+  ctx.restore();
+  // Four graphemes, including two word separators.
+  const snapshot = ctx.measureText(text);
+  if (snapshot.width !== plain.width + 90) throw Error('spacing after restore');
+  ctx.font = '20px serif';
+  const large = ctx.measureText(text).width;
+  ctx.letterSpacing = ctx.wordSpacing = '0px';
+  if (large !== ctx.measureText(text).width + 180 || snapshot.width !== plain.width + 90)
+    throw Error('font-relative spacing or metrics snapshot');
+  ctx.letterSpacing = '2px';
+  ctx.wordSpacing = '3px';
+  ctx.reset();
+  if (ctx.letterSpacing !== '0px' || ctx.wordSpacing !== '0px') throw Error('spacing after reset');
+}
+"#,
+    )
+    .expect("spacing should follow the canvas drawing state");
+}
+
+#[test]
+fn canvas_text_spacing_positions_ink_before_fitting_the_whole_run() {
+    let mut vm = new_storage_html_test_vm("https://canvas-spacing-ink.test/");
+    vm.eval(
+        r#"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(160, 40)]) {
+  const ctx = canvas.getContext('2d');
+  ctx.font = '16px monospace';
+  ctx.textBaseline = 'top';
+  for (const method of ['fillText', 'strokeText']) {
+    function draw(scale = 1, limit = undefined) {
+      ctx.resetTransform();
+      ctx.clearRect(0, 0, 160, 40);
+      ctx.translate(4, 2);
+      ctx.scale(scale, 1);
+      if (limit === undefined) ctx[method]('F F', 0, 0);
+      else ctx[method]('F F', 0, 0, limit);
+      return ctx.getImageData(0, 0, 160, 40).data;
+    }
+    const lastColumn = data => data.reduce((x, v, i) => v ? Math.max(x, (i >> 2) % 160) : x, -1);
+    ctx.letterSpacing = ctx.wordSpacing = '0px';
+    const normal = lastColumn(draw());
+    const base = ctx.measureText('F F').width;
+    ctx.letterSpacing = '2px';
+    ctx.wordSpacing = '5px';
+    if (normal < 0 || lastColumn(draw()) !== normal + 9) throw Error(method + ' glyph positions');
+    if (ctx.measureText('F F').width !== base + 11) throw Error('trailing advance');
+    const fitted = draw(1, (base + 11) / 2);
+    const scaled = draw(0.5);
+    if (!fitted.some(Boolean) || !fitted.every((v, i) => v === scaled[i]))
+      throw Error(method + ' maxWidth');
+  }
+}
+"#,
+    )
+    .expect("glyph advances should agree with measureText and maxWidth");
+}
+
+#[test]
 fn canvas_text_max_width_condenses_the_run_around_the_anchor_without_stretching() {
     let mut vm = new_storage_html_test_vm("https://canvas-text-width.test/");
     vm.eval(

@@ -34,7 +34,7 @@ pub(super) enum ShadowSource<'a> {
     },
     Text {
         text: &'a str,
-        font: &'a str,
+        font: moli_canvas::BitmapFont,
         baseline: moli_canvas::TextBaseline,
         x: f64,
         y: f64,

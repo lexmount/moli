@@ -66,6 +66,8 @@ pub const CANVAS_CONTEXT_SHADOW_BLUR_SLOT: &str = "__moliCanvasContextShadowBlur
 pub const CANVAS_CONTEXT_SHADOW_COLOR_SLOT: &str = "__moliCanvasContextShadowColor";
 pub const CANVAS_CONTEXT_SHADOW_OFFSET_X_SLOT: &str = "__moliCanvasContextShadowOffsetX";
 pub const CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT: &str = "__moliCanvasContextShadowOffsetY";
+pub const CANVAS_CONTEXT_LETTER_SPACING_SLOT: &str = "__moliCanvasContextLetterSpacing";
+pub const CANVAS_CONTEXT_WORD_SPACING_SLOT: &str = "__moliCanvasContextWordSpacing";
 pub const CANVAS_CONTEXT_TEXT_ALIGN_SLOT: &str = "__moliCanvasContextTextAlign";
 pub const CANVAS_CONTEXT_TEXT_BASELINE_SLOT: &str = "__moliCanvasContextTextBaseline";
 
@@ -165,6 +167,8 @@ canvas_drawing_slots! {
     shadow_color: CanvasStyleColor => CANVAS_CONTEXT_SHADOW_COLOR_SLOT = CanvasStyleColor::transparent();
     shadow_offset_x: f64 => CANVAS_CONTEXT_SHADOW_OFFSET_X_SLOT = 0.0;
     shadow_offset_y: f64 => CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT = 0.0;
+    letter_spacing: &'static str => CANVAS_CONTEXT_LETTER_SPACING_SLOT = "0px";
+    word_spacing: &'static str => CANVAS_CONTEXT_WORD_SPACING_SLOT = "0px";
     text_align: &'static str => CANVAS_CONTEXT_TEXT_ALIGN_SLOT = "start";
     text_baseline: &'static str => CANVAS_CONTEXT_TEXT_BASELINE_SLOT = "alphabetic";
 }
