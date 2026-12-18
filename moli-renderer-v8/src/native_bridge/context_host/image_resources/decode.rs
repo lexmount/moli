@@ -18,7 +18,7 @@ use crate::{
         RendererPageImageLoadEventTaskId,
     },
     resource::{
-        DecodedPixels, EncodedImage, ImageSource, SharedImageDecode,
+        EncodedImage, ImageSource, SharedImageDecode,
         image_budget::{
             IMAGE_DECODE_SLOTS, ImageDecodedBytesPermit, ImageEncodedBytesPermit,
             ImageResourceBudgetError, SharedImageResourceBudget,
@@ -261,6 +261,38 @@ impl ImageDecodeCoordinator {
         )
     }
 
+    pub(super) fn submit_pixels(
+        &self,
+        runner: RendererResourceTaskRunner,
+        source: Arc<RasterSource>,
+        complete: impl FnOnce(bool) + Send + 'static,
+    ) -> bool {
+        // Waiting work retains only one handle. It never owns a reader
+        // lease or a reservation for the decoded surface.
+        let Ok(job) = self.budget().admit_job(size_of::<Arc<RasterSource>>()) else {
+            return false;
+        };
+        let coordinator = self.clone();
+        let weak = Arc::downgrade(&source);
+        runner.spawn(async move {
+            let (_slot, reservation) = job.start().await;
+            drop(reservation);
+            let result = coordinator
+                .run_blocking(move || {
+                    let Some(source) = weak.upgrade() else {
+                        return Ok(false);
+                    };
+                    Ok(matches!(
+                        moli_layout::PaintImageSource::pixels(source.as_ref()),
+                        Ok(Some(_))
+                    ))
+                })
+                .await;
+            complete(result.unwrap_or(false));
+        });
+        true
+    }
+
     pub(super) fn submit_preload(
         &self,
         runner: RendererResourceTaskRunner,
@@ -336,6 +368,17 @@ impl ImageDecodeCoordinator {
         route: Option<DecodeRoute>,
         reservation: Option<ImageEncodedBytesPermit>,
     ) -> Result<Arc<ImageSource>, String> {
+        let cache = self.inner.cache.clone();
+        if let ImageDecodeMetadata::Raster(metadata) = descriptor.decode_metadata {
+            // The complete response and validated header make this request
+            // available. No snapshot, digest or pixel allocation until use.
+            return self
+                .run_blocking(move || {
+                    let source = RasterSource::new(cache, encoded, metadata)?;
+                    Ok(Arc::new(ImageSource::Raster(source)))
+                })
+                .await;
+        }
         // A queued input has already paid for its bytes. On the immediate
         // path only the producer of a cache miss reaches this point.
         let encoded_permit = match reservation {
@@ -347,13 +390,11 @@ impl ImageDecodeCoordinator {
                     format!("encoded image budget rejected the resource: {error:?}")
                 })?,
         };
-        let cache = self.inner.cache.clone();
         let input = self
             .run_blocking(move || {
                 let snapshot = encoded.snapshot().map_err(|error| error.to_string())?;
                 let digest = moli_crypto::sha256_digest(&snapshot);
                 Ok(DecodeSnapshot {
-                    encoded,
                     snapshot,
                     cache,
                     digest,
@@ -438,7 +479,6 @@ impl ImageDecodeCoordinator {
 struct DecodeSnapshot {
     cache: Arc<RasterCache>,
     digest: [u8; 32],
-    encoded: moli_parkable_image::ParkableImage,
     snapshot: moli_parkable_image::ParkableImageSnapshot,
 }
 
@@ -453,50 +493,32 @@ fn decode_snapshot(
     base_url: Option<Arc<url::Url>>,
     mut permit: ImageDecodedBytesPermit,
 ) -> Result<DecodeAttempt, String> {
-    let DecodeSnapshot {
-        encoded,
-        snapshot,
-        cache,
-        digest,
-    } = input;
-    let source = match metadata {
-        ImageDecodeMetadata::Raster(metadata) => {
-            let decoded = moli_image::decode_raster_image_with_metadata(&snapshot, metadata)
-                .map_err(|error| error.to_string())?;
-            permit.record_raster(metadata, encoded.len(), &decoded.image);
-            let source = RasterSource::new(cache, encoded, metadata, digest);
-            source.prime(DecodedPixels {
-                image: Arc::new(decoded.image),
-                permit,
-            });
-            ImageSource::Raster(source)
-        }
-        ImageDecodeMetadata::Svg(_) => {
-            let base = base_url.as_deref().cloned().unwrap_or_else(|| {
-                url::Url::parse("about:blank").expect("valid inert SVG base URL")
-            });
-            let decoded = moli_svg_dom::SvgImageDocument::parse(&snapshot, base)
-                .map_err(|error| error.to_string())?;
-            let measured_bytes = decoded.retained_byte_estimate(snapshot.len());
-            if permit.grow_to(measured_bytes).is_err() {
-                return Ok(DecodeAttempt::NeedBudget(
-                    DecodeSnapshot {
-                        encoded,
-                        snapshot,
-                        cache,
-                        digest,
-                    },
-                    measured_bytes,
-                ));
-            }
-            ImageSource::Svg {
-                document: Arc::new(decoded),
-                base_url,
-                permit,
-            }
-        }
-    };
-    Ok(DecodeAttempt::Ready(Arc::new(source)))
+    debug_assert!(matches!(metadata, ImageDecodeMetadata::Svg(_)));
+    let base = base_url
+        .as_deref()
+        .cloned()
+        .unwrap_or_else(|| url::Url::parse("about:blank").expect("valid inert SVG base URL"));
+    let decoded = moli_svg_dom::SvgImageDocument::parse_with_rasters(
+        &input.snapshot,
+        base,
+        &|bytes, metadata| {
+            let encoded =
+                moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes);
+            RasterSource::new(input.cache.clone(), encoded, metadata)
+                .ok()
+                .map(|source| moli_layout::PaintImageResource::Source(source))
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    let measured_bytes = decoded.retained_byte_estimate(input.snapshot.len());
+    if permit.grow_to(measured_bytes).is_err() {
+        return Ok(DecodeAttempt::NeedBudget(input, measured_bytes));
+    }
+    Ok(DecodeAttempt::Ready(Arc::new(ImageSource::Svg {
+        document: Arc::new(decoded),
+        base_url,
+        permit,
+    })))
 }
 
 #[cfg(test)]
@@ -600,13 +622,23 @@ mod tests {
             decoded(&coordinator, descriptor.clone(), fresh()),
             decoded(&coordinator, descriptor, fresh()),
         );
-        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert_eq!(coordinator.budget().raster_stats(), (0, 0, 0));
+        let ImageSource::Raster(second) = b.as_ref() else {
+            panic!("expected raster")
+        };
         let ImageSource::Raster(source) = a.as_ref() else {
             panic!("expected raster")
         };
         let projection = moli_layout::PaintImageSource::pixels(source.as_ref())
             .unwrap()
             .unwrap();
+        assert!(Arc::ptr_eq(
+            &projection,
+            &moli_layout::PaintImageSource::pixels(second.as_ref())
+                .unwrap()
+                .unwrap()
+        ));
         drop((a, b));
         let budget = coordinator.budget();
         assert_eq!(budget.counters().2, 4);
@@ -648,6 +680,17 @@ mod tests {
         assert!(Arc::ptr_eq(&a, &reused));
         drop((full, reused));
         assert!(Arc::ptr_eq(&a, &b));
+        let warm = |response: &ImageSource| {
+            let ImageSource::Raster(source) = response else {
+                panic!("expected raster")
+            };
+            moli_layout::PaintImageSource::pixels(source.as_ref())
+                .unwrap()
+                .unwrap();
+        };
+        assert_eq!(coordinator.inner.budget.counters().2, 0);
+        warm(&a);
+        warm(&b);
         assert_eq!(coordinator.inner.budget.counters().2, 4);
         assert_eq!(coordinator.budget().raster_stats(), (1, 4, 4));
         drop(a);
@@ -657,10 +700,12 @@ mod tests {
         assert!(weak.upgrade().is_none());
         assert_eq!(coordinator.inner.budget.counters().2, 0);
         let fresh = decoded(&coordinator, descriptor.clone(), encoded.clone()).await;
+        warm(&fresh);
         assert_eq!(coordinator.inner.budget.counters().2, 4);
         let other = ImageDecodeCoordinator::default();
         let separate = decoded(&other, descriptor, encoded).await;
         assert!(!Arc::ptr_eq(&fresh, &separate));
+        warm(&separate);
         assert_eq!(other.inner.budget.counters().2, 4);
     }
 

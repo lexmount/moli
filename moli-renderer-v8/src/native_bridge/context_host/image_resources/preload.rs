@@ -647,10 +647,9 @@ mod tests {
         assert!(resources.complete_claimed_preload(&identity, &descriptor, &encoded));
         assert!(
             resources
-                .canvas_image_pixels(
+                .canvas_image_source(
                     element,
-                    &moli_url::WebOrigin::from_serialized("https://example.test"),
-                    super::super::CanvasImageSize::NaturalPixels
+                    &moli_url::WebOrigin::from_serialized("https://example.test")
                 )
                 .is_none()
         );

@@ -250,6 +250,7 @@ fn rounded_border_keeps_top_arcs_when_the_bottom_edge_is_transparent() {
     for bottom_width in [0.0, 1.0] {
         let mut snapshot = snapshot(128, 60, 2.0);
         snapshot.push_fragment(PaintFragment::Border {
+            fallback_for: None,
             rect: PaintRect::new(4.0, 4.0, 120.0, 52.0),
             widths: PaintEdgeSizes::new(1.0, 1.0, bottom_width, 1.0),
             colors: PaintBorderColors {
@@ -280,6 +281,7 @@ fn rounded_border_keeps_top_arcs_when_the_bottom_edge_is_transparent() {
 fn rounded_border_miter_preserves_adjacent_edge_colors() {
     let mut snapshot = snapshot(128, 60, 2.0);
     snapshot.push_fragment(PaintFragment::Border {
+        fallback_for: None,
         rect: PaintRect::new(4.0, 4.0, 120.0, 52.0),
         widths: PaintEdgeSizes::new(1.0, 1.0, 1.0, 1.0),
         colors: PaintBorderColors {
@@ -306,6 +308,7 @@ fn rounded_border_miter_stays_clear_of_the_opposite_corner() {
     let mut snapshot = snapshot(100, 100, 1.0);
     let large_radius = PaintCornerRadius::new(90.0, 90.0);
     snapshot.push_fragment(PaintFragment::Border {
+        fallback_for: None,
         rect: PaintRect::new(0.0, 0.0, 100.0, 100.0),
         widths: PaintEdgeSizes::new(5.0, 5.0, 5.0, 5.0),
         colors: PaintBorderColors {
@@ -335,6 +338,7 @@ fn asymmetric_rounded_border_stays_inside_the_outer_contour() {
             PaintTransform2D::IDENTITY
         };
         snapshot.push_fragment(PaintFragment::Border {
+            fallback_for: None,
             rect: PaintRect::new(0.0, 0.0, 100.0, 100.0),
             widths: PaintEdgeSizes::new(1.0, 50.0, 1.0, 1.0),
             colors: PaintBorderColors::all(PaintColor::new(1.0, 0.0, 0.0, 1.0)),
@@ -379,6 +383,7 @@ fn rounded_border_patterns_stay_inside_the_outer_contour() {
     ] {
         let mut snapshot = snapshot(168, 116, 2.0);
         snapshot.push_fragment(PaintFragment::Border {
+            fallback_for: None,
             rect: PaintRect::new(12.0, 12.0, 144.0, 92.0),
             widths,
             colors,
@@ -1184,6 +1189,7 @@ fn repeated_small_rounded_borders_match_strokes_with_scroll_and_clipping() {
             rect, radii, background, scroll,
         ));
         snapshot.push_fragment(PaintFragment::Border {
+            fallback_for: None,
             rect,
             widths: PaintEdgeSizes::new(1.0, 1.0, 1.0, 1.0),
             colors: PaintBorderColors::all(border),
@@ -1222,6 +1228,7 @@ fn clipped_large_rounded_borders_match_strokes() {
             16.0, 16.0, 96.0, 96.0,
         )));
         snapshot.push_fragment(PaintFragment::Border {
+            fallback_for: None,
             rect,
             widths: PaintEdgeSizes::new(width, width, width, width),
             colors: PaintBorderColors::all(PaintColor::new(0.0, 0.0, 0.0, 1.0)),
