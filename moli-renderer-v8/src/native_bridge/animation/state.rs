@@ -20,6 +20,8 @@ use moli_animation::{AdvanceMode, AnimationEngine, AnimationUpdate, PlaybackNoti
 pub(crate) struct AnimationService {
     #[cfg(test)]
     pub(crate) reconciled_elements: std::cell::Cell<usize>,
+    #[cfg(test)]
+    pub(crate) query_restyle_elements: std::cell::Cell<usize>,
     // Ordinary style observations only borrow the Host immutably. They still
     // establish an element's first before-change style, before any lifecycle task.
     documents: RefCell<HashMap<WindowDocumentOwner, DocumentAnimationState>>,

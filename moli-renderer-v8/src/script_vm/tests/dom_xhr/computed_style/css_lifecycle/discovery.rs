@@ -7,6 +7,118 @@ fn query(markup: &str, expression: &str) -> String {
 }
 
 #[test]
+fn repeated_animation_queries_only_settle_pending_styles_in_the_requested_tree() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-query.test/",
+        r#"<!doctype html><style>
+            @keyframes fade { to { opacity:.5 } }
+            .active i { animation:fade 60s paused }
+           </style>
+           <main id=group><i id=item></i></main><aside id=other><i></i></aside>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let visits = || {
+        host.borrow()
+            .animation_service()
+            .query_restyle_elements
+            .replace(0)
+    };
+
+    // The first observation has no incremental restyle history. Even then the
+    // sibling tree is outside this query. The second and nested queries hit
+    // the same settled subtree, while script effects remain live.
+    assert_eq!(
+        vm.eval(
+            r#"JSON.stringify((() => {
+            document.body.className = 'active';
+            const query = node => node.getAnimations({subtree:true});
+            const [css] = query(group);
+            const script = item.animate([], 60000);
+            const both = query(group);
+            script.cancel();
+            return [css.animationName, both.length, both[1] === script,
+                    query(item).length, query(group)[0] === css];
+        })())"#
+        )
+        .unwrap(),
+        r#"["fade",2,true,1,true]"#
+    );
+    assert_eq!(visits(), 2);
+
+    assert_eq!(
+        vm.eval(
+            r#"JSON.stringify([document.getAnimations().length, document.getAnimations().length,
+            other.getAnimations({subtree:true}).length])"#
+        )
+        .unwrap(),
+        "[2,2,1]"
+    );
+    assert_eq!(visits(), 8); // html, head, style, body and both pairs
+
+    assert_eq!(
+        vm.eval(
+            r#"JSON.stringify(['', 'active', ''].map(name => {
+            document.body.className = name;
+            return group.getAnimations({subtree:true}).length;
+        }))"#
+        )
+        .unwrap(),
+        "[0,1,0]"
+    );
+    assert_eq!(visits(), 6);
+}
+
+#[test]
+fn animation_queries_do_not_share_coverage_across_shadow_boundaries() {
+    assert_eq!(
+        query(
+            "<!doctype html><div id=host><span></span></div>",
+            r#"JSON.stringify((() => {
+                const root = host.attachShadow({mode:'open'});
+                root.innerHTML = '<style>@keyframes inside { to {opacity:0} } div { animation:inside 60s paused }</style><div><slot></slot></div>';
+                const css = document.head.appendChild(document.createElement('style'));
+                css.textContent = '@keyframes outside { to {opacity:0} } span { animation:outside 60s paused }';
+                const names = node => node.getAnimations({subtree:true}).map(a => a.animationName);
+                const result = [names(document), names(root), names(host)];
+                css.sheet.deleteRule(1);
+                result.push(names(host));
+                css.sheet.insertRule('span { animation:outside 60s paused }', 1);
+                return [...result, names(host), names(root)];
+            })())"#,
+        ),
+        r#"[["outside"],["inside"],["outside"],[],["outside"],["inside"]]"#
+    );
+}
+
+#[test]
+fn animation_queries_cancel_and_restart_effects_hidden_by_flat_tree_ancestors() {
+    assert_eq!(
+        query(
+            r#"<!doctype html><style>
+                @keyframes fade { to { opacity:.5 } }
+                span { animation:fade 60s paused }
+               </style><main id=host><span id=item></span></main>"#,
+            r#"JSON.stringify((() => {
+                const root = host.attachShadow({mode:'open'});
+                root.innerHTML = '<div><slot></slot></div>';
+                const query = () => host.getAnimations({subtree:true});
+                return [host, root.firstChild].map(ancestor => {
+                    const [previous] = query();
+                    ancestor.hidden = true;
+                    const hidden = query().length;
+                    const state = previous.playState;
+                    ancestor.hidden = false;
+                    const [current] = query();
+                    return [hidden, state, current !== previous, current.effect.target === item];
+                });
+            })())"#,
+        ),
+        r#"[[0,"idle",true,true],[0,"idle",true,true]]"#
+    );
+}
+
+#[test]
 fn animation_queries_respect_tree_scopes_and_composite_order() {
     assert_eq!(
         query(

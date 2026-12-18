@@ -259,20 +259,19 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         ))
     }
 
-    /// Native invalidation has run by the time the pass is bound. Settle
-    /// individual targets so inherited changes can expand their scope, just
-    /// as they would if a synchronous CSSOM read got here first.
-    pub(crate) fn animation_restyles(
+    pub(crate) fn animation_restyle_targets(
         &mut self,
-        consume: bool,
-    ) -> Option<indexmap::IndexMap<DomHandle, crate::style_engine::StyleInvalidationScope>> {
-        let state = &self.context.world.document_state;
-        for handle in state.animation_restyle_elements() {
-            if self.host.is_connected(handle) {
+        scope: crate::style_engine::AnimationRestyleScope,
+    ) -> Vec<DomHandle> {
+        let world = self.context.world;
+        world.document_state.animation_restyles.targets(
+            self.host,
+            world.document,
+            scope,
+            |handle| {
                 self.prepare(handle);
-            }
-        }
-        state.animation_restyles(consume)
+            },
+        )
     }
 
     pub(crate) fn screen_style_coverage(&self) -> crate::style_engine::ScreenStyleCoverage {
@@ -572,7 +571,8 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
                 };
                 world
                     .document_state
-                    .include_animation_descendants(handle, || {
+                    .animation_restyles
+                    .include_descendants(handle, || {
                         // Changing display may start or cancel descendant effects
                         // without changing their computed values.
                         if previous

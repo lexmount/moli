@@ -9,6 +9,7 @@ use crate::{
         PageScriptHost, WindowDocumentOwner,
         element::{ComputedStyleRead, StyleObservation},
     },
+    style_engine::AnimationRestyleScope,
 };
 use moli_animation::{AdvanceMode, AnimationPhase, FillMode};
 use std::{collections::HashSet, time::Instant};
@@ -192,13 +193,17 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
         if document.is_reconciling() {
             return;
         }
+        let has_effect = document.elements.contains_key(&handle);
+        // A flat-tree ancestor (including a slot) can stop rendering the
+        // target without changing any of the target's computed styles.
         if let (Some(before), Some(after)) =
             (document.before_styles.get(&handle), style.style_snapshot())
             && before.same_animation_styles(after)
+            && (!has_effect || style.css_lifecycle_is_rendered())
         {
             return;
         }
-        document.elements.contains_key(&handle)
+        has_effect
     } else {
         false
     };
@@ -280,7 +285,9 @@ pub(super) fn reconcile_document(
     now: Instant,
 ) -> AnimationUpdates {
     let mut observation = StyleObservation::new(runtime);
-    let handles = reconciliation_targets(runtime, document, &mut observation, AdvanceMode::Tick);
+    let handles = observation.with_resolution_pass(document, |pass| {
+        pass.animation_restyle_targets(AnimationRestyleScope::Tick)
+    });
     #[cfg(test)]
     runtime
         .animation_service()
@@ -318,70 +325,29 @@ pub(super) fn reconcile_document(
     updates
 }
 
-/// Ancestors must reconcile before descendants. Process disjoint roots in
-/// shadow-including order, skipping any subtree covered by an earlier root.
-/// Only a lifecycle tick consumes pending restyles. A synchronous query may
-/// inspect just one tree scope and must leave the other targets scheduled.
-pub(super) fn reconciliation_targets(
-    runtime: &PageScriptHost,
-    document: DomHandle,
+/// Settle newly matching declarations before looking up effect targets.
+/// A query never consumes the work needed for lifecycle event delivery.
+pub(super) fn ensure_animation_styles_current(
     observation: &mut StyleObservation<'_>,
-    mode: AdvanceMode,
-) -> Vec<DomHandle> {
-    use crate::style_engine::StyleInvalidationScope;
-    let host = runtime.dom_host();
-    let elements = |root| {
-        host.shadow_including_subtree(root)
-            .filter(|&h| host.element(h).is_some())
-    };
-    let Some(restyles) = observation.with_resolution_pass(document, |pass| {
-        pass.animation_restyles(mode == AdvanceMode::Tick)
-    }) else {
-        return elements(document).collect();
-    };
-    let mut roots = restyles
-        .into_iter()
-        .filter(|(root, _)| {
-            host.is_connected(*root) && host.owner_document_handle(*root) == Some(document)
-        })
-        .map(|(mut root, scope)| {
-            // The light children of a slot's host inherit through the
-            // shadow branch, outside its DOM subtree. Include both sides
-            // of that boundary, including slots forwarded to another host.
-            if scope == StyleInvalidationScope::Subtree {
-                while let Some(shadow) = host.containing_shadow_root(root)
-                    && host
-                        .shadow_including_subtree(root)
-                        .any(|h| host.is_html_element_named(h, "slot"))
-                    && let Some(parent) = host.shadow_root_host(shadow)
-                {
-                    root = parent;
-                }
-            }
-            (root, scope)
-        })
-        .collect::<Vec<_>>();
-    roots.sort_unstable_by(|(a, scope_a), (b, scope_b)| {
-        host.compare_handles_in_shadow_including_tree_order(*a, *b)
-            .then_with(|| scope_b.cmp(scope_a))
-    });
-    let mut targets = Vec::new();
-    let mut covered = None;
-    for (root, scope) in roots {
-        if covered.is_some_and(|ancestor| {
-            host.dom()
-                .is_host_including_inclusive_ancestor(ancestor, root)
-        }) {
-            continue;
-        }
-        if scope == StyleInvalidationScope::Subtree {
-            targets.extend(elements(root));
-            covered = Some(root);
-        } else if host.element(root).is_some() {
-            targets.push(root);
-        }
+    root: DomHandle,
+    document: DomHandle,
+    owner: WindowDocumentOwner,
+) {
+    if !document_may_have_css_lifecycle(observation.runtime(), document, owner) {
+        return;
     }
-    targets
+    let handles = observation.with_resolution_pass(document, |pass| {
+        pass.animation_restyle_targets(AnimationRestyleScope::Query(root))
+    });
+    #[cfg(test)]
+    observation
+        .runtime()
+        .animation_service()
+        .query_restyle_elements
+        .update(|visits| visits + handles.len());
+    for handle in handles {
+        observation.read(handle);
+    }
 }
 
 /// Establish the complete native association before timing can produce events.
