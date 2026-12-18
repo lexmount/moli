@@ -2140,6 +2140,19 @@ async fn decoded_scanned_image_publishes_its_original_resource_timing_before_loa
     }
     run_next_image_event_task(&mut vm, &loader, "decoded scanner image load").await;
     assert_eq!(vm.eval("__scannedTimingAtLoad").unwrap(), "img:200");
+    let starts: Vec<_> = vm
+        .take_network_output()
+        .into_items()
+        .filter_map(|item| match item {
+            crate::types::ScriptNetworkOutputItem::SubresourceRequestStarted(request)
+                if request.url().path() == "/preloaded.gif" =>
+            {
+                Some(request.observed_at())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, [load.queued_at()]);
 }
 
 #[tokio::test]

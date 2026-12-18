@@ -567,6 +567,7 @@ impl PageScriptHost {
             info,
             SubresourceRequestInitiatorType::Script,
             disposition,
+            std::time::Instant::now(),
         );
     }
 
@@ -575,10 +576,12 @@ impl PageScriptHost {
         info: &PendingSubresourceFetchInfo,
         initiator_type: SubresourceRequestInitiatorType,
         disposition: ResourceLoadDisposition,
+        queued_at: std::time::Instant,
     ) {
-        if let Some(request) = info.request_snapshot(
+        if let Some(request) = info.request_snapshot_at(
             initiator_type,
             disposition == ResourceLoadDisposition::Keepalive,
+            queued_at,
         ) {
             self.record_subresource_request_started(request);
         }
@@ -595,11 +598,12 @@ impl PageScriptHost {
             SubresourceFetchRegistration::Intercepted => {
                 self.push_pending_subresource_fetch_info(info.clone());
             }
-            SubresourceFetchRegistration::Direct(_) => {
+            SubresourceFetchRegistration::Direct { queued_at, .. } => {
                 self.record_pending_subresource_request_started_with_initiator(
                     info,
                     initiator,
                     disposition,
+                    *queued_at,
                 );
             }
         }
@@ -887,7 +891,7 @@ impl PageScriptHost {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record_image_subresource_fetch(
+    pub(crate) fn record_image_subresource_fetch(
         &mut self,
         context: v8::Global<v8::Context>,
         image_handle: crate::document_runtime::DomHandle,
@@ -945,65 +949,6 @@ impl PageScriptHost {
         );
         self.note_subresource_activity();
         Some(internal_id)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record_intercepted_image_subresource_fetch(
-        &mut self,
-        context: v8::Global<v8::Context>,
-        image_handle: crate::document_runtime::DomHandle,
-        sequence: crate::native_bridge::ImageLoadEventId,
-        owner: OwnerDispatchScope,
-        request_initiator_type: SubresourceRequestInitiatorType,
-        credentials_mode: moli_fetch::RequestCredentialsMode,
-        request_mode: moli_fetch::RequestMode,
-        network_partition_key: Option<String>,
-        policy_context: crate::types::SubresourcePolicyContext,
-        info: PendingSubresourceFetchInfo,
-    ) -> Option<u64> {
-        self.record_image_subresource_fetch(
-            context,
-            image_handle,
-            sequence,
-            owner,
-            request_initiator_type,
-            SubresourceFetchRegistration::Intercepted,
-            credentials_mode,
-            request_mode,
-            network_partition_key,
-            policy_context,
-            info,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record_async_image_subresource_fetch(
-        &mut self,
-        context: v8::Global<v8::Context>,
-        image_handle: crate::document_runtime::DomHandle,
-        sequence: crate::native_bridge::ImageLoadEventId,
-        owner: OwnerDispatchScope,
-        request_initiator_type: SubresourceRequestInitiatorType,
-        cancel_handle: moli_fetch::FetchCancelHandle,
-        credentials_mode: moli_fetch::RequestCredentialsMode,
-        request_mode: moli_fetch::RequestMode,
-        network_partition_key: Option<String>,
-        policy_context: crate::types::SubresourcePolicyContext,
-        info: PendingSubresourceFetchInfo,
-    ) -> Option<u64> {
-        self.record_image_subresource_fetch(
-            context,
-            image_handle,
-            sequence,
-            owner,
-            request_initiator_type,
-            SubresourceFetchRegistration::Direct(cancel_handle),
-            credentials_mode,
-            request_mode,
-            network_partition_key,
-            policy_context,
-            info,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]

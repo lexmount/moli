@@ -4,6 +4,7 @@ use std::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 
 use moli_fetch::FetchCancelHandle;
@@ -53,6 +54,7 @@ pub(crate) struct SharedScannedImagePreloadLoad {
 }
 
 struct ScannedImagePreloadLoadInner {
+    queued_at: Instant,
     identity: ScannedImagePreloadIdentity,
     store: Weak<Mutex<ScannedImagePreloadStoreInner>>,
     ready_by_request: ReadyImageResourceIndex,
@@ -197,6 +199,7 @@ impl ScannedImagePreloadStore {
         };
         let load = SharedScannedImagePreloadLoad {
             inner: Arc::new(ScannedImagePreloadLoadInner {
+                queued_at: Instant::now(),
                 identity: identity.clone(),
                 store: Arc::downgrade(&self.inner),
                 ready_by_request: self.ready_by_request.clone(),
@@ -272,6 +275,10 @@ impl ScannedImagePreloadStore {
 }
 
 impl SharedScannedImagePreloadLoad {
+    pub(crate) fn queued_at(&self) -> Instant {
+        self.inner.queued_at
+    }
+
     pub(crate) fn cancel_handle(&self) -> FetchCancelHandle {
         self.inner.cancel_handle.clone()
     }

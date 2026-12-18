@@ -160,7 +160,10 @@ impl PreparedSubresourceFetch {
             registration: if host.should_intercept_subresource(options.resource_type) {
                 SubresourceFetchRegistration::Intercepted
             } else {
-                SubresourceFetchRegistration::Direct(FetchCancelHandle::new())
+                SubresourceFetchRegistration::Direct {
+                    cancel_handle: FetchCancelHandle::new(),
+                    queued_at: std::time::Instant::now(),
+                }
             },
             network_partition_key,
             network_context: AsyncSubresourceNetworkContext {
@@ -204,7 +207,7 @@ impl PreparedSubresourceFetch {
     }
 
     pub(super) fn dispatch(self, host: &PageScriptHost, internal_id: u64) {
-        let SubresourceFetchRegistration::Direct(cancel_handle) = self.registration else {
+        let SubresourceFetchRegistration::Direct { cancel_handle, .. } = self.registration else {
             return;
         };
         self.dispatch.dispatch(

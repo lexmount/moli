@@ -9,7 +9,8 @@ use crate::service_worker_runtime::{
 };
 use crate::types::{
     AsyncSubresourceFetchCompletion, AsyncSubresourceFetchResult, AsyncSubresourceNetworkContext,
-    ImageRequestCorsMode, ImageRequestKey, PendingSubresourceFetchInfo, SubresourceResourceType,
+    ImageRequestCorsMode, ImageRequestKey, PendingSubresourceFetchInfo,
+    SubresourceFetchRegistration, SubresourceResourceType,
 };
 use moli_fetch::{
     BrowserRequestMetadata, FetchCancelHandle, FetchPriorityHint, RequestCredentialsMode,
@@ -291,12 +292,13 @@ pub(crate) fn start_image_element_resource_fetch(
     };
 
     if host.should_intercept_subresource(SubresourceResourceType::Image) {
-        let Some(_) = host.record_intercepted_image_subresource_fetch(
+        let Some(_) = host.record_image_subresource_fetch(
             v8::Global::new(scope, scope.get_current_context()),
             image_handle,
             sequence,
             owner,
             request_initiator_type,
+            SubresourceFetchRegistration::Intercepted,
             credentials_mode,
             request_mode,
             network_partition_key,
@@ -325,16 +327,22 @@ pub(crate) fn start_image_element_resource_fetch(
         .is_none()
         .then(|| host.claim_scanned_image_preload_for_element(image_handle))
         .flatten();
-    let cancel_handle = scanned_preload
-        .as_ref()
-        .map_or_else(FetchCancelHandle::new, |load| load.cancel_handle());
-    let Some(internal_id) = host.record_async_image_subresource_fetch(
+    // Claiming an in-flight or completed preload must not move its queue
+    // time past the transport start reported in response.timing.
+    let (cancel_handle, queued_at) = match &scanned_preload {
+        Some(load) => (load.cancel_handle(), load.queued_at()),
+        None => (FetchCancelHandle::new(), std::time::Instant::now()),
+    };
+    let Some(internal_id) = host.record_image_subresource_fetch(
         v8::Global::new(scope, scope.get_current_context()),
         image_handle,
         sequence,
         owner,
         request_initiator_type,
-        cancel_handle.clone(),
+        SubresourceFetchRegistration::Direct {
+            cancel_handle: cancel_handle.clone(),
+            queued_at,
+        },
         credentials_mode,
         request_mode,
         network_partition_key,
