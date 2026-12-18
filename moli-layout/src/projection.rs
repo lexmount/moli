@@ -39,7 +39,7 @@ use std::{
 use taffy::CoreStyle;
 
 use crate::layout_tree::{CssSizing, CssSizingBox, LayoutScrollbarControls, PublishedSvgLayouts};
-use crate::overflow::{OverflowProjection, offset_rect};
+use crate::overflow::{LayoutResults, offset_rect};
 use crate::stacking::{PaintOrderEvent, build_paint_order};
 use crate::style::ResolvedLayoutTransform;
 use crate::{
@@ -89,7 +89,7 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     svg: crate::InlineSvgConsumers<'_, N>,
     mut embedded_viewports: HashMap<LayoutBoxId, (N, LayoutViewport)>,
     frames: &mut F,
-    overflow_projection: Option<OverflowProjection>,
+    overflow_projection: Option<LayoutResults>,
     print_breaks: Option<Box<crate::PrintBreaks>>,
     inline_output: Option<Box<InlineOutput>>,
     with_previous: impl FnOnce(&mut dyn FnMut(&FrozenLayoutTree<N>)),
@@ -102,7 +102,7 @@ where
 {
     let projection_started = Instant::now();
     // Reuse the overflow geometry refreshed by a retained numeric pass.
-    let overflow = overflow_projection.unwrap_or_else(|| OverflowProjection::new(&world, viewport));
+    let overflow = overflow_projection.unwrap_or_else(|| LayoutResults::new(&world, viewport));
     let mut updated = None;
     if paint_capture.is_none()
         && retain_screen_paint
@@ -435,8 +435,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         &mut self,
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
     ) -> bool {
-        self.update_published_styles(styles, None, |_| Some(()))
-            .is_some()
+        Self::update_published_styles(&mut self.world, styles, None, |_| Some(())).is_some()
     }
 
     /// Recompute inherited anonymous item styles in the same style environment
@@ -446,7 +445,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
         resolver: &mut dyn crate::LayoutStyleResolver<N>,
     ) -> bool {
-        self.update_published_styles(styles, Some(resolver), |_| Some(()))
+        Self::update_published_styles(&mut self.world, styles, Some(resolver), |_| Some(()))
             .is_some()
     }
 
@@ -467,7 +466,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let include_paint = self.paint.is_some();
         let viewport = self.viewport;
         let project = |world: &LayoutWorld<N>| {
-            let overflow = OverflowProjection::new(world, viewport);
+            let overflow = LayoutResults::new(world, viewport);
             let mut projection = OutputProjection::new(world, viewport);
             projection.build_boxes(&overflow, scroll_offset);
             let mut scroll = projection.build_coordinate_spaces(false, true).ok()?;
@@ -489,16 +488,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     .overflow_is_visible_along_both_axes();
             }
             tree.install_svg_layouts(svg);
-            // These track sizes came from the numeric layout being reused.
-            for (current, previous) in tree.boxes.iter_mut().zip(&old.boxes) {
-                current
-                    .resolved_grid_tracks
-                    .clone_from(&previous.resolved_grid_tracks);
-            }
             tree.validate_retention_budget().ok()?;
-            Some((tree, diagnostics, metadata))
+            Some((tree, diagnostics, metadata, overflow))
         };
-        let (tree, diagnostics, metadata) = self.update_published_styles(styles, None, project)?;
+        let (tree, diagnostics, metadata, overflow) =
+            Self::update_published_styles(&mut self.world, styles, None, project)?;
+        if let Some(results) = &mut self.world.layout_results {
+            **results = overflow;
+        }
         if let Some(paint) = &mut self.paint {
             paint.diagnostics = diagnostics.expect("existing paint diagnostics");
             paint.paint_metadata = metadata.expect("existing paint metadata");
@@ -507,14 +504,13 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
     }
 
     fn update_published_styles<T>(
-        &mut self,
-        styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
+        world: &mut LayoutWorld<N>,
+        styles: impl IntoIterator<Item = (N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
         mut resolver: Option<&mut dyn crate::LayoutStyleResolver<N>>,
         project: impl FnOnce(&LayoutWorld<N>) -> Option<T>,
     ) -> Option<T> {
         use crate::{LayoutBoxKind, LayoutElementCategory, LayoutTableRole};
 
-        let world = &mut self.world;
         let mut replacements = HashMap::new();
         for (source, computed) in styles {
             let &id = world.source_mapping.get(&source)?;
@@ -958,11 +954,7 @@ where
 
     // Build the published records directly. Fragments, clips and paint then
     // use exactly the same geometry and scroll data as screen queries.
-    fn build_boxes(
-        &mut self,
-        overflow: &OverflowProjection,
-        scroll_offset: impl Fn(N) -> LayoutPoint,
-    ) {
+    fn build_boxes(&mut self, overflow: &LayoutResults, scroll_offset: impl Fn(N) -> LayoutPoint) {
         let world = self.world;
         assert_eq!(overflow.len(), self.world.boxes.len());
         let layout_origins = self.world.global_layout_origins();
@@ -978,7 +970,7 @@ where
         &mut self,
         index: usize,
         origin: LayoutPoint,
-        overflow: &OverflowProjection,
+        overflow: &LayoutResults,
         scroll_offset: &impl Fn(N) -> LayoutPoint,
     ) {
         let world = self.world;
@@ -997,7 +989,7 @@ where
             ));
         }
         let id = LayoutOutputBoxId::from_index(index);
-        let (geometry, _) = overflow.geometry_and_overflow(index);
+        let (geometry, _) = overflow.geometry_and_overflow(box_id);
         let resolved = geometry.resolved_transform;
         self.resolved_transforms.push(resolved);
         if resolved.has_unsupported_3d {
@@ -1123,19 +1115,19 @@ where
 
     fn scroll_extent(
         &mut self,
-        overflow_projection: &OverflowProjection,
+        overflow_projection: &LayoutResults,
         scroll_offset: &impl Fn(N) -> LayoutPoint,
         index: usize,
         id: LayoutBoxId,
     ) -> LayoutScrollExtent {
-        let (geometry, overflow) = overflow_projection.geometry_and_overflow(index);
+        let (geometry, overflow) = overflow_projection.geometry_and_overflow(id);
         let is_root = id == self.world.root;
         let scrollbar_thickness = self.scrollbar_control_thickness(id);
         let vertical_scrollbar_on_left = self.places_vertical_scrollbar_on_left(id);
         let layout_scrollport = geometry.local_scrollport;
         let mut scrollport = layout_scrollport;
         let reversed = self.world.boxes[index].style.reversed_scroll_axes();
-        let mut scroll_size = overflow_projection.scroll_size(index, reversed);
+        let mut scroll_size = overflow_projection.scroll_size(id, reversed);
         if is_root {
             // Overflow is measured in the CSS layout. The mobile frame
             // can scroll over that layout even when its contents fit it.
@@ -2144,7 +2136,7 @@ mod dependency_tests {
         world.boxes[2].parent = Some(root);
         world.boxes[2].final_layout.location.y = 40.0;
         let mut projection = OutputProjection::new(&world, LayoutViewport::new(100, 100, 1.0));
-        let overflow = OverflowProjection::new(&world, projection.viewport);
+        let overflow = LayoutResults::new(&world, projection.viewport);
         projection.build_boxes(&overflow, |_| LayoutPoint::ZERO);
         for (index, item) in projection.boxes.iter_mut().enumerate() {
             item.scroll_extent = LayoutScrollExtent {

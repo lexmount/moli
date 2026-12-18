@@ -69,6 +69,7 @@ pub struct LayoutPassMetrics {
     pub retained_numeric_layout_hits: usize,
     pub retained_numeric_tree: bool,
     pub reused_inline_contexts: usize,
+    /// Accepted local results survived, even if numeric links were rebuilt.
     pub reused_overflow_projection: bool,
     pub fragment_count: usize,
     /// Paint-order events considered for this capture before viewport culling.

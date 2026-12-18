@@ -318,10 +318,10 @@ impl DocumentLayoutState {
         let Some((member, Some(work))) = slot.publication_with_work_mut() else {
             return false;
         };
-        let Some(tree) = work.project_screen_styles(&member.tree, styles, scroll_offset) else {
+        if !work.refresh_screen_styles(&mut member.tree, styles, scroll_offset) {
             return false;
-        };
-        self.latest_layout.replace_projection(tree);
+        }
+        member.retention = member.tree.retention_metrics();
         self.mark_visual_state_dirty();
         true
     }

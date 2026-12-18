@@ -473,6 +473,176 @@ async fn realtime_hover_controls_retire_furthest_overflow_and_static_probes() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_retain_results_when_an_earlier_sibling_retires() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0 }
+                    #scroller { width:180px; height:100px; overflow:auto }
+                    #owner { position:relative }
+                    [popover] { position:absolute; margin:0; top:10px; width:60px;
+                        height:24px; padding:0; border:0; background:orange }
+                    #first { left:340px }
+                    #second { left:210px }
+                </style><div id=scroller><div id=owner><span>Action</span><span id=first popover=manual>A</span><span id=second popover=manual>B</span></div></div>
+                <div>Unrelated text</div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (edit, expected) in [
+                ("first.showPopover()", "400,340,0"),
+                ("second.showPopover()", "400,340,210"),
+                // Retire a non-tail range, then use its slots again. The
+                // surviving sibling owns the furthest edge after removal.
+                ("first.hidePopover()", "270,0,210"),
+                ("first.showPopover()", "400,340,210"),
+                ("second.hidePopover()", "400,340,0"),
+                ("first.hidePopover()", "180,0,0"),
+            ] {
+                let script = format!("{edit}; [scroller.scrollWidth,first.getBoundingClientRect().left,second.getBoundingClientRect().left].join(',')");
+                assert_eq!(vm.eval(&script).unwrap(), expected, "{edit}");
+                let snapshot = paint(&mut vm, &session);
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert!(metrics.reused_overflow_projection, "{edit} {metrics:?}");
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_scope_is_independent_of_a_sibling_table() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0 }
+                    section { display:flow-root; overflow:hidden; width:210px; height:24px }
+                    table { border-collapse:collapse; table-layout:fixed; width:400px }
+                    td { border:3px solid purple }
+                </style><table><tr><td rowspan=2>Always here</td>
+                  <td><section id=inside><div>Cell</div></section></td></tr>
+                  <tr><td>Keep borders</td></tr></table>
+                  <section id=panel><div style="width:20px;height:5px"></div></section>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            vm.eval("window.extra=document.createElement('div');extra.style.height='6px'")
+                .unwrap();
+            for (edit, height, scoped) in [
+                ("panel.append(extra)", "6", true),
+                ("extra.remove()", "0", true),
+                ("inside.append(extra)", "6", false),
+                ("extra.remove()", "0", false),
+            ] {
+                assert_eq!(
+                    vm.eval(&format!("{edit}; panel.offsetHeight; extra.offsetHeight"))
+                        .unwrap(),
+                    height,
+                );
+                let snapshot = paint(&mut vm, &session);
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(
+                    metrics.subtree_layout_root_count,
+                    usize::from(scoped),
+                    "{edit} {metrics:?}"
+                );
+                if scoped {
+                    assert!(metrics.reused_overflow_projection);
+                }
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_first_capture_after_a_geometry_only_table_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    table { border-collapse:collapse } td { border:4px solid red }
+                    section { display:flow-root; width:150px; height:40px; overflow:hidden }
+                </style><table><tr><td>Keep border</td></tr></table>
+                <section id=panel><div style="height:5px"></div></section>"#,
+            );
+            assert_eq!(vm.eval("panel.offsetHeight").unwrap(), "40");
+            vm.eval("panel.append(document.createElement('div'))")
+                .unwrap();
+            let session = RendererScreencastPaintSession::default();
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "first capture");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_reproject_transforms_in_the_published_fragment_tree() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0 }
+                    #area { width:240px; height:100px; overflow:hidden }
+                    #target { position:relative; transform:translateX(10px); width:60px; height:40px; background:orange }
+                    #fixed { position:fixed; left:5px; top:4px; width:24px; height:20px; background:blue }
+                    #grid { display:grid; grid-template-columns:30px 60px }
+                </style><div id=area><div id=target><div id=fixed></div></div></div>
+                <div id=grid><div>one</div><div>two</div></div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let document = host.borrow().document_handle();
+            let storage = || host.borrow().with_latest_layout_tree_for_document(document, |tree| {
+                (tree.boxes.as_ptr(), tree.fragments.as_ptr())
+            }).unwrap();
+            let grid_tracks = || host.borrow().with_latest_layout_tree_for_document(document, |tree| {
+                tree.boxes.iter().find_map(|b| b.resolved_grid_tracks.clone()).unwrap()
+            }).unwrap();
+            let tracks = grid_tracks();
+            let initial = storage();
+            for x in [80, 320, 44] {
+                let publications = vm.layout_pass_observability_for_test().1;
+                let edit = format!("target.style.transform='translateX({x}px)'");
+                let sample = format!("{edit}; [fixed.getBoundingClientRect().left,area.scrollWidth,getComputedStyle(grid).gridTemplateColumns].join('|')");
+                assert_eq!(
+                    vm.eval(&sample).unwrap(),
+                    format!("{}|{}|30px 60px", x+5, (x+60).max(240)),
+                );
+                if x < 200 {
+                    assert_eq!(vm.eval(&format!("document.elementFromPoint({},10).id", x+10)).unwrap(), "fixed");
+                }
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(initial, storage(), "translateX({x}px)");
+                assert_eq!(publications, vm.layout_pass_observability_for_test().1);
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+            // A new stacking rank needs a new ordering, even with no resize.
+            let edit = "target.style.zIndex='4'; target.style.transform='translateX(100px)'";
+            vm.eval(edit).unwrap();
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, edit);
+            assert_ne!(initial, storage());
+            assert!(std::sync::Arc::ptr_eq(&tracks, &grid_tracks()));
+            assert_eq!(vm.eval("fixed.getBoundingClientRect().left").unwrap(), "105");
+
+            // Inserting and removing a scrollbar changes the controls index.
+            vm.eval("area.style.overflow='auto'").unwrap();
+            paint(&mut vm, &session);
+            for x in [320, 44] {
+                let edit = format!("target.style.transform='translateX({x}px)'");
+                vm.eval(&edit).unwrap();
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_rejected_patch_leaves_published_fragments_intact() {
     tokio::task::LocalSet::new()
         .run_until(async {

@@ -10,16 +10,15 @@ pub(crate) struct InlineOutput {
     order: crate::stacking::OrderEdit,
     pub(super) paint: Box<RetainedPaintData>,
     pub(super) prefix: usize,
-    pub(crate) affected: Vec<LayoutOutputBoxId>,
+    pub(crate) affected: Vec<LayoutBoxId>,
 }
 
 impl InlineOutput {
     pub(crate) fn new(
         paint: Box<RetainedPaintData>,
-        overflow: Option<&crate::overflow::InlineOverflow>,
+        prefix: usize,
         order: crate::stacking::OrderEdit,
     ) -> Self {
-        let prefix = overflow.map_or(paint.paint_metadata.boxes.len(), |o| o.prefix);
         Self {
             order,
             paint,
@@ -36,7 +35,7 @@ pub(super) struct PaintIndex {
     pub(super) last_clip: Option<usize>,
     pub(super) diagnostic_owners: Vec<usize>,
     pub(super) mixed_events: HashMap<LayoutBoxId, Vec<usize>>,
-    publication: Arc<()>,
+    pub(super) publication: Arc<()>,
     pub(super) hits: Vec<(u32, Option<LayoutFragmentId>)>,
 }
 
@@ -79,7 +78,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
     pub(super) fn update_screen(
         world: &'a LayoutWorld<N>,
         viewport: LayoutViewport,
-        overflow: &OverflowProjection,
+        overflow: &LayoutResults,
         offset: impl Fn(N) -> LayoutPoint,
         previous: &FrozenLayoutTree<N>,
         output: &mut InlineOutput,
@@ -113,7 +112,14 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         let models = previous.inline_box_models.len()
             - tail.iter().filter(|f| f.inline_box_model.is_some()).count();
         let mut projection = Self::allocate(world, viewport, true);
-        let geometry = projection.stage_records(previous, overflow, offset, output)?;
+        let geometry = projection.stage_records(
+            previous,
+            overflow,
+            offset,
+            &output.paint,
+            prefix,
+            &output.affected,
+        )?;
         let mut patch = FragmentPatch {
             prior: prior.clone(),
             boxes: prefix,
@@ -122,17 +128,12 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             geometry,
             rects: Vec::new(),
         };
+        let meta = &mut output.paint.paint_metadata.boxes;
+        meta.truncate(prefix);
+        meta.reserve_exact(world.len() - prefix);
+        meta.resize_with(world.len(), Default::default);
+        projection.stage_clips(previous, meta)?;
         projection.paint_metadata = std::mem::take(&mut output.paint.paint_metadata);
-        projection.paint_metadata.boxes.truncate(prefix);
-        projection
-            .paint_metadata
-            .boxes
-            .reserve_exact(world.len() - prefix);
-        projection
-            .paint_metadata
-            .boxes
-            .resize_with(world.len(), Default::default);
-        projection.stage_clips(previous)?;
         for (control, old) in projection
             .scrollbar_controls
             .iter_mut()
@@ -143,7 +144,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
         for i in output
             .affected
             .iter()
-            .map(|id| id.index())
+            .map(|&id| world.boxes.index_of(id))
             .filter(|&i| i < prefix)
         {
             let metadata = std::mem::take(&mut projection.paint_metadata.boxes[i]);

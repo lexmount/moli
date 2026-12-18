@@ -615,6 +615,8 @@ where
     pub(crate) viewport_scroll_policy: ViewportScrollPolicy,
     pub(crate) viewport_layout: ViewportLayoutState,
     pub(crate) numeric_tree: Option<crate::taffy_tree::NumericTree>,
+    /// Accepted local results can outlive a rebuild of numeric relationships.
+    pub(crate) layout_results: Option<Box<crate::overflow::LayoutResults>>,
     /// Accepted geometry produced by IFCs for out-of-flow consumers.
     pub(crate) inline_static_positions: HashMap<LayoutBoxId, InlineStaticPosition>,
     pub(crate) inline_containing_edges:
@@ -938,6 +940,7 @@ where
             viewport_scroll_policy: ViewportScrollPolicy::default(),
             viewport_layout: ViewportLayoutState::default(),
             numeric_tree: None,
+            layout_results: None,
             inline_static_positions: HashMap::new(),
             inline_containing_edges: HashMap::new(),
             relayout_boundaries: None,
@@ -958,10 +961,8 @@ where
     }
 
     pub(crate) fn clear_layout_caches(&mut self, id: LayoutBoxId) {
-        if let Some(tree) = &mut self.numeric_tree
-            && tree.overflow.is_some()
-        {
-            tree.overflow_dirty.insert(id);
+        if let Some(results) = &mut self.layout_results {
+            results.invalidate(id);
         }
         self.invalidate_layout_output(id);
     }
@@ -993,10 +994,7 @@ where
                 cache.clear();
             }
         }
-        if let Some(tree) = &mut self.numeric_tree {
-            tree.overflow = None;
-            tree.overflow_dirty.clear();
-        }
+        self.layout_results = None;
     }
 
     pub(crate) fn track_retained_cache_reads(&mut self) {
@@ -1041,6 +1039,7 @@ where
     pub(crate) fn release_numeric_cache_storage(&mut self) {
         self.inline_numeric_reuse = None;
         self.numeric_tree = None;
+        self.layout_results = None;
         self.inline_static_positions = HashMap::new();
         self.inline_containing_edges = HashMap::new();
         self.relayout_boundaries = None;
@@ -1402,7 +1401,7 @@ where
     }
 
     /// Retires unreachable boxes and keeps the stable handles of survivors.
-    /// Dense positions can move, so the numeric tree and its sidecars expire.
+    /// Dense positions may change. Local results retire with their owners.
     pub(crate) fn retain_reachable(&mut self, live: &slotmap::SecondaryMap<LayoutBoxId, ()>) {
         let previous_len = self.boxes.len();
         if live.len() == previous_len {
@@ -1414,6 +1413,9 @@ where
         self.boxes.retain(|id, item| {
             if live.contains_key(id) {
                 return true;
+            }
+            if let Some(results) = &mut self.layout_results {
+                results.retire(id);
             }
             // A rebuilt principal can already have a different live ID.
             if let Some(node) = item.source
