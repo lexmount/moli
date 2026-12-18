@@ -15,5 +15,5 @@ async fn worker_path2d_geometry_and_offscreen_drawing_use_native_brands() {
         .await
         .expect("timed out")
         .expect("channel closed");
-    assert_eq!(expect_post_json(message), r#"{"total":160,"failures":[]}"#);
+    assert_eq!(expect_post_json(message), r#"{"total":180,"failures":[]}"#);
 }
