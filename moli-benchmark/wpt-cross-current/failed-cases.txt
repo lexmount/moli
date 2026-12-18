@@ -2191,15 +2191,10 @@ requestidlecallback/deadline-max-rAF.html
 requestidlecallback/deadline-max-timeout-dynamic.html
 resource-timing/content-type-minimization.html
 resource-timing/document-domain-no-impact-opener.html
-resource-timing/iframe-sequence-of-events.html
 resource-timing/initiator-type/link.html
-resource-timing/load-from-mem-cache-transfer-size.html
-resource-timing/nested-nav-fallback-timing.html
-resource-timing/redirects.html
 resource-timing/render-blocking-status-link.html
 resource-timing/resource-reload-TAO.html
 resource-timing/secure-iframe-in-insecure-context.html
-resource-timing/xhr-resource-timing.html
 sanitizer-api/sanitizer-javascript-url.html
 sanitizer-api/sethtml-xml-document.html
 screen-wake-lock/wakelock-supported-by-permissions-policy.html
