@@ -339,7 +339,7 @@ fn replace_text_control_selection_with_events(
     {
         return false;
     }
-    let value = text_control_value_dom_string(runtime, handle);
+    let value = runtime.dom_host().text_control_editing_value(handle);
     let value_units = value.utf16_units();
     let selection = runtime.text_control_selection(handle);
     let (start, end) = selection
@@ -386,14 +386,16 @@ fn replace_text_control_selection_with_events(
         }
         (start, end)
     };
-    let replacement_units = text_control_user_edit_replacement_units(
+    let Some(replacement_units) = text_control_user_edit_replacement_units(
         runtime,
         handle,
-        value_units.len(),
+        &value_units,
         start,
         end,
         replacement_text,
-    );
+    ) else {
+        return false;
+    };
     if matches!(
         events,
         TextControlEditEvents::InputOnly {
@@ -413,13 +415,10 @@ fn replace_text_control_selection_with_events(
     let runtime = unsafe { &mut *runtime_ptr };
     let changed =
         runtime.set_input_value_from_user_edit(handle, &next_value, start as u32..end as u32);
-    if changed {
-        if user_initiated {
-            runtime
-                .dom_host_mut()
-                .mark_text_control_user_validity_pending(handle);
-        }
-        runtime.mark_text_control_change_pending(handle, &value);
+    if changed && user_initiated {
+        runtime
+            .dom_host_mut()
+            .mark_text_control_user_validity_pending(handle);
     }
     let caret_start = match events {
         TextControlEditEvents::InputOnly {
@@ -474,14 +473,21 @@ fn replace_text_control_selection_with_events(
 fn text_control_user_edit_replacement_units(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    current_value_len: usize,
+    current_value: &[u16],
     selection_start: usize,
     selection_end: usize,
     replacement_text: &str,
-) -> Vec<u16> {
-    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
-        return Vec::new();
-    };
+) -> Option<Vec<u16>> {
+    let element = runtime.dom_host().node(handle)?.as_element()?;
+    if element.is_html_input() && element.input_type() == InputType::Number {
+        let units = number_input_replacement_units(
+            &current_value[..selection_start],
+            &current_value[selection_end..],
+            replacement_text,
+        );
+        // Rejecting a keystroke must leave even a nonempty selection untouched.
+        return (replacement_text.is_empty() || !units.is_empty()).then_some(units);
+    }
     let replacement_text = if element.is_html_input() {
         Cow::Owned(normalize_single_line_text_insertion(replacement_text))
     } else {
@@ -495,7 +501,7 @@ fn text_control_user_edit_replacement_units(
     .flatten()
     .and_then(parse_non_negative_length_attribute);
     let Some(max_length) = max_length else {
-        return replacement_units;
+        return Some(replacement_units);
     };
 
     let selection_len = if runtime.active_element_handle() == Some(handle) {
@@ -503,10 +509,10 @@ fn text_control_user_edit_replacement_units(
     } else {
         0
     };
-    let base_len = current_value_len.saturating_sub(selection_len);
+    let base_len = current_value.len().saturating_sub(selection_len);
     let appendable_len = max_length.saturating_sub(base_len);
     if replacement_units.len() <= appendable_len {
-        return replacement_units;
+        return Some(replacement_units);
     }
     replacement_units.truncate(appendable_len);
     if replacement_units
@@ -515,7 +521,45 @@ fn text_control_user_edit_replacement_units(
     {
         let _ = replacement_units.pop();
     }
-    replacement_units
+    Some(replacement_units)
+}
+
+// Filter the insertion against both sides of the caret. Incomplete numbers
+// such as "-" and "1e+" must stay editable until the next keystroke.
+fn number_input_replacement_units(before: &[u16], after: &[u16], text: &str) -> Vec<u16> {
+    let exponent = |unit: &u16| *unit == u16::from(b'e') || *unit == u16::from(b'E');
+    let sign = |unit: &u16| *unit == u16::from(b'+') || *unit == u16::from(b'-');
+    let dot = u16::from(b'.');
+    let mut has_dot = before.contains(&dot) || after.contains(&dot);
+    let mut in_exponent = before.iter().any(exponent);
+    let suffix_exponent = after.iter().any(exponent);
+    let sign_on_right = after.first().is_some_and(sign);
+    let mut signs = before.iter().chain(after).filter(|unit| sign(unit)).count();
+    let mut at_start = before.is_empty();
+    let mut after_marker = before.last().is_some_and(exponent);
+    let mut units = Vec::new();
+    for byte in text.bytes() {
+        let has_exponent = in_exponent || suffix_exponent;
+        match byte {
+            b'0'..=b'9' if !sign_on_right || !(at_start || after_marker) => {}
+            b'.' if !has_dot && !in_exponent && !sign_on_right => has_dot = true,
+            b'e' | b'E' if !has_exponent && !after.contains(&dot) => in_exponent = true,
+            // A second sign may be waiting for its exponent ("1-2" can
+            // become "1e-2"). Never silently turn such text into "12".
+            b'+' | b'-'
+                if signs < 2
+                    && !sign_on_right
+                    && (!has_exponent || after_marker || (at_start && byte == b'-')) =>
+            {
+                signs += 1;
+            }
+            _ => continue,
+        }
+        at_start = false;
+        after_marker = matches!(byte, b'e' | b'E');
+        units.push(u16::from(byte));
+    }
+    units
 }
 
 fn normalize_single_line_text_insertion(value: &str) -> String {

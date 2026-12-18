@@ -8,7 +8,6 @@ use crate::native_bridge::{
     element::{
         TextEditInputType, construct_input_event, dispatch_public_event,
         queue_text_control_selection_change_event, restore_focused_text_control_selection,
-        text_control_value_dom_string,
     },
     node_owner_document_relevant_context,
 };
@@ -98,7 +97,7 @@ fn exec_command_delete_text_control(
     forward: bool,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    let value = text_control_value_dom_string(runtime, handle);
+    let value = runtime.dom_host().text_control_editing_value(handle);
     let value_units = value.utf16_units();
     let value_len = value_units.len() as u32;
     let selection = runtime.text_control_selection(handle);
@@ -139,9 +138,6 @@ fn exec_command_delete_text_control(
         value.replace_utf16_range(from as usize, to.saturating_sub(from) as usize, &[]);
     let runtime = unsafe { &mut *runtime_ptr };
     let changed = runtime.set_input_value_from_user_edit(handle, &next_value, from..to);
-    if changed {
-        runtime.mark_text_control_change_pending(handle, &value);
-    }
     let selection_changed = runtime.set_text_control_selection(handle, caret, caret, "none");
     if changed || selection_changed {
         restore_focused_text_control_selection(scope, runtime_ptr, handle);

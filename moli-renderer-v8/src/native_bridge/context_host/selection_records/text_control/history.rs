@@ -1,6 +1,4 @@
-use super::{
-    DomHandle, DomStringValue, PageScriptHost, TextControlSelection, text_control_value_dom_string,
-};
+use super::{DomHandle, DomStringValue, PageScriptHost, TextControlSelection};
 use crate::native_bridge::document::editing_history::{Direction, HISTORY_LIMIT};
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -128,7 +126,7 @@ impl PageScriptHost {
             Direction::Redo => (&edit.before, &edit.after, index + 1),
         };
         let selection = to.selection;
-        let value = text_control_value_dom_string(self, control);
+        let value = self.dom_host().text_control_editing_value(control);
         let mut units = value.utf16_units().into_owned();
         let range = edit.offset..edit.offset + from.text.len();
         if units.get(range.clone()) != Some(from.text.as_ref()) {
@@ -141,7 +139,6 @@ impl PageScriptHost {
         {
             return None;
         }
-        self.mark_text_control_change_pending(control, &value);
         self.selection_record_registry
             .control_history
             .get_mut(&control)?

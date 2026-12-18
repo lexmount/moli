@@ -11,7 +11,6 @@ use crate::{
         PageScriptHost,
         element::{
             is_disabled_form_control, text_control_set_selection_range_with_direction_internal,
-            text_control_value,
         },
     },
     util::{utf16_scalar_boundary_at_or_after, utf16_units},
@@ -250,7 +249,7 @@ fn caret_hit(
     if !host.layout_policy().uses_real_layout() {
         return Ok(None);
     }
-    let value = text_control_value(host, control);
+    let value = host.dom_host().text_control_editing_text(control);
     if value.is_empty() {
         return Ok(Some((
             value,
@@ -342,7 +341,7 @@ pub(super) fn move_text_control_selection(
         _ => return,
     };
     let runtime = unsafe { &*host };
-    let value = text_control_value(runtime, control);
+    let value = runtime.dom_host().text_control_editing_text(control);
     let value_units = utf16_units(&value);
     let (start, end, direction) = current_selection_state(runtime, control);
     // Script selection APIs accept UTF-16 code unit offsets. Normalize both

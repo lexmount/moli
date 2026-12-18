@@ -17,8 +17,7 @@ use crate::{
     native_bridge::{
         PageScriptHost, WindowDocumentTaskTarget,
         element::{
-            TextEditInputType, contenteditable_editing_host, dispatch_public_event,
-            is_text_control, text_control_value,
+            TextEditInputType, contenteditable_editing_host, dispatch_public_event, is_text_control,
         },
         node_owner_document_relevant_context,
     },
@@ -68,7 +67,7 @@ impl ControlSelection {
 
     fn text(self, host: &PageScriptHost) -> String {
         text_at(
-            &text_control_value(host, self.target),
+            &host.dom_host().text_control_editing_text(self.target),
             &(self.start as usize..self.end as usize),
         )
     }

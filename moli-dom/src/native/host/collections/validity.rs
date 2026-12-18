@@ -10,6 +10,24 @@ use crate::native::DomStringValue;
 
 impl DomHost {
     pub fn text_control_value_dom_string(&self, handle: DomHandle) -> DomStringValue {
+        self.text_control_value(handle, Element::input_value_dom_string)
+    }
+
+    pub fn text_control_editing_text(&self, handle: DomHandle) -> String {
+        self.text_control_editing_value(handle)
+            .as_str_lossy()
+            .to_owned()
+    }
+
+    pub fn text_control_editing_value(&self, handle: DomHandle) -> DomStringValue {
+        self.text_control_value(handle, Element::input_editor_value_dom_string)
+    }
+
+    fn text_control_value(
+        &self,
+        handle: DomHandle,
+        input_value: fn(&Element) -> DomStringValue,
+    ) -> DomStringValue {
         let Some(node) = self.node(handle) else {
             return DomStringValue::default();
         };
@@ -17,7 +35,7 @@ impl DomHost {
             return DomStringValue::default();
         };
         if element.is_html_input() {
-            return element.input_value_dom_string();
+            return input_value(element);
         }
         if element.is_html_textarea() {
             let value = if element.input_value_dirty() {

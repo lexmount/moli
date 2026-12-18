@@ -141,7 +141,10 @@ pub(crate) fn form_control_data(
     element: &Element,
 ) -> LayoutFormControlData {
     let value = if element.is_html_input() {
-        element.input_value()
+        element
+            .input_editor_value_dom_string()
+            .as_str_lossy()
+            .to_owned()
     } else if element.is_html_textarea() {
         textarea_value_from_dom(host, node, element)
     } else {

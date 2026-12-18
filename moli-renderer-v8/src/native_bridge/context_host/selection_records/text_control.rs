@@ -2,7 +2,6 @@ use super::{PageScriptHost, SelectionRecordHandle};
 use crate::document_runtime::DomHandle;
 use crate::dom::forms::InputType;
 use crate::dom::native::{DomStringValue, Element, Node};
-use crate::native_bridge::element::text_control_value_dom_string;
 use icu_segmenter::GraphemeClusterSegmenter;
 
 mod history;
@@ -139,7 +138,7 @@ impl PageScriptHost {
             selected.selection = selection.clamp(selected.value.utf16_units().len() as u32);
             return;
         }
-        let value = text_control_value_dom_string(self, control);
+        let value = self.dom_host().text_control_editing_value(control);
         let selection = selection.clamp(value.utf16_units().len() as u32);
         self.selection_record_registry.text_controls.insert(
             document,
@@ -238,7 +237,7 @@ impl PageScriptHost {
                 .remove(&document);
             return;
         }
-        let value = text_control_value_dom_string(self, control);
+        let value = self.dom_host().text_control_editing_value(control);
         let selected = self
             .selection_record_registry
             .text_controls
