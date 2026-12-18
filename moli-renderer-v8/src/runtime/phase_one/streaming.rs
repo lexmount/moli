@@ -114,6 +114,8 @@ impl ConcurrentParseTimeRuntime {
             local_executor,
             loader,
             &env,
+            #[cfg(feature = "molio")]
+            &mut body_source,
             runtime_hooks,
             state,
             stage,
@@ -327,6 +329,8 @@ impl ConcurrentParseTimeRuntime {
             local_executor,
             loader,
             &env,
+            #[cfg(feature = "molio")]
+            &mut body_source,
             runtime_hooks,
             state,
             stage,
@@ -357,6 +361,7 @@ impl ConcurrentParseTimeRuntime {
         local_executor: JsLocalExecutor,
         loader: &ResourceRequestClient,
         env: &PageVmEnvConfig,
+        #[cfg(feature = "molio")] response: &mut RawDocumentBodySource,
         runtime_hooks: PageVmRuntimeHooks,
         state: ParseTimeDriverState,
         stage: PageVmInitStage,
@@ -382,9 +387,45 @@ impl ConcurrentParseTimeRuntime {
                 },
             );
         }
+        let runtime = Self::new_parser_owner(loader.clone(), stage, state, page_vm);
+        #[cfg(feature = "molio")]
+        let runtime = runtime.with_viewport_source(env, response);
         Ok(ParseTimePageVmStreamingBootstrapOutcome::Runtime(Box::new(
-            Self::new_parser_owner(loader.clone(), stage, state, page_vm),
+            runtime,
         )))
+    }
+
+    #[cfg(feature = "molio")]
+    fn with_viewport_source(
+        mut self,
+        env: &PageVmEnvConfig,
+        response: &mut RawDocumentBodySource,
+    ) -> Self {
+        if env.main_document_commit.is_some()
+            || !self
+                .page_vm
+                .runtime_hooks
+                .browser_context_runtime
+                .uses_interactive_viewport_navigation()
+        {
+            return self;
+        }
+        // The native host also owns an internal V8 session. Only an enabled
+        // frontend observes the navigation and needs uncached parser input.
+        let devtools = &mut self.page_vm.devtools;
+        let inspected = devtools.has_runtime_frontend();
+        let cache = match response {
+            RawDocumentBodySource::FetchResponse(response) => response.navigation_cache_body.take(),
+            RawDocumentBodySource::External(_) => None,
+        };
+        self.viewport_source = inspected.then(String::new);
+        devtools.viewport_document_capture = inspected.then(Default::default);
+        devtools.viewport_document_source = Some(crate::runtime::ViewportDocumentSource::new(
+            self.state.final_url.clone(),
+            cache,
+            devtools.viewport_document_capture.as_ref(),
+        ));
+        self
     }
 
     pub(super) fn enqueue_streaming_html_chunk(&mut self, chunk: String) {
@@ -420,7 +461,9 @@ impl ConcurrentParseTimeRuntime {
         #[cfg(feature = "molio")]
         if let Some(source) = &mut self.viewport_source {
             const MAX_VIEWPORT_SOURCE_BYTES: usize = 4 * 1024 * 1024;
-            if source.len().saturating_add(chunk.len()) <= MAX_VIEWPORT_SOURCE_BYTES {
+            if self.page_vm.devtools.viewport_document_capture.is_some()
+                && source.len().saturating_add(chunk.len()) <= MAX_VIEWPORT_SOURCE_BYTES
+            {
                 source.push_str(&chunk);
             } else {
                 self.viewport_source = None;
@@ -432,10 +475,10 @@ impl ConcurrentParseTimeRuntime {
     pub(super) fn close_streaming_html_input(&mut self) {
         #[cfg(feature = "molio")]
         if !self.page_vm.document_loading_was_stopped()
-            && let Some(document) = &self.page_vm.devtools.viewport_document_source
+            && let Some(capture) = &self.page_vm.devtools.viewport_document_capture
             && let Some(source) = self.viewport_source.take()
         {
-            document.publish(self.state.final_url.clone(), source);
+            let _ = capture.set(source);
         }
         self.state.close_input();
     }

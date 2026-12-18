@@ -279,6 +279,10 @@ impl PageVm {
                 .inspector_protocol_configurations
                 .remove(&session_key);
         }
+        #[cfg(feature = "molio")]
+        if command == RendererInspectorProtocolConfigurationCommand::RuntimeDisable {
+            self.devtools.release_unobserved_document_source();
+        }
     }
 
     fn runtime_inspector_frontend_restore_enabled(
@@ -1107,6 +1111,8 @@ impl PageVm {
         self.devtools
             .inspector_protocol_configurations
             .remove(&session_key);
+        #[cfg(feature = "molio")]
+        self.devtools.release_unobserved_document_source();
         detached
     }
 

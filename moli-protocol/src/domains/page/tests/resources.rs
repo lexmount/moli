@@ -1,4 +1,8 @@
 use super::*;
+use crate::conn::{Cmd, CommandDispatchContext};
+use crate::domains::page::{
+    PageCommandTaskStep, completion::complete_finite, try_start_page_command_dispatch,
+};
 
 use std::sync::{
     Arc,
@@ -606,11 +610,6 @@ async fn frame_and_resource_trees_report_main_document_response_mime() {
 async fn search_in_resource_reads_renderer_sources_before_native_adapter_settlement() {
     use moli_core::{RendererNativeOperation, RendererNativeProtocolResponse, RendererPageCommand};
 
-    use crate::conn::{Cmd, CommandDispatchContext};
-    use crate::domains::page::{
-        PageCommandTaskStep, completion::complete_finite, try_start_page_command_dispatch,
-    };
-
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -775,11 +774,6 @@ async fn search_in_resource_reads_renderer_sources_before_native_adapter_settlem
 
 #[tokio::test(flavor = "multi_thread")]
 async fn search_in_resource_rejects_completion_from_replaced_document() {
-    use crate::conn::{Cmd, CommandDispatchContext};
-    use crate::domains::page::{
-        PageCommandTaskStep, completion::complete_finite, try_start_page_command_dispatch,
-    };
-
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -1137,6 +1131,30 @@ async fn search_in_resource_uses_original_document_and_subresource_sources() {
         json!("No resource with given URL found")
     );
 
+    // Hold a completed storage read across a navigation. A late reply must
+    // never deliver the old document to the newly committed page.
+    let params = json!({"frameId":"TID-RESOURCE-SEARCH", "url":document_url});
+    let raw = json!({
+        "id": 104, "method": "Page.getResourceContent",
+        "sessionId": "SID-RESOURCE-SEARCH", "params": params
+    })
+    .to_string();
+    let cmd = Cmd::for_test(
+        Some(104),
+        "Page.getResourceContent",
+        &params,
+        Some("SID-RESOURCE-SEARCH"),
+        &raw,
+    );
+    let PageCommandTaskStep::Pending(read) = ctx
+        .with_fixture(|conn| {
+            try_start_page_command_dispatch(conn, &cmd, &mut CommandDispatchContext::default())
+        })
+        .unwrap()
+    else {
+        panic!("source materialization must run off the protocol loop");
+    };
+    let held = read.wait().await;
     let empty_document_url = format!("http://{addr}/empty-document");
     ctx.process_async(json!({
         "id": 10,
@@ -1146,6 +1164,14 @@ async fn search_in_resource_uses_original_document_and_subresource_sources() {
     }))
     .await;
     take_response_by_id(&mut ctx, 10);
+    let PageCommandTaskStep::Complete(plan) = ctx
+        .with_fixture(|conn| complete_finite(conn, held, &mut CommandDispatchContext::default()))
+    else {
+        panic!("a replaced document must discard its source reply");
+    };
+    let mut out = Vec::new();
+    plan.emit_into(&mut out, cmd.id, cmd.session_id);
+    assert_eq!(out[0]["error"]["code"], -32000);
     ctx.process_async(json!({
         "id": 11,
         "method": "Page.searchInResource",

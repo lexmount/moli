@@ -56,6 +56,24 @@ impl Client {
             .clone())
     }
 
+    async fn source_while_paused(&mut self, params: Value) -> Result<Value> {
+        self.call("Debugger.enable", json!({})).await?;
+        self.eval("setTimeout(() => { debugger; }, 0)").await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !self.events.iter().any(|e| e["method"] == "Debugger.paused") {
+                let frame = self.socket.next().await.context("closed before pause")??;
+                self.events
+                    .push(serde_json::from_slice(&frame.into_data())?);
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("waiting for debugger pause")??;
+        let result = self.call("Page.getResourceContent", params).await;
+        self.call("Debugger.resume", json!({})).await?;
+        result
+    }
+
     async fn reload_displayed_tab(
         &mut self,
         tab: &TabConnection,
@@ -129,7 +147,7 @@ async fn sources_reads_the_original_native_document_while_paused() -> Result<()>
     navigate(&tab, &url)?;
     let mut socket = accept_navigation(&listener, "/news/article/").await?;
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: max-age=3600\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         html.len()
     );
     socket.write_all(head.as_bytes()).await?;
@@ -166,36 +184,52 @@ async fn sources_reads_the_original_native_document_while_paused() -> Result<()>
         json!([{"lineNumber":1,"lineContent":"<title>Original 文档</title>"}])
     );
 
-    client.call("Debugger.enable", json!({})).await?;
-    client.eval("setTimeout(() => { debugger; }, 0)").await?;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !client
-            .events
-            .iter()
-            .any(|e| e["method"] == "Debugger.paused")
-        {
-            let frame = client
-                .socket
-                .next()
-                .await
-                .context("closed before pause")??;
-            client
-                .events
-                .push(serde_json::from_slice(&frame.into_data())?);
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .context("waiting for debugger pause")??;
-    let result = client.call("Page.getResourceContent", params.clone()).await;
-    client.call("Debugger.resume", json!({})).await?;
-    let result = result?;
+    let result = client.source_while_paused(params.clone()).await?;
     assert_eq!(result["base64Encoded"], false);
     assert!(
         result["content"] == html,
         "expected the unmodified response body"
     );
     assert_eq!(client.eval("document.title").await?, "Changed");
+
+    // A second tab loads from an existing cache entry with the server gone.
+    let mut cached_tab = host.open_tab()?;
+    navigate(&cached_tab, &url)?;
+    wait_for_navigation(&cached_tab, &url, "Changed").await?;
+    wait_for_address_bar_completion(&mut cached_tab).await?;
+    let cached_target = cached_tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut cached_client = Client::connect(format!(
+        "ws://127.0.0.1:{port}/devtools/page/{cached_target}"
+    ))
+    .await?;
+    cached_client.call("Page.enable", json!({})).await?;
+    let cached_params = json!({"frameId":cached_target, "url":url});
+    let cached = cached_client
+        .call("Page.getResourceContent", cached_params.clone())
+        .await?;
+    assert!(cached["content"] == html);
+
+    // Late attachment must not leave a second copy pinned to the document.
+    client.call("Network.clearBrowserCache", json!({})).await?;
+    for (session, request) in [
+        (&mut client, params.clone()),
+        (&mut cached_client, cached_params),
+    ] {
+        let error = session
+            .call("Page.getResourceContent", request)
+            .await
+            .err()
+            .context("unexpected retained source")?;
+        assert!(
+            error.to_string().contains("Reload the page in DevTools"),
+            "{error}"
+        );
+    }
 
     let next = "data:text/html,<title>Next</title>";
     navigate(&tab, next)?;
@@ -208,6 +242,103 @@ async fn sources_reads_the_original_native_document_while_paused() -> Result<()>
         error
             .to_string()
             .contains("No resource with given URL found"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn sources_on_cache_miss_waits_for_explicit_reload_and_records_inspected_navigations()
+-> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/article", listener.local_addr()?);
+    let serve = async |title: &str| {
+        let mut socket = accept_navigation(&listener, "/article").await?;
+        let html = format!("<title>{title}</title>");
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+            html.len()
+        );
+        socket.write_all(response.as_bytes()).await?;
+        socket.shutdown().await?;
+        Ok::<_, anyhow::Error>(html)
+    };
+    navigate(&tab, &url)?;
+    serve("Private").await?;
+    wait_for_navigation(&tab, &url, "Private").await?;
+    wait_for_address_bar_completion(&mut tab).await?;
+
+    let target = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client =
+        Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+    client.call("Page.enable", json!({})).await?;
+    client.call("Runtime.enable", json!({})).await?;
+    let params = json!({"frameId":target,"url":url});
+    for method in ["Page.getResourceContent", "Page.searchInResource"] {
+        let mut request = params.clone();
+        if method == "Page.searchInResource" {
+            request["query"] = json!("Private");
+        }
+        let error = client.call(method, request).await.unwrap_err();
+        assert!(
+            error.to_string().contains("Reload the page in DevTools"),
+            "{error}"
+        );
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
+
+    let (_, reloaded) = tokio::try_join!(client.call("Page.reload", json!({})), serve("Reloaded"))?;
+    wait_for_navigation(&tab, &url, "Reloaded").await?;
+    wait_for_address_bar_completion(&mut tab).await?;
+    let result = client.source_while_paused(params.clone()).await?;
+    assert_eq!(result["content"], reloaded);
+
+    // A native navigation with DevTools already inspecting the tab also
+    // captures an uncached response, independently of the reload path.
+    navigate(&tab, &url)?;
+    let inspected = serve("Inspected").await?;
+    wait_for_navigation(&tab, &url, "Inspected").await?;
+    wait_for_address_bar_completion(&mut tab).await?;
+    let result = client
+        .call("Page.getResourceContent", params.clone())
+        .await?;
+    assert_eq!(result["content"], inspected);
+
+    // Closing one inspector must not drop another inspector's response.
+    let mut other =
+        Client::connect(format!("ws://127.0.0.1:{port}/devtools/page/{target}")).await?;
+    other.call("Runtime.enable", json!({})).await?;
+    client.call("Runtime.disable", json!({})).await?;
+    let result = client
+        .call("Page.getResourceContent", params.clone())
+        .await?;
+    assert_eq!(result["content"], inspected);
+    other.call("Runtime.disable", json!({})).await?;
+    let error = client
+        .call("Page.getResourceContent", params)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Reload the page in DevTools"),
         "{error}"
     );
     Ok(())

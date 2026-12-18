@@ -37,8 +37,8 @@ impl Page {
         Some(lifecycle)
     }
 
-    /// Original response text bound to the currently adopted viewport Document.
-    pub fn viewport_document_source(&self, url: &str) -> Option<&str> {
+    /// Source lookup bound to the currently adopted viewport Document.
+    pub fn viewport_document_source(&self, url: &str) -> Option<&super::ViewportDocumentSource> {
         self.handle.viewport_document_source(url)
     }
 

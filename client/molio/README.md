@@ -56,7 +56,7 @@ The frontend connects to the inspected tab over a loopback page WebSocket. The u
 
 The available panels and commands depend on Moli's CDP support. Use **Computed** and **Show all** to inspect resolved styles. The Styles pane can display inline styles, but Moli does not yet report the full list of matching stylesheet rules. To record the main document request in Network, reload through DevTools. Navigation from the desktop address bar uses the native loading path.
 
-After an address bar navigation, **Sources** can show the original HTML even when the debugger is paused. molio keeps the current document's decoded source if it fits within 4 MiB. Larger documents are discarded from this buffer.
+If you open DevTools after navigating from the address bar, **Sources** looks up the original response in the HTTP cache. Opening a source never resends the request. If the response was not cached or has been evicted, reload the page in DevTools to inspect it. When DevTools is already inspecting a tab, molio can retain up to 4 MiB of decoded HTML for a native navigation. It releases that copy when the last inspecting frontend disconnects or the document is replaced.
 
 To exercise the bundled frontend and check the resource archive, run these commands from the repository root.
 

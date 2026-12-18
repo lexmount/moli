@@ -226,6 +226,34 @@ fn streaming_writer_publishes_metadata_after_body() -> Result<()> {
 }
 
 #[test]
+fn body_reference_only_reads_its_own_published_response() -> Result<()> {
+    let root = temp_root("body-ref");
+    let store = HttpCacheStore::new(&root);
+    let url = "https://example.test/article";
+    let key = HttpCacheStore::key_for_url(url);
+    let metadata = test_metadata(url, 200, Vec::new(), 1, None);
+    let mut writer = store.create_body_writer(&key)?;
+    let original = writer.body_reference();
+    writer.write_all(b"first")?;
+    assert!(original.read(5)?.is_none());
+    writer.finish(metadata.clone())?;
+    assert!(original.read(4)?.is_none());
+    let hit = original.read(5)?.expect("published");
+    assert_eq!(hit.body, b"first");
+    let from_hit = store.body_reference(&key, &hit.metadata).unwrap();
+    assert_eq!(from_hit.read(5)?.unwrap().body, b"first");
+    store.store_body(&key, metadata, b"second")?;
+    assert!(original.read(10)?.is_none());
+    assert!(from_hit.read(10)?.is_none());
+    let latest = store.load_reader(&key)?.unwrap().metadata;
+    let reference = store.body_reference(&key, &latest).unwrap();
+    store.clear()?;
+    assert!(reference.read(10)?.is_none());
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
 fn cached_entry_reader_rejects_oversized_body_before_materialization() -> Result<()> {
     let root = temp_root("reader-limit");
     let store = HttpCacheStore::new(&root);

@@ -237,13 +237,14 @@ pub struct PendingStreamingRawResponse {
 
 impl PendingStreamingRawResponse {
     pub async fn into_response(self) -> Result<StreamingRawResponse> {
-        let started = self
+        let mut started = self
             .started_rx
             .await
             .map_err(|_| anyhow!("streaming raw start channel closed"))??;
-        let body_backing = started.body_backing.clone();
-        let network_request_extra_info = started.network_request_extra_info.clone();
-        Ok(StreamingRawResponse::new_with_head(
+        let body_backing = started.body_backing.take();
+        let navigation_cache_body = started.navigation_cache_body.take();
+        let network_request_extra_info = started.network_request_extra_info.take();
+        let mut response = StreamingRawResponse::new_with_head(
             started.into_head(),
             self.body_rx,
             self.cancel_handle,
@@ -251,7 +252,9 @@ impl PendingStreamingRawResponse {
         )
         .with_body_backing(body_backing)
         .with_body_waker(self.body_waker)
-        .with_network_request_extra_info(network_request_extra_info))
+        .with_network_request_extra_info(network_request_extra_info);
+        response.navigation_cache_body = navigation_cache_body;
+        Ok(response)
     }
 }
 
@@ -2068,6 +2071,7 @@ impl RuntimeOwner {
             }
             if let Some(started_tx) = started_tx {
                 let _ = started_tx.send(Ok(StreamingHtmlResponseStart {
+                    navigation_cache_body: None,
                     body_backing: None,
                     status_text: status_text.clone(),
                     final_url,
@@ -2235,7 +2239,18 @@ impl RuntimeOwner {
             return Ok(());
         }
 
-        complete_cached_streaming_raw_job(job, cached, request_cookie_report, network_metadata);
+        let navigation_cache_body = self
+            .config
+            .http_cache_store()
+            .filter(|_| job.request.is_top_level_navigation_request())
+            .and_then(|store| store.body_reference(&cached.key, &cached.metadata));
+        complete_cached_streaming_raw_job(
+            job,
+            cached,
+            request_cookie_report,
+            network_metadata,
+            navigation_cache_body,
+        );
         Ok(())
     }
 }
@@ -2752,6 +2767,7 @@ fn complete_streaming_html_job(job: StreamingRuntimeJob, response: Response) {
     let (head, body) = response.into_text_parts();
     if let Some(started_tx) = job.started_tx {
         let _ = started_tx.send(Ok(StreamingHtmlResponseStart {
+            navigation_cache_body: None,
             body_backing: None,
             status_text: head.status_text,
             final_url: head.final_url,
@@ -2853,6 +2869,7 @@ fn complete_cached_streaming_html_job(
     let response_timing = job.response_progress.mark_cached_response_available();
     if let Some(started_tx) = job.started_tx {
         let _ = started_tx.send(Ok(StreamingHtmlResponseStart {
+            navigation_cache_body: None,
             body_backing: None,
             status_text: metadata.status_text,
             final_url,
@@ -2950,6 +2967,7 @@ fn complete_cached_streaming_raw_job(
     cached: CachedStreamingResponseLookup,
     request_cookie_report: Option<StoredCookieQueryReport>,
     network_metadata: crate::NetworkResponseMetadata,
+    navigation_cache_body: Option<moli_http_cache::HttpCacheBodyRef>,
 ) {
     let redirected = !job.request.redirect_chain.is_empty();
     let redirect_chain = job.request.redirect_chain.clone();
@@ -2989,6 +3007,7 @@ fn complete_cached_streaming_raw_job(
 
     if let Some(started_tx) = job.started_tx {
         let _ = started_tx.send(Ok(StreamingHtmlResponseStart {
+            navigation_cache_body,
             body_backing: Some(body.clone()),
             status_text: metadata.status_text,
             final_url,
@@ -3437,6 +3456,7 @@ fn proxy_connect_response_start(
     response: ProxyConnectResponse,
 ) -> StreamingHtmlResponseStart {
     StreamingHtmlResponseStart {
+        navigation_cache_body: None,
         body_backing: None,
         final_url: current_url.clone(),
         status: response.status,
@@ -3928,7 +3948,7 @@ mod tests {
             completion_tx,
             cancel.clone(),
         );
-        complete_cached_streaming_raw_job(job, cached, None, Default::default());
+        complete_cached_streaming_raw_job(job, cached, None, Default::default(), None);
         let started = started_rx.await??;
         assert!(started.from_cache);
         tokio::time::timeout(Duration::from_secs(2), async {

@@ -23,21 +23,71 @@ use crate::runtime::RendererResourceOutcome;
 #[cfg(feature = "devtools")]
 use super::PageVm;
 
-/// One native navigation's decoded response. The binding can be adopted
-/// before EOF. Once published, the source can be read without entering V8.
+/// A document-scoped handle, also usable while its renderer is paused.
+/// Ordinary navigations only remember an evictable HTTP cache reference.
 #[cfg(feature = "molio")]
-#[derive(Clone, Default)]
-pub(in crate::runtime) struct ViewportDocumentSource(Arc<std::sync::OnceLock<(Url, String)>>);
+#[derive(Clone)]
+pub struct ViewportDocumentSource(Arc<ViewportDocument>);
+
+#[cfg(feature = "molio")]
+struct ViewportDocument {
+    url: Url,
+    cache: Option<moli_http_cache::HttpCacheBodyRef>,
+    // Only the inspected document owns the captured text. Browser handles
+    // must not keep it alive after the last frontend leaves.
+    capture: std::sync::Weak<std::sync::OnceLock<String>>,
+}
 
 #[cfg(feature = "molio")]
 impl ViewportDocumentSource {
-    pub(in crate::runtime) fn publish(&self, url: Url, source: String) {
-        let _ = self.0.set((url, source));
+    pub(in crate::runtime) fn new(
+        url: Url,
+        cache: Option<moli_http_cache::HttpCacheBodyRef>,
+        capture: Option<&Arc<std::sync::OnceLock<String>>>,
+    ) -> Self {
+        Self(Arc::new(ViewportDocument {
+            url,
+            cache,
+            capture: capture.map(Arc::downgrade).unwrap_or_default(),
+        }))
     }
 
-    pub(in crate::runtime) fn get(&self, url: &str) -> Option<&str> {
-        let (original, text) = self.0.get()?;
-        resource_urls_match(original.as_str(), url).then_some(text.as_str())
+    pub(in crate::runtime) fn matches(&self, url: &str) -> bool {
+        resource_urls_match(self.0.url.as_str(), url)
+    }
+
+    /// Run on the body storage worker. Neither a cache miss nor an eviction
+    /// should cause a network request or expose another navigation's source.
+    pub fn read(&self, limit: usize) -> Result<Option<String>> {
+        let ViewportDocument {
+            url,
+            cache,
+            capture,
+        } = self.0.as_ref();
+        if let Some(capture) = capture.upgrade()
+            && let Some(source) = capture.get()
+        {
+            return Ok((source.len() <= limit).then(|| source.clone()));
+        }
+        let Some(reference) = cache else {
+            return Ok(None);
+        };
+        let Some(entry) = reference.read(limit)? else {
+            return Ok(None);
+        };
+        if !resource_urls_match(&entry.metadata.final_url, url.as_str()) {
+            return Ok(None);
+        }
+        let headers = &entry.metadata.headers;
+        let content_type = moli_web_mime::response_document_content_type(headers);
+        let (source, _) = crate::document_response_decoder::decode_document_response(
+            &entry.body,
+            headers,
+            content_type.as_deref(),
+            url,
+            None,
+        );
+        Ok((source.len() <= limit).then_some(source))
     }
 }
 
@@ -48,11 +98,12 @@ pub struct RendererResourceRequest {
     pub url: String,
     pub search: Option<RendererResourceSearch>,
     pub materialize_limit: usize,
-    pub main_document: Option<RendererMainDocumentResource>,
 }
 
 #[derive(Debug, Clone)]
 pub struct RendererResourceSearch {
+    /// Text already retrieved by the browser's storage worker.
+    pub content: Option<String>,
     pub query: String,
     pub case_sensitive: bool,
     pub is_regex: bool,
@@ -94,11 +145,18 @@ enum ResourceContentKind {
 impl PageVm {
     pub(crate) fn read_resource(
         &mut self,
-        request: RendererResourceRequest,
+        mut request: RendererResourceRequest,
     ) -> Result<RendererResourceOutcome> {
         // A resource can finish before the adapter consumes the Page snapshot.
         self.drain_network_output_into_report();
-        let resource = self.select_resource(&request);
+        let resource = match request
+            .search
+            .as_mut()
+            .and_then(|search| search.content.take())
+        {
+            Some(content) => RendererResourceOutcome::text(content),
+            None => self.select_resource(&request),
+        };
         match (resource, request.search) {
             (RendererResourceOutcome::Content { content, .. }, Some(search)) => Ok(
                 RendererResourceOutcome::Matches(self.vm_mut().search_text_by_lines(
@@ -123,22 +181,6 @@ impl PageVm {
             if !matches!(outcome, RendererResourceOutcome::ResourceNotFound) {
                 return outcome;
             }
-        } else if let Some(resource) = request.main_document.as_ref()
-            && resource.frame_id == request.frame_id
-            && resource_urls_match(resource.url.as_str(), &request.url)
-        {
-            return select_main_document(resource, request.materialize_limit);
-        }
-
-        #[cfg(feature = "molio")]
-        if root_frame
-            && let Some(document) = &self.devtools.viewport_document_source
-            && let Some(source) = document.get(&request.url)
-        {
-            if source.len() > request.materialize_limit {
-                return RendererResourceOutcome::ContentUnavailable;
-            }
-            return RendererResourceOutcome::text(source.to_owned());
         }
 
         select_subresource(
@@ -152,24 +194,28 @@ impl PageVm {
 }
 
 #[cfg(feature = "devtools")]
-fn select_main_document(
-    resource: &RendererMainDocumentResource,
-    materialize_limit: usize,
-) -> RendererResourceOutcome {
-    let Some(body) = resource.body.as_ref() else {
-        return RendererResourceOutcome::ContentUnavailable;
-    };
-    let Ok(bytes) = body.read_bytes(materialize_limit) else {
-        return RendererResourceOutcome::ContentUnavailable;
-    };
-    if bytes.len() > materialize_limit || !resource_has_content(bytes.len(), resource.from_cache) {
-        return RendererResourceOutcome::ContentUnavailable;
+impl RendererMainDocumentResource {
+    pub fn matches(&self, request: &RendererResourceRequest) -> bool {
+        self.frame_id == request.frame_id && resource_urls_match(self.url.as_str(), &request.url)
     }
-    decode_resource_content(
-        &bytes,
-        &resource.response_headers,
-        ResourceContentKind::MainDocument,
-    )
+
+    /// The immutable response may be file-backed. Read it on a storage worker.
+    pub fn read(self, materialize_limit: usize) -> RendererResourceOutcome {
+        let Some(body) = self.body.as_ref() else {
+            return RendererResourceOutcome::ContentUnavailable;
+        };
+        let Ok(bytes) = body.read_bytes(materialize_limit) else {
+            return RendererResourceOutcome::ContentUnavailable;
+        };
+        if bytes.len() > materialize_limit || !resource_has_content(bytes.len(), self.from_cache) {
+            return RendererResourceOutcome::ContentUnavailable;
+        }
+        decode_resource_content(
+            &bytes,
+            &self.response_headers,
+            ResourceContentKind::MainDocument,
+        )
+    }
 }
 
 #[cfg(feature = "devtools")]

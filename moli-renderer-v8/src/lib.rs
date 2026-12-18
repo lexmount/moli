@@ -380,6 +380,7 @@ pub use runtime::{
     RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
     RendererViewportPinch, RendererViewportPointerInput, RendererViewportState,
     RendererViewportSubscription, RendererViewportWheelInput, RendererViewportWheelPhase,
+    ViewportDocumentSource,
 };
 pub use service_worker_runtime::ServiceWorkerResourceStore;
 pub use shared_worker_runtime::RendererSharedWorkerRuntimeDiagnostics;
