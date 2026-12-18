@@ -37,7 +37,6 @@ use peniko::{
 #[cfg(feature = "pdf")]
 pub(crate) use shadows::box_shadow_bounds;
 pub(crate) use shadows::paint_box_shadow;
-#[cfg(feature = "molio")]
 use std::ops::Range;
 use std::sync::Arc;
 use svg_filter::{FilterArea, FilterImage, FilterPlan};
@@ -203,6 +202,16 @@ pub fn raster_damage_rows(
             PaintFragment::PushLayer {
                 filter: Some(_), ..
             } => return full,
+            PaintFragment::Border {
+                fallback_for: Some(id),
+                rect,
+                transform,
+                ..
+            } => (
+                *id,
+                grid.snap_rect(*rect).and_then(to_backend_rect),
+                *transform,
+            ),
             PaintFragment::Image(image) => (
                 image.image,
                 grid.snap_rect(image.destination).and_then(to_backend_rect),
@@ -279,7 +288,6 @@ impl RasterCache {
         }
         // Vello CPU rasterizes 4-pixel-high tile rows. Keep the original device
         // alignment so edges take the same coverage path as a full viewport.
-        const TILE_HEIGHT: u32 = 4;
         let start = start / TILE_HEIGHT * TILE_HEIGHT;
         let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
         let mut resources = self.resources(layout.byte_len);
@@ -294,7 +302,38 @@ impl RasterCache {
     }
 }
 
-#[cfg(feature = "molio")]
+const TILE_HEIGHT: u32 = 4;
+
+// An overcommitted scene can release its brushes between aligned bands.
+// Retry only spatially independent output. Never wait for pins this same
+// frame holds. Overlapping inputs that cannot fit still fail explicitly.
+fn render_split(
+    snapshot: &PaintSnapshot,
+    layout: RasterBufferLayout,
+    pixels: &mut [u8],
+    rows: Range<u32>,
+    resources: &mut RasterPaintResources,
+) -> Result<(), PaintError> {
+    let count = (rows.end - rows.start).div_ceil(TILE_HEIGHT);
+    if count < 2 {
+        return Err(PaintError::ImageUnavailable);
+    }
+    let middle = rows.start + (count / 2) * TILE_HEIGHT;
+    for band in [rows.start..middle, middle..rows.end] {
+        let remaining = resources.remaining_bytes;
+        let result =
+            render_snapshot_band(snapshot, layout, pixels, band.clone(), resources).map(|_| ());
+        resources.remaining_bytes = remaining;
+        match result {
+            Err(PaintError::ImageUnavailable) => {
+                render_split(snapshot, layout, pixels, band, resources)?
+            }
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
 fn render_snapshot_band<'a>(
     snapshot: &PaintSnapshot,
     layout: RasterBufferLayout,
@@ -367,6 +406,7 @@ fn render_snapshot_with_resources(
     pixels: &mut [u8],
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
+    let remaining = resources.remaining_bytes;
     let mut result = Ok(());
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
     renderer.render(
@@ -378,6 +418,19 @@ fn render_snapshot_with_resources(
         },
         pixels,
     );
+    if matches!(result, Err(PaintError::ImageUnavailable))
+        && validate_fragment_stream(snapshot)? == 0
+    {
+        drop(renderer);
+        resources.remaining_bytes = remaining;
+        return render_split(
+            snapshot,
+            dimensions,
+            pixels,
+            0..dimensions.height,
+            resources,
+        );
+    }
     result
 }
 
@@ -578,14 +631,13 @@ pub(crate) fn paint_fragment_stream(
     output: Rect,
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
-    // Keep the needed source region for each native filter. Unfiltered layers
-    // and clips inherit it, and popping a filter restores its parent's region.
-    let mut filter_inputs: Vec<(usize, Rect)> = Vec::new();
-    let mut layer_depth = 0_usize;
+    // Keep the filter input (also used for shadow and filter surfaces)
+    // separate from the tighter region that can contribute raster pixels.
+    let mut layers = Vec::new();
     let mut index = 0usize;
     while index < fragments.len() {
         let fragment = &fragments[index];
-        let input = filter_inputs.last().map_or(output, |&(_, input)| input);
+        let (input, images) = layers.last().copied().unwrap_or((output, output));
         let isolated_filter = match fragment {
             PaintFragment::PushLayer {
                 filter: Some(filter),
@@ -600,25 +652,42 @@ pub(crate) fn paint_fragment_stream(
                     transform,
                     ..
                 } => {
-                    layer_depth += 1;
-                    let input =
-                        filter_input_bounds(input, filter, device_transform(*transform, scale));
-                    filter_inputs.push((layer_depth, input));
+                    let transform = device_transform(*transform, scale);
+                    layers.push((
+                        filter_input_bounds(input, filter, transform),
+                        filter_input_bounds(images, filter, transform),
+                    ));
                 }
-                PaintFragment::PushLayer { .. } | PaintFragment::PushClip { .. } => {
-                    layer_depth += 1
+                PaintFragment::PushLayer {
+                    clip: shape,
+                    transform,
+                    ..
+                }
+                | PaintFragment::PushClip { shape, transform } => {
+                    let visible = crate::geometry::to_backend_rect_allow_empty(shape.bounds())
+                        .map(|rect| device_transform(*transform, scale).transform_rect_bbox(rect))
+                        .filter(|rect| rect.is_finite())
+                        .map_or(images, |bounds| images.intersect(bounds.expand()));
+                    layers.push((input, visible));
                 }
                 PaintFragment::PopLayer => {
-                    if filter_inputs
-                        .last()
-                        .is_some_and(|&(depth, _)| depth == layer_depth)
-                    {
-                        filter_inputs.pop();
-                    }
-                    layer_depth -= 1;
+                    layers.pop();
                 }
                 _ => {}
             }
+            let input = match fragment {
+                PaintFragment::Image(_)
+                | PaintFragment::Border {
+                    fallback_for: Some(_),
+                    ..
+                } => images,
+                PaintFragment::Tiles(tiles)
+                    if matches!(tiles.source, moli_layout::PaintTileSource::Image(..)) =>
+                {
+                    images
+                }
+                _ => input,
+            };
             paint_fragment(scene, snapshot, fragment, scale, output, input, resources)?;
             index += 1;
             continue;

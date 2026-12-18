@@ -1838,3 +1838,90 @@ fn raster_damage_repaints_changed_image_rows_with_exact_pixels() {
         .position(|(actual, expected)| actual != expected);
     assert_eq!(first_difference, None, "first mismatched BGRA pixel");
 }
+
+#[test]
+fn raster_demand_tracks_device_scale_clips_and_filter_halos() {
+    use moli_layout::{
+        ImageUnavailable, PaintImageResource, PaintImageSource, PaintTileAxis, PaintTileGrid,
+        PaintTileSource, PaintTiles,
+    };
+
+    #[derive(Debug)]
+    struct Requests(std::sync::mpsc::Sender<f64>);
+    impl PaintImageSource for Requests {
+        fn dimensions(&self) -> (u32, u32) {
+            (64, 64)
+        }
+        fn pixels_at_scale(
+            &self,
+            scale: f64,
+        ) -> Result<Option<Arc<moli_image::RgbaImage>>, ImageUnavailable> {
+            self.0.send(scale).unwrap();
+            let edge = (64. * scale).ceil() as u32;
+            Ok(Some(Arc::new(
+                moli_image::RgbaImage::try_new(
+                    edge,
+                    edge,
+                    [80, 70, 60, 255].repeat((edge * edge) as usize),
+                )
+                .unwrap(),
+            )))
+        }
+    }
+
+    let mut frame = snapshot(32, 32, 2.);
+    let (sender, requests) = std::sync::mpsc::channel();
+    let image = frame.add_image(PaintImageResource::Source(Arc::new(Requests(sender))));
+    let draw = |x, sampling| {
+        PaintFragment::Image(PaintImage {
+            image,
+            sampling,
+            destination: PaintRect::new(x, 0., 16., 16.),
+            transform: PaintTransform2D::IDENTITY,
+        })
+    };
+    let linear = PaintImageSampling::Linear;
+    frame.push_fragment(PaintFragment::push_clip(PaintRect::new(0., 0., 1., 1.)));
+    frame.push_fragment(draw(4., linear)); // entirely clipped out
+    frame.push_fragment(draw(0., linear)); // visible sliver still needs 32x32
+    frame.push_fragment(PaintFragment::PopLayer);
+    frame.push_fragment(draw(0., PaintImageSampling::Nearest));
+    frame.push_fragment(PaintFragment::PushLayer {
+        opacity: 1.,
+        blend_mode: PaintBlendMode::Normal,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(PaintRect::new(0., 0., 64., 64.)),
+        filter: Some(PaintFilter::Blur(3.)),
+        transform: PaintTransform2D::IDENTITY,
+    });
+    frame.push_fragment(draw(33., linear)); // outside output, inside blur input
+    frame.push_fragment(PaintFragment::PopLayer);
+
+    let axis = PaintTileAxis::new(0., 8., 8., 4);
+    for extent in [64., 16.] {
+        frame.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+            source: PaintTileSource::Image(image, linear),
+            source_rect: PaintRect::new(0., 0., extent, extent),
+            grid: PaintTileGrid {
+                x: axis,
+                y: axis,
+                coverage: PaintRect::new(0., 0., 32., 32.),
+                snap_tiles: false,
+            },
+            transform: PaintTransform2D::IDENTITY,
+        })));
+    }
+    let paint = raster_snapshot(&frame).unwrap();
+    assert_eq!(
+        requests.try_iter().collect::<Vec<_>>(),
+        [0.5, 1., 0.5, 0.25, 1.]
+    );
+    assert!(
+        paint
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [80, 70, 60, 255])
+    );
+}

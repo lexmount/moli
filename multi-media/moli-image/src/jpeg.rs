@@ -27,6 +27,8 @@ pub enum JpegEncodeError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum JpegDecodeError {
+    #[error("JPEG output dimensions did not match the requested scale")]
+    UnexpectedDimensions,
     #[error("JPEG decoding failed: {0}")]
     Decoding(#[from] libjpeg_turbo_rs::JpegError),
     #[error("JPEG decoder produced unsupported pixel format {format}")]
@@ -74,9 +76,21 @@ pub fn encode_jpeg(image: &RgbaImage, quality: u8) -> Result<EncodedJpeg, JpegEn
 }
 
 pub fn decode_jpeg(bytes: &[u8]) -> Result<RgbaImage, JpegDecodeError> {
+    decode_scaled(bytes, None, 1)
+}
+
+pub(super) fn decode_scaled(
+    bytes: &[u8],
+    original: Option<(u32, u32)>,
+    divisor: u32,
+) -> Result<RgbaImage, JpegDecodeError> {
     let mut decoder = Decoder::new_with_limits(bytes, jpeg_decode_limits())?;
     let header = decoder.header();
     let (width, height) = checked_jpeg_dimensions(header)?;
+    // Distinct original sizes can round to the same scaled dimensions.
+    if original.is_some_and(|size| size != (width, height)) {
+        return Err(JpegDecodeError::UnexpectedDimensions);
+    }
     if header.precision > 8 {
         return Err(JpegDecodeError::UnsupportedPixelFormat { format: "L16" });
     }
@@ -84,7 +98,14 @@ pub fn decode_jpeg(bytes: &[u8]) -> Result<RgbaImage, JpegDecodeError> {
         return Err(JpegDecodeError::UnsupportedPixelFormat { format: "CMYK32" });
     }
     decoder.set_output_format(PixelFormat::Rgba);
+    if divisor != 1 {
+        decoder.set_scale(libjpeg_turbo_rs::ScalingFactor::try_new(1, divisor)?);
+    }
     let decoded = decoder.decode_image()?;
+    let (width, height) = (width.div_ceil(divisor), height.div_ceil(divisor));
+    if (decoded.width, decoded.height) != (width as usize, height as usize) {
+        return Err(JpegDecodeError::UnexpectedDimensions);
+    }
     RgbaImage::try_new(width, height, decoded.into_vec()).map_err(Into::into)
 }
 
