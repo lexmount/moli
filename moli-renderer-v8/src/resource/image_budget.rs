@@ -54,6 +54,10 @@ pub(crate) enum ImageResourceBudgetError {
 }
 
 impl SharedImageResourceBudget {
+    pub(crate) fn shares_domain(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+
     /// Never block the page thread: it needs to drain completions to free slots.
     /// Bound the backlog by the inputs it retains, including per-request storage.
     pub(crate) fn admit_job(
@@ -153,7 +157,7 @@ impl Drop for ImageEncodedBytesPermit {
 }
 
 pub(crate) struct ImageDecodedBytesPermit {
-    budget: SharedImageResourceBudget,
+    pub(super) budget: SharedImageResourceBudget,
     decoded_bytes: usize,
 }
 
@@ -200,7 +204,7 @@ impl ImageDecodedBytesPermit {
     }
 
     pub(crate) fn belongs_to(&self, budget: &SharedImageResourceBudget) -> bool {
-        Arc::ptr_eq(&self.budget.state, &budget.state)
+        self.budget.shares_domain(budget)
     }
 
     pub(crate) fn grow_to(&mut self, decoded_bytes: usize) -> Result<(), ImageResourceBudgetError> {

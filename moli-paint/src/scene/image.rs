@@ -25,27 +25,39 @@ pub(super) fn paint_image(
     snapshot: &PaintSnapshot,
     image: &PaintImage,
     scale: f64,
-) {
+    input: peniko::kurbo::Rect,
+) -> Result<(), crate::PaintError> {
     let Some(resource) = snapshot.image(image.image) else {
-        return;
+        return Ok(());
     };
     let Some(destination) = snapshot.pixel_grid().snap_rect(image.destination) else {
-        return;
+        return Ok(());
     };
-    if resource.image.width == 0 || resource.image.height == 0 {
-        return;
+    let transform = device_transform(image.transform, scale);
+    if let Some(rect) = crate::geometry::to_backend_rect(destination) {
+        let bounds = transform.transform_rect_bbox(rect);
+        if bounds.is_finite() && bounds.expand().intersect(input).is_zero_area() {
+            return Ok(());
+        }
     }
-    let brush = raster_brush(&resource.image, image.sampling, Extend::Pad, Extend::Pad);
+    let Some(pixels) = resource
+        .pixels()
+        .map_err(|_| crate::PaintError::ImageUnavailable)?
+    else {
+        return Ok(());
+    };
+    if pixels.width == 0 || pixels.height == 0 {
+        return Ok(());
+    }
+    let brush = raster_brush(&pixels, image.sampling, Extend::Pad, Extend::Pad);
     let image_to_destination =
         Affine::translate((f64::from(destination.x), f64::from(destination.y)))
             * Affine::scale_non_uniform(
-                f64::from(destination.width) / f64::from(resource.image.width),
-                f64::from(destination.height) / f64::from(resource.image.height),
+                f64::from(destination.width) / f64::from(pixels.width),
+                f64::from(destination.height) / f64::from(pixels.height),
             );
-    scene.draw_image(
-        brush.as_ref(),
-        device_transform(image.transform, scale) * image_to_destination,
-    );
+    scene.draw_image(brush.as_ref(), transform * image_to_destination);
+    Ok(())
 }
 
 pub(crate) fn raster_brush(

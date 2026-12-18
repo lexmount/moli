@@ -190,7 +190,7 @@ pub fn raster_damage_rows(
         .images
         .iter()
         .zip(&current.images)
-        .all(|(old, new)| Arc::ptr_eq(&old.image, &new.image))
+        .all(|(old, new)| old.same_source(new))
     {
         return 0..0;
     }
@@ -221,7 +221,7 @@ pub fn raster_damage_rows(
         let Some((old, new)) = previous.image(id).zip(current.image(id)) else {
             return full;
         };
-        if Arc::ptr_eq(&old.image, &new.image) {
+        if old.same_source(new) {
             continue;
         }
         let Some(rect) = rect else { return full };
