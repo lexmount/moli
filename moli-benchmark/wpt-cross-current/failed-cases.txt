@@ -2010,13 +2010,8 @@ loading/preloader-css-import-no-space.html
 loading/preloader-css-import-single-quote.html
 loading/preloader-css-import.html
 longtask-timing/containerTypes.html
-longtask-timing/longtask-attributes.html
 longtask-timing/longtask-in-childiframe-crossorigin.html
-longtask-timing/longtask-in-externalscript.html
-longtask-timing/longtask-in-raf.html
 longtask-timing/longtask-in-sibling-iframe-crossorigin.html
-longtask-timing/longtask-promise.html
-longtask-timing/longtask-tojson.html
 magnetometer/Magnetometer-supported-by-permissions-policy.html
 mediacapture-insertable-streams/legacy/MediaStreamTrackGenerator-in-service-worker.https.html
 navigation-api/navigate-event/dangling-navigate-event-after-bfcache-restore.html
