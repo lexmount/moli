@@ -652,3 +652,185 @@ fn scroll_does_not_advance_a_pending_or_reentrant_animation_frame() {
         }
     });
 }
+
+// DOM mutations and rendering opportunities must see the same instant.
+fn animation_test_clock(page: &PageVm, start: std::time::Instant) -> impl FnMut(u64) + use<> {
+    let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+    let mut sample = None;
+    move |ms| {
+        drop(sample.take());
+        let now = start + std::time::Duration::from_millis(ms);
+        let host = host.borrow();
+        host.set_realtime_opportunity_clock_for_test(now);
+        sample = Some(host.common.animation_clock.enter_script_time(now));
+    }
+}
+
+#[test]
+fn css_animation_end_dismisses_a_shadow_widget_after_a_click() {
+    run_page_vm_large_stack_async_test("shadow-animation-end", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for policy in POLICIES {
+            let mut page = document_events_page(&loader, policy).await;
+            page.vm_mut().eval(r#"
+                const root = document.body.appendChild(document.createElement('div'))
+                    .attachShadow({mode: 'open'});
+                const events = [];
+                document.addEventListener('animationend', () => events.push('escaped'));
+                root.addEventListener('animationend', e => {
+                    events.push([e instanceof AnimationEvent, e.isTrusted, e.animationName,
+                        e.elapsedTime, e.target === widget, e.bubbles, e.cancelable,
+                        e.composed, e.pseudoElement].join('|'));
+                    if (e.target === widget && e.animationName === 'slideOut') widget.remove();
+                });
+                root.innerHTML = '<style></style><section><button>Allow</button></section>';
+                const sheet = root.querySelector('style').sheet;
+                sheet.insertRule('@keyframes slideOut {from{transform:translateX(0)}to{transform:translateX(-100%)}}');
+                sheet.insertRule('.closing {animation: slideOut 250ms ease-out 125ms 2 forwards}');
+                const widget = root.querySelector('section');
+                widget.querySelector('button').onclick = () => widget.classList.add('closing');
+            "#).unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+            let start = std::time::Instant::now();
+            let mut at = animation_test_clock(&page, start);
+            at(0);
+            page.vm_mut()
+                .eval("widget.querySelector('button').click()")
+                .unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            for ms in [125, 375] {
+                assert_eq!(
+                    page.next_rendering_opportunity_deadline_for_test(),
+                    Some(start + std::time::Duration::from_millis(ms)),
+                    "{policy:?}, animation boundary at {ms}ms",
+                );
+                at(ms);
+                run_opportunity(&mut page, &loader).await.unwrap();
+                assert_eq!(
+                    page.vm_mut()
+                        .eval("events.length + ':' + widget.isConnected")
+                        .unwrap(),
+                    "0:true"
+                );
+            }
+            let end = start + std::time::Duration::from_millis(625);
+            assert_eq!(
+                page.next_rendering_opportunity_deadline_for_test(),
+                Some(end),
+                "{policy:?}"
+            );
+            at(500);
+            page.vm_mut().eval("widget.classList.add('other')").unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut()
+                    .eval("events.length + ':' + widget.isConnected")
+                    .unwrap(),
+                "0:true"
+            );
+            assert_eq!(
+                page.next_rendering_opportunity_deadline_for_test(),
+                Some(end)
+            );
+            at(625);
+            drain_rendering_updates(&mut page, &loader).await;
+            assert_eq!(
+                page.vm_mut()
+                    .eval("events.join(',') + ':' + widget.isConnected")
+                    .unwrap(),
+                "true|true|slideOut|0.5|true|true|false|false|:false",
+                "{policy:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn css_animation_end_respects_cancellation_pause_and_replacement() {
+    run_page_vm_large_stack_async_test("animation-end-lifetime", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = document_events_page(&loader, LayoutPolicy::Lazy).await;
+        let start = std::time::Instant::now();
+        let mut at = animation_test_clock(&page, start);
+        at(0);
+        page.vm_mut()
+            .eval(
+                r#"
+            document.head.appendChild(document.createElement('style')).textContent =
+                '@keyframes a {to {opacity:0}} @keyframes b {to {opacity:1}}';
+            const item = document.body.appendChild(document.createElement('div'));
+            const events = [];
+            item.onanimationend = e => events.push(e.animationName + ':' + e.elapsedTime);
+            item.style.animation = 'missing 1s, a 1s infinite, b 1s paused';
+        "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("events.length").unwrap(), "0");
+        at(1000);
+        page.vm_mut()
+            .eval("item.style.animation = 'b 1s -250ms'")
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.next_rendering_opportunity_deadline_for_test(),
+            Some(start + std::time::Duration::from_millis(1750))
+        );
+        at(1250);
+        page.vm_mut()
+            .eval("item.style.animationPlayState = 'paused'")
+            .unwrap();
+        drain_rendering_updates(&mut page, &loader).await;
+        at(2000);
+        page.vm_mut()
+            .eval("item.style.animationPlayState = 'running'")
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.next_rendering_opportunity_deadline_for_test(),
+            Some(start + std::time::Duration::from_millis(2500))
+        );
+        at(2250);
+        page.vm_mut()
+            .eval("item.style.animation = 'a 250ms'")
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        at(2500);
+        drain_rendering_updates(&mut page, &loader).await;
+        page.vm_mut().eval("item.style.color = 'red'").unwrap();
+        drain_rendering_updates(&mut page, &loader).await;
+        page.vm_mut().eval("item.style.animation = 'b 1s'").unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        page.vm_mut().eval("item.remove()").unwrap();
+        drain_rendering_updates(&mut page, &loader).await;
+        assert_eq!(page.vm_mut().eval("events.join(',')").unwrap(), "a:0.25");
+    });
+}
+
+#[test]
+fn css_animation_end_only_fires_for_rendered_elements_and_restarts_after_display_none() {
+    run_page_vm_large_stack_async_test("animation-end-display", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = document_events_page(&loader, LayoutPolicy::Lazy).await;
+        page.vm_mut()
+            .eval(
+                r#"
+            const events = [];
+            window.addEventListener("animationend", e => events.push(e.animationName));
+            document.body.innerHTML = `<style>@keyframes done {to {opacity:0}}</style>
+                <div id=outer style="display:none"><div style="animation:done 0s"></div></div>`;
+            const outerEl = document.getElementById("outer");
+        "#,
+            )
+            .unwrap();
+        drain_rendering_updates(&mut page, &loader).await;
+        assert_eq!(page.vm_mut().eval("events.length").unwrap(), "0");
+        for display in ["block", "none", "block"] {
+            page.vm_mut()
+                .eval(&format!("outerEl.style.display = '{display}'"))
+                .unwrap();
+            drain_rendering_updates(&mut page, &loader).await;
+        }
+        assert_eq!(page.vm_mut().eval("events.join(',')").unwrap(), "done,done");
+    });
+}
