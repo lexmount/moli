@@ -3340,8 +3340,6 @@ impl ScriptVm {
                 && !alt
                 && !shift
                 && key_lower == "a"
-                && (target.is_text_control
-                    || contenteditable_editing_host(runtime, handle).is_some())
                 && let Some(document_handle) = runtime.dom_host().owner_document_handle(handle)
                 && let Some(document) = node_wrapper_from_handle(scope, document_handle)
             {
