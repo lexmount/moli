@@ -144,6 +144,7 @@ fn native_ax_role(element: &Element) -> &'static str {
             InputType::Search => "searchbox",
             InputType::Number => "spinbutton",
             InputType::Range => "slider",
+            InputType::Checkbox if element.has_attribute("switch") => "switch",
             InputType::Checkbox => "checkbox",
             InputType::Radio => "radio",
             InputType::Button | InputType::Submit | InputType::Reset | InputType::Image => "button",

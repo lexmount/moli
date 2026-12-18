@@ -176,6 +176,33 @@ fn nested_list_levels_count_only_html_list_containers() {
 }
 
 #[test]
+fn ax_checkbox_switch_reports_checkedness_without_a_mixed_state() {
+    let (mut document, host) = document_with_host();
+    let input = append_element(&mut document, host, "input");
+    assert!(document.set_attribute(input, "type", "checkbox"));
+    assert!(document.set_indeterminate_state(input, true));
+    let check = |document: &DomHost, role: &str, checked: &str| {
+        let nodes = tree(document);
+        let node = node_by_id(&nodes, input);
+        assert_eq!(node["role"]["value"], role);
+        let property = node["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|property| property["name"] == "checked")
+            .unwrap();
+        assert_eq!(property["value"]["value"], checked);
+    };
+    check(&document, "checkbox", "mixed");
+    assert!(document.set_attribute(input, "switch", ""));
+    check(&document, "switch", "false");
+    assert!(document.set_checked_state(input, true));
+    check(&document, "switch", "true");
+    assert!(document.remove_attribute(input, "switch"));
+    check(&document, "checkbox", "mixed");
+}
+
+#[test]
 fn ax_requires_styles_for_connected_elements() {
     let (document, _) = document_with_host();
     assert!(

@@ -1023,6 +1023,14 @@ impl Element {
                 .unwrap_or_else(|| self.has_attribute("defaultindeterminate"))
     }
 
+    /// Switches still store the IDL flag, but never expose a mixed checkbox state.
+    pub fn is_indeterminate_checkbox(&self) -> bool {
+        self.indeterminate()
+            && self.is_html_input()
+            && self.input_type() == InputType::Checkbox
+            && !self.has_attribute("switch")
+    }
+
     pub fn blocks_form_submission(&self) -> bool {
         matches!(self.local_name(), "select" | "textarea")
             && self.namespace() == "http://www.w3.org/1999/xhtml"
