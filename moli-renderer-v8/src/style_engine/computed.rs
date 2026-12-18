@@ -905,7 +905,7 @@ fn record_screen_restyle<E: TElement>(
         .document_state
         .record_screen_style_damage(handle, old_primary.is_some(), || {
             if !element.as_node().is_in_document() {
-                return Some(ServoRestyleDamage::empty());
+                return ServoRestyleDamage::empty();
             }
             // The ancestor effect handles opacity. A leaf's text uses its
             // parent's refreshed brush, so a decoration flag change only
@@ -922,7 +922,9 @@ fn record_screen_restyle<E: TElement>(
                     .traversal_children()
                     .any(|child| child.as_element().is_some())
             {
-                return None;
+                // This subtree still needs layout. Record its root so
+                // construction can keep the unaffected branches.
+                return ServoRestyleDamage::RELAYOUT;
             }
             let mut damage = screen_primary_damage::<E>(previous, data, changed_flags)?;
             damage |= layout_damage_for_style_change(old_primary, new_primary);
@@ -934,7 +936,7 @@ fn record_screen_restyle<E: TElement>(
             {
                 damage |= layout_damage_for_style_change(old.as_ref(), new.as_ref());
             }
-            Some(damage)
+            damage
         })
 }
 
