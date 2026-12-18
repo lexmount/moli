@@ -8,11 +8,14 @@ use moli_core::{
     runtime::BrowserConfig,
 };
 use moli_fetch::{FetchConfig, LocalFilePolicy, WebBotAuthProfile, WebBotAuthSigner};
+use moli_protocol_server::control_auth::{CDP_TOKEN_ENV, ControlToken};
 use moli_system_locale::system_languages;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use crate::cli::{Cli, Commands, CommonArgs, DumpFormat, StripOptions, WebBotAuthProfileChoice};
+use crate::cli::{
+    Cli, Commands, CommonArgs, DumpFormat, ServeArgs, StripOptions, WebBotAuthProfileChoice,
+};
 use crate::network_trace::NetworkTraceConfigSummary;
 
 pub use moli_protocol_server::ServerConfig;
@@ -85,6 +88,8 @@ impl AppConfig {
                 config.server.port = args.port;
                 config.server.timeout_secs = args.timeout;
                 config.server.remote_allow_origins = args.remote_allow_origins.clone();
+                config.server.control_token = control_token_from_args(args)?;
+                config.server.allow_unauthenticated_remote = args.allow_unauthenticated_remote;
                 if let Some(interval_ms) = args.screencast_interval {
                     if !config.browser.layout_policy().uses_real_layout() {
                         bail!(
@@ -112,6 +117,22 @@ impl AppConfig {
         self.add_document_start_script(source);
         self
     }
+}
+
+/// The token file wins over `MOLI_CDP_TOKEN`; errors never include the value.
+fn control_token_from_args(args: &ServeArgs) -> Result<Option<ControlToken>> {
+    let file_contents = args
+        .cdp_token_file
+        .as_deref()
+        .map(|path| {
+            std::fs::read(path).with_context(|| format!("failed to read --cdp-token-file `{path}`"))
+        })
+        .transpose()?;
+    let env_value = std::env::var_os(CDP_TOKEN_ENV);
+    Ok(ControlToken::resolve(
+        file_contents.as_deref(),
+        env_value.as_ref().map(|value| value.as_encoded_bytes()),
+    )?)
 }
 
 fn block_host_file_access_from_env() -> Result<bool> {
