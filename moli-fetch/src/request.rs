@@ -1426,7 +1426,21 @@ impl Request {
         &self,
         headers: Vec<(String, String)>,
     ) -> std::sync::Arc<crate::DispatchedRequest> {
+        self.capture_dispatched_request_for_url(&self.url, headers)
+    }
+
+    pub(crate) fn capture_dispatched_request_for_url(
+        &self,
+        destination: &Url,
+        headers: Vec<(String, String)>,
+    ) -> std::sync::Arc<crate::DispatchedRequest> {
         std::sync::Arc::new(crate::DispatchedRequest {
+            document_referrer: if self.is_navigation_request() {
+                self.referrer_header_value(destination)
+                    .map(String::into_boxed_str)
+            } else {
+                None
+            },
             load_metadata: Some(self.load_metadata()),
             method: self.method.clone(),
             headers,
@@ -1472,8 +1486,10 @@ impl Request {
         // Keep the accepted next request even if cache/transport admission
         // subsequently fails. Its destination can refine the finalized headers.
         if redirect.dispatched_request.is_none() {
-            redirect.dispatched_request =
-                Some(self.capture_dispatched_request(self.request_headers.to_byte_strings()));
+            redirect.dispatched_request = Some(self.capture_dispatched_request_for_url(
+                &redirect.to_url,
+                self.request_headers.to_byte_strings(),
+            ));
         }
         self.redirect_chain.push(redirect);
     }

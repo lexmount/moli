@@ -896,6 +896,9 @@ pub struct NetworkRequestExtraInfo {
 /// Redirect records share this snapshot and its immutable upload bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchedRequest {
+    /// Referrer Policy's result for a navigation to this hop. Keep the decision
+    /// separate from any raw Referer header injected by a protocol client.
+    pub document_referrer: Option<Box<str>>,
     pub load_metadata: Option<crate::RequestLoadMetadata>,
     pub method: String,
     pub headers: Vec<(String, String)>,

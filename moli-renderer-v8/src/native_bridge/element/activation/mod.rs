@@ -45,7 +45,7 @@ pub(in crate::native_bridge) use targets::{
     named_iframe_target_handle_for_navigation,
 };
 pub(in crate::native_bridge::element) use targets::{
-    queue_deferred_named_iframe_target_navigation_from_document,
+    navigation_relations, queue_deferred_named_iframe_target_navigation_from_document,
     queue_deferred_named_iframe_target_request,
 };
 

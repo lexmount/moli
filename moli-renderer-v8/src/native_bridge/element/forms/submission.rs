@@ -10,6 +10,7 @@ use crate::native_bridge::element::activate_handle_via_keyboard;
 use crate::native_bridge::element::activation::{
     SpecialBrowsingContextTarget, browsing_context_window_for_dispatch_scope,
     form_navigation_target_document, named_iframe_target_handle_for_navigation,
+    navigation_relations,
 };
 #[cfg(feature = "devtools")]
 use crate::native_bridge::element::{TextEditInputType, dispatch_beforeinput};
@@ -626,13 +627,24 @@ pub(in crate::native_bridge) fn submit_form_default_action(
     }
     // formdata can change the policy. Read it now from the captured submitting
     // Document, not the form's potentially changed owner or navigation target.
+    let runtime = unsafe { &*runtime_ptr };
+    let relations = navigation_relations(
+        runtime,
+        form_handle,
+        target_name.as_deref().unwrap_or("_self"),
+    );
+    let referrer_policy = if relations.suppress_referrer {
+        Some("no-referrer".to_owned())
+    } else {
+        crate::context_bootstrap::document_referrer_policy_for_native_document(
+            runtime,
+            submitting_document,
+        )
+    };
     let initiator = RendererNavigationInitiator::new(
         initiator_url,
         initiator_origin,
-        crate::context_bootstrap::document_referrer_policy_for_native_document(
-            unsafe { &*runtime_ptr },
-            submitting_document,
-        ),
+        referrer_policy,
         allows_local_files,
     );
 
@@ -756,6 +768,7 @@ pub(in crate::native_bridge) fn submit_form_default_action(
                 top_level_history(&resolved_url),
                 user_initiated,
                 initiator,
+                !relations.suppress_opener,
             ),
             FormSubmissionMethod::Post {
                 resolved_url,

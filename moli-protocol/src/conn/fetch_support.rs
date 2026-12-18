@@ -360,6 +360,15 @@ impl PendingFetchNavigation {
             }
             .apply(request);
             self.navigation.update_request_snapshot(request);
+            if let Some(hop) = self.navigation.redirect_chain.last_mut() {
+                // A later handler can fulfill this hop without reaching the network.
+                // Keep the synthetic response and the live request on the same
+                // dispatch snapshot, using the referrer state of this redirect.
+                hop.dispatched_request = Some(
+                    request.capture_dispatched_request(request.request_headers.to_byte_strings()),
+                );
+                request.observe_redirect_requests(&self.navigation.redirect_chain);
+            }
             return;
         }
 
