@@ -389,10 +389,11 @@ fn implicit_scope_root_for_stylesheet_owner(
 ) -> Option<ImplicitScopeRoot> {
     let parent = host.node(owner)?.parent_node()?;
     if host.is_shadow_root(parent) {
-        return host
-            .shadow_root_host(parent)
-            .and_then(|host_element| opaque_element_for_handle(host, host_element))
-            .map(ImplicitScopeRoot::ShadowHost);
+        // A sheet directly under a ShadowRoot has the same implicit scope
+        // as a sheet adopted there. Stylo resolves Constructed against the
+        // current host. ShadowHost would require a per-sheet lookup on
+        // TElement, which the adapter does not provide.
+        return Some(ImplicitScopeRoot::Constructed);
     }
     host.node(parent)?.as_element()?;
     let opaque_parent = opaque_element_for_handle(host, parent)?;

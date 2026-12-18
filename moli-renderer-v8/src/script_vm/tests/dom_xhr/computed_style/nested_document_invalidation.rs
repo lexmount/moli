@@ -438,6 +438,26 @@ fn implicit_scope_root_for_owner_stylesheet_matches_parent_element() {
 }
 
 #[test]
+fn implicit_scope_under_shadow_root_uses_current_host_and_respects_limits() {
+    let mut vm = new_storage_test_vm("https://shadow-scope.test/");
+    let result = vm.eval(r#"(() => {
+        const doc = document.documentElement || document.appendChild(document.createElement('html'));
+        const body = document.body || doc.appendChild(document.createElement('body'));
+        const result = [];
+        for (const padding of [6, 12]) {
+            const host = body.appendChild(document.createElement('div'));
+            const root = host.attachShadow({mode: 'open'});
+            root.innerHTML = `<div class="widget"><div class="widget"></div></div>
+                <style>@scope to (.widget > *) { .widget { padding: ${padding}px } }</style>`;
+            const [outer, inner] = root.querySelectorAll('.widget');
+            result.push(getComputedStyle(outer).paddingLeft, getComputedStyle(inner).paddingLeft);
+        }
+        return JSON.stringify(result);
+    })()"#).unwrap();
+    assert_eq!(result, r#"["6px","0px","12px","0px"]"#);
+}
+
+#[test]
 fn computed_style_is_empty_for_disconnected_shadow_tree_elements() {
     let mut vm = new_storage_test_vm("https://computed-style-disconnected-shadow.test/");
     let document = vm.document_handle_for_test();
