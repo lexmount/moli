@@ -56,13 +56,13 @@ impl CustomElementStore {
             .take_pending_wrapper_for(scope, new_target)
     }
 
-    pub(crate) fn has_pending_wrapper_for(
+    pub(crate) fn pending_handle_for(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         new_target: v8::Local<'_, v8::Function>,
-    ) -> bool {
+    ) -> Option<DomHandle> {
         self.construction_stack
-            .has_pending_wrapper_for(scope, new_target)
+            .pending_handle_for(scope, new_target)
     }
 
     pub(crate) fn is_upgraded_handle(&self, handle: DomHandle) -> bool {
