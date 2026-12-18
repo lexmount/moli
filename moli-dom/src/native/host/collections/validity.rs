@@ -94,7 +94,7 @@ impl DomHost {
         if let Some(input_type) = input_type {
             validity.type_mismatch = !value.is_empty()
                 && input_type_value_mismatch(input_type, value, element.has_attribute("multiple"));
-            validity.bad_input = input_type == InputType::Number && element.input_bad_input();
+            validity.bad_input = element.input_bad_input();
             if input_type.supports_value_as_number()
                 && let Some(number) = parse_input_numeric_value(input_type, value)
             {
