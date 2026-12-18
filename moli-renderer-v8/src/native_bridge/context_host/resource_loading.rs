@@ -212,9 +212,14 @@ impl PageScriptHost {
 
     pub(crate) fn start_dynamic_import(
         &mut self,
-        request: PendingDynamicModuleImport,
+        mut request: PendingDynamicModuleImport,
         key: &ModuleMapKey,
     ) -> Option<u64> {
+        // The script can revoke the URL before the queued graph starts.
+        let identity = request.owner().execution_context();
+        request.capture_blob_resource(|| {
+            crate::network_host::BlobUrlFetchEnvironment::for_identity(self, identity)
+        });
         // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
         let runtime = unsafe { &mut *self.document_runtime };
         if let Some(target) = request.evaluated_target(runtime, key) {
