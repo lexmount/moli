@@ -4,14 +4,16 @@ use crate::{
     context_bootstrap::throw_dom_exception_value, native_bridge::CanvasImageSize,
     web_api_interfaces,
 };
+use moli_image::RgbaImage;
 use moli_webapi::image_bitmap::image_bitmap_pixels_copy;
+use std::sync::Arc;
 
 pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
     size: CanvasImageSize,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    let (pixels, width, height, origin_clean) = image_source_snapshot(scope, source, size)?;
+    let (image, origin_clean) = image_source_snapshot(scope, source, size)?;
     if !origin_clean {
         throw_dom_exception_value(
             scope,
@@ -20,51 +22,59 @@ pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
         );
         return None;
     }
-    Some((pixels, width, height))
+    let RgbaImage {
+        rgba,
+        width,
+        height,
+    } = Arc::unwrap_or_clone(image);
+    Some((rgba, width, height))
 }
 
 pub(super) fn image_source_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
     size: CanvasImageSize,
-) -> Option<(Vec<u8>, u32, u32, bool)> {
-    if web_api_interfaces::VideoFrame::is_instance(scope, source) {
-        return moli_webapi::video_frame::rendered_pixels(scope, source)
-            .map(|(bytes, width, height)| (bytes, width, height, true));
-    }
-    if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
-        let pixels = image_bitmap_pixels_copy(scope, source);
-        if pixels.is_none() {
-            throw_dom_exception_value(scope, "The ImageBitmap is detached.", "InvalidStateError");
-        }
-        return pixels.map(|(bytes, width, height)| (bytes, width, height, true));
-    }
+) -> Option<(Arc<RgbaImage>, bool)> {
+    // Decoded images are immutable and can be shared. Mutable canvas and
+    // media sources need an owned snapshot at the time of this call.
     if web_api_interfaces::HTMLImageElement::is_instance(scope, source)
         || web_api_interfaces::SVGImageElement::is_instance(scope, source)
     {
         let realm = scope.get_current_context();
-        let (pixels, _, origin_clean) = image_element_pixels(scope, source, realm, size)?;
-        Some((
-            pixels.rgba.clone(),
-            pixels.width,
-            pixels.height,
-            origin_clean,
-        ))
+        let (image, _, origin_clean) = image_element_pixels(scope, source, realm, size)?;
+        return Some((image, origin_clean));
+    }
+    let (pixels, origin_clean) = if web_api_interfaces::VideoFrame::is_instance(scope, source) {
+        (
+            moli_webapi::video_frame::rendered_pixels(scope, source)?,
+            true,
+        )
+    } else if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
+        let Some(pixels) = image_bitmap_pixels_copy(scope, source) else {
+            throw_dom_exception_value(scope, "The ImageBitmap is detached.", "InvalidStateError");
+            return None;
+        };
+        (pixels, true)
     } else if web_api_interfaces::HTMLCanvasElement::is_instance(scope, source)
         || web_api_interfaces::OffscreenCanvas::is_instance(scope, source)
     {
-        canvas_like_pixels_copy(scope, source).map(|(bytes, width, height)| {
-            (
-                bytes,
-                width,
-                height,
-                canvas_like_origin_clean(scope, source),
-            )
-        })
+        (
+            canvas_like_pixels_copy(scope, source)?,
+            canvas_like_origin_clean(scope, source),
+        )
     } else {
         // Video elements still need a native pixel producer.
-        None
-    }
+        return None;
+    };
+    let (rgba, width, height) = pixels;
+    Some((
+        Arc::new(RgbaImage {
+            rgba,
+            width,
+            height,
+        }),
+        origin_clean,
+    ))
 }
 
 pub(super) fn image_element_pixels<'s>(
@@ -72,7 +82,7 @@ pub(super) fn image_element_pixels<'s>(
     source: v8::Local<'s, v8::Object>,
     realm: v8::Local<'s, v8::Context>,
     size: CanvasImageSize,
-) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
+) -> Option<(Arc<RgbaImage>, (f64, f64), bool)> {
     let (host, handle) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
             .ok()?;

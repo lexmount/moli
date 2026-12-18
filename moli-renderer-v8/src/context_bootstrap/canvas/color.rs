@@ -3,12 +3,6 @@ use style::color::{AbsoluteColor, ColorFlags, ColorSpace};
 use style::values::serialize_specified_dimension;
 use style_traits::{CssWriter, ToCss};
 
-#[derive(Clone, Copy)]
-pub(super) enum CanvasColorStyle {
-    Fill,
-    Stroke,
-}
-
 pub(super) fn serialize_canvas_color(mut color: AbsoluteColor) -> String {
     let missing_components = color.flags.intersects(
         ColorFlags::C0_IS_NONE

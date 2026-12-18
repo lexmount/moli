@@ -1,6 +1,7 @@
 //! WebCodecs VideoFrame bindings. CPU layout and conversion live in moli-video-frame.
 
 use crate::{
+    canvas_context_values::CanvasImageSource,
     dom_rect::{DomRectInit, build_dom_rect_clone_object},
     interfaces as web_api_interfaces,
 };
@@ -310,30 +311,6 @@ struct BufferConstructorArgs<'s> {
     source: webidl::AllowSharedBufferSource<'s>,
     #[webidl(required, dictionary)]
     init: BufferInit<'s>,
-}
-
-/// Shared Web IDL source union for VideoFrame and canvas drawing APIs.
-pub struct CanvasImageSource;
-
-impl CanvasImageSource {
-    pub const NAME: &'static str = "CanvasImageSource";
-
-    pub fn is_instance<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-        source: v8::Local<'s, v8::Object>,
-    ) -> bool {
-        [
-            web_api_interfaces::HTMLImageElement::DESCRIPTOR,
-            web_api_interfaces::SVGImageElement::DESCRIPTOR,
-            web_api_interfaces::HTMLVideoElement::DESCRIPTOR,
-            web_api_interfaces::HTMLCanvasElement::DESCRIPTOR,
-            web_api_interfaces::OffscreenCanvas::DESCRIPTOR,
-            web_api_interfaces::ImageBitmap::DESCRIPTOR,
-            web_api_interfaces::VideoFrame::DESCRIPTOR,
-        ]
-        .iter()
-        .any(|interface| interface.is_instance(scope, source))
-    }
 }
 
 #[derive(webidl::WebIdlArgs)]

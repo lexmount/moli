@@ -616,7 +616,9 @@ fn canvas_factories_use_the_receivers_realm_after_constructor_replacement() {
   const canvas = child.document.createElement('canvas');
   const offscreen = new child.OffscreenCanvas(2, 2);
   const constructors = [child.CanvasRenderingContext2D, child.OffscreenCanvasRenderingContext2D];
-  for (const ctor of constructors) {
+  const childPattern = child.CanvasPattern;
+  const outer = [CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D];
+  for (const ctor of [...constructors, childPattern]) {
     Object.defineProperty(child, ctor.name, {get() { throw Error('public lookup'); }});
   }
   const contexts = [
@@ -628,6 +630,10 @@ fn canvas_factories_use_the_receivers_realm_after_constructor_replacement() {
     if (Object.getPrototypeOf(ctx) !== ctor.prototype || ctx.globalAlpha !== 1) return false;
     ctx.fillRect(0, 0, 1, 1);
     if (ctx.getImageData(0, 0, 1, 1).data[3] !== 255) return false;
+    const pattern = outer[i].prototype.createPattern.call(ctx, offscreen, 'repeat');
+    if (Object.getPrototypeOf(pattern) !== childPattern.prototype) return false;
+    ctx.fillStyle = pattern;
+    if (ctx.fillStyle !== pattern) return false;
     try {
       ctor.prototype.fillRect.call(Object.create(ctor.prototype), 0, 0, 1, 1);
       return false;
@@ -1229,6 +1235,109 @@ fn canvas_pattern_snapshots_pixels_and_applies_live_transforms_to_fills_and_stro
     assert_eq!(
         result,
         r##"[true,true,true,".BRBRBRB","BRBRBRBR",".BRBRBRB","RBRBRBRB",128,"#ff0000","#000000"]"##
+    );
+}
+
+#[test]
+fn canvas_pattern_direct_rect_matches_path_coverage_and_compositing() {
+    let mut vm = new_storage_test_vm("https://canvas-pattern-rect.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const tile = new OffscreenCanvas(3, 2);
+  const tc = tile.getContext('2d');
+  tc.fillStyle = 'red';
+  tc.fillRect(0, 0, 2, 1);
+  tc.fillStyle = 'rgba(0, 0, 255, 0.5)';
+  tc.fillRect(1, 1, 2, 1);
+  const html = document.createElement('canvas');
+  html.width = 13;
+  html.height = 9;
+  for (const canvas of [html, new OffscreenCanvas(13, 9)]) {
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    const rects = [[10, 4, -14, -5], [2, 1, 7, 5], [20, 20, 1, 1]];
+    const render = (pattern, op, rect, path) => {
+      ctx.resetTransform();
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = 'lime';
+      ctx.fillRect(0, 0, 13, 9);
+      ctx.translate(1, 1);
+      ctx.globalAlpha = 0.5;
+      ctx.globalCompositeOperation = op;
+      ctx.fillStyle = pattern;
+      if (path) {
+        ctx.beginPath();
+        ctx.rect(...rect);
+        ctx.fill();
+      } else {
+        ctx.fillRect(...rect);
+      }
+      return ctx.getImageData(0, 0, 13, 9).data;
+    };
+    for (const mode of ['repeat', 'repeat-x', 'repeat-y', 'no-repeat']) {
+      const pattern = ctx.createPattern(tile, mode);
+      for (const matrix of [{e: 3, f: 1}, {a: 0, b: -1, c: 1, d: 0, e: 2, f: 3}]) {
+        pattern.setTransform(matrix);
+        for (const op of ['source-over', 'copy', 'destination-in']) {
+          for (const rect of rects) {
+            const direct = render(pattern, op, rect, false);
+            const path = render(pattern, op, rect, true);
+            const i = direct.findIndex((value, i) => value !== path[i]);
+            if (i !== -1) return JSON.stringify([mode, matrix, op, rect, i, direct[i], path[i]]);
+          }
+        }
+      }
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn canvas_pattern_style_keeps_its_wrapper_alive_only_while_assigned() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://canvas-pattern-gc.test/");
+    let collect = |vm: &mut crate::runtime::PageVmTaskExecutorTestHarness| {
+        vm.renderer_document_isolate
+            .clone()
+            .with_entered_renderer_document_isolate(|isolate| {
+                isolate.clear_kept_objects();
+                isolate.low_memory_notification();
+                Ok(())
+            })
+            .unwrap();
+    };
+    vm.eval(
+        r#"
+        globalThis.ctx = new OffscreenCanvas(2, 1).getContext("2d");
+        (() => {
+          const pattern = ctx.createPattern(ctx.canvas, 'repeat');
+          pattern.context = ctx;
+          globalThis.weakPattern = new WeakRef(pattern);
+          ctx.fillStyle = ctx.strokeStyle = pattern;
+          ctx.fillStyle = 'red';
+          ctx.strokeStyle = 'not-a-color';
+        })()
+    "#,
+    )
+    .unwrap();
+    collect(&mut vm);
+    assert_eq!(
+        vm.eval("weakPattern.deref() === ctx.strokeStyle && ctx.strokeStyle.context === ctx")
+            .unwrap(),
+        "true"
+    );
+    vm.eval("ctx.strokeStyle = 'blue'").unwrap();
+    collect(&mut vm);
+    assert_eq!(
+        vm.eval("weakPattern.deref() === undefined").unwrap(),
+        "true"
     );
 }
 
