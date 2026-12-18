@@ -1565,18 +1565,6 @@ pub(crate) struct TargetSubresourceDataReceivedOutput {
 }
 
 impl TargetSubresourceDataReceivedOutput {
-    fn from_page_data_received(
-        delivery_order_index: usize,
-        index: usize,
-        data: &SubresourceDataReceived,
-    ) -> Self {
-        Self {
-            delivery_order_index,
-            index,
-            data: data.clone(),
-        }
-    }
-
     pub(crate) fn delivery_order_index(&self) -> usize {
         self.delivery_order_index
     }
@@ -1689,6 +1677,12 @@ impl TargetSubresourceBodyFinishedOutput {
 
     pub(crate) fn result(&self) -> &SubresourceBodyFinishedResult {
         &self.result
+    }
+
+    pub(crate) fn is_from_cache(&self) -> bool {
+        self.response
+            .as_ref()
+            .is_some_and(|response| response.is_from_cache())
     }
 
     pub(crate) fn data_was_streamed(&self) -> bool {
@@ -2997,11 +2991,19 @@ impl TargetNetworkOutputQueue {
 
     fn append_subresource_data_received(&mut self, index: usize, data: &SubresourceDataReceived) {
         let delivery_order_index = self.next_delivery_order_index();
-        let output = TargetSubresourceDataReceivedOutput::from_page_data_received(
+        let cached = self
+            .staged_subresource_responses
+            .get(&data.handle())
+            .is_some_and(|response| response.is_from_cache());
+        let output = TargetSubresourceDataReceivedOutput {
             delivery_order_index,
             index,
-            data,
-        );
+            data: if cached {
+                SubresourceDataReceived::new(data.handle(), data.data_length(), 0)
+            } else {
+                data.clone()
+            },
+        };
         self.delivery_outputs
             .push_subresource(TargetSubresourcePlanOutput::DataReceived(output));
         self.subresource_record_count = index + 1;
@@ -3473,8 +3475,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn staged_subresource_outputs_deliver_ordered_events_with_stable_request_id() {
+    fn image_response(
+        from_cache: bool,
+    ) -> (SubresourceRequestSnapshot, SubresourceResponseStarted) {
         let handle = SubresourceNetworkRequestHandle::new(7);
         let document_url = Url::parse("https://example.com/").expect("document URL should parse");
         let request_url =
@@ -3499,7 +3502,42 @@ mod tests {
             vec![("content-type".to_owned(), b"image/png".to_vec())],
             Vec::new(),
         )
-        .with_from_cache(true);
+        .with_from_cache(from_cache);
+        (request, response)
+    }
+
+    #[test]
+    fn streamed_cache_hits_preserve_content_length_without_wire_bytes() {
+        for (cached, encoded) in [(true, 0), (false, 13)] {
+            let (request, response) = image_response(cached);
+            let data = super::SubresourceDataReceived::new(request.handle(), 42, 13);
+            let mut queue = TargetNetworkOutputQueue::default();
+            append_concrete_items_for_test(
+                &mut queue,
+                &[
+                    ScriptNetworkOutputItem::SubresourceRequestStarted(Box::new(request)),
+                    ScriptNetworkOutputItem::SubresourceResponseStarted(Box::new(response)),
+                    ScriptNetworkOutputItem::SubresourceDataReceived(data),
+                ],
+                "LOADER-1",
+            );
+            let TargetNetworkDeliveryOutput::Subresource(output) =
+                queue.delivery_outputs.outputs[2].output()
+            else {
+                panic!("expected subresource");
+            };
+            let TargetSubresourcePlanOutput::DataReceived(chunk) = output.as_ref() else {
+                panic!("expected data");
+            };
+            assert_eq!(chunk.data_length(), 42);
+            assert_eq!(chunk.encoded_data_length(), encoded);
+        }
+    }
+
+    #[test]
+    fn staged_subresource_outputs_deliver_ordered_events_with_stable_request_id() {
+        let (request, response) = image_response(true);
+        let handle = request.handle();
         let body = SubresourceBodyFinished::ready(
             handle,
             SubresourceResponseBody::from_bytes(vec![1, 2, 3]),

@@ -57,6 +57,18 @@ fn assert_cached_request_event_order(messages: &[serde_json::Value]) -> &serde_j
             && data_index < finished_index
     );
     assert_eq!(messages[response_index]["params"]["hasExtraInfo"], false);
+    assert_eq!(
+        messages[response_index]["params"]["response"]["encodedDataLength"],
+        0
+    );
+    assert!(
+        messages[data_index]["params"]["dataLength"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(messages[data_index]["params"]["encodedDataLength"], 0);
+    assert_eq!(messages[finished_index]["params"]["encodedDataLength"], 0);
     assert!(
         !messages.iter().any(|message| {
             matches!(

@@ -605,7 +605,7 @@ fn live_progress_source_serializes_through_progress_emissions() {
         false,
         Default::default(),
     );
-    source.emit_body_finished(17);
+    source.emit_body_finished(BodyLengths::new(17, false));
 
     let initial_request_extra = receiver
         .try_recv()
@@ -1458,7 +1458,7 @@ fn live_ready_progress_emissions_reuse_streaming_output_queue() {
                         frame_id: "FRAME-2".to_owned(),
                         timestamp: 21.0,
                     },
-                    encoded_data_length: 29,
+                    lengths: BodyLengths::new(29, false),
                 },
             ]),
         ),
@@ -1498,7 +1498,7 @@ fn progress_output_queue_buffers_body_finished_until_response_received() {
                         frame_id: "FRAME-2".to_owned(),
                         timestamp: 21.0,
                     },
-                    encoded_data_length: 29,
+                    lengths: BodyLengths::new(29, false),
                 },
             ]),
         ),
@@ -1761,7 +1761,7 @@ fn error_page_progress_releases_failed_before_finished_at_separate_boundaries() 
         }),
         Some(MainDocumentNavigationProgressEvent::LoadingFinished {
             target,
-            encoded_data_length: 0,
+            lengths: BodyLengths::new(0, false),
         }),
     );
     let mut drain = MainDocumentProgressDrain::from_source(source);

@@ -11,7 +11,7 @@ use crate::conn::{
 use crate::domains::network::{NetworkBacklogPreferredRequestId, NetworkPreparedOutputs};
 
 use super::events::{
-    emit_body_finished, emit_data_received, emit_event_source_message_received,
+    BodyLengths, emit_body_finished, emit_data_received, emit_event_source_message_received,
     emit_loading_failed, emit_loading_finished, emit_redirect_response_received_extra_info,
     emit_request_will_be_sent, emit_request_will_be_sent_extra_info, emit_response_received,
     emit_websocket_closed, emit_websocket_created, emit_websocket_frame,
@@ -434,7 +434,7 @@ fn emit_complete_subresource_network_delivery_record(
                     record_frame_id,
                     loader_id,
                     timestamp,
-                    *response_body_len,
+                    BodyLengths::new(*response_body_len, output.is_from_cache()),
                     resource_type,
                 );
             }
@@ -783,7 +783,7 @@ fn emit_staged_subresource_body_finished(
     let resource_type = snapshot.resource_type().into();
     match output.result() {
         SubresourceBodyFinishedResult::Ready(response_body) => {
-            let response_body_len = response_body.len();
+            let lengths = BodyLengths::new(response_body.len(), output.is_from_cache());
             record_subresource_response_body_source(
                 conn,
                 owner,
@@ -800,7 +800,7 @@ fn emit_staged_subresource_body_finished(
                         record_frame_id,
                         loader_id,
                         timestamp,
-                        response_body_len,
+                        lengths.encoded,
                         resource_type,
                     );
                 } else {
@@ -811,7 +811,7 @@ fn emit_staged_subresource_body_finished(
                         record_frame_id,
                         loader_id,
                         timestamp,
-                        response_body_len,
+                        lengths,
                         resource_type,
                     );
                 }
