@@ -75,6 +75,7 @@ struct PageNetworkPolicyState {
     memory_cache_partition_id: u64,
     extra_http_headers: SharedHeaderList,
     browser_identity: Option<Arc<moli_browser_profile::BrowserIdentityProfile>>,
+    prefers_dark_color_scheme: bool,
     blocked_url_patterns: SharedPatternList,
     optional_resource_fetch_mask: OptionalResourceFetchMask,
     subframe_loading_enabled: bool,
@@ -99,6 +100,7 @@ impl Default for PageNetworkPolicyState {
             memory_cache_partition_id: next_memory_cache_partition_id(),
             extra_http_headers: Arc::from([]),
             browser_identity: None,
+            prefers_dark_color_scheme: false,
             blocked_url_patterns: Arc::from([]),
             optional_resource_fetch_mask: OptionalResourceFetchMask::NONE,
             subframe_loading_enabled: true,
@@ -276,6 +278,7 @@ impl PageNetworkPolicy {
                 memory_cache_partition_id,
                 extra_http_headers: snapshot.extra_http_headers,
                 browser_identity: snapshot.browser_identity,
+                prefers_dark_color_scheme: snapshot.prefers_dark_color_scheme,
                 blocked_url_patterns: snapshot.blocked_url_patterns,
                 optional_resource_fetch_mask: snapshot.optional_resource_fetch_mask,
                 subframe_loading_enabled: snapshot.subframe_loading_enabled,
@@ -309,6 +312,7 @@ impl PageNetworkPolicy {
                 memory_cache_partition_id: snapshot.memory_cache_partition_id,
                 extra_http_headers: snapshot.extra_http_headers,
                 browser_identity: snapshot.browser_identity,
+                prefers_dark_color_scheme: snapshot.prefers_dark_color_scheme,
                 blocked_url_patterns: snapshot.blocked_url_patterns,
                 optional_resource_fetch_mask: snapshot.optional_resource_fetch_mask,
                 subframe_loading_enabled: snapshot.subframe_loading_enabled,
@@ -355,6 +359,7 @@ impl PageNetworkPolicy {
             network_conditions_revision: network_conditions.revision,
             extra_http_headers: state.extra_http_headers.clone(),
             browser_identity: state.browser_identity.clone(),
+            prefers_dark_color_scheme: state.prefers_dark_color_scheme,
             network_offline: network_conditions.offline,
             blocked_url_patterns: state.blocked_url_patterns.clone(),
             optional_resource_fetch_mask: state.optional_resource_fetch_mask,
@@ -408,6 +413,14 @@ impl PageNetworkPolicy {
         &self,
     ) -> Option<Arc<moli_browser_profile::BrowserIdentityProfile>> {
         self.state.lock().browser_identity.clone()
+    }
+
+    pub fn set_prefers_dark_color_scheme(&self, prefers_dark: bool) {
+        let mut state = self.state.lock();
+        if state.prefers_dark_color_scheme != prefers_dark {
+            state.prefers_dark_color_scheme = prefers_dark;
+            state.advance_revision();
+        }
     }
 
     pub fn set_network_offline(&self, offline: bool) {
@@ -550,6 +563,7 @@ pub struct PageNetworkPolicySnapshot {
     network_conditions_revision: u64,
     extra_http_headers: SharedHeaderList,
     browser_identity: Option<Arc<moli_browser_profile::BrowserIdentityProfile>>,
+    prefers_dark_color_scheme: bool,
     network_offline: bool,
     blocked_url_patterns: SharedPatternList,
     optional_resource_fetch_mask: OptionalResourceFetchMask,
@@ -610,6 +624,7 @@ impl PageNetworkPolicySnapshot {
     }
 
     pub(crate) fn apply_to_request(&self, mut request: Request) -> Result<Request> {
+        request = request.with_color_scheme_preference(self.prefers_dark_color_scheme);
         // Worker fetch/XHR enforce their loading policy at the API boundary,
         // but still inherit the identity captured by their resource lease.
         if let Some(identity) = &self.browser_identity {

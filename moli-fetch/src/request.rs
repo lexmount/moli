@@ -108,6 +108,7 @@ pub struct Request {
     network_observation_recorder: Option<NetworkObservationRecorder>,
     network_request_observer: Option<NetworkRequestObserver>,
     browser_identity: Option<std::sync::Arc<moli_browser_profile::BrowserIdentityProfile>>,
+    pub(crate) prefers_dark_color_scheme: bool,
     redirect_policy: Option<RequestRedirectPolicy>,
 }
 
@@ -682,6 +683,7 @@ impl Request {
             network_observation_recorder: None,
             network_request_observer: None,
             browser_identity: None,
+            prefers_dark_color_scheme: false,
             redirect_policy: None,
         })
     }
@@ -725,6 +727,7 @@ impl Request {
             network_observation_recorder: None,
             network_request_observer: None,
             browser_identity: None,
+            prefers_dark_color_scheme: false,
             redirect_policy: None,
         }
     }
@@ -801,8 +804,15 @@ impl Request {
             network_observation_recorder: None,
             network_request_observer: None,
             browser_identity: None,
+            prefers_dark_color_scheme: false,
             redirect_policy: None,
         }
+    }
+
+    /// Captures the page preference. Each redirect hop negotiates its own hints.
+    pub fn with_color_scheme_preference(mut self, prefers_dark: bool) -> Self {
+        self.prefers_dark_color_scheme = prefers_dark;
+        self
     }
 
     /// Captures the execution context's identity for this request and redirects.

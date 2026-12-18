@@ -339,6 +339,91 @@ async fn window_color_scheme_reaches_stylo_and_scripts_before_load_and_on_change
 }
 
 #[tokio::test]
+async fn negotiated_color_scheme_follows_window_and_emulation_on_reload() -> Result<()> {
+    use axum::{Router, http::HeaderMap, response::Html, routing::get};
+    use gpui::WindowAppearance;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/", listener.local_addr()?);
+    let (icons, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new()
+        .route(
+            "/",
+            get(async |headers: HeaderMap| {
+                let scheme = headers
+                    .get("sec-ch-prefers-color-scheme")
+                    .map_or("unset", |value| value.to_str().unwrap());
+                (
+                    [
+                        ("Accept-CH", "Sec-CH-Prefers-Color-Scheme"),
+                        ("Cache-Control", "no-store"),
+                    ],
+                    Html(format!(
+                        "<title>{scheme}</title><style>html {{ background: blue }}
+                         @media (prefers-color-scheme: light) {{ html {{ background: red }} }}</style>"
+                    )),
+                )
+            }),
+        )
+        .route(
+            "/favicon.ico",
+            get(move |headers: HeaderMap| {
+                let _ = icons.send(headers);
+                async { axum::http::StatusCode::NO_CONTENT }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let profile = tempfile::tempdir()?;
+    let (host, _events) = BrowserHost::start_with_debugging(
+        Some(profile.path().to_owned()),
+        None,
+        None,
+        Some(0),
+        Default::default(),
+    )?;
+    host.set_window_appearance(WindowAppearance::Dark);
+    let (port, _) = endpoint(&profile)?;
+    let mut tab = host.open_tab()?;
+    navigate(&tab, &url)?;
+    show_tab(&mut tab, "unset", 1, [255, 0, 0, 255]).await?;
+    // The opt-in already applies to the browser's same-origin icon request.
+    let icon = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        .await?
+        .context("missing icon request")?;
+    assert_eq!(icon["sec-ch-prefers-color-scheme"], "dark");
+    tab.commands.send(TabCommand::Navigate(None))?;
+    wait_for_navigation(&tab, &url, "dark").await?;
+    wait_for_address_bar_completion(&mut tab).await?;
+
+    let id = tab
+        .state
+        .borrow()
+        .target_id
+        .clone()
+        .context("missing target")?;
+    let mut client = Client::connect(&format!("ws://127.0.0.1:{port}/devtools/page/{id}")).await?;
+    for (features, expected) in [
+        (
+            json!([{"name":"prefers-color-scheme","value":"light"}]),
+            "light",
+        ),
+        (json!([]), "dark"),
+    ] {
+        client
+            .call("Emulation.setEmulatedMedia", json!({"features": features}))
+            .await?;
+        client.call("Page.reload", json!({})).await?;
+        wait_for_navigation(&tab, &url, expected).await?;
+    }
+    host.set_window_appearance(WindowAppearance::Light);
+    wait_for_color(&tab, [0, 0, 255, 255]).await?;
+    client.call("Page.reload", json!({})).await?;
+    wait_for_navigation(&tab, &url, "light").await?;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn native_touch_points_reach_the_first_script_and_survive_emulation() -> Result<()> {
     let profile = tempfile::tempdir()?;
     let (host, _events) = BrowserHost::start_host(

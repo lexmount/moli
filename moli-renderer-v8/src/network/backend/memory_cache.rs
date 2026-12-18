@@ -854,38 +854,48 @@ pub(in crate::network) fn raw_subresource_memory_cache_expiry(
     request: &Request,
     response: &moli_fetch::ResponseHead,
 ) -> Option<u64> {
-    let policy = cacheable_response_parts_policy(
-        &request.url,
+    memory_cache_expiry(
+        request,
         &response.final_url,
         response.status,
         &response.headers,
         response.redirected,
-    )?;
-    // Accept is the only representation header keyed for images. Leave
-    // other variants to the HTTP cache, which can match the wire headers.
-    if request.resource_type == RequestResourceType::Image
-        && response
-            .headers
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("vary"))
-        && moli_http_cache::response_vary_header_names(&response.headers)?
-            .iter()
-            .any(|name| name != "accept")
-    {
-        return None;
-    }
-    let expires_at = policy.expires_at_unix_ms?;
-    (expires_at > unix_now_ms()).then_some(expires_at)
+    )
 }
 
 fn script_text_memory_cache_expiry(request: &Request, response: &Response) -> Option<u64> {
-    let policy = cacheable_response_parts_policy(
-        &request.url,
+    memory_cache_expiry(
+        request,
         &response.final_url,
         response.status,
         &response.headers,
         response.redirected,
-    )?;
+    )
+}
+
+fn memory_cache_expiry(
+    request: &Request,
+    final_url: &Url,
+    status: u16,
+    headers: &[(String, Vec<u8>)],
+    redirected: bool,
+) -> Option<u64> {
+    let policy =
+        cacheable_response_parts_policy(&request.url, final_url, status, headers, redirected)?;
+    // The transport negotiates hints after the renderer cache lookup. Leave
+    // theme variants to the HTTP cache, which can match the wire headers.
+    if headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("vary"))
+        && moli_http_cache::response_vary_header_names(headers)?
+            .iter()
+            .any(|name| {
+                name == "sec-ch-prefers-color-scheme"
+                    || (request.resource_type == RequestResourceType::Image && name != "accept")
+            })
+    {
+        return None;
+    }
     let expires_at = policy.expires_at_unix_ms?;
     (expires_at > unix_now_ms()).then_some(expires_at)
 }
@@ -1460,6 +1470,26 @@ mod tests {
 
         assert!(!cache.contains_script_text(&key));
         assert!(load.try_result().is_some());
+    }
+
+    #[test]
+    fn color_scheme_variants_are_left_to_the_http_cache() {
+        let script = script_request("https://cache.test/app.js");
+        let mut text = response(script.url.as_str(), "ok");
+        let css = Request::get("https://cache.test/theme.css")
+            .unwrap()
+            .with_resource_type(RequestResourceType::CssStyleSheet);
+        let mut head = raw_response(css.url.as_str(), b"body {}").head();
+        assert!(script_text_memory_cache_expiry(&script, &text).is_some());
+        assert!(raw_subresource_memory_cache_expiry(&css, &head).is_some());
+        let vary = (
+            "Vary".to_owned(),
+            b"Accept-Encoding, Sec-CH-Prefers-Color-Scheme".to_vec(),
+        );
+        text.headers.push(vary.clone());
+        head.headers.push(vary);
+        assert!(script_text_memory_cache_expiry(&script, &text).is_none());
+        assert!(raw_subresource_memory_cache_expiry(&css, &head).is_none());
     }
 
     #[test]

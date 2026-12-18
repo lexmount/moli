@@ -275,6 +275,12 @@ impl ScriptVm {
             url: self.document_runtime.document_url().clone(),
             title: self.document_runtime.dom_host().document_title(),
             favicon_urls: self.viewport_favicon_urls(),
+            prefers_dark_color_scheme: self
+                .document_runtime
+                .emulated_media()
+                .color_scheme
+                .as_deref()
+                == Some("dark"),
             can_go_back: position.index() > 0,
             can_go_forward: position.index() + 1 < position.length(),
         }

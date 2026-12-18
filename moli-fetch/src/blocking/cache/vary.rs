@@ -15,6 +15,7 @@ const SUPPORTED_CACHE_REQUEST_HEADERS: &[&str] = &[
     "accept-encoding",
     "accept-language",
     "referer",
+    "sec-ch-prefers-color-scheme",
     "sec-ch-ua",
     "sec-ch-ua-arch",
     "sec-ch-ua-bitness",

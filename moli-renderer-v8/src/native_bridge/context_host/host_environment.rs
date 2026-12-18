@@ -872,6 +872,8 @@ impl PageScriptHost {
             self.invalidate_layout_inputs(LayoutInputChange::StyleEnvironment);
         }
         unsafe { &mut *self.document_runtime }.set_emulated_media(overrides);
+        self.page_network_policy
+            .set_prefers_dark_color_scheme(overrides.color_scheme.as_deref() == Some("dark"));
         if changed {
             self.sample_media_queries(None);
         }

@@ -635,6 +635,22 @@ impl RendererBrowserContextRuntime {
         self.inner.auxiliary_navigation_owner.get().copied()
     }
 
+    /// Resolve the same preference for navigation requests and live media queries.
+    pub fn prefers_dark_color_scheme(
+        &self,
+        media: &moli_page_types::EmulatedMediaOverrides,
+    ) -> bool {
+        if let Some(scheme) = &media.color_scheme {
+            return scheme == "dark";
+        }
+        #[cfg(feature = "molio")]
+        {
+            *self.viewport_prefers_dark().borrow()
+        }
+        #[cfg(not(feature = "molio"))]
+        false
+    }
+
     /// The desktop window supplies the default for new Documents. Existing
     /// viewports subscribe so a change can also invalidate their live styles.
     #[cfg(feature = "molio")]
