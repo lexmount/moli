@@ -3,6 +3,7 @@
 
 use std::{collections::HashMap, fmt, sync::Arc};
 
+use hashlink::LinkedHashMap;
 use moli_image::{RasterImageMetadata, RgbaImage};
 use moli_layout::{ImageUnavailable, PaintImageSource};
 use moli_parkable_image::ParkableImage;
@@ -29,7 +30,6 @@ enum Pixels {
 }
 
 struct Entry {
-    last_use: u64,
     // Every lookup holds a reference until it has cloned the output pixels.
     // Only the producer for this one key holds the lock during decoding.
     pixels: Arc<Mutex<Pixels>>,
@@ -45,8 +45,8 @@ impl Entry {
 #[derive(Default)]
 struct Index {
     users: HashMap<Content, usize>,
-    entries: HashMap<Content, Entry>,
-    clock: u64,
+    // LinkedHashMap::entry().or_insert_with() promotes hits to the back.
+    entries: LinkedHashMap<Content, Entry>,
 }
 
 impl Index {
@@ -54,8 +54,7 @@ impl Index {
         let key = self
             .entries
             .iter()
-            .filter(|(_, entry)| entry.idle())
-            .min_by_key(|(_, entry)| entry.last_use)
+            .find(|(_, entry)| entry.idle())
             .map(|(key, _)| *key)
             .ok_or(ImageUnavailable)?;
         self.entries.remove(&key);
@@ -66,12 +65,9 @@ impl Index {
         if self.entries.len() >= MAX_ENTRIES && !self.entries.contains_key(&key) {
             self.evict_one()?;
         }
-        self.clock += 1;
         let entry = self.entries.entry(key).or_insert_with(|| Entry {
-            last_use: self.clock,
             pixels: Arc::new(Mutex::new(Pixels::Cold)),
         });
-        entry.last_use = self.clock;
         Ok(entry.pixels.clone())
     }
 }
@@ -247,6 +243,26 @@ mod tests {
             metadata,
             digest,
         )
+    }
+
+    #[test]
+    fn pressure_evicts_the_oldest_unpinned_entry_after_a_cache_hit() {
+        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let _pressure = cache
+            .budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 12)
+            .unwrap();
+        let [a, b, c, d] = [1, 2, 3, 4].map(|red| source(&cache, red));
+        let pinned = a.pixels().unwrap().unwrap();
+        drop(b.pixels().unwrap());
+        drop(c.pixels().unwrap());
+        drop(b.pixels().unwrap());
+        drop(d.pixels().unwrap());
+        assert!(Arc::ptr_eq(&pinned, &a.pixels().unwrap().unwrap()));
+        drop(b.pixels().unwrap());
+        assert_eq!(cache.budget.raster_stats().0, 4);
+        drop(c.pixels().unwrap());
+        assert_eq!(cache.budget.raster_stats().0, 5);
     }
 
     #[test]
