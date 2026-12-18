@@ -266,6 +266,52 @@ fn custom_state_set_invalidates_shadow_source_scopes() {
 }
 
 #[test]
+fn form_owners_and_listed_controls_ignore_namespaced_form_attributes() {
+    let mut vm = new_storage_html_test_vm(
+        "https://form-owners-and-listed-controls-ignore-namespaced-form-attributes.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          class OwnerControl extends HTMLElement {
+            static formAssociated = true;
+            constructor() {
+              super();
+              this.internals = this.attachInternals();
+            }
+          }
+          customElements.define("owner-control", OwnerControl);
+          const outer = document.createElement("form");
+          const other = document.createElement("form");
+          other.id = "explicit";
+          document.body.append(outer, other);
+          return ["input", "owner-control"].every(tag => {
+            const field = document.createElement(tag);
+            const api = field.internals || field;
+            field.setAttributeNS("urn:other", "form", "explicit");
+            outer.append(field);
+            function belongsTo(owner) {
+              return api.form === owner &&
+                Array.from(outer.elements).includes(field) === (owner === outer) &&
+                Array.from(other.elements).includes(field) === (owner === other);
+            }
+            if (!belongsTo(outer)) return false;
+            field.setAttributeNS(null, "form", "explicit");
+            if (!belongsTo(other)) return false;
+            field.setAttributeNS(null, "form", "");
+            if (!belongsTo(null)) return false;
+            field.removeAttributeNS(null, "form");
+            return belongsTo(outer);
+          });
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn form_associated_custom_element_resolves_form_owner_and_listed_collections() {
     let mut vm = new_storage_test_vm("https://example.com/");
 

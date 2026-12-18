@@ -138,7 +138,7 @@ impl DomHost {
             return None;
         }
 
-        if let Some(form_id) = element.attribute("form")
+        if let Some(form_id) = element.attribute_ns("", "form")
             && self.is_connected_to_document(handle)
         {
             if form_id.is_empty() {
