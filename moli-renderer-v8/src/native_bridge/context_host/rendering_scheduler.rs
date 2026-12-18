@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use moli_layout::LayoutFlushReason;
 
 use super::animation_frames::AnimationFrames;
+use super::css_animations::CssAnimations;
 use super::rendering_environment::RenderingEnvironment;
 use super::rendering_events::RenderingEvents;
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
@@ -18,6 +19,7 @@ pub(super) struct RenderingScheduler {
     pub(super) pinch_zoom: std::cell::Cell<super::PinchZoom>,
     pub(super) frame: RefCell<FrameState>,
     pub(super) animation_frames: RefCell<AnimationFrames>,
+    pub(super) css_animations: RefCell<CssAnimations>,
     pub(super) environment: RefCell<RenderingEnvironment>,
     pub(super) rendering_events: RefCell<RenderingEvents>,
 }
@@ -127,7 +129,7 @@ pub(super) struct FrameState {
 }
 
 impl FrameState {
-    fn sampled_now(&self) -> Instant {
+    pub(super) fn sampled_now(&self) -> Instant {
         #[cfg(test)]
         if let Some(now) = self.now_for_test {
             return now;
@@ -237,6 +239,7 @@ impl PageScriptHost {
         // Callback residence can follow document.open().
         self.media_queries.borrow_mut().rebind(retired, current);
         let state = &self.rendering;
+        state.css_animations.borrow_mut().retire(retired);
         state.environment.borrow_mut().rebind(retired, current);
         self.rebind_realtime_font_readiness(retired, current);
         self.rebind_animation_frame_document(retired, current);
@@ -286,6 +289,7 @@ impl PageScriptHost {
                 .borrow_mut()
                 .retain(|target| target.owner() != retired);
             state.rendering_events.borrow_mut().retire(self, retired);
+            state.css_animations.borrow_mut().retire(retired);
         }
         crate::observer_runtime::retire_realtime_resize_observer_document(self, retired);
         self.refresh_rendering_opportunity();
@@ -453,10 +457,17 @@ impl PageScriptHost {
                 frame.next_frame_deadline()
             };
             Some(pending.map_or(tick, |pending| tick.min(pending.deadline)))
-        } else if realtime {
-            crate::observer_runtime::next_realtime_intersection_deadline(self)
         } else {
-            None
+            // A finite CSS animation can finish while the page is otherwise
+            // idle. Share the existing deadline, without requesting continuous
+            // frames or creating an author-visible timer.
+            let intersection = realtime
+                .then(|| crate::observer_runtime::next_realtime_intersection_deadline(self))
+                .flatten();
+            intersection
+                .into_iter()
+                .chain(state.css_animations.borrow().deadline())
+                .min()
         };
         let Some(deadline) = deadline else {
             frame.phase = FramePhase::Idle;

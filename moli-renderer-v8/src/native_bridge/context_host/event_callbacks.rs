@@ -188,6 +188,9 @@ impl PageScriptHost {
             once,
             passive,
         );
+        if event_type == "animationend" {
+            self.observe_animation_end(target);
+        }
         if moli_trace::cdp_nav_timing_enabled() {
             let (function_name, script_id, script_url, line_number, column_number) =
                 crate::host::describe_listener(scope, callback);
@@ -301,6 +304,9 @@ impl PageScriptHost {
             callback_id.map(crate::host::HandlerValue::Compiled),
         ) {
             self.release_event_callback(previous);
+        }
+        if event_type == "animationend" && handler.is_some() {
+            self.observe_animation_end(target);
         }
     }
 

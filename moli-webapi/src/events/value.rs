@@ -233,6 +233,30 @@ fn playback_time_member<'s>(
     Ok(v8::Number::new(scope, time.0).into())
 }
 
+pub fn construct_native_animation_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event_type: &str,
+    name: &str,
+    elapsed_time: f64,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let event_type = moli_v8_util::v8_string(scope, event_type)?;
+    let state = new_event_state(scope);
+    let init = AnimationEventInit {
+        base: EventInit {
+            bubbles: true,
+            ..Default::default()
+        },
+        animation: None,
+        animation_name: moli_v8_util::v8_string(scope, name)?,
+        elapsed_time,
+        pseudo_element: v8::String::empty(scope),
+    };
+    init.initialize_snapshot(scope, state)?;
+    initialize_event_object_with_type(scope, state, event_type, true, false);
+    web_api_interfaces::initialize(scope, state, "AnimationEvent").ok()?;
+    super::new_event_wrapper(scope, state)
+}
+
 pub fn construct_native_animation_playback_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event_type: &str,

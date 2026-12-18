@@ -81,6 +81,7 @@ mod child_frame_snapshots;
 mod child_frames;
 mod close_watchers;
 mod core;
+mod css_animations;
 mod dialogs;
 mod document_domain;
 mod document_script_ready_inputs;
