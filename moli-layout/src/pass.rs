@@ -477,11 +477,10 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
     fn into_layout_world(mut self) -> LayoutWorld<N> {
         if self.has_full_paint() {
             self.discard_paint();
-        } else {
-            // An unpublished numeric pass can also carry resolved borders.
-            // A document refresh re-reads table styles and must resolve them again.
-            self.world.collapsed_table_borders.clear();
         }
+        // A document refresh re-reads table styles. Only scoped edits
+        // outside the table may reuse the accepted border conflicts.
+        self.world.collapsed_table_borders.clear();
         self.world
     }
 }

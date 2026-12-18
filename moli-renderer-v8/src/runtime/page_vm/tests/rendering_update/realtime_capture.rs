@@ -881,13 +881,21 @@ fn realtime_screenshot_uses_published_geometry_without_a_screencast() {
             check_capture(&mut page, "with alternative text", 0)
         );
 
-        // Collapsed borders are removed from the retained layout world.
+        // The accepted table owns its winning edges even without a paint session.
         page.vm_mut().eval(r#"
             document.getElementById('tableSlot').innerHTML = '<table style="border-collapse:collapse">' +
                 '<tr><td style="border:4px solid red">Cell</td></tr></table>';
         "#).unwrap();
         run_opportunity(&mut page, &loader).await.unwrap();
-        check_capture(&mut page, "collapsed table", 1);
+        let red = check_capture(&mut page, "collapsed table", 0);
+        page.vm_mut()
+            .eval("document.querySelector('td').style.borderColor = 'blue'")
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_ne!(
+            red,
+            check_capture(&mut page, "new collapsed border color", 0)
+        );
     });
 }
 
