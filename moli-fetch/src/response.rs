@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use anyhow::{Result, anyhow};
 use moli_cookie_jar::{StoredCookieQueryReport, StoredCookieSetReport};
@@ -86,9 +86,26 @@ impl From<NegotiatedHttpVersion> for NetworkResponseMetadata {
 /// Local cache hits and synthetic responses have no live connection.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NetworkConnectionInfo {
+    /// Connection pool identifier, shifted by one to reserve zero for unknown.
+    pub id: Option<NonZeroU64>,
+    pub reused: bool,
     pub peer: Option<std::net::SocketAddr>,
+    pub timing: Option<NetworkResponseTiming>,
     #[cfg(feature = "tls-observation")]
     pub tls: Option<Arc<crate::TlsConnectionInfo>>,
+}
+
+/// One HTTP hop. The offsets are microseconds from the start of this transfer.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NetworkResponseTiming {
+    pub request_start: Instant,
+    pub dns_end_us: u64,
+    pub connect_end_us: u64,
+    pub tls_end_us: u64,
+    pub send_start_us: u64,
+    pub send_end_us: u64,
+    pub headers_start_us: u64,
+    pub headers_end_us: u64,
 }
 
 #[derive(Debug, Clone)]

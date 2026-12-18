@@ -306,7 +306,6 @@ impl NetworkObservationRecorder {
         cookie_report: Option<StoredCookieQueryReport>,
     ) {
         let mut state = self.state.lock();
-        state.connection = None;
         state.current_request_cookie_report = cookie_report;
         state.current_redirect_hop = request.redirect_chain().len();
         state.request_observer = request.network_request_observer().cloned();
@@ -354,18 +353,17 @@ impl NetworkObservationRecorder {
         }
     }
 
-    pub(crate) fn record_connection(&self, connection: Arc<crate::NetworkConnectionInfo>) {
-        self.state.lock().connection = Some(connection);
-    }
-
-    pub(crate) fn record_response_header_line(&self, data: &[u8]) {
+    pub(crate) fn record_response_header_line(
+        &self,
+        data: &[u8],
+        connection: Option<&Arc<crate::NetworkConnectionInfo>>,
+    ) {
         let mut state = self.state.lock();
         let line = decode_http_header_bytes(data);
         let line = line.trim_end_matches(['\r', '\n']);
 
         if let Some(status) = parse_status_line(line) {
             state.pending_response = Some(PendingResponseObservation {
-                connection: state.connection.clone(),
                 status,
                 headers: Vec::new(),
                 observed_bytes: data.len(),
@@ -392,7 +390,7 @@ impl NetworkObservationRecorder {
                 .rev()
                 .find(|exchange| exchange.response.is_none())
             {
-                exchange.response = Some(response.finish());
+                exchange.response = Some(response.finish(connection.cloned()));
             }
             return;
         }
@@ -427,7 +425,6 @@ impl NetworkObservationRecorder {
 
 #[derive(Default)]
 struct NetworkObservationRecorderState {
-    connection: Option<Arc<crate::NetworkConnectionInfo>>,
     journal: NetworkObservationJournal,
     current_request_cookie_report: Option<StoredCookieQueryReport>,
     current_redirect_hop: usize,
@@ -438,7 +435,6 @@ struct NetworkObservationRecorderState {
 }
 
 struct PendingResponseObservation {
-    connection: Option<Arc<crate::NetworkConnectionInfo>>,
     status: u16,
     headers: Vec<(String, Vec<u8>)>,
     observed_bytes: usize,
@@ -446,9 +442,12 @@ struct PendingResponseObservation {
 }
 
 impl PendingResponseObservation {
-    fn finish(self) -> NetworkResponseObservation {
+    fn finish(
+        self,
+        connection: Option<Arc<crate::NetworkConnectionInfo>>,
+    ) -> NetworkResponseObservation {
         NetworkResponseObservation {
-            connection: self.connection,
+            connection,
             status: self.status,
             headers: self.headers,
             truncated: self.truncated,
@@ -851,25 +850,23 @@ mod tests {
         recorder.record_request_header_block(
             b"GET /start HTTP/1.1\r\nHost: example.test\r\nAccept-Encoding: gzip\r\n\r\n",
         );
-        recorder.record_connection(std::sync::Arc::new(crate::NetworkConnectionInfo {
+        let connection = std::sync::Arc::new(crate::NetworkConnectionInfo {
             peer: Some("127.0.0.1:8080".parse().unwrap()),
-            #[cfg(feature = "tls-observation")]
-            tls: None,
-        }));
-        recorder.record_response_header_line(b"HTTP/1.1 302 Found\r\n");
-        recorder.record_response_header_line(b"Location: /final\r\n");
-        recorder.record_response_header_line(b"\r\n");
+            ..Default::default()
+        });
+        recorder.record_response_header_line(b"HTTP/1.1 302 Found\r\n", Some(&connection));
+        recorder.record_response_header_line(b"Location: /final\r\n", Some(&connection));
+        recorder.record_response_header_line(b"\r\n", Some(&connection));
         recorder.record_request_header_block(
             b"GET /final HTTP/1.1\r\nHost: example.test\r\nIf-None-Match: \"v1\"\r\n\r\n",
         );
-        recorder.record_connection(std::sync::Arc::new(crate::NetworkConnectionInfo {
+        let connection = std::sync::Arc::new(crate::NetworkConnectionInfo {
             peer: Some("[::1]:8081".parse().unwrap()),
-            #[cfg(feature = "tls-observation")]
-            tls: None,
-        }));
-        recorder.record_response_header_line(b"HTTP/1.1 304 Not Modified\r\n");
-        recorder.record_response_header_line(b"ETag: \"v1\"\r\n");
-        recorder.record_response_header_line(b"\r\n");
+            ..Default::default()
+        });
+        recorder.record_response_header_line(b"HTTP/1.1 304 Not Modified\r\n", Some(&connection));
+        recorder.record_response_header_line(b"ETag: \"v1\"\r\n", Some(&connection));
+        recorder.record_response_header_line(b"\r\n", Some(&connection));
 
         let journal = recorder.snapshot();
         assert_eq!(journal.exchanges().len(), 2);
@@ -943,9 +940,9 @@ mod tests {
                 format!("GET /{index} HTTP/1.1\r\nHost: example.test\r\n\r\n").as_bytes(),
             );
         }
-        recorder.record_response_header_line(b"HTTP/1.1 200 OK\r\n");
-        recorder.record_response_header_line(b"Content-Length: 0\r\n");
-        recorder.record_response_header_line(b"\r\n");
+        recorder.record_response_header_line(b"HTTP/1.1 200 OK\r\n", None);
+        recorder.record_response_header_line(b"Content-Length: 0\r\n", None);
+        recorder.record_response_header_line(b"\r\n", None);
 
         let journal = recorder.snapshot();
         assert_eq!(journal.exchanges().len(), MAX_OBSERVED_EXCHANGES);

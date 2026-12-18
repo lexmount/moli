@@ -58,6 +58,9 @@ use crate::{
     response_effects::apply_http_response_effects,
 };
 
+mod network_observation;
+use network_observation::NetworkObservationHandle;
+
 const DEFAULT_RUNTIME_TRANSFERS: usize = 256;
 const MAX_EVENTS_PER_BATCH: usize = 64;
 const RUNTIME_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -2444,9 +2447,7 @@ struct ActiveRawStreamingTransferContext {
 }
 
 pub(crate) struct FetchTransferHandler {
-    capture_connection: bool,
-    #[cfg(feature = "tls-observation")]
-    tls_handle: Option<(NonZeroUsize, bool)>,
+    observation: Option<NetworkObservationHandle>,
     upload: Cursor<bytes::Bytes>,
     response: FetchResponseCollector,
     response_body_observed: bool,
@@ -2458,6 +2459,16 @@ enum FetchResponseCollector {
     Buffered(ResponseCollector),
     Streaming(StreamingResponseCollector),
     StreamingRaw(RawStreamingResponseCollector),
+}
+
+impl FetchResponseCollector {
+    fn network_metadata_mut(&mut self) -> &mut crate::NetworkResponseMetadata {
+        match self {
+            Self::Buffered(collector) => &mut collector.network_metadata,
+            Self::Streaming(collector) => &mut collector.network_metadata,
+            Self::StreamingRaw(collector) => &mut collector.network_metadata,
+        }
+    }
 }
 
 impl FetchTransferHandler {
@@ -2501,9 +2512,7 @@ impl FetchTransferHandler {
 
     fn new(response: FetchResponseCollector) -> Self {
         Self {
-            #[cfg(feature = "tls-observation")]
-            tls_handle: None,
-            capture_connection: false,
+            observation: None,
             upload: Cursor::default(),
             response,
             response_body_observed: false,
@@ -2600,28 +2609,9 @@ impl Handler for FetchTransferHandler {
         primary_port: u16,
         _local_port: u16,
     ) -> bool {
-        if self.capture_connection {
-            let connection = Arc::new(crate::NetworkConnectionInfo {
-                peer: primary_ip
-                    .parse()
-                    .ok()
-                    .map(|ip| std::net::SocketAddr::new(ip, primary_port)),
-                #[cfg(feature = "tls-observation")]
-                tls: self.tls_handle.and_then(|(handle, include_chain)| {
-                    // SAFETY: libcurl invokes prereq on the owner thread of this
-                    // exact easy handle, after it has connected and before sending.
-                    unsafe { crate::tls_observation::capture(handle, include_chain) }.map(Arc::new)
-                }),
-            });
-            if let Some(recorder) = &self.network_observation_recorder {
-                recorder.record_connection(connection.clone());
-            }
-            let metadata = match &mut self.response {
-                FetchResponseCollector::Buffered(collector) => &mut collector.network_metadata,
-                FetchResponseCollector::Streaming(collector) => &mut collector.network_metadata,
-                FetchResponseCollector::StreamingRaw(collector) => &mut collector.network_metadata,
-            };
-            metadata.connection = Some(connection);
+        if let Some(observation) = &self.observation {
+            self.response.network_metadata_mut().connection =
+                Some(Arc::new(observation.connection(primary_ip, primary_port)));
         }
         if let Some(timing) = self.response_progress() {
             timing.mark_request_started();
@@ -2641,8 +2631,21 @@ impl Handler for FetchTransferHandler {
     }
 
     fn header(&mut self, data: &[u8]) -> bool {
+        let connection = &mut self.response.network_metadata_mut().connection;
+        // The collector owns this hop until the final header block closes.
+        // Publish the same immutable snapshot to the journal and the response.
+        if let Some(observation) = &self.observation
+            && (data.starts_with(b"HTTP/") || matches!(data, b"\r\n" | b"\n"))
+            && let Some(info) = connection.as_mut().and_then(Arc::get_mut)
+        {
+            if let Some(timing) = &mut info.timing {
+                timing.headers_end_us = timing.request_start.elapsed().as_micros() as u64;
+            } else {
+                info.timing = observation.timing();
+            }
+        }
         if let Some(recorder) = self.network_observation_recorder.as_ref() {
-            recorder.record_response_header_line(data);
+            recorder.record_response_header_line(data, connection.as_ref());
         }
         match &mut self.response {
             FetchResponseCollector::Buffered(collector) => collector.header(data),
@@ -2698,20 +2701,16 @@ fn configure_network_observation(
     let recorder = request.network_observation_recorder().cloned();
     let capture_connection = request.network_observation == crate::NetworkObservationMode::Full
         && matches!(current_url.scheme(), "http" | "https");
-    easy.get_mut().capture_connection = capture_connection;
     let verbose = recorder.is_some() || capture_proxy_connect_response;
     if let Some(recorder) = recorder.as_ref() {
         recorder.begin_request(request, request_cookie_report.cloned());
     }
-    #[cfg(feature = "tls-observation")]
-    {
-        let include_chain =
-            capture_connection && recorder.is_some() && request.is_top_level_navigation_request();
-        easy.get_mut().tls_handle = (capture_connection && current_url.scheme() == "https")
-            .then(|| NonZeroUsize::new(easy.raw() as usize))
-            .flatten()
-            .map(|handle| (handle, include_chain));
-    }
+    easy.get_mut().observation = capture_connection.then(|| NetworkObservationHandle {
+        easy: NonZeroUsize::new(easy.raw() as usize).expect("live curl easy handle"),
+        #[cfg(feature = "tls-observation")]
+        tls_include_chain: (current_url.scheme() == "https")
+            .then(|| recorder.is_some() && request.is_top_level_navigation_request()),
+    });
     easy.get_mut()
         .begin_transfer(recorder, capture_proxy_connect_response);
     easy.prereq(true)
