@@ -1,8 +1,5 @@
 use crate::document_runtime::DomHandle;
-use crate::planning::{
-    PreparedScript, PreparedScriptSourceLoadOutcome, ScriptSource,
-    prepared_script_with_loaded_source,
-};
+use crate::planning::{PreparedScript, PreparedScriptSourceLoadOutcome, ScriptSource};
 use crate::types::{ScriptSourceKind, SharedNavigationResponseResult};
 use url::Url;
 
@@ -113,25 +110,7 @@ impl ParserPreparedClassicScript {
         &mut self,
         outcome: PreparedScriptSourceLoadOutcome,
     ) -> Result<(), String> {
-        let PreparedScriptSourceLoadOutcome {
-            response_provenance: _,
-            source_result,
-            source_bytes,
-            network_result: _,
-            muted_errors,
-            fetch_timing,
-            ..
-        } = outcome;
-        self.script.source_fetch_timing = fetch_timing.clone();
-        let source = source_result?;
-        *self.script = prepared_script_with_loaded_source(
-            (*self.script).clone(),
-            source,
-            source_bytes,
-            muted_errors,
-            fetch_timing,
-        );
-        Ok(())
+        outcome.apply_to(&mut self.script).0
     }
 
     pub(crate) fn into_script(self) -> PreparedScript {
