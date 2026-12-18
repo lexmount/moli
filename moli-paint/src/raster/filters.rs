@@ -6,6 +6,7 @@
 //! they share one complete matrix implementation instead of depending on the
 //! backend's currently partial single-node filter coverage.
 
+use super::{RasterBufferLayout, svg_filter::FilterImage};
 use crate::{
     geometry::{finite_nonnegative, finite_or_zero},
     scene::backend_filter,
@@ -113,6 +114,58 @@ fn apply_color_matrix(rgba: &mut [u8], matrix: &[f32; 20]) {
     }
 }
 
+/// Keep the filter image on the same pixel grid while discarding its transparent border.
+pub(super) fn trim_transparent_border(image: &mut FilterImage) {
+    let width = image.area.layout.width as usize;
+    let height = image.area.layout.height as usize;
+    let stride = width * 4;
+    let pixels = image.rgba.as_slice();
+    if pixels[3] != 0 && pixels[pixels.len() - 1] != 0 {
+        return;
+    }
+
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (y, row) in pixels.chunks_exact(stride).enumerate() {
+        let pixels = row.as_chunks::<4>().0;
+        let Some(first) = pixels.iter().position(|pixel| pixel[3] != 0) else {
+            continue;
+        };
+        let last = pixels.iter().rposition(|pixel| pixel[3] != 0).unwrap();
+        left = left.min(first);
+        top = top.min(y);
+        right = right.max(last + 1);
+        bottom = y + 1;
+        // Repacking a nearly full image adds a copy with little savings.
+        if (right - left) * (bottom - top) >= width * height / 2 {
+            return;
+        }
+    }
+    if bottom == 0 {
+        return;
+    }
+
+    let row_bytes = (right - left) * 4;
+    let rgba = std::sync::Arc::make_mut(&mut image.rgba);
+    for (dest, y) in (top..bottom).enumerate() {
+        let start = y * stride + left * 4;
+        rgba.copy_within(start..start + row_bytes, dest * row_bytes);
+    }
+    rgba.truncate(row_bytes * (bottom - top));
+
+    let bounds = image.area.bounds;
+    image.area.bounds = Rect::new(
+        bounds.x0 + left as f64,
+        bounds.y0 + top as f64,
+        bounds.x0 + right as f64,
+        bounds.y0 + bottom as f64,
+    );
+    image.area.layout = RasterBufferLayout {
+        width: (right - left) as u32,
+        height: (bottom - top) as u32,
+        byte_len: rgba.len(),
+    };
+}
+
 fn rgb_linear_matrix(
     slope: f32,
     intercept: f32,
@@ -126,6 +179,32 @@ fn rgb_linear_matrix(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparent_filter_border_keeps_image_coordinates_and_row_order() {
+        use super::super::svg_filter::FilterArea;
+        let area = FilterArea::new(Rect::new(8.0, 12.0, 15.0, 18.0))
+            .unwrap()
+            .unwrap();
+        let mut image = FilterImage {
+            area,
+            rgba: std::sync::Arc::new(vec![0; area.layout.byte_len]),
+        };
+        trim_transparent_border(&mut image);
+        assert_eq!(image.area.bounds, area.bounds);
+        let pixels = std::sync::Arc::make_mut(&mut image.rgba);
+        let x = 2;
+        let y = 1;
+        pixels[(y * 7 + x) * 4..][..4].copy_from_slice(&[21, 0, 0, 23]);
+        pixels[((y + 3) * 7 + x + 3) * 4..][..4].copy_from_slice(&[0, 27, 0, 29]);
+        trim_transparent_border(&mut image);
+        assert_eq!(image.area.bounds, Rect::new(10.0, 13.0, 14.0, 17.0));
+        assert_eq!((image.area.layout.width, image.area.layout.height), (4, 4));
+        let mut expected = vec![0; 4 * 4 * 4];
+        expected[..4].copy_from_slice(&[21, 0, 0, 23]);
+        expected[60..].copy_from_slice(&[0, 27, 0, 29]);
+        assert_eq!(*image.rgba, expected);
+    }
 
     #[test]
     fn opacity_filter_matches_the_color_matrix_for_every_byte() {
