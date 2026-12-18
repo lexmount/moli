@@ -93,8 +93,13 @@ coverage probe at two samples per CSS pixel to exclude invisible clusters; the
 actual glyphs remain native PDF text. Destination masks that leave some visible
 ink and contain body text currently return an explicit error: their per-cluster
 semantic visibility is not inferred from the result image's bounding box.
-Destination-dependent operators (including `plus-lighter`) also require a
-containing isolated layer. Shadow and clip-mask glyphs never add semantic copies.
+For page-level `plus-lighter`, PDF output replays the affected rectangle with
+its actual canvas and overlapping content at up to 192 dpi. Each page uses the
+union of the visible blend bounds. Unknown bounds fall back to the page band.
+A complementary clip keeps this patch from being painted twice. Text and link
+annotations keep their page ownership. Other destination-dependent operators
+still require a containing isolated layer. Shadow and clip-mask glyphs never
+add semantic copies.
 When visible lettering comes only from `background-clip:text` with a transparent
 foreground, it is rasterized mask artwork and is not searchable in this version.
 

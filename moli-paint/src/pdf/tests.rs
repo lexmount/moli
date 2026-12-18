@@ -2200,3 +2200,60 @@ fn filtered_stroked_line_outlines_keep_ink_and_text_but_spaces_stay_empty() {
         assert_eq!(counts[2], expected_ink, "glyph={ch:?}");
     }
 }
+
+#[test]
+fn root_blending_replays_only_the_affected_page_region_with_its_backdrop() {
+    use moli_layout::{PaintBlendMode, PaintBrush, PaintCompositeMode, PaintFillRule};
+    let mut snapshot = snapshot();
+    snapshot.canvas_color = PaintColor::new(1.0, 0.0, 0.0, 1.0);
+    let fill = |x, w, color| PaintFragment::Fill {
+        shape: PaintShape::Rect(PaintRect::new(x, 20.0, w, 10.0)),
+        brush: PaintBrush::Solid(color),
+        fill_rule: PaintFillRule::NonZero,
+        transform: PaintTransform2D::IDENTITY,
+    };
+    let clip = PaintRect::new(0.0, 0.0, 300.0, 600.0);
+    let layer = PaintFragment::PushLayer {
+        opacity: 1.0,
+        blend_mode: PaintBlendMode::PlusLighter,
+        composite: PaintCompositeMode::SrcOver,
+        clip: PaintShape::Rect(clip),
+        transform: PaintTransform2D::IDENTITY,
+        filter: None,
+    };
+    snapshot.fragments = vec![
+        fill(20.0, 10.0, PaintColor::new(0.0, 0.0, 1.0, 1.0)),
+        PaintFragment::push_clip(clip),
+        layer,
+        fill(10.0, 30.0, PaintColor::new(0.0, 1.0, 0.0, 1.0)),
+        PaintFragment::PopLayer,
+        PaintFragment::PopLayer,
+        fill(30.0, 10.0, PaintColor::BLACK),
+    ];
+    let run = text(&mut snapshot, "Native", 60.0, false);
+    snapshot.push_fragment(PaintFragment::GlyphRun(run));
+    let doc = document(&snapshot, &options());
+    assert_eq!(extracted(&doc, &[1, 2]), "Native");
+    let images: Vec<_> = doc
+        .objects
+        .values()
+        .filter_map(|obj| obj.as_stream().ok())
+        .filter(|s| s.dict.get(b"Subtype").and_then(|v| v.as_name()).ok() == Some(b"Image"))
+        .collect();
+    assert_eq!(images.len(), 1);
+    let rgb = images[0].decompressed_content().unwrap();
+    assert_eq!(rgb.len(), 60 * 20 * 3);
+    for (x, expected) in [(10, [255, 255, 0]), (30, [0, 255, 255]), (50, [0, 0, 0])] {
+        let start = (60 * 10 + x) * 3;
+        assert_eq!(&rgb[start..start + 3], expected);
+    }
+    let second = PdfOptions {
+        page_ranges: std::iter::once(1..=1).collect(),
+        ..options()
+    };
+    assert!(!document(&snapshot, &second).objects.values().any(|obj| {
+        obj.as_stream().ok().is_some_and(|s| {
+            s.dict.get(b"Subtype").and_then(|v| v.as_name()).ok() == Some(b"Image")
+        })
+    }));
+}

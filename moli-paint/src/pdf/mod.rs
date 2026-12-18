@@ -205,16 +205,50 @@ fn encode(
                 .ok_or(PdfError::InvalidParameters)?,
         );
         let mut surface = page.surface();
-        let transform = primitives::transform(
+        let page_transform =
             Affine::translate((options.margin_left, options.margin_top - band.start * scale))
-                * Affine::scale(scale),
-        );
+                * Affine::scale(scale);
+        let transform = primitives::transform(page_transform);
         let page_area = Rect::new(
             options.margin_left,
             options.margin_top,
             options.width - options.margin_right,
             options.height - options.margin_bottom,
         );
+        let root_region = contents.root_region(source);
+        if let Some(region) = root_region {
+            // Plus-lighter is not a native PDF blend mode. Paint its actual
+            // backdrop once, then cut that region out of the vector pass.
+            // Overpainting would composite translucent backgrounds twice.
+            let target = page_transform
+                .transform_rect_bbox(region)
+                .intersect(page_area);
+            surface.push_clip_path(
+                &primitives::path(&target).ok_or(PdfError::InvalidParameters)?,
+                &Default::default(),
+            );
+            surface.push_transform(&transform);
+            PdfPainter::new(
+                &mut surface,
+                snapshot,
+                source,
+                scale,
+                &pages,
+                page_index,
+                &mut fonts,
+                &mut images,
+            )
+            .paint_root_region(&contents, region)?;
+            surface.pop();
+            surface.pop();
+            use peniko::kurbo::Shape;
+            let mut outside = page_area.into_path(0.1);
+            outside.extend(target.path_elements(0.1));
+            surface.push_clip_path(
+                &primitives::path(&outside).ok_or(PdfError::InvalidParameters)?,
+                &krilla::paint::FillRule::EvenOdd,
+            );
+        }
         if print.is_some() {
             primitives::fill_rect(&mut surface, page_area, snapshot.canvas_color);
         }
@@ -271,6 +305,9 @@ fn encode(
             index.as_mut(),
             print.is_none(),
         )?;
+        if root_region.is_some() {
+            surface.pop();
+        }
         surface.finish();
         page_links.append(&mut page, source)?;
         page.finish();
