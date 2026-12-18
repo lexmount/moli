@@ -202,6 +202,25 @@ impl PaintCullPlan {
         self.entries[index].bounds.misses(region)
     }
 
+    /// A zero-sized context can still have visible descendants. Use the same
+    /// conservative ink union as subtree culling, with one device pixel for AA.
+    /// Unknown bounds keep the complete capture region.
+    pub(super) fn effect_viewport(
+        &self,
+        index: usize,
+        viewport: LayoutRect,
+        grid: PaintPixelGrid,
+    ) -> LayoutRect {
+        let PaintCullBounds::Bounded(ink) = self.entries[index].bounds else {
+            return viewport;
+        };
+        let expanded = include_antialias_fringe(ink, grid);
+        match PaintCullRegion::Bounded(viewport).intersect(expanded) {
+            PaintCullRegion::Bounded(rect) => rect,
+            _ => viewport,
+        }
+    }
+
     pub(super) fn context(&self, index: usize) -> &ContextPlan {
         &self.plans[self.entries[index].context]
     }

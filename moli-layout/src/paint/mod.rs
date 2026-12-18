@@ -338,10 +338,21 @@ where
                 project_outset_box_shadows(projection, id, &mut snapshot);
             }
             PaintOrderEvent::PushStackingContext(id) => {
-                context_layers.push(cull_plan.context(event_index).effects.open(
+                let effects = &cull_plan.context(event_index).effects;
+                // Do not constrain the source under an ancestor filter, or
+                // use screen pixel bounds to constrain the vector print path.
+                let mut effect_capture = capture;
+                if !capture.print_document && current_cull != PaintCullRegion::Infinite {
+                    effect_capture.viewport_rect = cull_plan.effect_viewport(
+                        event_index,
+                        capture.viewport_rect,
+                        snapshot.pixel_grid(),
+                    );
+                }
+                context_layers.push(effects.open(
                     projection,
                     id,
-                    capture,
+                    effect_capture,
                     &mut active_clips,
                     &mut snapshot,
                 ));

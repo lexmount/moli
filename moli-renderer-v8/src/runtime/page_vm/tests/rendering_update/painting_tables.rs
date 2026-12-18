@@ -423,6 +423,75 @@ document.getElementById('masked').style.setProperty('mask-repeat','no-repeat');
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn pointwise_filter_surfaces_follow_child_ink_in_a_zero_sized_context() {
+    use moli_layout::{PaintFilter, PaintFragment, PaintViewport};
+    use moli_page_types::LayoutPolicy;
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            let mut page = test_page_vm_with_loader_and_document_url(
+                &loader,
+                Vec::new(),
+                Url::parse("https://example.com/filter-bounds.html")?,
+            );
+            page.vm_mut().set_layout_policy(policy);
+            page.vm_mut().eval(
+                r#"
+document.head.innerHTML = `<style>
+body { margin:0; background:white }
+section { position:absolute; width:0; height:0; filter:brightness(.5) brightness(.5) }
+div { position:absolute; left:40px; top:20px; width:30px; height:20px; background:red }
+</style>`;
+document.body.innerHTML = '<section><div id="ink"></div></section>';
+"#,
+            )?;
+            for left in [40_usize, 116] {
+                page.vm_mut().eval(&format!("ink.style.left='{left}px'"))?;
+                let snapshot = page
+                    .vm_mut()
+                    .screenshot_layout_snapshot(PaintViewport::new(192, 96, 1.0))?
+                    .expect("filter test needs the document");
+                let clips: Vec<_> = snapshot
+                    .fragments
+                    .iter()
+                    .filter_map(|fragment| {
+                        if let PaintFragment::PushLayer {
+                            filter: Some(PaintFilter::Brightness(_)),
+                            clip,
+                            ..
+                        } = fragment
+                        {
+                            Some(clip.bounds())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                assert_eq!(clips.len(), 2);
+                for rect in clips {
+                    assert!(
+                        rect.width <= 34.0 && rect.height <= 24.0,
+                        "{policy:?} {rect:?}"
+                    );
+                }
+                let output = moli_paint::raster_snapshot(&snapshot)?;
+                let pixel = |x: usize| {
+                    let offset = (30 * output.width as usize + x) * 4;
+                    &output.rgba[offset..offset + 4]
+                };
+                assert_eq!(pixel(left - 1), [255; 4]);
+                assert_eq!(pixel(left), [64, 0, 0, 255]);
+                assert_eq!(pixel(left + 29), [64, 0, 0, 255]);
+                assert_eq!(pixel(left + 30), [255; 4]);
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("filtered visible overflow should survive bounded replay");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn screenshot_culling_keeps_outset_ink_that_reaches_the_viewport() {
     run_page_vm_async_test(async move {
         let loader =
