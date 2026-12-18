@@ -91,12 +91,54 @@ pub(super) fn preserve_at_caret(
     runtime_ptr: *mut PageScriptHost,
     host: DomHandle,
     caret: Boundary,
+    joined_blocks: bool,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) {
-    if let Some(point) = deletion_space_boundary(unsafe { &*runtime_ptr }, host, caret, is_editable)
-    {
+    let runtime = unsafe { &*runtime_ptr };
+    if joined_blocks {
+        let edits = joined_space_edits(runtime, host, caret, is_editable);
+        apply_edits(scope, runtime_ptr, edits, is_editable);
+    } else if let Some(point) = deletion_space_boundary(runtime, host, caret, is_editable) {
         preserve_edited_text(scope, runtime_ptr, point, &[], is_editable);
     }
+}
+
+// A block join brings the spaces from both paragraphs onto the same line.
+// Rebalance adjacent Text siblings as a single run without coalescing them.
+// An inline wrapper still separates the runs on either side of the join.
+fn joined_space_edits(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    caret: Boundary,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Vec<SpaceEdit> {
+    let Some((spans, at_start, at_end)) =
+        spaces_around(runtime, host, caret, is_editable, is_editing_space)
+    else {
+        return Vec::new();
+    };
+    let dom = runtime.dom_host();
+    let mut spaces = Vec::new();
+    for run in spans.chunk_by(|a, b| a.node == b.node || dom.next_sibling(a.node) == Some(b.node)) {
+        let first = &run[0];
+        let last = &run[run.len() - 1];
+        let start = at_start
+            || (first.start == 0
+                && !dom
+                    .previous_sibling(first.node)
+                    .is_some_and(|node| is_text(runtime, node)));
+        let end = at_end
+            || (!dom
+                .next_sibling(last.node)
+                .is_some_and(|node| is_text(runtime, node))
+                && dom.node(last.node).is_some_and(|node| {
+                    last.start + last.units.len() == editing_boundary_length(dom, node, last.node)
+                }));
+        let offset = spaces.len();
+        spaces.extend(run.iter().flat_map(|span| span.units.iter().copied()));
+        rebalance_spaces(&mut spaces[offset..], start, end);
+    }
+    space_edits(spans, spaces.into_iter().map(Some))
 }
 
 // Rebalance the text that follows the deletion, including any preceding
@@ -368,27 +410,33 @@ fn edits_at(
         *last = None;
     }
 
-    let mut canonical = (preparation == Preparation::Normalize)
-        .then(|| canonical_spaces(units.iter().flatten().count(), at_start, at_end).into_iter());
-    let crosses_nodes = spans
-        .first()
-        .zip(spans.last())
-        .is_some_and(|(first, last)| first.node != last.node);
-    let mut offset = 0;
-    let mut edits = Vec::new();
-    for original in spans {
-        let end = offset + original.units.len();
-        let mut replacement = units[offset..end].to_vec();
-        offset = end;
-        if let Some(spaces) = &mut canonical {
-            // An NBSP in another text node can belong to a distinct inline
-            // style or to the beginning of a block that just moved.
-            for (unit, space) in replacement.iter_mut().flatten().zip(spaces) {
-                if !crosses_nodes || *unit != NBSP {
-                    *unit = space;
-                }
+    if preparation == Preparation::Normalize {
+        let spaces = canonical_spaces(units.iter().flatten().count(), at_start, at_end);
+        let crosses_nodes = spans
+            .first()
+            .zip(spans.last())
+            .is_some_and(|(first, last)| first.node != last.node);
+        // An NBSP in another text node can belong to a distinct inline
+        // style or to the beginning of a block that just moved.
+        for (unit, space) in units.iter_mut().flatten().zip(spaces) {
+            if !crosses_nodes || *unit != NBSP {
+                *unit = space;
             }
         }
+    }
+    space_edits(spans, units.into_iter())
+}
+
+fn space_edits(
+    spans: Vec<SpaceSpan>,
+    mut units: impl Iterator<Item = Option<u16>>,
+) -> Vec<SpaceEdit> {
+    let mut edits = Vec::new();
+    for original in spans {
+        let replacement = units
+            .by_ref()
+            .take(original.units.len())
+            .collect::<Vec<_>>();
         if !replacement
             .iter()
             .copied()

@@ -104,8 +104,13 @@ pub(crate) fn delete_editable_selection(
             super::PrecedingLines::for_deletion(runtime, host, [start, end], forward, &is_editable)
     {
         let range = lines.delete(scope, runtime_ptr, document, host, &is_editable)?;
-        let caret = range::native_range_boundary_handles(scope, range)?.start;
+        let point = range::native_range_boundary_handles(scope, range)?.start;
+        let caret = Boundary {
+            container: point.container,
+            offset: point.offset,
+        };
         if is_editable(unsafe { &*runtime_ptr }, caret.container) {
+            whitespace::preserve_at_caret(scope, runtime_ptr, host, caret, false, &is_editable);
             let _ = collapse_editing_selection(scope, selection, caret.container, caret.offset);
         }
         return Some(true);
@@ -490,7 +495,14 @@ pub(crate) fn delete_editable_selection(
     };
     let runtime = unsafe { &*runtime_ptr };
     if is_editable(runtime, caret.container) {
-        whitespace::preserve_at_caret(scope, runtime_ptr, host, caret, &is_editable);
+        whitespace::preserve_at_caret(
+            scope,
+            runtime_ptr,
+            host,
+            caret,
+            siblings.is_some() || other_blocks.is_some(),
+            &is_editable,
+        );
         if removed_line_content || other_blocks.is_some() {
             pad_empty_line(scope, runtime_ptr, document, host, caret);
         }
