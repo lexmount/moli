@@ -398,9 +398,7 @@ pub(in crate::page) fn devtools_page_reply_kind(reply: &RendererDevToolsPageRepl
         RendererDevToolsPageReply::DomEditOutcome(_) => "a DOM edit outcome reply",
         RendererDevToolsPageReply::DomFocusOutcome(_) => "a DOM focus outcome reply",
         RendererDevToolsPageReply::AutofillTriggerOutcome(_) => "an Autofill trigger outcome reply",
-        RendererDevToolsPageReply::ResourceTextSearchOutcome(_) => {
-            "a resource text search outcome reply"
-        }
+        RendererDevToolsPageReply::ResourceOutcome(_) => "a resource read outcome reply",
         RendererDevToolsPageReply::NetworkResourceLoadPreparation(_) => {
             "a network resource load preparation"
         }

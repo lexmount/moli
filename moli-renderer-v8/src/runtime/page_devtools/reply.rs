@@ -44,7 +44,7 @@ pub enum RendererDevToolsPageReply {
     DomEditOutcome(RendererDomEditOutcome),
     DomFocusOutcome(RendererDomFocusOutcome),
     AutofillTriggerOutcome(RendererAutofillTriggerOutcome),
-    ResourceTextSearchOutcome(RendererResourceTextSearchOutcome),
+    ResourceOutcome(RendererResourceOutcome),
     NetworkResourceLoadPreparation(crate::network::RendererNetworkResourceLoadPreparation),
     InputDispatchOutcome(RendererInputDispatchOutcome),
     ScrollIntoViewResult(RendererScrollIntoViewResult),

@@ -396,27 +396,47 @@ impl ConcurrentParseTimeRuntime {
         chunk: String,
         service_worker_context: Option<&ServiceWorkerScriptPreloadContext>,
     ) {
-        if self.state.is_text_document {
-            self.state.parser_session.queue_arrived_chunk(chunk);
-            return;
-        }
-        self.state
-            .buffered_document_preloads
-            .append_to_main_document_scan_with_service_worker_context(
-                &self.state.final_url,
-                &chunk,
-                &self.loader,
+        if !self.state.is_text_document {
+            self.state
+                .buffered_document_preloads
+                .append_to_main_document_scan_with_service_worker_context(
+                    &self.state.final_url,
+                    &chunk,
+                    &self.loader,
+                    service_worker_context,
+                );
+            admit_pending_preloads(
+                &mut self.page_vm,
+                &mut self.state.buffered_document_preloads,
                 service_worker_context,
             );
-        admit_pending_preloads(
-            &mut self.page_vm,
-            &mut self.state.buffered_document_preloads,
-            service_worker_context,
-        );
+        }
+        self.queue_document_chunk(chunk);
+    }
+
+    fn queue_document_chunk(&mut self, chunk: String) {
+        // Capture the decoded response once, before parser insertions or DOM
+        // mutations. Discard an oversized capture instead of showing a prefix.
+        #[cfg(feature = "molio")]
+        if let Some(source) = &mut self.viewport_source {
+            const MAX_VIEWPORT_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+            if source.len().saturating_add(chunk.len()) <= MAX_VIEWPORT_SOURCE_BYTES {
+                source.push_str(&chunk);
+            } else {
+                self.viewport_source = None;
+            }
+        }
         self.state.parser_session.queue_arrived_chunk(chunk);
     }
 
     pub(super) fn close_streaming_html_input(&mut self) {
+        #[cfg(feature = "molio")]
+        if !self.page_vm.document_loading_was_stopped()
+            && let Some(document) = &self.page_vm.devtools.viewport_document_source
+            && let Some(source) = self.viewport_source.take()
+        {
+            document.publish(self.state.final_url.clone(), source);
+        }
         self.state.close_input();
     }
 
@@ -543,10 +563,6 @@ impl RawDocumentBodySource {
                 .map_err(|_| anyhow!("external raw document body completion channel closed"))?,
         }
     }
-}
-
-fn enqueue_prebootstrap_html_chunk(runtime: &mut ConcurrentParseTimeRuntime, chunk: String) {
-    runtime.state.parser_session.queue_arrived_chunk(chunk);
 }
 
 fn scan_prebootstrap_html_chunk_into_state(
@@ -726,7 +742,7 @@ fn park_streaming_raw_response_at_document_commit(
     sync_document_character_set_from_decoder(&mut runtime, &decoder);
     let has_prebootstrap_input = !prebootstrap_chunks.is_empty();
     for chunk in prebootstrap_chunks {
-        enqueue_prebootstrap_html_chunk(&mut runtime, chunk);
+        runtime.queue_document_chunk(chunk);
     }
     if has_prebootstrap_input
         && !runtime
@@ -773,7 +789,7 @@ async fn drive_streaming_raw_response_through_phase_one(
     // the saved text only after the PageVm exists, then coalesce bytes that
     // are already buffered without waiting for the network producer.
     for chunk in prebootstrap_chunks {
-        enqueue_prebootstrap_html_chunk(&mut runtime, chunk);
+        runtime.queue_document_chunk(chunk);
     }
     preload_scan_ready_streaming_raw_chunks(
         &mut runtime,

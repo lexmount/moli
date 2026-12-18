@@ -203,7 +203,7 @@ enum PendingPageCommandKind {
         target_mime_type: String,
         pending: PendingPageCommand,
     },
-    SearchInResource(resource_search::PendingSearchInResourceCommand),
+    ReadResource(resource_search::PendingResourceCommand),
     GetAppManifest(app_manifest::PendingGetAppManifestCommand),
     ResetNavigationHistory {
         pending: PendingPageCommand,
@@ -272,7 +272,7 @@ enum CompletedPageCommandKind {
         target_mime_type: String,
         completed: Box<Result<CompletedPageCommand>>,
     },
-    SearchInResource(Box<resource_search::CompletedSearchInResourceCommand>),
+    ReadResource(Box<resource_search::CompletedResourceCommand>),
     GetAppManifest(Box<app_manifest::CompletedGetAppManifestCommand>),
     ResetNavigationHistory {
         completed: Box<Result<CompletedPageCommand>>,
@@ -330,7 +330,7 @@ impl CompletedPageCommandKind {
             | Self::GetLayoutMetrics { completed }
             | Self::CaptureScreenshot { completed }
             | Self::PrintToPdf { completed, .. } => direct(completed),
-            Self::SearchInResource(completed) => completed.renderer_output_predecessor(),
+            Self::ReadResource(completed) => completed.renderer_output_predecessor(),
             Self::GetAppManifest(completed) => completed.renderer_output_predecessor(),
             Self::SameDocumentNavigate(completed) => completed.renderer_output_predecessor(),
             Self::TraverseSameDocumentHistory(completed) => completed.renderer_output_predecessor(),
@@ -415,8 +415,8 @@ impl PendingPageCommandDispatch {
                 target_mime_type,
                 completed: Box::new(pending.wait().await),
             },
-            PendingPageCommandKind::SearchInResource(pending) => {
-                CompletedPageCommandKind::SearchInResource(Box::new(pending.wait().await))
+            PendingPageCommandKind::ReadResource(pending) => {
+                CompletedPageCommandKind::ReadResource(Box::new(pending.wait().await))
             }
             PendingPageCommandKind::GetAppManifest(pending) => {
                 CompletedPageCommandKind::GetAppManifest(Box::new(pending.wait().await))
@@ -1365,8 +1365,8 @@ pub(crate) fn try_start_page_command_dispatch(
         Some(PageAction::GetAppManifest) => {
             Some(app_manifest::try_start_get_app_manifest_command(conn, cmd))
         }
-        Some(PageAction::SearchInResource) => Some(
-            resource_search::try_start_search_in_resource_command(conn, cmd),
+        Some(action @ (PageAction::GetResourceContent | PageAction::SearchInResource)) => Some(
+            resource_search::try_start_resource_command(conn, cmd, action),
         ),
         Some(PageAction::GetLayoutMetrics) => {
             Some(try_start_page_get_layout_metrics_command(conn, cmd))

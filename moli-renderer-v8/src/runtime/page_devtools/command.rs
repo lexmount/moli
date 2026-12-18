@@ -351,7 +351,7 @@ pub enum RendererDevToolsPageCommand {
         inspector_session_id: Option<String>,
         backend_node_ids: Vec<u32>,
     },
-    SearchResourceByLines(Box<RendererResourceSearchRequest>),
+    ReadResource(Box<RendererResourceRequest>),
     ChildFrameOwnerNodeReference {
         inspector_session_id: Option<String>,
         frame_id: String,
@@ -435,7 +435,7 @@ impl RendererDevToolsPageCommand {
         match self {
             Self::Native(command) => command.operation.command.cdp_nav_timing_label(),
             Self::Inspector(envelope) => envelope.cdp_nav_timing_label(),
-            Self::SearchResourceByLines(..) => Some("SearchResourceByLines"),
+            Self::ReadResource(..) => Some("ReadResource"),
             Self::CreateIsolatedWorldRuntimeActivity { .. } => {
                 Some("CreateIsolatedWorldRuntimeActivity")
             }
