@@ -8240,6 +8240,7 @@ html/semantics/interactive-elements/the-details-element/name-attribute.html
 html/semantics/interactive-elements/the-details-element/nested-details-crash.html
 html/semantics/interactive-elements/the-details-element/nested-top-layer-elements-in-details-crash.html
 html/semantics/interactive-elements/the-details-element/toggleEvent.html
+html/semantics/interactive-elements/the-dialog-element/child-sequential-focus.html
 html/semantics/interactive-elements/the-dialog-element/default-color.html
 html/semantics/interactive-elements/the-dialog-element/dialog-active-document.html
 html/semantics/interactive-elements/the-dialog-element/dialog-audio-video-crash.html
@@ -8254,6 +8255,8 @@ html/semantics/interactive-elements/the-dialog-element/dialog-focus-previous-out
 html/semantics/interactive-elements/the-dialog-element/dialog-focus-shadow-double-nested.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focus-shadow.html
 html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-disconnected.html
+html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-inert.html
+html/semantics/interactive-elements/the-dialog-element/dialog-focusing-steps-prevent-autofocus.html
 html/semantics/interactive-elements/the-dialog-element/dialog-form-submission-unusual.html
 html/semantics/interactive-elements/the-dialog-element/dialog-inert.html
 html/semantics/interactive-elements/the-dialog-element/dialog-insert-disconnected-node-crash.html
@@ -8269,6 +8272,7 @@ html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-3-cra
 html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-4-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-5-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-crash.html
+html/semantics/interactive-elements/the-dialog-element/dialog-requestclose-recurse.html
 html/semantics/interactive-elements/the-dialog-element/dialog-return-value.html
 html/semantics/interactive-elements/the-dialog-element/dialog-setup-cleanup-crash.html
 html/semantics/interactive-elements/the-dialog-element/dialog-showModal-inert-crash.html
@@ -8284,6 +8288,7 @@ html/semantics/interactive-elements/the-dialog-element/showmodal-in-shadow-crash
 html/semantics/interactive-elements/the-dialog-element/showmodal-shadow-sibling-frame-crash.html
 html/semantics/interactive-elements/the-dialog-element/submit-dialog-close-event.html
 html/semantics/interactive-elements/the-dialog-element/synthetic-click-inert.html
+html/semantics/interactive-elements/the-dialog-element/toggle-events.html
 html/semantics/interactive-elements/the-dialog-element/top-layer-position.html
 html/semantics/interactive-elements/the-summary-element/activation-behavior.html
 html/semantics/interactive-elements/the-summary-element/anchor-with-inline-element.html
