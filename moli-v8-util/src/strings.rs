@@ -29,7 +29,7 @@ pub fn v8_string_to_u16_string(
     value: v8::Local<'_, v8::String>,
 ) -> U16String {
     let mut units = vec![0; value.length()];
-    // The vendored V8 binding for String::write_v2 returns `()`. The buffer is
+    // The V8 binding for String::write_v2 returns `()`. The buffer is
     // sized from the same V8 string length and the binding writes at most that
     // many UTF-16 code units.
     value.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
