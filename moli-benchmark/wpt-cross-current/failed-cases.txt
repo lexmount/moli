@@ -1,5 +1,4 @@
 FileAPI/url/sandboxed-iframe.html
-FileAPI/url/url-lifetime.html
 clear-site-data/navigation.https.html
 client-hints/service-workers/intercept-request.https.html
 compat/webkit-box-item-shrink-001.html
