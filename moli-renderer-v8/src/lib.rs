@@ -34,6 +34,7 @@ mod animation_bindings;
 mod animation_clock;
 mod animation_model;
 mod app_manifest;
+mod array_buffer_allocator;
 mod blob;
 mod broadcast_channel_runtime;
 mod callback_invocation;

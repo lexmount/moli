@@ -532,6 +532,66 @@ fn renderer_json_value(reply: RendererPageReply) -> Option<serde_json::Value> {
     }
 }
 
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn large_array_buffer_can_transfer_in_window_and_worker() {
+    const PROBE: &str = r#"(() => {
+        const length = 2 ** 31 + 17;
+        const buffer = new ArrayBuffer(length);
+        const bytes = new Uint8Array(buffer);
+        const zeroed = [0, 4095, 2 ** 30, length - 1].every(offset => bytes[offset] === 0);
+        bytes[0] = 63;
+        new DataView(buffer).setUint32(length - 4, 0x12345678);
+        const transferred = buffer.transfer();
+        return [
+            transferred.byteLength,
+            zeroed,
+            new Uint8Array(transferred)[0],
+            new DataView(transferred).getUint32(length - 4),
+            buffer.byteLength === 0,
+        ];
+    })()"#;
+    let runtime = JsRuntime::initialize();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default())
+        .expect("default resource request client");
+    let mut page = create_test_html_page(
+        &runtime,
+        &loader,
+        url::Url::parse("https://large-array-buffer.test/").unwrap(),
+        "<!doctype html><body></body>",
+    )
+    .await;
+    let worker_script = serde_json::to_string(&format!("postMessage({PROBE});")).unwrap();
+    let (reply, _) = page
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression: format!(
+                r#"new Promise((resolve, reject) => {{
+                    const windowResult = {PROBE};
+                    const url = URL.createObjectURL(new Blob([{worker_script}], {{type: 'text/javascript'}}));
+                    const worker = new Worker(url);
+                    worker.onmessage = event => {{
+                        worker.terminate();
+                        URL.revokeObjectURL(url);
+                        resolve(JSON.stringify([windowResult, event.data]));
+                    }};
+                    worker.onerror = event => {{
+                        worker.terminate();
+                        URL.revokeObjectURL(url);
+                        reject(new Error(event.message));
+                    }};
+                }})"#
+            ),
+            await_promise: true,
+        })
+        .await
+        .expect("Window and Worker probes should complete");
+    page.close_async().await.expect("close probe page");
+    let reply = renderer_json_value(reply).expect("large ArrayBuffer probe result");
+    let actual: serde_json::Value = serde_json::from_str(reply.as_str().unwrap()).unwrap();
+    let expected = serde_json::json!([2_u64.pow(31) + 17, true, 63, 0x1234_5678, true]);
+    assert_eq!(actual, serde_json::json!([expected, expected]));
+}
+
 #[cfg(any(test, feature = "devtools"))]
 async fn runtime_heap_usage_for_test(page: &RendererPageHandle) -> serde_json::Value {
     let (reply, _) = page
