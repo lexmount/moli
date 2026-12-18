@@ -3886,25 +3886,42 @@ pub(super) fn svg_geometry_get_point_at_length_callback<'s>(
     rv.set(build_dom_point_like(scope, point.x, point.y).into());
 }
 
+fn svg_text_character_count<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> u32 {
+    let Ok((runtime, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, object)
+    else {
+        return 0;
+    };
+    let runtime = unsafe { &*runtime };
+    if !runtime.dom_host().is_connected(handle) {
+        return 0;
+    }
+    let reads = RefCell::new(StyleObservation::new(runtime));
+    let source = PageSvgLayoutSource::new(runtime, &reads);
+    moli_layout::svg::solver::svg_text_character_count(&source, handle).unwrap_or(0)
+}
+
+fn valid_text_character_index<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    index: u32,
+) -> bool {
+    if index >= svg_text_character_count(scope, object) {
+        webidl::throw_index_size_error(scope);
+        return false;
+    }
+    true
+}
+
 pub(super) fn svg_text_content_get_number_of_chars_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok((runtime, handle)) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_uint32(0);
-        return;
-    };
-    let runtime = unsafe { &*runtime };
-    if !runtime.dom_host().is_connected(handle) {
-        rv.set_uint32(0);
-        return;
-    }
-    let reads = RefCell::new(StyleObservation::new(runtime));
-    let source = PageSvgLayoutSource::new(runtime, &reads);
-    rv.set_uint32(moli_layout::svg::solver::svg_text_character_count(&source, handle).unwrap_or(0));
+    rv.set_uint32(svg_text_character_count(scope, args.this()));
 }
 
 pub(super) fn svg_text_content_get_computed_text_length_callback<'s>(
@@ -3942,7 +3959,10 @@ pub(super) fn svg_text_content_get_substring_length_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTextSubstringArgs>(scope, &args) else {
         return;
     };
-    let _ = (parsed.charnum, parsed.nchars);
+    if !valid_text_character_index(scope, args.this(), parsed.charnum) {
+        return;
+    }
+    let _ = parsed.nchars;
     rv.set(v8::Number::new(scope, 0.0).into());
 }
 
@@ -3954,7 +3974,9 @@ pub(super) fn svg_text_content_get_start_position_of_char_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTextCharacterIndexArgs>(scope, &args) else {
         return;
     };
-    let _ = parsed.charnum;
+    if !valid_text_character_index(scope, args.this(), parsed.charnum) {
+        return;
+    }
     rv.set(build_dom_point_like(scope, 0.0, 0.0).into());
 }
 
@@ -3966,7 +3988,9 @@ pub(super) fn svg_text_content_get_end_position_of_char_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTextCharacterIndexArgs>(scope, &args) else {
         return;
     };
-    let _ = parsed.charnum;
+    if !valid_text_character_index(scope, args.this(), parsed.charnum) {
+        return;
+    }
     rv.set(build_dom_point_like(scope, 0.0, 0.0).into());
 }
 
@@ -3978,7 +4002,9 @@ pub(super) fn svg_text_content_get_extent_of_char_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTextCharacterIndexArgs>(scope, &args) else {
         return;
     };
-    let _ = parsed.charnum;
+    if !valid_text_character_index(scope, args.this(), parsed.charnum) {
+        return;
+    }
     rv.set(build_zero_dom_rect_like(scope).into());
 }
 
@@ -3990,7 +4016,9 @@ pub(super) fn svg_text_content_get_rotation_of_char_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTextCharacterIndexArgs>(scope, &args) else {
         return;
     };
-    let _ = parsed.charnum;
+    if !valid_text_character_index(scope, args.this(), parsed.charnum) {
+        return;
+    }
     rv.set(v8::Number::new(scope, 0.0).into());
 }
 
@@ -4013,6 +4041,9 @@ pub(super) fn svg_text_content_select_substring_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTextSubstringArgs>(scope, &args) else {
         return;
     };
-    let _ = (parsed.charnum, parsed.nchars);
+    if !valid_text_character_index(scope, args.this(), parsed.charnum) {
+        return;
+    }
+    let _ = parsed.nchars;
     rv.set_undefined();
 }
