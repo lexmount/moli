@@ -3294,3 +3294,29 @@ fn svg_list_and_transform_methods_are_shared_across_elements() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn link_sizes_and_output_html_for_are_distinct_live_forwarding_token_lists() {
+    let mut vm = new_storage_html_test_vm("https://link-output-token-lists.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const [tag, prop, attr] of [['link', 'sizes', 'sizes'], ['output', 'htmlFor', 'for']]) {
+              const node = document.createElement(tag);
+              const tokens = node[prop];
+              if (!(tokens instanceof DOMTokenList) || tokens !== node[prop] || tokens === node.relList) return prop;
+              node[prop] = 'a  b a';
+              if (tokens.value !== 'a  b a' || tokens.length !== 2 || tokens[1] !== 'b') return 'forwarding';
+              tokens.add('c');
+              if (node.getAttribute(attr) !== 'a b c') return 'attribute';
+              node.setAttribute(attr, 'other');
+              if (node[prop] !== tokens || tokens[0] !== 'other') return 'live';
+              try { tokens.supports('a'); return 'vocabulary'; }
+              catch (e) { if (!(e instanceof TypeError)) return e.name; }
+              node.removeAttribute(attr);
+              if (tokens.length !== 0 || tokens.value !== '') return 'removed';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}

@@ -252,7 +252,8 @@ pub(crate) use canvas::{
 pub(crate) use class_list::install_dom_token_list_prototype_bindings;
 pub(super) use class_list::{
     build_dom_token_list_wrapper_template, html_rel_list_getter_function,
-    html_rel_list_setter_function,
+    html_rel_list_setter_function, link_sizes_getter_function, link_sizes_setter_function,
+    output_html_for_getter_function, output_html_for_setter_function,
 };
 pub(super) use content::{
     node_direct_text_content, node_get_html_callback, node_inner_html_getter_function,

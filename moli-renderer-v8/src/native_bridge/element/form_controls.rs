@@ -352,6 +352,12 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
 #[webapi(interface = web_api_interfaces::HTMLOutputElement, enumerable)]
 pub(super) struct HtmlOutputElementValuePrototypeDeclaration {
     #[webapi(
+        accessor_property = "htmlFor",
+        getter = output_html_for_getter_function,
+        setter = output_html_for_setter_function
+    )]
+    html_for: (),
+    #[webapi(
         accessor_property,
         getter = output_default_value_getter_function,
         setter = output_default_value_setter_function
