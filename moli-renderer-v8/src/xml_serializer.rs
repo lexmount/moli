@@ -1,8 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
+use widestring::U16String;
 
 use crate::{
     dom::native::{DomHost, Element, NativeNodeId, NodeType},
-    native_bridge::node_runtime_and_handle_from_object_or_detached,
+    native_bridge::{PageScriptHost, node_runtime_and_handle_from_object_or_detached},
+    util::v8_string_from_utf16_units,
     web_api_interfaces, webidl,
 };
 
@@ -36,7 +41,7 @@ pub(super) fn xml_serializer_serialize_to_string_callback<'s>(
     let value = parsed.root.into();
     let serialized =
         serialize_native_value(scope, value).unwrap_or_else(|| serialize_value(scope, value));
-    if let Some(serialized) = v8_string(scope, &serialized) {
+    if let Some(serialized) = v8_string_from_utf16_units(scope, serialized.as_slice()) {
         rv.set(serialized.into());
     } else {
         rv.set(v8::String::empty(scope).into());
@@ -93,24 +98,46 @@ impl NamespaceContext {
     }
 }
 
+/// Native editor and DOM operations retain unpaired character-data units in
+/// the host. A bare DOM tree is sufficient for scalar-only serialization tests.
+struct NativeXmlSource<'a> {
+    dom_host: &'a DomHost,
+    runtime: Option<&'a PageScriptHost>,
+}
+
 fn serialize_native_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
-) -> Option<String> {
+) -> Option<U16String> {
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
     let (runtime_ptr, handle) =
         node_runtime_and_handle_from_object_or_detached(scope, object).ok()?;
     // SAFETY: the node bridge only returns the context host installed for this
     // live V8 callback, and serialization holds no reference past the callback.
-    let dom_host = unsafe { &*runtime_ptr }.dom_host();
-    Some(serialize_native_handle(dom_host, handle))
+    Some(serialize_native_handle_utf16(
+        unsafe { &*runtime_ptr },
+        handle,
+    ))
 }
 
-pub(crate) fn serialize_native_handle(dom_host: &DomHost, handle: NativeNodeId) -> String {
-    let mut output = String::new();
+pub(crate) fn serialize_native_handle_utf16(
+    runtime: &PageScriptHost,
+    handle: NativeNodeId,
+) -> U16String {
+    serialize_native_subtree(
+        &NativeXmlSource {
+            dom_host: runtime.dom_host(),
+            runtime: Some(runtime),
+        },
+        handle,
+    )
+}
+
+fn serialize_native_subtree(source: &NativeXmlSource<'_>, handle: NativeNodeId) -> U16String {
+    let mut output = U16String::new();
     let mut next_generated_prefix = 1;
     serialize_native_node(
-        dom_host,
+        source,
         handle,
         &NamespaceContext::default(),
         &mut next_generated_prefix,
@@ -119,19 +146,35 @@ pub(crate) fn serialize_native_handle(dom_host: &DomHost, handle: NativeNodeId) 
     output
 }
 
+#[cfg(test)]
+fn serialize_native_handle(dom_host: &DomHost, handle: NativeNodeId) -> String {
+    serialize_native_subtree(
+        &NativeXmlSource {
+            dom_host,
+            runtime: None,
+        },
+        handle,
+    )
+    .to_string_lossy()
+}
+
 pub(crate) fn serialize_native_inner_html(
-    dom_host: &DomHost,
+    runtime: &PageScriptHost,
     handle: NativeNodeId,
-) -> Option<String> {
+) -> Option<U16String> {
+    let dom_host = runtime.dom_host();
     let child_container = dom_host
         .node(handle)?
         .as_element()
         .and_then(Element::template_contents)
         .unwrap_or(handle);
-    let mut output = String::new();
+    let mut output = U16String::new();
     let mut next_generated_prefix = 1;
     serialize_native_children(
-        dom_host,
+        &NativeXmlSource {
+            dom_host,
+            runtime: Some(runtime),
+        },
         child_container,
         &NamespaceContext::default(),
         &mut next_generated_prefix,
@@ -141,41 +184,65 @@ pub(crate) fn serialize_native_inner_html(
 }
 
 fn serialize_native_node(
-    dom_host: &DomHost,
+    source: &NativeXmlSource<'_>,
     handle: NativeNodeId,
     namespace_context: &NamespaceContext,
     next_generated_prefix: &mut usize,
-    output: &mut String,
+    output: &mut U16String,
 ) {
-    let Some(node) = dom_host.node(handle) else {
+    let Some(node) = source.dom_host.node(handle) else {
         return;
+    };
+    let data = || {
+        source
+            .runtime
+            .and_then(|runtime| runtime.character_data_utf16_override(handle))
+    };
+    let append_data = |output: &mut U16String| {
+        if let Some(units) = data() {
+            output.push_slice(units);
+        } else {
+            output.push_str(node.data_value().unwrap_or_default());
+        }
     };
     match node.node_type() {
         NodeType::Element => serialize_native_element(
-            dom_host,
+            source,
             handle,
             namespace_context,
             next_generated_prefix,
             output,
         ),
-        NodeType::Text => write_escaped_text(output, node.data_value().unwrap_or_default()),
+        NodeType::Text => {
+            if let Some(units) = data() {
+                write_escaped_units(output, units.iter().copied(), false);
+            } else {
+                write_escaped_text(output, node.data_value().unwrap_or_default());
+            }
+        }
         NodeType::CDataSection => {
             output.push_str("<![CDATA[");
-            output.push_str(node.data_value().unwrap_or_default());
+            append_data(output);
             output.push_str("]]>");
         }
-        NodeType::ProcessingInstruction => write_processing_instruction(
-            output,
-            node.target().unwrap_or_default(),
-            node.data_value().unwrap_or_default(),
-        ),
+        NodeType::ProcessingInstruction => {
+            let data = U16String::from_str(node.data_value().unwrap_or_default());
+            write_processing_instruction(
+                output,
+                node.target().unwrap_or_default(),
+                source
+                    .runtime
+                    .and_then(|runtime| runtime.character_data_utf16_override(handle))
+                    .unwrap_or(data.as_slice()),
+            );
+        }
         NodeType::Comment => {
             output.push_str("<!--");
-            output.push_str(node.data_value().unwrap_or_default());
+            append_data(output);
             output.push_str("-->");
         }
         NodeType::Document | NodeType::DocumentFragment => serialize_native_children(
-            dom_host,
+            source,
             handle,
             namespace_context,
             next_generated_prefix,
@@ -186,8 +253,8 @@ fn serialize_native_node(
                 write_document_type(
                     output,
                     doctype.name(),
-                    doctype.public_id(),
-                    doctype.system_id(),
+                    &doctype.public_id_value().utf16_units(),
+                    &doctype.system_id_value().utf16_units(),
                 );
             }
         }
@@ -195,15 +262,15 @@ fn serialize_native_node(
 }
 
 fn serialize_native_children(
-    dom_host: &DomHost,
+    source: &NativeXmlSource<'_>,
     handle: NativeNodeId,
     namespace_context: &NamespaceContext,
     next_generated_prefix: &mut usize,
-    output: &mut String,
+    output: &mut U16String,
 ) {
-    for child in dom_host.child_handles(handle) {
+    for child in source.dom_host.child_handles(handle) {
         serialize_native_node(
-            dom_host,
+            source,
             child,
             namespace_context,
             next_generated_prefix,
@@ -213,13 +280,17 @@ fn serialize_native_children(
 }
 
 fn serialize_native_element(
-    dom_host: &DomHost,
+    source: &NativeXmlSource<'_>,
     handle: NativeNodeId,
     parent_namespace_context: &NamespaceContext,
     next_generated_prefix: &mut usize,
-    output: &mut String,
+    output: &mut U16String,
 ) {
-    let Some(element) = dom_host.node(handle).and_then(|node| node.as_element()) else {
+    let Some(element) = source
+        .dom_host
+        .node(handle)
+        .and_then(|node| node.as_element())
+    else {
         return;
     };
     let namespace = element.namespace();
@@ -234,7 +305,7 @@ fn serialize_native_element(
     let mut occupied_prefixes: HashSet<_> = local_prefixes.keys().cloned().collect();
     let mut inherited_namespace = parent_namespace_context.default_namespace.clone();
     let mut ignore_namespace_definition_attribute = false;
-    let mut serialized_attributes = String::new();
+    let mut serialized_attributes = U16String::new();
 
     let tag = if inherited_namespace == namespace {
         if local_default_namespace.is_some() {
@@ -296,10 +367,10 @@ fn serialize_native_element(
     );
     namespace_context.default_namespace = inherited_namespace;
     let child_handle = element.template_contents().unwrap_or(handle);
-    let has_children = dom_host.child_handles(child_handle).next().is_some();
-    output.push('<');
+    let has_children = source.dom_host.child_handles(child_handle).next().is_some();
+    output.push_char('<');
     output.push_str(&tag);
-    output.push_str(&serialized_attributes);
+    output.push(&serialized_attributes);
     if !has_children && namespace == HTML_NAMESPACE && VOID_HTML.contains(&local_name) {
         output.push_str(" />");
         return;
@@ -308,9 +379,9 @@ fn serialize_native_element(
         output.push_str("/>");
         return;
     }
-    output.push('>');
+    output.push_char('>');
     serialize_native_children(
-        dom_host,
+        source,
         child_handle,
         &namespace_context,
         next_generated_prefix,
@@ -318,7 +389,7 @@ fn serialize_native_element(
     );
     output.push_str("</");
     output.push_str(&tag);
-    output.push('>');
+    output.push_char('>');
 }
 
 fn record_namespace_information(
@@ -370,7 +441,7 @@ fn serialize_native_attributes(
     local_prefixes: &HashMap<String, String>,
     occupied_prefixes: &mut HashSet<String>,
     ignore_namespace_definition_attribute: bool,
-    output: &mut String,
+    output: &mut U16String,
 ) {
     for attribute in element.attributes() {
         let attribute_namespace = attribute.namespace();
@@ -439,8 +510,8 @@ fn generate_namespace_prefix(
     prefix
 }
 
-fn serialize_value(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> String {
-    let mut output = String::new();
+fn serialize_value(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> U16String {
+    let mut output = U16String::new();
     serialize_value_into(scope, value, &mut output);
     output
 }
@@ -448,7 +519,7 @@ fn serialize_value(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Va
 fn serialize_value_into(
     scope: &mut v8::PinScope<'_, '_>,
     value: v8::Local<'_, v8::Value>,
-    output: &mut String,
+    output: &mut U16String,
 ) {
     let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
         return;
@@ -466,11 +537,12 @@ fn serialize_value_into(
         7 => write_processing_instruction(
             output,
             &string_property(scope, object, "target").unwrap_or_default(),
-            &string_property(scope, object, "data").unwrap_or_default(),
+            U16String::from_str(&string_property(scope, object, "data").unwrap_or_default())
+                .as_slice(),
         ),
         8 => {
             output.push_str("<!--");
-            output.push_str(&string_property(scope, object, "data").unwrap_or_default());
+            output.push_str(string_property(scope, object, "data").unwrap_or_default());
             output.push_str("-->");
         }
         9 | 11 => serialize_children(scope, object, output),
@@ -481,7 +553,12 @@ fn serialize_value_into(
                 .to_ascii_lowercase();
             let public_id = string_property(scope, object, "publicId").unwrap_or_default();
             let system_id = string_property(scope, object, "systemId").unwrap_or_default();
-            write_document_type(output, &name, &public_id, &system_id);
+            write_document_type(
+                output,
+                &name,
+                U16String::from_str(&public_id).as_slice(),
+                U16String::from_str(&system_id).as_slice(),
+            );
         }
         _ => {}
     }
@@ -490,71 +567,71 @@ fn serialize_value_into(
 fn serialize_element(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
-    output: &mut String,
+    output: &mut U16String,
 ) {
     let tag = string_property(scope, object, "tagName")
         .or_else(|| string_property(scope, object, "nodeName"))
         .unwrap_or_default()
         .to_ascii_lowercase();
-    output.push('<');
+    output.push_char('<');
     output.push_str(&tag);
     for name in attribute_names(scope, object) {
         let value = attribute_value(scope, object, &name).unwrap_or_default();
         write_attribute(output, &name, &value);
     }
-    output.push('>');
+    output.push_char('>');
     if VOID_HTML.contains(&tag.as_str()) {
         return;
     }
     serialize_children(scope, object, output);
     output.push_str("</");
     output.push_str(&tag);
-    output.push('>');
+    output.push_char('>');
 }
 
 fn serialize_children(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
-    output: &mut String,
+    output: &mut U16String,
 ) {
     for value in child_values(scope, object) {
         serialize_value_into(scope, value, output);
     }
 }
 
-fn write_processing_instruction(output: &mut String, target: &str, data: &str) {
+fn write_processing_instruction(output: &mut U16String, target: &str, data: &[u16]) {
     output.push_str("<?");
     output.push_str(target);
     if !data.is_empty() {
-        output.push(' ');
-        output.push_str(data);
+        output.push_char(' ');
+        output.push_slice(data);
     }
     output.push_str("?>");
 }
 
-fn write_document_type(output: &mut String, name: &str, public_id: &str, system_id: &str) {
+fn write_document_type(output: &mut U16String, name: &str, public_id: &[u16], system_id: &[u16]) {
     output.push_str("<!DOCTYPE ");
     output.push_str(name);
     if !public_id.is_empty() {
         output.push_str(" PUBLIC \"");
-        output.push_str(public_id);
+        output.push_slice(public_id);
         output.push_str("\" \"");
-        output.push_str(system_id);
-        output.push('"');
+        output.push_slice(system_id);
+        output.push_char('"');
     } else if !system_id.is_empty() {
         output.push_str(" SYSTEM \"");
-        output.push_str(system_id);
-        output.push('"');
+        output.push_slice(system_id);
+        output.push_char('"');
     }
-    output.push('>');
+    output.push_char('>');
 }
 
-fn write_attribute(output: &mut String, name: &str, value: &str) {
-    output.push(' ');
+fn write_attribute(output: &mut U16String, name: &str, value: &str) {
+    output.push_char(' ');
     output.push_str(name);
     output.push_str("=\"");
     write_escaped_attr(output, value);
-    output.push('"');
+    output.push_char('"');
 }
 
 fn node_type(scope: &mut v8::PinScope<'_, '_>, object: v8::Local<'_, v8::Object>) -> i32 {
@@ -644,37 +721,46 @@ fn attribute_value(
         .map(|value| value.to_rust_string_lossy(scope))
 }
 
-fn write_escaped_text(output: &mut String, value: &str) {
-    v_xmlescape::escape_string(value, output);
+fn write_escaped_text(output: &mut U16String, value: &str) {
+    write!(output, "{}", v_xmlescape::escape_fmt(value))
+        .expect("writing to the UTF-16 markup buffer is infallible");
 }
 
-fn write_escaped_attr(output: &mut String, value: &str) {
-    for character in value.chars() {
-        match character {
-            '&' => output.push_str("&amp;"),
-            '"' => output.push_str("&quot;"),
-            '<' => output.push_str("&lt;"),
-            '>' => output.push_str("&gt;"),
-            '\t' => output.push_str("&#9;"),
-            '\n' => output.push_str("&#10;"),
-            '\r' => output.push_str("&#13;"),
-            _ => output.push(character),
-        }
+fn write_escaped_attr(output: &mut U16String, value: &str) {
+    write_escaped_units(output, value.encode_utf16(), true);
+}
+
+fn write_escaped_units(output: &mut U16String, units: impl Iterator<Item = u16>, attribute: bool) {
+    for unit in units {
+        let replacement = match unit {
+            0x26 => "&amp;",
+            0x3c => "&lt;",
+            0x3e => "&gt;",
+            0x22 if attribute => "&quot;",
+            0x09 if attribute => "&#9;",
+            0x0a if attribute => "&#10;",
+            0x0d if attribute => "&#13;",
+            _ => {
+                output.push_slice([unit]);
+                continue;
+            }
+        };
+        output.push_str(replacement);
     }
 }
 
 #[cfg(test)]
 fn escape_text(value: &str) -> String {
-    let mut output = String::new();
+    let mut output = U16String::new();
     write_escaped_text(&mut output, value);
-    output
+    output.to_string_lossy()
 }
 
 #[cfg(test)]
 fn escape_attr(value: &str) -> String {
-    let mut output = String::new();
+    let mut output = U16String::new();
     write_escaped_attr(&mut output, value);
-    output
+    output.to_string_lossy()
 }
 
 #[cfg(test)]

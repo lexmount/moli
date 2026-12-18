@@ -789,19 +789,6 @@ fn node_inner_text(
     Ok(writer.finish())
 }
 
-fn node_inner_html(runtime: &PageScriptHost, handle: DomHandle) -> Option<String> {
-    let dom_host = runtime.dom_host();
-    if dom_host
-        .node_document_is_html_document(handle)
-        .unwrap_or(true)
-    {
-        let scripting_enabled_for_node = |node| runtime.node_document_scripting_enabled(node);
-        dom_host.get_html(handle, &scripting_enabled_for_node, false, &[])
-    } else {
-        crate::xml_serializer::serialize_native_inner_html(dom_host, handle)
-    }
-}
-
 fn is_element_or_shadow_root_receiver(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     runtime
         .dom_host()
@@ -828,11 +815,26 @@ pub(in crate::native_bridge) fn node_inner_html_getter_function<'s>(
         rv.set_undefined();
         return;
     }
-    let Some(value) = node_inner_html(runtime, handle) else {
-        rv.set_undefined();
-        return;
+    let dom_host = runtime.dom_host();
+    let value = if dom_host
+        .node_document_is_html_document(handle)
+        .unwrap_or(true)
+    {
+        let scripting_enabled = |node| runtime.node_document_scripting_enabled(node);
+        let Some(markup) = dom_host.get_html(handle, &scripting_enabled, false, &[]) else {
+            rv.set_undefined();
+            return;
+        };
+        v8_string(scope, &markup)
+    } else {
+        let Some(markup) = crate::xml_serializer::serialize_native_inner_html(runtime, handle)
+        else {
+            rv.set_undefined();
+            return;
+        };
+        crate::util::v8_string_from_utf16_units(scope, markup.as_slice())
     };
-    let Some(value) = v8_string(scope, &value) else {
+    let Some(value) = value else {
         rv.set_null();
         return;
     };
@@ -867,7 +869,7 @@ pub(in crate::native_bridge) fn node_outer_html_getter_function<'s>(
         .unwrap_or(true)
     {
         let scripting_enabled_for_node = |node| runtime.node_document_scripting_enabled(node);
-        runtime
+        let markup = runtime
             .dom_host()
             .outer_html_with_shadow_roots(
                 handle,
@@ -876,11 +878,13 @@ pub(in crate::native_bridge) fn node_outer_html_getter_function<'s>(
                 crate::dom::native::ShadowRootMarkupProfile::WebApi,
                 None,
             )
-            .unwrap_or_default()
+            .unwrap_or_default();
+        v8_string(scope, &markup)
     } else {
-        crate::xml_serializer::serialize_native_handle(runtime.dom_host(), handle)
+        let markup = crate::xml_serializer::serialize_native_handle_utf16(runtime, handle);
+        crate::util::v8_string_from_utf16_units(scope, markup.as_slice())
     };
-    let Some(value) = v8_string(scope, &value) else {
+    let Some(value) = value else {
         rv.set_null();
         return;
     };
