@@ -2177,9 +2177,6 @@ quirks/table-cell-nowrap-minimum-width-calculation.html
 quirks/table-cell-width-calculation.html
 referrer-policy/generic/inheritance/popup-inheritance-form-submission.html
 reporting/crashReport-test.html
-requestidlecallback/deadline-max-rAF-dynamic.html
-requestidlecallback/deadline-max-rAF.html
-requestidlecallback/deadline-max-timeout-dynamic.html
 resource-timing/content-type-minimization.html
 resource-timing/document-domain-no-impact-opener.html
 resource-timing/initiator-type/link.html

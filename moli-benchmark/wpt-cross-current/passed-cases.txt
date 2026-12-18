@@ -9805,12 +9805,16 @@ requestidlecallback/callback-iframe.html
 requestidlecallback/callback-invoked.html
 requestidlecallback/callback-multiple-calls.html
 requestidlecallback/callback-removed-frame.html
+requestidlecallback/callback-suspended.html
 requestidlecallback/callback-timeRemaining-cross-realm-method.html
 requestidlecallback/callback-timeout-when-busy.html
 requestidlecallback/callback-timeout.html
 requestidlecallback/callback-xhr-sync.html
 requestidlecallback/cancel-invoked.html
 requestidlecallback/deadline-after-expired-timer.html
+requestidlecallback/deadline-max-rAF-dynamic.html
+requestidlecallback/deadline-max-rAF.html
+requestidlecallback/deadline-max-timeout-dynamic.html
 requestidlecallback/deadline-max.html
 resource-timing/buffer-full-add-after-full-event.html
 resource-timing/buffer-full-add-entries-during-callback-that-drop.html
