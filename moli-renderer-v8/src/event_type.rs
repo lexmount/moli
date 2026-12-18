@@ -148,6 +148,7 @@ pub(crate) fn trusted_legacy_event_type<'s>(
     event_type: &(impl EventTypeKey + ?Sized),
 ) -> Option<&'static str> {
     let legacy = match event_type.as_str()? {
+        "wheel" => "mousewheel",
         "animationend" => "webkitAnimationEnd",
         "animationiteration" => "webkitAnimationIteration",
         "animationstart" => "webkitAnimationStart",

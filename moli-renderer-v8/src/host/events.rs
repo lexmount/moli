@@ -17,7 +17,9 @@ use crate::{
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
 use moli_webapi::events::{
-    construct_native_event_with_type, init::EventInit, state::set_event_target,
+    construct_native_event_with_type,
+    init::EventInit,
+    state::{define_event_property, set_event_target},
 };
 use smallvec::SmallVec;
 use std::{
@@ -1061,6 +1063,30 @@ pub(crate) fn dispatch_public_event_with_original_target<'s, 'i>(
     result
 }
 
+/// Check the actual propagation path before callbacks can change the listener list.
+/// A wheel listener can block scrolling under either the modern or legacy name.
+fn has_blocking_scroll_listener(
+    host: &PageScriptHost,
+    path: &[EventTargetHandle],
+    event_type: &str,
+) -> bool {
+    path.iter().copied().any(|target| {
+        let blocks = |name: &str| {
+            host.events
+                .entries(target, name)
+                .iter()
+                .any(|entry| !entry.passive)
+        };
+        // Handler attributes on prebuilt documents are imported lazily.
+        blocks(event_type)
+            || (event_type == "wheel" && blocks("mousewheel"))
+            || (!host.events.contains_target(target)
+                && host
+                    .event_handler_content_attribute_node(target, event_type)
+                    .is_some())
+    })
+}
+
 fn dispatch_public_event_with_original_target_impl<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i>,
     host_ptr: *mut PageScriptHost,
@@ -1116,6 +1142,20 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
     } else {
         propagation_path
     };
+    // Only clear the flag. Later wheel events in a nonblocking gesture can
+    // already be uncancelable, and script-dispatched events keep their init.
+    if let Some(name @ ("wheel" | "touchstart" | "touchmove")) = event_type.as_str()
+        && crate::context_bootstrap::event_trusted(scope, event)
+        && event_bool_property(scope, event, "cancelable")
+        && !has_blocking_scroll_listener(unsafe { &*host_ptr }, propagation_path, name)
+    {
+        define_event_property(
+            scope,
+            event,
+            "cancelable",
+            v8::Boolean::new(scope, false).into(),
+        );
+    }
     // Keep the Window from the original path available to composedPath()
     // even if a listener removes or navigates its iframe during dispatch.
     let path_window = propagation_path
