@@ -72,7 +72,11 @@ impl module_tree::ModuleScriptTreeHost for WorkerModuleTreeHost<'_, '_, '_> {
                 );
             }
         };
-        if let Err(message) = validate_worker_module_dependency_url(&key.url) {
+        if moli_url_policy::route_fetch_url(&key.url).is_err() {
+            let message = format!(
+                "Module worker dependency scheme `{}` is not allowed",
+                key.url.scheme()
+            );
             return module_tree::SingleModuleFetchDisposition::Completed(
                 module_tree::ModuleFetchOutcome::Failed(
                     module_tree::ModuleLoadError::new(module_tree::ModuleLoadStage::Fetch, message)

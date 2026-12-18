@@ -33,6 +33,9 @@ use crate::network::{
     context::{WorkerResourceLoader, WorkerResourceOwner},
     loads::{ResourceLoadDisposition, ResourceLoadKind},
 };
+use crate::network_host::{
+    BlobUrlFetchEnvironment, CapturedBlobUrl, local_url_response_with_blob_entry,
+};
 use crate::runtime::RendererWorkerContextRuntime;
 use crate::scheduling::WorkerScheduledTasks;
 use crate::service_worker_runtime::{
@@ -715,6 +718,7 @@ fn worker_has_pending_async(state: &Rc<RefCell<WorkerGlobalState>>) -> bool {
 }
 
 fn start_worker_module_graph_fetch(
+    scope: &mut v8::PinScope<'_, '_>,
     request: WorkerModuleGraphFetchRequest,
     state: &WorkerGlobalState,
     completion_tx: mpsc::UnboundedSender<WorkerModuleGraphFetchEvent>,
@@ -785,8 +789,12 @@ fn start_worker_module_graph_fetch(
     }
     // Local modules use the same policy and completion queue as HTTP modules,
     // without applying transport emulation or recording an HTTP script resource.
+    let blob = CapturedBlobUrl::capture(request.url()).map(|entry| {
+        let environment = BlobUrlFetchEnvironment::for_worker(scope);
+        entry.for_environment(environment.as_ref())
+    });
     if let Some(response) =
-        crate::network_host::local_url_response_result(request.url(), "GET", &[])
+        local_url_response_with_blob_entry(request.url(), "GET", &[], blob.as_ref())
     {
         let result = response
             .map_err(|error| error.to_string())
@@ -1153,6 +1161,7 @@ fn flush_worker_module_fetches(
     };
     for request in take_worker_module_graph_fetches(scope) {
         start_worker_module_graph_fetch(
+            scope,
             request,
             &state.borrow(),
             module_graph_fetch_tx.clone(),
