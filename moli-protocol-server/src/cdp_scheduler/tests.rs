@@ -161,7 +161,7 @@ async fn screencast_awaiting_ack_and_stopped_generation_have_no_capture_work() {
             {
                 use super::{PageScreencastSchedule, ScreencastPresentation};
 
-                let interval = scheduler.page_screencasts[&session_key].interval;
+                let interval = std::time::Duration::from_millis(16);
                 let (source, latest) = tokio::sync::watch::channel(None);
                 let mut schedule = PageScreencastSchedule {
                     registration: registration.clone(),
@@ -171,19 +171,35 @@ async fn screencast_awaiting_ack_and_stopped_generation_have_no_capture_work() {
                     presentation: Some(ScreencastPresentation {
                         latest,
                         next_eligible: None,
+                        last_frame_slot: None,
+                        in_flight: None,
                     }),
                 };
                 schedule.note_started(capture_started, None);
+                schedule.note_capture_result(true);
                 let earliest = capture_started + interval;
                 source.send_replace(Some((capture_started + interval / 2).into_std()));
                 assert_eq!(schedule.capture_deadline(), earliest);
-                source.send_replace(Some((capture_started + interval * 3 / 4).into_std()));
+                let announced = (capture_started + interval * 3 / 4).into_std();
+                source.send_replace(Some(announced));
                 assert_eq!(schedule.capture_deadline(), earliest);
                 let slot = schedule.observe_presentation();
-                assert_eq!(slot, Some(earliest));
+                assert_eq!(slot, Some(announced));
                 schedule.note_started(earliest, slot);
-                let next = earliest + interval;
-                source.send_replace(Some((earliest + interval / 2).into_std()));
+                schedule.note_capture_result(false);
+                // An unchanged capture leaves the same slot available.
+                source.send_replace(Some(announced));
+                assert_eq!(schedule.capture_deadline(), earliest);
+                let slot = schedule.observe_presentation();
+                assert_eq!(slot, Some(announced));
+                schedule.note_started(earliest, slot);
+                schedule.note_capture_result(true);
+                // Further wheel commits in that slot cannot be captured again.
+                source.send_replace(Some(announced));
+                assert_eq!(schedule.capture_deadline(), schedule.next_due_at);
+                assert_eq!(schedule.observe_presentation(), None);
+                let next = earliest + std::time::Duration::from_nanos(16_666_667);
+                source.send_replace(Some(next.into_std()));
                 assert_eq!(schedule.capture_deadline(), next);
             }
             let mut captures = scheduler.start_due_page_screencast_captures(capture_started);

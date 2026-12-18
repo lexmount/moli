@@ -165,6 +165,20 @@ impl FrameState {
         next_frame_deadline(self.last_deadline, now, interval)
     }
 
+    #[cfg(feature = "devtools")]
+    pub(super) fn scroll_presentation_slot(&self) -> Option<Instant> {
+        let max_fps = self
+            .max_fps
+            .unwrap_or(moli_page_types::DEFAULT_REALTIME_MAX_FPS);
+        let prior_slot = match &self.phase {
+            FramePhase::Scheduled(frame) if frame.sample_all_intersections => frame
+                .deadline
+                .checked_sub(frame_interval(max_fps).unwrap_or_default()),
+            _ => None,
+        };
+        self.last_deadline.max(prior_slot)
+    }
+
     pub(super) fn is_idle(&self) -> bool {
         matches!(self.phase, FramePhase::Idle)
     }
@@ -738,6 +752,18 @@ mod tests {
                 "elapsed: {elapsed:?}"
             );
         }
+    }
+
+    #[cfg(feature = "devtools")]
+    #[test]
+    fn a_scroll_commit_can_use_the_current_render_slot() {
+        let tick = Instant::now();
+        let frame = FrameState {
+            last_deadline: Some(tick),
+            ..Default::default()
+        };
+        assert_eq!(frame.scroll_presentation_slot(), Some(tick));
+        assert_eq!(FrameState::default().scroll_presentation_slot(), None);
     }
 
     #[test]
