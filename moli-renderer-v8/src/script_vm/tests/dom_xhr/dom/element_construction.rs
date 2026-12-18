@@ -224,6 +224,12 @@ fn template_html_for_reflects_the_for_attribute() {
             if (t.htmlFor !== '  a b  ') return 'read';
             t.htmlFor = '';
             if (!t.hasAttribute('for') || t.getAttribute('for') !== '') return 'empty';
+            const detached = document.implementation.createHTMLDocument('').createElement('template');
+            for (const template of [t, detached]) {
+              template.htmlFor = 'a\ud800b';
+              if (template.getAttribute('for') !== 'a\ud800b' || template.htmlFor !== 'a\ud800b')
+                return 'UTF-16 reflection';
+            }
             let coerced = false;
             try { prop.set.call(document.body, {toString() {coerced = true;}}); return 'receiver'; }
             catch (e) { return e instanceof TypeError && !coerced ? 'ok' : 'order'; }
