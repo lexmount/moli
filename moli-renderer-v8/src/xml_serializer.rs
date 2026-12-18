@@ -433,10 +433,14 @@ fn generate_namespace_prefix(
     namespace: &str,
     next_generated_prefix: &mut usize,
 ) -> String {
-    let prefix = format!("ns{next_generated_prefix}");
-    *next_generated_prefix += 1;
-    namespace_context.add_prefix(namespace, &prefix);
-    prefix
+    loop {
+        let prefix = format!("ns{next_generated_prefix}");
+        *next_generated_prefix += 1;
+        if !namespace_context.bindings.contains_key(&prefix) {
+            namespace_context.add_prefix(namespace, &prefix);
+            return prefix;
+        }
+    }
 }
 
 fn serialize_value(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> String {
@@ -748,6 +752,34 @@ mod tests {
                 "<ns1:root xmlns:ns1=\"uri1\" xmlns:p=\"uri2\" ",
                 "xmlns:ns2=\"uri3\" ns2:name=\"v\"/>"
             )
+        );
+    }
+
+    #[test]
+    fn xml_serializer_generated_prefixes_skip_existing_namespace_bindings() {
+        let mut host = xml_host();
+        let root = host.create_element_with_parts(Some("urn:element"), Some("p"), "root");
+        assert!(host.set_attribute_ns(
+            root,
+            Some(XMLNS_NAMESPACE),
+            Some("xmlns"),
+            "p",
+            "urn:local"
+        ));
+        assert!(host.set_attribute_ns(
+            root,
+            Some(XMLNS_NAMESPACE),
+            Some("xmlns"),
+            "ns1",
+            "urn:reserved"
+        ));
+        assert!(host.set_attribute_ns(root, Some("urn:attribute"), Some("ns2"), "value", "text"));
+        assert_eq!(
+            serialize_native_handle(&host, root),
+            concat!(
+                "<ns2:root xmlns:ns2=\"urn:element\" xmlns:p=\"urn:local\" ",
+                "xmlns:ns1=\"urn:reserved\" xmlns:ns3=\"urn:attribute\" ns3:value=\"text\"/>"
+            ),
         );
     }
 
