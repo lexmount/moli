@@ -188,7 +188,7 @@ pub struct ElementControlState {
     web_mcp_submit_active: bool,
     dialog_modal: bool,
     dialog_modal_generation: u64,
-    dialog_return_value: String,
+    dialog_return_value: DomStringValue,
     custom_states: IndexSet<String>,
     explicit_element_references: Option<Box<ExplicitElementReferenceState>>,
 }
@@ -556,7 +556,7 @@ impl ElementControlState {
         self.dialog_modal_generation = self.dialog_modal_generation.wrapping_add(1);
     }
 
-    pub fn dialog_return_value(&self) -> &str {
+    pub fn dialog_return_value(&self) -> &DomStringValue {
         &self.dialog_return_value
     }
 
@@ -974,11 +974,11 @@ impl ElementControlState {
         true
     }
 
-    pub fn set_dialog_return_value(&mut self, value: &str) -> bool {
+    pub fn set_dialog_return_value(&mut self, value: DomStringValue) -> bool {
         if self.dialog_return_value == value {
             return false;
         }
-        value.clone_into(&mut self.dialog_return_value);
+        self.dialog_return_value = value;
         true
     }
 
