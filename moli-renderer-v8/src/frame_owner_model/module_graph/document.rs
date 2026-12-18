@@ -255,6 +255,7 @@ impl FrameDocumentModuleScriptTerminalOutcome {
     }
 }
 
+#[derive(Debug)]
 pub(super) struct ChildDocumentModulatorEntry {
     pub(super) realm_id: FrameRealmId,
     pub(super) document_modulator: NativeDocumentModulator,

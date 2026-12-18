@@ -890,13 +890,15 @@ async fn child_detach_retires_document_modulator_at_owner_boundary() {
         })
         .expect("child document should expose an owner");
     let _ = vm
+        .document_runtime
         .child_document_modulator_store
         .take_or_create_document_modulator(task_owner.document_owner(), realm_id);
 
     vm.eval("document.getElementById('detach-owner-transition').remove()")
         .expect("child detach should evaluate");
     assert!(
-        !vm.child_document_modulator_store
+        !vm.document_runtime
+            .child_document_modulator_store
             .contains_execution_context(task_owner.document_owner()),
         "detach transition must retire ScriptVm modulator state at the enclosing owner boundary"
     );

@@ -148,12 +148,21 @@ fn queue_native_dynamic_import<'s>(
             return;
         }
     };
-    if let Err(message) = super::ModuleMapKey::from_url_and_attributes(&resolved_url, &attributes) {
-        reject_dynamic_import(
-            scope,
-            resolver,
-            &format!("{message} for module `{resolved_url}`"),
-        );
+    let key = match super::ModuleMapKey::from_url_and_attributes(&resolved_url, &attributes) {
+        Ok(key) => key,
+        Err(message) => {
+            reject_dynamic_import(
+                scope,
+                resolver,
+                &format!("{message} for module `{resolved_url}`"),
+            );
+            return;
+        }
+    };
+    if phase == ModuleImportPhase::Evaluation
+        && let Some(module) = host.compiled_module_for_import(owner, &key)
+        && finish_cached_dynamic_import(scope, resolver, &module)
+    {
         return;
     }
     let mut request = PendingDynamicModuleImport::new(
@@ -178,6 +187,77 @@ fn queue_native_dynamic_import<'s>(
         request = request.with_referrer_script(base_url, fetch_metadata);
     }
     host.queue_native_dynamic_module_import(request);
+}
+
+/// A completed module-map hit needs no new graph task. Keep the two promise
+/// reactions from ContinueDynamicImport (load, then evaluate) in this turn.
+pub(crate) fn finish_cached_dynamic_import<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+    module: &v8::Global<v8::Module>,
+) -> bool {
+    let module = v8::Local::new(scope, module);
+    let (value, rejected) = match module.get_status() {
+        v8::ModuleStatus::Evaluated => {
+            // V8 also reports Evaluated during top-level await. Evaluate on an
+            // already started graph returns its existing evaluation promise.
+            // Leave pending graphs to the ordinary evaluation owner.
+            if module.is_graph_async()
+                && !crate::script_execution::evaluate_module(scope, module)
+                    .and_then(|value| v8::Local::<v8::Promise>::try_from(value).ok())
+                    .is_some_and(|promise| promise.state() == v8::PromiseState::Fulfilled)
+            {
+                return false;
+            }
+            (module.get_module_namespace(), false)
+        }
+        v8::ModuleStatus::Errored => (module.get_exception(), true),
+        _ => return false,
+    };
+    let rejected = v8::Boolean::new(scope, rejected);
+    let data = v8::Array::new_with_elements(scope, &[resolver.into(), value, rejected.into()]);
+    let Some(finish) = v8::Function::builder(finish_cached_evaluation)
+        .data(data.into())
+        .build(scope)
+    else {
+        return false;
+    };
+    let Some(loaded) = v8::Function::builder(resume_cached_evaluation)
+        .data(finish.into())
+        .build(scope)
+    else {
+        return false;
+    };
+    scope.enqueue_microtask(loaded);
+    true
+}
+
+fn resume_cached_evaluation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let finish =
+        v8::Local::<v8::Function>::try_from(args.data()).expect("cached evaluation callback");
+    scope.enqueue_microtask(finish);
+}
+
+fn finish_cached_evaluation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let data = v8::Local::<v8::Array>::try_from(args.data()).expect("cached evaluation data");
+    let resolver = data.get_index(scope, 0).expect("import resolver");
+    // SAFETY: this private callback array is created exclusively above, with
+    // the original PromiseResolver in slot zero, and is never exposed to JS.
+    let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(resolver) };
+    let value = data.get_index(scope, 1).expect("module evaluation result");
+    if data.get_index(scope, 2).is_some_and(|v| v.is_true()) {
+        let _ = resolver.reject(scope, value);
+    } else {
+        let _ = resolver.resolve(scope, value);
+    }
 }
 
 fn queue_source_phase_dynamic_import<'s>(

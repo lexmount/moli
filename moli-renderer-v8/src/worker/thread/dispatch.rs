@@ -350,6 +350,7 @@ pub(super) fn perform_worker_microtask_checkpoint_and_report_pending_promise_rej
         return;
     };
     scope.perform_microtask_checkpoint();
+    crate::worker::module_runtime::finish_worker_import_turn(scope);
     queue_pending_worker_promise_rejection_task(scope);
     crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
 }

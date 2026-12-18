@@ -750,6 +750,13 @@ fn drive_worker_module_tree(
     })
 }
 
+pub(super) fn finish_worker_import_turn(scope: &mut v8::PinScope<'_, '_>) {
+    let context = scope.get_current_context();
+    if let Some(imports) = context.get_slot::<RefCell<WorkerDynamicModuleResolver>>() {
+        imports.borrow_mut().used_cached_import_this_turn = false;
+    }
+}
+
 pub(super) fn run_next_worker_dynamic_module_import(scope: &mut v8::PinScope<'_, '_>) -> bool {
     let context = scope.get_current_context();
     let Some(imports) = context.get_slot::<RefCell<WorkerDynamicModuleResolver>>() else {
@@ -1319,6 +1326,7 @@ fn reject_worker_dynamic_module_import(
 #[derive(Default)]
 struct WorkerDynamicModuleResolver {
     next_import_id: u64,
+    used_cached_import_this_turn: bool,
     pending_imports: VecDeque<WorkerDynamicModuleImportJob>,
     evaluations: HashMap<module_tree::ModuleTreeId, WorkerDynamicModuleEvaluation>,
 }
@@ -2646,7 +2654,7 @@ fn queue_worker_dynamic_import<'s>(
         }
     };
     let key = match worker_module_key_for_attributes(&url, &attributes) {
-        Ok(key) => tree::tree_key(&key),
+        Ok(key) => key,
         Err(message) => {
             reject_worker_dynamic_import_resolver(
                 scope,
@@ -2656,6 +2664,25 @@ fn queue_worker_dynamic_import<'s>(
             return Some(promise);
         }
     };
+    // Keep the worker's one-import-per-turn scheduling contract. Repeated
+    // cache hits must yield to the owner queue so a loop awaiting import()
+    // cannot starve messages, timers or other pending module fetches.
+    let can_resume = !dynamic_imports.borrow().used_cached_import_this_turn;
+    if can_resume
+        && phase == ModuleImportPhase::Evaluation
+        && let Some(module) = context
+            .get_slot::<RefCell<WorkerModuleMap>>()
+            .and_then(|modules| {
+                let modules = modules.borrow();
+                let entry = modules.loaded_entry(&key)?;
+                let record = modules.script(entry).creation.as_ref().ok()?;
+                Some(record.module.clone())
+            })
+        && crate::module_runtime::finish_cached_dynamic_import(scope, resolver, &module)
+    {
+        dynamic_imports.borrow_mut().used_cached_import_this_turn = true;
+        return Some(promise);
+    }
     let source_location = super::global_scope::worker_content_security_policy_snapshot(scope)
         .filter(|policy| {
             !policy.header_policies.is_empty()
@@ -2667,7 +2694,7 @@ fn queue_worker_dynamic_import<'s>(
     dynamic_imports.borrow_mut().queue_import(
         v8::Global::new(scope, context),
         WorkerModuleImportDestination::Script(v8::Global::new(scope, resolver)),
-        key,
+        tree::tree_key(&key),
         base_url,
         fetch_initiator_url,
         phase,
