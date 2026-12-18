@@ -256,6 +256,7 @@ impl FrameDocumentDynamicImportOwnerActionHooks for ScriptVmChildDynamicImportOw
         Ok(
             FrameDocumentDynamicImportJoinedFetchRestoreResult::from_restored(
                 self.vm
+                    .document_runtime
                     .child_document_modulator_store
                     .restore_dynamic_module_import_fetch_as_joined_owner_client(
                         owner, realm_id, inflight,
@@ -289,6 +290,7 @@ impl FrameDocumentDynamicImportOwnerActionHooks for ScriptVmChildDynamicImportOw
         Ok(
             FrameDocumentDynamicImportJoinedFetchRestoreResult::from_restored(
                 self.vm
+                    .document_runtime
                     .child_document_modulator_store
                     .restore_inflight_dynamic_module_import_fetch_as_joined_owner_client(
                         owner, realm_id, load_id,
@@ -647,6 +649,7 @@ impl ScriptVm {
                 "child dynamic module graph continuation carried a main-document owner".to_owned()
             })?;
         let followup = self
+            .document_runtime
             .child_document_modulator_store
             .dynamic_import_graph_advance_followup(
                 task_owner.document_owner(),
@@ -712,6 +715,7 @@ impl ScriptVm {
                 "failed child dynamic module graph job carried a main-document owner".to_owned()
             })?;
         let followup = self
+            .document_runtime
             .child_document_modulator_store
             .dynamic_import_graph_advance_failure_followup(
                 task_owner.document_owner(),
@@ -730,6 +734,7 @@ impl ScriptVm {
         finish: DynamicModuleFetchFinish,
     ) -> FrameDocumentModuleTerminalQueueFollowup {
         let followup = self
+            .document_runtime
             .child_document_modulator_store
             .dynamic_import_fetch_finish_followup(owner, realm_id, load_id, finish);
         self.apply_child_dynamic_import_followup(followup)
@@ -745,6 +750,7 @@ impl ScriptVm {
         inflight: DynamicModuleInflightFetch,
     ) -> FrameDocumentModuleTerminalQueueFollowup {
         let followup = self
+            .document_runtime
             .child_document_modulator_store
             .dynamic_import_owner_module_fetch_completion_followup(
                 owner,
@@ -1078,6 +1084,7 @@ impl ScriptVm {
         root_entry: crate::module_runtime::ModuleEntryId,
     ) -> std::result::Result<NativeDynamicModuleSourceImportResolution, ModuleLoadError> {
         let wasm_record = match self
+            .document_runtime
             .child_document_modulator_store
             .dynamic_module_source_wasm_record_lookup(
                 owner,
@@ -1109,6 +1116,7 @@ impl ScriptVm {
         root_entry: crate::module_runtime::ModuleEntryId,
     ) {
         if !self
+            .document_runtime
             .child_document_modulator_store
             .mark_module_graph_evaluated(owner, realm_id, root_entry)
         {

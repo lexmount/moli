@@ -178,6 +178,7 @@ impl DocumentRuntime {
             pending_runtime_binding_calls: Vec::new(),
             pending_inspector_issues: Vec::new(),
             quirks_mode_issue_reported: false,
+            child_document_modulator_store: Default::default(),
             script_lifecycle: DocumentScriptLifecycle::with_scheduler(
                 page_task_tx
                     .map(HostScriptScheduler::with_page_task_injection)
@@ -325,6 +326,7 @@ impl DocumentRuntime {
                 pending_runtime_binding_calls: _,
             pending_inspector_issues: _,
             quirks_mode_issue_reported: _,
+            child_document_modulator_store: _,
             script_lifecycle: _,
             parser_script_start_positions: _,
             timeouts: _,

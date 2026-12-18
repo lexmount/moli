@@ -801,6 +801,7 @@ globalThis.__childParserModuleEvalValue = 144;"#
         )
         .expect("child frame module record should compile");
     let mut document_modulator = vm
+        .document_runtime
         .child_document_modulator_store
         .take_or_create_document_modulator(task_owner.document_owner(), owner_realm_id);
     let root_entry = document_modulator.insert_compiled_record_with_metadata(
@@ -810,6 +811,7 @@ globalThis.__childParserModuleEvalValue = 144;"#
         metadata,
     );
     let tasks = vm
+        .document_runtime
         .child_document_modulator_store
         .restore_document_modulator(task_owner, owner_realm_id, document_modulator);
     vm.push_child_module_terminal_batch_to_frame_lane(tasks);
@@ -1248,6 +1250,7 @@ parent.__childParserModuleTlaEvents.push("module-after");"#
         )
         .expect("child frame TLA module record should compile");
     let mut document_modulator = vm
+        .document_runtime
         .child_document_modulator_store
         .take_or_create_document_modulator(task_owner.document_owner(), owner_realm_id);
     let root_entry = document_modulator.insert_compiled_record_with_metadata(
@@ -1257,6 +1260,7 @@ parent.__childParserModuleTlaEvents.push("module-after");"#
         metadata,
     );
     let tasks = vm
+        .document_runtime
         .child_document_modulator_store
         .restore_document_modulator(task_owner, owner_realm_id, document_modulator);
     vm.push_child_module_terminal_batch_to_frame_lane(tasks);
@@ -1892,7 +1896,8 @@ async fn child_dynamic_import_root_fetch_uses_child_import_map_and_initiator_url
         .child_parts()
         .expect("dynamic import owner should identify the child document");
     assert!(
-        !vm.child_document_modulator_store
+        !vm.document_runtime
+            .child_document_modulator_store
             .contains_execution_context(task_owner.document_owner()),
         "a child classic script should not eagerly create module state"
     );
@@ -1904,7 +1909,8 @@ async fn child_dynamic_import_root_fetch_uses_child_import_map_and_initiator_url
         "the classic-script import() callback should enqueue a graph job"
     );
     assert!(
-        vm.child_document_modulator_store
+        vm.document_runtime
+            .child_document_modulator_store
             .contains_execution_context(task_owner.document_owner()),
         "the first child dynamic import graph start should lazily create its document modulator"
     );

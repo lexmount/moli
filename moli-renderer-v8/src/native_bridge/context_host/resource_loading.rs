@@ -207,6 +207,30 @@ impl PageScriptHost {
         unsafe { &*self.document_runtime }.native_wasm_instance_for_namespace(scope, namespace)
     }
 
+    pub(crate) fn compiled_module_for_import(
+        &self,
+        owner: crate::module_runtime::DynamicModuleImportOwner,
+        key: &crate::module_runtime::ModuleMapKey,
+    ) -> Option<v8::Global<v8::Module>> {
+        // SAFETY: PageScriptHost is owned by the ScriptVm that owns this DocumentRuntime.
+        let runtime = unsafe { &*self.document_runtime };
+        if let Some((_, task_owner, realm_id)) = owner.child_parts() {
+            return runtime
+                .child_document_modulator_store
+                .compiled_module_for_import(task_owner.document_owner(), realm_id, key)
+                .map(|record| record.compiled_module().clone());
+        }
+        let entry = runtime.native_module_entry_id(key)?;
+        // A static dependency may already look evaluated to V8 while its
+        // graph owner is still running the root script.
+        if runtime.native_module_entry_state(entry)
+            != crate::module_runtime::ModuleMapEntryState::Evaluated
+        {
+            return None;
+        }
+        runtime.native_compiled_module(entry)
+    }
+
     pub(crate) fn queue_native_dynamic_module_import(
         &mut self,
         mut request: PendingDynamicModuleImport,
