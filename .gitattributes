@@ -1,2 +1,0 @@
-# Preserve upstream checksums. The Windows bindings ship with CRLF.
-vendor/v8-*/gen/src_binding_*.rs -text whitespace=cr-at-eol
