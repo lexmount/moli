@@ -208,6 +208,41 @@ fn live_html_create_element_matches_replay_brands_for_standard_tags() {
 }
 
 #[test]
+fn template_html_for_reflects_the_for_attribute_as_a_dom_string() {
+    let mut vm = new_storage_test_vm("https://template.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const check = (ok, label) => { if (!ok) throw Error(label); };
+  const {set} = Object.getOwnPropertyDescriptor(HTMLTemplateElement.prototype, 'htmlFor');
+  let converted = false;
+  try {
+    set.call(document.createElement('div'), {toString() { converted = true; return 'x'; }});
+    throw Error('accepted an invalid receiver');
+  } catch (e) {
+    check(e instanceof TypeError && !converted, 'receiver check before conversion');
+  }
+  const detached = document.implementation.createHTMLDocument('');
+  for (const doc of [document, detached]) {
+    const template = doc.createElement('template');
+    check(template.htmlFor === '', 'missing attribute');
+    template.setAttribute('for', 'part');
+    check(template.htmlFor === 'part', 'attribute to property');
+    template.htmlFor = 'a\ud800b';
+    check(template.getAttribute('for') === 'a\ud800b', 'preserve UTF-16 code units');
+    template.htmlFor = null;
+    check(template.htmlFor === 'null' && template.getAttribute('for') === 'null', 'convert null');
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("template htmlFor should use DOMString reflection");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn parsed_html_template_content_is_exposed_through_live_wrapper() {
     let mut vm = new_parsed_test_vm(
         "https://live-template-content.test/",

@@ -157,7 +157,14 @@ pub(super) struct HtmlSlotElementPrototypeDeclaration {
 pub(super) struct HtmlTemplateElementPrototypeDeclaration {
     #[webapi(accessor_property, enumerable, getter = template_content_getter_function)]
     content: (),
-
+    #[webapi(
+        accessor_property = "htmlFor",
+        enumerable,
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::TemplateHtmlFor
+    )]
+    html_for: (),
     #[webapi(
         accessor_property = "shadowRootMode",
         enumerable,
