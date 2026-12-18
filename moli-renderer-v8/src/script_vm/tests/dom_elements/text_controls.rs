@@ -477,6 +477,30 @@ fn select_and_form_reset_use_utf16_offsets_in_text_controls() {
 }
 
 #[test]
+fn textarea_default_value_preserves_direct_child_code_units() {
+    let mut vm = new_storage_html_test_vm(
+        "https://textarea-default-value-preserves-direct-child-code-units.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const field = document.createElement('textarea');
+          document.body.append(field);
+          field.value = 'edited';
+          const original = 'a\uD800b\uDC00';
+          field.defaultValue = original;
+          if (field.defaultValue !== original || field.firstChild.data !== original) return false;
+          const nested = document.createElement('span');
+          nested.textContent = 'ignored';
+          field.append(nested, document.createComment('ignored'), document.createTextNode('\uD802'));
+          if (field.defaultValue !== original + '\uD802' || field.value !== 'edited') return false;
+          field.firstChild.data = '\uDC03';
+          return field.defaultValue === '\uDC03\uD802' && field.value === 'edited';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn text_control_default_value_type_and_reset_paths_clamp_selection() {
     let mut vm = new_storage_test_vm("https://forms-selection-clamp-reset.test/");
 
