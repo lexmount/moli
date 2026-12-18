@@ -292,7 +292,7 @@ pub(crate) fn delete_editable_selection(
         None
     };
     let keep_text_caret = !order.is_eq() && within_text && cleared_run.is_none();
-    let typing_styles = if !order.is_eq() && !keep_text_caret {
+    let mut typing_styles = if !order.is_eq() && !keep_text_caret {
         let preserve_run = cleared_run.filter(|&run| {
             run != from.container
                 && (leaves_cell
@@ -496,7 +496,28 @@ pub(crate) fn delete_editable_selection(
         }
         let runtime = unsafe { &*runtime_ptr };
         if is_editable(runtime, caret.container) {
-            let caret = canonical_caret(runtime, host, caret);
+            let joined = order.is_eq() && keyboard_blocks.is_some();
+            let mut caret = canonical_caret(runtime, host, caret, joined);
+            // After joining lines, type beyond the link without extending it
+            // or moving its formatting around the incoming content.
+            let dom = runtime.dom_host();
+            if joined
+                && let Some(anchor) = link::enclosing_link(dom, host, caret.container)
+                && super::boundary_at_ancestor_edge(dom, caret, anchor) == Some(true)
+                && ComputedStyleRead::new(runtime, anchor)
+                    .rendered_style_facts()
+                    .is_some_and(|style| style.display == ComputedDisplayKind::Inline)
+                && let Some(outside) = boundary_of_node(dom, anchor, true)
+                && is_editable(runtime, outside.container)
+            {
+                typing_styles = EditingInlineStyleOverrides::for_inline_context(
+                    runtime,
+                    host,
+                    caret.container,
+                    anchor,
+                );
+                caret = outside;
+            }
             let _ = collapse_editing_selection(scope, selection, caret.container, caret.offset);
             if let Some(styles) = typing_styles {
                 styles.restore_at_caret(unsafe { &mut *runtime_ptr }, document, caret);
@@ -1861,7 +1882,8 @@ fn block_after_break(
         }
         let style = ComputedStyleRead::new(runtime, parent);
         let display = style.rendered_style_facts()?.display;
-        if !is_inline_formatting(dom.node(parent)?)
+        let wrapper = dom.node(parent)?;
+        if !(is_inline_formatting(wrapper) || link::is_editing_link(wrapper))
             || !super::line_break::inline_has_no_box_content(style, display)
         {
             return None;
@@ -1968,16 +1990,22 @@ pub(super) fn trailing_break(
         Some(reference) => dom.previous_sibling(reference),
         None => dom.dom().last_child(block),
     };
-    trailing_inline_content(dom, last).filter(|&node| dom.is_html_element_named(node, "br"))
+    trailing_inline_content(dom, last, true).filter(|&node| dom.is_html_element_named(node, "br"))
 }
 
 // A separator and the text left at the join can both be inside formatting.
 // Comments and empty text nodes do not separate the caret from either one.
-fn trailing_inline_content(dom: &DomHost, mut last: Option<DomHandle>) -> Option<DomHandle> {
+fn trailing_inline_content(
+    dom: &DomHost,
+    mut last: Option<DomHandle>,
+    through_links: bool,
+) -> Option<DomHandle> {
     loop {
         let node = std::iter::successors(last, |&node| dom.previous_sibling(node))
             .find(|&node| !is_empty_or_comment(dom, node))?;
-        if !dom.node(node).is_some_and(is_inline_formatting) {
+        if !dom.node(node).is_some_and(|node| {
+            is_inline_formatting(node) || (through_links && link::is_editing_link(node))
+        }) {
             return Some(node);
         }
         last = dom.dom().last_child(node);
@@ -2335,13 +2363,18 @@ fn remove_joining_break(
     false
 }
 
-fn canonical_caret(runtime: &PageScriptHost, host: DomHandle, caret: Boundary) -> Boundary {
+fn canonical_caret(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    caret: Boundary,
+    joined: bool,
+) -> Boundary {
     let dom = runtime.dom_host();
     let previous = if caret.offset == 0 && is_text(runtime, caret.container) {
         dom.previous_sibling(caret.container)
             .filter(|&node| is_text(runtime, node) && !is_empty_or_comment(dom, node))
     } else {
-        trailing_inline_content(dom, adjacent_child(dom, caret, false))
+        trailing_inline_content(dom, adjacent_child(dom, caret, false), joined)
     };
     if let Some(container) = previous.filter(|&node| is_text(runtime, node))
         && let Some(text) = dom
