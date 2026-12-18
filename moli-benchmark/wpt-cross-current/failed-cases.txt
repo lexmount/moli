@@ -1729,7 +1729,6 @@ document-policy/reporting/sync-xhr-reporting.html
 document-policy/required-policy/required-document-policy-nested.html
 dom/events/EventTarget-dispatchEvent.html
 dom/events/scrolling/scrollend-with-snap-on-fractional-offset.html
-dom/observable/tentative/idlharness.html
 dom/ranges/tentative/OpaqueRange-geometry-basic.html
 dom/ranges/tentative/OpaqueRange-geometry-complexity-and-visibility.html
 dom/ranges/tentative/OpaqueRange-geometry-multiline-and-mutations.html
