@@ -3,13 +3,13 @@
 use std::{
     collections::{HashMap, VecDeque},
     hash::Hash,
-    num::NonZeroUsize,
     time::{Duration, Instant},
 };
 
 use curl::{easy::Handler, multi::Easy2Handle};
 
 use super::{CurlMultiJob, CurlOriginKey, CurlTransferId};
+use crate::CurlMultiRuntimeConfig;
 
 pub(super) struct CurlActiveTransfer<H: Handler, C> {
     pub(super) handle: Easy2Handle<H>,
@@ -80,14 +80,37 @@ pub(super) fn enqueue_existing_pending_job<H: Handler, C>(
 }
 
 pub(super) fn job_is_eligible<H: Handler, C>(
-    origin: Option<&CurlOriginKey>,
+    origin: &CurlOriginKey,
     active: &HashMap<CurlTransferId, CurlActiveTransfer<H, C>>,
-    max_active_per_host: Option<NonZeroUsize>,
+    config: &CurlMultiRuntimeConfig,
 ) -> bool {
-    match (origin, max_active_per_host) {
-        (Some(origin), Some(limit)) => active_origin_count(active, origin) < limit.get(),
-        _ => true,
+    let sockets = config
+        .max_host_connections
+        .into_iter()
+        .chain(config.max_total_connections)
+        .min();
+    if config.max_host_active.is_none() && sockets.is_none() {
+        return true;
     }
+    let count = active_origin_count(active, origin);
+    if config.max_host_active.is_some_and(|cap| count >= cap.get()) {
+        return false;
+    }
+    // libcurl charges its internal socket queue to CONNECTTIMEOUT. Keep
+    // excess HTTP/1 requests here, where only the whole-request deadline
+    // runs. As soon as ALPN selects h2 the socket can carry more streams,
+    // even if the server has yet to send the first response headers.
+    let Some(limit) = sockets.filter(|limit| count >= limit.get()) else {
+        return true;
+    };
+    config.multiplex
+        && origin.scheme == "https"
+        && config
+            .max_concurrent_streams
+            .is_none_or(|streams| count < limit.get().saturating_mul(streams.get()))
+        && active.values().any(|transfer| {
+            transfer.origin.as_ref() == Some(origin) && crate::tls::negotiated_h2(&transfer.handle)
+        })
 }
 
 pub(super) fn active_origin_count<H: Handler, C>(
@@ -133,6 +156,7 @@ where
 #[cfg(test)]
 mod tests {
     use curl::{easy::Easy2, multi::Multi};
+    use std::num::NonZeroUsize;
 
     use crate::dns_adapter::CurlDnsResolution;
 
@@ -305,9 +329,11 @@ mod tests {
             queued_for: Duration::ZERO,
         };
         let active = HashMap::from([(test_transfer_id(1), active)]);
-        let cap = NonZeroUsize::new(1);
-
-        assert!(!job_is_eligible(Some(&capped_origin), &active, cap));
-        assert!(job_is_eligible(Some(&other_origin), &active, cap));
+        let config = CurlMultiRuntimeConfig {
+            max_host_active: NonZeroUsize::new(1),
+            ..Default::default()
+        };
+        assert!(!job_is_eligible(&capped_origin, &active, &config));
+        assert!(job_is_eligible(&other_origin, &active, &config));
     }
 }
