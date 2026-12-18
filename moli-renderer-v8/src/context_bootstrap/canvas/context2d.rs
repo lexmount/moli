@@ -35,7 +35,7 @@ use moli_layout::{
 use moli_webapi::text_metrics::CanvasTextMetricsDeclaration;
 
 const DEFAULT_IMAGE_SMOOTHING_QUALITY: &str = "low";
-const CANVAS_CONTEXT_LINE_DASH_SLOT: &str = "__moliCanvasContextLineDash";
+pub(super) const CANVAS_CONTEXT_LINE_DASH_SLOT: &str = "__moliCanvasContextLineDash";
 
 pub(super) fn reset_canvas_context_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -2193,11 +2193,24 @@ fn native_html_image_data_src<'s>(
     image_selected_source(runtime, handle)
 }
 
-pub(crate) fn canvas_context_noop_callback(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
+pub(crate) fn canvas_context_save_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if require_canvas_context_receiver(scope, args.this(), "save") {
+        super::state::save_canvas_state(scope, args.this());
+    }
+}
+
+pub(crate) fn canvas_context_restore_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if require_canvas_context_receiver(scope, args.this(), "restore") {
+        super::state::restore_canvas_state(scope, args.this());
+    }
 }
 
 pub(crate) fn canvas_context_set_line_dash_callback<'s>(
