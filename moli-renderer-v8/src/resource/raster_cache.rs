@@ -6,7 +6,7 @@ use std::{collections::HashMap, fmt, sync::Arc};
 use hashlink::LinkedHashMap;
 use moli_image::{RasterImageMetadata, RgbaImage};
 use moli_layout::{ImageUnavailable, PaintImageSource};
-use moli_parkable_image::{ParkableImage, ParkableImageKey};
+use moli_parkable_image::{ImageResidencyBudget, ParkableImage, RetainedImage};
 use parking_lot::{Condvar, Mutex};
 
 use super::{
@@ -15,40 +15,7 @@ use super::{
 };
 
 const MAX_ENTRIES: usize = 4096;
-// Separate from queued inputs and RGBA. Charge each backing once for as
-// long as it could be resident. Overflow inputs must be recoverable on disk.
 const SOURCE_MEMORY_LIMIT: usize = 256 * 1024 * 1024;
-
-#[derive(Default)]
-struct Sources {
-    bytes: usize,
-    handles: HashMap<ParkableImageKey, (usize, usize)>,
-}
-
-impl Sources {
-    fn retain(&mut self, encoded: &ParkableImage, bytes: usize) -> bool {
-        if let Some((count, _)) = self.handles.get_mut(&encoded.storage_key()) {
-            *count += 1;
-            return true;
-        }
-        if bytes > SOURCE_MEMORY_LIMIT - self.bytes {
-            return false;
-        }
-        self.bytes += bytes;
-        self.handles.insert(encoded.storage_key(), (1, bytes));
-        true
-    }
-
-    fn release(&mut self, encoded: &ParkableImage) {
-        let key = encoded.storage_key();
-        let (count, charge) = self.handles.get_mut(&key).expect("live encoded backing");
-        *count -= 1;
-        if *count == 0 {
-            self.bytes -= *charge;
-            self.handles.remove(&key);
-        }
-    }
-}
 pub(crate) const IMAGE_DECODE_CONCURRENCY: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -58,70 +25,72 @@ struct Content {
 }
 
 enum Pixels {
-    Cold,
+    Decoding,
     Ready(DecodedPixels),
     Invalid,
-}
-
-struct Entry {
-    // Every lookup holds a reference until it has cloned the output pixels.
-    // Only the producer for this one key holds the lock during decoding.
-    pixels: Arc<Mutex<Pixels>>,
-}
-
-impl Entry {
-    fn idle(&self) -> bool {
-        Arc::strong_count(&self.pixels) == 1
-            && !matches!(&*self.pixels.lock(), Pixels::Ready(p) if Arc::strong_count(&p.image) > 1)
-    }
 }
 
 #[derive(Default)]
 struct Index {
     users: HashMap<Content, usize>,
-    // LinkedHashMap::entry().or_insert_with() promotes hits to the back.
-    entries: LinkedHashMap<Content, Entry>,
+    // Hits move to the back. A producer always runs independently of the page.
+    entries: LinkedHashMap<Content, Pixels>,
+    producers: usize,
 }
 
 impl Index {
-    fn evict_one(&mut self) -> Result<(), ImageUnavailable> {
-        let key = self
-            .entries
-            .iter()
-            .find(|(_, entry)| entry.idle())
-            .map(|(key, _)| *key)
-            .ok_or(ImageUnavailable)?;
-        self.entries.remove(&key);
-        Ok(())
+    fn evict_one(&mut self) -> bool {
+        let key = self.entries.iter().find_map(|(&key, entry)| match entry {
+            Pixels::Decoding => None,
+            Pixels::Ready(p) if Arc::strong_count(&p.image) > 1 => None,
+            _ => Some(key),
+        });
+        key.is_some_and(|key| self.entries.remove(&key).is_some())
     }
 
-    fn lookup(&mut self, key: Content) -> Result<Arc<Mutex<Pixels>>, ImageUnavailable> {
-        if self.entries.len() >= MAX_ENTRIES && !self.entries.contains_key(&key) {
-            self.evict_one()?;
+    fn reserve(
+        &mut self,
+        budget: &SharedImageResourceBudget,
+        bytes: usize,
+    ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
+        loop {
+            match budget.reserve_decoded(bytes) {
+                Ok(permit) => return Ok(permit),
+                Err(error) if !self.evict_one() => return Err(error),
+                Err(_) => {}
+            }
         }
-        let entry = self.entries.entry(key).or_insert_with(|| Entry {
-            pixels: Arc::new(Mutex::new(Pixels::Cold)),
-        });
-        Ok(entry.pixels.clone())
     }
 }
 
-/// Blocking callers never wait for the page to drain a completion queue.
-/// Take a lane only after joining any producer of the same pixels.
 pub(crate) struct RasterCache {
     budget: SharedImageResourceBudget,
     index: Mutex<Index>,
-    sources: Mutex<Sources>,
-    active: Mutex<usize>,
+    sources: Arc<ImageResidencyBudget>,
     available: Condvar,
+    progress: tokio::sync::Notify,
 }
 
-struct DecodeLane<'a>(&'a RasterCache);
+/// Holds a slot only for work that has started on a thread. Waiting for
+/// this guard can never depend on an event loop or a queued blocking job.
+struct Producer<'a> {
+    cache: &'a RasterCache,
+    key: Content,
+    result: Option<Pixels>,
+}
 
-impl Drop for DecodeLane<'_> {
+impl Drop for Producer<'_> {
     fn drop(&mut self) {
-        *self.0.active.lock() -= 1;
-        self.0.available.notify_one();
+        let mut index = self.cache.index.lock();
+        index.producers -= 1;
+        if let Some(result) = self.result.take() {
+            index.entries.insert(self.key, result);
+        } else {
+            index.entries.remove(&self.key);
+        }
+        drop(index);
+        self.cache.available.notify_all();
+        self.cache.progress.notify_waiters();
     }
 }
 
@@ -130,33 +99,55 @@ impl RasterCache {
         Arc::new(Self {
             budget,
             index: Mutex::default(),
-            sources: Mutex::default(),
-            active: Mutex::default(),
+            sources: ImageResidencyBudget::new(SOURCE_MEMORY_LIMIT),
             available: Condvar::new(),
+            progress: tokio::sync::Notify::new(),
         })
-    }
-
-    fn lane(&self) -> DecodeLane<'_> {
-        let mut active = self.active.lock();
-        while *active >= IMAGE_DECODE_CONCURRENCY {
-            self.available.wait(&mut active);
-        }
-        *active += 1;
-        DecodeLane(self)
     }
 
     pub(crate) fn reserve(
         &self,
         bytes: usize,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
-        let mut index = self.index.lock();
+        self.index.lock().reserve(&self.budget, bytes)
+    }
+
+    pub(crate) async fn reserve_for_document(
+        &self,
+        bytes: usize,
+        evict_idle: bool,
+    ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
         loop {
-            match self.budget.reserve_decoded(bytes) {
-                Ok(permit) => return Ok(permit),
-                Err(error) if index.evict_one().is_err() => return Err(error),
-                Err(_) => {}
+            let progress = self.progress.notified();
+            {
+                let mut index = self.index.lock();
+                let result = if evict_idle {
+                    index.reserve(&self.budget, bytes)
+                } else {
+                    self.budget.reserve_decoded(bytes)
+                };
+                if result.is_ok() || index.producers == 0 {
+                    return result;
+                }
             }
+            progress.await;
         }
+    }
+
+    pub(crate) fn progress(&self) -> impl Future<Output = ()> + '_ {
+        self.progress.notified()
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum AcquisitionError {
+    Busy,
+    Unavailable,
+}
+
+impl From<ImageUnavailable> for AcquisitionError {
+    fn from(_: ImageUnavailable) -> Self {
+        Self::Unavailable
     }
 }
 
@@ -166,9 +157,10 @@ struct DecodeInput {
 }
 
 pub(crate) struct RasterSource {
-    pub(crate) encoded: ParkableImage,
+    pub(crate) encoded: RetainedImage,
     metadata: RasterImageMetadata,
     key: Mutex<Option<Content>>,
+    pub(crate) warming: tokio::sync::Mutex<()>,
     cache: Arc<RasterCache>,
 }
 
@@ -186,24 +178,34 @@ impl RasterSource {
         encoded: ParkableImage,
         metadata: RasterImageMetadata,
     ) -> Result<Arc<Self>, String> {
-        let bytes = encoded.retained_memory_bytes().max(encoded.len());
-        let retained = cache.sources.lock().retain(&encoded, bytes);
-        if !retained {
-            // The caller runs on a worker. No registry lock is held for I/O.
-            if !encoded
-                .park_under_pressure()
-                .map_err(|error| error.to_string())?
-            {
-                return Err("encoded image cannot be retained in memory or parked".into());
-            }
-            cache.sources.lock().retain(&encoded, 0);
-        }
-        Ok(Arc::new(Self {
+        let encoded = cache
+            .sources
+            .retain(encoded)
+            .map_err(|error| error.to_string())?;
+        Ok(Self::from_retained(cache, encoded, metadata))
+    }
+
+    pub(crate) fn try_resident(
+        cache: &Arc<RasterCache>,
+        encoded: &ParkableImage,
+        metadata: RasterImageMetadata,
+    ) -> Option<Arc<Self>> {
+        let retained = cache.sources.try_retain(encoded)?;
+        Some(Self::from_retained(cache.clone(), retained, metadata))
+    }
+
+    fn from_retained(
+        cache: Arc<RasterCache>,
+        encoded: RetainedImage,
+        metadata: RasterImageMetadata,
+    ) -> Arc<Self> {
+        Arc::new(Self {
             encoded,
             metadata,
             key: Mutex::default(),
+            warming: tokio::sync::Mutex::default(),
             cache,
-        }))
+        })
     }
 
     fn read_input(&self) -> Result<DecodeInput, ImageUnavailable> {
@@ -227,7 +229,6 @@ impl RasterSource {
         if let Some(key) = *key {
             return Ok((key, None));
         }
-        let _lane = self.cache.lane();
         let input = self.read_input()?;
         let content = Content {
             digest: moli_crypto::sha256_digest(&input.snapshot),
@@ -254,16 +255,101 @@ impl RasterSource {
         self.cache.budget.shares_domain(budget) && self.metadata == metadata
     }
 
+    pub(crate) fn cached_result(&self) -> Option<bool> {
+        let key = (*self.key.try_lock()?)?;
+        match self.cache.index.lock().entries.to_back(&key)? {
+            Pixels::Ready(_) => Some(true),
+            Pixels::Invalid => Some(false),
+            Pixels::Decoding => None,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn prime(&self, decoded: DecodedPixels) {
         let (key, _) = self.content().unwrap();
-        let slot = self.cache.index.lock().lookup(key);
-        if let Ok(slot) = slot {
-            let mut slot = slot.lock();
-            if matches!(*slot, Pixels::Cold) {
-                *slot = Pixels::Ready(decoded);
+        self.cache
+            .index
+            .lock()
+            .entries
+            .insert(key, Pixels::Ready(decoded));
+    }
+
+    pub(crate) fn warm(&self) -> Result<bool, AcquisitionError> {
+        Ok(self.acquire(false, |_| ())?.is_some())
+    }
+
+    fn acquire<T>(
+        &self,
+        blocking: bool,
+        consume: impl FnOnce(&Arc<RgbaImage>) -> T,
+    ) -> Result<Option<T>, AcquisitionError> {
+        let (key, mut input) = self.content()?;
+        let cache = &self.cache;
+        let mut index = cache.index.lock();
+        let permit = loop {
+            match index.entries.to_back(&key) {
+                Some(Pixels::Ready(p)) => return Ok(Some(consume(&p.image))),
+                Some(Pixels::Invalid) => return Ok(None),
+                Some(Pixels::Decoding) => {}
+                None => {
+                    if index.producers < IMAGE_DECODE_CONCURRENCY
+                        && (index.entries.len() < MAX_ENTRIES || index.evict_one())
+                        && let Ok(permit) =
+                            index.reserve(&cache.budget, self.metadata.decoded_byte_len())
+                    {
+                        break permit;
+                    }
+                }
             }
-        }
+            // Pins held by this very scene cannot be waited on. Only other
+            // producers can finish independently and free a reservation.
+            if index.producers == 0 {
+                return Err(AcquisitionError::Unavailable);
+            }
+            if !blocking {
+                return Err(AcquisitionError::Busy);
+            }
+            drop(input.take());
+            cache.available.wait(&mut index);
+        };
+        index.producers += 1;
+        index.entries.insert(key, Pixels::Decoding);
+        drop(index);
+        let mut producer = Producer {
+            cache,
+            key,
+            result: None,
+        };
+        let pixels = self.decode(input, permit)?;
+        let result = match &pixels {
+            Pixels::Ready(p) => Some(consume(&p.image)),
+            Pixels::Invalid => None,
+            Pixels::Decoding => unreachable!(),
+        };
+        producer.result = Some(pixels);
+        Ok(result)
+    }
+
+    fn decode(
+        &self,
+        input: Option<DecodeInput>,
+        permit: ImageDecodedBytesPermit,
+    ) -> Result<Pixels, ImageUnavailable> {
+        let input = match input {
+            Some(input) => input,
+            None => self.read_input()?,
+        };
+        let snapshot = &input.snapshot;
+        let decoded = match moli_image::decode_raster_image_with_metadata(snapshot, self.metadata) {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                tracing::debug!(%error, "invalid image pixel stream");
+                return Ok(Pixels::Invalid);
+            }
+        };
+        let image = Arc::new(decoded.image);
+        permit.record_raster(self.metadata, snapshot.len(), &image);
+        Ok(Pixels::Ready(DecodedPixels { image, permit }))
     }
 }
 
@@ -273,46 +359,12 @@ impl PaintImageSource for RasterSource {
     }
 
     fn pixels(&self) -> Result<Option<Arc<RgbaImage>>, ImageUnavailable> {
-        let (key, input) = self.content()?;
-        let slot = self.cache.index.lock().lookup(key)?;
-        let mut pixels = slot.lock();
-        match &*pixels {
-            Pixels::Ready(p) => return Ok(Some(p.image.clone())),
-            Pixels::Invalid => return Ok(None),
-            Pixels::Cold => {}
-        }
-        let _lane = self.cache.lane();
-        let metadata = self.metadata;
-        let permit = self
-            .cache
-            .reserve(metadata.decoded_byte_len())
-            .map_err(|_| ImageUnavailable)?;
-        let input = match input {
-            Some(input) => input,
-            None => self.read_input()?,
-        };
-        let snapshot = &input.snapshot;
-        let decoded = match moli_image::decode_raster_image_with_metadata(snapshot, metadata) {
-            Ok(decoded) => decoded,
-            Err(error) => {
-                tracing::debug!(%error, "invalid image pixel stream");
-                *pixels = Pixels::Invalid;
-                return Ok(None);
-            }
-        };
-        let image = Arc::new(decoded.image);
-        permit.record_raster(metadata, snapshot.len(), &image);
-        *pixels = Pixels::Ready(DecodedPixels {
-            image: image.clone(),
-            permit,
-        });
-        Ok(Some(image))
+        self.acquire(true, Arc::clone).map_err(|_| ImageUnavailable)
     }
 }
 
 impl Drop for RasterSource {
     fn drop(&mut self) {
-        self.cache.sources.lock().release(&self.encoded);
         let Some(key) = *self.key.get_mut() else {
             return;
         };
@@ -347,13 +399,15 @@ mod tests {
         let cache = RasterCache::new(SharedImageResourceBudget::default());
         let a = source(&cache, 7);
         let b = RasterSource::new(cache.clone(), a.encoded.clone(), a.metadata).unwrap();
-        assert_eq!(cache.sources.lock().handles.len(), 1);
+        let charge = a.encoded.retained_memory_bytes();
+        assert_eq!(cache.sources.resident_bytes(), charge);
         drop(a);
-        assert!(cache.sources.lock().bytes > 0);
+        assert_eq!(cache.sources.resident_bytes(), charge);
         drop(b);
-        assert_eq!(cache.sources.lock().bytes, 0);
+        assert_eq!(cache.sources.resident_bytes(), 0);
 
-        cache.sources.lock().bytes = SOURCE_MEMORY_LIMIT;
+        let mut cache = cache;
+        Arc::get_mut(&mut cache).unwrap().sources = ImageResidencyBudget::new(0);
         let image = RgbaImage::try_new(1, 1, vec![255; 4]).unwrap();
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
         let metadata = moli_image::probe_raster_image(&bytes).unwrap();
@@ -392,6 +446,40 @@ mod tests {
         assert_eq!(cache.budget.raster_stats().0, 4);
         drop(c.pixels().unwrap());
         assert_eq!(cache.budget.raster_stats().0, 5);
+    }
+
+    #[test]
+    fn blocking_reads_wait_only_for_independent_producers_under_pressure() {
+        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let _pressure = cache
+            .budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
+            .unwrap();
+        let a = source(&cache, 7);
+        let b = source(&cache, 8);
+        let (started, waiting) = std::sync::mpsc::channel();
+        let (resume, gate) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let producer = scope.spawn(move || {
+                a.acquire(true, |_| {
+                    started.send(()).unwrap();
+                    gate.recv().unwrap();
+                })
+                .unwrap()
+                .unwrap();
+                a
+            });
+            waiting.recv().unwrap();
+            assert!(matches!(b.warm(), Err(AcquisitionError::Busy)));
+            let consumer = scope.spawn(|| b.pixels().unwrap().unwrap());
+            resume.send(()).unwrap();
+            let a = producer.join().unwrap();
+            let pixels = consumer.join().unwrap();
+            assert_eq!(pixels.rgba, [8, 0, 0, 255]);
+            // A live lease held by the caller is not an in-flight decode.
+            assert!(a.pixels().is_err());
+        });
+        assert_eq!(cache.budget.raster_stats().0, 2);
     }
 
     #[test]

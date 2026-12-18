@@ -23,7 +23,7 @@ use crate::{
             IMAGE_DECODE_SLOTS, ImageDecodedBytesPermit, ImageEncodedBytesPermit,
             ImageResourceBudgetError, SharedImageResourceBudget,
         },
-        raster_cache::{IMAGE_DECODE_CONCURRENCY, RasterCache, RasterSource},
+        raster_cache::{AcquisitionError, IMAGE_DECODE_CONCURRENCY, RasterCache, RasterSource},
     },
 };
 
@@ -267,8 +267,13 @@ impl ImageDecodeCoordinator {
         source: Arc<RasterSource>,
         complete: impl FnOnce(bool) + Send + 'static,
     ) -> bool {
-        // Waiting work retains only one handle. It never owns a reader
-        // lease or a reservation for the decoded surface.
+        // A warm hit still goes through the request/realm check on delivery.
+        if let Some(ready) = source.cached_result() {
+            complete(ready);
+            return true;
+        }
+        // A waiter owns a bounded job, but no reader lease, RGBA
+        // reservation or blocking thread. Only upgrade once admitted.
         let Ok(job) = self.budget().admit_job(size_of::<Arc<RasterSource>>()) else {
             return false;
         };
@@ -277,18 +282,25 @@ impl ImageDecodeCoordinator {
         runner.spawn(async move {
             let (_slot, reservation) = job.start().await;
             drop(reservation);
-            let result = coordinator
-                .run_blocking(move || {
-                    let Some(source) = weak.upgrade() else {
-                        return Ok(false);
-                    };
-                    Ok(matches!(
-                        moli_layout::PaintImageSource::pixels(source.as_ref()),
-                        Ok(Some(_))
-                    ))
-                })
-                .await;
-            complete(result.unwrap_or(false));
+            let Some(source) = weak.upgrade() else {
+                return complete(false);
+            };
+            let _warm = source.warming.lock().await;
+            loop {
+                // Register before trying admission so a completion racing with
+                // the worker cannot be lost. Never park a blocking thread.
+                let progress = coordinator.cache().progress();
+                if let Some(ready) = source.cached_result() {
+                    return complete(ready);
+                }
+                let worker = source.clone();
+                let result = coordinator.run_blocking(move || Ok(worker.warm())).await;
+                match result {
+                    Ok(Err(AcquisitionError::Busy)) => progress.await,
+                    Ok(Ok(ready)) => return complete(ready),
+                    _ => return complete(false),
+                }
+            }
         });
         true
     }
@@ -447,12 +459,16 @@ impl ImageDecodeCoordinator {
         let reserve = |bytes| async move {
             // The page route evicts idle pixels after checking the request
             // is still current. CSS and preloads have no page to ask.
-            let result = match self.budget().reserve_decoded(bytes) {
-                Err(ImageResourceBudgetError::DecodedByteLimit) => match route {
-                    Some(route) => route.request(bytes).await,
-                    None => self.cache().reserve(bytes),
-                },
-                result => result,
+            let result = match (
+                self.cache()
+                    .reserve_for_document(bytes, route.is_none())
+                    .await,
+                route,
+            ) {
+                (Err(ImageResourceBudgetError::DecodedByteLimit), Some(route)) => {
+                    route.request(bytes).await
+                }
+                (result, _) => result,
             };
             result.map_err(|error| format!("decoded image budget rejected the resource: {error:?}"))
         };
@@ -517,6 +533,7 @@ fn decode_snapshot(
     if permit.grow_to(measured_bytes).is_err() {
         return Ok(DecodeAttempt::NeedBudget(input, measured_bytes));
     }
+    permit.shrink_to(measured_bytes);
     Ok(DecodeAttempt::Ready(Arc::new(ImageSource::Svg {
         document: Arc::new(decoded),
         base_url,
@@ -710,6 +727,93 @@ mod tests {
         assert!(!Arc::ptr_eq(&fresh, &separate));
         warm(&separate);
         assert_eq!(other.inner.budget.counters().2, 4);
+    }
+
+    #[tokio::test]
+    async fn concurrent_decode_promises_share_one_surface_budget_and_hits_skip_the_queue() {
+        use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+        let coordinator = ImageDecodeCoordinator::default();
+        const SIZE: usize = 256 * 256 * 4;
+        let _pressure = coordinator
+            .budget()
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - SIZE)
+            .unwrap();
+        let manager = ParkableImageManager::default();
+        let runner = RendererResourceTaskRunner::from_current_tokio().unwrap();
+        let mut sources = Vec::new();
+        let mut completions = Vec::new();
+        for red in 1..=4 {
+            let pixels = moli_image::RgbaImage::try_new(256, 256, vec![red; SIZE]).unwrap();
+            let png = moli_image::encode_png(&pixels).unwrap().bytes;
+            let metadata = moli_image::probe_raster_image(&png).unwrap();
+            let source = RasterSource::new(
+                coordinator.cache().clone(),
+                manager.from_frozen_bytes(png),
+                metadata,
+            )
+            .unwrap();
+            let (send, recv) = tokio::sync::oneshot::channel();
+            assert!(
+                coordinator.submit_pixels(runner.clone(), source.clone(), move |ok| send
+                    .send(ok)
+                    .unwrap())
+            );
+            sources.push(source);
+            completions.push(recv);
+        }
+        tokio::time::timeout(Duration::from_secs(3), async {
+            for recv in completions {
+                assert!(recv.await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            coordinator.budget().raster_stats(),
+            (4, 4 * SIZE as u64, MAX_RETAINED_IMAGE_DECODED_BYTES)
+        );
+        let hot = sources
+            .iter()
+            .find(|s| s.cached_result() == Some(true))
+            .unwrap();
+        let (send, mut recv) = tokio::sync::oneshot::channel();
+        assert!(coordinator.submit_pixels(runner, hot.clone(), move |ok| send.send(ok).unwrap()));
+        assert!(recv.try_recv().unwrap());
+        assert_eq!(coordinator.budget().raster_stats().0, 4);
+    }
+
+    #[tokio::test]
+    async fn embedded_svg_raster_pays_for_its_pixels_only_when_painted() {
+        use base64::Engine;
+        let coordinator = ImageDecodeCoordinator::default();
+        let pixels = moli_image::RgbaImage::try_new(256, 256, vec![255; 256 * 256 * 4]).unwrap();
+        let png = moli_image::encode_png(&pixels).unwrap().bytes;
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><image width="32" height="32" href="data:image/png;base64,{data}"/></svg>"#).into_bytes();
+        let eager =
+            moli_svg_dom::SvgImageDocument::parse(&svg, url::Url::parse("about:blank").unwrap())
+                .unwrap()
+                .retained_byte_estimate(svg.len());
+        let image = decoded(
+            &coordinator,
+            ImageResponseDescriptor::svg(moli_image::probe_svg_image(&svg).unwrap()).unwrap(),
+            EncodedImage::uncached(ParkableImageManager::default().from_frozen_bytes(svg)),
+        )
+        .await;
+        assert_eq!(coordinator.budget().counters().2, eager - pixels.rgba.len());
+        assert_eq!(coordinator.budget().raster_stats().0, 0);
+        let ImageSource::Svg { document, .. } = image.as_ref() else {
+            unreachable!()
+        };
+        let scene = document
+            .layout(moli_layout::LayoutSize::new(32., 32.))
+            .unwrap();
+        let bitmap = moli_paint::raster_svg_scene(&scene, 32, 32).unwrap();
+        assert_eq!(&bitmap.rgba[..4], &[255; 4]);
+        assert_eq!(coordinator.budget().raster_stats().0, 1);
+        assert!(coordinator.budget().counters().2 <= eager);
+        drop((scene, image));
+        assert_eq!(coordinator.budget().counters().2, 0);
     }
 
     #[tokio::test]
