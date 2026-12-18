@@ -7709,8 +7709,11 @@ html/semantics/embedded-content/the-img-element/delay-load-event.html
 html/semantics/embedded-content/the-img-element/disconnected-image-loading-lazy.html
 html/semantics/embedded-content/the-img-element/document-destroyed-crash.html
 html/semantics/embedded-content/the-img-element/empty-src-no-current-request.html
+html/semantics/embedded-content/the-img-element/image-base-url.html
 html/semantics/embedded-content/the-img-element/image-loading-eager.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-available.html
+html/semantics/embedded-content/the-img-element/image-loading-lazy-base-url-2.html
+html/semantics/embedded-content/the-img-element/image-loading-lazy-base-url.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-below-viewport-dynamic.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-different-crossorigin.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-empty-src.html
