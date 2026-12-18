@@ -1,5 +1,27 @@
 use super::*;
 
+fn has_blocking_scroll_listener(
+    host: &PageScriptHost,
+    path: &[EventTargetHandle],
+    event_type: &str,
+) -> bool {
+    path.iter().copied().any(|target| {
+        let blocks = |name: &str| {
+            host.events
+                .entries(target, name)
+                .iter()
+                .any(|entry| !entry.passive)
+        };
+        // Handler attributes on prebuilt documents are imported lazily.
+        blocks(event_type)
+            || (event_type == "wheel" && blocks("mousewheel"))
+            || (!host.events.contains_target(target)
+                && host
+                    .event_handler_content_attribute_node(target, event_type)
+                    .is_some())
+    })
+}
+
 impl EventPath<'_> {
     pub(crate) fn dispatch<'s>(
         self,
@@ -63,6 +85,20 @@ impl EventPath<'_> {
         } else {
             self.targets
         };
+        // Only clear the flag. Later wheel events in a nonblocking gesture can
+        // already be uncancelable, and script-dispatched events keep their init.
+        if let Some(name @ ("wheel" | "touchstart" | "touchmove")) = event_type.as_str()
+            && moli_webapi::events::state::event_trusted(scope, state.event)
+            && state.boolean(scope, "cancelable")
+            && !has_blocking_scroll_listener(unsafe { &*host }, targets, name)
+        {
+            define_event_property(
+                scope,
+                state.backing(),
+                "cancelable",
+                v8::Boolean::new(scope, false).into(),
+            );
+        }
         let projection = if let Some(start) = self.light_tree
             && related.is_none()
             && source.is_none()

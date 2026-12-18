@@ -15,9 +15,9 @@ use crate::{
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
 use moli_webapi::events::{
-    construct_native_event,
+    construct_native_event_with_type,
     init::EventInit,
-    state::{EventState, set_event_target},
+    state::{EventState, define_event_property, set_event_target},
 };
 use smallvec::SmallVec;
 use std::{
