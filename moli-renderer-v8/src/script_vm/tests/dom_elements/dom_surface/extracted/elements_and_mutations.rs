@@ -283,6 +283,35 @@ fn dataset_reads_the_first_matching_qualified_name() {
 }
 
 #[test]
+fn borrowed_attribute_maps_use_the_owner_element_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-attribute-maps-use-the-owner-element-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          document.body.innerHTML = '<iframe></iframe>';
+          const frame = document.querySelector('iframe').contentWindow;
+          for (const [caller, owner] of [[window, frame], [frame, window]]) {
+            const el = owner.document.createElement('span');
+            el.setAttribute('data-tag', 'initial');
+            const getMap = Object.getOwnPropertyDescriptor(caller.Element.prototype, 'attributes').get;
+            const getData = Object.getOwnPropertyDescriptor(caller.HTMLElement.prototype, 'dataset').get;
+            const map = getMap.call(el);
+            const data = getData.call(el);
+            if (!(map instanceof owner.NamedNodeMap) || !(data instanceof owner.DOMStringMap) ||
+                map !== el.attributes || data !== el.dataset || data.tag !== 'initial') return false;
+            data.tag = 'edited';
+            if (map.getNamedItem('data-tag').value !== 'edited') return false;
+            map.removeNamedItem('data-tag');
+            if ('tag' in data || map !== getMap.call(el) || data !== getData.call(el)) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn dataset_writes_and_deletes_only_null_namespace_attributes() {
     let mut vm = new_storage_test_vm("https://dataset-namespace.test/");
 
