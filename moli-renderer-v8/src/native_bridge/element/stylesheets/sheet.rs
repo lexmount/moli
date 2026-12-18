@@ -103,6 +103,8 @@ pub(crate) fn style_sheet_for_element<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let context = crate::native_bridge::node_relevant_context(scope, receiver)?;
+    let scope = &mut v8::ContextScope::new(scope, context);
     let detached_runtime_ptr = context_host_ptr_from_global_bridge(scope);
     let detached_owner = detached_runtime_ptr.and_then(|runtime_ptr| {
         crate::native_bridge::document::detached_native_handle_for_runtime(

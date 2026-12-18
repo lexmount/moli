@@ -3396,3 +3396,31 @@ fn stylesheet_link_disabled_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn borrowed_sheet_getter_creates_a_stylesheet_in_the_element_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-sheet-getter-creates-a-stylesheet-in-the-element-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          const get = (type, key, receiver) => Object.getOwnPropertyDescriptor(type.prototype, key).get.call(receiver);
+          for (const [owner, caller] of [[window, child], [child, window]]) {
+            const style = owner.document.createElement('style');
+            const read = () => get(caller.HTMLStyleElement, 'sheet', style);
+            style.textContent = 'p { color: red }';
+            if (read() !== null) return false;
+            owner.document.head.appendChild(style);
+            const sheet = read();
+            if (!(sheet instanceof owner.CSSStyleSheet) || sheet !== style.sheet || sheet.ownerNode !== style) return false;
+            sheet.insertRule('div { color: green }', 1);
+            if (read().cssRules.length !== 2 || !(sheet.cssRules[1] instanceof owner.CSSStyleRule)) return false;
+            style.remove();
+            if (read() !== null) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
