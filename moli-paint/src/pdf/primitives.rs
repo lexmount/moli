@@ -123,13 +123,16 @@ fn scope_ends(fragments: &[PaintFragment]) -> Result<Vec<(usize, bool)>, PdfErro
                             }
                         )
                     });
-                    let Some(&parent) = parent else {
+                    if let Some(&parent) = parent {
+                        scopes[parent].1 = true;
+                    } else if *composite != PaintCompositeMode::SrcOver {
                         return Err(PdfError::Encoding(
                             "destination-dependent compositing requires an isolated parent layer"
                                 .into(),
                         ));
-                    };
-                    scopes[parent].1 = true;
+                    }
+                    // A root plus-lighter reads the page backdrop. It is
+                    // replayed with that backdrop in the affected region.
                 }
                 scopes[i].1 = filter.is_some()
                     || *blend_mode == PaintBlendMode::PlusLighter
@@ -152,6 +155,7 @@ pub(super) struct PdfPaintStream<'a> {
     pub fragments: &'a [PaintFragment],
     scopes: Vec<(usize, bool)>,
     raster_groups: HashMap<usize, RasterGroup>,
+    root_blends: Vec<Option<Rect>>,
 }
 
 impl<'a> PdfPaintStream<'a> {
@@ -162,6 +166,7 @@ impl<'a> PdfPaintStream<'a> {
     ) -> Result<Self, PdfError> {
         let scopes = scope_ends(fragments)?;
         let mut raster_groups = HashMap::new();
+        let mut root_blends = Vec::new();
         let mut next = 0;
         while next < fragments.len() {
             let index = next;
@@ -171,6 +176,11 @@ impl<'a> PdfPaintStream<'a> {
                 next = end + 1;
             } else if raster {
                 let group = RasterGroup::prepare(snapshot, &fragments[index..=end], glyphs)?;
+                // Nested blends have already promoted their enclosing layer
+                // to a raster group. Only page-level blends reach this point.
+                if is_additive(&fragments[index]) {
+                    root_blends.push(group.extent);
+                }
                 raster_groups.insert(index, group);
                 next = end + 1;
             }
@@ -179,7 +189,18 @@ impl<'a> PdfPaintStream<'a> {
             fragments,
             scopes,
             raster_groups,
+            root_blends,
         })
+    }
+
+    /// Intersect before taking the union. A blend on another page must
+    /// neither expand this page's raster nor force a vector page to raster.
+    pub fn root_region(&self, source: Rect) -> Option<Rect> {
+        self.root_blends
+            .iter()
+            .map(|extent| extent.unwrap_or(source).expand().intersect(source))
+            .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)
+            .reduce(|a, b| a.union(b))
     }
 
     pub fn page_index(
@@ -244,6 +265,16 @@ fn include_band(parent: &mut Option<Range<f64>>, band: Range<f64>) {
     } else {
         *parent = Some(band);
     }
+}
+
+fn is_additive(fragment: &PaintFragment) -> bool {
+    matches!(
+        fragment,
+        PaintFragment::PushLayer {
+            blend_mode: PaintBlendMode::PlusLighter,
+            ..
+        }
+    )
 }
 
 fn hidden_layer(fragment: &PaintFragment) -> bool {
@@ -326,7 +357,11 @@ impl<'a, 's> PdfPainter<'a, 's> {
             if raster {
                 let group = &stream.raster_groups[&i];
                 let fragments = &fragments[i..=end];
-                if self.rasterize(fragments, group.extent, group.input_padding)? {
+                // Root additive pixels are already covered by the page
+                // replay. Preserve searchable text exactly once.
+                if is_additive(fragment)
+                    || self.rasterize(fragments, group.extent, group.input_padding)?
+                {
                     self.effect_text(fragments)?;
                 }
                 next = end + 1;
@@ -578,10 +613,40 @@ impl<'a, 's> PdfPainter<'a, 's> {
         if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
             return Ok(false);
         }
+        self.draw_raster(fragments, bounds, false)
+    }
+
+    /// Replay the same ordered canvas and body used by the CPU renderer.
+    /// Later overlapping content is included because native PDF drawing
+    /// excludes this region. Keep filter inputs outside the output clip.
+    pub fn paint_root_region(
+        &mut self,
+        stream: &PdfPaintStream<'_>,
+        region: Rect,
+    ) -> Result<(), PdfError> {
+        let padding = stream
+            .raster_groups
+            .values()
+            .map(|group| group.input_padding)
+            .fold(0.0, f64::max);
+        self.draw_raster(
+            &self.snapshot.fragments,
+            region.inflate(padding, padding),
+            true,
+        )?;
+        Ok(())
+    }
+
+    fn draw_raster(
+        &mut self,
+        fragments: &[PaintFragment],
+        bounds: Rect,
+        page_backdrop: bool,
+    ) -> Result<bool, PdfError> {
         let bounds = bounds.expand();
         let width = bounds.width() as f32;
         let height = bounds.height() as f32;
-        let raster_scale = if matches!(fragments, [PaintFragment::Tiles(_)]) {
+        let raster_scale = if page_backdrop || matches!(fragments, [PaintFragment::Tiles(_)]) {
             // A grid can fill a whole page even when wide CSS content has
             // been shrunk to fit. Rasterize at the unscaled print density
             // (192 dpi), subject to the raster budget on large sheets.
@@ -600,19 +665,25 @@ impl<'a, 's> PdfPainter<'a, 's> {
         snapshot.images = self.snapshot.images.clone();
         snapshot.svg_images = self.snapshot.svg_images.clone();
         snapshot.fragments = fragments.to_vec();
-        let outer_compositing = match snapshot.fragments.first_mut() {
-            Some(PaintFragment::PushLayer {
-                opacity,
-                blend_mode,
-                composite: PaintCompositeMode::SrcOver,
-                ..
-            }) => {
-                let saved = (*opacity, *blend_mode);
-                *opacity = 1.0;
-                *blend_mode = PaintBlendMode::Normal;
-                Some(saved)
+        // The root has no enclosing PDF layer to apply its blend mode.
+        let outer_compositing = if page_backdrop {
+            snapshot.canvas_color = self.snapshot.canvas_color;
+            None
+        } else {
+            match snapshot.fragments.first_mut() {
+                Some(PaintFragment::PushLayer {
+                    opacity,
+                    blend_mode,
+                    composite: PaintCompositeMode::SrcOver,
+                    ..
+                }) => {
+                    let saved = (*opacity, *blend_mode);
+                    *opacity = 1.0;
+                    *blend_mode = PaintBlendMode::Normal;
+                    Some(saved)
+                }
+                _ => None,
             }
-            _ => None,
         };
         let translation = Affine::translate((-bounds.x0, -bounds.y0));
         for fragment in &mut snapshot.fragments {
