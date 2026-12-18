@@ -5,7 +5,10 @@ use super::inline_style::{
     block_decoration_for_join, create_block_style_wrapper, write_editing_style,
 };
 use super::line_break::{allows_inline_editing_content, create_break, table};
-use super::{is_paragraph_or_heading, is_prohibited_paragraph_child, is_text, move_editing_nodes};
+use super::{
+    is_inline_formatting, is_paragraph_or_heading, is_prohibited_paragraph_child, is_text,
+    move_editing_nodes,
+};
 use crate::custom_elements::with_custom_element_reaction_scope;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{DomHost, Node};
@@ -326,26 +329,113 @@ fn wrap_block_style(
                 value,
                 style.declaration.as_deref(),
             );
-            runtime
-                .insert_before_appending_to_current_reaction_queue(
-                    scope,
-                    runtime_ptr,
-                    parent,
-                    wrapper,
-                    run.first().copied(),
-                )
-                .then_some(())?;
-            PageScriptHost::preserve_ranges_when_moving_editing_children(
-                scope,
-                runtime_ptr,
-                parent,
-                (wrapper, None),
-                &run,
-                false,
-                |scope| move_editing_nodes(scope, runtime_ptr, run.iter().copied(), wrapper, None),
-            )?;
+            wrap_inline_run(scope, runtime_ptr, parent, wrapper, &run)?;
         }
     }
+    Some(())
+}
+
+fn wrap_inline_run(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    parent: DomHandle,
+    wrapper: DomHandle,
+    run: &[DomHandle],
+) -> Option<()> {
+    let runtime = unsafe { &mut *runtime_ptr };
+    runtime
+        .insert_before_appending_to_current_reaction_queue(
+            scope,
+            runtime_ptr,
+            parent,
+            wrapper,
+            run.first().copied(),
+        )
+        .then_some(())?;
+    PageScriptHost::preserve_ranges_when_moving_editing_children(
+        scope,
+        runtime_ptr,
+        parent,
+        (wrapper, None),
+        run,
+        false,
+        |scope| move_editing_nodes(scope, runtime_ptr, run.iter().copied(), wrapper, None),
+    )
+}
+
+// A PRE's built-in white-space applies to the block itself. Only an
+// author override should travel with text that leaves the block.
+fn joined_white_space(runtime: &PageScriptHost, block: DomHandle) -> String {
+    let style = ComputedStyleRead::new(runtime, block);
+    let value = style.property("white-space");
+    if value == "pre"
+        && runtime.dom_host().is_html_element_named(block, "pre")
+        && style
+            .computed_values()
+            .is_some_and(|values| !runtime.has_author_white_space(&values))
+    {
+        return "normal".to_owned();
+    }
+    value
+}
+
+// Freeze inherited white-space before moving a line. Keep an existing
+// inline declaration, and give bare text a span without restyling either
+// paragraph or changing the text nodes referenced by live ranges.
+pub(super) fn preserve_joined_white_space(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    [left, right]: [DomHandle; 2],
+    children: &mut Vec<DomHandle>,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<()> {
+    let runtime = unsafe { &*runtime_ptr };
+    let value = joined_white_space(runtime, right);
+    let destination = joined_white_space(runtime, left);
+    if value.is_empty() || destination.is_empty() || value == destination {
+        return Some(());
+    }
+
+    let mut moved = Vec::with_capacity(children.len());
+    let mut remaining = children.as_slice();
+    while let Some(&node) = remaining.first() {
+        let runtime = unsafe { &*runtime_ptr };
+        let count = remaining
+            .iter()
+            .take_while(|&&child| is_text(runtime, child))
+            .count()
+            .max(1);
+        let run = &remaining[..count];
+        remaining = &remaining[count..];
+        let dom = runtime.dom_host();
+        if dom.parent_node(node) != Some(right) || !is_editable(runtime, node) {
+            moved.extend_from_slice(run);
+            continue;
+        }
+        if is_text(runtime, node) {
+            let wrapper = create_block_style_wrapper(
+                unsafe { &mut *runtime_ptr },
+                document,
+                "white-space",
+                &value,
+                None,
+            );
+            wrap_inline_run(scope, runtime_ptr, right, wrapper, run)?;
+            moved.push(wrapper);
+        } else {
+            if dom.node(node).is_some_and(is_inline_formatting)
+                && raw_inline_style_property_value(runtime, node, "white-space").is_none()
+            {
+                let own = ComputedStyleRead::new(runtime, node).property("white-space");
+                if !own.is_empty() && own != destination {
+                    write_editing_style(scope, runtime_ptr, node, "white-space", &own, false)?;
+                }
+            }
+            moved.push(node);
+        }
+    }
+    *children = moved;
     Some(())
 }
 
@@ -473,6 +563,16 @@ pub(super) fn join_blocks(
                     runtime_ptr,
                     document,
                     [left, right],
+                    is_editable,
+                )?;
+            }
+            if !matches!(join, BlockJoin::All(BlockStylePolicy::MoveToContent)) {
+                preserve_joined_white_space(
+                    scope,
+                    runtime_ptr,
+                    document,
+                    [left, right],
+                    &mut children,
                     is_editable,
                 )?;
             }
