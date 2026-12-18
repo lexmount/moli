@@ -515,7 +515,7 @@ fn element_has_intrinsic_atomic_inline_box(element: &Element) -> bool {
         || element.is_html_element("embed")
 }
 
-fn rendered_element_ignores_dom_children(element: &Element) -> bool {
+pub(super) fn rendered_element_ignores_dom_children(element: &Element) -> bool {
     element.is_html_element("input")
         || element.is_html_element("textarea")
         || element.is_html_element("iframe")
