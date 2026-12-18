@@ -864,6 +864,74 @@ fn input_click_activation_state_and_type_change_defaults_match_browser_order() {
 }
 
 #[test]
+fn checkbox_switch_reflects_presence_on_inputs_and_clones() {
+    let mut vm = new_storage_html_test_vm("https://forms-input-switch.test/");
+    let result = vm.eval(r#"
+        (() => {
+            for (const doc of [document, document.implementation.createHTMLDocument()]) {
+                const input = doc.createElement('input');
+                if (input.switch !== false || Object.hasOwn(input, 'switch')) return 'default';
+                input.switch = 1;
+                if (input.type !== 'text' || input.getAttribute('switch') !== '') return 'reflect';
+                input.type = 'checkbox';
+                const copy = input.cloneNode();
+                input.switch = false;
+                if (input.hasAttribute('switch') || !copy.switch || copy.type !== 'checkbox') return 'clone';
+                copy.setAttribute('switch', 'false');
+                if (!copy.switch) return 'presence';
+                copy.removeAttribute('switch');
+                if (copy.switch) return 'remove';
+            }
+            const changes = [];
+            class SwitchInput extends HTMLInputElement {
+                static get observedAttributes() { return ['switch']; }
+                attributeChangedCallback(name, oldValue, value) { changes.push([oldValue, value]); }
+            }
+            customElements.define('switch-input', SwitchInput, {extends: 'input'});
+            const input = document.createElement('input', {is: 'switch-input'});
+            input.switch = true;
+            input.switch = false;
+            if (JSON.stringify(changes) !== '[[null,""],["",null]]') return 'reactions';
+            return 'ok';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn checkbox_switch_preserves_indeterminateness_and_invalidates_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms-switch-selectors.test/",
+        r#"<style>span {color:red} input:indeterminate + span {color:green}</style>
+           <div><input type=checkbox checked><span></span></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const box = document.querySelector('input');
+            const style = getComputedStyle(box.nextElementSibling);
+            box.indeterminate = true;
+            function check(mixed) {
+                if (!box.indeterminate || !box.matches(':checked')) throw Error('lost input state');
+                if (box.matches(':indeterminate') !== mixed) throw Error('indeterminate');
+                if (box.parentNode.matches(':has(:indeterminate)') !== mixed) throw Error('parent');
+                return style.color;
+            }
+            const colors = [check(true)];
+            box.switch = true;
+            colors.push(check(false));
+            box.removeAttribute('switch');
+            colors.push(check(true));
+            return colors.join('|');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "rgb(0, 128, 0)|rgb(255, 0, 0)|rgb(0, 128, 0)");
+}
+
+#[test]
 fn checkbox_click_activation_tracks_trust_and_indeterminate_state() {
     let mut vm = new_storage_html_test_vm("https://forms-checkbox-click-activation.test/");
 
