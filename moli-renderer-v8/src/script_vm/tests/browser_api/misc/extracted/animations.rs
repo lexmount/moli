@@ -247,7 +247,7 @@ async fn animation_internal_callback_state_ignores_public_spoofing() {
                 .await
                 .unwrap()
             {
-                assert!(vm.wait_for_task_executor_work_arrival().await);
+                assert!(vm.wait_for_rendering_or_task().await);
             }
         }
     })

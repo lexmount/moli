@@ -296,6 +296,35 @@ fn clipboard_event_constructor_applies_event_init_and_clipboard_data() {
     assert_eq!(result, "true|true|true|false|paste|true|true|true|true");
 }
 #[tokio::test]
+async fn page_timer_driver_delivers_nested_frames_without_a_script_timer() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://frame-deadline.test/",
+        "<!doctype html><body></body>",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        globalThis.framesSeen = [];
+        requestAnimationFrame(first => {
+            framesSeen.push("first");
+            queueMicrotask(() => framesSeen.push("checkpoint"));
+            requestAnimationFrame(second => framesSeen.push(second > first ? "next" : "same"));
+        });
+        "#,
+    )
+    .unwrap();
+
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval("framesSeen.join(',')").unwrap(),
+        "first,checkpoint,next"
+    );
+}
+
+#[tokio::test]
 async fn element_animate_autoplays_and_settles_finished_promise() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_parsed_page_task_executor_test_vm(
@@ -327,7 +356,7 @@ async fn element_animate_autoplays_and_settles_finished_promise() {
                 .await
                 .unwrap()
             {
-                assert!(vm.wait_for_task_executor_work_arrival().await);
+                assert!(vm.wait_for_rendering_or_task().await);
             }
         }
     })
