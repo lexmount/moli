@@ -163,7 +163,7 @@ pub(super) fn render_quantum_size_getter<'s>(
     rv.set_uint32(render_quantum(scope, args.this()) as u32);
 }
 
-fn render_quantum<'s>(
+pub fn render_quantum<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> usize {

@@ -2,7 +2,9 @@
 
 use super::*;
 
-pub use dsp::format::{MAX_CHANNEL_COUNT, ScriptProcessorError, script_processor};
+pub use dsp::format::{
+    MAX_CHANNEL_COUNT, ScriptProcessorError, script_processor, script_processor_size,
+};
 
 pub fn validate(
     scope: &mut v8::PinScope<'_, '_>,

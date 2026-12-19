@@ -33,6 +33,21 @@ pub fn script_processor(
     output_channels: u32,
     quantum: u32,
 ) -> Result<ScriptProcessor, ScriptProcessorError> {
+    let size = script_processor_size(buffer_size, input_channels, output_channels, quantum)?;
+    Ok(ScriptProcessor::new(
+        size as usize,
+        input_channels as usize,
+        output_channels as usize,
+    ))
+}
+
+/// Validate constructor arguments without creating audio graph state.
+pub fn script_processor_size(
+    buffer_size: u32,
+    input_channels: u32,
+    output_channels: u32,
+    quantum: u32,
+) -> Result<u32, ScriptProcessorError> {
     const DEFAULT_BUFFER_SIZE: u32 = 2048;
     const MAX_BUFFER_SIZE: u32 = 16384;
     if (buffer_size != 0
@@ -55,11 +70,7 @@ pub fn script_processor(
     {
         return Err(ScriptProcessorError::NotSupported);
     }
-    Ok(ScriptProcessor::new(
-        size as usize,
-        input_channels as usize,
-        output_channels as usize,
-    ))
+    Ok(size)
 }
 
 #[cfg(test)]
