@@ -273,6 +273,33 @@ fn selection_collapse_focuses_contenteditable_editing_host() {
     );
 }
 #[test]
+fn deletion_prunes_exhausted_plain_wrappers_between_text_runs() {
+    let mut vm = new_storage_html_test_vm("https://prune-exhausted-inline.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const h=document.body.appendChild(document.createElement('div'));
+            h.contentEditable='true'; h.focus();
+            const s=getSelection();
+            for (const command of ['delete','forwardDelete']){
+                h.innerHTML='A<abbr><span>xy</span></abbr>B';
+                const x=h.querySelector('span').firstChild;
+                const log=[]; h.oninput=e=>log.push(e.inputType);
+                s.setBaseAndExtent(x,2,x,0);
+                if(!document.execCommand(command)||h.innerHTML!=='AB'||!s.isCollapsed||
+                    s.anchorNode!==h.firstChild||s.anchorOffset!==1)return h.innerHTML;
+                if(log.join()!==(command==='delete'?'deleteContentBackward':'deleteContentForward'))return log.join();
+                h.innerHTML='A<span>xy</span>B';
+                const y=h.querySelector('span').firstChild;
+                s.setBaseAndExtent(y,0,y,1);
+                if(!document.execCommand(command)||h.innerHTML!=='A<span>y</span>B')return h.innerHTML;
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_modify_extend_word_updates_focus_and_associated_range() {
     let mut vm = new_storage_test_vm("https://selection-modify-extend-word.test/");
 

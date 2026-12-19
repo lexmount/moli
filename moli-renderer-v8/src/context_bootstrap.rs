@@ -46,6 +46,7 @@ mod file_api;
 mod form_data_runtime;
 mod history_mutation;
 mod history_runtime;
+pub(crate) mod inline_deletion;
 use moli_webapi::picture_in_picture;
 #[cfg(test)]
 mod picture_in_picture_tests;
