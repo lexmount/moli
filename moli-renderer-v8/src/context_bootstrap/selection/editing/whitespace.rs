@@ -41,6 +41,52 @@ pub(super) enum Preparation {
     Normalize,
 }
 
+// Preview the same removals as prepare_boundaries without touching the
+// DOM or the live selection. A canceled beforeinput must leave both intact.
+pub(super) fn range_including_trimmed_spaces(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    [mut start, mut end]: [Boundary; 2],
+    from_caret: bool,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> [Boundary; 2] {
+    let dom = runtime.dom_host();
+    // A single deletion unit outside text (e.g. a break) has its own
+    // element boundaries. A join with preformatted text likewise keeps
+    // the boundary before its preserved leading spaces.
+    if from_caret
+        && (!is_text(runtime, start.container)
+            || !is_text(runtime, end.container)
+            || (start.container != end.container
+                && dom.parent_node(end.container).is_some_and(|parent| {
+                    !collapses_white_space(white_space(runtime, parent), SPACE)
+                })))
+    {
+        return [start, end];
+    }
+    for point in [start, end] {
+        for edit in edits_at(runtime, host, point, Preparation::Trim, is_editable) {
+            let removed = |offset: usize| Boundary {
+                container: edit.original.node,
+                offset: (edit.original.start + offset) as u32,
+            };
+            if let Some(first) = edit.replacement.iter().position(Option::is_none) {
+                let from = removed(first);
+                if super::boundary_order(dom, from, start).is_some_and(|order| order.is_lt()) {
+                    start = from;
+                }
+            }
+            if let Some(last) = edit.replacement.iter().rposition(Option::is_none) {
+                let to = removed(last + 1);
+                if super::boundary_order(dom, end, to).is_some_and(|order| order.is_lt()) {
+                    end = to;
+                }
+            }
+        }
+    }
+    [start, end]
+}
+
 pub(super) fn prepare_boundaries(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,

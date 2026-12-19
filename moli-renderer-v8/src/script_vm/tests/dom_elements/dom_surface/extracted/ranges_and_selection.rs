@@ -3487,6 +3487,85 @@ fn keyboard_editing_ignores_hosts_without_a_live_selection() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn beforeinput_ranges_include_trimmed_spaces_at_edit_boundaries() {
+    let mut vm = new_parsed_test_vm(
+        "https://target-range-whitespace.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const sel = getSelection();
+        let reported;
+        editor.addEventListener("beforeinput", event => {
+          const [range] = event.getTargetRanges();
+          reported = [range.startContainer === editor.firstChild.firstChild, range.startOffset,
+                      range.endContainer === editor.lastChild.firstChild, range.endOffset].join("/");
+          event.preventDefault();
+        });
+        function prepare(html, start, end) {
+          editor.innerHTML = html;
+          reported = "";
+          if (start < 0) {
+            sel.collapse(editor.lastChild.firstChild, end);
+          } else {
+            sel.setBaseAndExtent(editor.lastChild.firstChild, end, editor.firstChild.firstChild, start);
+          }
+        }
+        function snapshot() {
+          return [editor.innerHTML, sel.anchorOffset, sel.focusOffset, sel.isCollapsed].join("|");
+        }
+    "#).unwrap();
+    for (key, html, start, end, expected) in [
+        ("Backspace", "<p> abc</p>", 2, 2, "true/0/true/2"),
+        ("Delete", "<p>abc </p>", 2, 2, "true/2/true/4"),
+        ("Delete", "<pre>abc </pre>", 2, 2, "true/2/true/3"),
+        ("Delete", "<p>abc d</p>", 2, 2, "true/2/true/3"),
+        ("Delete", "<p>abc&nbsp;</p>", 2, 2, "true/2/true/3"),
+        ("Delete", "<p>abc <br>def</p>", 4, 4, "false/1/false/2"),
+        (
+            "Backspace",
+            "<p>abc   </p><pre>   def</pre>",
+            -1,
+            0,
+            "true/6/true/0",
+        ),
+        (
+            "Backspace",
+            "<p>abc   </p><p>   def</p>",
+            -1,
+            0,
+            "true/3/true/3",
+        ),
+        (
+            "Backspace",
+            "<p>abc   </p><p>   def</p>",
+            6,
+            0,
+            "true/3/true/3",
+        ),
+        (
+            "Delete",
+            "<pre>abc   </pre><p>   def</p>",
+            6,
+            0,
+            "true/6/true/3",
+        ),
+        ("x", "<p>😀   </p><p>  def</p>", 5, 0, "true/2/true/2"),
+    ] {
+        vm.eval(&format!("prepare('{html}', {start}, {end})"))
+            .unwrap();
+        let before = vm.eval("snapshot()").unwrap();
+        let (code, text) = if key == "x" { ("KeyX", "x") } else { (key, "") };
+        vm.dispatch_key_event("keydown", key, code, text, 0, false, !text.is_empty())
+            .unwrap();
+        assert_eq!(vm.eval("reported").unwrap(), expected, "{key} at {html}");
+        assert_eq!(vm.eval("snapshot()").unwrap(), before, "{key} at {html}");
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn beforeinput_ranges_describe_the_edit_before_listeners_change_selection() {
     let mut vm = new_parsed_test_vm(
         "https://beforeinput-ranges.test/",
