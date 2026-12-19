@@ -187,6 +187,14 @@ fn get_image_data<'s>(
     let Some(parsed) = webidl::parse_args::<GetArgs>(scope, &args) else {
         return;
     };
+    if super::super::layers::active(scope, context) {
+        webidl::throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            super::super::layers::OPEN_LAYER_ERROR,
+        );
+        return;
+    }
     let rect = ImageDataRect::new(parsed.x, parsed.y, parsed.width, parsed.height);
     let (width, height) = (rect.width(), rect.height());
     if width == 0 || height == 0 {
@@ -263,6 +271,14 @@ fn put_image_data<'s>(
         throw_type_error(scope, "No matching putImageData overload.");
         return;
     };
+    if super::super::layers::active(scope, context) {
+        webidl::throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            super::super::layers::OPEN_LAYER_ERROR,
+        );
+        return;
+    }
     let source = web_api_object_target(scope, source).expect("validated ImageData");
     // Numeric conversion may detach the data. This check precedes even an empty dirty rectangle.
     if image_data_buffer_is_detached(scope, source).unwrap_or(false) {

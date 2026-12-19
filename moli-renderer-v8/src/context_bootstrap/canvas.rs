@@ -79,6 +79,7 @@ mod filters;
 mod helpers;
 mod image_bitmap;
 mod image_paint;
+mod layers;
 mod offscreen;
 mod path;
 mod path2d;

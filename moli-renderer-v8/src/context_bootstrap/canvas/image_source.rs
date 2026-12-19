@@ -158,6 +158,9 @@ pub(super) fn image_source_snapshot<'s>(
             );
             return None;
         }
+        if !super::layers::require_closed(scope, source) {
+            return None;
+        }
         canvas_image_snapshot(scope, source).map(SourceSnapshot::pixels)
     } else {
         None

@@ -87,10 +87,18 @@ pub(super) fn draw_with_clip<'s, F>(
     F: FnOnce(&mut super::pixels::CanvasImage, Option<&[u8]>) -> Result<(), moli_paint::PaintError>,
 {
     let clipping = region(scope, context);
-    let result = super::backing_store::try_with_canvas_image_mut(scope, canvas, |image| {
+    let paint = |image: &mut super::pixels::CanvasImage| {
         let mask = clipping.mask(image.pixels.width(), image.pixels.height())?;
         draw(image, mask.as_ref().map(|mask| mask.rgba.as_slice()))
+    };
+    let layer = super::state::with_layers(scope, context, |layers| {
+        layers.last().map(|layer| layer.image.clone())
     });
+    let result = if let Some(layer) = layer {
+        paint(&mut layer.borrow_mut())
+    } else {
+        super::backing_store::try_with_canvas_image_mut(scope, canvas, paint).map(|_| ())
+    };
     if let Err(error) = result {
         throw_paint_error(scope, &error);
     }

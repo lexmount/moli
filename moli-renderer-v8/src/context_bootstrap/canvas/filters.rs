@@ -13,18 +13,21 @@ use moli_webapi_declare::WebApiValue;
 use std::rc::Rc;
 use style::values::computed::Filter;
 
+pub(super) mod layer;
+
 pub(super) struct CanvasFilter {
     spelling: webidl::DomString16,
     effects: Vec<Effect>,
 }
 
+#[derive(Clone)]
 enum Effect {
     Color([f32; 20]),
     Opacity(f32),
-    Blur(f64),
+    Blur([f64; 2]),
     DropShadow {
         offset: [f64; 2],
-        sigma: f64,
+        sigma: [f64; 2],
         color: [f32; 4],
     },
 }
@@ -94,7 +97,7 @@ impl CanvasFilter {
                 }
                 Filter::Blur(radius) => {
                     effects.push(Effect::Blur(
-                        f64::from(radius.px()).clamp(0.0, MAX_SHADOW_SIGMA),
+                        [f64::from(radius.px()).clamp(0.0, MAX_SHADOW_SIGMA); 2],
                     ));
                     continue;
                 }
@@ -111,7 +114,7 @@ impl CanvasFilter {
                             f64::from(shadow.horizontal.px()),
                             f64::from(shadow.vertical.px()),
                         ],
-                        sigma: f64::from(shadow.blur.px()).clamp(0.0, MAX_SHADOW_SIGMA),
+                        sigma: [f64::from(shadow.blur.px()).clamp(0.0, MAX_SHADOW_SIGMA); 2],
                         color: [r, g, b, color.alpha],
                     });
                     continue;
@@ -127,6 +130,18 @@ impl CanvasFilter {
             ));
         }
         Ok(Some(Rc::new(Self { spelling, effects })))
+    }
+
+    // A layer's own filter runs before the parent context's filter.
+    // The combined effect list is transient and never changes either state.
+    pub(super) fn followed_by(self: Rc<Self>, outer: Option<Rc<Self>>) -> Rc<Self> {
+        let Some(outer) = outer else {
+            return self;
+        };
+        Rc::new(Self {
+            spelling: webidl::DomString16(Vec::new()),
+            effects: self.effects.iter().chain(&outer.effects).cloned().collect(),
+        })
     }
 
     pub(super) fn active(&self) -> bool {
@@ -147,7 +162,7 @@ impl CanvasFilter {
                 Effect::DropShadow { sigma, offset, .. } => (*sigma, *offset),
                 _ => continue,
             };
-            for (p, delta) in pad.iter_mut().zip(offset) {
+            for ((p, delta), sigma) in pad.iter_mut().zip(offset).zip(sigma) {
                 *p = p
                     .saturating_add((sigma * 4.0).ceil() as u32)
                     .saturating_add(delta.abs().ceil() as u32);
@@ -248,7 +263,7 @@ impl FilteredPixels {
                 }
             }
             Effect::Blur(sigma) => {
-                if sigma > 0.0 {
+                if sigma != [0.0; 2] {
                     for channel in 0..4 {
                         let values = self.blurred_channel(channel, sigma);
                         for (pixel, value) in self.pixels.iter_mut().zip(values) {
@@ -287,24 +302,24 @@ impl FilteredPixels {
         }
     }
 
-    fn blurred_channel(&self, channel: usize, sigma: f64) -> Vec<f32> {
+    fn blurred_channel(&self, channel: usize, sigma: [f64; 2]) -> Vec<f32> {
         let mut plane: Vec<_> = self.pixels.iter().map(|p| p[channel]).collect();
-        if sigma == 0.0 {
+        if sigma == [0.0; 2] {
             return plane;
         }
-        let radius = (sigma * 4.0).ceil() as u32;
+        let radius = sigma.map(|s| (s * 4.0).ceil() as u32);
         // The entire chain's halo was rasterized up front. Only the interior
         // of each convolution can reach the requested output rectangle.
         let region = ShadowRegion::inset(self.width, self.height, radius);
         let values = region.blur(plane, sigma);
         let width = self.width as usize;
-        let radius = radius as usize;
+        let [x, y] = radius.map(|r| r as usize);
         plane = vec![0.0; self.pixels.len()];
         for (src, dst) in values
-            .chunks_exact(width - 2 * radius)
-            .zip(plane.chunks_exact_mut(width).skip(radius))
+            .chunks_exact(width - 2 * x)
+            .zip(plane.chunks_exact_mut(width).skip(y))
         {
-            dst[radius..width - radius].copy_from_slice(src);
+            dst[x..width - x].copy_from_slice(src);
         }
         plane
     }
