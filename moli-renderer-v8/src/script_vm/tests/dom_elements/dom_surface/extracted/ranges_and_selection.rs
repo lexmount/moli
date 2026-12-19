@@ -4753,6 +4753,65 @@ fn exec_command_delete_joins_lines_before_removing_inline_objects() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_pads_a_line_emptied_by_a_replaced_element() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-replaced-element.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const sel = getSelection();
+        let correctRange;
+        editor.onbeforeinput = event => {
+          const [r] = event.getTargetRanges();
+          const p = editor.firstChild;
+          correctRange = r.startContainer === p && r.startOffset === 0 &&
+                         r.endContainer === p && r.endOffset === 1;
+        };
+        function prepare(html, start, end) {
+          editor.innerHTML = "<p>" + html + "</p>";
+          const p = editor.firstChild;
+          sel.setBaseAndExtent(p, start, p, end);
+          correctRange = false;
+        }
+    "#,
+    )
+    .unwrap();
+    for (key, html, start, end, expected) in [
+        ("Backspace", "<img>", 0, 1, "<br>"),
+        ("Delete", "<img>", 1, 0, "<br>"),
+        ("Backspace", "<img>", 1, 1, "<br>"),
+        ("Delete", "<img>", 0, 0, "<br>"),
+        ("Backspace", "<input>", 0, 1, "<br>"),
+        ("Delete", "<img><br>", 0, 1, "<br>"),
+        ("Backspace", "<img>after", 0, 1, "after"),
+        ("Delete", "<img hidden>", 0, 1, ""),
+    ] {
+        vm.eval(&format!("prepare('{html}', {start}, {end})"))
+            .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("correctRange && sel.isCollapsed && editor.innerHTML")
+                .unwrap(),
+            format!("<p>{expected}</p>"),
+            "{key} at {html} ({start}, {end})"
+        );
+        if expected == "<br>" {
+            assert_eq!(
+                vm.eval("sel.anchorNode === editor.firstChild && sel.anchorOffset === 0")
+                    .unwrap(),
+                "true",
+                "{key} at {html}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_excludes_the_adjacent_image_from_the_paragraph_break() {
     for (key, expected) in [
         ("Delete", "<p>foo<img></p><p>bar</p>"),

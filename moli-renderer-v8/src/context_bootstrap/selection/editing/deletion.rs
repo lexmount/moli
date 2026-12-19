@@ -327,6 +327,7 @@ pub(crate) fn delete_editable_selection(
                     && adjacent_child(dom, from, true).is_some_and(|child| {
                         is_text(runtime, child)
                             || dom.node(child).is_some_and(is_inline_formatting)
+                            || is_visible_replaced_element(runtime, child)
                             || (dom.is_html_element_named(child, "table")
                                 && dom.child_handles(from.container).eq([child]))
                     }))));
@@ -2505,6 +2506,21 @@ fn terminal_line_break_parent(
         && preserves_newlines(runtime, parent)
         && terminal_break(runtime, host, text))
     .then_some(parent)
+}
+
+fn is_visible_replaced_element(runtime: &PageScriptHost, node: DomHandle) -> bool {
+    let Some(element) = runtime.dom_host().element(node) else {
+        return false;
+    };
+    is_replaced_element(element)
+        && !(element.is_html_input() && element.input_type() == InputType::Hidden)
+        && ComputedStyleRead::new(runtime, node)
+            .rendered_style_facts()
+            .is_some_and(|style| {
+                style.visibility_visible
+                    && !style.hides_contents
+                    && style.display != ComputedDisplayKind::None
+            })
 }
 
 fn pad_empty_line(
