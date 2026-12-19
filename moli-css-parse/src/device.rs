@@ -21,7 +21,11 @@ use style::{
 use style_traits::{CSSPixel, DevicePixel};
 
 thread_local! {
-    static INITIAL_CSS_DEVICE: Device = create_style_device(
+    static INITIAL_CSS_DEVICE: Device = standalone_device();
+}
+
+pub(crate) fn standalone_device() -> Device {
+    create_style_device(
         MediaType::screen(),
         QuirksMode::NoQuirks,
         Size2D::zero(),
@@ -29,7 +33,7 @@ thread_local! {
         Scale::new(1.0),
         PrefersColorScheme::Light,
         None,
-    );
+    )
 }
 
 /// Compute against CSS initial values when there is no context element.
