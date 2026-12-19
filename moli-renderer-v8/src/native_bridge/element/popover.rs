@@ -93,7 +93,7 @@ pub(crate) fn dispatch_popover_show_events(
     target: DomHandle,
     source_handle: DomHandle,
 ) {
-    let _ = set_popover_open_state(scope, runtime_ptr, target, true, Some(source_handle));
+    let _ = set_popover_open_state(scope, runtime_ptr, target, true, Some(source_handle), false);
 }
 
 fn set_popover_open_state(
@@ -102,6 +102,7 @@ fn set_popover_open_state(
     handle: DomHandle,
     open: bool,
     source: Option<DomHandle>,
+    report_error: bool,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     let was_open = popover_is_open(runtime, handle);
@@ -137,7 +138,21 @@ fn set_popover_open_state(
         return false;
     }
     if open && !is_manual_popover(unsafe { &*runtime_ptr }, handle) {
+        // The opening listener may legitimately choose a different mode. Once
+        // dismissal starts, however, changing that mode invalidates its result.
+        let mode = effective_popover_state(unsafe { &*runtime_ptr }, handle);
         close_open_auto_popovers(scope, runtime_ptr, handle, source);
+        if effective_popover_state(unsafe { &*runtime_ptr }, handle) != mode {
+            if report_error {
+                throw_dom_exception(
+                    scope,
+                    "InvalidStateError",
+                    11,
+                    "Popover mode changed during dismissal.",
+                );
+            }
+            return false;
+        }
     }
     if open && !ensure_popover_connected(scope, unsafe { &*runtime_ptr }, handle) {
         return false;
@@ -298,7 +313,7 @@ pub(super) fn close_open_auto_popovers(
         {
             continue;
         }
-        let _ = set_popover_open_state(scope, runtime_ptr, candidate, false, None);
+        let _ = set_popover_open_state(scope, runtime_ptr, candidate, false, None, false);
     }
 }
 
@@ -428,7 +443,7 @@ pub(in crate::native_bridge) fn node_show_popover_callback<'s>(
         rv.set_undefined();
         return;
     }
-    let _ = set_popover_open_state(scope, runtime_ptr, handle, true, source);
+    let _ = set_popover_open_state(scope, runtime_ptr, handle, true, source, true);
     rv.set_undefined();
 }
 
@@ -454,7 +469,7 @@ pub(in crate::native_bridge) fn node_hide_popover_callback<'s>(
         rv.set_undefined();
         return;
     }
-    let _ = set_popover_open_state(scope, runtime_ptr, handle, false, None);
+    let _ = set_popover_open_state(scope, runtime_ptr, handle, false, None, true);
     rv.set_undefined();
 }
 
@@ -480,7 +495,7 @@ pub(in crate::native_bridge) fn node_toggle_popover_callback<'s>(
         return;
     }
     let next = force.unwrap_or_else(|| !popover_is_open(unsafe { &*runtime_ptr }, handle));
-    let opened = set_popover_open_state(scope, runtime_ptr, handle, next, source);
+    let opened = set_popover_open_state(scope, runtime_ptr, handle, next, source, true);
     rv.set_bool(opened);
 }
 
@@ -531,7 +546,7 @@ pub(in crate::native_bridge::element) fn apply_popover_invoker_action(
         "hide" => false,
         _ => !popover_is_open(unsafe { &*runtime_ptr }, target),
     };
-    let _ = set_popover_open_state(scope, runtime_ptr, target, open, Some(invoker));
+    let _ = set_popover_open_state(scope, runtime_ptr, target, open, Some(invoker), false);
 }
 
 fn popover_invoker_target_for_id(
