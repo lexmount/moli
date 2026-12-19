@@ -43,6 +43,11 @@ pub const OFFSCREEN_CANVAS_HEIGHT_SLOT: &str = "__moliOffscreenCanvasHeight";
 pub const OFFSCREEN_CANVAS_INHERITED_RTL_SLOT: &str = "__moliOffscreenCanvasInheritedRtl";
 pub const OFFSCREEN_CANVAS_DETACHED_SLOT: &str = "__moliOffscreenCanvasDetached";
 pub const CANVAS_CONTEXT_FILL_STYLE_SLOT: &str = "__moliCanvasContextFillStyle";
+pub const CANVAS_CONTEXT_FONT_STYLE_WEIGHT_SLOT: &str = "__moliCanvasContextFontStyleWeight";
+pub const CANVAS_CONTEXT_FONT_KERNING_SLOT: &str = "__moliCanvasContextFontKerning";
+pub const CANVAS_CONTEXT_FONT_STRETCH_SLOT: &str = "__moliCanvasContextFontStretch";
+pub const CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT: &str = "__moliCanvasContextFontVariantCaps";
+pub const CANVAS_CONTEXT_TEXT_RENDERING_SLOT: &str = "__moliCanvasContextTextRendering";
 pub const CANVAS_CONTEXT_FONT_SLOT: &str = "__moliCanvasContextFont";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT: &str =
     "__moliCanvasContextImageSmoothingEnabled";
@@ -144,7 +149,12 @@ macro_rules! canvas_drawing_slots {
 
 canvas_drawing_slots! {
     fill_style: CanvasStyleColor => CANVAS_CONTEXT_FILL_STYLE_SLOT = CanvasStyleColor::black();
-    font: &'static str => CANVAS_CONTEXT_FONT_SLOT = DEFAULT_FONT;
+    font_size_family: &'static str => CANVAS_CONTEXT_FONT_SLOT = DEFAULT_FONT;
+    font_style_weight: &'static str => CANVAS_CONTEXT_FONT_STYLE_WEIGHT_SLOT = "";
+    font_kerning: &'static str => CANVAS_CONTEXT_FONT_KERNING_SLOT = "auto";
+    font_stretch: &'static str => CANVAS_CONTEXT_FONT_STRETCH_SLOT = "normal";
+    font_variant_caps: &'static str => CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT = "normal";
+    text_rendering: &'static str => CANVAS_CONTEXT_TEXT_RENDERING_SLOT = "auto";
     image_smoothing_enabled: bool => CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT = true;
     image_smoothing_quality: &'static str => CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT = "low";
     global_alpha: f64 => CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT = DEFAULT_GLOBAL_ALPHA;

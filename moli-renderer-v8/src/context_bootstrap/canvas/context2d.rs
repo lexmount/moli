@@ -1,4 +1,7 @@
-use moli_webapi::canvas_context_values::ImageSmoothingQuality;
+use moli_webapi::canvas_context_values::{
+    CANVAS_CONTEXT_FONT_STRETCH_SLOT, CANVAS_CONTEXT_FONT_STYLE_WEIGHT_SLOT,
+    CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT, ImageSmoothingQuality,
+};
 
 use super::backing_store::canvas_owner_from_context;
 
@@ -265,8 +268,20 @@ pub(crate) fn canvas_context_font_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT)
-        .unwrap_or_else(|| "10px sans-serif".to_owned());
+    let context = args.this();
+    let mut value = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_STYLE_WEIGHT_SLOT)
+        .unwrap_or_default();
+    if !value.is_empty() {
+        value.push(' ');
+    }
+    // Only small-caps has a non-default representation in the font shorthand.
+    if context_string_slot(scope, context, CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT).as_deref()
+        == Some("small-caps")
+    {
+        value.push_str("small-caps ");
+    }
+    let size_family = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT);
+    value.push_str(size_family.as_deref().unwrap_or(DEFAULT_FONT));
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
@@ -289,7 +304,25 @@ pub(crate) fn canvas_context_font_setter_callback<'s>(
     if let Some(value) = moli_css_parse::parse_css_font_for_canvas(&font, || {
         super::helpers::canvas_font_source(scope, context)
     }) {
-        set_context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT, &value);
+        set_context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT, &value.size_family);
+        set_context_string_slot(
+            scope,
+            context,
+            CANVAS_CONTEXT_FONT_STYLE_WEIGHT_SLOT,
+            &value.style_weight,
+        );
+        set_context_string_slot(
+            scope,
+            context,
+            CANVAS_CONTEXT_FONT_STRETCH_SLOT,
+            &value.stretch,
+        );
+        set_context_string_slot(
+            scope,
+            context,
+            CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT,
+            &value.variant_caps,
+        );
     }
     rv.set_undefined();
 }

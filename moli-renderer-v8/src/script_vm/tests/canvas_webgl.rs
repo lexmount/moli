@@ -2381,6 +2381,69 @@ if (ctx.font !== '10px serif') throw Error('detached ' + ctx.font);
 }
 
 #[test]
+fn canvas_text_style_enums_track_font_and_drawing_state() {
+    let mut vm = new_storage_html_test_vm("https://canvas-text-styles.test/");
+    vm.eval(
+        r#"
+const settings = [
+  ['fontKerning', 'auto', 'none'],
+  ['fontStretch', 'normal', 'ultra-expanded'],
+  ['fontVariantCaps', 'normal', 'all-petite-caps'],
+  ['textRendering', 'auto', 'optimizeLegibility'],
+];
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 24)]) {
+  const ctx = canvas.getContext('2d');
+  function check(index) {
+    for (const setting of settings) {
+      const key = setting[0];
+      if (ctx[key] !== setting[index]) throw Error(key + ' = ' + ctx[key]);
+    }
+  }
+  check(1);
+  ctx.save();
+  for (const [key, , token] of settings) {
+    const { get, set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx), key);
+    let conversions = 0;
+    const value = { toString() { ++conversions; return token; } };
+    try { set.call({}, value); throw Error('bad receiver ' + key); }
+    catch (e) { if (!(e instanceof TypeError) || conversions) throw e; }
+    set.call(ctx, value);
+    if (conversions !== 1 || get.call(ctx) !== token) throw Error(key);
+    for (const invalid of [token.toUpperCase(), ' ' + token, null, undefined]) ctx[key] = invalid;
+    try { ctx[key] = { toString() { throw new RangeError(); } }; throw Error(key); }
+    catch (e) { if (!(e instanceof RangeError)) throw e; }
+  }
+  ctx.font = 'invalid';
+  check(2);
+  ctx.save();
+  ctx.font = 'small-caps italic bold semi-condensed 18px serif';
+  if (ctx.fontStretch !== 'semi-condensed' || ctx.fontVariantCaps !== 'small-caps' ||
+      ctx.font !== 'italic bold small-caps 18px serif') throw Error(ctx.font);
+  ctx.fontVariantCaps = 'petite-caps';
+  if (ctx.font !== 'italic bold 18px serif') throw Error(ctx.font);
+  ctx.fontVariantCaps = 'small-caps';
+  if (ctx.font !== 'italic bold small-caps 18px serif') throw Error(ctx.font);
+  ctx.font = '20px serif';
+  if (ctx.fontVariantCaps !== 'normal' || ctx.fontStretch !== 'normal' ||
+      ctx.fontKerning !== 'none' || ctx.textRendering !== 'optimizeLegibility')
+    throw Error('assigning a new font');
+  ctx.restore();
+  check(2);
+  if (ctx.font !== '10px sans-serif') throw Error('restored ' + ctx.font);
+  ctx.restore();
+  check(1);
+  ctx.font = 'small-caps condensed 30px serif';
+  ctx.textRendering = 'geometricPrecision';
+  ctx.fontKerning = 'normal';
+  ctx.reset();
+  check(1);
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_text_alignment_uses_the_same_anchor_for_metrics_and_pixels() {
     let mut vm = new_storage_html_test_vm("https://canvas-text-anchor.test/");
     vm.eval(

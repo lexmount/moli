@@ -60,10 +60,19 @@ fn default_canvas_style() -> Arc<ComputedValues> {
     ComputedValues::initial_values_with_font_override(font)
 }
 
+/// Split the computed shorthand around the independently writable caps value.
+/// The drawing context can then serialize it without reparsing a font string.
+pub struct CanvasFont {
+    pub style_weight: String,
+    pub size_family: String,
+    pub stretch: String,
+    pub variant_caps: String,
+}
+
 pub fn parse_css_font_for_canvas(
     value: &str,
     source: impl FnOnce() -> Option<CanvasFontSource>,
-) -> Option<String> {
+) -> Option<CanvasFont> {
     // Servo has no platform system-font resolver. Use the headless UI font
     // and let Stylo resolve the document's medium size.
     let value = if parse_system_font_shorthand(value).is_some() {
@@ -88,7 +97,7 @@ pub fn parse_css_font_for_canvas(
 fn serialize(
     font: &font::Longhands,
     source: impl FnOnce() -> Option<CanvasFontSource>,
-) -> Option<String> {
+) -> Option<CanvasFont> {
     let compute = |context: &Context<'_>| {
         let size = font.font_size.to_computed_value(context).computed_size();
         let weight = font.font_weight.to_computed_value(context);
@@ -111,33 +120,27 @@ fn serialize(
     let FontFamily::Values(families) = &font.font_family else {
         return None;
     };
-    let mut parts = Vec::with_capacity(6);
-    for component in [
-        font.font_style.to_css_string(),
-        font.font_variant_caps.to_css_string(),
-    ] {
-        if component != "normal" {
-            parts.push(component);
-        }
+    let mut parts = Vec::with_capacity(2);
+    let style = font.font_style.to_css_string();
+    if style != "normal" {
+        parts.push(style);
     }
     match weight.value() {
         400.0 => {}
         700.0 => parts.push("bold".into()),
         _ => parts.push(weight.to_css_string()),
     }
-    let width = font.font_width.to_css_string();
-    if width != "normal" {
-        parts.push(width);
-    }
-    parts.push(size);
-    parts.push(
-        families
-            .iter()
-            .map(serialize_family)
-            .collect::<Vec<_>>()
-            .join(", "),
-    );
-    Some(parts.join(" "))
+    let families = families
+        .iter()
+        .map(serialize_family)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(CanvasFont {
+        style_weight: parts.join(" "),
+        size_family: format!("{size} {families}"),
+        stretch: font.font_width.to_css_string(),
+        variant_caps: font.font_variant_caps.to_css_string(),
+    })
 }
 
 fn serialize_family(family: &SingleFontFamily) -> String {
@@ -159,10 +162,12 @@ mod tests {
     #[test]
     fn canvas_font_skips_style_reads_for_absolute_sizes_and_invalid_input() {
         let parse = |value| parse_css_font_for_canvas(value, || panic!("unexpected style read"));
-        assert_eq!(
-            parse(r#"italic 400 0.25in/2 A B, "serif", SERIF"#).as_deref(),
-            Some(r#"italic 24px "A B", "serif", serif"#),
-        );
+        let font =
+            parse(r#"italic small-caps 400 condensed 0.25in/2 A B, "serif", SERIF"#).unwrap();
+        assert_eq!(font.style_weight, "italic");
+        assert_eq!(font.size_family, r#"24px "A B", "serif", serif"#);
+        assert_eq!(font.stretch, "condensed");
+        assert_eq!(font.variant_caps, "small-caps");
         for value in [
             "inherit",
             "12px Arial;",
@@ -176,15 +181,16 @@ mod tests {
 
     #[test]
     fn canvas_font_without_a_style_source_uses_the_initial_canvas_font() {
-        for (value, expected) in [
-            ("bolder 1em serif", "bold 10px serif"),
-            ("150% monospace", "15px monospace"),
-            ("calc(50% + 1px) Arial", "6px Arial"),
+        for (value, style_weight, size_family) in [
+            ("bolder 1em serif", "bold", "10px serif"),
+            ("150% monospace", "", "15px monospace"),
+            ("calc(50% + 1px) Arial", "", "6px Arial"),
         ] {
-            assert_eq!(
-                parse_css_font_for_canvas(value, || None).as_deref(),
-                Some(expected)
-            );
+            let font = parse_css_font_for_canvas(value, || None).unwrap();
+            assert_eq!(font.style_weight, style_weight);
+            assert_eq!(font.size_family, size_family);
+            assert_eq!(font.stretch, "normal");
+            assert_eq!(font.variant_caps, "normal");
         }
     }
 }
