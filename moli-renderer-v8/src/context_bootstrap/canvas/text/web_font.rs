@@ -37,8 +37,29 @@ impl Face {
         ranges.is_empty() || ranges.iter().any(|range| range.contains(ch))
     }
 
-    pub(super) fn covers(&self, map: &Charmap<'_>, ch: char) -> bool {
-        self.includes(ch) && map.map(ch).is_some_and(|id| id.to_u32() != 0)
+    pub(super) fn select(faces: &[Self], maps: &[Option<Charmap<'_>>], ch: char) -> Option<usize> {
+        // HarfRust can derive the advances for these Unicode spaces from
+        // U+0020 and the face metrics. An explicit glyph in a later family
+        // still takes priority over a synthetic space.
+        let can_synthesize = matches!(
+            ch,
+            '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+        );
+        let mut fallback = None;
+        for (index, (face, map)) in faces.iter().zip(maps).enumerate() {
+            let Some(map) = map else { continue };
+            if !face.includes(ch) {
+                continue;
+            }
+            let has_glyph = |c: char| map.map(c).is_some_and(|id| id.to_u32() != 0);
+            if has_glyph(ch) {
+                return Some(index);
+            }
+            if can_synthesize && fallback.is_none() && face.includes(' ') && has_glyph(' ') {
+                fallback = Some(index);
+            }
+        }
+        fallback
     }
 
     pub(super) fn line_metrics(&self, px: f64, script: Tag) -> Option<TextFontMetrics> {
