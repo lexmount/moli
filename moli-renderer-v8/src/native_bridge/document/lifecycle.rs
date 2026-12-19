@@ -819,12 +819,30 @@ fn exec_command_insert_html(
         return false;
     };
     let insertion_text = super::insert_html::text_control_text_from_html(runtime, target, value);
+    if !is_text_control(runtime, target) {
+        return crate::native_bridge::element::replace_contenteditable_selection_after_beforeinput(
+            scope,
+            runtime_ptr,
+            target,
+            &insertion_text,
+            TextEditInputType::None,
+        );
+    }
     replace_text_control_selection_for_insert_html(scope, runtime_ptr, target, &insertion_text)
 }
 
 fn exec_command_insert_html_target(runtime: &PageScriptHost) -> Option<DomHandle> {
     let handle = runtime.active_element_handle()?;
     let element = runtime.dom_host().node(handle)?.as_element()?;
+    if !is_text_control(runtime, handle) {
+        let host = contenteditable_editing_host(runtime, handle)?;
+        let state = runtime
+            .dom_host()
+            .node(host)?
+            .as_element()?
+            .content_editable_state();
+        return (state == crate::dom::native::ContentEditableState::PlaintextOnly).then_some(host);
+    }
     let accepts_plain_text = element.is_html_textarea()
         || (element.is_html_input() && element.input_type().supports_text_length_validation());
     if !accepts_plain_text
