@@ -116,6 +116,10 @@ struct CanvasRenderingContext2dTemplateDeclaration {
     )]
     fill_style: (),
 
+    #[webapi(accessor_property = "fontKerning", getter = super::canvas::font_kerning_getter, setter = super::canvas::font_kerning_setter)]
+    font_kerning: (),
+    #[webapi(accessor_property = "textRendering", getter = super::canvas::text_rendering_getter, setter = super::canvas::text_rendering_setter)]
+    text_rendering: (),
     #[webapi(
         accessor_property = "font",
         getter = canvas_context_font_getter_callback,
