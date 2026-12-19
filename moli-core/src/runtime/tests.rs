@@ -936,6 +936,10 @@ async fn installed_service_worker_reopens_and_activates_waiting_with_saved_scrip
     Ok(())
 }
 
+// A fresh profile can open several on-disk databases before the first write.
+// Bound the whole operation without making disk latency part of the assertion.
+const PROFILE_STORAGE_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[tokio::test(flavor = "multi_thread")]
 async fn browser_profile_restored_service_worker_reads_cache_storage() -> Result<()> {
     let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;
@@ -951,11 +955,11 @@ async fn browser_profile_restored_service_worker_reads_cache_storage() -> Result
             .wait_for_script_truthy(
                 &mut page,
                 "globalThis.__mainResourceSwReady === 'ready:true'",
-                Duration::from_secs(5),
+                PROFILE_STORAGE_TIMEOUT,
             )
             .await?;
         let seeded = tokio::time::timeout(
-            Duration::from_secs(5),
+            PROFILE_STORAGE_TIMEOUT,
             page.evaluate_runtime_expression_with_await_async(
                 r#"(async () => {
                     const registration = await navigator.serviceWorker.ready;
@@ -972,7 +976,8 @@ async fn browser_profile_restored_service_worker_reads_cache_storage() -> Result
                 true,
             ),
         )
-        .await??;
+        .await
+        .context("seeding the service worker cache before profile restart")??;
         assert_eq!(seeded["value"], true);
     }
 
@@ -2497,33 +2502,24 @@ async fn browser_profile_indexeddb_root_is_page_local_when_default_changes() -> 
     let origin = Url::parse(&page_url)?.origin().ascii_serialization();
     let mut page = browser_a.fetch(&page_url).await?;
 
-    page.evaluate_runtime_expression_async(
-        r#"
-(() => {
-  globalThis.__indexedDbRootResult = "pending";
-  const open = indexedDB.open("app", 1);
-  open.onerror = () => {
-globalThis.__indexedDbRootResult = `open-error:${open.error && open.error.name}`;
-  };
-  open.onupgradeneeded = () => {
-open.result.createObjectStore("kv");
-  };
-  open.onsuccess = () => {
-open.result.close();
-globalThis.__indexedDbRootResult = "ok";
-  };
-  return "scheduled";
-})()
-"#,
+    let opened = tokio::time::timeout(
+        PROFILE_STORAGE_TIMEOUT,
+        page.evaluate_runtime_expression_with_await_async(
+            r#"new Promise((resolve, reject) => {
+                const open = indexedDB.open("app", 1);
+                open.onerror = () => reject(open.error);
+                open.onupgradeneeded = () => open.result.createObjectStore("kv");
+                open.onsuccess = () => {
+                    open.result.close();
+                    resolve(true);
+                };
+            })"#,
+            true,
+        ),
     )
-    .await?;
-    browser_a
-        .wait_for_script_truthy(
-            &mut page,
-            "globalThis.__indexedDbRootResult === 'ok'",
-            Duration::from_secs(2),
-        )
-        .await?;
+    .await
+    .context("opening IndexedDB in browser A after browser B became the default")??;
+    assert_eq!(opened["value"], true);
 
     drop(page);
     drop(browser_a);
@@ -4730,6 +4726,10 @@ async fn async_page_command_snapshot_rejects_chained_location_navigation_loop() 
     Ok(())
 }
 
+// Allow all 32 loopback document loads to reach the navigation limit. A wait
+// timeout is a different error and does not exercise entry restoration there.
+const LOCATION_LOOP_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[tokio::test(flavor = "multi_thread")]
 async fn live_page_networkidle_rejects_chained_location_navigation_loop_and_restores_entry()
 -> Result<()> {
@@ -4746,7 +4746,7 @@ async fn live_page_networkidle_rejects_chained_location_navigation_loop_and_rest
         )
         .await?;
     let error = match browser
-        .wait_for_page_network_idle(&mut page, Duration::from_secs(5))
+        .wait_for_page_network_idle(&mut page, LOCATION_LOOP_TIMEOUT)
         .await
     {
         Ok(_) => panic!("location navigation loop should fail during live networkidle wait"),
@@ -4823,7 +4823,7 @@ async fn live_page_domstable_rejects_chained_location_navigation_loop_and_restor
         )
         .await?;
     let error = match browser
-        .wait_for_page_dom_stable(&mut page, Duration::from_secs(5))
+        .wait_for_page_dom_stable(&mut page, LOCATION_LOOP_TIMEOUT)
         .await
     {
         Ok(_) => panic!("location navigation loop should fail during live domstable wait"),
