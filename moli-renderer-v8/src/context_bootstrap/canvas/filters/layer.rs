@@ -72,6 +72,7 @@ impl<'s> WebIdlConverter<'s> for FilterObject {
         let object = webidl::convert::<v8::Local<v8::Object>>(scope, value, context)?;
         let name = webidl::optional_member::<webidl::DomString>(scope, object, "name", context)?;
         let effect = match name.as_ref().map(|name| name.0.as_str()) {
+            Some("turbulence") => Some(turbulence(scope, object, context)?),
             Some("dropShadow") => Some(drop_shadow(scope, object, context)?),
             Some("convolveMatrix") => {
                 super::convolution::Convolution::parse(scope, object, context)?
@@ -80,9 +81,9 @@ impl<'s> WebIdlConverter<'s> for FilterObject {
             Some("colorMatrix") => Some(color_matrix(scope, object, context)?),
             Some("gaussianBlur") => {
                 let deviation =
-                    webidl::optional_member::<Deviation>(scope, object, "stdDeviation", context)?
+                    webidl::optional_member::<NumberPair>(scope, object, "stdDeviation", context)?
                         .ok_or_else(|| WebIdlError::missing_required(context))?;
-                Some(Effect::Blur(deviation.0))
+                Some(Effect::Blur(deviation.blur_sigma()))
             }
             _ => None,
         };
@@ -90,9 +91,15 @@ impl<'s> WebIdlConverter<'s> for FilterObject {
     }
 }
 
-struct Deviation([f64; 2]);
+struct NumberPair([f64; 2]);
 
-impl<'s> WebIdlConverter<'s> for Deviation {
+impl NumberPair {
+    fn blur_sigma(self) -> [f64; 2] {
+        self.0.map(|v| v.clamp(0.0, super::MAX_SHADOW_SIGMA))
+    }
+}
+
+impl<'s> WebIdlConverter<'s> for NumberPair {
     type Options = ();
 
     fn convert(
@@ -101,7 +108,7 @@ impl<'s> WebIdlConverter<'s> for Deviation {
         context: Context,
         _: &(),
     ) -> Result<Self, WebIdlError> {
-        let sigma = if let Some(sequence) =
+        let pair = if let Some(sequence) =
             webidl::convert_optional_sequence::<webidl::Double>(scope, value, context, &())?
         {
             match sequence.0.as_slice() {
@@ -111,14 +118,14 @@ impl<'s> WebIdlConverter<'s> for Deviation {
                 _ => {
                     return Err(WebIdlError::cannot_convert(
                         context,
-                        "one or two blur deviations",
+                        "one or two finite numbers",
                     ));
                 }
             }
         } else {
             [webidl::convert::<webidl::Double>(scope, value, context)?.0; 2]
         };
-        Ok(Self(sigma.map(|v| v.clamp(0.0, super::MAX_SHADOW_SIGMA))))
+        Ok(Self(pair))
     }
 }
 
@@ -193,8 +200,8 @@ fn drop_shadow<'s>(
             *delta = f64::from(value.0);
         }
     }
-    let sigma = present_member::<Deviation>(scope, object, "stdDeviation", context)?
-        .map_or([2.0; 2], |deviation| deviation.0);
+    let sigma = present_member::<NumberPair>(scope, object, "stdDeviation", context)?
+        .map_or([2.0; 2], NumberPair::blur_sigma);
     let mut color = match present_member::<webidl::DomString>(scope, object, "floodColor", context)?
     {
         None => style::color::AbsoluteColor::BLACK,
@@ -213,4 +220,51 @@ fn drop_shadow<'s>(
         sigma,
         color,
     })
+}
+
+fn turbulence<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    context: Context,
+) -> Result<Effect, WebIdlError> {
+    let frequency = present_member::<NumberPair>(scope, object, "baseFrequency", context)?
+        .map_or([0.0; 2], |pair| pair.0);
+    if frequency
+        .iter()
+        .any(|&v| v < 0.0 || v > f64::from(f32::MAX))
+    {
+        return Err(WebIdlError::cannot_convert(
+            context,
+            "nonnegative base frequency",
+        ));
+    }
+    let seed =
+        present_member::<webidl::Float>(scope, object, "seed", context)?.map_or(1, |v| v.0 as i64);
+    let octaves =
+        present_member::<webidl::Float>(scope, object, "numOctaves", context)?.map_or(1.0, |v| v.0);
+    if octaves < 0.0 {
+        return Err(WebIdlError::cannot_convert(
+            context,
+            "nonnegative octave count",
+        ));
+    }
+    let stitch = present_member::<webidl::DomString>(scope, object, "stitchTiles", context)?;
+    let stitch = match stitch.as_ref().map(|value| value.0.as_str()) {
+        None | Some("noStitch") => false,
+        Some("stitch") => true,
+        _ => return Err(WebIdlError::cannot_convert(context, "tile stitching mode")),
+    };
+    let kind = present_member::<webidl::DomString>(scope, object, "type", context)?;
+    let fractal = match kind.as_ref().map(|value| value.0.as_str()) {
+        None | Some("turbulence") => false,
+        Some("fractalNoise") => true,
+        _ => return Err(WebIdlError::cannot_convert(context, "turbulence type")),
+    };
+    Ok(Effect::Turbulence(Rc::new(super::turbulence::Turbulence {
+        frequency,
+        seed,
+        octaves: octaves as u32,
+        stitch,
+        fractal,
+    })))
 }
