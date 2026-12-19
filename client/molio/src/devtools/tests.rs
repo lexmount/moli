@@ -20,6 +20,8 @@ use crate::{
     text_input::MoliTextInputBridge,
 };
 
+const FRONTEND_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn wait_for(
     cx: &mut VisualTestContext,
     what: &str,
@@ -192,7 +194,7 @@ async fn frontend_follows_window_appearance_at_startup_and_while_open() -> Resul
                 .send(TabCommand::DevToolsAppearance(appearance))
                 .map_err(|_| anyhow::anyhow!("lost inspector"))?;
         }
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(FRONTEND_FRAME_TIMEOUT, async {
             while sample().as_deref() != Some(&expected) {
                 frames.changed().await?;
             }
@@ -334,7 +336,7 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         })
         .context("Console editor")?;
     let sequence = edit.sequence;
-    send(TabCommand::Edit(edit), sequence).await?;
+    let edited = send(TabCommand::Edit(edit), sequence).await?;
     let mut frames = pane.viewport.subscribe();
     let before = pane.viewport.read(|frame| frame.sequence);
     press(if cfg!(target_os = "macos") {
@@ -343,28 +345,45 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         "ctrl-a"
     })?;
     let mut selection = pane.state.clone();
-    tokio::time::timeout(
+    let revision = tokio::time::timeout(
         Duration::from_secs(5),
         selection.wait_for(|s| {
-            s.editor.as_ref().is_some_and(|e| {
-                e.selection == (0..e.text.encode_utf16().count()) && !e.text.is_empty()
-            })
+            s.document == Some(document)
+                && s.editor.as_ref().is_some_and(|e| {
+                    e.target == edited.target
+                        && e.text == edited.text
+                        && !e.text.is_empty()
+                        && e.selection == (0..e.text.encode_utf16().count())
+                })
         }),
     )
-    .await??;
+    .await
+    .context("selecting the Console text")??
+    .editor
+    .as_ref()
+    .expect("selected Console editor")
+    .revision;
 
     // Key dispatch publishes the native range before CodeMirror receives
-    // selectionchange. Wait for the selection to be presented before copying.
+    // selectionchange. Rasterization can still be finishing a pre-selection
+    // frame, so wait for the selected revision with the frontend paint budget.
     tokio::time::timeout(
-        Duration::from_secs(5),
+        FRONTEND_FRAME_TIMEOUT,
         frames.wait_for(|_| {
             pane.viewport
-                .read(|frame| frame.document == document && Some(frame.sequence) > before)
+                .read(|frame| {
+                    frame.document == document
+                        && Some(frame.sequence) > before
+                        && frame.editor_revision == Some(revision)
+                })
                 == Some(true)
         }),
     )
     .await
-    .context("presenting the Console selection")??;
+    .with_context(|| {
+        let latest = pane.viewport.read(|frame| (frame.sequence, frame.editor_revision));
+        format!("presenting the Console selection at revision {revision} after {before:?}, saw {latest:?}")
+    })??;
     let mut clipboard = async |key: &str, action| -> Result<_> {
         let modifier = if cfg!(target_os = "macos") {
             "cmd"
