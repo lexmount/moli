@@ -299,6 +299,8 @@ impl PageScriptHost {
         popover: DomHandle,
         target: Option<DomHandle>,
     ) {
+        // A reopened popover always goes at the top.
+        self.popover_focus_restore_targets.shift_remove(&popover);
         self.popover_focus_restore_targets.insert(popover, target);
     }
 
@@ -307,8 +309,20 @@ impl PageScriptHost {
         popover: DomHandle,
     ) -> Option<DomHandle> {
         self.popover_focus_restore_targets
-            .remove(&popover)
+            .shift_remove(&popover)
             .flatten()
+    }
+
+    pub(in crate::native_bridge) fn open_popovers_topmost_first(
+        &self,
+        document: DomHandle,
+    ) -> Vec<DomHandle> {
+        self.popover_focus_restore_targets
+            .keys()
+            .rev()
+            .copied()
+            .filter(|&handle| self.dom_host().owner_document_handle(handle) == Some(document))
+            .collect()
     }
 
     pub(crate) fn focus_change_epoch(&self) -> u64 {
@@ -570,7 +584,7 @@ impl PageScriptHost {
             ),
             css_module_texts_by_url: HashMap::new(),
             css_module_failed_urls: HashSet::new(),
-            popover_focus_restore_targets: HashMap::new(),
+            popover_focus_restore_targets: IndexMap::new(),
             pending_slotchange_slots: Vec::new(),
             deferred_slotchange_slots: Vec::new(),
             slotchange_flush_scheduled: false,

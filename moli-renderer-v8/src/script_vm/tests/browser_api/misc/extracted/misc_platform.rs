@@ -244,6 +244,43 @@ fn moving_open_popover_between_documents_clears_internal_open_state() {
     assert_eq!(result, "true|false|true");
 }
 #[test]
+fn popover_dismissal_observes_document_open_order_across_closed_shadow_roots() {
+    let mut vm = new_storage_html_test_vm("https://popover-document-order.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const make = parent => {
+              const box = parent.appendChild(document.createElement('div'));
+              box.popover = 'auto';
+              return box;
+            };
+            const host = document.body.appendChild(document.createElement('div'));
+            const shadow = host.attachShadow({mode:'closed'});
+            const first = make(document.body), second = make(shadow), third = make(document.body);
+            const log = [];
+            for (const [name,box] of [['first',first],['second',second],['third',third]]) {
+              box.onbeforetoggle = e => { if (e.newState === 'closed') log.push(name); };
+            }
+            const open = e => e.matches(':popover-open');
+            first.showPopover();
+            second.showPopover({source:first});
+            if (!open(first) || !open(second)) return 'source';
+            third.showPopover();
+            if (open(first) || open(second) || log.join() !== 'second,first') return 'out:' + log;
+            second.showPopover();
+            if (open(third) || !open(second)) return 'into';
+            first.showPopover({source:second});
+            third.showPopover();
+            return log.join() === 'second,first,third,first,second' ? 'ok' : log.join();
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn popover_autofocus_skips_foreign_attributes() {
     let mut vm = new_parsed_test_vm(
         "https://autofocus-candidates.test/",
