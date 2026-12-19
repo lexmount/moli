@@ -38,17 +38,49 @@ impl TextBaseline {
             Self::Bottom => "bottom",
         }
     }
+}
 
-    // The bitmap font uses an eight-row em box with a one-row descent.
-    fn top_offset(self, scale: u32) -> f64 {
-        let baseline_row = match self {
-            Self::Top => 0,
-            Self::Hanging => 1,
-            Self::Middle => 4,
-            Self::Alphabetic => 7,
-            Self::Ideographic | Self::Bottom => 8,
+/// Font-wide dimensions in CSS pixels. Baselines are positive above the
+/// alphabetic baseline. Ascents and descents are positive in opposite directions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextFontMetrics {
+    pub ascent: f64,
+    pub descent: f64,
+    pub em_ascent: f64,
+    pub em_descent: f64,
+    pub hanging: f64,
+    pub ideographic: f64,
+}
+
+impl TextFontMetrics {
+    pub fn new(px: f64, ascent: f64, descent: f64, hanging: f64, ideographic: f64) -> Self {
+        // The ascent and descent of an OpenType font need not sum to one em.
+        let height = ascent + descent;
+        let em_ascent = if height > 0.0 {
+            px * ascent / height
+        } else {
+            px / 2.0
         };
-        -f64::from(baseline_row) * f64::from(scale)
+        Self {
+            ascent,
+            descent,
+            em_ascent,
+            em_descent: px - em_ascent,
+            hanging,
+            ideographic,
+        }
+    }
+
+    /// Downward displacement to the alphabetic origin from the chosen anchor.
+    pub fn origin(self, baseline: TextBaseline) -> f64 {
+        match baseline {
+            TextBaseline::Alphabetic => 0.0,
+            TextBaseline::Top => self.em_ascent,
+            TextBaseline::Bottom => -self.em_descent,
+            TextBaseline::Middle => (self.em_ascent - self.em_descent) / 2.0,
+            TextBaseline::Hanging => self.hanging,
+            TextBaseline::Ideographic => self.ideographic,
+        }
     }
 }
 
@@ -103,6 +135,7 @@ const GLYPH_ADVANCE: f64 = 9.0;
 /// A bitmap text run in user coordinates, before maxWidth and the canvas transform.
 pub struct TextRun<'a> {
     text: &'a str,
+    px: f64,
     scale: u32,
     variant_caps: FontVariantCaps,
     letter_spacing: f64,
@@ -113,6 +146,7 @@ impl<'a> TextRun<'a> {
     pub fn new(text: &'a str, font: BitmapFont, letter_spacing: f64, word_spacing: f64) -> Self {
         Self {
             text,
+            px: font.size_px(),
             scale: font.scale,
             variant_caps: FontVariantCaps::Normal,
             letter_spacing,
@@ -144,9 +178,16 @@ impl<'a> TextRun<'a> {
         self.walk(|_, _, _| {})
     }
 
+    pub fn font_metrics(&self) -> TextFontMetrics {
+        // The bitmap face has eight rows, with a one-row descent.
+        let row = f64::from(self.scale);
+        let ascent = CAP_HEIGHT * row;
+        TextFontMetrics::new(self.px, ascent, row, ascent - row, -row)
+    }
+
     fn glyph_top(&self, baseline: TextBaseline, scale: f64) -> f64 {
         // Keep the alphabetic baseline fixed even when a run mixes sizes.
-        baseline.top_offset(self.scale) + CAP_HEIGHT * (f64::from(self.scale) - scale)
+        self.font_metrics().origin(baseline) - CAP_HEIGHT * scale
     }
 
     // Use the same advances for measurement, fitting and bitmap geometry.
@@ -495,7 +536,8 @@ mod tests {
             "F",
             0.0,
             0.0,
-            BitmapFont::default(),
+            // Match the em to the eight-row grid so the top anchor starts at row zero.
+            BitmapFont::from_size_px(8.0),
             TextBaseline::Top,
             [255; 4],
         );

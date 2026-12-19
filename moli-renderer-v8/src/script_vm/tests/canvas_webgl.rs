@@ -2721,6 +2721,73 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 
 }
 
 #[test]
+fn canvas_font_metrics_follow_the_primary_face_and_selected_baseline() {
+    use base64::Engine;
+    let mut vm = new_storage_html_test_vm("https://canvas-metrics.test/");
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../moli-layout/tests/fixtures/moli-ahem.ttf"
+    ));
+    let font = base64::engine::general_purpose::STANDARD.encode(bytes);
+    vm.eval(&format!(
+        r#"
+const bytes = Uint8Array.from(atob('{font}'), c => c.charCodeAt(0));
+document.fonts.add(new FontFace('Boxes', bytes));
+document.fonts.add(new FontFace('Spaces', bytes, {{unicodeRange:'U+0020'}}));
+document.fonts.add(new FontFace('Letters', bytes, {{unicodeRange:'U+0041'}}));
+"#
+    ))
+    .unwrap();
+    vm.eval(
+        r#"
+const eq = (actual, expected) => {
+  if (!(Math.abs(actual - expected) < .001)) throw Error(actual + ' expected ' + expected);
+};
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(100, 50)]) {
+  const ctx = canvas.getContext('2d');
+  ctx.font = '40px Boxes';
+  const original = ctx.measureText('');
+  for (const [anchor, origin] of [
+    ['alphabetic', 0], ['top', 32], ['middle', 12], ['bottom', -8],
+    ['hanging', original.hangingBaseline], ['ideographic', original.ideographicBaseline]
+  ]) {
+    ctx.textBaseline = anchor;
+    for (const text of ['', 'A', '\u754c']) {
+      const m = ctx.measureText(text);
+      eq(m.fontBoundingBoxAscent, 32 - origin);
+      eq(m.fontBoundingBoxDescent, 8 + origin);
+      eq(m.emHeightAscent, 32 - origin);
+      eq(m.emHeightDescent, 8 + origin);
+      eq(m.alphabeticBaseline, -origin);
+      eq(m.hangingBaseline, original.hangingBaseline - origin);
+      eq(m.ideographicBaseline, original.ideographicBaseline - origin);
+      if (text === 'A') eq(m.actualBoundingBoxAscent, 32 - origin);
+    }
+  }
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = '40px monospace';
+  const fallback = ctx.measureText('F');
+  ctx.font = '40px Spaces, monospace';
+  eq(ctx.measureText('F').fontBoundingBoxAscent, 32);
+  ctx.textBaseline = 'top';
+  eq(ctx.measureText('F').actualBoundingBoxAscent, fallback.actualBoundingBoxAscent - 32);
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = '40px Letters, monospace';
+  const m = ctx.measureText('A');
+  eq(m.width, 24);
+  eq(m.fontBoundingBoxAscent, fallback.fontBoundingBoxAscent);
+  ctx.font = '10px monospace';
+  ctx.textBaseline = 'middle';
+  eq(ctx.measureText('').emHeightAscent, 5);
+  eq(ctx.measureText('').emHeightDescent, 5);
+  eq(original.fontBoundingBoxAscent, 32);
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_uses_loaded_font_faces_for_measurement_and_paint() {
     use base64::Engine;
     let mut vm = new_storage_html_test_vm("https://canvas-font-source.test/");

@@ -11,7 +11,7 @@ use crate::{
     },
     util::{context_host_ptr_from_context_slot, get_private_object, get_private_value},
 };
-use moli_canvas::{FontVariantCaps, TextBaseline, TextMeasurement, TextRun};
+use moli_canvas::{FontVariantCaps, TextBaseline, TextFontMetrics, TextMeasurement, TextRun};
 use moli_webapi::canvas_context_values::{
     CANVAS_CONTEXT_FONT_KERNING_SLOT, CANVAS_CONTEXT_FONT_STRETCH_SLOT,
     CANVAS_CONTEXT_FONT_STYLE_WEIGHT_SLOT, CANVAS_CONTEXT_LANG_SLOT,
@@ -98,7 +98,10 @@ fn source<'s>(
 
 pub(super) enum CanvasText<'a> {
     Bitmap(TextRun<'a>),
-    Shaped(Vec<Span<'a>>),
+    Shaped {
+        spans: Vec<Span<'a>>,
+        metrics: TextFontMetrics,
+    },
 }
 
 pub(super) struct Span<'a> {
@@ -208,23 +211,40 @@ impl<'a> CanvasText<'a> {
             spans.push(Span { offset, run });
             offset += width;
         }
-        if spans.iter().all(|span| matches!(span.run, Run::Bitmap(_))) {
+        // Use the first available font for the whole line, independently of
+        // which fonts supplied the individual glyphs (or whether there are any).
+        let script = spans.iter().find_map(|span| match &span.run {
+            Run::Font(run) => Some(run.script),
+            Run::Bitmap(_) => None,
+        });
+        let tag = script.unwrap_or_else(|| read_fonts::types::Tag::new(b"latn"));
+        let px = style.font.size_px();
+        let primary = faces.iter().find_map(|face| face.line_metrics(px, tag));
+        if script.is_none() && primary.is_none() {
             return fallback();
         }
-        Self::Shaped(spans)
+        let metrics = primary.unwrap_or_else(|| style.bitmap(text).font_metrics());
+        Self::Shaped { spans, metrics }
+    }
+
+    pub(super) fn font_metrics(&self) -> TextFontMetrics {
+        match self {
+            Self::Bitmap(run) => run.font_metrics(),
+            Self::Shaped { metrics, .. } => *metrics,
+        }
     }
 
     pub(super) fn needs_positioned_glyphs(&self) -> bool {
         match self {
             Self::Bitmap(run) => run.needs_positioned_glyphs(),
-            Self::Shaped(_) => true,
+            Self::Shaped { .. } => true,
         }
     }
 
     pub(super) fn width(&self) -> f64 {
         match self {
             Self::Bitmap(run) => run.width(),
-            Self::Shaped(spans) => spans
+            Self::Shaped { spans, .. } => spans
                 .last()
                 .map_or(0.0, |span| span.offset + span.run.width()),
         }
@@ -233,13 +253,13 @@ impl<'a> CanvasText<'a> {
     pub(super) fn measure(&self, baseline: TextBaseline) -> TextMeasurement {
         let spans = match self {
             Self::Bitmap(run) => return run.measure(baseline),
-            Self::Shaped(spans) => spans,
+            Self::Shaped { spans, .. } => spans,
         };
         let mut ink: Option<TextMeasurement> = None;
         for span in spans {
             let mut item = match &span.run {
-                Run::Bitmap(run) => run.measure(baseline),
-                Run::Font(run) => run.measure(baseline),
+                Run::Bitmap(run) => run.measure(TextBaseline::Alphabetic),
+                Run::Font(run) => run.measure(),
             };
             if item.left >= item.right {
                 continue;
@@ -254,6 +274,11 @@ impl<'a> CanvasText<'a> {
             } else {
                 ink = Some(item);
             }
+        }
+        if let Some(bounds) = &mut ink {
+            let origin = self.font_metrics().origin(baseline);
+            bounds.ascent -= origin;
+            bounds.descent += origin;
         }
         TextMeasurement {
             width: self.width(),
@@ -283,12 +308,15 @@ impl<'a> CanvasText<'a> {
         }
         match self {
             Self::Bitmap(run) => bitmap(path, run, x, y, scale_x, baseline),
-            Self::Shaped(spans) => {
+            Self::Shaped { spans, metrics } => {
+                let y = y + metrics.origin(baseline);
                 for span in spans {
                     let x = x + span.offset * scale_x;
                     match &span.run {
-                        Run::Bitmap(run) => bitmap(path, run, x, y, scale_x, baseline),
-                        Run::Font(run) => run.append_path(path, x, y, scale_x, baseline),
+                        Run::Bitmap(run) => {
+                            bitmap(path, run, x, y, scale_x, TextBaseline::Alphabetic)
+                        }
+                        Run::Font(run) => run.append_path(path, x, y, scale_x),
                     }
                 }
             }

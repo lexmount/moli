@@ -6,6 +6,13 @@ const TEXT_METRICS_LEFT_SLOT: &str = "__moliTextMetricsActualBoundingBoxLeft";
 const TEXT_METRICS_RIGHT_SLOT: &str = "__moliTextMetricsActualBoundingBoxRight";
 const TEXT_METRICS_ASCENT_SLOT: &str = "__moliTextMetricsActualBoundingBoxAscent";
 const TEXT_METRICS_DESCENT_SLOT: &str = "__moliTextMetricsActualBoundingBoxDescent";
+const TEXT_METRICS_FONT_BOUNDING_BOX_ASCENT_SLOT: &str = "__moliTextMetricsFontBoundingBoxAscent";
+const TEXT_METRICS_FONT_BOUNDING_BOX_DESCENT_SLOT: &str = "__moliTextMetricsFontBoundingBoxDescent";
+const TEXT_METRICS_EM_HEIGHT_ASCENT_SLOT: &str = "__moliTextMetricsEmHeightAscent";
+const TEXT_METRICS_EM_HEIGHT_DESCENT_SLOT: &str = "__moliTextMetricsEmHeightDescent";
+const TEXT_METRICS_HANGING_BASELINE_SLOT: &str = "__moliTextMetricsHangingBaseline";
+const TEXT_METRICS_ALPHABETIC_BASELINE_SLOT: &str = "__moliTextMetricsAlphabeticBaseline";
+const TEXT_METRICS_IDEOGRAPHIC_BASELINE_SLOT: &str = "__moliTextMetricsIdeographicBaseline";
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::TextMetrics)]
@@ -20,6 +27,20 @@ pub struct CanvasTextMetricsDeclaration {
     pub actual_bounding_box_ascent: f64,
     #[webapi(slot = TEXT_METRICS_DESCENT_SLOT)]
     pub actual_bounding_box_descent: f64,
+    #[webapi(slot = TEXT_METRICS_FONT_BOUNDING_BOX_ASCENT_SLOT)]
+    pub font_bounding_box_ascent: f64,
+    #[webapi(slot = TEXT_METRICS_FONT_BOUNDING_BOX_DESCENT_SLOT)]
+    pub font_bounding_box_descent: f64,
+    #[webapi(slot = TEXT_METRICS_EM_HEIGHT_ASCENT_SLOT)]
+    pub em_height_ascent: f64,
+    #[webapi(slot = TEXT_METRICS_EM_HEIGHT_DESCENT_SLOT)]
+    pub em_height_descent: f64,
+    #[webapi(slot = TEXT_METRICS_HANGING_BASELINE_SLOT)]
+    pub hanging_baseline: f64,
+    #[webapi(slot = TEXT_METRICS_ALPHABETIC_BASELINE_SLOT)]
+    pub alphabetic_baseline: f64,
+    #[webapi(slot = TEXT_METRICS_IDEOGRAPHIC_BASELINE_SLOT)]
+    pub ideographic_baseline: f64,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -35,6 +56,20 @@ struct TextMetricsPrototypeDeclaration {
     actual_bounding_box_ascent: (),
     #[webapi(accessor_property = "actualBoundingBoxDescent", resolved_getter = text_metric, data = v8str(scope, TEXT_METRICS_DESCENT_SLOT))]
     actual_bounding_box_descent: (),
+    #[webapi(accessor_property = "fontBoundingBoxAscent", resolved_getter = text_metric, data = v8str(scope, TEXT_METRICS_FONT_BOUNDING_BOX_ASCENT_SLOT))]
+    font_bounding_box_ascent: (),
+    #[webapi(accessor_property = "fontBoundingBoxDescent", resolved_getter = text_metric, data = v8str(scope, TEXT_METRICS_FONT_BOUNDING_BOX_DESCENT_SLOT))]
+    font_bounding_box_descent: (),
+    #[webapi(accessor_property = "emHeightAscent", resolved_getter = text_metric, data = v8str(scope, TEXT_METRICS_EM_HEIGHT_ASCENT_SLOT))]
+    em_height_ascent: (),
+    #[webapi(accessor_property = "emHeightDescent", resolved_getter = text_metric, data = v8str(scope, TEXT_METRICS_EM_HEIGHT_DESCENT_SLOT))]
+    em_height_descent: (),
+    #[webapi(accessor_property = "hangingBaseline", resolved_getter = text_metric, data = v8str(scope, TEXT_METRICS_HANGING_BASELINE_SLOT))]
+    hanging_baseline: (),
+    #[webapi(accessor_property = "alphabeticBaseline", resolved_getter = text_metric, data = v8str(scope, TEXT_METRICS_ALPHABETIC_BASELINE_SLOT))]
+    alphabetic_baseline: (),
+    #[webapi(accessor_property = "ideographicBaseline", resolved_getter = text_metric, data = v8str(scope, TEXT_METRICS_IDEOGRAPHIC_BASELINE_SLOT))]
+    ideographic_baseline: (),
 }
 
 pub fn install_text_metrics_template_bindings<'s>(
