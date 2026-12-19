@@ -153,6 +153,39 @@ fn dialog_autofocus_skips_foreign_attributes() {
 }
 
 #[test]
+fn change_after_edit_compares_the_final_script_value_on_blur() {
+    let mut vm = new_storage_html_test_vm("https://text-change-after-rewrite.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const form = document.body.appendChild(document.createElement('form'));
+            for (const tag of ['input','textarea']) {
+              const field = form.appendChild(document.createElement(tag));
+              field.defaultValue = 'a';
+              const seen = [];
+              field.onchange = () => seen.push(field.value);
+              field.focus();
+              field.value = 'b';
+              field.blur();
+              field.oninput = () => { const raw = field.value; field.value = ''; field.value = raw; };
+              function edit(value) {
+                field.focus();
+                field.select();
+                document.execCommand('insertText', false, value);
+              }
+              edit('c'); edit('b'); field.blur();
+              edit('d'); field.blur();
+              edit('e'); field.value = 'formatted'; field.blur();
+              edit('f'); form.reset(); field.blur();
+              edit('g'); form.reset(); field.blur();
+              if (seen.join() !== 'd,formatted,a') return tag + ':' + seen;
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn blur_callbacks_keep_focus_within_on_common_flat_tree_ancestors() {
     let mut vm = new_storage_html_test_vm("https://example.com/");
     let result = vm

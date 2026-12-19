@@ -2450,8 +2450,9 @@ impl PageScriptHost {
         changed
     }
 
+    // Only user edits start a pending change. A script write during an
+    // input handler must keep the original value for comparison on blur.
     pub(crate) fn set_input_value(&mut self, handle: DomHandle, value: &str) -> bool {
-        self.clear_text_control_change_pending(handle);
         let old_state = self.retained_current_element_state(handle);
         let container_old_states = self.retained_old_states_for_validity_container_change(handle);
         let changed =
@@ -2468,7 +2469,6 @@ impl PageScriptHost {
         value: &str,
         dirty: bool,
     ) -> bool {
-        self.clear_text_control_change_pending(handle);
         let old_state = self.retained_current_element_state(handle);
         let container_old_states = self.retained_old_states_for_validity_container_change(handle);
         let changed = unsafe {
