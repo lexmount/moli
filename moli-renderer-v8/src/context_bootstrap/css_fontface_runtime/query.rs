@@ -5,6 +5,7 @@ mod selection;
 
 struct Candidate<'s> {
     face: v8::Local<'s, v8::Value>,
+    load: crate::font_loading::FontFaceLoad,
     descriptor: std::sync::Arc<moli_layout::WebFontFace>,
     selection: selection::Selection,
 }
@@ -23,6 +24,43 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
     let Some(query) = moli_css_parse::parse_font_shorthand(query) else {
         return serialize_v8_iter_array(scope, std::iter::empty::<v8::Local<'s, v8::Value>>());
     };
+    let matching = matching_faces(scope, object, &query, text, MatchOrder::Set, |candidate| {
+        candidate.face
+    })?;
+    serialize_v8_iter_array(scope, matching)
+}
+
+enum MatchOrder {
+    Set,
+    // Font matching tries the last declared face of a segmented family first.
+    FontFallback,
+}
+
+pub(in crate::context_bootstrap) fn canvas_font_candidates<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    fonts: v8::Local<'s, v8::Object>,
+    query: &moli_css_parse::CssFontShorthand,
+    text: &str,
+) -> Vec<crate::font_loading::FontFaceLoad> {
+    matching_faces(
+        scope,
+        fonts,
+        query,
+        text,
+        MatchOrder::FontFallback,
+        |candidate| candidate.load.clone(),
+    )
+    .unwrap_or_default()
+}
+
+fn matching_faces<'s, T>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    query: &moli_css_parse::CssFontShorthand,
+    text: &str,
+    order: MatchOrder,
+    select: impl Fn(&Candidate<'s>) -> T,
+) -> Option<Vec<T>> {
     let requested = selection::Selection::new(&query.weight, &query.stretch, &query.style);
     let faces = font_face_set_faces_array(scope, object)?;
     let mut candidates = Vec::new();
@@ -50,14 +88,15 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
             .expect("FontFace has computed CSS descriptors");
         candidates.push(Candidate {
             face,
+            load,
             descriptor,
             selection,
         });
     }
     let text = text.chars().collect::<Vec<_>>();
     let mut matching = Vec::new();
-    for family in query.named_families {
-        let family = moli_css_parse::font_family_name_key(&family);
+    for family in &query.named_families {
+        let family = moli_css_parse::font_family_name_key(family);
         let family_faces = candidates
             .iter()
             .filter(|face| family == face.descriptor.family_name_key())
@@ -68,6 +107,7 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
         else {
             continue;
         };
+        let start = matching.len();
         for face in &family_faces {
             // Select capabilities from the entire family first. Filtering by
             // text or load state earlier could choose an unrelated fallback
@@ -82,11 +122,14 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
                             .any(|range| range.contains(character))
                 })
             {
-                matching.push(face.face);
+                matching.push(select(face));
             }
         }
+        if matches!(order, MatchOrder::FontFallback) {
+            matching[start..].reverse();
+        }
     }
-    serialize_v8_iter_array(scope, matching)
+    Some(matching)
 }
 
 pub(super) fn make_rejected_dom_exception_promise<'s>(

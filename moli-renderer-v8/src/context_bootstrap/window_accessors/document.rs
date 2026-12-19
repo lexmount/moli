@@ -82,30 +82,30 @@ pub(in crate::context_bootstrap) fn window_document_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = args.this();
-    let Some(context) = receiver.get_creation_context(scope) else {
-        rv.set_null();
-        return;
-    };
-    let Some(host_ptr) = crate::util::context_host_ptr_from_context_slot(context)
-        .or_else(|| window_host_ptr(scope, receiver))
-    else {
-        rv.set_null();
-        return;
-    };
+    match window_document(scope, args.this()) {
+        Some(document) => rv.set(document.into()),
+        None => rv.set_null(),
+    }
+}
+
+pub(in crate::context_bootstrap) fn window_document<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let context = receiver.get_creation_context(scope)?;
+    let host_ptr = crate::util::context_host_ptr_from_context_slot(context)
+        .or_else(|| window_host_ptr(scope, receiver))?;
     // A borrowed getter runs in its function's realm. Resolve both settings
     // and wrappers in the receiver's realm, including a retained old Window.
     let scope = &mut v8::ContextScope::new(scope, context);
     let window = context.global(scope);
     if let Some(document) = get_private_object(scope, window, WINDOW_DOCUMENT_SLOT) {
-        rv.set(document.into());
-        return;
+        return Some(document);
     }
     if crate::native_bridge::lightweight_popup_id_from_window(scope, receiver).is_some() {
         // Popup bootstrap may precede its Document projection. The opener's
         // host Document is never this Window's associated Document.
-        rv.set_null();
-        return;
+        return None;
     }
     let handle = if let Some(settings) = WindowEnvironmentSettings::for_current_realm(scope) {
         settings.document_handle()
@@ -117,22 +117,13 @@ pub(in crate::context_bootstrap) fn window_document_getter<'s>(
             .window_execution_context_identity_for_access_check(context)
             .is_none_or(|identity| !host.window_execution_context_identity_is_current(identity))
         {
-            rv.set_null();
-            return;
+            return None;
         }
-        match unsafe { &mut *host_ptr }.child_browsing_context_document_wrapper(scope, handle) {
-            Some(document) => rv.set(document.into()),
-            None => rv.set_null(),
-        }
-        return;
+        return unsafe { &mut *host_ptr }.child_browsing_context_document_wrapper(scope, handle);
     } else {
         unsafe { &*host_ptr }.document_handle()
     };
-    match unsafe { &mut *host_ptr }
+    unsafe { &mut *host_ptr }
         .native_bridge_mut()
         .wrap_handle(scope, host_ptr, handle)
-    {
-        Some(document) => rv.set(document.into()),
-        None => rv.set_null(),
-    }
 }

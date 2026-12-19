@@ -42,6 +42,7 @@ euclid = "0.22"
 kurbo = "0.13.1"
 futures-util = "0.3.31"
 half = { version = "2.7.1", default-features = false }
+harfrust = "0.12.0"
 icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
 icu_segmenter = { version = "2.1.2", default-features = false, features = ["compiled_data"] }
 num-bigint = "0.4.6"
@@ -52,6 +53,7 @@ read-fonts = "0.41.0"
 percent-encoding = "2.3"
 rusty_flac = "0.5.2"
 selectors = "0.41"
+skrifa = "0.44.0"
 stylo = "0.22"
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "mp3"] }
 moli-action-window = { path = "../moli-action-window" }

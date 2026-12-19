@@ -39,6 +39,8 @@ mod font_face;
 mod font_face_set;
 mod loading;
 mod query;
+pub(super) use query::canvas_font_candidates;
+pub(crate) const WORKER_FONTS_SLOT: &str = "__moliWorkerFonts";
 mod state;
 mod storage;
 
