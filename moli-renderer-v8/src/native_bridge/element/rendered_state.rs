@@ -378,3 +378,11 @@ fn computed_opacity_is_zero(value: &str) -> bool {
     }
     value.parse::<f64>().ok() == Some(0.0)
 }
+
+pub(crate) fn selection_text_display(
+    styles: &mut StyleObservation<'_>,
+    handle: DomHandle,
+) -> Option<ComputedDisplayKind> {
+    let style = ElementRenderedStyle::read_in_scope(styles, handle);
+    (style.display != ComputedDisplayKind::None && !style.hides_contents).then_some(style.display)
+}
