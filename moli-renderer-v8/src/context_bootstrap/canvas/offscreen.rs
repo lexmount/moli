@@ -117,6 +117,9 @@ fn transfer_to_image_bitmap<'s>(
         );
         return;
     }
+    if !super::layers::require_closed(scope, canvas) {
+        return;
+    }
     const ALLOCATION_ERROR: &str = "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': ImageBitmap construction failed";
     if !canvas_like_dimensions(scope, canvas).is_some_and(|(width, height)| width > 0 && height > 0)
     {
@@ -310,13 +313,16 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
         );
         return;
     }
-    if !super::backing_store::canvas_origin_clean(scope, canvas) {
+    let invalid = if super::layers::canvas_has_layers(scope, canvas) {
+        Some((super::layers::OPEN_LAYER_ERROR, "InvalidStateError"))
+    } else if !super::backing_store::canvas_origin_clean(scope, canvas) {
+        Some(("The canvas bitmap is not origin-clean", "SecurityError"))
+    } else {
+        None
+    };
+    if let Some((message, name)) = invalid {
         if let Some(resolver) = v8::PromiseResolver::new(scope) {
-            let error = super::super::new_dom_exception_value(
-                scope,
-                "The canvas bitmap is not origin-clean",
-                "SecurityError",
-            );
+            let error = super::super::new_dom_exception_value(scope, message, name);
             let _ = resolver.reject(scope, error);
             rv.set(resolver.get_promise(scope).into());
         }

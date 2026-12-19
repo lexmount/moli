@@ -11,6 +11,7 @@ use crate::{
 use moli_layout::LayoutTransform2D;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
+const SAVED_LAYER_SLOT: &str = "__moliCanvasSavedLayer";
 const SAVED_STATE_SLOT: &str = "__moliCanvasSavedDrawingState";
 const SAVED_TRANSFORM_SLOT: &str = "__moliCanvasSavedTransform";
 
@@ -23,6 +24,10 @@ const SAVED_TRANSFORM_SLOT: &str = "__moliCanvasSavedTransform";
 struct CanvasDrawingStateDeclaration {
     #[webapi(method, length = 0, resolved_callback = save_callback)]
     save: (),
+    #[webapi(method = "beginLayer", length = 0, resolved_callback = super::layers::begin_layer)]
+    begin_layer: (),
+    #[webapi(method = "endLayer", length = 0, resolved_callback = super::layers::end_layer)]
+    end_layer: (),
     #[webapi(method, length = 0, resolved_callback = restore_callback)]
     restore: (),
     #[webapi(method, length = 0, resolved_callback = reset_callback)]
@@ -72,7 +77,19 @@ fn save_callback<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let context = instance.target();
+    save_state(scope, context, false);
+}
+
+pub(super) fn save_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    layer: bool,
+) {
     let saved = new_null_prototype_object(scope);
+    if layer {
+        let marker = v8::Boolean::new(scope, true);
+        set_private_value(scope, saved, SAVED_LAYER_SLOT, marker.into());
+    }
     copy_drawing_slots(scope, context, saved);
     let transform = canvas_path_state(scope, context).borrow().transform();
     let values = transform
@@ -95,8 +112,29 @@ fn restore_callback<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let context = instance.target();
-    let Some(saved) = get_private_object(scope, context, SAVED_STATE_SLOT) else {
-        return;
+    restore_state(scope, context, false);
+}
+
+pub(super) fn restore_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    layer: bool,
+) -> bool {
+    let saved = get_private_object(scope, context, SAVED_STATE_SLOT);
+    let is_layer = saved
+        .and_then(|object| get_private_value(scope, object, SAVED_LAYER_SLOT))
+        .is_some_and(|marker| marker.is_true());
+    if layer != is_layer {
+        crate::webidl::throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            "The operation must match the most recent save() or beginLayer().",
+        );
+        return false;
+    }
+    let Some(saved) = saved else {
+        // restore() on an empty stack is a no-op.
+        return false;
     };
     let transform = get_private_value(scope, saved, SAVED_TRANSFORM_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
@@ -114,6 +152,7 @@ fn restore_callback<'s>(
     let previous = get_private_value(scope, saved, SAVED_STATE_SLOT)
         .expect("saved drawing state contains its predecessor");
     set_private_value(scope, context, SAVED_STATE_SLOT, previous);
+    true
 }
 
 fn reset_callback<'s>(

@@ -86,6 +86,7 @@ struct NativeCanvasState {
     path: Option<Rc<RefCell<Canvas2dPathState>>>,
     clipping: Option<Rc<RefCell<CanvasClipRegion>>>,
     filter: Option<Rc<super::filters::CanvasFilter>>,
+    layers: Vec<super::layers::Layer>,
     fonts: Vec<(String, Rc<moli_css_parse::CanvasFont>)>,
     gradient: Option<Rc<RefCell<super::gradient::CanvasGradientData>>>,
     pattern: Option<Rc<RefCell<super::pattern::CanvasPatternData>>>,
@@ -146,6 +147,15 @@ pub(super) fn canvas_clipping_state<'s>(
         .clone()
 }
 
+pub(super) fn with_layers<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    visit: impl FnOnce(&mut Vec<super::layers::Layer>) -> R,
+) -> R {
+    let state = canvas_native_state(scope, context);
+    visit(&mut state.borrow_mut().layers)
+}
+
 /// Reuse the last two absolute fonts for alternating labels. A relative
 /// shorthand must observe the current style even on repeated assignment.
 pub(super) fn resolve_canvas_font<'s>(
@@ -198,6 +208,7 @@ pub(super) fn reset_canvas_native_state<'s>(
         let mut state = state.borrow_mut();
         state.filter = None;
         state.fonts.clear();
+        state.layers.clear();
         if let Some(path) = &state.path {
             *path.borrow_mut() = Canvas2dPathState::default();
         }

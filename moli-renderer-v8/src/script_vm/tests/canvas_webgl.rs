@@ -2804,6 +2804,170 @@ if (sample(25) !== '0,0,255,255') throw Error('recomputed shadow ' + sample(25))
 }
 
 #[test]
+fn canvas_layers_validate_gaussian_blur_and_respect_each_axis() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(r###"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(7, 7)]) {
+  canvas.width = canvas.height = 7;
+  const ctx = canvas.getContext('2d');
+  for (const stdDeviation of [undefined, 'foo', [1,2,3], NaN, {}, [1, Infinity]]) {
+    try { ctx.beginLayer({filter:{name:'gaussianBlur', stdDeviation}}); throw Error('accepted deviation'); }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  try { ctx.endLayer(); throw Error('invalid blur created a layer'); }
+  catch(e) { if (e.name !== 'InvalidStateError') throw e; }
+  for (const stdDeviation of [[1,0], [0,1], 1]) {
+    ctx.clearRect(0,0,7,7);
+    ctx.beginLayer({filter: [{name:'gaussianBlur', stdDeviation}]});
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(3,3,1,1);
+    ctx.endLayer();
+    const pixels = ctx.getImageData(0,0,7,7).data;
+    const alpha = (x,y) => pixels[4*(7*y+x)+3];
+    if (alpha(3,3) === 0 || alpha(3,3) === 255 || pixels[4*(7*3+3)] !== 255 ||
+        (alpha(2,3) > 0) !== (stdDeviation[0] !== 0) ||
+        (alpha(3,2) > 0) !== (stdDeviation[1] !== 0))
+      throw Error('wrong blur axis ' + stdDeviation);
+  }
+}
+"###).unwrap();
+}
+
+#[test]
+fn canvas_layers_composite_once_and_restore_drawing_state() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r###"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(8, 2)]) {
+  canvas.width = 8; canvas.height = 2;
+  const ctx = canvas.getContext('2d');
+  if (ctx.beginLayer.length || ctx.endLayer.length) throw Error('arity');
+  ctx.translate(1, 0);
+  ctx.fillStyle = '#ff0000';
+  ctx.globalAlpha = 0.5;
+  ctx.beginLayer();
+  if (ctx.globalAlpha !== 1 || ctx.getTransform().e !== 1 || ctx.fillStyle !== '#ff0000')
+    throw Error('inherited attributes');
+  ctx.fillRect(0, 0, 4, 1);
+  ctx.fillStyle = '#0000ff';
+  ctx.fillRect(2, 0, 4, 1);
+  ctx.beginLayer();
+  ctx.clearRect(-1, 0, 8, 1);
+  ctx.fillStyle = '#00ff00';
+  ctx.fillRect(5, 0, 1, 1);
+  ctx.endLayer();
+  ctx.clearRect(3, 0, 1, 1);
+  ctx.resetTransform();
+  ctx.endLayer();
+  if (ctx.globalAlpha !== 0.5 || ctx.getTransform().e !== 1 || ctx.fillStyle !== '#ff0000')
+    throw Error('restored attributes');
+  const data = ctx.getImageData(0, 0, 8, 1).data;
+  for (const [x, channel] of [[0, -1], [1, 0], [3, 2], [4, -1], [5, 2], [6, 1]]) {
+    const pixel = data.slice(x * 4, x * 4 + 4);
+    if (channel < 0 ? pixel[3] !== 0 : pixel[channel] !== 255 || Math.abs(pixel[3] - 128) > 1)
+      throw Error('group pixel ' + x + ' = ' + pixel);
+  }
+}
+"###,
+    )
+    .unwrap();
+}
+
+#[test]
+fn canvas_layers_apply_filters_then_shadows_before_the_parent_clip() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r###"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(8, 2)]) {
+  canvas.width = 8; canvas.height = 2;
+  const ctx = canvas.getContext('2d', {alpha: false});
+  ctx.fillStyle = 'white';
+  ctx.fillRect(0, 0, 8, 2);
+  ctx.beginPath();
+  ctx.rect(2, 0, 2, 1);
+  ctx.clip();
+  ctx.beginPath();
+  ctx.rect(1, 0, 2, 1);
+  ctx.filter = 'invert(100%)';
+  ctx.shadowOffsetX = 1;
+  ctx.shadowColor = '#0000ff';
+  ctx.beginLayer({filter: 'brightness(0%)'});
+  if (ctx.filter !== 'none' || ctx.shadowOffsetX !== 0 || ctx.shadowColor !== 'rgba(0, 0, 0, 0)')
+    throw Error('drawing attributes');
+  ctx.fillStyle = 'red';
+  ctx.fill();
+  ctx.clearRect(2, 0, 1, 1);
+  ctx.endLayer();
+  if (ctx.filter !== 'invert(100%)' || ctx.shadowOffsetX !== 1 || ctx.shadowColor !== '#0000ff')
+    throw Error('restored filter and shadow');
+  const row = ctx.getImageData(0, 0, 4, 1).data;
+  if (String(row) !== '255,255,255,255,255,255,255,255,0,0,255,255,255,255,255,255')
+    throw Error('parent clip must follow group shadow ' + row);
+  ctx.reset();
+  ctx.filter = 'invert(100%)';
+  ctx.beginLayer({filter: 'brightness(0%)'});
+  ctx.fillStyle = 'red';
+  ctx.fillRect(0, 0, 1, 1);
+  ctx.endLayer();
+  if (String(ctx.getImageData(0, 0, 1, 1).data) !== '255,255,255,255')
+    throw Error('inner filter must run before outer filter');
+}
+"###,
+    )
+    .unwrap();
+}
+
+#[test]
+fn canvas_layer_stack_rejects_mismatches_and_bitmap_access_until_closed() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r###"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(4, 2)]) {
+  const ctx = canvas.getContext('2d');
+  const data = ctx.getImageData(0, 0, 1, 1);
+  const target = new OffscreenCanvas(2, 2).getContext('2d');
+  function invalid(action) {
+    try { action(); } catch (e) { if (e.name === 'InvalidStateError') return; throw e; }
+    throw Error('expected InvalidStateError for ' + action);
+  }
+  const sentinel = {};
+  try { ctx.beginLayer({get filter() { throw sentinel; }}); throw Error('options getter'); }
+  catch (e) { if (e !== sentinel) throw e; }
+  invalid(() => ctx.endLayer());
+  ctx.save();
+  ctx.beginLayer();
+  invalid(() => ctx.restore());
+  ctx.save();
+  invalid(() => ctx.endLayer());
+  ctx.restore();
+  invalid(() => ctx.getImageData(0, 0, 1, 1));
+  invalid(() => ctx.putImageData(data, 0, 0));
+  invalid(() => target.drawImage(canvas, 0, 0));
+  invalid(() => target.createPattern(canvas, 'repeat'));
+  if (canvas instanceof OffscreenCanvas) invalid(() => canvas.transferToImageBitmap());
+  else {
+    invalid(() => canvas.toDataURL());
+    invalid(() => canvas.toBlob(() => {}));
+  }
+  ctx.fillRect(0, 0, 1, 1);
+  ctx.endLayer();
+  ctx.restore();
+  if (ctx.getImageData(0, 0, 1, 1).data[3] !== 255) throw Error('lost layer');
+  for (const reset of [() => ctx.reset(), () => { canvas.width = 3; }]) {
+    ctx.beginLayer(); ctx.save(); ctx.beginLayer();
+    ctx.fillRect(0, 0, 1, 1);
+    reset();
+    invalid(() => ctx.endLayer());
+    ctx.restore();
+    if (ctx.getImageData(0, 0, 1, 1).data[3] !== 0) throw Error('layer survived reset');
+  }
+}
+"###,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_filter_uses_css_syntax_and_saved_drawing_state() {
     let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
     vm.eval(r###"

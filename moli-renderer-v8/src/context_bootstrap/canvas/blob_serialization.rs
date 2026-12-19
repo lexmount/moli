@@ -246,7 +246,9 @@ pub(crate) fn canvas_to_blob_callback<'s>(
         .ok()
         .map(|quality| quality.value());
     let canvas = instance.target();
-    if !super::backing_store::require_canvas_origin_clean(scope, canvas) {
+    if !super::layers::require_closed(scope, canvas)
+        || !super::backing_store::require_canvas_origin_clean(scope, canvas)
+    {
         return;
     }
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
