@@ -429,7 +429,7 @@ pub(crate) use forms::{control_label_handles, v8_pattern_is_usable};
 pub(crate) use forms::{
     dispatch_text_control_event, is_text_control, queue_text_control_selection_change_event,
     replace_text_control_selection, replace_text_control_selection_for_insert_html,
-    text_control_set_selection_range_internal, text_control_value,
+    text_control_break_target, text_control_set_selection_range_internal, text_control_value,
 };
 pub(crate) use forms::{form_control_is_effectively_disabled, input_files_for_object};
 #[cfg(feature = "molio")]

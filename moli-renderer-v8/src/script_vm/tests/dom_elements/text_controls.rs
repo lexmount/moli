@@ -1680,6 +1680,40 @@ fn exec_command_insert_html_enforces_maxlength_in_utf16_units() {
 }
 
 #[test]
+fn break_commands_replace_only_multiline_control_selections() {
+    let mut vm = new_storage_html_test_vm(
+        "https://break-commands-replace-only-multiline-control-selections.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const command of ['insertLineBreak', 'insertParagraph']) {
+            if (!document.queryCommandSupported(command)) return false;
+            for (const tag of ['input', 'textarea']) {
+              const field = document.createElement(tag);
+              field.value = 'abcd';
+              document.body.append(field);
+              field.focus();
+              field.setSelectionRange(1, 3);
+              const events = [];
+              field.onbeforeinput = () => events.push('beforeinput');
+              field.oninput = e => events.push([e.inputType, e.data]);
+              if (!document.queryCommandEnabled(command) || !document.execCommand(command)) return false;
+              if (tag === 'textarea') {
+                if (field.value !== 'a\nd' || field.selectionStart !== 2 || field.selectionEnd !== 2 ||
+                    events.length !== 1 || events[0][0] !== command || events[0][1] !== null) return false;
+              } else if (field.value !== 'abcd' || events.length) return false;
+              field.readOnly = true;
+              if (document.queryCommandEnabled(command) || document.execCommand(command)) return false;
+              field.remove();
+            }
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn exec_command_insert_html_matches_chromium_text_control_matrix() {
     let mut vm = new_storage_test_vm("https://exec-command-insert-html-matrix.test/");
     let failures = vm
