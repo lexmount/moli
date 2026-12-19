@@ -265,6 +265,7 @@ pub(super) enum DomStringReflection {
     TableSectionChOff,
     TableSectionVAlign,
     TableWidth,
+    TemplateHtmlFor,
     TrackLabel,
     UlType,
     SvgAnchorDownload,
@@ -826,6 +827,10 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::TableWidth,
             DomStringReflectionDescriptor::new("HTMLTableElement", "width", "width"),
+        ),
+        (
+            DomStringReflection::TemplateHtmlFor,
+            DomStringReflectionDescriptor::new("HTMLTemplateElement", "for", "htmlFor"),
         ),
         (
             DomStringReflection::TrackLabel,
