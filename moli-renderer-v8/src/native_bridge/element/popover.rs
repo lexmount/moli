@@ -293,6 +293,12 @@ pub(super) fn close_open_auto_popovers(
         if !popover_is_open(runtime, candidate) {
             continue;
         }
+        // A hint may replace another hint without dismissing the auto stack.
+        if effective_popover_state(runtime, opening) == Some("hint")
+            && effective_popover_state(runtime, candidate) == Some("auto")
+        {
+            continue;
+        }
         if popover_flat_tree_contains(runtime, candidate, opening)
             || source.is_some_and(|source| popover_flat_tree_contains(runtime, candidate, source))
         {
