@@ -1437,6 +1437,17 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
         if boundary_order(dom, from, to).is_some_and(|order| order.is_lt()) {
             [start, end] = [from, to];
         }
+        if input_type.deletion_direction().is_some()
+            || matches!(input_type, TextEditInputType::InsertText)
+        {
+            [start, end] = whitespace::range_including_trimmed_spaces(
+                runtime,
+                host,
+                [start, end],
+                order.is_eq(),
+                &is_editable,
+            );
+        }
     }
     new_editing_range(scope, document, start, end)
 }
