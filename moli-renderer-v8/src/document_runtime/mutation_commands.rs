@@ -1913,6 +1913,7 @@ pub(crate) struct RuntimeMutationApplyResult {
     svg_use_mutations: super::svg_use::SvgUseMutations,
     disconnected_svg_use_roots: Vec<DomHandle>,
     changed_slots: Vec<DomHandle>,
+    radio_checkedness_changes: Vec<DomHandle>,
     stylesheet_owner_changes: Vec<crate::dom::native::DomStylesheetOwnerChange>,
     inline_style_attribute_csp_mutations: Vec<InlineStyleAttributeCspMutation>,
     connected_style_csp_roots: Vec<DomHandle>,
@@ -1952,6 +1953,7 @@ pub(super) fn finish_runtime_mutation_effects(
         disconnected_svg_use_roots,
         changed_slots,
         stylesheet_owner_changes,
+        radio_checkedness_changes,
         inline_style_attribute_csp_mutations,
         connected_style_csp_roots,
     } = result;
@@ -1964,6 +1966,15 @@ pub(super) fn finish_runtime_mutation_effects(
 
     runtime.finish_meta_refresh_mutation_candidates(scope, host_ptr, meta_refresh_candidates);
 
+    for radio in radio_checkedness_changes {
+        unsafe { &mut *host_ptr }.note_element_state_style_activity_with_old_state(
+            radio,
+            StyloElementState::CHECKED
+                | StyloElementState::INDETERMINATE
+                | StyloElementState::VALIDITY_STATES,
+            None,
+        );
+    }
     for popover in removed_open_popovers {
         // Native tree mutation already cleared the open state.
         unsafe { &mut *host_ptr }.take_popover_focus_restore_target(popover);
@@ -2301,6 +2312,7 @@ pub(super) fn prepare_runtime_mutation_effects(
             Vec::new()
         },
         changed_slots: effects.slots().changed_slots().to_vec(),
+        radio_checkedness_changes: effects.style().radio_checkedness_changes().to_vec(),
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
         connected_style_csp_roots,
