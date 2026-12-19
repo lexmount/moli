@@ -15,6 +15,7 @@ use moli_webapi::web_audio::{
 
 mod media_element_source;
 mod offline_context;
+mod script_processor;
 pub(in crate::context_bootstrap) use offline_context::constructor as offline_audio_context_constructor_callback;
 
 const AUDIO_CONTEXT_MODULES_SLOT: &str = "__moliAudioContextModules";
@@ -147,6 +148,8 @@ struct AudioWorkletNodeTemplateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
 struct BaseAudioContextPrototypeDeclaration {
+    #[webapi(method = "createScriptProcessor", length = 0, callback = script_processor::create)]
+    create_script_processor: (),
     #[webapi(accessor_property = "currentTime", getter = context::current_time_getter)]
     current_time: (),
     #[webapi(accessor_property, getter = audio_context_state_getter)]
@@ -208,6 +211,7 @@ pub(in crate::context_bootstrap) fn install_web_audio_template_bindings<'s>(
     let prototype = template.prototype_template(scope);
     match interface_name {
         "Worklet" => WorkletPrototypeDeclaration::initialize_prototype_template(scope, prototype),
+        "ScriptProcessorNode" => script_processor::install(scope, prototype),
         "BaseAudioContext" => {
             BaseAudioContextPrototypeDeclaration::initialize_prototype_template(scope, prototype);
             moli_webapi::web_audio::install_base_audio_context_node_factories(scope, prototype);
