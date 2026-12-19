@@ -159,6 +159,38 @@ fn child_document_create_element_exposes_css_style_declaration() {
     );
 }
 #[test]
+fn style_sheet_refreshes_for_direct_character_data_replacement() {
+    let mut vm = new_storage_html_test_vm("https://style-child-character-data.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const style of [document.createElement('style'), document.createElementNS('http://www.w3.org/2000/svg','style')]) {
+              style.textContent = 'b { color: red }';
+              document.head.append(style);
+              for (const child of [document.createComment('x'), document.createProcessingInstruction('x','x'), document.createTextNode(' ')]) {
+                style.append(child);
+                const old = style.sheet;
+                old.insertRule('p {}',0);
+                child.appendData(' ');
+                const current = style.sheet;
+                if (old === current || old.ownerNode !== null || old.cssRules.length !== 2) return 'old ' + child.nodeName;
+                if (current.ownerNode !== style || current.cssRules.length !== 1) return 'rules';
+                child.replaceData(0,child.length,child.data);
+                if (style.sheet === current) return 'equal ' + child.nodeName;
+              }
+              const span = style.appendChild(document.createElement('span'));
+              const child = span.appendChild(document.createComment('a'));
+              const sheet = style.sheet;
+              child.appendData('x');
+              if (sheet !== style.sheet) return 'nested';
+              style.remove();
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn inline_style_declaration_preserves_url_base_across_unrelated_mutation() {
     let mut vm = new_storage_test_vm("https://inline-style-base.test/cssom/page.html");
 

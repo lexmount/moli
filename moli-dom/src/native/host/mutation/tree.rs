@@ -689,22 +689,32 @@ impl DomHost {
         };
         let old_value = records_enabled.then(|| text.data().to_owned());
         text.append_data(value);
-        self.text_data_mutation_effects(handle, records_enabled, old_value)
+        self.character_data_effects(handle, true, true, old_value)
     }
 
-    fn text_data_mutation_effects(
+    fn character_data_effects(
         &mut self,
         handle: DomHandle,
-        records_enabled: bool,
+        changed: bool,
+        is_text: bool,
         old_value: Option<String>,
     ) -> DomMutationEffects {
-        self.record_mutation(MutationScope::QueryState, [handle]);
-        let mut effects = self.node_update_effects(handle);
-        effects.mark_style_character_data_mutation(handle);
+        let mut effects = if changed {
+            self.record_mutation(MutationScope::QueryState, [handle]);
+            let mut effects = self.node_update_effects(handle);
+            if is_text {
+                effects.mark_style_character_data_mutation(handle);
+            }
+            effects
+        } else {
+            DomMutationEffects::default()
+        };
+        // Replace data runs the parent's children changed steps even for
+        // equal data and for comments or processing instructions.
         if let Some(parent) = self.parent_node(handle) {
             self.mark_stylesheet_owner_contents_change_for_parent(&mut effects, parent);
         }
-        if records_enabled {
+        if self.mutation_records_enabled() {
             effects.mark_character_data_mutation(handle, old_value);
         }
         effects
@@ -760,10 +770,7 @@ impl DomHost {
                     }
                     _ => false,
                 };
-                if !changed {
-                    return DomMutationEffects::default();
-                }
-                self.text_data_mutation_effects(handle, records_enabled, old_value)
+                self.character_data_effects(handle, changed, true, old_value)
             }
             NodeType::Element | NodeType::DocumentFragment => {
                 let children = self.child_handles(handle).collect::<Vec<_>>();
@@ -813,16 +820,11 @@ impl DomHost {
                 else {
                     return DomMutationEffects::default();
                 };
-                if comment.data() == value {
-                    return DomMutationEffects::default();
+                let changed = comment.data() != value;
+                if changed {
+                    comment.set_data(value.to_owned());
                 }
-                comment.set_data(value.to_owned());
-                self.record_mutation(MutationScope::QueryState, [handle]);
-                let mut effects = self.node_update_effects(handle);
-                if records_enabled {
-                    effects.mark_character_data_mutation(handle, old_value);
-                }
-                effects
+                self.character_data_effects(handle, changed, false, old_value)
             }
             NodeType::ProcessingInstruction => {
                 let records_enabled = self.mutation_records_enabled();
@@ -839,16 +841,11 @@ impl DomHost {
                 else {
                     return DomMutationEffects::default();
                 };
-                if pi.data() == value {
-                    return DomMutationEffects::default();
+                let changed = pi.data() != value;
+                if changed {
+                    pi.set_data(value.to_owned());
                 }
-                pi.set_data(value.to_owned());
-                self.record_mutation(MutationScope::QueryState, [handle]);
-                let mut effects = self.node_update_effects(handle);
-                if records_enabled {
-                    effects.mark_character_data_mutation(handle, old_value);
-                }
-                effects
+                self.character_data_effects(handle, changed, false, old_value)
             }
             NodeType::DocumentType => DomMutationEffects::default(),
         }
