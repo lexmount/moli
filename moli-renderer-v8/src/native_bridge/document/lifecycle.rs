@@ -856,7 +856,13 @@ fn exec_command_delete_selection<'s>(
         .get(scope, v8str(scope, "isCollapsed").into())
         .is_some_and(|value| value.boolean_value(scope))
     {
-        if !exec_command_delete_non_collapsed_selection(scope, runtime_ptr, document, selection) {
+        if !exec_command_delete_non_collapsed_selection(
+            scope,
+            runtime_ptr,
+            document,
+            selection,
+            command,
+        ) {
             let _ = call_object_method(scope, selection, "deleteFromDocument", &[]);
         }
         return true;
@@ -973,6 +979,7 @@ fn exec_command_delete_non_collapsed_selection<'s>(
     runtime_ptr: *mut PageScriptHost,
     document: v8::Local<'s, v8::Object>,
     selection: v8::Local<'s, v8::Object>,
+    command: &str,
 ) -> bool {
     let Some(anchor_node) = selection.get(scope, v8str(scope, "anchorNode").into()) else {
         return false;
@@ -1000,6 +1007,18 @@ fn exec_command_delete_non_collapsed_selection<'s>(
         return true;
     }
     let Some(protected_inert_root) = inert_ancestor_or_self(runtime, focus_handle) else {
+        if let Some(host) = contenteditable_editing_host(runtime, anchor_handle)
+            && contenteditable_editing_host(runtime, focus_handle) == Some(host)
+        {
+            let input_type = if command == "forwarddelete" {
+                TextEditInputType::DeleteContentForward
+            } else {
+                TextEditInputType::DeleteContentBackward
+            };
+            return crate::native_bridge::element::replace_contenteditable_selection_after_beforeinput(
+                scope, runtime_ptr, host, "", input_type,
+            );
+        }
         return false;
     };
 

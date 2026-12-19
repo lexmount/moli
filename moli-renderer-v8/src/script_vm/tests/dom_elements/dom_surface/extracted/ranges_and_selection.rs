@@ -739,6 +739,32 @@ globalThis.__readFixture = () => {
     );
 }
 #[test]
+fn editable_range_deletion_reports_command_direction_after_collapsing() {
+    let mut vm = new_storage_html_test_vm("https://range-delete-input.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.body.appendChild(document.createElement('div'));
+            host.contentEditable = 'true';
+            host.focus();
+            const s = getSelection();
+            const log = [];
+            host.onbeforeinput = () => log.push('before');
+            host.oninput = e => log.push([e.inputType,e.data === null,e.target === host,s.isCollapsed,s.focusOffset,host.textContent].join('/'));
+            for (const [command, anchor, focus] of [['delete',3,1], ['forwardDelete',1,3]]) {
+              host.textContent = 'abcde';
+              s.setBaseAndExtent(host.firstChild,anchor,host.firstChild,focus);
+              if (!document.execCommand(command)) return command;
+            }
+            s.setBaseAndExtent(host.firstChild,0,host.firstChild,1);
+            s.deleteFromDocument();
+            const expected = 'deleteContentBackward/true/true/true/1/ade,deleteContentForward/true/true/true/1/ade';
+            return host.textContent === 'de' && log.join() === expected ? 'ok' : log.join();
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_only_applies_inert_attribute_to_html_elements() {
     let mut vm = new_storage_test_vm("https://selection-html-inert-namespace.test/");
 
