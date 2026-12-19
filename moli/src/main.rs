@@ -14,12 +14,11 @@ use std::process::ExitCode;
 
 #[cfg(all(
     feature = "jemalloc",
-    not(target_os = "windows"),
-    not(target_env = "ohos"),
     not(any(
-        all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"),
+        target_os = "windows",
+        target_env = "ohos",
         all(
-            target_os = "macos",
+            any(target_os = "macos", all(target_os = "linux", target_env = "gnu")),
             any(target_arch = "x86_64", target_arch = "aarch64")
         )
     ))

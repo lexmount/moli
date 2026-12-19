@@ -1,14 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
-(cd "$v8" && sha256sum -c SHA256SUMS)
-(cd "vendor/v8-$v8_version/src" && sha256sum -c "$v8/binding-source.sha256")
-grep -Fxq "target_cpu = \"$cpu\"" "$v8/args.gn"
-export RUSTY_V8_ARCHIVE="$v8/librusty_v8.a" RUSTY_V8_SRC_BINDING_PATH="$v8/src_binding.rs"
-export RUSTY_V8_ARCHIVE_SHA256=$(awk '$2 == "librusty_v8.a" {print $1}' "$v8/SHA256SUMS")
-export MOLI_ANDROID_V8_SOURCE="$src" MOLI_ANDROID_V8_DEFINES="$v8/cxx-defines.txt"
-export MOLI_ANDROID_V8_CXX=$(cat "$v8/clangxx.path")
-export MOLI_ANDROID_V8_TARGET="--target=$target$api" MOLI_ANDROID_V8_SYSROOT="$tool/sysroot"
 export "BINDGEN_EXTRA_CLANG_ARGS_$key=--target=$target$api --sysroot=$tool/sysroot -resource-dir=$("$tool/bin/clang" -print-resource-dir)"
 export CARGO_TARGET_DIR="$work/engine"
 lib=libmoli_headless.so
@@ -27,11 +19,7 @@ cp moli-headless/include/moli_headless.h "$out/include/"
 cp LICENSE-APACHE LICENSE-MIT moli-headless/README.md "$out/"
 cp -R moli-headless/examples "$out/"
 sed 's|([.][.]/README.md)|(README.md)|g' moli-headless/android/README.md > "$out/Android.md"
-mkdir -p "$out/licenses"
-cp "$src/LICENSE" "$out/licenses/rusty_v8"
-cp "$src/v8"/LICENSE* "$out/licenses/"
-cp "$src/third_party/libc++/src/LICENSE.TXT" "$out/licenses/libc++"
-cp "$src/third_party/libc++abi/src/LICENSE.TXT" "$out/licenses/libc++abi"
+python3 moli-headless/copy-v8-licenses.py "$target" "$out/licenses"
 cp "$tool/NOTICE" "$out/licenses/android-ndk"
 "$tool/bin/llvm-strip" --strip-unneeded -o "$dir/$lib" "$CARGO_TARGET_DIR/$target/release/$lib"
 "$tool/bin/llvm-readelf" -d "$dir/$lib" > "$work/$abi-dynamic.txt"

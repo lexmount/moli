@@ -12,7 +12,7 @@ esac
 
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
-source "$ios/v8-env.sh" device
+source "$ios/target.sh" device
 export CARGO_TARGET_DIR="$work/engine/$feature"
 
 cd "$repo"

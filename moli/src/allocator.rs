@@ -1,7 +1,7 @@
 //! Process-wide fallback allocator configuration for the `moli` executable.
 //!
-//! Targets with an official pointer-compressed rusty_v8 archive use its
-//! PartitionAlloc shim instead. On other non-Windows targets, the low-resource
+//! GNU/Linux and macOS on x64 and arm64 use V8's PartitionAlloc shim.
+//! On fallback targets such as Linux ARMv7, the low-resource
 //! jemalloc profile below favors returning short-lived page allocations to the
 //! operating system over maximizing allocator throughput. Keep this
 //! configuration beside the allocator declaration: changing either side

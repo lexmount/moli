@@ -7,10 +7,9 @@ edition = "2024"
 [dependencies]
 v8.workspace = true
 
-[target.'cfg(all(target_os = "ios", target_arch = "aarch64", any(target_abi = "", target_abi = "sim")))'.dependencies]
-v8 = { workspace = true, features = ["v8_enable_pointer_compression"] }
-
-[target.'cfg(target_env = "ohos")'.dependencies]
+# Select the V8 ABI once for the renderer, mobile SDKs and standalone V8 tests.
+# The fork follows Chromium on x64 and arm64. Upstream musl archives stay uncompressed.
+[target.'cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), not(target_env = "musl")))'.dependencies]
 v8 = { workspace = true, features = ["v8_enable_pointer_compression"] }
 
 [lints]

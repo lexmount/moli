@@ -3,8 +3,8 @@ on:
   pull_request:
     paths:
       - moli-headless/**
-      - vendor/v8-*/**
-      - scripts/v8-version.sh
+      - Cargo.toml
+      - Cargo.lock
       - client/molio-ios/**
       - moli-v8-init/**
       - .github/workflows/headless-ios.yml
@@ -40,10 +40,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-      - name: Build pinned jitless V8
-        run: |
-          rustup target add ${{ matrix.target }}
-          client/molio-ios/build-v8.sh ${{ matrix.platform }}
+      - name: Install the iOS Rust target
+        run: rustup target add ${{ matrix.target }}
       - name: Build Moli static library and C module
         run: moli-headless/ios/build-slice.sh ${{ matrix.platform }}
       - uses: ./.github/actions/upload-artifact-with-retry

@@ -31,14 +31,13 @@ full Xcode installation with `xcode-select`. From the repository root, run
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 export MOLI_IOS_BUILD_DIR="$PWD/target/headless-ios"
 for platform in device simulator; do
-    client/molio-ios/build-v8.sh "$platform"
     moli-headless/ios/build-slice.sh "$platform"
 done
 moli-headless/ios/package.sh
 ```
 
-The V8 builder checks the GN configuration and Mach-O platform for each
-slice. Packaging validates the XCFramework manifest and links the example
+Cargo downloads separate V8 archives for the device and simulator.
+Packaging validates the XCFramework manifest and links the example
 C client with each SDK. The ZIP and checksum are in
 `$MOLI_IOS_BUILD_DIR/dist`. CI also runs the client on a booted simulator.
 A physical-device application needs its own code signing and runtime test.

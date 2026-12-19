@@ -1636,8 +1636,12 @@ fn wasm_compile_with_options_preserves_v8_compile_exception() {
         .to_string(&scope)
         .expect("wasm compile exception should stringify")
         .to_rust_string_lossy(&scope);
-    assert!(message.contains("CompileError"), "{message}");
-    assert!(message.contains("WebAssembly.Module"), "{message}");
+    // V8 prefixes the same decoder error with the native API or JS constructor name.
+    assert!(message.starts_with("CompileError: "), "{message}");
+    assert!(
+        message.ends_with("reached end while decoding section length @+9"),
+        "{message}"
+    );
     assert!(!message.contains("unknown wasm compile exception"));
 }
 

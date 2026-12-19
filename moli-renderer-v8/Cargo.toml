@@ -141,22 +141,13 @@ url = "2.5.7"
 urlpattern = { git = "https://github.com/lexmount/rust-urlpattern", rev = "0cb2793ad3e6bc809fb3a2ff16075d6393dca056" }
 idna = "1.0"
 uuid = { version = "1.23.1", default-features = false }
+v8.workspace = true
 v_xmlescape = { git = "https://github.com/lexmount/v_escape", rev = "d30e780f4d498ffae80e836bc046501f6dfde47a", default-features = false, features = ["std", "string"] }
 widestring = "1.2.1"
 style_traits = { package = "stylo_traits", version = "0.22" }
 xmlparser = "0.13.6"
 typed-num = { version = "0.3.0", default-features = false, features = ["serde"] }
 wasm_dep_analyzer = { git = "https://github.com/ldm0/wasm_dep_analyzer", branch = "moli0" }
-
-# rusty_v8 publishes pointer-compressed archives for these targets. Those
-# archives also provide the process-wide PartitionAlloc allocator shim.
-[target.'cfg(any(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"), all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64"))))'.dependencies]
-v8 = { workspace = true, features = ["v8_enable_pointer_compression"] }
-
-# Keep the upstream V8 configuration on targets without an official
-# pointer-compressed archive.
-[target.'cfg(not(any(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"), all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")))))'.dependencies]
-v8.workspace = true
 
 [dev-dependencies]
 moli-indexeddb = { path = "../moli-indexeddb", features = ["test-support"] }

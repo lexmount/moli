@@ -28,8 +28,8 @@ Each ZIP contains a C header, a stripped shared library in
 
 Use Linux x86-64 with Git, Rustup, Python 3, curl, a C/C++ toolchain, libclang
 21 and Android NDK r28c. Run from the repository root with the usual Moli
-build prerequisites. V8 is compiled from source and needs substantial time
-and disk space. Run the two builds sequentially when sharing a workspace.
+build prerequisites. Cargo fetches the matching V8 archive and Rust bindings
+for each ABI.
 
 ```sh
 sdkmanager "ndk;28.2.13676358"
@@ -37,7 +37,6 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 export LIBCLANG_PATH=/usr/lib/llvm-21/lib
 rustup target add aarch64-linux-android x86_64-linux-android
 for abi in arm64-v8a x86_64; do
-    moli-headless/android/build-v8.sh "$abi"
     moli-headless/android/build.sh "$abi"
 done
 ```
