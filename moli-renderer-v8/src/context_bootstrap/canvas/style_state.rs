@@ -469,7 +469,7 @@ pub(super) fn text_run<'a, 's>(
     context: v8::Local<'s, v8::Object>,
     text: &'a str,
     font: moli_canvas::BitmapFont,
-) -> moli_canvas::TextRun<'a> {
+) -> super::text::CanvasText<'a> {
     let context = web_api_object_target(scope, context).expect("validated Canvas receiver");
     let caps = get_private_value(scope, context, CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT)
         .and_then(|value| value.to_rust_string_lossy(scope).parse().ok())
@@ -479,13 +479,13 @@ pub(super) fn text_run<'a, 's>(
             get_private_value(scope, context, slot).expect("native drawing state is initialized");
         spacing_pixels(&value.to_rust_string_lossy(scope), font)
     };
-    moli_canvas::TextRun::new(
-        text,
+    let style = super::text::Style {
         font,
-        spacing(CANVAS_CONTEXT_LETTER_SPACING_SLOT),
-        spacing(CANVAS_CONTEXT_WORD_SPACING_SLOT),
-    )
-    .with_variant_caps(caps)
+        caps,
+        letter_spacing: spacing(CANVAS_CONTEXT_LETTER_SPACING_SLOT),
+        word_spacing: spacing(CANVAS_CONTEXT_WORD_SPACING_SLOT),
+    };
+    super::text::CanvasText::new(scope, context, text, style)
 }
 
 #[derive(strum::EnumString, strum::IntoStaticStr)]

@@ -22,7 +22,7 @@ pub(crate) use child_context::window_length_getter;
 pub(super) use child_context::{
     window_credentialless_getter, window_cross_origin_isolated_getter, window_frame_element_getter,
 };
-pub(super) use document::{WINDOW_DOCUMENT_SLOT, window_document_getter_template};
+pub(super) use document::{WINDOW_DOCUMENT_SLOT, window_document, window_document_getter_template};
 pub(crate) use document::{
     bind_current_child_window_document, retain_window_document_in_retired_realm,
 };

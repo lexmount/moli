@@ -14,7 +14,7 @@ pub(in crate::native_bridge) use accessors::{
     replace_adopted_style_sheets_array_contents,
 };
 pub(crate) use accessors::{
-    node_document_adopted_style_sheets_getter_function,
+    document_font_face_set, node_document_adopted_style_sheets_getter_function,
     node_document_adopted_style_sheets_setter_function, node_document_style_sheets_getter_function,
 };
 pub(crate) use projection::{
