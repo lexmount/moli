@@ -94,6 +94,7 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     ImageData,
     EncodedAudioChunk,
     EncodedVideoChunk,
+    CanvasFilter,
     Path2D,
     VideoFrame,
     AudioData,

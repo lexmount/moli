@@ -1,4 +1,4 @@
-//! Convert the CSS string, object or object sequence accepted by beginLayer.
+//! Convert the CSS string, object or object sequence used by CanvasFilter and beginLayer.
 //! Conversion finishes before the renderer allocates a layer or saves state.
 
 use super::{CanvasFilter, Effect};
@@ -50,13 +50,10 @@ impl LayerFilter {
         context: v8::Local<'s, v8::Object>,
     ) -> Option<Rc<CanvasFilter>> {
         match self.0 {
-            Input::Css(css) => CanvasFilter::parse(scope, context, css).ok().flatten(),
-            Input::Effects(effects) => (!effects.is_empty()).then(|| {
-                Rc::new(CanvasFilter {
-                    spelling: webidl::DomString16(Vec::new()),
-                    effects,
-                })
-            }),
+            Input::Css(css) => CanvasFilter::parse(scope, context, &css).ok().flatten(),
+            Input::Effects(effects) => {
+                (!effects.is_empty()).then(|| Rc::new(CanvasFilter { effects }))
+            }
         }
     }
 }
