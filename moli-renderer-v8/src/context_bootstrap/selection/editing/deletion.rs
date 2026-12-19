@@ -1871,7 +1871,11 @@ pub(super) fn join_start(
         if !is_editable(runtime, br) || inert_ancestor(dom, br).is_some() {
             return None;
         }
-        return boundary_of_node(dom, br, false);
+        let first = empty_wrappers_before_padding(runtime, left, br)
+            .last()
+            .copied()
+            .unwrap_or(br);
+        return boundary_of_node(dom, first, false);
     }
     if let Some(edge) = trailing_list_break_start(runtime, start.container, is_editable)
         && start.offset as usize == dom.child_handles(start.container).count()
@@ -2456,6 +2460,32 @@ fn join_sibling_blocks(
     let _ = merge_sibling_blocks(scope, runtime_ptr, document, blocks, policy, is_editable);
 }
 
+// A caret in empty formatting just before a paragraph placeholder is
+// still at the start of the blank line. Walk back from the break and
+// stop at any wrapper that contributes a box or contains other nodes.
+fn empty_wrappers_before_padding(
+    runtime: &PageScriptHost,
+    block: DomHandle,
+    br: DomHandle,
+) -> Vec<DomHandle> {
+    let dom = runtime.dom_host();
+    let previous = dom.previous_sibling(br);
+    if !previous
+        .and_then(|node| dom.node(node))
+        .is_some_and(is_inline_formatting)
+        || lone_editor_break_with(dom, block, is_inline_formatting) != Some(br)
+    {
+        return Vec::new();
+    }
+    std::iter::successors(previous, |&node| dom.previous_sibling(node))
+        .take_while(|&wrapper| {
+            dom.dom()
+                .light_subtree_handles(wrapper, true)
+                .all(|node| is_plain_inline_container(runtime, node))
+        })
+        .collect()
+}
+
 fn remove_joining_break(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -2464,10 +2494,18 @@ fn remove_joining_break(
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
+    let wrappers = empty_wrappers_before_padding(runtime, block, line_break);
     if let Some(container) = runtime.dom_host().parent_node(line_break)
         && is_editable(runtime, container)
         && runtime.remove_child(scope, runtime_ptr, container, line_break)
     {
+        for wrapper in wrappers {
+            if runtime.dom_host().parent_node(wrapper) == Some(container)
+                && is_editable(runtime, wrapper)
+            {
+                let _ = runtime.remove_child(scope, runtime_ptr, container, wrapper);
+            }
+        }
         prune_empty_boundary(scope, runtime_ptr, block, container, is_editable);
         return true;
     }
