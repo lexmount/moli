@@ -443,8 +443,9 @@ pub(super) fn normalize_cssom_font_family_value(value: &str) -> Option<String> {
 }
 
 fn font_family_name_can_serialize_unquoted(name: &str) -> bool {
-    let lowered = name.to_ascii_lowercase();
-    if font_family_name_is_reserved(&lowered)
+    // An unquoted family must not start with a generic or reserved keyword.
+    let first = name.split_once(' ').map_or(name, |(first, _)| first);
+    if font_family_name_is_reserved(&first.to_ascii_lowercase())
         || name.chars().any(|ch| ch.is_whitespace() && ch != ' ')
     {
         return false;

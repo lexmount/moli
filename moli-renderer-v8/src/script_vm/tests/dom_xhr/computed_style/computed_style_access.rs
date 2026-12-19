@@ -626,6 +626,27 @@ fn computed_style_custom_property_names_use_iframe_viewport() {
 }
 
 #[test]
+fn computed_font_family_preserves_reserved_leading_identifiers() {
+    let mut vm = new_storage_html_test_vm("https://computed-family-keywords.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const element = document.body.appendChild(document.createElement('span'));
+            const style = getComputedStyle(element);
+            for (const name of ['serif Display', 'Serif Text', 'sans-serif A', 'monospace Display', 'system-ui Display']) {
+              element.style.fontFamily = "'" + name + "'";
+              const expected = '"' + name + '"';
+              if (style.fontFamily !== expected || style.getPropertyValue('font-family') !== expected) return name;
+            }
+            element.style.fontFamily = 'serif';
+            if (style.fontFamily !== 'serif') return 'generic';
+            element.style.fontFamily = '"Display"';
+            return style.fontFamily === 'Display' ? 'ok' : 'identifier';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn computed_font_family_serializes_css_fonts_generic_functions() {
     let mut vm = new_storage_test_vm("https://font-family-generic-functions.test/");
 
