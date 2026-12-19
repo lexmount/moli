@@ -304,6 +304,7 @@ pub(crate) use events::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use focus::focus_live_element_for_inspector;
+pub(crate) use focus::is_block_editing_host;
 pub(crate) use focus::is_disabled_form_control;
 use focus::is_focusable;
 pub(crate) use focus::{
