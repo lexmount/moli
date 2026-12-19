@@ -17,7 +17,8 @@ async (owner, callee, kind, label) => {
     const same = (actual, expected) => actual.length === expected.length && actual.every((value,index)=>Object.is(value,expected[index]) || value === expected[index]);
     const near = (actual, expected, epsilon=0.003) => actual.length === expected.length && actual.every((value,index)=>Math.abs(value-expected[index])<=epsilon);
     const read = (context, ...args) => Array.from(get(context, ...args).data);
-    for (const colorSpace of ['srgb','display-p3']) for (const colorType of ['unorm8','float16']) {
+    const colorSpaces = ['srgb', 'srgb-linear', 'display-p3', 'display-p3-linear'];
+    for (const colorSpace of colorSpaces) for (const colorType of ['unorm8','float16']) {
         await check('native context settings '+colorSpace+' '+colorType, () => {
             const [canvas,context] = make(2,1,{colorSpace,colorType,willReadFrequently:true});
             const attributes = Reflect.apply(proto.getContextAttributes,context,[]);
@@ -42,6 +43,23 @@ async (owner, callee, kind, label) => {
             return near(read(context,0,0,1,1,colorSpace), colorType === 'float16' ? [2,-1,0.5,0.5] : [1,0,0.5,128/255]);
         });
     }
+    for (const encoded of ['srgb', 'display-p3']) {
+        const colorSpace = encoded + '-linear';
+        await check('linear light conversion and alpha '+colorSpace, () => {
+            const [,context] = make(1,1,{colorSpace,colorType:'float16'});
+            put(context,floats([0.5,0.25,1,0.5],encoded),0,0);
+            // The transfer curve applies to straight RGB, never to alpha.
+            return near(read(context,0,0,1,1,colorSpace),[0.21404,0.05088,1,0.5]) &&
+                near(read(context,0,0,1,1,encoded),[0.5,0.25,1,0.5]);
+        });
+    }
+    await check('linear P3 retains colors outside the sRGB gamut', () => {
+        const [,context] = make(1,1,{colorSpace:'srgb-linear',colorType:'float16'});
+        context.fillStyle = 'color(display-p3-linear 1 0 0)';
+        context.fillRect(0,0,1,1);
+        return near(read(context,0,0,1,1,'srgb-linear'),[1.22494,-0.04206,-0.01964,1]) &&
+            near(read(context,0,0,1,1,'display-p3-linear'),[1,0,0,1]);
+    });
     await check('context dictionary order and exception identity', () => {
         const canvas = kind === 'element' ? owner.document.createElement('canvas') : new owner.OffscreenCanvas(1,1);
         const log=[],sentinel=new owner.Error('settings');
@@ -134,7 +152,7 @@ async (owner, callee, kind, label) => {
         put(context,snapshot,0,0);
         return near(read(context,0,0,1,1,'display-p3'),[1,0,0,1]);
     });
-    for(const colorSpace of ['srgb','display-p3'])for(const premultiplyAlpha of ['none','premultiply','default']) {
+    for(const colorSpace of colorSpaces)for(const premultiplyAlpha of ['none','premultiply','default']) {
         await check('ImageBitmap preserves source precision '+colorSpace+' '+premultiplyAlpha, async () => {
             const source=floats([1,2,-1,1],colorSpace);
             const pending=Reflect.apply(callee.createImageBitmap,callee,[source,{premultiplyAlpha}]);

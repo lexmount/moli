@@ -30,7 +30,7 @@ async fn canvas_hdr_pixels_preserve_native_precision_and_color_across_realms() {
         "{}",
         vm.eval("JSON.stringify(__hdrResults)").unwrap()
     );
-    assert_eq!(vm.eval("__hdrResults.length").unwrap(), "272");
+    assert_eq!(vm.eval("__hdrResults.length").unwrap(), "408");
     assert_eq!(
         vm.eval("JSON.stringify(__hdrResults.filter(row=>!row.passed))")
             .unwrap(),

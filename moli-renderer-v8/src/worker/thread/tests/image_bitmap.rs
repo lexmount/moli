@@ -48,7 +48,7 @@ async fn worker_image_bitmap_clone_and_transfer_preserve_native_data_across_glob
         };
         let result: serde_json::Value =
             serde_json::from_str(console.message.strip_prefix("log: ").unwrap()).unwrap();
-        assert_eq!(result["total"], 26, "{result}");
+        assert_eq!(result["total"], 34, "{result}");
         assert_eq!(result["failures"], serde_json::json!([]), "{result}");
         handle.terminate_and_join();
     }
@@ -94,7 +94,7 @@ async fn worker_canvas_hdr_pixels_preserve_precision_across_global_kinds() {
         };
         let result: serde_json::Value =
             serde_json::from_str(console.message.strip_prefix("log: ").unwrap()).unwrap();
-        assert_eq!(result["total"], 35, "{result}");
+        assert_eq!(result["total"], 52, "{result}");
         assert_eq!(result["failures"], serde_json::json!([]), "{result}");
         handle.terminate_and_join();
     }
