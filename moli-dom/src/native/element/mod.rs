@@ -647,6 +647,10 @@ impl Element {
         self.control_state().input_value_user_edited()
     }
 
+    pub fn pending_editor_text(&self) -> Option<&str> {
+        self.control_state().editor_value()
+    }
+
     pub fn input_bad_input(&self) -> bool {
         self.control_state().input_bad_input()
     }
@@ -791,22 +795,33 @@ impl Element {
         if self.is_html_input() && self.input_type() == InputType::File {
             return false;
         }
-        let (value, bad_input) = if self.is_html_input() {
-            let input_type = self.input_type();
-            let bad_input = input_type == InputType::Number
-                && !value.is_empty()
-                && !is_valid_number_input_value(value);
-            let value = if bad_input {
-                String::new()
+        let input_type = self.input_type();
+        let number = self.is_html_input() && input_type == InputType::Number;
+        let public = if number {
+            // A leading plus and an unfinished fraction are valid intermediate edits.
+            let text = value
+                .strip_prefix('+')
+                .filter(|rest| !rest.starts_with('-'))
+                .unwrap_or(value);
+            let text = text.strip_suffix('.').unwrap_or(text);
+            if is_valid_number_input_value(text) {
+                text.to_owned()
             } else {
-                self.sanitized_input_value(value)
-            };
-            (value, bad_input)
+                String::new()
+            }
+        } else if self.is_html_input() {
+            self.sanitized_input_value(value)
         } else {
-            (value.to_owned(), false)
+            value.to_owned()
         };
+        let bad_input = number && !value.is_empty() && public.is_empty();
+        let transient = (number || input_type == InputType::Email) && public != value;
         let control_state = self.control_state_mut();
-        let value_changed = control_state.set_input_value_from_user_edit(&value, bad_input);
+        let value_changed = control_state.set_input_value_from_user_edit(
+            &public,
+            bad_input,
+            transient.then_some(value),
+        );
         let autofill_changed = control_state.set_autofilled(false);
         value_changed || autofill_changed
     }

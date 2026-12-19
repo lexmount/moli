@@ -24,7 +24,15 @@ pub(super) fn clamp_text_control_offset(
     handle: DomHandle,
     offset: u32,
 ) -> u32 {
-    let len = utf16_len(&text_control_value(runtime, handle)) as u32;
+    let len = runtime
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .and_then(|element| element.pending_editor_text())
+        .map_or_else(
+            || utf16_len(&text_control_value(runtime, handle)),
+            utf16_len,
+        ) as u32;
     offset.min(len)
 }
 
