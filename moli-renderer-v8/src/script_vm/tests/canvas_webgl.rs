@@ -1064,6 +1064,51 @@ fn html_canvas_2d_text_methods_are_available_for_fingerprinting_scripts() {
 }
 
 #[test]
+fn canvas_render_hints_survive_nested_saves_and_reject_invalid_keywords() {
+    let mut vm = new_storage_html_test_vm("https://canvas-render-hints.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+              const c = canvas.getContext('2d');
+              for (const [name, values] of [
+                ['fontKerning', ['normal','none']],
+                ['textRendering', ['optimizeSpeed','optimizeLegibility','geometricPrecision']]
+              ]) {
+                if (c[name] !== 'auto') return name;
+                const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(c), name).set;
+                let calls = 0;
+                const arg = {toString() { calls++; return values[0]; }};
+                try { setter.call({},arg); return 'receiver'; }
+                catch (e) { if (!(e instanceof TypeError) || calls) return 'conversion order'; }
+                c.save();
+                c[name] = arg;
+                c.save();
+                for (const value of values) {
+                  c[name] = value;
+                  c[name] = value.toUpperCase();
+                  c[name] = 'inherit';
+                  if (c[name] !== value) return value;
+                }
+                c.restore();
+                if (c[name] !== values[0] || calls !== 1) return 'restore';
+                c.restore();
+                if (c[name] !== 'auto') return 'outer';
+                c[name] = values[1];
+                canvas.width++;
+                if (c[name] !== 'auto') return 'resize';
+              }
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_text_metrics_width_is_a_branded_readonly_snapshot() {
     let mut vm = new_storage_test_vm("https://text-metrics.test/");
     let result = vm
