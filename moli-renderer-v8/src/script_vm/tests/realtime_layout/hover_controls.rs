@@ -1025,7 +1025,10 @@ async fn realtime_hover_controls_replace_a_paragraph_without_renumbering_its_nei
                 host.with_latest_layout_tree_for_document(host.document_handle(), |tree| {
                     let neighbor = tree.fragments.iter().last().unwrap();
                     assert_eq!(tree.fragments.iter().count(), tree.fragments.len());
-                    for fragment in tree.fragments.iter() {
+                    assert_eq!(tree.fragments.get(tree.fragments.len()), None);
+                    for (i,fragment) in tree.fragments.iter().enumerate() {
+                        assert_eq!(tree.fragments.get(i), Some(fragment));
+                        assert_eq!(&tree.fragments[i],fragment);
                         assert_eq!(tree.fragment(fragment.id), Some(fragment));
                     }
                     for b in &tree.boxes {
@@ -1246,6 +1249,33 @@ async fn realtime_background_samples_skip_an_unaffected_svg_and_respect_explicit
                 assert_eq!(vm.eval("button.offsetWidth").unwrap(),"150");
             }
             check_fresh_paint(&vm,&snapshot,&ms.to_string());
+        }
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_large_paint_group_does_not_consume_the_next_contexts_hit_order() {
+    tokio::task::LocalSet::new().run_until(async {
+        let html = format!(r#"<!doctype html><style>
+            body {{margin:0}} nav {{display:flex}} a {{display:inline-flex;height:30px}}
+            [popover] {{position:absolute;left:8px;top:44px;width:144px;height:40px;
+                         padding:0;border:0;margin:0;z-index:5;background:green}}
+            i {{display:block;height:1px}}
+            #front {{position:absolute;left:70px;top:44px;width:30px;height:25px;z-index:6;background:blue}}
+            </style><nav><div><a><span>Action</span></a>
+            <div id=tip popover=manual>{}</div></div></nav><div id=front></div>"#, "<i></i>".repeat(320));
+        let mut vm = realtime_vm(&html);
+        let host = vm.context_host_weak_for_test().upgrade().unwrap();
+        let session = RendererScreencastPaintSession::default();
+        paint(&mut vm, &session);
+        for open in [true,false,true] {
+            let before = host.borrow().fragment_updates_for_test();
+            let edit = if open {"tip.showPopover()"} else {"tip.hidePopover()"};
+            assert_eq!(vm.eval(&format!("{edit};document.elementFromPoint(80,52).id")).unwrap(),"front");
+            assert_eq!(vm.eval("document.elementFromPoint(15,52).closest('#tip')!==null").unwrap(),open.to_string());
+            assert_eq!(host.borrow().fragment_updates_for_test(),before+1);
+            let snapshot = paint(&mut vm,&session);
+            check_fresh_paint(&vm,&snapshot,edit);
         }
     }).await;
 }

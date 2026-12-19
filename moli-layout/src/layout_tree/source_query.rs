@@ -1167,6 +1167,39 @@ mod tests {
         )
     }
 
+    #[test]
+    fn owner_bounds_follow_fragment_edits_and_current_transforms() {
+        let mut cold = inline_fragment_tree();
+        for (i, fragment) in cold.fragments.dense.iter_mut().enumerate() {
+            fragment.rect = LayoutRect::new(1.0, i as f32 * 15.0, 10.0, 10.0);
+            fragment.paint_order = std::num::NonZeroU64::new(i as u64 + 1);
+        }
+        let mut retained = inline_fragment_tree();
+        retained.fragments = cold.fragments.clone();
+        retained.fragments.separate_owners();
+        for transform in [
+            LayoutTransform2D::IDENTITY,
+            LayoutTransform2D::translation(7.0, 4.0)
+                .concatenate(LayoutTransform2D::scale(2.0, 1.5)),
+            LayoutTransform2D::scale(0.0, 1.0),
+        ] {
+            cold.boxes[0].coordinate_space.local_to_viewport = transform;
+            retained.boxes[0].coordinate_space.local_to_viewport = transform;
+            for y in 0..60 {
+                for x in 0..48 {
+                    let p = LayoutPoint::new(x as f32, y as f32);
+                    assert_eq!(cold.hit_test(p, false), retained.hit_test(p, false));
+                    assert_eq!(cold.hit_test_all(p, true), retained.hit_test_all(p, true));
+                }
+            }
+            let fragment = &mut cold.fragments.dense[1];
+            fragment.rect = LayoutRect::new(10.0, 24.0, 9.0, 12.0);
+            retained
+                .fragments
+                .set_rects(&[(fragment.id, fragment.rect)]);
+        }
+    }
+
     fn measure_svg_viewports(tree: &mut FrozenLayoutTree<u8>, roots: &[u8]) {
         let mut svg = Box::new(crate::layout_tree::PublishedSvgLayouts::new());
         for (index, &source) in roots.iter().enumerate() {
@@ -1432,7 +1465,7 @@ mod tests {
             layout_box.geometry.fragments = vec![fragment.id];
             layout_box.principal_source = None;
             tree.boxes.push(layout_box);
-            tree.fragments.base.push(fragment);
+            tree.fragments.dense.push(fragment);
         }
         tree.split_inline_boxes
             .insert(1, vec![principal, earlier_continuation, later_continuation]);

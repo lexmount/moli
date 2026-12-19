@@ -69,7 +69,7 @@ pub struct LayoutScrollbarHit<N> {
     pub local_point: LayoutPoint,
     pub viewport_to_local: LayoutTransform2D,
     /// Exact ordinal in the same paint order as DOM fragments.
-    pub paint_order: u32,
+    pub paint_order: u64,
 }
 
 /// One scrollbar in its owning box's local coordinate space.

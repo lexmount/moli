@@ -486,7 +486,7 @@ impl LayoutScrollExtent {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutScrollbarControls {
     pub(crate) owner: LayoutOutputBoxId,
-    pub(crate) paint_order: Option<u32>,
+    pub(crate) paint_order: Option<std::num::NonZeroU64>,
     /// Clip for the overlay control's paint and hit testing.
     pub(crate) clip_chain: Option<LayoutClipChainId>,
     pub horizontal_scrollbar: Option<crate::LayoutScrollbarGeometry>,
@@ -585,7 +585,7 @@ pub struct LayoutFragment {
     pub(crate) inline_box_model: Option<NonZeroU32>,
     pub coordinate_space: LayoutCoordinateSpaceId,
     pub clip_chain: Option<LayoutClipChainId>,
-    pub paint_order: Option<u32>,
+    pub paint_order: Option<std::num::NonZeroU64>,
 }
 
 #[cfg(test)]

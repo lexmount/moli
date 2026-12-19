@@ -29,36 +29,18 @@ pub(crate) struct PaintMetadata {
 }
 
 impl PaintMetadata {
-    fn insertions(&self) -> &[crate::stacking::Insertion] {
-        self.index.as_ref().map_or(&[], |i| &i.order.insertions)
+    fn groups(&self) -> &[crate::stacking::PaintGroup] {
+        self.index.as_ref().map_or(&[], |i| &i.order.groups)
     }
 
     pub(crate) fn event_count(&self) -> usize {
-        self.events.len()
-            + self
-                .insertions()
-                .iter()
-                .map(|g| g.events.len())
-                .sum::<usize>()
-    }
-
-    pub(crate) fn event(&self, mut index: usize) -> PaintOrderEvent {
-        for group in self.insertions() {
-            if index < group.slot {
-                break;
-            }
-            if let Some(event) = group.events.get(index - group.slot) {
-                return *event;
-            }
-            index -= group.events.len();
-        }
-        self.events[index]
+        self.events.len() + self.groups().iter().map(|g| g.events.len()).sum::<usize>()
     }
 
     pub(crate) fn ordered_events(&self) -> impl Iterator<Item = PaintOrderEvent> + '_ {
-        self.insertions()
+        self.groups()
             .iter()
-            .map(|g| (g.slot, g.events.as_slice()))
+            .map(|g| (g.slot, g.events.as_ref()))
             .chain(std::iter::once((self.events.len(), &[][..])))
             .scan(0, |start, (end, group)| {
                 let from = std::mem::replace(start, end);
@@ -248,7 +230,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
 
     pub(crate) fn fragment(&self, id: LayoutFragmentId) -> &LayoutFragment {
         match self.fragments {
-            FragmentView::Published(store) => &store[id.index()],
+            FragmentView::Published(store) => store.by_id(id).expect("live fragment"),
             FragmentView::Pass(fragments) => &fragments[id.index()],
         }
     }

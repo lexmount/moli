@@ -1,5 +1,5 @@
 //! A positioned child belongs to a CSS stacking context, not its parent's
-//! paint range. Index insertion points once and retain the original stream.
+//! paint range. Own closed stacking contexts separately from the fixed phases.
 use super::*;
 use std::collections::HashMap;
 
@@ -46,12 +46,12 @@ fn collect<N: Copy + Debug + Eq + Hash>(
     }
 }
 
-pub(crate) struct Insertion {
+pub(crate) struct PaintGroup {
     root: LayoutBoxId,
     key: (i32, usize),
     count: usize,
     pub(crate) slot: usize,
-    pub(crate) events: Vec<PaintOrderEvent>,
+    pub(crate) events: Box<[PaintOrderEvent]>,
 }
 
 #[derive(Default)]
@@ -68,7 +68,7 @@ pub(crate) struct OrderIndex {
     // A block flow participates in three non-contiguous painting phases.
     // Only track anchors for actual numeric relayout boundaries.
     flows: HashMap<LayoutBoxId, [usize; 3]>,
-    pub(crate) insertions: Vec<Insertion>,
+    pub(crate) groups: Vec<PaintGroup>,
 }
 
 impl OrderIndex {
@@ -154,6 +154,89 @@ impl OrderIndex {
             }
         }
     }
+    /// A positive context that owns a complete storage suffix can use the
+    /// same sequence from the first publication through removal. The base
+    /// events keep only the permanent phases, including trailing outlines.
+    pub(crate) fn group_contexts<N: Copy + Debug + Eq + Hash>(
+        &mut self,
+        world: &LayoutWorld<N>,
+        events: &mut Vec<PaintOrderEvent>,
+        last_clip: Option<usize>,
+    ) {
+        use PaintOrderEvent::*;
+        let Some(root) = self.contexts.get_mut(&world.root) else {
+            return;
+        };
+        let mut end = root.end;
+        let mut base = self.sequence.len();
+        for &((z, sequence), start) in root.before.iter().rev() {
+            let PushStackingContext(id) = events[start] else {
+                break;
+            };
+            let first = world.boxes.index_of(id);
+            if z <= 0
+                || !world.boxes[id].style.is_absolute_positioned()
+                || first >= base
+                || last_clip.is_some_and(|clip| clip >= first)
+                || events[end - 1] != PopStackingContext(id)
+                || events[start..end]
+                    .iter()
+                    .any(|e| matches!(e, InlineBox { .. } | InlineText { .. }))
+            {
+                break;
+            }
+            // Verify both directions. A numeric probe, a sibling, or a child
+            // stored outside this interval keeps the entire context fixed.
+            let inside = |child| (first..base).contains(&world.boxes.index_of(child));
+            if (first..base).any(|i| {
+                let b = &world.boxes[i];
+                (i != first && !b.parent.is_some_and(inside))
+                    || b.children.iter().any(|&child| !inside(child))
+            }) {
+                break;
+            }
+            for i in first..base {
+                self.flows.remove(&world.boxes.id_at(i));
+            }
+            self.groups.push(PaintGroup {
+                root: id,
+                key: (z, sequence),
+                count: base - first,
+                slot: 0,
+                events: events[start..end].into(),
+            });
+            (base, end) = (first, start);
+        }
+        if self.groups.is_empty() {
+            return;
+        }
+        self.groups.reverse();
+        // A closed subtree is one contiguous interval in CSS pre-order.
+        // Adjacent intervals share the same predecessor in the fixed stream,
+        // even when z-index puts the two groups in a different paint order.
+        let mut preorder: Vec<_> = self.groups.iter_mut().collect();
+        preorder.sort_unstable_by_key(|group| group.key.1);
+        let mut next = 0;
+        let mut predecessor = 0;
+        for group in preorder {
+            if group.key.1 != next {
+                predecessor = group.key.1 - 1;
+            }
+            next = group.key.1 + group.count;
+            group.slot = end;
+            group.key.1 = predecessor;
+        }
+        for [_, _, outline] in self.flows.values_mut() {
+            if *outline > root.end {
+                *outline -= root.end - end;
+            }
+        }
+        events.drain(end..root.end);
+        root.end = end;
+        root.before.truncate(root.before.len() - self.groups.len());
+        self.contexts.retain(|_, slots| slots.end <= end);
+        self.sequence.truncate(base);
+    }
 }
 
 impl OrderEdit {
@@ -162,95 +245,6 @@ impl OrderEdit {
         root: LayoutBoxId,
     ) -> Self {
         Self::snapshot(world, root).0
-    }
-
-    /// If capture starts with visible overlays, their paint events already
-    /// belong to the initial stream. Give those groups the same lifetime as
-    /// later insertions. Require a closed run in both storage and paint order.
-    pub(crate) fn separate_contexts<N: Copy + Debug + Eq + Hash>(
-        &self,
-        world: &LayoutWorld<N>,
-        index: &mut OrderIndex,
-        events: &mut Vec<PaintOrderEvent>,
-        last_clip: Option<usize>,
-    ) -> Option<usize> {
-        use PaintOrderEvent::*;
-        if !self.closed || !index.insertions.is_empty() {
-            return None;
-        }
-        let root = index.contexts.get_mut(&world.root)?;
-        let mut end = root.end;
-        let mut base = index.sequence.len();
-        let mut limit = self.nodes.len();
-        let mut groups = Vec::new();
-        for &((z, _), start) in root.before.iter().rev() {
-            let PushStackingContext(id) = events[start] else {
-                break;
-            };
-            let first = world.boxes.index_of(id);
-            if z <= 0
-                || !world.boxes[id].style.is_absolute_positioned()
-                || events[end - 1] != PopStackingContext(id)
-                || first >= base
-                || last_clip.is_some_and(|clip| clip >= first)
-            {
-                break;
-            }
-            let Some(pos) = self.nodes[..limit].iter().rposition(|b| b.id == id) else {
-                break;
-            };
-            let count = base - first;
-            if pos == 0 || pos + count > limit || (!groups.is_empty() && pos + count != limit) {
-                break;
-            }
-            // In preorder a complete subtree consumes one pending child per
-            // node. Neither a sibling nor a static probe can fill a hole.
-            let mut pending = 1;
-            let members = &self.nodes[pos..pos + count];
-            if members.iter().any(|b| {
-                if pending == 0 || b.mixed || !(first..base).contains(&world.boxes.index_of(b.id)) {
-                    return true;
-                }
-                pending = pending - 1 + world.boxes[b.id].children.len();
-                false
-            }) || pending != 0
-            {
-                break;
-            }
-            groups.push((id, z, start..end, pos, count));
-            (base, end, limit) = (first, start, pos);
-        }
-        if groups.is_empty() {
-            return None;
-        }
-        let prev = world.boxes.index_of(self.nodes[limit - 1].id);
-        let predecessor = *index.sequence.get(..base)?.get(prev)?;
-        for (root, z, range, pos, count) in groups.into_iter().rev() {
-            for node in &self.nodes[pos..pos + count] {
-                index.flows.remove(&node.id);
-            }
-            index.insertions.push(Insertion {
-                root,
-                key: (z, predecessor),
-                count,
-                slot: end,
-                events: events[range].to_vec(),
-            });
-        }
-        // Only deferred outlines and root controls follow the positive
-        // contexts. Earlier anchors and all surviving hit ranks stay valid.
-        for [_, _, outline] in index.flows.values_mut() {
-            if *outline > root.end {
-                *outline -= root.end - end;
-            }
-        }
-        events.drain(end..root.end);
-        root.end = end;
-        root.before
-            .truncate(root.before.len() - index.insertions.len());
-        index.contexts.retain(|_, slots| slots.end <= end);
-        index.sequence.truncate(base);
-        Some(end)
     }
 
     fn snapshot<N: Copy + Debug + Eq + Hash>(
@@ -344,12 +338,12 @@ impl OrderEdit {
             return None;
         }
         let count = base - index.interior_probes.len()
-            + index.insertions.iter().map(|g| g.count).sum::<usize>();
+            + index.groups.iter().map(|g| g.count).sum::<usize>();
         let current = world.len() - world.numeric_tree.as_ref()?.static_placeholder_count();
         if nodes.len() < old.len() {
             let removed = &old[start..start + delta];
             let retired = index
-                .insertions
+                .groups
                 .iter()
                 .position(|g| g.root == removed[0].id && g.count == delta)?;
             if old[start + delta..] != nodes[start..]
@@ -358,8 +352,8 @@ impl OrderEdit {
             {
                 return None;
             }
-            let root = index.insertions[retired].root;
-            index.insertions.retain(|g| g.root != root);
+            let root = index.groups[retired].root;
+            index.groups.retain(|g| g.root != root);
             return Some(base);
         }
         if old[start..] != nodes[start + delta..]
@@ -376,7 +370,7 @@ impl OrderEdit {
             // emit_flow. Require an unbroken run of simple block siblings.
             use PaintOrderEvent::*;
             if delta != 1
-                || !index.insertions.is_empty()
+                || !index.groups.is_empty()
                 || nodes.iter().any(|b| {
                     b.role != Role::Flow
                         || b.inline
@@ -410,12 +404,12 @@ impl OrderEdit {
             .into_iter()
             .enumerate()
             {
-                index.insertions.push(Insertion {
+                index.groups.push(PaintGroup {
                     root: node.id,
                     key: (0, 0),
                     count: usize::from(i == 0),
                     slot: slots[i],
-                    events: added,
+                    events: added.into_boxed_slice(),
                 });
             }
             return Some(base);
@@ -467,13 +461,23 @@ impl OrderEdit {
             }
             emit_entries(world, stacking.positioned, &sequence, &inline, &mut added);
         }
+        // Mixed inline events carry line-local references to the containing
+        // stream. Only closed groups can own their events independently.
+        if added.iter().any(|e| {
+            matches!(
+                e,
+                PaintOrderEvent::InlineBox { .. } | PaintOrderEvent::InlineText { .. }
+            )
+        }) {
+            return None;
+        }
         let key = (z, predecessor);
         // Equal-z siblings may share a gap in the original sequence. Resolve
         // that tie using the new tree order, including reinsertions.
         let mut at = index
-            .insertions
+            .groups
             .partition_point(|g| (g.slot, g.key) < (slot, key));
-        while let Some(group) = index.insertions.get(at)
+        while let Some(group) = index.groups.get(at)
             && (group.slot, group.key) == (slot, key)
         {
             if nodes.iter().position(|n| n.id == group.root)? > start {
@@ -481,14 +485,14 @@ impl OrderEdit {
             }
             at += 1;
         }
-        index.insertions.insert(
+        index.groups.insert(
             at,
-            Insertion {
+            PaintGroup {
                 root: node.id,
                 key,
                 count: delta,
                 slot,
-                events: added,
+                events: added.into_boxed_slice(),
             },
         );
         Some(base)

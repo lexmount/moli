@@ -14,8 +14,8 @@ mod source_query;
 mod source_view;
 mod tree;
 
+pub(crate) use fragments::FragmentEdit;
 pub use fragments::LayoutFragments;
-pub(crate) use fragments::OwnerFragments;
 pub use hit_test::*;
 pub use model::*;
 pub use pass_result::*;
