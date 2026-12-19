@@ -9457,6 +9457,60 @@ fn exec_command_insert_horizontal_rule_splits_content_and_preserves_protected_no
 }
 
 #[test]
+fn exec_command_insert_image_preserves_visible_spaces_at_the_split() {
+    let mut vm = new_parsed_test_vm(
+        "https://image-space-split.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  const space = "\u00a0";
+  const run = space.repeat(4);
+  host.focus();
+  for (const command of ["insertImage", "insertHTML"]) {
+    const value = command === "insertHTML" ? "<img>" : "data:,x";
+    for (const [mode, before, selected, after, left, right] of [
+      ["normal", "a" + run, "", run + "b", "a" + space + " " + space + space, run + "b"],
+      ["normal", "a" + run, "x", "b", "a" + space + " " + space + space, "b"],
+      ["normal", "a  ", "", " b", "a" + space, "b"],
+      ["normal", "a", "", " b", "a", space + "b"],
+      ["normal", "a ", "", "", "a", ""],
+      ["normal", "  ", "", "b", "", "b"],
+      ["pre-wrap", "a" + run, "", "  b", "a" + run, "  b"],
+    ]) {
+      host.style.whiteSpace = mode;
+      host.textContent = before + selected + after;
+      const text = host.firstChild;
+      selection.setBaseAndExtent(text, before.length, text, before.length + selected.length);
+      const changed = document.execCommand(command, false, value);
+      const img = host.querySelector("img");
+      if (!changed || !img || (img.previousSibling?.data ?? "") !== left ||
+          (img.nextSibling?.data ?? "") !== right || !selection.isCollapsed ||
+          selection.focusNode !== host || host.childNodes[selection.focusOffset - 1] !== img)
+        throw new Error(JSON.stringify([command, mode, before, selected, after, host.innerHTML]));
+    }
+    host.style.whiteSpace = "normal";
+    host.innerHTML = "<b>a&nbsp;&nbsp;&nbsp;</b>b";
+    const kept = document.createRange();
+    const text = host.firstChild.firstChild;
+    kept.setStart(text, 2);
+    kept.setEnd(text, 3);
+    selection.collapse(host, 1);
+    document.execCommand(command, false, value);
+    if (text.data !== "a" + space + " " + space || kept.toString() !== " " ||
+        kept.startOffset !== 2 || kept.endOffset !== 3)
+      throw new Error(command + " moved the live range: " + host.innerHTML);
+  }
+})()
+"#,
+    )
+    .expect("image insertion should preserve visible spaces and only rebalance the preceding text");
+}
+
+#[test]
 fn exec_command_insert_image_uses_a_native_image_and_the_replacement_caret() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-image.test/path/",

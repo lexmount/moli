@@ -86,6 +86,7 @@ pub(crate) fn replace_editable_selection_with_image(
         }
     }
 
+    super::whitespace::prepare_for_image(scope, runtime_ptr, host, caret, &is_editable)?;
     let current = range::native_range_boundary_handles(scope, caret)?.start;
     let runtime = unsafe { &*runtime_ptr };
     if !is_editable(runtime, current.container) {
