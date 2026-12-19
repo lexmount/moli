@@ -2834,6 +2834,62 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(7, 7
 }
 
 #[test]
+fn canvas_filter_turbulence_is_seeded_repeatable_and_independent_of_source() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r###"
+const canvas = new OffscreenCanvas(8, 6);
+const ctx = canvas.getContext('2d');
+const options = {name:'turbulence', seed:42, numOctaves:3, type:'fractalNoise',
+                 baseFrequency:[0.18,0.31], stitchTiles:'stitch'};
+function draw(filter, color) {
+  ctx.clearRect(0,0,8,6);
+  ctx.filter = filter;
+  ctx.fillStyle = color;
+  ctx.fillRect(0,0,8,6);
+  return ctx.getImageData(0,0,8,6).data;
+}
+const filter = new CanvasFilter(options);
+const first = draw(filter, 'red');
+const other = draw(filter, 'blue');
+if (new Set(first).size < 20 || String(first) !== String(other)) throw Error('unstable turbulence');
+ctx.reset();
+ctx.beginLayer({filter:options});
+ctx.endLayer();
+if (String(ctx.getImageData(0,0,8,6).data) !== String(first)) throw Error('layer noise');
+options.seed++;
+if (String(draw(new CanvasFilter(options), 'red')) === String(first)) throw Error('seed ignored');
+options.type = 'turbulence';
+const noise = draw(new CanvasFilter(options), 'red');
+if (String(noise) === String(first) || new Set(noise).size < 10) throw Error('no turbulence');
+"###,
+    )
+    .unwrap();
+}
+
+#[test]
+fn canvas_filter_turbulence_validates_before_drawing_and_handles_zero_frequency() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(r###"
+const ctx = new OffscreenCanvas(1,1).getContext('2d');
+for (const opts of [{type:'invalid'}, {seed:NaN}, {stitchTiles:true}, {baseFrequency:[1,-1]}, {numOctaves:-1}]) {
+  const descriptor = { name:'turbulence', ...opts };
+  try { ctx.beginLayer({filter:descriptor}); throw Error('accepted bad turbulence'); }
+  catch(e) { if (!(e instanceof TypeError)) throw e; }
+}
+try { ctx.endLayer(); throw Error('unexpected layer'); }
+catch(e) { if (e.name !== 'InvalidStateError') throw e; }
+for (const [type, value] of [['fractalNoise',128],['turbulence',0]]) {
+  ctx.clearRect(0,0,1,1);
+  ctx.filter = new CanvasFilter({name:'turbulence',type,baseFrequency:0});
+  ctx.fillRect(0,0,1,1);
+  const rgba = ctx.getImageData(0,0,1,1).data;
+  if (rgba.some(v => Math.abs(v-value)>1)) throw Error('zero frequency ' + type + ' ' + rgba);
+}
+"###).unwrap();
+}
+
+#[test]
 fn canvas_filter_convolution_flips_the_kernel_and_respects_edge_modes() {
     let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
     vm.eval(r###"

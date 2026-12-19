@@ -21,6 +21,7 @@ use style::values::computed::Filter;
 
 mod convolution;
 pub(super) mod layer;
+mod turbulence;
 
 pub(super) struct CanvasFilter {
     effects: Vec<Effect>,
@@ -30,6 +31,7 @@ pub(super) struct CanvasFilter {
 enum Effect {
     Color([f32; 20]),
     Convolution(Rc<convolution::Convolution>),
+    Turbulence(Rc<turbulence::Turbulence>),
     ColorMatrix([f32; 20]),
     Opacity(f32),
     Blur([f64; 2]),
@@ -283,7 +285,7 @@ impl CanvasFilter {
             pad,
         };
         for effect in &self.effects {
-            image.apply(effect, color_space);
+            image.apply(effect, color_space, origin);
         }
         Ok(image)
     }
@@ -308,7 +310,7 @@ impl PixelSource for FilteredPixels {
 }
 
 impl FilteredPixels {
-    fn apply(&mut self, effect: &Effect, color_space: ImageDataColorSpace) {
+    fn apply(&mut self, effect: &Effect, color_space: ImageDataColorSpace, origin: [f64; 2]) {
         match *effect {
             Effect::Opacity(amount) => {
                 for pixel in &mut self.pixels {
@@ -316,6 +318,7 @@ impl FilteredPixels {
                 }
             }
             Effect::Convolution(ref kernel) => kernel.apply(self),
+            Effect::Turbulence(ref noise) => noise.render(self, origin),
             Effect::ColorMatrix(matrix) => {
                 // feColorMatrix operates on straight RGBA and can change alpha.
                 // Convert back only after all four outputs have been computed.
