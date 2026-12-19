@@ -45,7 +45,15 @@ pub(crate) fn replace_editable_selection_paragraph(
 ) -> Option<bool> {
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
-    let bounds = ordered_selection(runtime, document)?;
+    let mut bounds = ordered_selection(runtime, document)?;
+    if bounds[0] == bounds[1]
+        && let Some(point) = outside_replaced_element(dom, host, bounds[0])
+    {
+        if !is_editable(runtime, point.container) {
+            return None;
+        }
+        bounds = [point, point];
+    }
     let following_block = block_after_selected_blocks(dom, bounds);
     let ends_with_line = dom
         .last_child(host)
@@ -220,6 +228,24 @@ fn finish_paragraph<'s>(
         styles.restore_at_caret(unsafe { &mut *runtime_ptr }, insertion.document, caret);
     }
     Some(true)
+}
+
+// A DOM range can point inside a control (for example into an option),
+// but the control occupies one position in the editable inline run.
+fn outside_replaced_element(
+    dom: &DomHost,
+    host: DomHandle,
+    point: SelectionBoundarySnapshot,
+) -> Option<SelectionBoundarySnapshot> {
+    let control = std::iter::successors(Some(point.container), |&node| dom.parent_node(node))
+        .take_while(|&node| node != host)
+        .filter(|&node| dom.element(node).is_some_and(is_replaced_element))
+        .last()?;
+    let edge = super::lift_editing_boundary(dom, control, point, true);
+    let after = edge.container == control
+        && edge.offset != 0
+        && edge.offset as usize == dom.child_handles(control).count();
+    super::boundary_of_node(dom, control, after)
 }
 
 fn paragraph_container(
