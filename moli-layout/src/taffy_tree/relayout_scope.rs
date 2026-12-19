@@ -25,7 +25,7 @@ use crate::LAYOUT_SUBPIXELS_PER_CSS_PIXEL;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoundaryKind {
     IndependentPositioned,
-    FixedSizeInFlow,
+    InFlow,
 }
 
 #[derive(Clone, Debug)]
@@ -55,7 +55,7 @@ struct PositioningConstraint {
 impl<N> BoundarySnapshot<N> {
     fn kind(&self) -> BoundaryKind {
         match self.inputs {
-            BoundaryInputs::InFlow { .. } => BoundaryKind::FixedSizeInFlow,
+            BoundaryInputs::InFlow { .. } => BoundaryKind::InFlow,
             BoundaryInputs::Positioned(_) => BoundaryKind::IndependentPositioned,
         }
     }
@@ -209,11 +209,11 @@ fn boundary_candidate<N>(item: &LayoutBox<N>) -> Option<BoundaryKind> {
                 .overflow_modes()
                 .contains(&LayoutOverflowMode::Hidden) =>
         {
-            Some(BoundaryKind::FixedSizeInFlow)
+            Some(BoundaryKind::InFlow)
         }
         LayoutBoxKind::PrincipalFlowRoot
         | LayoutBoxKind::PrincipalFlex
-        | LayoutBoxKind::PrincipalGrid => Some(BoundaryKind::FixedSizeInFlow),
+        | LayoutBoxKind::PrincipalGrid => Some(BoundaryKind::InFlow),
         _ => None,
     }
 }
@@ -222,7 +222,11 @@ fn boundary_kind<N: Copy + Debug + Eq + Hash>(
     world: &LayoutWorld<N>,
     id: LayoutBoxId,
 ) -> Option<BoundaryKind> {
-    let kind = boundary_candidate(&world.boxes[id])?;
+    let item = &world.boxes[id];
+    let kind = boundary_candidate(item).or_else(|| {
+        (item.kind == LayoutBoxKind::PrincipalBlock && item.inline_formatting_context)
+            .then_some(BoundaryKind::InFlow)
+    })?;
     kind.accepts_box(world, id).then_some(kind)
 }
 
@@ -271,7 +275,7 @@ impl BoundaryKind {
                             && !owner.is_replaced()
                     })
             }
-            Self::FixedSizeInFlow => {
+            Self::InFlow => {
                 matches!(
                     item.style.numeric().position(),
                     taffy::Position::Static | taffy::Position::Relative
@@ -291,7 +295,9 @@ impl BoundaryKind {
                         world.boxes[parent].style.uses_horizontal_writing_mode()
                             && original_parent_uses_block_layout(world, parent)
                     })
-                    && has_fixed_size(&item.style.numeric())
+                    && (has_fixed_size(&item.style.numeric())
+                        || (item.kind == LayoutBoxKind::PrincipalBlock && item.inline_formatting_context
+                            && item.size_containment_axes().is_none()))
             }
         }
     }
@@ -427,6 +433,56 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             return Err(RelayoutRejection::TableDependency);
         }
         Ok(tree)
+    }
+
+    /// The inline selection already checked the unchanged owner style,
+    /// parent, float context and every edit. Only replay on a horizontal
+    /// block chain where an intrinsic width change cannot resize an ancestor.
+    /// Require the final Taffy cache entry for the exact accepted constraints.
+    pub(crate) fn for_inline(
+        world: &mut LayoutWorld<N>,
+        root: LayoutBoxId,
+        members: &HashSet<LayoutBoxId>,
+    ) -> Option<Self> {
+        let inputs = world.inline_numeric_reuse.as_ref()?.final_input(root)?;
+        if !can_replay_in_flow(inputs)
+            || !matches!(inputs.available_space.width,
+                taffy::AvailableSpace::Definite(value) if value.is_finite())
+        {
+            return None;
+        }
+        let output = world.numeric_cache(root)?.get(&inputs)?;
+        if !output.oof_candidates.is_empty()
+            || output.size != world.boxes[root].unrounded_layout.size
+        {
+            return None;
+        }
+        let tree = Self::validate_document(world).ok()?;
+        for id in std::iter::successors(Some(root), |&id| world.boxes[id].layout_parent) {
+            let item = &world.boxes[id];
+            if !matches!(
+                item.kind,
+                LayoutBoxKind::PrincipalBlock | LayoutBoxKind::PrincipalFlowRoot
+            ) || item.style.is_out_of_flow()
+                || item.style.is_floated()
+                || !item.style.uses_horizontal_writing_mode()
+                || item.style.has_deferred_intrinsic_sizing()
+                || item.inline_context_owner.is_some()
+                || !matches!(
+                    item.style.numeric().size().width.expand(),
+                    ExpandedDimension::Auto
+                        | ExpandedDimension::Length(_)
+                        | ExpandedDimension::Percent(_)
+                )
+            {
+                return None;
+            }
+        }
+        let snapshot = BoundarySnapshot {
+            source_parent: None,
+            inputs: BoundaryInputs::InFlow { inputs, output },
+        };
+        Self::prepare(world, tree, root, &snapshot, members.clone()).ok()
     }
 
     pub(crate) fn prepare(
@@ -865,7 +921,7 @@ pub(super) fn observe_boundary_layout<N: Copy + Debug + Eq + Hash>(
     output: &LayoutOutput,
 ) {
     if world.relayout_boundaries.is_some()
-        && boundary_candidate(&world.boxes[id]) == Some(BoundaryKind::FixedSizeInFlow)
+        && boundary_candidate(&world.boxes[id]) == Some(BoundaryKind::InFlow)
     {
         record_in_flow_layout(world, id, *inputs, output);
     }
@@ -878,7 +934,9 @@ fn record_in_flow_layout<N: Copy + Debug + Eq + Hash>(
     inputs: LayoutInput,
     output: &LayoutOutput,
 ) {
-    if !BoundaryKind::FixedSizeInFlow.accepts_box(world, id) {
+    if !has_fixed_size(&world.boxes[id].style.numeric())
+        || !BoundaryKind::InFlow.accepts_box(world, id)
+    {
         return;
     }
     let layouts = world

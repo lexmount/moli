@@ -845,22 +845,27 @@ where
                 crate::builder::inline_update_scope(source, styles, &retained.world, changes)
             })
         {
+            let mut replay =
+                RelayoutScope::for_inline(&mut retained.world, scope.root, &scope.members);
             let mut output = retained.take_scoped_output(scope.root);
             let mut world = retained.world;
+            let edit = match &mut replay {
+                Some(boundary) => BoxScope::Boundary(boundary),
+                None => BoxScope::Inline(&mut scope),
+            };
             crate::builder::refresh_box_scope(
                 source,
                 styles,
                 &mut world,
-                BoxScope::Inline(&mut scope),
+                edit,
                 output.as_mut().map(|o| &mut o.prefix),
             )?
             .map(|(count, pruned)| {
-                (
-                    world,
-                    count,
-                    pruned,
-                    NumericLayoutPlan::Inline(scope, output),
-                )
+                let plan = match replay {
+                    Some(boundary) => NumericLayoutPlan::Subtree(Box::new(boundary), output),
+                    None => NumericLayoutPlan::Inline(scope, output),
+                };
+                (world, count, pruned, plan)
             })
         } else {
             // Paint metadata indexes the previous publication.

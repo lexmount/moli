@@ -588,8 +588,8 @@ fn float_is_isolated<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
 }
 
 /// Refresh a single inline formatting context, including animated children
-/// and out-of-flow placeholders. Normal viewport sizing and positioning
-/// still run and validate the resulting geometry before local publication.
+/// and out-of-flow placeholders. Replay a closed block under its accepted
+/// constraints when possible, otherwise validate from the viewport.
 pub(crate) fn inline_update_scope<S, R>(
     source: &S,
     styles: &mut R,
