@@ -431,8 +431,18 @@ fn split_paragraph<'s>(
         container: block,
         offset: dom.child_handles(block).count() as u32,
     };
-    let at_start =
-        !insertion.edit.deleted_selection && start.container == block && start.offset == 0;
+    // A plaintext selection can leave the caret inside the retained
+    // formatting at the start of the paragraph. Copy it onto the empty side.
+    let at_start = start.container == block
+        && start.offset == 0
+        && (!insertion.edit.deleted_selection
+            || (point.container != block
+                && !crate::native_bridge::document::node_has_rich_editing_host(
+                    runtime,
+                    insertion.document,
+                    insertion.host,
+                    point.container,
+                )));
     let tail = paragraph_tail(dom, start, block, |child| is_editable(runtime, child))?;
     let at_end = !matches!(tail, ParagraphTail::Content);
     let element = dom.node(block)?.as_element()?;
