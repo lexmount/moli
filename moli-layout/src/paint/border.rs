@@ -30,6 +30,12 @@ impl BorderImageGeometry {
     }
 }
 
+enum BorderPaint {
+    Ordinary,
+    Replaced,
+    Deferred(crate::PaintImageId),
+}
+
 pub(super) fn project_box_border<N>(
     layout_box: &LayoutBox<N>,
     rect: LayoutRect,
@@ -43,8 +49,8 @@ pub(super) fn project_box_border<N>(
 ) where
     N: Copy + Debug + Eq + Hash,
 {
-    if let Some(geometry) = border_image
-        && project_border_image(
+    let fallback_for = match border_image.map(|geometry| {
+        project_border_image(
             layout_box,
             geometry,
             paint_space,
@@ -52,12 +58,15 @@ pub(super) fn project_box_border<N>(
             local_cull,
             snapshot,
         )
-    {
-        return;
-    }
+    }) {
+        None | Some(BorderPaint::Ordinary) => None,
+        Some(BorderPaint::Replaced) => return,
+        Some(BorderPaint::Deferred(id)) => Some(id),
+    };
     let colors = layout_box.style.border_colors();
     if widths.has_positive_edge() && colors.has_visible_edge() {
         snapshot.push_fragment(PaintFragment::Border {
+            fallback_for,
             rect: paint_space.pre_transform_rect(rect),
             widths,
             colors,
@@ -127,19 +136,19 @@ fn project_border_image<N>(
     css_images: &CssImageLookup<'_>,
     local_cull: impl FnOnce() -> Option<LayoutRect>,
     snapshot: &mut PaintSnapshot,
-) -> bool
+) -> BorderPaint
 where
     N: Copy + Debug + Eq + Hash,
 {
     let Some(computed) = layout_box.style.stylo_computed_values() else {
-        return false;
+        return BorderPaint::Ordinary;
     };
     let border = computed.get_border();
     if ![area.x, area.y, area.width, area.height]
         .into_iter()
         .all(f32::is_finite)
     {
-        return false;
+        return BorderPaint::Ordinary;
     }
     let zoom = layout_box.style.effective_zoom();
     let (source, image_width, image_height, natural_width, natural_height, slice_scale) =
@@ -147,10 +156,10 @@ where
             GenericImage::Gradient(gradient) => {
                 let image = LayoutRect::new(0.0, 0.0, area.width, area.height);
                 if image.width <= 0.0 || image.height <= 0.0 {
-                    return true;
+                    return BorderPaint::Replaced;
                 }
                 let Some(brush) = project_gradient(gradient, image, &computed.clone_color()) else {
-                    return false;
+                    return BorderPaint::Ordinary;
                 };
                 (
                     PaintTileSource::Brush(brush),
@@ -163,17 +172,17 @@ where
             }
             image @ GenericImage::Url(_) => {
                 let Some(url) = css_image_url(image) else {
-                    return false;
+                    return BorderPaint::Ordinary;
                 };
                 let state = css_images(url);
                 if matches!(state, LayoutCssImageState::Pending) {
-                    return true;
+                    return BorderPaint::Replaced;
                 }
                 let Some(resource) = state.ready() else {
-                    return false;
+                    return BorderPaint::Ordinary;
                 };
                 let Some((width, height)) = css_image_concrete_object_size(resource, area) else {
-                    return false;
+                    return BorderPaint::Ordinary;
                 };
                 if let LayoutImageContent::Raster(pixels) = &resource.content {
                     let sampling = match computed.clone_image_rendering() {
@@ -203,7 +212,7 @@ where
                             (width / unzoomed_width, height / unzoomed_height)
                         });
                     let Some(scene) = svg.layout(LayoutSize::new(width, height)) else {
-                        return false;
+                        return BorderPaint::Ordinary;
                     };
                     let image = snapshot.add_svg_image(scene);
                     (
@@ -215,16 +224,16 @@ where
                         slice_scale,
                     )
                 } else {
-                    return false;
+                    return BorderPaint::Ordinary;
                 }
             }
-            _ => return false,
+            _ => return BorderPaint::Ordinary,
         };
 
     // A usable image replaces the ordinary border even if some or all of its
     // slices have zero area.
     if area.width <= 0.0 || area.height <= 0.0 {
-        return true;
+        return BorderPaint::Replaced;
     }
     let slice = &border.border_image_slice;
     fn slice_offset(value: NumberOrPercentage, extent: f32, scale: f32) -> f32 {
@@ -296,14 +305,14 @@ where
     let repeat = border.border_image_repeat;
     let pixel_grid = snapshot.pixel_grid();
     let Some(image_coverage) = paint_space.pixel_snapped_rect(area, pixel_grid) else {
-        return true;
+        return BorderPaint::Replaced;
     };
     let Some(fragment_coverage) = fragment_clip.map_or(Some(image_coverage), |clip| {
         paint_space
             .pixel_snapped_rect(clip, pixel_grid)
             .and_then(|clip| intersect(image_coverage, clip))
     }) else {
-        return true;
+        return BorderPaint::Replaced;
     };
     let cull = local_cull().map(|rect| paint_space.pre_transform_rect(rect));
     for (row, (src_row, dst_row)) in src_y.into_iter().zip(dst_y).enumerate() {
@@ -354,7 +363,15 @@ where
             })));
         }
     }
-    true
+    if let PaintTileSource::Image(id, _) = source
+        && matches!(
+            snapshot.image(id),
+            Some(crate::PaintImageResource::Source(_))
+        )
+    {
+        return BorderPaint::Deferred(id);
+    }
+    BorderPaint::Replaced
 }
 
 fn segments(start: f32, size: f32, leading: f32, trailing: f32) -> [(f32, f32); 3] {

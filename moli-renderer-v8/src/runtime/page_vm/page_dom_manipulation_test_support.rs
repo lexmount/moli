@@ -22,6 +22,7 @@ pub(crate) enum PageDomManipulationTestFamily {
     ElementToggle,
     FileEntryFileCallback,
     ImageLoadEvent,
+    ImageDecode,
     PopupLoadEvent,
     ConnectedStyleEvent,
     TextTrackDefaultMode,
@@ -57,6 +58,9 @@ impl PageDomManipulationTestFamily {
             ) | (
                 Self::ImageLoadEvent,
                 RendererPageDomManipulationOwner::ImageLoadEvent(_)
+            ) | (
+                Self::ImageDecode,
+                RendererPageDomManipulationOwner::ImageDecode(_)
             ) | (
                 Self::PopupLoadEvent,
                 RendererPageDomManipulationOwner::PopupLoadEvent(_)

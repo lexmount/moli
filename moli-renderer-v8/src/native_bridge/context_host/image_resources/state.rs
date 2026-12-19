@@ -68,7 +68,7 @@ impl ImageResourceSlot {
             return None;
         };
         Some(LayoutImage {
-            source: resource.source.clone(),
+            source: resource.render_source().cloned(),
             intrinsic_size: intrinsic_dimensions(resource, self.identity.request_key.density()),
         })
     }
@@ -76,13 +76,44 @@ impl ImageResourceSlot {
 
 pub(super) struct ReadyImageResource {
     pub(super) descriptor: ImageResponseDescriptor,
-    pub(super) source: Option<Arc<ImageSource>>,
+    source: ReadySource,
+}
+
+enum ReadySource {
+    MetadataOnly,
+    CanvasOnly(Arc<ImageSource>),
+    Renderable(Arc<ImageSource>),
 }
 
 impl ReadyImageResource {
+    pub(super) fn renderable(
+        descriptor: ImageResponseDescriptor,
+        source: Arc<ImageSource>,
+    ) -> Self {
+        Self {
+            descriptor,
+            source: ReadySource::Renderable(source),
+        }
+    }
+
+    pub(super) fn render_source(&self) -> Option<&Arc<ImageSource>> {
+        match &self.source {
+            ReadySource::Renderable(source) => Some(source),
+            ReadySource::MetadataOnly | ReadySource::CanvasOnly(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn metadata_only(descriptor: ImageResponseDescriptor) -> Self {
+        Self {
+            descriptor,
+            source: ReadySource::MetadataOnly,
+        }
+    }
+
     pub(super) fn for_layout(&self, density: f64) -> Option<LayoutImageResource> {
         Some(layout_image(
-            self.source.as_deref()?,
+            self.render_source()?,
             intrinsic_dimensions(self, density),
         ))
     }
@@ -155,7 +186,7 @@ impl ReadyImageResourceSnapshot {
         request: &ImageRequestKey,
     ) -> Option<Arc<ReadyImageResource>> {
         self.get(document, request)
-            .filter(|resource| resource.source.is_some())
+            .filter(|resource| resource.render_source().is_some())
     }
 }
 
@@ -374,8 +405,27 @@ impl ImageResourceStore {
         &mut self,
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
+        encoded: crate::resource::EncodedImage,
     ) -> bool {
-        self.complete_ready(identity, descriptor, None)
+        // Even metadata-only pages can draw a local data image. Keep the
+        // accepted response on the normal source path. Re-parsing src at
+        // draw time could bypass the request's failure or its pixel budget.
+        let source = match descriptor.decode_metadata {
+            super::ImageDecodeMetadata::Raster(metadata)
+                if identity.request_key.url().starts_with("data:") =>
+            {
+                crate::resource::raster_cache::RasterSource::try_resident(
+                    self.decode.cache(),
+                    &encoded.payload,
+                    metadata,
+                )
+                .map_or(ReadySource::MetadataOnly, |raster| {
+                    ReadySource::CanvasOnly(Arc::new(ImageSource::Raster(raster)))
+                })
+            }
+            _ => ReadySource::MetadataOnly,
+        };
+        self.complete_ready(identity, ReadyImageResource { descriptor, source })
     }
 
     pub(super) fn complete_decode(
@@ -391,7 +441,7 @@ impl ImageResourceStore {
             }) if current == identity => descriptor.clone(),
             _ => return false,
         };
-        self.complete_ready(identity, descriptor, Some(ready))
+        self.complete_ready(identity, ReadyImageResource::renderable(descriptor, ready))
     }
 
     /// Once Fetch has returned bytes, a URL hit may belong to a different
@@ -412,14 +462,16 @@ impl ImageResourceStore {
         else {
             return false;
         };
-        self.complete_ready(identity, descriptor.clone(), Some(decoded))
+        self.complete_ready(
+            identity,
+            ReadyImageResource::renderable(descriptor.clone(), decoded),
+        )
     }
 
     fn complete_ready(
         &mut self,
         identity: &ImageResourceRequestIdentity,
-        descriptor: ImageResponseDescriptor,
-        source: Option<Arc<ImageSource>>,
+        resource: ReadyImageResource,
     ) -> bool {
         let Some(slot) = self.slots.get_mut(&identity.element) else {
             return false;
@@ -427,7 +479,7 @@ impl ImageResourceStore {
         if slot.identity != *identity {
             return false;
         }
-        let resource = Arc::new(ReadyImageResource { descriptor, source });
+        let resource = Arc::new(resource);
         self.ready_by_request.insert(
             identity.document_handle,
             identity.request_key.clone(),
@@ -489,12 +541,11 @@ impl ImageResourceStore {
         Some(layout_image(image.source.as_deref()?, image.intrinsic_size))
     }
 
-    pub(super) fn canvas_image_pixels(
+    pub(super) fn canvas_image_source(
         &self,
         element: DomHandle,
         origin: &moli_url::WebOrigin,
-        size: super::CanvasImageSize,
-    ) -> Option<(Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
+    ) -> Option<CanvasImageSource> {
         let slot = self.slots.get(&element)?;
         let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
@@ -507,34 +558,15 @@ impl ImageResourceStore {
         }
         let density = slot.identity.request_key.density();
         let density = if density > 0.0 { density } else { 1.0 };
-        let (pixels, presentation_size) = match (
-            resource.source.as_deref()?,
-            resource.descriptor.decode_metadata,
-        ) {
-            (ImageSource::Raster(source), super::ImageDecodeMetadata::Raster(metadata)) => {
-                let (width, height) = metadata.presentation_dimensions();
-                (
-                    moli_layout::PaintImageSource::pixels(source.as_ref()).ok()??,
-                    (f64::from(width) / density, f64::from(height) / density),
-                )
-            }
-            (ImageSource::Svg { document, .. }, super::ImageDecodeMetadata::Svg(metadata)) => {
-                let (viewport, bitmap) = svg_canvas_sizes(metadata, size)?;
-                let raster =
-                    moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
-                        .ok()?;
-                let scene =
-                    document.layout(moli_layout::LayoutSize::new(viewport.0, viewport.1))?;
-                let image =
-                    moli_paint::raster_svg_scene(&scene, raster.width, raster.height).ok()?;
-                let pixels = Arc::new(
-                    moli_image::RgbaImage::try_new(image.width, image.height, image.rgba).ok()?,
-                );
-                (pixels, (f64::from(bitmap.0), f64::from(bitmap.1)))
-            }
-            _ => return None,
-        };
-        Some((pixels, presentation_size, readable))
+        Some(CanvasImageSource {
+            source: match &resource.source {
+                ReadySource::CanvasOnly(source) | ReadySource::Renderable(source) => source.clone(),
+                ReadySource::MetadataOnly => return None,
+            },
+            metadata: resource.descriptor.decode_metadata,
+            density,
+            readable,
+        })
     }
 
     pub(super) fn ready(&self, element: DomHandle) -> Option<&ReadyImageResource> {
@@ -850,6 +882,57 @@ pub(super) fn intrinsic_dimensions(resource: &ReadyImageResource, density: f64) 
     (width / density, height / density)
 }
 
+/// A capability-checked input that can be read after releasing the host borrow.
+pub(crate) struct CanvasImageSource {
+    source: Arc<ImageSource>,
+    metadata: super::ImageDecodeMetadata,
+    density: f64,
+    readable: bool,
+}
+
+impl CanvasImageSource {
+    pub(crate) fn pixels(
+        self,
+        size: super::CanvasImageSize,
+    ) -> Result<Option<(Arc<moli_image::RgbaImage>, (f64, f64), bool)>, moli_layout::ImageUnavailable>
+    {
+        let Self {
+            source,
+            metadata,
+            density,
+            readable,
+        } = self;
+        let (pixels, presentation_size) = match (source.as_ref(), metadata) {
+            (ImageSource::Raster(source), super::ImageDecodeMetadata::Raster(metadata)) => {
+                let (width, height) = metadata.presentation_dimensions();
+                (
+                    moli_layout::PaintImageSource::pixels(source.as_ref())?,
+                    (f64::from(width) / density, f64::from(height) / density),
+                )
+            }
+            (ImageSource::Svg { document, .. }, super::ImageDecodeMetadata::Svg(metadata)) => {
+                let Some((viewport, bitmap)) = svg_canvas_sizes(metadata, size) else {
+                    return Ok(None);
+                };
+                let raster =
+                    moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
+                        .map_err(|_| moli_layout::ImageUnavailable)?;
+                let scene = document
+                    .layout(moli_layout::LayoutSize::new(viewport.0, viewport.1))
+                    .ok_or(moli_layout::ImageUnavailable)?;
+                let image = moli_paint::raster_svg_scene(&scene, raster.width, raster.height)
+                    .map_err(|_| moli_layout::ImageUnavailable)?;
+                let pixels = Arc::new(
+                    moli_image::RgbaImage::try_new(image.width, image.height, image.rgba)
+                        .map_err(|_| moli_layout::ImageUnavailable)?,
+                );
+                (Some(pixels), (f64::from(bitmap.0), f64::from(bitmap.1)))
+            }
+            _ => return Ok(None),
+        };
+        Ok(pixels.map(|pixels| (pixels, presentation_size, readable)))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -940,8 +1023,8 @@ mod tests {
             .ready_by_request
             .get(first.document_handle, &first.request_key)
             .unwrap()
-            .source
-            .clone()
+            .render_source()
+            .cloned()
             .unwrap();
         store.retire_request(first.element);
         assert!(!store.has_ready_request(first.document_handle, &first.request_key));
@@ -999,7 +1082,10 @@ mod tests {
         let parent_image = identity(11, 1, 10, 0, url);
         store.begin(parent_image.clone());
         assert!(!store.is_ready(parent_image.element));
-        assert!(store.complete_metadata(&parent_image, one_pixel_descriptor()));
+        assert!(store.complete_ready(
+            &parent_image,
+            ReadyImageResource::metadata_only(one_pixel_descriptor())
+        ));
         assert!(store.is_ready(parent_image.element));
 
         let frame_image = identity(21, 2, 20, 1, url);
@@ -1022,7 +1108,10 @@ mod tests {
         );
         assert!(store.has_ready_request(parent_image.document_handle, &parent_image.request_key));
 
-        assert!(store.complete_metadata(&frame_image, one_pixel_descriptor()));
+        assert!(store.complete_ready(
+            &frame_image,
+            ReadyImageResource::metadata_only(one_pixel_descriptor())
+        ));
         assert!(store.is_ready(frame_image.element));
         assert_eq!(store.retire_document(parent_image.document_handle), 2);
         assert!(!store.has_ready_request(parent_image.document_handle, &parent_image.request_key));
@@ -1057,10 +1146,7 @@ mod tests {
         let descriptor = ImageResponseDescriptor::svg(metadata).expect("valid SVG descriptor");
         assert_eq!((descriptor.width, descriptor.height), (300, 38));
 
-        let resource = ReadyImageResource {
-            descriptor,
-            source: None,
-        };
+        let resource = ReadyImageResource::metadata_only(descriptor);
         assert_eq!(intrinsic_dimensions(&resource, 1.0), (300.0, 37.5));
         assert_eq!(intrinsic_dimensions(&resource, 2.0), (150.0, 18.75));
         assert_eq!(intrinsic_dimensions(&resource, f64::INFINITY), (0.0, 0.0));

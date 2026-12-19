@@ -564,6 +564,7 @@ impl ImageDecodeRequestId {
 enum PendingImageDecodeRequestState {
     PendingMicrotask,
     PendingLoad,
+    Decoding(ImageLoadEventId),
 }
 
 struct PendingImageDecodeRequest {

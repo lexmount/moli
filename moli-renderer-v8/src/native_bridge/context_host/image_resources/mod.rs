@@ -318,7 +318,7 @@ impl super::PageScriptHost {
             return None;
         }
         let resource = self.image_resources.ready(element)?;
-        resource.source.as_ref()?;
+        resource.render_source()?;
         resource.descriptor.download.clone()
     }
 
@@ -463,19 +463,42 @@ impl super::PageScriptHost {
         self.image_resources.is_ready(element)
     }
 
-    pub(super) fn image_pixels_available(&self, element: DomHandle) -> bool {
-        match self
+    pub(super) fn raster_request(
+        &self,
+        element: DomHandle,
+    ) -> Option<(
+        super::ImageLoadEventId,
+        std::sync::Arc<crate::resource::raster_cache::RasterSource>,
+    )> {
+        let sequence = self.image_resources.identity(element)?.sequence;
+        let crate::resource::ImageSource::Raster(source) = self
             .image_resources
-            .ready(element)
-            .and_then(|resource| resource.source.as_deref())
-        {
-            Some(crate::resource::ImageSource::Raster(source)) => matches!(
-                moli_layout::PaintImageSource::pixels(source.as_ref()),
-                Ok(Some(_))
-            ),
-            // Vector images are parsed at load. Keep the existing metadata-only policy for Mock.
-            _ => true,
-        }
+            .ready(element)?
+            .render_source()?
+            .as_ref()
+        else {
+            return None;
+        };
+        Some((sequence, source.clone()))
+    }
+
+    pub(super) fn submit_decode_promise(
+        &self,
+        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
+        id: super::ImageDecodeRequestId,
+        source: std::sync::Arc<crate::resource::raster_cache::RasterSource>,
+    ) -> bool {
+        let Some(sender) = self.page_dom_manipulation_sender().cloned() else {
+            return false;
+        };
+        let Some(loader) = self.document_resource_loader_for_owner(owner) else {
+            return false;
+        };
+        self.image_resources
+            .decode
+            .submit_pixels(loader.task_runner(), source, move |ready| {
+                let _ = sender.send_image_decode_ready(id, ready);
+            })
     }
 
     pub(in crate::native_bridge) fn image_resource_failed(&self, element: DomHandle) -> bool {
@@ -483,14 +506,12 @@ impl super::PageScriptHost {
         self.image_resources.potential_availability(element) == Some(false)
     }
 
-    pub(crate) fn canvas_image_pixels(
+    pub(crate) fn canvas_image_source(
         &self,
         element: DomHandle,
         origin: &moli_url::WebOrigin,
-        size: CanvasImageSize,
-    ) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
-        self.image_resources
-            .canvas_image_pixels(element, origin, size)
+    ) -> Option<state::CanvasImageSource> {
+        self.image_resources.canvas_image_source(element, origin)
     }
 
     /// Parser-created images can reach layout before the loader runs. A later
@@ -729,7 +750,10 @@ impl super::PageScriptHost {
             };
         }
 
-        if !self.image_resources.complete_metadata(identity, descriptor) {
+        if !self
+            .image_resources
+            .complete_metadata(identity, descriptor, encoded)
+        {
             return ImageResponseCompletion::Ignored;
         }
         let Some(pending) = self.pending_image_load_event_mut(element) else {

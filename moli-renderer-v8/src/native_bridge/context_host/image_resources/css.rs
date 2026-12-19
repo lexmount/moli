@@ -229,10 +229,7 @@ impl CssImageResourceStore {
             CssImageResourceState::DecodeQueued(descriptor) => descriptor.clone(),
             _ => return false,
         };
-        let resource = Arc::new(ReadyImageResource {
-            descriptor,
-            source: Some(ready),
-        });
+        let resource = Arc::new(ReadyImageResource::renderable(descriptor, ready));
         self.ready_by_request.insert(
             identity.document_handle,
             identity.request_key.clone(),
@@ -515,10 +512,7 @@ mod tests {
             ImageRequestCorsMode::NoCors,
             1.0,
         );
-        let metadata_only = Arc::new(ReadyImageResource {
-            descriptor,
-            source: None,
-        });
+        let metadata_only = Arc::new(ReadyImageResource::metadata_only(descriptor));
         ready_index.insert(DomHandle::new(40), metadata_only_key, &metadata_only);
         assert!(matches!(
             store

@@ -651,3 +651,49 @@ fn surviving_snapshot_does_not_keep_the_disk_extent_reserved() {
     assert_eq!(&*snapshot, vec![9; IMAGE_SIZE]);
     assert_eq!(manager.diagnostics().image_count, 0);
 }
+
+#[test]
+fn retained_inputs_charge_only_resident_storage_across_parking_and_restore() {
+    let (_, manager) = manager(Default::default());
+    let budget = crate::ImageResidencyBudget::new(4096);
+    let image = manager.from_frozen_bytes(vec![77; 4096]);
+    let first = budget.retain(image.clone()).unwrap();
+    let alias = budget.retain(image.clone()).unwrap();
+    assert_eq!(budget.resident_bytes(), 4096);
+    drop(first);
+    manager.force_park_images();
+    assert_eq!(budget.resident_bytes(), 0);
+    let tiny = budget
+        .retain(manager.from_frozen_bytes(vec![1; 82]))
+        .unwrap();
+    assert_eq!(image.snapshot().unwrap()[0], 77);
+    assert_eq!(budget.resident_bytes(), 82);
+    assert_eq!(manager.diagnostics().parked_count, 1);
+    drop(tiny);
+    assert_eq!(alias.snapshot().unwrap()[0], 77);
+    assert_eq!(budget.resident_bytes(), 4096);
+    manager.force_park_images();
+    assert_eq!(budget.resident_bytes(), 0);
+    assert_eq!(image.decode_snapshot().unwrap()[0], 77);
+    assert_eq!(budget.resident_bytes(), 0);
+}
+
+#[test]
+fn pressure_parks_a_cold_source_for_an_unparkable_one_but_preserves_readers() {
+    let (_, manager) = manager(Default::default());
+    let budget = crate::ImageResidencyBudget::new(4096);
+    let other = crate::ImageResidencyBudget::new(4096);
+    let image = manager.from_frozen_bytes(vec![7; 4096]);
+    let _a = budget.retain(image.clone()).unwrap();
+    let _b = other.retain(image.clone()).unwrap();
+    let reader = image.snapshot().unwrap();
+    let tiny = manager.from_frozen_bytes(vec![8; 82]);
+    assert!(other.retain(tiny.clone()).is_err());
+    assert_eq!(reader[0], 7);
+    drop(reader);
+    let _tiny = other.retain(tiny).unwrap();
+    assert_eq!((budget.resident_bytes(), other.resident_bytes()), (0, 82));
+    // The second budget cannot afford a restore. Roll back the first charge.
+    assert_eq!(image.snapshot().unwrap()[0], 7);
+    assert_eq!((budget.resident_bytes(), other.resident_bytes()), (0, 82));
+}

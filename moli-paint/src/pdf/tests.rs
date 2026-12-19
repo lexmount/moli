@@ -98,6 +98,7 @@ fn each_page_emits_only_borders_touching_its_band() {
     let mut snapshot = snapshot();
     for y in [20.0, 295.0, 320.0] {
         snapshot.push_fragment(PaintFragment::Border {
+            fallback_for: None,
             rect: PaintRect::new(0.0, 0.0, 100.0, 10.0),
             widths: PaintEdgeSizes::new(1.0, 1.0, 1.0, 1.0),
             colors: PaintBorderColors::all(PaintColor::BLACK),

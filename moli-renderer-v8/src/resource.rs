@@ -125,8 +125,8 @@ impl ImageSource {
             raster_cache::RasterCache::new(permit.budget.clone()),
             moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes.clone()),
             moli_image::probe_raster_image(&bytes).unwrap(),
-            moli_crypto::sha256_digest(&bytes),
-        );
+        )
+        .unwrap();
         source.prime(DecodedPixels { image, permit });
         Self::Raster(source)
     }

@@ -208,6 +208,7 @@ fn project_unavailable_image<N>(
     }
     let light_gray = PaintColor::new(211.0 / 255.0, 211.0 / 255.0, 211.0 / 255.0, 1.0);
     snapshot.push_fragment(PaintFragment::Border {
+        fallback_for: None,
         rect: paint_space.pre_transform_rect(content_rect),
         widths: PaintEdgeSizes::new(1.0, 1.0, 1.0, 1.0),
         colors: PaintBorderColors::all(light_gray),

@@ -976,6 +976,9 @@ pub enum PaintFragment {
     Stroke(PaintStroke),
     /// Four physical styled border edges around one border box.
     Border {
+        /// An ordinary CSS border replaces a broken border-image even when
+        /// corruption is discovered only at first paint.
+        fallback_for: Option<PaintImageId>,
         rect: PaintRect,
         widths: PaintEdgeSizes,
         colors: PaintBorderColors,
@@ -1048,6 +1051,7 @@ impl PaintFragment {
         colors: PaintBorderColors,
     ) -> Self {
         Self::Border {
+            fallback_for: None,
             rect,
             widths,
             colors,
@@ -1427,6 +1431,7 @@ fn rebase_embedded_fragment(
             PaintFragment::Stroke(stroke)
         }
         PaintFragment::Border {
+            fallback_for,
             rect,
             widths,
             colors,
@@ -1434,6 +1439,10 @@ fn rebase_embedded_fragment(
             radii,
             transform,
         } => PaintFragment::Border {
+            fallback_for: match fallback_for {
+                Some(id) => Some(*image_ids.get(id.index())?),
+                None => None,
+            },
             rect,
             widths,
             colors,

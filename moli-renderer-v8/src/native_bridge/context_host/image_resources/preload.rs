@@ -103,7 +103,7 @@ impl ScannedImagePreloadOutcome {
         {
             return None;
         }
-        resource.source.clone()
+        resource.render_source().cloned()
     }
 }
 
@@ -366,10 +366,7 @@ impl SharedScannedImagePreloadLoad {
                 };
                 match decode_result {
                     ImageDecodeResult::Ready(ready) => {
-                        let resource = Arc::new(ReadyImageResource {
-                            descriptor,
-                            source: Some(ready),
-                        });
+                        let resource = Arc::new(ReadyImageResource::renderable(descriptor, ready));
                         load.finish(ScannedImagePreloadOutcome {
                             network_result,
                             encoded: Some(encoded),
@@ -647,10 +644,9 @@ mod tests {
         assert!(resources.complete_claimed_preload(&identity, &descriptor, &encoded));
         assert!(
             resources
-                .canvas_image_pixels(
+                .canvas_image_source(
                     element,
-                    &moli_url::WebOrigin::from_serialized("https://example.test"),
-                    super::super::CanvasImageSize::NaturalPixels
+                    &moli_url::WebOrigin::from_serialized("https://example.test")
                 )
                 .is_none()
         );

@@ -41,6 +41,7 @@ pub(super) fn project_collapsed_table_borders<N>(
             styles.left = segment.style;
         }
         snapshot.push_fragment(PaintFragment::Border {
+            fallback_for: None,
             rect: paint_space.pre_transform_rect(segment.rect),
             widths,
             colors,

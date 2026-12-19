@@ -8,7 +8,7 @@ use std::{
 };
 
 use moli_dom::native::{DomHost, NativeDom, NativeNodeId, ShadowRootBindingSnapshot};
-use moli_image::{RgbaImage, SvgDecodeError, SvgImageMetadata};
+use moli_image::{RasterImageMetadata, SvgDecodeError, SvgImageMetadata};
 use moli_layout::{
     DocumentLayoutServices, LayoutImageContent, LayoutImageResource, LayoutSize, LayoutTransform2D,
     svg::{
@@ -35,8 +35,11 @@ const MAX_EMBEDDED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SVG_ELEMENT_DEPTH: usize = 5_000;
 const MAX_EMBEDDED_SVG_DEPTH: usize = 8;
 
+type RasterFactory<'a> =
+    dyn Fn(Vec<u8>, RasterImageMetadata) -> Option<moli_layout::PaintImageResource> + 'a;
+
 enum EmbeddedImage {
-    Raster(Arc<RgbaImage>),
+    Raster(moli_layout::PaintImageResource),
     Svg(Arc<SvgImageDocument>),
 }
 
@@ -50,6 +53,7 @@ pub struct SvgImageDocument {
     stylesheets: ImageStylesheets,
     embedded_images: HashMap<NativeNodeId, EmbeddedImage>,
     embedded_bytes: usize,
+    deferred_bytes: usize,
     depth: usize,
     layouts: Mutex<HashMap<[u32; 2], Weak<SvgPaintScene>>>,
 }
@@ -77,7 +81,20 @@ pub enum SvgImageDocumentError {
 
 impl SvgImageDocument {
     pub fn parse(bytes: &[u8], url: Url) -> Result<Self, SvgImageDocumentError> {
-        Self::parse_document(bytes, url, MAX_EMBEDDED_IMAGE_BYTES, 0)
+        Self::parse_with_rasters(bytes, url, &|bytes, metadata| {
+            let decoded = moli_image::decode_raster_image_with_metadata(&bytes, metadata).ok()?;
+            Some(Arc::new(decoded.image).into())
+        })
+    }
+
+    /// Supply the host's immutable raster sources for nested data URLs.
+    /// No resolver or callback is retained by the parsed document.
+    pub fn parse_with_rasters(
+        bytes: &[u8],
+        url: Url,
+        raster: &RasterFactory<'_>,
+    ) -> Result<Self, SvgImageDocumentError> {
+        Self::parse_document(bytes, url, MAX_EMBEDDED_IMAGE_BYTES, 0, raster)
     }
 
     fn parse_document(
@@ -85,6 +102,7 @@ impl SvgImageDocument {
         url: Url,
         embedded_budget: usize,
         embedding_depth: usize,
+        raster: &RasterFactory<'_>,
     ) -> Result<Self, SvgImageDocumentError> {
         let metadata = moli_image::probe_svg_image(bytes)?;
         let text = std::str::from_utf8(bytes).map_err(|_| SvgImageDocumentError::InvalidUtf8)?;
@@ -107,8 +125,8 @@ impl SvgImageDocument {
             .ok_or(SvgImageDocumentError::InvalidDocument)?;
         let depth = checked_depth(&host, root)?;
         let stylesheets = ImageStylesheets::parse(&host, document, &url);
-        let (embedded_images, embedded_bytes) =
-            embedded_images(&host, embedded_budget, embedding_depth);
+        let (embedded_images, embedded_bytes, deferred_bytes) =
+            embedded_images(&host, embedded_budget, embedding_depth, raster);
         let initial_nodes = host.dom().len();
         use_tree::initialize_image_uses(&mut host);
         let depth = if host.dom().len() == initial_nodes {
@@ -124,6 +142,7 @@ impl SvgImageDocument {
             stylesheets,
             embedded_images,
             embedded_bytes,
+            deferred_bytes,
             depth,
             layouts: Mutex::default(),
         })
@@ -133,8 +152,8 @@ impl SvgImageDocument {
         self.metadata
     }
 
-    /// Counts the fixed node storage and decoded embedded images in addition
-    /// to the encoded-source estimate for attributes and stylesheets.
+    /// Deferred pixels count towards the SVG safety limit, but their host
+    /// already budgets encoded storage and charges actual pixels on demand.
     pub fn retained_byte_estimate(&self, encoded_len: usize) -> usize {
         let nodes = self
             .dom
@@ -144,7 +163,7 @@ impl SvgImageDocument {
             .saturating_mul(2)
             .saturating_add(nodes)
             .saturating_add(size_of_val(self.shadow_bindings.as_slice()))
-            .saturating_add(self.embedded_bytes)
+            .saturating_add(self.embedded_bytes - self.deferred_bytes)
     }
 
     pub fn layout(&self, size: LayoutSize) -> Option<Arc<SvgPaintScene>> {
@@ -263,7 +282,9 @@ fn embedded_images(
     host: &DomHost,
     budget: usize,
     embedding_depth: usize,
-) -> (HashMap<NativeNodeId, EmbeddedImage>, usize) {
+    raster: &RasterFactory<'_>,
+) -> (HashMap<NativeNodeId, EmbeddedImage>, usize, usize) {
+    let mut deferred_bytes = 0;
     let mut remaining = budget;
     let images = host
         .dom()
@@ -296,23 +317,29 @@ fn embedded_images(
                     base,
                     child_budget,
                     embedding_depth + 1,
+                    raster,
                 )
                 .ok()?;
-                remaining = remaining.checked_sub(svg.retained_byte_estimate(bytes.len()))?;
+                let cost = svg
+                    .retained_byte_estimate(bytes.len())
+                    .checked_add(svg.deferred_bytes)?;
+                remaining = remaining.checked_sub(cost)?;
+                deferred_bytes += svg.deferred_bytes;
                 return Some((node.id(), EmbeddedImage::Svg(Arc::new(svg))));
             }
             let metadata = moli_image::probe_raster_image(&bytes).ok()?;
             if metadata.decoded_byte_len() > remaining {
                 return None;
             }
-            let image = moli_image::decode_raster_image_with_metadata(&bytes, metadata)
-                .ok()?
-                .image;
-            remaining -= image.rgba.len();
-            Some((node.id(), EmbeddedImage::Raster(Arc::new(image))))
+            let image = raster(bytes, metadata)?;
+            remaining -= metadata.decoded_byte_len();
+            if matches!(image, moli_layout::PaintImageResource::Source(_)) {
+                deferred_bytes += metadata.decoded_byte_len();
+            }
+            Some((node.id(), EmbeddedImage::Raster(image)))
         })
         .collect();
-    (images, budget - remaining)
+    (images, budget - remaining, deferred_bytes)
 }
 
 struct ImageLayoutSource<'a> {
@@ -414,9 +441,9 @@ impl SvgLayoutSource for ImageLayoutSource<'_> {
             .map_or(element, |(_, source)| source);
         Some(match self.document.embedded_images.get(&source)? {
             EmbeddedImage::Raster(pixels) => LayoutImageResource {
-                intrinsic_width: pixels.width as f32,
-                intrinsic_height: pixels.height as f32,
-                content: LayoutImageContent::Raster(pixels.clone().into()),
+                intrinsic_width: pixels.dimensions().0 as f32,
+                intrinsic_height: pixels.dimensions().1 as f32,
+                content: LayoutImageContent::Raster(pixels.clone()),
             },
             EmbeddedImage::Svg(svg) => LayoutImageResource {
                 intrinsic_width: svg.metadata().concrete_width,

@@ -11,6 +11,16 @@ use crate::{
 };
 
 impl ScriptVm {
+    pub(crate) fn apply_image_decode_ready(
+        &mut self,
+        id: ImageDecodeRequestId,
+        ready: bool,
+    ) -> Result<bool> {
+        self.with_default_context_scope(|scope, host_ptr| {
+            Ok(unsafe { &mut *host_ptr }.complete_image_decode_pixels(scope, id, ready))
+        })
+    }
+
     pub(crate) fn apply_retired_image_decode_rejection(
         &mut self,
         id: ImageDecodeRequestId,

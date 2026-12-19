@@ -118,13 +118,6 @@ async fn check_replacement_at_limit(
             ),
         )
         .unwrap();
-        if name == "green" {
-            run_next_image_event_task(&mut vm, &loader, "budget request").await;
-            assert_eq!(
-                vm.eval("events.length + ':' + image.complete").unwrap(),
-                "0:false"
-            );
-        }
         run_next_image_event_task(&mut vm, &loader, name).await;
         assert_eq!(
             vm.eval("events.join()").unwrap(),
@@ -132,9 +125,12 @@ async fn check_replacement_at_limit(
             "{policy:?}, embedded={embedded}, {name}"
         );
         vm.eval("events.length = 0").unwrap();
-        assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
         let snapshot = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
+        if name == "red" {
+            assert_eq!(budget.raster_stats().0, 0);
+        }
         let painted = moli_paint::raster_snapshot(&snapshot).unwrap();
+        assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
         assert!(
             painted.rgba.as_chunks::<4>().0.contains(&color),
             "{policy:?}, embedded={embedded}, {name}"
@@ -159,7 +155,7 @@ async fn check_replacement_at_limit(
 }
 
 #[tokio::test]
-async fn superseding_an_image_with_a_queued_budget_request_cannot_reclaim_its_successors_display() {
+async fn superseding_an_image_with_a_queued_completion_cannot_reclaim_its_successors_display() {
     use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
@@ -204,12 +200,12 @@ async fn superseding_an_image_with_a_queued_budget_request_cannot_reclaim_its_su
                 vm.publish_layout_for_test().unwrap();
             }
         }
-        // The worker has asked for space, but the owner has not granted it.
-        wait_for_image_event_task(&mut vm, "B awaiting budget").await;
+        // B is ready but the page has not committed its source yet.
+        wait_for_image_event_task(&mut vm, "B awaiting commit").await;
         vm.eval("image.src = 'c.gif'").unwrap();
         let pending = vm.take_pending_subresource_fetch_infos();
         assert_eq!(pending.len(), 1);
-        run_next_image_event_task(&mut vm, &loader, "stale B budget request").await;
+        run_next_image_event_task(&mut vm, &loader, "stale B completion").await;
         assert_eq!(
             vm.eval("[events.join(),image.complete,image.naturalWidth].join('|')")
                 .unwrap(),
@@ -238,6 +234,8 @@ async fn superseding_an_image_with_a_queued_budget_request_cannot_reclaim_its_su
         .unwrap();
         run_next_image_event_task(&mut vm, &loader, "C load").await;
         assert_eq!(vm.eval("events.join()").unwrap(), "load,load");
+        assert_eq!(budget.counters().2, 0);
+        vm.eval("image.decode()").unwrap();
         assert_eq!(budget.counters().2, 4);
     }
 }
@@ -271,6 +269,7 @@ async fn svg_growth_can_reclaim_an_old_display_before_one_bounded_retry() {
     .unwrap();
     run_next_image_event_task(&mut vm, &loader, "old raster").await;
     vm.publish_layout_for_test().unwrap();
+    vm.eval("image.decode()").unwrap();
     // Keep the source compact so the parsed nodes exceed the initial reservation.
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="17" height="8"><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><rect width="17" height="8"/></svg>"#;
     let estimate = svg.len() * 8;
@@ -358,6 +357,9 @@ async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
             vm.eval("a.naturalWidth + b.naturalWidth").unwrap(),
             (width * 2).to_string()
         );
+        assert_eq!(budget.raster_stats().0, 0);
+        vm.eval("a.decode(); b.decode()").unwrap();
+        assert_eq!(budget.raster_stats().0, 1);
         assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
         // A transient capture at a different viewport cannot establish a
         // displayed image. Publish the actual screen layout before swapping.
@@ -389,14 +391,14 @@ async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
             )
             .unwrap();
         }
-        // Each replacement can require one nonterminal reservation turn.
-        for _ in 0..4 {
+        for _ in 0..2 {
             run_next_image_event_task(&mut vm, &loader, "replacement").await;
             if vm.eval("events.length").unwrap() == "2" {
                 break;
             }
         }
         assert_eq!(vm.eval("events.join()").unwrap(), "load,load", "{second}");
+        vm.eval("a.decode(); b.decode()").unwrap();
         drop(occupied);
         assert_eq!(budget.counters().2, width * 4);
     }
@@ -595,4 +597,173 @@ async fn check_frame_image(cache_headers: &'static str, shared: bool) {
         }
     );
     assert_eq!(Arc::ptr_eq(&first, &second), shared, "{cache_headers}");
+}
+
+fn solid_image_url(size: u32, red: u8, corrupt: bool) -> String {
+    use base64::Engine;
+    let image = moli_image::RgbaImage::try_new(
+        size,
+        size,
+        [red, 30, 40, 255].repeat((size * size) as usize),
+    )
+    .unwrap();
+    let mut bytes = moli_image::encode_png(&image).unwrap().bytes;
+    if corrupt {
+        let start = bytes.windows(4).position(|part| part == b"IDAT").unwrap();
+        bytes[start + 4] ^= 0xff;
+        assert!(moli_image::probe_raster_image(&bytes).is_ok());
+    }
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+#[tokio::test]
+async fn draw_image_never_bypasses_the_pixel_budget_for_inline_images() {
+    use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+    use moli_page_types::LayoutPolicy;
+    for (policy, fetch) in [
+        (LayoutPolicy::Mock, true),
+        (LayoutPolicy::Lazy, false),
+        (LayoutPolicy::Lazy, true),
+        (LayoutPolicy::Realtime, true),
+    ] {
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(fetch);
+        let mut vm =
+            new_storage_page_task_executor_test_vm_with_loader("https://draw-image.test/", &loader);
+        vm.set_layout_policy(policy);
+        let budget = vm._context_host.borrow().image_decode_budget_for_test();
+        let url = solid_image_url(16, 23, false);
+        vm.eval(&format!("globalThis.image = new Image(); image.src='{url}'; globalThis.ctx = document.createElement('canvas').getContext('2d')")).unwrap();
+        run_next_image_event_task(&mut vm, &loader, "data image ready").await;
+        let occupied = budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES)
+            .unwrap();
+        let draw = "(() => { try { ctx.drawImage(image, 0, 0); return ctx.getImageData(0,0,1,1).data.join(); } catch(e) { return e.name; } })()";
+        assert_eq!(vm.eval(draw).unwrap(), "InvalidStateError", "{policy:?}");
+        assert_eq!(budget.raster_stats().0, 0);
+        drop(occupied);
+        assert_eq!(vm.eval(draw).unwrap(), "23,30,40,255");
+        assert_eq!(vm.eval(draw).unwrap(), "23,30,40,255");
+        assert_eq!(budget.raster_stats().0, 1);
+    }
+}
+
+#[tokio::test]
+async fn metadata_and_geometry_do_not_decode_hidden_images_or_offscreen_fragments() {
+    use moli_page_types::LayoutPolicy;
+    let urls = (0..66)
+        .map(|red| solid_image_url(16, red, false))
+        .collect::<Vec<_>>();
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-demand.test/",
+            &loader,
+        );
+        vm.set_layout_policy(policy);
+        let budget = vm._context_host.borrow().image_decode_budget_for_test();
+        vm.eval(&format!(
+            r#"
+            globalThis.loaded = 0;
+            globalThis.failed = 0;
+            for (const [i,url] of {urls:?}.entries()) {{
+                const img = new Image();
+                if (i<64) img.style.display = 'none';
+                if (i===64) img.style.cssText = 'position:absolute;top:2000px';
+                img.onload = () => ++loaded;
+                img.onerror = () => ++failed;
+                document.body.appendChild(img);
+                img.src = url;
+            }}
+        "#
+        ))
+        .unwrap();
+        for _ in &urls {
+            run_next_image_event_task(&mut vm, &loader, "metadata").await;
+        }
+        assert_eq!(vm.eval("[loaded,failed,document.images[65].getBoundingClientRect().width,document.images[0].naturalWidth].join()").unwrap(),"66,0,16,16");
+        let snapshot = vm
+            .screenshot_layout_snapshot(moli_layout::LayoutViewport::new(240, 160, 1.))
+            .unwrap()
+            .unwrap();
+        assert_eq!(budget.raster_stats(), (0, 0, 0));
+        drop(vm);
+        for _ in 0..2 {
+            let paint = moli_paint::raster_snapshot(&snapshot).unwrap();
+            assert!(paint.rgba.as_chunks::<4>().0.contains(&[65, 30, 40, 255]));
+            assert_eq!(budget.raster_stats(), (1, 1024, 1024));
+        }
+    }
+}
+
+#[tokio::test]
+async fn pixel_stream_failure_rejects_decode_without_refiring_load_or_error() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://late-error.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    let url = solid_image_url(16, 23, true);
+    vm.eval(&format!(
+        r#"
+        globalThis.image = new Image();
+        globalThis.events = [];
+        image.onload = image.onerror = e => events.push(e.type);
+        image.src = '{url}';
+    "#
+    ))
+    .unwrap();
+    run_next_image_event_task(&mut vm, &loader, "valid metadata").await;
+    vm.eval("image.decode().then(() => events.push('decoded'), e => events.push(e.name))")
+        .unwrap();
+    assert_eq!(
+        vm.eval("[...events,image.complete,image.naturalWidth].join()")
+            .unwrap(),
+        "load,EncodingError,true,16"
+    );
+}
+
+#[tokio::test]
+async fn detached_large_image_decode_fulfills_and_rechecks_the_request_before_publishing() {
+    use PageDomManipulationTestFamily::ImageDecode;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    for replace in [false, true] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://decode-worker.test/",
+            &loader,
+        );
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+        let url = solid_image_url(256, 13, false);
+        vm.eval(&format!(
+            "globalThis.image = new Image(); image.src = '{url}'"
+        ))
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "decode source").await;
+        vm.eval("globalThis.result = 'pending'; image.decode().then(()=> result = 'done', e=>result=e.name)").unwrap();
+        assert_eq!(vm.eval("result").unwrap(), "pending");
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !vm.has_ready_dom_manipulation_family_for_test(ImageDecode) {
+                assert!(vm.wait_for_task_executor_work_arrival().await);
+            }
+        })
+        .await
+        .unwrap();
+        if replace {
+            vm.eval("image.removeAttribute('src')").unwrap();
+        }
+        assert!(
+            vm.run_one_dom_manipulation_task_executor_turn(ImageDecode, &loader)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            vm.eval("result").unwrap(),
+            if replace { "EncodingError" } else { "done" }
+        );
+    }
 }

@@ -98,8 +98,31 @@ impl PageScriptHost {
             return true;
         }
         if image_source_can_decode(self, request.element, request.request_key.url()) {
-            let _ =
-                self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Resolve);
+            if let Some((sequence, source)) = self.raster_request(request.element) {
+                // A tiny resident input is safe to consume in the initial
+                // microtask. Parked or large inputs use the blocking pool.
+                if source.needs_worker() {
+                    if self.submit_decode_promise(request.element_owner, id, source) {
+                        request.state = PendingImageDecodeRequestState::Decoding(sequence);
+                        self.pending_image_decode_requests.insert(id, request);
+                    } else {
+                        self.settle_image_decode_request(
+                            scope,
+                            request,
+                            ImageDecodeCompletion::Reject,
+                        );
+                    }
+                    return true;
+                }
+                if !matches!(
+                    moli_layout::PaintImageSource::pixels(source.as_ref()),
+                    Ok(Some(_))
+                ) {
+                    self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
+                    return true;
+                }
+            }
+            self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Resolve);
             return true;
         }
         let waits_for_current_load =
@@ -123,6 +146,32 @@ impl PageScriptHost {
         }
         let _ = self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
         true
+    }
+
+    pub(crate) fn complete_image_decode_pixels(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        id: ImageDecodeRequestId,
+        ready: bool,
+    ) -> bool {
+        let Some(request) = self.pending_image_decode_requests.remove(&id) else {
+            return false;
+        };
+        let current = ready
+            && self.image_decode_element_owner_is_current(&request)
+            && image_selected_request_key(self, request.element).as_ref()
+                == Some(&request.request_key)
+            && self
+                .raster_request(request.element)
+                .is_some_and(|(sequence, _)| {
+                    request.state == PendingImageDecodeRequestState::Decoding(sequence)
+                });
+        let result = if current {
+            ImageDecodeCompletion::Resolve
+        } else {
+            ImageDecodeCompletion::Reject
+        };
+        self.settle_image_decode_request(scope, request, result)
     }
 
     pub(crate) fn process_image_decode_requests_for_element(
@@ -381,7 +430,5 @@ fn image_source_can_decode(runtime: &PageScriptHost, handle: DomHandle, source: 
     {
         return false;
     }
-    runtime.image_resource_is_ready(handle)
-        && image_intrinsic_dimensions(runtime, handle).is_some()
-        && runtime.image_pixels_available(handle)
+    runtime.image_resource_is_ready(handle) && image_intrinsic_dimensions(runtime, handle).is_some()
 }

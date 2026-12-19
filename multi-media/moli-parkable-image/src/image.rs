@@ -10,6 +10,9 @@ use parking_lot::Mutex;
 
 use crate::manager::ParkableImageManager;
 
+mod retention;
+pub use retention::{ImageResidencyBudget, RetainedImage};
+
 /// Encoded image bytes that can move between memory and one disk extent.
 #[derive(Clone)]
 pub struct ParkableImage {
@@ -37,6 +40,7 @@ struct FrozenImageState {
     park_after: Instant,
     len: usize,
     reader_count: usize,
+    retained: Vec<(Arc<ImageResidencyBudget>, usize)>,
 }
 
 enum FrozenImageStorage {
@@ -50,6 +54,25 @@ enum FrozenImageStorage {
     Parking { bytes: Arc<Vec<u8>> },
     /// Resident bytes have been discarded; reads synchronously restore them.
     Parked { disk: Arc<DiskData> },
+}
+
+impl FrozenImageStorage {
+    fn resident_bytes(&self) -> usize {
+        match self {
+            Self::Resident { bytes, .. } | Self::Parking { bytes } => bytes.capacity(),
+            Self::Parked { .. } => 0,
+        }
+    }
+}
+
+impl FrozenImageState {
+    fn park(&mut self, image: &ParkableImage, disk: Arc<DiskData>) {
+        for (budget, _) in &self.retained {
+            budget.release(image, self.storage.resident_bytes());
+        }
+        self.storage = FrozenImageStorage::Parked { disk };
+        image.manager().move_to_parked_while_image_locked(image);
+    }
 }
 
 /// A read-only snapshot. While a snapshot exists, its image cannot discard the
@@ -123,6 +146,7 @@ impl ParkableImage {
                     },
                     park_after,
                     reader_count: 0,
+                    retained: Vec::new(),
                 }),
                 registration: ParkableImageRegistration { id, manager },
             }),
@@ -147,19 +171,37 @@ impl ParkableImage {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    /// Returns a zero-copy read-only snapshot of resident bytes. A parked image
-    /// is synchronously read back into memory first.
+    /// Do not restore a parked input to persistent storage for a decode.
+    pub fn decode_snapshot(&self) -> io::Result<ParkableImageSnapshot> {
+        self.read_snapshot(false)
+    }
+
+    /// Restore a disk-backed image if all its live budgets allow it.
     pub fn snapshot(&self) -> io::Result<ParkableImageSnapshot> {
+        self.read_snapshot(true)
+    }
+
+    fn read_snapshot(&self, restore: bool) -> io::Result<ParkableImageSnapshot> {
         let (snapshot, schedule_changed) = {
             let mut frozen = self.inner.state.lock();
-
             if let FrozenImageStorage::Parked { disk } = &frozen.storage {
                 let disk = Arc::clone(disk);
+                if !restore {
+                    drop(frozen);
+                    return Ok(ParkableImageSnapshot::transient(disk.to_vec()?));
+                }
                 let data = disk.to_vec()?;
                 debug_assert_eq!(data.len(), frozen.len);
-                let bytes = Arc::new(data);
+                for (i, (budget, _)) in frozen.retained.iter().enumerate() {
+                    if !budget.charge(self, frozen.len, data.capacity()) {
+                        for (charged, _) in &frozen.retained[..i] {
+                            charged.release(self, data.capacity());
+                        }
+                        return Ok(ParkableImageSnapshot::transient(data));
+                    }
+                }
                 frozen.storage = FrozenImageStorage::Resident {
-                    bytes: Arc::clone(&bytes),
+                    bytes: Arc::new(data),
                     disk_backup: Some(disk),
                 };
                 self.manager().move_to_resident_while_image_locked(self);
@@ -315,8 +357,7 @@ impl ParkableImage {
             }
         };
         if let Some(disk) = disk_backup {
-            frozen.storage = FrozenImageStorage::Parked { disk };
-            self.manager().move_to_parked_while_image_locked(self);
+            frozen.park(self, disk);
             return ParkPreparation::Done(ParkOutcome::Parked);
         }
 
@@ -352,10 +393,7 @@ impl ParkableImage {
 
         match write_result {
             Ok(disk) if frozen.reader_count == 0 => {
-                frozen.storage = FrozenImageStorage::Parked {
-                    disk: Arc::new(disk),
-                };
-                self.manager().move_to_parked_while_image_locked(self);
+                frozen.park(self, Arc::new(disk));
                 Ok(ParkOutcome::Parked)
             }
             Ok(disk) => {
@@ -452,6 +490,17 @@ impl fmt::Debug for WeakParkableImage {
             .debug_struct("WeakParkableImage")
             .field("live", &(self.inner.strong_count() != 0))
             .finish()
+    }
+}
+
+impl ParkableImageSnapshot {
+    fn transient(data: Vec<u8>) -> Self {
+        Self {
+            data: Arc::new(data),
+            lease: SnapshotLease {
+                owner: WeakParkableImage { inner: Weak::new() },
+            },
+        }
     }
 }
 

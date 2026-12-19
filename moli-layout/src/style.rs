@@ -1206,6 +1206,7 @@ impl ResolvedLayoutStyle {
                 .resolve_to_absolute(&computed.clone_color()),
         );
         Some(PaintFragment::Border {
+            fallback_for: None,
             rect: outline_rect,
             widths: PaintEdgeSizes::new(width, width, width, width),
             colors: PaintBorderColors::all(color),
