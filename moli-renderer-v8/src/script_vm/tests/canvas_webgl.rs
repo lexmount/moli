@@ -2834,6 +2834,76 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(7, 7
 }
 
 #[test]
+fn canvas_filter_drop_shadow_uses_group_alpha_and_destination_colors() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r###"
+const descriptor = { name:'dropShadow', dx:2, dy:0, stdDeviation:[0,0],
+                     floodColor:'#00ff0080', floodOpacity:0.5 };
+const shared = new CanvasFilter(descriptor);
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(6,5)]) {
+  canvas.width = 6; canvas.height = 5;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = 'red';
+  ctx.filter = shared;
+  ctx.fillRect(0,0,1,1);
+  ctx.filter = 'none';
+  ctx.beginLayer({filter: [descriptor]});
+  ctx.fillRect(0,2,1,1);
+  ctx.fillRect(0,2,1,1);
+  ctx.endLayer();
+  for (const y of [0,2]) {
+    const row = ctx.getImageData(0,y,3,1).data;
+    if (String(row) !== '255,0,0,255,0,0,0,0,0,255,0,64')
+      throw Error('projected alpha ' + row);
+  }
+  ctx.beginLayer({filter: {name:'dropShadow', dx:2, dy:0, stdDeviation:[0,1]}});
+  ctx.fillRect(0, 3, 1, 1);
+  ctx.endLayer();
+  const edge = ctx.getImageData(1,4,2,1).data;
+  if (edge[3] || !edge[7]) throw Error('blurred in the wrong direction ' + edge);
+}
+descriptor.dx = 0;
+const wide = new OffscreenCanvas(3,1).getContext('2d',{colorSpace:'display-p3'});
+wide.filter = shared;
+wide.fillRect(0,0,1,1);
+const p = wide.getImageData(2,0,1,1,{colorSpace:'display-p3'}).data;
+if (p[0] < 100 || p[1] < 230 || p[2] < 50 || p[3] !== 64)
+  throw Error('sRGB shadow was not converted to display-p3 ' + p);
+"###,
+    )
+    .unwrap();
+}
+
+#[test]
+fn canvas_filter_drop_shadow_validates_members_before_mutating_the_context() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(r###"
+const ctx = new OffscreenCanvas(4,4).getContext('2d');
+const sentinel = {};
+const base = { name: 'dropShadow', dx: 0 };
+for (const options of [{dy:undefined}, {floodOpacity:NaN}, {floodColor:'invalid'}, {stdDeviation:[0,Infinity]}]) {
+  const descriptor = Object.assign(Object.create(base), options);
+  for (const invoke of [() => new CanvasFilter(descriptor), () => ctx.beginLayer({filter:descriptor})]) {
+    try { invoke(); throw Error('accepted invalid dropShadow'); }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+}
+try {
+  ctx.beginLayer({filter: {name:'dropShadow', get dx(){throw sentinel;}}});
+  throw Error('swallowed getter error');
+} catch (e) { if (e !== sentinel) throw e; }
+try { ctx.endLayer(); throw Error('unexpected layer'); }
+catch(e) { if (e.name !== 'InvalidStateError') throw e; }
+let reads = 0;
+ctx.filter = new CanvasFilter({name:'dropShadow',get dx() { reads++; return 1; },dy:0,stdDeviation:0});
+ctx.fillRect(0,0,1,1);
+const p = ctx.getImageData(1,0,1,1).data;
+if (reads !== 1 || String(p) !== '0,0,0,255') throw Error('default color ' + p);
+"###).unwrap();
+}
+
+#[test]
 fn canvas_filter_objects_preserve_identity_across_contexts_and_save_restore() {
     let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
     vm.eval(r###"

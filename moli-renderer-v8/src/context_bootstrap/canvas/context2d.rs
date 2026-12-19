@@ -1480,7 +1480,7 @@ fn rasterize_canvas_fragment<'s>(
     let drawing = super::drawing::CanvasDrawingState::for_context(scope, context);
     super::clipping::draw_with_clip(scope, context, canvas, |image, clip| {
         drawing.draw(
-            &mut image.pixels,
+            image,
             clip,
             super::drawing::DrawingSource::Geometry {
                 fragment: &fragment,
@@ -1614,7 +1614,7 @@ fn draw_canvas_context_text<'s>(
     let drawing = super::drawing::CanvasDrawingState::for_context(scope, context);
     super::clipping::draw_with_clip(scope, context, canvas, |image, clip| {
         drawing.draw(
-            &mut image.pixels,
+            image,
             clip,
             super::drawing::DrawingSource::Text {
                 text,

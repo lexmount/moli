@@ -1,7 +1,8 @@
 //! Canvas drawing-model state and shadows, before the final bitmap clip.
 
+use super::pixels::CanvasImage;
 use super::{context2d, path::Canvas2dPathState};
-use moli_canvas::{CompositeOperation, PixelBuffer, PixelSource};
+use moli_canvas::{CompositeOperation, PixelSource};
 use moli_layout::{
     LayoutTransform2D, PaintColor, PaintFillRule, PaintFragment, PaintSnapshot, PaintViewport,
 };
@@ -107,24 +108,26 @@ impl CanvasDrawingState {
 
     pub(super) fn draw(
         &self,
-        target: &mut PixelBuffer,
+        target: &mut CanvasImage,
         clip: Option<&[u8]>,
         source: DrawingSource<'_>,
     ) -> Result<(), PaintError> {
-        let width = target.width();
-        let height = target.height();
+        let width = target.pixels.width();
+        let height = target.pixels.height();
         if width == 0 || height == 0 {
             return Ok(());
         }
         if let Some(filter) = &self.filter {
-            let pixels = filter.render(&source, width, height, [0.0; 2])?;
+            let pixels = filter.render(&source, width, height, [0.0; 2], target.color_space)?;
             self.composite_shadow(target, clip, &source)?;
             target
+                .pixels
                 .composite_pixels(clip, self.operation, &pixels)
                 .expect("validated filter and clipping dimensions");
         } else if let DrawingSource::Layer { paint } = source {
             self.composite_shadow(target, clip, &source)?;
             target
+                .pixels
                 .composite_pixels(clip, self.operation, paint)
                 .expect("validated layer and clipping dimensions");
         } else {
@@ -158,17 +161,23 @@ impl CanvasDrawingState {
 
     fn composite_shadow(
         &self,
-        target: &mut PixelBuffer,
+        target: &mut CanvasImage,
         clip: Option<&[u8]>,
         source: &DrawingSource<'_>,
     ) -> Result<(), PaintError> {
         let Some(shadow) = &self.shadow else {
             return Ok(());
         };
-        let width = target.width();
-        let region = ShadowRegion::new(width, target.height(), shadow)?;
+        let width = target.pixels.width();
+        let region = ShadowRegion::new(width, target.pixels.height(), shadow)?;
         let alpha = if let Some(filter) = &self.filter {
-            let pixels = filter.render(source, region.width, region.height, region.origin)?;
+            let pixels = filter.render(
+                source,
+                region.width,
+                region.height,
+                region.origin,
+                target.color_space,
+            )?;
             (0..region.height)
                 .flat_map(|y| (0..region.width).map(move |x| (x, y)))
                 .map(|(x, y)| pixels.sample(f64::from(x), f64::from(y))[3])
@@ -183,12 +192,13 @@ impl CanvasDrawingState {
             color: shadow.color,
         };
         target
+            .pixels
             .composite_pixels(clip, self.operation, &shadow)
             .expect("shadow and clip use the destination dimensions");
         // An alpha:false output becomes opaque after each compositing step,
         // including the intermediate shadow, before the source is composited.
         if self.opaque {
-            target.force_opaque();
+            target.pixels.force_opaque();
         }
         Ok(())
     }

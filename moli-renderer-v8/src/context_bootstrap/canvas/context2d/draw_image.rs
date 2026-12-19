@@ -286,7 +286,7 @@ fn canvas_context_draw_image_callback<'s>(
         canvas,
         |target, clip| {
             drawing.draw(
-                &mut target.pixels,
+                target,
                 clip,
                 crate::context_bootstrap::canvas::drawing::DrawingSource::Path {
                     path: paint.path(),

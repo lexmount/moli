@@ -142,11 +142,7 @@ pub(super) fn end_layer<'s>(
         alpha: context2d::context_global_alpha(scope, context) as f32,
     };
     draw_with_clip(scope, context, canvas, |image, clip| {
-        drawing.draw(
-            &mut image.pixels,
-            clip,
-            DrawingSource::Layer { paint: &paint },
-        )
+        drawing.draw(image, clip, DrawingSource::Layer { paint: &paint })
     });
 }
 
