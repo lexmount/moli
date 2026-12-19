@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn input_switch_reflects_and_suppresses_mixed_state_without_clearing_it() {
+    let mut vm = new_storage_html_test_vm("https://checkbox-switch.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const input = document.createElement('input');
+            input.switch = true;
+            if (input.getAttribute('switch') !== '' || input.type !== 'text') return 'reflect';
+            input.type = 'checkbox';
+            const clone = input.cloneNode();
+            document.body.append(clone);
+            clone.indeterminate = true;
+            if (!clone.switch || !clone.indeterminate || clone.matches(':indeterminate')) return 'state';
+            clone.switch = false;
+            if (clone.hasAttribute('switch') || !clone.matches(':indeterminate')) return 'restore';
+            clone.setAttribute('switch','false');
+            return clone.switch && !clone.matches(':indeterminate') && !clone.checked ? 'ok' : 'presence';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn textarea_default_value_preserves_dirty_values_equal_to_defaults() {
     let mut vm = new_parsed_test_vm(
         "https://textarea-default-value-dirty.test/",

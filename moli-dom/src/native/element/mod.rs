@@ -684,6 +684,14 @@ impl Element {
         self.control_state().select_explicit_none()
     }
 
+    /// Switches still store the IDL flag, but never expose a mixed checkbox state.
+    pub fn is_indeterminate_checkbox(&self) -> bool {
+        self.indeterminate()
+            && self.is_html_input()
+            && self.input_type() == InputType::Checkbox
+            && !self.has_attribute("switch")
+    }
+
     pub fn indeterminate(&self) -> bool {
         self.control_state().indeterminate()
     }

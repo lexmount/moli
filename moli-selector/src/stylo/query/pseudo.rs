@@ -349,10 +349,10 @@ impl<'a> QueryElement<'a> {
     pub(super) fn matches_indeterminate_pseudo(self) -> bool {
         match self.element().local_name() {
             "progress" => !self.element().has_attribute("value"),
-            "input" if self.input_type() == InputType::Checkbox => self.element().indeterminate(),
             "input" if self.input_type() == InputType::Radio => {
                 !self.radio_group_has_checked_input()
             }
+            "input" => self.element().is_indeterminate_checkbox(),
             _ => false,
         }
     }
