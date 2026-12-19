@@ -767,3 +767,86 @@ async fn detached_large_image_decode_fulfills_and_rechecks_the_request_before_pu
         );
     }
 }
+
+#[tokio::test]
+async fn thumbnail_wall_only_decodes_the_requested_level_and_canvas_can_upgrade_one_image() {
+    use base64::Engine;
+
+    // One bit per source pixel keeps the fixture small. The contrasting top
+    // left texel is deliberately too small to survive the thumbnail filter.
+    let mut bits = vec![0_u8; 1024 * 1024 / 8];
+    bits[0] = 0x80;
+    let urls = (0..80_u8)
+        .map(|red| {
+            let mut bytes = vec![];
+            let mut encoder = png::Encoder::new(&mut bytes, 1024, 1024);
+            encoder.set_color(png::ColorType::Indexed);
+            encoder.set_depth(png::BitDepth::One);
+            encoder.set_palette(vec![red, 30, 40, 255, 255, 255]);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&bits)
+                .unwrap();
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            )
+        })
+        .collect::<Vec<_>>();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://thumbnail.test/", &loader);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    let budget = vm._context_host.borrow().image_decode_budget_for_test();
+    vm.eval(&format!(r#"
+        globalThis.loaded = 0;
+        globalThis.failed = 0;
+        for (const [i,url] of {urls:?}.entries()) {{
+            const img = new Image(32,32);
+            img.style.cssText = "position:absolute;left:"+(i%10)*32+"px;top:"+Math.floor(i/10)*32+"px;width:32px;height:32px";
+            img.onload = () => ++loaded;
+            img.onerror = () => ++failed;
+            document.body.appendChild(img);
+            img.src = url;
+        }}
+    "#)).unwrap();
+    for _ in &urls {
+        run_next_image_event_task(&mut vm, &loader, "thumbnail source").await;
+    }
+    assert_eq!(vm.eval("[loaded,failed,Array.from(document.images).every(i => i.complete && i.naturalWidth===1024 && i.naturalHeight===1024)].join()").unwrap(),"80,0,true");
+
+    let snapshot = vm
+        .screenshot_layout_snapshot(moli_layout::LayoutViewport::new(320, 256, 2.))
+        .unwrap()
+        .unwrap();
+    assert_eq!(budget.raster_stats(), (0, 0, 0));
+    const WALL: usize = 80 * 64 * 64 * 4;
+    const ORIGINAL: usize = 1024 * 1024 * 4;
+    for _ in 0..2 {
+        let paint = moli_paint::raster_snapshot(&snapshot).unwrap();
+        assert_eq!((paint.width, paint.height), (640, 512));
+        let rgba = paint.rgba.as_chunks::<4>().0;
+        for i in 0..80 {
+            let (x, y) = (i % 10 * 64 + 32, i / 10 * 64 + 32);
+            assert_eq!(rgba[y * 640 + x], [i as u8, 30, 40, 255]);
+        }
+        assert_eq!(budget.counters().2, WALL);
+        assert_eq!(budget.raster_stats(), (80, WALL as u64, WALL + ORIGINAL));
+    }
+
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const ctx = document.createElement('canvas').getContext('2d');
+        ctx.drawImage(document.images[0],0,0,1,1,0,0,1,1);
+        return ctx.getImageData(0,0,1,1).data.join();
+    })()"#
+        )
+        .unwrap(),
+        "255,255,255,255"
+    );
+    assert_eq!(budget.raster_stats().0, 81);
+    assert_eq!(budget.counters().2, WALL + ORIGINAL);
+}

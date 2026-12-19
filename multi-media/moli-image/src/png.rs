@@ -108,7 +108,7 @@ pub fn encode_png_rgba8_with_options(
     })
 }
 
-pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage, PngDecodeError> {
+pub(super) fn read_png(bytes: &[u8]) -> Result<png::Reader<Cursor<&[u8]>>, PngDecodeError> {
     let mut decoder = png::Decoder::new_with_limits(
         Cursor::new(bytes),
         png::Limits {
@@ -116,9 +116,15 @@ pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage, PngDecodeError> {
         },
     );
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info()?;
+    let reader = decoder.read_info()?;
     let (width, height) = (reader.info().width, reader.info().height);
     checked_rgba_len(width, height)?;
+    Ok(reader)
+}
+
+pub fn decode_png(bytes: &[u8]) -> Result<RgbaImage, PngDecodeError> {
+    let mut reader = read_png(bytes)?;
+    let (width, height) = (reader.info().width, reader.info().height);
     let output_buffer_size = reader
         .output_buffer_size()
         .ok_or(RgbaImageError::BufferLengthOverflow { width, height })?;

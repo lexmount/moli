@@ -11,6 +11,7 @@ mod jpeg;
 mod png;
 mod raster;
 mod rgba;
+mod scale;
 mod svg;
 
 pub use budget::{MAX_DECODED_RGBA_BYTES, MAX_ENCODED_IMAGE_BYTES};
@@ -25,6 +26,7 @@ pub use raster::{
     raster_image_dimensions,
 };
 pub use rgba::{GAUSSIAN_BLUR_OUTSET, RgbaImage, RgbaImageError, validate_gaussian_blur};
+pub use scale::RasterDecodePlan;
 pub use svg::{
     MAX_ENCODED_SVG_BYTES, SvgDecodeError, SvgImageMetadata, probe_svg_image,
     svg_image_metadata_from_root_attributes,

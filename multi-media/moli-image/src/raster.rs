@@ -188,7 +188,7 @@ pub fn decode_raster_image_with_metadata(
     Ok(DecodedRasterImage { metadata, image })
 }
 
-fn check_encoded_budget(bytes: &[u8]) -> Result<(), RasterDecodeError> {
+pub(super) fn check_encoded_budget(bytes: &[u8]) -> Result<(), RasterDecodeError> {
     if bytes.len() > MAX_ENCODED_IMAGE_BYTES {
         return Err(RasterDecodeError::EncodedBufferBudgetExceeded {
             actual: bytes.len(),

@@ -16,7 +16,7 @@ use peniko::{
 
 use super::{
     brush::paint_fill,
-    image::{raster_brush, svg_scene_snapshot},
+    image::{raster_brush, raster_scale, svg_scene_snapshot},
 };
 use crate::geometry::{device_transform, to_backend_rect};
 use crate::raster::{RasterPaintResources, capture_bounds, paint_fragment_stream};
@@ -55,8 +55,22 @@ pub(super) fn paint_tiles(
         let Some(resource) = snapshot.image(id) else {
             return Ok(());
         };
+        let dimensions = resource.dimensions();
+        let whole = source == Rect::new(0., 0., f64::from(dimensions.0), f64::from(dimensions.1));
+        // A repeated background uses the size of one tile. Border slices
+        // still sample original pixels so adjacent cut lines agree.
+        let stretch = if whole {
+            raster_scale(
+                transform,
+                dimensions,
+                (grid.x.max_size(), grid.y.max_size()),
+                sampling,
+            )
+        } else {
+            1.
+        };
         let Some(image) = resource
-            .pixels()
+            .pixels_at_scale(stretch)
             .map_err(|_| PaintError::ImageUnavailable)?
         else {
             return Ok(());
@@ -65,7 +79,8 @@ pub(super) fn paint_tiles(
             return Ok(());
         }
         let full = Rect::new(0.0, 0.0, f64::from(image.width), f64::from(image.height));
-        if source == full
+        let source = if whole { full } else { source };
+        if whole
             && !tiles.grid.snap_tiles
             && [grid.x.axis, grid.y.axis]
                 .iter()
@@ -357,6 +372,17 @@ impl TileAxis {
             axis,
             snap: (snap && (axis.count == 1 || axis.size >= grid.pixel_size())).then_some(grid),
         }
+    }
+
+    fn max_size(self) -> f64 {
+        let Some(grid) = self.snap else {
+            return self.axis.size;
+        };
+        if self.axis.count == 1 {
+            return grid.snap_axis(self.axis.start, self.axis.size).1;
+        }
+        // Adjacent snapped tiles can differ in width by a device pixel.
+        (self.axis.size / grid.pixel_size()).ceil() * grid.pixel_size()
     }
 
     fn raw_start(self, index: u32) -> f64 {

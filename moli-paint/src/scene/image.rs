@@ -20,6 +20,29 @@ use peniko::{
     Blob, Extend, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality, ImageSampler,
 };
 
+/// Largest singular value of the source-to-device linear map. Cropping a
+/// photo to a sliver changes visibility but never the scale of that sliver.
+pub(super) fn raster_scale(
+    transform: Affine,
+    source: (u32, u32),
+    destination: (f64, f64),
+    sampling: PaintImageSampling,
+) -> f64 {
+    if matches!(sampling, PaintImageSampling::Nearest) || source.0 == 0 || source.1 == 0 {
+        return 1.;
+    }
+    let [a, b, c, d, _, _] = (transform
+        * Affine::scale_non_uniform(
+            destination.0 / f64::from(source.0),
+            destination.1 / f64::from(source.1),
+        ))
+    .as_coeffs();
+    if b == 0. && c == 0. {
+        return a.abs().max(d.abs());
+    }
+    ((a + d).hypot(b - c) + (a - d).hypot(b + c)) * 0.5
+}
+
 pub(super) fn paint_image(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
@@ -40,8 +63,14 @@ pub(super) fn paint_image(
             return Ok(());
         }
     }
+    let stretch = raster_scale(
+        transform,
+        resource.dimensions(),
+        (f64::from(destination.width), f64::from(destination.height)),
+        image.sampling,
+    );
     let Some(pixels) = resource
-        .pixels()
+        .pixels_at_scale(stretch)
         .map_err(|_| crate::PaintError::ImageUnavailable)?
     else {
         return Ok(());
@@ -122,4 +151,27 @@ pub(crate) fn svg_scene_snapshot(
     let mut image = PaintSnapshot::new(snapshot.viewport, PaintColor::TRANSPARENT);
     svg.paint_image(&mut image, transform);
     image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn raster_stretch_follows_the_most_magnified_direction() {
+        let scale = |transform| {
+            raster_scale(
+                transform,
+                (200, 100),
+                (50., 10.),
+                PaintImageSampling::Linear,
+            )
+        };
+        assert_eq!(scale(Affine::scale_non_uniform(1., 4.)), 0.4);
+        assert!((scale(Affine::rotate(0.37)) * 4. - 1.).abs() < 1e-12);
+        assert!(
+            (scale(Affine::new([1., 0., 2.5, 2.5, 20., -100.])) - (5_f64.sqrt() + 1.) / 8.).abs()
+                < 1e-12
+        );
+        assert_eq!(scale(Affine::scale(-4.)), 1.);
+    }
 }
