@@ -188,8 +188,13 @@ pub fn cancel_scheduled_values(events: &mut Vec<AutomationEvent>, time: f64) {
     });
 }
 
+fn sort_events(events: &mut [AutomationEvent]) {
+    // Keep insertion order among events scheduled for the same time.
+    events.sort_by(|a, b| a.time.partial_cmp(&b.time).expect("finite automation time"));
+}
+
 pub fn cancel_and_hold(value: f32, events: &mut Vec<AutomationEvent>, time: f64) {
-    events.sort_by(|first, second| first.time.total_cmp(&second.time));
+    sort_events(events);
     let keep = events.partition_point(|event| event.time <= time);
     let previous = keep.checked_sub(1).and_then(|index| events.get(index));
     if let Some(AutomationEvent {
@@ -268,8 +273,7 @@ impl Param {
         limits: RangeInclusive<f64>,
         k_rate: bool,
     ) -> Self {
-        // Keep the insertion order of events scheduled for the same time.
-        events.sort_by(|a, b| a.time.partial_cmp(&b.time).expect("finite automation time"));
+        sort_events(&mut events);
         let segments = automation_segments(value, &events, rate);
         Self {
             value,
@@ -443,6 +447,33 @@ mod target_tests {
         assert!((param.at(64) - (1.0 - one)).abs() < 1e-6);
         assert!((param.at(96) - (1.0 - one) * one).abs() < 1e-6);
         assert_eq!(param.at(128), 0.75);
+    }
+
+    #[test]
+    fn holding_an_automated_ramp_preserves_equal_time_insertion_order() {
+        for first in [0.0, -0.0] {
+            let mut events = vec![
+                AutomationEvent {
+                    time: first,
+                    value: 2.0,
+                    kind: AutomationKind::SetValue,
+                },
+                AutomationEvent {
+                    time: -first,
+                    value: 4.0,
+                    kind: AutomationKind::SetValue,
+                },
+                AutomationEvent {
+                    time: 4.0,
+                    value: 8.0,
+                    kind: AutomationKind::LinearRamp { initial_value: 0.0 },
+                },
+            ];
+            cancel_and_hold(0.0, &mut events, 2.0);
+            let mut param = Param::with_automation(0.0, events, 1.0, -16.0..=16.0, false);
+            let samples: Vec<_> = (0..5).map(|frame| param.at(frame)).collect();
+            assert_eq!(samples, [4.0, 5.0, 6.0, 6.0, 6.0]);
+        }
     }
 
     #[test]
