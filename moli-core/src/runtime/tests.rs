@@ -4730,6 +4730,10 @@ async fn async_page_command_snapshot_rejects_chained_location_navigation_loop() 
     Ok(())
 }
 
+// One deadline covers all 32 document loads needed to reach the navigation
+// limit. Use the same budget as the location loop tests in tests/fetch.rs.
+const LOCATION_NAVIGATION_LOOP_TIMEOUT: Duration = Duration::from_secs(20);
+
 #[tokio::test(flavor = "multi_thread")]
 async fn live_page_networkidle_rejects_chained_location_navigation_loop_and_restores_entry()
 -> Result<()> {
@@ -4746,7 +4750,7 @@ async fn live_page_networkidle_rejects_chained_location_navigation_loop_and_rest
         )
         .await?;
     let error = match browser
-        .wait_for_page_network_idle(&mut page, Duration::from_secs(5))
+        .wait_for_page_network_idle(&mut page, LOCATION_NAVIGATION_LOOP_TIMEOUT)
         .await
     {
         Ok(_) => panic!("location navigation loop should fail during live networkidle wait"),
@@ -4823,7 +4827,7 @@ async fn live_page_domstable_rejects_chained_location_navigation_loop_and_restor
         )
         .await?;
     let error = match browser
-        .wait_for_page_dom_stable(&mut page, Duration::from_secs(5))
+        .wait_for_page_dom_stable(&mut page, LOCATION_NAVIGATION_LOOP_TIMEOUT)
         .await
     {
         Ok(_) => panic!("location navigation loop should fail during live domstable wait"),
