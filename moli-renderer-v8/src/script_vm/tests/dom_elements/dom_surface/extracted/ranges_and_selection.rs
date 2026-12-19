@@ -1022,6 +1022,72 @@ fn exec_command_delete_leaves_typing_outside_partially_selected_formatting() {
 }
 
 #[test]
+fn exec_command_delete_keeps_plaintext_line_formatting() {
+    let mut vm = new_parsed_test_vm(
+        "https://plaintext-empty-line.test/",
+        "<!doctype html><div contenteditable='plaintext-only'></div>",
+    );
+    vm.eval(
+        r#"
+      const editor = document.querySelector("div");
+      editor.focus();
+      const selection = getSelection();
+      function clearLine(html, tag, command, from, to) {
+        editor.innerHTML = html;
+        const text = editor.querySelector(tag).firstChild;
+        selection.setBaseAndExtent(text, from, text, to);
+        if (!document.execCommand(command)) throw new Error(command);
+        return editor.innerHTML;
+      }
+    "#,
+    )
+    .unwrap();
+    for (command, from, to) in [("delete", 1, 0), ("delete", 1, 1), ("forwardDelete", 0, 0)] {
+        let html = "<p><strong><i>A</i></strong></p><p>B</p>";
+        let setup = format!("clearLine('{html}', 'i', '{command}', {from}, {to})");
+        assert_eq!(
+            vm.eval(&setup).unwrap(),
+            "<p><strong><i><br></i></strong></p><p>B</p>",
+            "{setup}"
+        );
+        assert_eq!(
+            vm.eval(
+                r#"
+            selection.modify("move", "forward", "line");
+            selection.modify("move", "backward", "line");
+            document.execCommand("insertText", false, "x");
+            editor.innerHTML
+        "#
+            )
+            .unwrap(),
+            "<p><strong><i>x</i></strong></p><p>B</p>",
+            "{setup}"
+        );
+        assert_eq!(
+            vm.eval("document.execCommand('undo'); document.execCommand('undo'); editor.innerHTML")
+                .unwrap(),
+            html,
+            "{setup}"
+        );
+    }
+    assert_eq!(
+        vm.eval("clearLine('<p><b>AB</b></p>', 'b', 'insertParagraph', 0, 2)")
+            .unwrap(),
+        "<p><b><br></b></p><p><b><br></b></p>"
+    );
+    assert_eq!(
+        vm.eval("document.execCommand('insertText', false, 'x'); editor.innerHTML")
+            .unwrap(),
+        "<p><b><br></b></p><p><b>x</b></p>"
+    );
+    assert_eq!(
+        vm.eval("clearLine('<p><b>A</b>B</p>', 'b', 'delete', 0, 1)")
+            .unwrap(),
+        "<p>B</p>"
+    );
+}
+
+#[test]
 fn exec_command_delete_prunes_empty_formatting_and_restores_typing_styles() {
     let mut vm = new_parsed_test_vm(
         "https://empty-line.test/",

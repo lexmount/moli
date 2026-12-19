@@ -296,7 +296,9 @@ pub(crate) fn delete_editable_selection(
     } else {
         None
     };
-    let keep_text_caret = !order.is_eq() && within_text && cleared_run.is_none();
+    let keep_wrapper = plaintext_line_wrapper(runtime, document, host, [from, to]);
+    let keep_text_caret =
+        !order.is_eq() && within_text && cleared_run.is_none() && keep_wrapper.is_none();
     let mut typing_styles = if !order.is_eq() && !keep_text_caret {
         let preserve_run = cleared_run.filter(|&run| {
             run != from.container
@@ -356,8 +358,15 @@ pub(crate) fn delete_editable_selection(
         prune_intervening_empty_text(scope, runtime_ptr, host, from, &is_editable);
     }
     if !keep_text_caret {
+        let prune_limit = keep_wrapper.unwrap_or(host);
         for point in [from, to] {
-            prune_empty_boundary(scope, runtime_ptr, host, point.container, &is_editable);
+            prune_empty_boundary(
+                scope,
+                runtime_ptr,
+                prune_limit,
+                point.container,
+                &is_editable,
+            );
         }
         if !order.is_eq() && removed_line_content {
             prune_empty_editor(scope, runtime_ptr, host, caret_range, &is_editable)?;
@@ -2157,6 +2166,41 @@ pub(super) fn is_plain_inline_container(runtime: &PageScriptHost, node: DomHandl
             && !facts.hides_contents
             && super::line_break::inline_has_no_box_content(style, facts.display)
     })
+}
+
+// Plaintext editors cannot recreate a typing style with rich-text overrides.
+// When the selection clears the only run in a block, keep its formatting
+// around the placeholder. A surviving sibling already supplies a caret.
+pub(super) fn plaintext_line_wrapper(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    host: DomHandle,
+    [from, to]: [Boundary; 2],
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    if from.container != to.container
+        || from.offset != 0
+        || !is_text(runtime, from.container)
+        || to.offset as usize
+            != editing_boundary_length(dom, dom.node(from.container)?, from.container)
+    {
+        return None;
+    }
+    let parent = dom.parent_node(from.container)?;
+    if !is_inline_formatting(dom.node(parent)?)
+        || crate::native_bridge::document::node_has_rich_editing_host(
+            runtime,
+            document,
+            host,
+            from.container,
+        )
+    {
+        return None;
+    }
+    let block = editing_block(runtime, host, parent);
+    (super::boundary_at_ancestor_edge(dom, from, block) == Some(false)
+        && super::boundary_at_ancestor_edge(dom, to, block) == Some(true))
+    .then_some(parent)
 }
 
 // Keep the typing position inside a wrapper with surviving children or

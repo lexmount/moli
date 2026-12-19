@@ -117,7 +117,9 @@ pub(super) fn prepare_break<'s>(
         }
         typing_styles =
             EditingInlineStyleOverrides::for_replacement(runtime, document, host, bounds, None);
-        if kind == InsertionKind::Paragraph {
+        if kind == InsertionKind::Paragraph
+            && super::deletion::plaintext_line_wrapper(runtime, document, host, bounds).is_none()
+        {
             // Delete selected wrappers with their contents. Preserve the typing
             // style separately so the new paragraph needs no empty wrappers.
             bounds[0] = expand_rich_replacement_boundary(
