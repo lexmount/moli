@@ -23,6 +23,7 @@ pub(super) struct CanvasFilter {
 #[derive(Clone)]
 enum Effect {
     Color([f32; 20]),
+    ColorMatrix([f32; 20]),
     Opacity(f32),
     Blur([f64; 2]),
     DropShadow {
@@ -246,6 +247,20 @@ impl FilteredPixels {
             Effect::Opacity(amount) => {
                 for pixel in &mut self.pixels {
                     *pixel = pixel.map(|c| c * amount);
+                }
+            }
+            Effect::ColorMatrix(matrix) => {
+                // feColorMatrix operates on straight RGBA and can change alpha.
+                // Convert back only after all four outputs have been computed.
+                for pixel in &mut self.pixels {
+                    let [r, g, b, a] =
+                        AlphaMode::Premultiplied.convert_pixel(*pixel, AlphaMode::Straight);
+                    let mut out = [0.0; 4];
+                    for (dst, row) in out.iter_mut().zip(matrix.as_chunks::<5>().0) {
+                        *dst = (row[0] * r + row[1] * g + row[2] * b + row[3] * a + row[4])
+                            .clamp(0.0, 1.0);
+                    }
+                    *pixel = AlphaMode::Straight.convert_pixel(out, AlphaMode::Premultiplied);
                 }
             }
             Effect::Color(matrix) => {

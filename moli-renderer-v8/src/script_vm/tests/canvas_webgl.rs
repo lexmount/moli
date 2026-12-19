@@ -2834,6 +2834,75 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(7, 7
 }
 
 #[test]
+fn canvas_layer_color_matrices_transform_straight_rgba_in_sequence() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r###"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 1)]) {
+  canvas.width = 2; canvas.height = 1;
+  const ctx = canvas.getContext('2d');
+  const matrix = new Float32Array([
+      0, 0, 0, 0, 0,
+      1, 0, 0, 0, 0,
+      0, 0, 0, 0, 0,
+      0, 0, 0, 1, 0
+  ]);
+  let calls = 0;
+  ctx.beginLayer({filter: {
+    *[Symbol.iterator]() {
+      ++calls;
+      yield {name:'colorMatrix', values: matrix};
+      yield {name:'colorMatrix', type:'saturate', values:1};
+    }
+  }});
+  matrix.fill(0);
+  ctx.fillStyle = 'rgba(255,0,0,0.5)';
+  ctx.fillRect(0, 0, 1, 1);
+  ctx.endLayer();
+  const rgba = ctx.getImageData(0, 0, 1, 1).data;
+  if (calls !== 1 || rgba[0] || rgba[1] !== 255 || rgba[2] || Math.abs(rgba[3]-128) > 1)
+    throw Error('matrix snapshot in straight RGBA ' + rgba);
+  ctx.beginLayer({filter:[
+    {name:'colorMatrix', type:'hueRotate', values:0},
+    {name:'colorMatrix', type:'luminanceToAlpha'}
+  ]});
+  ctx.fillStyle = '#00ff00';
+  ctx.fillRect(1, 0, 1, 1);
+  ctx.endLayer();
+  const mask = ctx.getImageData(1, 0, 1, 1).data;
+  if (mask[0] || mask[1] || mask[2] || Math.abs(mask[3]-182) > 1) throw Error('luminance ' + mask);
+}
+"###,
+    )
+    .unwrap();
+}
+
+#[test]
+fn canvas_layer_matrix_errors_leave_the_stack_untouched() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(r###"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 1)]) {
+  const ctx = canvas.getContext('2d');
+  ctx.globalAlpha = 0.25;
+  ctx.save();
+  for (const values of [null, undefined, [], [1,2], Array(20).fill(NaN), Array(20).fill(Infinity)]) {
+    try { ctx.beginLayer({filter:[{name:'colorMatrix', values}]}); throw Error('accepted matrix'); }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  const sentinel = {};
+  try {
+    ctx.beginLayer({filter:{name:'colorMatrix', get values() { throw sentinel; }}});
+    throw Error('lost exception');
+  } catch(e) { if (e !== sentinel) throw e; }
+  ctx.restore();
+  if (ctx.globalAlpha !== 0.25) throw Error('stack changed');
+  try { ctx.endLayer(); throw Error('unexpected layer'); }
+  catch(e) { if (e.name !== 'InvalidStateError') throw e; }
+}
+"###).unwrap();
+}
+
+#[test]
 fn canvas_layers_composite_once_and_restore_drawing_state() {
     let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
     vm.eval(
