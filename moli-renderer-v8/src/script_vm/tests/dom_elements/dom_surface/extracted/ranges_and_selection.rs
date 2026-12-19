@@ -447,6 +447,30 @@ fn selection_modify_skips_contenteditable_false_islands() {
     );
 }
 #[test]
+fn editable_line_boundary_follows_inline_runs_without_crossing_breaks() {
+    let mut vm = new_storage_html_test_vm("https://selection-hard-line-edges.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.body.appendChild(document.createElement('div'));
+            host.contentEditable = 'true';
+            host.innerHTML = '<div>ab<b>cd</b><i hidden>skip</i>ef<br>gh</div><div>last</div>';
+            host.focus();
+            const sel = getSelection();
+            const bold = host.querySelector('b').firstChild;
+            sel.collapse(bold, 1);
+            sel.modify('move','forward','lineboundary');
+            if (sel.focusNode.data !== 'ef' || sel.focusOffset !== 2) return 'end';
+            sel.modify('extend','backward','lineboundary');
+            if (sel.focusNode.data !== 'ab' || sel.focusOffset !== 0 || sel.anchorOffset !== 2) return 'start';
+            sel.collapse(host.firstChild.lastChild, 1);
+            sel.modify('move','forward','lineboundary');
+            return sel.focusNode.data === 'gh' && sel.focusOffset === 2 ? 'ok' : 'block';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_delete_preserves_inert_selection_endpoint_contents() {
     let mut vm = new_storage_test_vm("https://exec-command-delete-inert-selection.test/");
 
