@@ -516,6 +516,30 @@ fn exec_command_delete_preserves_inert_selection_endpoint_contents() {
     );
 }
 #[test]
+fn exec_command_insert_html_converts_fragment_in_plaintext_hosts() {
+    let mut vm = new_storage_html_test_vm("https://plaintext-fragment-paste.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.body.appendChild(document.createElement('div'));
+            host.contentEditable = 'plaintext-only';
+            host.textContent = 'abcd';
+            host.focus();
+            const selection = getSelection();
+            selection.setBaseAndExtent(host.firstChild, 1, host.firstChild, 3);
+            const events = [];
+            host.onbeforeinput = () => events.push('before');
+            host.oninput = e => events.push(e.inputType === '' && e.data === null && e.target === host);
+            if (!document.queryCommandEnabled('insertHTML')) return 'availability';
+            if (!document.execCommand('insertHTML', false, '<b>hi</b>&amp;<i hidden>x</i>y')) return 'command';
+            if (host.childElementCount || host.textContent !== 'ahi&yd') return host.innerHTML;
+            if (!selection.isCollapsed || selection.focusOffset !== 5) return 'caret';
+            return events.join() === 'true' ? 'ok' : String(events);
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_insert_text_edits_focused_text_controls_and_contenteditable() {
     let mut vm = new_storage_test_vm("https://exec-command-insert-text.test/");
 
