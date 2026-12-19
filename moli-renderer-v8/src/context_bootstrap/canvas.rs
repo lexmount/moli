@@ -92,12 +92,14 @@ mod offscreen;
 mod path;
 mod path2d;
 mod pattern;
+mod round_rect;
 mod state;
 pub(super) use state::{
     font_kerning_getter, font_kerning_setter, text_rendering_getter, text_rendering_setter,
 };
 mod transform;
 use moli_webapi::webgl;
+pub(crate) use round_rect::round_rect_callback;
 
 pub(crate) use transform::install_canvas_transform_bindings;
 
