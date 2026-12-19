@@ -2721,6 +2721,42 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 
 }
 
 #[test]
+fn canvas_small_caps_measure_the_same_glyphs_that_are_painted() {
+    let mut vm = new_storage_html_test_vm("https://canvas-small-caps.test/");
+    vm.eval(
+        r#"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(128, 64)]) {
+  canvas.width = 128;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  ctx.font = '56px serif';
+  const full = ctx.measureText('H');
+  ctx.font = 'small-caps 56px serif';
+  const small = ctx.measureText('h');
+  if (small.width >= full.width || small.actualBoundingBoxAscent >= full.actualBoundingBoxAscent ||
+      small.actualBoundingBoxDescent !== full.actualBoundingBoxDescent ||
+      ctx.measureText('Hh').width !== full.width + small.width) throw Error('mixed sizes');
+  function pixels(text) {
+    ctx.clearRect(0, 0, 128, 64);
+    ctx.fillText(text, 0, 50);
+    return ctx.getImageData(0, 0, 128, 64).data;
+  }
+  const lower = pixels('h');
+  const opaque = (x, y) => lower[(y * 128 + x) * 4 + 3] === 255;
+  if (!opaque(2, 49) || opaque(2, 50) || !opaque(2, 50 - small.actualBoundingBoxAscent) ||
+      opaque(2, 49 - small.actualBoundingBoxAscent)) throw Error('ink bounds');
+  ctx.fontVariantCaps = 'all-small-caps';
+  const upper = pixels('H');
+  if (!lower.every((value, i) => value === upper[i])) throw Error('capital glyphs differ');
+  ctx.fontVariantCaps = 'normal';
+  if (ctx.measureText('h').width !== full.width) throw Error('normal width');
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_text_alignment_uses_the_same_anchor_for_metrics_and_pixels() {
     let mut vm = new_storage_html_test_vm("https://canvas-text-anchor.test/");
     vm.eval(

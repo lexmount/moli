@@ -1614,7 +1614,7 @@ fn draw_canvas_context_text<'s>(
         }
     });
     let x = x - super::style_state::text_anchor(scope, context, advance * scale_x);
-    if run.has_spacing()
+    if run.needs_positioned_glyphs()
         || scale_x < 1.0
         || transform != PaintTransform2D::IDENTITY
         || matches!(color, super::style_state::CanvasPaint::Pattern(_))
