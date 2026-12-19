@@ -951,6 +951,32 @@ fn legacy_platform_objects_use_webidl_property_descriptors_and_key_order() {
     );
 }
 #[test]
+fn input_src_resolves_live_bases_and_tracks_adoption() {
+    let mut vm = new_storage_html_test_vm("https://input-source-url.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const base = document.head.appendChild(document.createElement('base'));
+            base.href = 'https://example.test/one/';
+            const input = document.createElement('input');
+            if (input.src !== '') return 'missing';
+            input.src = '';
+            if (input.src !== base.href) return 'empty';
+            input.src = 'submit.png';
+            if (input.src !== base.href + 'submit.png') return 'relative';
+            base.href = 'https://example.test/two/';
+            if (input.src !== base.href + 'submit.png') return 'changed';
+            const other = document.implementation.createHTMLDocument();
+            other.head.innerHTML = '<base href="https://other.test/">';
+            other.body.appendChild(input);
+            if (input.src !== 'https://other.test/submit.png' || input.getAttribute('src') !== 'submit.png') return 'adopted';
+            input.src = 'http://[';
+            return input.src === 'http://[' ? 'ok' : 'invalid';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn reflected_url_properties_resolve_only_html_attributes() {
     let mut vm = new_storage_html_test_vm(
         "https://reflected-url-properties-resolve-only-html-attributes.test/",
