@@ -14,7 +14,11 @@ use crate::{
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
-use moli_webapi::events::{construct_native_event, init::EventInit, state::set_event_target};
+use moli_webapi::events::{
+    construct_native_event,
+    init::EventInit,
+    state::{define_event_property, set_event_target},
+};
 use smallvec::SmallVec;
 use std::{
     cell::{Cell, RefCell},
@@ -774,6 +778,30 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
     } else {
         propagation_path
     };
+    // Resolve passive input before capture can change the set of listeners.
+    if matches!(event_type.as_str(), "wheel" | "touchstart" | "touchmove")
+        && crate::context_bootstrap::event_trusted(scope, event)
+        && event_bool_property(scope, event, "cancelable")
+        && !propagation_path.iter().copied().any(|target| {
+            let host = unsafe { &mut *host_ptr };
+            // Prebuilt documents can have uncompiled handler attributes.
+            host.ensure_inline_handlers(target);
+            let blocking = |name| {
+                host.events
+                    .entries(target, name)
+                    .iter()
+                    .any(|entry| !entry.passive)
+            };
+            blocking(&event_type) || (event_type == "wheel" && blocking("mousewheel"))
+        })
+    {
+        define_event_property(
+            scope,
+            event,
+            "cancelable",
+            v8::Boolean::new(scope, false).into(),
+        );
+    }
     let post_dispatch_target =
         post_dispatch_retargeted_target(host_ptr, original_target, propagation_path);
     let post_dispatch_related_target = original_related_target.map(|original_related_target| {
