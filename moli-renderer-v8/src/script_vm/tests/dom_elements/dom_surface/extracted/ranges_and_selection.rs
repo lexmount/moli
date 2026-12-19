@@ -3798,6 +3798,87 @@ fn beforeinput_reports_padding_and_spaces_when_joining_an_empty_paragraph() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_delete_discards_empty_formatting_before_paragraph_padding() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-blank-formatting.test/",
+        "<!doctype html><style>em { display: inline-block; width: 10px }</style><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        host.focus();
+        const sel = getSelection();
+        let reported;
+        function prepare(markup, forward, cancel) {
+          const blank = "<p>" + markup + "<br></p>";
+          const content = "<p>abc</p>";
+          host.innerHTML = forward ? blank + content : content + blank;
+          const p = forward ? host.firstChild : host.lastChild;
+          sel.collapse(p.firstChild, 0);
+          reported = "";
+          host.onbeforeinput = event => {
+            const [r] = event.getTargetRanges();
+            reported = forward ? r.startContainer === p && r.startOffset :
+                                 r.endContainer === p && r.endOffset;
+            if (cancel) event.preventDefault();
+          };
+        }
+    "#,
+    )
+    .unwrap();
+    for (key, expected) in [("Delete", "0"), ("Backspace", "2")] {
+        for cancel in [true, false] {
+            vm.eval(&format!(
+                "prepare('<span></span>', {}, {cancel})",
+                key == "Delete"
+            ))
+            .unwrap();
+            let original = vm.eval("host.innerHTML").unwrap();
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+            assert_eq!(vm.eval("reported").unwrap(), expected, "{key}");
+            assert_eq!(
+                vm.eval("host.innerHTML").unwrap(),
+                if cancel {
+                    original.as_str()
+                } else {
+                    "<p>abc</p>"
+                },
+                "{key}"
+            );
+            assert_eq!(
+                vm.eval("sel.isCollapsed && host.contains(sel.focusNode)")
+                    .unwrap(),
+                "true"
+            );
+        }
+    }
+    for (gap, keep) in [
+        ("<b><i></i></b><span></span>", false),
+        ("<span id=\"kept\"></span>", true),
+        ("<span><!--keep--></span>", true),
+        ("<em></em>", true),
+        ("<span>x</span>", true),
+    ] {
+        vm.eval(&format!(
+            "prepare('{gap}',false,false);globalThis.beforeNode=host.lastChild.firstChild;"
+        ))
+        .unwrap();
+        vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("host.contains(beforeNode)").unwrap(),
+            keep.to_string(),
+            "{gap}"
+        );
+        if !keep {
+            assert_eq!(vm.eval("host.innerHTML").unwrap(), "<p>abc</p>");
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn beforeinput_reports_the_placeholder_removed_by_a_paragraph_join() {
     let mut vm = new_parsed_test_vm(
         "https://join-empty-paragraph.test/",
