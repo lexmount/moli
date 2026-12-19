@@ -101,7 +101,7 @@ struct AbortSignalState {
 struct AbortLinkedTargetListener {
     adopted_node: Option<crate::util::RealmObjectHandle>,
     target: EventTargetHandle,
-    event_type: String,
+    event_type: crate::event_listener_args::EventType,
     callback_id: super::EventCallbackId,
     capture: bool,
 }
@@ -377,7 +377,7 @@ impl AbortStore {
         scope: &mut v8::PinScope<'s, '_>,
         signal: v8::Local<'s, v8::Object>,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         callback_id: super::EventCallbackId,
         capture: bool,
         foreign_signal: Option<(&mut Self, v8::Local<'s, v8::Object>)>,
@@ -397,7 +397,7 @@ impl AbortStore {
         };
         let link = Rc::new(RefCell::new(AbortLinkedTargetListener {
             target,
-            event_type: event_type.to_owned(),
+            event_type: event_type.to_event_type(),
             callback_id,
             capture,
             adopted_node,

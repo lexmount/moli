@@ -198,7 +198,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     let Some(callback_id) = host.register_target_event_listener(
         scope,
         target,
-        call.event_type.as_str_lossy(),
+        &call.event_type,
         callback,
         callback_relevant_context,
         incumbent_context,
@@ -214,7 +214,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
             signal,
             identity.listener_owner,
             target,
-            call.event_type.as_str_lossy(),
+            &call.event_type,
             callback_id,
             capture,
         );
@@ -309,13 +309,7 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
     };
     let callback = v8::Local::<v8::Object>::try_from(listener.value(scope))
         .expect("converted EventListener must remain an object");
-    host.remove_registered_event_listener(
-        scope,
-        target,
-        call.event_type.as_str_lossy(),
-        callback,
-        capture,
-    );
+    host.remove_registered_event_listener(scope, target, &call.event_type, callback, capture);
 }
 
 pub(super) fn event_target_dispatch_event_callback<'s>(
@@ -404,8 +398,8 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
 
     let event_type = event_type_string(scope, event);
     if let Some(handle) = child_window_target {
-        let event_type = event_type.as_deref().unwrap_or_default();
-        host.dispatch_child_window_event(scope, handle, event_type, event);
+        let event_type = event_type.unwrap_or_default();
+        host.dispatch_child_window_event(scope, handle, &event_type, event);
         rv.set_bool(!crate::context_bootstrap::event_bool_attribute(
             scope,
             event,
@@ -425,7 +419,10 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
         rv.set_bool(false);
         return;
     }
-    let click_activation_target = if event_type.as_deref() == Some("click")
+    let click_activation_target = if event_type
+        .as_ref()
+        .map(crate::event_listener_args::EventType::as_str_lossy)
+        == Some("click")
         && event_is_mouse_event(scope, event)
         && let EventTargetHandle::Node(handle) = target
     {
@@ -443,7 +440,10 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     match host.dispatch_public_event(scope, host_ptr, target, event) {
         Ok(dispatch) => {
             let return_value = dispatch.dispatch_event_return_value();
-            if let Some(event_type) = event_type.as_deref() {
+            if let Some(event_type) = event_type
+                .as_ref()
+                .map(crate::event_listener_args::EventType::as_str_lossy)
+            {
                 increment_performance_event_count(scope, event_type);
             }
             if let Some(activation) = legacy_click_activation {
@@ -466,11 +466,11 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
 fn event_type_string(
     scope: &mut v8::PinScope<'_, '_>,
     event: v8::Local<'_, v8::Object>,
-) -> Option<String> {
+) -> Option<crate::event_listener_args::EventType> {
     crate::context_bootstrap::event_backing(scope, event)
         .get(scope, v8str(scope, "type").into())
         .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
+        .map(|value| crate::event_listener_args::EventType::from_v8(scope, value))
 }
 
 pub(super) fn window_set_timeout_callback<'s>(
@@ -1379,7 +1379,9 @@ fn mouse_event_relative_coordinates<'s>(
         };
         let fractional = event_subclass_kind(scope, event) == Some(EventSubclassKind::PointerEvent)
             && !matches!(
-                event_type_string(scope, event).as_deref(),
+                event_type_string(scope, event)
+                    .as_ref()
+                    .map(crate::event_listener_args::EventType::as_str_lossy),
                 Some("click" | "auxclick" | "contextmenu")
             );
         let offset = |value: f32| {

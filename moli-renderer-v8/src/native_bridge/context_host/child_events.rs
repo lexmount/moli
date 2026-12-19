@@ -103,7 +103,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         event: v8::Local<'s, v8::Object>,
     ) {
         let Some(dispatch_target) = self.current_child_window_event_target(handle) else {
@@ -119,7 +119,7 @@ impl PageScriptHost {
         let Some(window) = self.child_browsing_context_window_wrapper(scope, handle) else {
             return;
         };
-        let target = if event_type == "unload" {
+        let target = if event_type.label() == "unload" {
             self.child_browsing_context_document_wrapper(scope, handle)
                 .unwrap_or(window)
         } else {

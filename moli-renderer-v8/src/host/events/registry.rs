@@ -71,7 +71,7 @@ impl Registration {
 #[derive(Debug, Default)]
 pub(crate) struct TargetListeners {
     // Removing the last listener drops the type, so re-adding it appends it.
-    types: IndexMap<String, SmallVec<[Registration; 1]>>,
+    types: IndexMap<crate::event_listener_args::EventType, SmallVec<[Registration; 1]>>,
     // Even an empty list is authoritative after e.g. onclick = null. The HTML
     // attribute can still exist and must not be imported a second time.
     has_inline_source: bool,
@@ -103,7 +103,11 @@ impl HostEventTargetRegistry {
         self.targets.contains_key(&target.into())
     }
 
-    pub(super) fn entries(&self, target: EventTargetHandle, event_type: &str) -> &[Registration] {
+    pub(super) fn entries(
+        &self,
+        target: EventTargetHandle,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
+    ) -> &[Registration] {
         self.targets
             .get(&target.into())
             .and_then(|listeners| listeners.types.get(event_type))
@@ -113,7 +117,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn registration(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         id: u64,
     ) -> Option<Registration> {
         let entries = self.entries(target, event_type);
@@ -123,14 +127,18 @@ impl HostEventTargetRegistry {
             .map(|index| entries[index])
     }
 
-    pub(crate) fn has_listener(&self, target: EventTargetHandle, event_type: &str) -> bool {
+    pub(crate) fn has_listener(
+        &self,
+        target: EventTargetHandle,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
+    ) -> bool {
         !self.entries(target, event_type).is_empty()
     }
 
     pub(crate) fn has_listener_in_dispatch_path(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         include_bubbling: bool,
     ) -> bool {
         self.entries(target, event_type)
@@ -177,14 +185,14 @@ impl HostEventTargetRegistry {
     fn append(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         new_entry: impl FnOnce(u64) -> Registration,
     ) -> u64 {
         let id = self.allocate_id();
         let listeners = self.targets.entry(target.into()).or_default();
         listeners
             .types
-            .entry(event_type.to_owned())
+            .entry(event_type.to_event_type())
             .or_default()
             .push(new_entry(id));
         id
@@ -193,7 +201,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn listener_callback_ids(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         capture: bool,
     ) -> impl Iterator<Item = EventCallbackId> {
         self.entries(target, event_type)
@@ -207,7 +215,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn insert_listener(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         callback_id: EventCallbackId,
         world: Option<IsolatedWindowWorldId>,
         capture: bool,
@@ -227,7 +235,7 @@ impl HostEventTargetRegistry {
     fn remove(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         matches: impl Fn(&Registration) -> bool,
     ) -> Option<Registration> {
         let key = target.into();
@@ -247,7 +255,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn remove_listener_by_id(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         id: EventCallbackId,
         capture: bool,
     ) -> bool {
@@ -260,7 +268,7 @@ impl HostEventTargetRegistry {
     pub(super) fn remove_registration(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         id: u64,
     ) {
         self.remove(target, event_type, |entry| entry.id == id);
@@ -269,7 +277,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn handler(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         world: Option<IsolatedWindowWorldId>,
     ) -> Option<HandlerValue> {
         self.entries(target, event_type)
@@ -283,7 +291,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn set_handler(
         &mut self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
         world: Option<IsolatedWindowWorldId>,
         value: Option<HandlerValue>,
     ) -> Option<EventCallbackId> {
@@ -328,12 +336,15 @@ impl HostEventTargetRegistry {
                     )
                 })
             })
-            .map(|(name, _)| name.clone())
+            .map(|(name, _)| name.as_str_lossy().to_owned())
             .collect()
     }
 
     #[cfg(feature = "devtools")]
-    pub(crate) fn inspector_listener_ids(&self, target: EventTargetHandle) -> Vec<(String, u64)> {
+    pub(crate) fn inspector_listener_ids(
+        &self,
+        target: EventTargetHandle,
+    ) -> Vec<(crate::event_listener_args::EventType, u64)> {
         let mut ids = Vec::new();
         if let Some(listeners) = self.targets.get(&target.into()) {
             for (event_type, entries) in &listeners.types {
@@ -347,7 +358,7 @@ impl HostEventTargetRegistry {
     pub(crate) fn callback_ids(
         &self,
         target: EventTargetHandle,
-        event_type: &str,
+        event_type: &(impl crate::event_listener_args::EventTypeKey + ?Sized),
     ) -> impl Iterator<Item = EventCallbackId> {
         self.entries(target, event_type)
             .iter()
