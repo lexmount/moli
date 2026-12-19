@@ -87,6 +87,32 @@ fn native_selection_modify_target_in_editing_host(
         .is_some_and(|node| node.node_type() == NodeType::Text)
     {
         let text = runtime.dom_host().text_content(node).unwrap_or_default();
+        let forward = direction == "forward";
+        if granularity == "character"
+            && offset
+                == if forward {
+                    text.encode_utf16().count() as u32
+                } else {
+                    0
+                }
+            && let Some(next) = crate::native_bridge::element::adjacent_inline_text(
+                runtime,
+                editing_host,
+                node,
+                forward,
+            )
+            && let Some(value) = runtime.dom_host().text_content(next)
+            && !value.is_empty()
+        {
+            use unicode_segmentation::UnicodeSegmentation;
+            let mut graphemes = value.graphemes(true);
+            let target = if forward {
+                graphemes.next()?.encode_utf16().count()
+            } else {
+                value.encode_utf16().count() - graphemes.next_back()?.encode_utf16().count()
+            };
+            return Some((next, target as u32));
+        }
         let len = text.chars().count() as u32;
         match (direction, granularity) {
             ("forward", "line" | "paragraph") => {
