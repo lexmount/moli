@@ -282,12 +282,17 @@ pub(super) fn close_open_auto_popovers(
     source: Option<DomHandle>,
 ) {
     let runtime = unsafe { &*runtime_ptr };
-    let Some(root) = runtime.dom_host().root_node_handle(opening) else {
+    let Some(document) = runtime.dom_host().owner_document_handle(opening) else {
         return;
     };
-    let candidates = runtime.dom_host().elements_by_tag_name(root, "*", true);
+    // Closing a candidate runs author code which can change the open set.
+    let candidates = runtime.open_popovers_topmost_first(document);
     for candidate in candidates {
-        if candidate == opening || is_manual_popover(runtime, candidate) {
+        let runtime = unsafe { &*runtime_ptr };
+        if candidate == opening
+            || is_manual_popover(runtime, candidate)
+            || runtime.dom_host().owner_document_handle(candidate) != Some(document)
+        {
             continue;
         }
         if !popover_is_open(runtime, candidate) {
