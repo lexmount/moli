@@ -31,6 +31,41 @@ pub(super) fn canvas_pixels(script: &str, points: &[(u32, u32)], expected: &[u8]
 }
 
 #[test]
+fn canvas_round_rect_preserves_corner_order_winding_and_radius_validation() {
+    let mut vm = new_storage_html_test_vm("https://canvas-rounded-paths.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const contexts = [document.createElement('canvas'), new OffscreenCanvas(100, 100)];
+            for (const canvas of contexts) {
+              const ctx = canvas.getContext('2d');
+              if (typeof ctx.roundRect !== 'function' || ctx.roundRect.length !== 4) return 'method';
+              const p = new Path2D();
+              p.roundRect(60, 10, -50, 40, [{x:20, y:15}, 0, 0, 0]);
+              ctx.fill(p);
+              const alpha = (x,y) => ctx.getImageData(x,y,1,1).data[3];
+              if (alpha(58,11) || !alpha(11,11) || !alpha(35,25)) return 'reflection';
+              ctx.clearRect(0,0,80,80);
+              ctx.roundRect(10,10,40,40,100);
+              ctx.fill();
+              if (alpha(11,11) || !alpha(30,30)) return 'scale';
+              ctx.beginPath();
+              ctx.rect(10,10,40,40);
+              ctx.roundRect(50,10,-40,40,8);
+              ctx.clearRect(0,0,80,80);
+              ctx.fill();
+              if (alpha(30,30)) return 'winding';
+              for (const bad of [[], -1, {x: 2, y: -3}, [1,2,3,4,5]]) {
+                try { p.roundRect(1,2,3,4,bad); return 'accepted'; }
+                catch (e) { if (!(e instanceof RangeError)) return e.name; }
+              }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_arc_quadrants_match_screen_coordinate_direction() {
     // Pixel probes exclude the antialiased boundary; Chromium 145 gives these
     // same results. Checking only the center misses malformed circular paths.

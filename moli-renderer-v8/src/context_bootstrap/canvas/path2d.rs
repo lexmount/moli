@@ -5,6 +5,7 @@ use super::context2d::{
     canvas_path_rect_callback,
 };
 use super::path::Canvas2dPathState;
+use super::round_rect_callback;
 use super::state::canvas_path_state;
 use crate::{util::throw_type_error, web_api_interfaces, webidl};
 use moli_webapi::canvas_context_values::transform::transform_init_coefficients;
@@ -30,6 +31,8 @@ struct Path2dMethods {
     arc_to: (),
     #[webapi(method = "rect", length = 4, callback = canvas_path_rect_callback)]
     rect: (),
+    #[webapi(method = "roundRect", length = 4, callback = round_rect_callback)]
+    round_rect: (),
     #[webapi(method = "arc", length = 5, callback = canvas_path_arc_callback)]
     arc: (),
     #[webapi(method = "ellipse", length = 7, callback = canvas_path_ellipse_callback)]
