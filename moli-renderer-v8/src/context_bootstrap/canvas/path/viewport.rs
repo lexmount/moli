@@ -1,6 +1,6 @@
 //! Intersect native fill geometry with the bitmap before narrowing to f32.
 //!
-//! Paths already inside the bitmap keep the existing curve backend. Outside
+//! Paths inside the bitmap use the ordinary fill approximation. Outside
 //! paths use exact rational subdivision and polygon clipping: subtracting two
 //! enormous endpoints must not erase a visible, pixel-sized intersection.
 
@@ -244,7 +244,9 @@ pub(super) fn paint_path(
                 && point.y <= Scalar::new(bounds[3])
         })
     {
-        return Ok(path.paint_path());
+        return Ok(path
+            .refined_fill_path(super::LayoutTransform2D::IDENTITY)
+            .unwrap_or_else(|| path.paint_path()));
     }
     let boundaries = [
         Boundary {
