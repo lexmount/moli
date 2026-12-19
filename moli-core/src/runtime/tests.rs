@@ -2497,33 +2497,23 @@ async fn browser_profile_indexeddb_root_is_page_local_when_default_changes() -> 
     let origin = Url::parse(&page_url)?.origin().ascii_serialization();
     let mut page = browser_a.fetch(&page_url).await?;
 
-    page.evaluate_runtime_expression_async(
-        r#"
-(() => {
-  globalThis.__indexedDbRootResult = "pending";
+    let result = page
+        .evaluate_runtime_expression_with_await_async(
+            r#"
+new Promise((resolve, reject) => {
   const open = indexedDB.open("app", 1);
-  open.onerror = () => {
-globalThis.__indexedDbRootResult = `open-error:${open.error && open.error.name}`;
-  };
-  open.onupgradeneeded = () => {
-open.result.createObjectStore("kv");
-  };
+  open.onerror = () => reject(open.error);
+  open.onupgradeneeded = () => open.result.createObjectStore("kv");
   open.onsuccess = () => {
-open.result.close();
-globalThis.__indexedDbRootResult = "ok";
+    open.result.close();
+    resolve("ok");
   };
-  return "scheduled";
-})()
+})
 "#,
-    )
-    .await?;
-    browser_a
-        .wait_for_script_truthy(
-            &mut page,
-            "globalThis.__indexedDbRootResult === 'ok'",
-            Duration::from_secs(2),
+            true,
         )
         .await?;
+    assert_eq!(result["value"], "ok", "IndexedDB open failed: {result}");
 
     drop(page);
     drop(browser_a);
