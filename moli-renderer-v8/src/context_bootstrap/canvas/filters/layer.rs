@@ -3,6 +3,7 @@
 
 use super::{CanvasFilter, Effect};
 use crate::webidl::{self, Context, WebIdlConverter, WebIdlError};
+use moli_layout::PaintFilter;
 use std::rc::Rc;
 
 pub(in super::super) struct LayerFilter(Input);
@@ -74,6 +75,7 @@ impl<'s> WebIdlConverter<'s> for FilterObject {
         let object = webidl::convert::<v8::Local<v8::Object>>(scope, value, context)?;
         let name = webidl::optional_member::<webidl::DomString>(scope, object, "name", context)?;
         let effect = match name.as_ref().map(|name| name.0.as_str()) {
+            Some("colorMatrix") => Some(color_matrix(scope, object, context)?),
             Some("gaussianBlur") => {
                 let deviation =
                     webidl::optional_member::<Deviation>(scope, object, "stdDeviation", context)?
@@ -115,5 +117,45 @@ impl<'s> WebIdlConverter<'s> for Deviation {
             [webidl::convert::<webidl::Double>(scope, value, context)?.0; 2]
         };
         Ok(Self(sigma.map(|v| v.clamp(0.0, super::MAX_SHADOW_SIGMA))))
+    }
+}
+
+fn color_matrix<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    context: Context,
+) -> Result<Effect, WebIdlError> {
+    let kind = webidl::optional_member::<webidl::DomString>(scope, object, "type", context)?;
+    let kind = kind.as_ref().map_or("matrix", |kind| kind.0.as_str());
+    match kind {
+        "hueRotate" | "saturate" => {
+            let value = webidl::optional_member::<webidl::Float>(scope, object, "values", context)?
+                .ok_or_else(|| WebIdlError::missing_required(context))?
+                .0;
+            let paint = if kind == "hueRotate" {
+                PaintFilter::HueRotate(value.to_radians())
+            } else {
+                PaintFilter::Saturate(value)
+            };
+            Ok(Effect::Color(
+                moli_paint::color_filter_matrix(&paint).expect("RGB filter"),
+            ))
+        }
+        "luminanceToAlpha" => {
+            let mut matrix = [0.0; 20];
+            matrix[15..18].copy_from_slice(&[0.2126, 0.7152, 0.0722]);
+            Ok(Effect::ColorMatrix(matrix))
+        }
+        "matrix" => {
+            let values = webidl::optional_member::<webidl::Sequence<webidl::Float>>(
+                scope, object, "values", context,
+            )?
+            .ok_or_else(|| WebIdlError::missing_required(context))?;
+            let values: [webidl::Float; 20] = values.0.try_into().map_err(|_| {
+                WebIdlError::custom_message("A color matrix must contain 20 finite values.")
+            })?;
+            Ok(Effect::ColorMatrix(values.map(|value| value.0)))
+        }
+        _ => Err(WebIdlError::cannot_convert(context, "color matrix type")),
     }
 }
