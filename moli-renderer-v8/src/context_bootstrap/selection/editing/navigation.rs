@@ -1,17 +1,19 @@
 use super::deletion::{
     TextStep, adjacent_text_span, editing_block, is_editing_block_display, terminal_break,
 };
-use super::line_break::{collapses_white_space, preserves_newlines, white_space};
+use super::line_break::{collapses_white_space, white_space};
 use super::{adjacent_child, boundary_of_node, editing_boundary_length, is_text};
 use crate::context_bootstrap::selection::editing_caret::is_replaced_element;
 use crate::document_runtime::DomHandle;
 use crate::dom::forms::InputType;
+#[cfg(feature = "devtools")]
+use crate::native_bridge::DocumentSelectionSnapshot;
 use crate::native_bridge::element::ComputedStyleRead;
-use crate::native_bridge::{
-    DocumentSelectionSnapshot, PageScriptHost, SelectionBoundarySnapshot as Boundary,
-};
-use crate::style_engine::ComputedDisplayKind;
+use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary};
+use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
+use icu_segmenter::GraphemeClusterSegmenter;
 
+#[cfg(feature = "devtools")]
 pub(crate) fn keyboard_editing_caret(
     runtime: &PageScriptHost,
     document: DomHandle,
@@ -47,8 +49,95 @@ pub(crate) fn keyboard_editing_caret(
     } else {
         selection.end
     };
-    let next = walk_line(runtime, host, focus, forward, line_edge)?;
+    let movement = if line_edge { Walk::Edge } else { Walk::Step };
+    let next = walk_line(runtime, host, focus, forward, movement)?;
     (next != focus || (!extend && selection.start != selection.end)).then_some(next)
+}
+
+// A line can span several text nodes or contain only a placeholder BR.
+// Count grapheme clusters up to the caret, then walk the adjacent hard
+// line from its start. Soft wrapping requires layout information.
+pub(in crate::context_bootstrap) fn editing_line_target(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    point: Boundary,
+    forward: bool,
+    boundary: bool,
+) -> Option<Boundary> {
+    if boundary {
+        return walk_line(runtime, host, point, forward, Walk::Edge);
+    }
+    let mut column = 0;
+    let start = walk_line(runtime, host, point, false, Walk::Measure(&mut column))?;
+    let edge = if forward {
+        walk_line(runtime, host, point, true, Walk::Edge)?
+    } else {
+        start
+    };
+    let next = walk_line(runtime, host, edge, forward, Walk::Step)?;
+    if next == edge {
+        return Some(edge);
+    }
+    // A forward step can land before collapsed indentation. Resolve the
+    // visible start from the far edge, just as when moving backward.
+    let end = if forward {
+        walk_line(runtime, host, next, true, Walk::Edge)?
+    } else {
+        next
+    };
+    let target = walk_line(runtime, host, end, false, Walk::Edge)?;
+    if column == 0 {
+        return Some(target);
+    }
+    walk_line(runtime, host, target, true, Walk::ToColumn(column))
+}
+
+enum Walk<'a> {
+    Step,
+    Edge,
+    Measure(&'a mut usize),
+    ToColumn(usize),
+}
+
+impl Walk<'_> {
+    // All offsets returned to the DOM are UTF-16 offsets.
+    fn text_column(
+        &mut self,
+        units: &[u16],
+        from: u32,
+        to: u32,
+        collapse: ComputedWhiteSpaceCollapseKind,
+    ) -> Option<u32> {
+        if matches!(self, Self::Edge | Self::Step) {
+            return None;
+        }
+        let start = from.min(to) as usize;
+        let end = from.max(to) as usize;
+        let text = &units[start..end];
+        let mut previous_space = false;
+        let boundaries = GraphemeClusterSegmenter::new()
+            .segment_utf16(text)
+            .skip(1)
+            .filter(|&offset| {
+                let space = collapses_white_space(collapse, text[offset - 1]);
+                let visible = !space || !previous_space;
+                previous_space = space;
+                visible
+            });
+        match self {
+            Self::Measure(count) => **count += boundaries.count(),
+            Self::ToColumn(left) => {
+                for offset in boundaries {
+                    *left -= 1;
+                    if *left == 0 {
+                        return Some((start + offset) as u32);
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
 }
 
 // Walk DOM caret positions, stopping at hard line boundaries for Home/End.
@@ -59,8 +148,9 @@ fn walk_line(
     host: DomHandle,
     mut point: Boundary,
     forward: bool,
-    line_edge: bool,
+    mut movement: Walk<'_>,
 ) -> Option<Boundary> {
+    let line_edge = !matches!(movement, Walk::Step);
     let dom = runtime.dom_host();
     let block = editing_block(runtime, host, point.container);
     let mut result = point;
@@ -71,8 +161,17 @@ fn walk_line(
             let parent = dom.parent_node(node)?;
             let units = dom.node(node)?.character_data_value()?.utf16_units();
             if line_edge {
-                let (offset, hard_break) =
-                    text_line_edge(runtime, parent, &units, point.offset, forward);
+                let collapse = white_space(runtime, parent);
+                let (offset, hard_break) = text_line_edge(collapse, &units, point.offset, forward);
+                if offset != point.offset
+                    && let Some(offset) =
+                        movement.text_column(&units, point.offset, offset, collapse)
+                {
+                    return Some(Boundary {
+                        container: node,
+                        offset,
+                    });
+                }
                 if offset != point.offset || hard_break {
                     result = Boundary {
                         container: node,
@@ -172,6 +271,16 @@ fn walk_line(
                     }
                     return Some(exit);
                 }
+                match &mut movement {
+                    Walk::Measure(count) => **count += 1,
+                    Walk::ToColumn(left) => {
+                        *left -= 1;
+                        if *left == 0 {
+                            return Some(exit);
+                        }
+                    }
+                    _ => {}
+                }
                 result = exit;
                 point = exit;
                 continue;
@@ -201,19 +310,17 @@ fn walk_line(
 }
 
 fn text_line_edge(
-    runtime: &PageScriptHost,
-    parent: DomHandle,
+    collapse: ComputedWhiteSpaceCollapseKind,
     units: &[u16],
     offset: u32,
     forward: bool,
 ) -> (u32, bool) {
     let at = (offset as usize).min(units.len());
-    let collapse = white_space(runtime, parent);
     let visible = |&unit: &u16| !collapses_white_space(collapse, unit);
     let newline = |&unit: &u16| matches!(unit, 0x0a | 0x0d);
     let (from, to) = if forward { (at, units.len()) } else { (0, at) };
     let text = &units[from..to];
-    if preserves_newlines(runtime, parent) {
+    if !collapses_white_space(collapse, 0x0a) {
         let hard_break = if forward {
             text.iter().position(newline).map(|i| from + i)
         } else {

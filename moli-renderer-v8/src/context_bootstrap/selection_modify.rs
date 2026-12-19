@@ -1,9 +1,11 @@
-use super::selection::{first_text_descendant, last_text_descendant, text_length};
+use super::selection::{
+    editing_line_target, first_text_descendant, last_text_descendant, text_length,
+};
 use super::*;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::NodeType;
-use crate::native_bridge::callback_value_dom_handle;
 use crate::native_bridge::element::contenteditable_editing_host;
+use crate::native_bridge::{SelectionBoundarySnapshot, callback_value_dom_handle};
 use crate::util::{context_host_ptr_from_global_bridge, node_wrapper_from_handle};
 
 pub(super) fn selection_modify_target<'s>(
@@ -99,6 +101,21 @@ fn native_selection_modify_target_in_editing_host(
     direction: &str,
     granularity: &str,
 ) -> Option<(DomHandle, u32)> {
+    let boundary = granularity.eq_ignore_ascii_case("lineboundary");
+    if boundary || granularity.eq_ignore_ascii_case("line") {
+        let point = SelectionBoundarySnapshot {
+            container: node,
+            offset,
+        };
+        let target = editing_line_target(
+            runtime,
+            editing_host,
+            point,
+            direction == "forward",
+            boundary,
+        )?;
+        return Some((target.container, target.offset));
+    }
     if runtime
         .dom_host()
         .node(node)
@@ -107,7 +124,7 @@ fn native_selection_modify_target_in_editing_host(
         let text = runtime.dom_host().text_content(node).unwrap_or_default();
         let len = text.chars().count() as u32;
         match (direction, granularity) {
-            ("forward", "line" | "paragraph") => {
+            ("forward", "paragraph") => {
                 let next =
                     next_editable_text_position_after_boundary(runtime, editing_host, node, len)?;
                 let next_len = runtime
@@ -118,7 +135,7 @@ fn native_selection_modify_target_in_editing_host(
                     .count() as u32;
                 return Some((next, offset.min(next_len)));
             }
-            ("backward", "line" | "paragraph") => {
+            ("backward", "paragraph") => {
                 let previous = previous_editable_text_position_before_boundary(
                     runtime,
                     editing_host,

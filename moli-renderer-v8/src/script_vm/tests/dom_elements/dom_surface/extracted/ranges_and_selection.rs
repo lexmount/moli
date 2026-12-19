@@ -751,6 +751,89 @@ fn exec_command_select_all_ignores_focus_in_other_documents() {
 }
 
 #[test]
+fn selection_modify_stops_at_hard_lines_and_empty_paragraphs() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-modify-lines.test/",
+        "<!doctype html><body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.createElement("div");
+  host.contentEditable = "plaintext-only";
+  host.innerHTML = "<p>a<b>bc</b><br>def</p><p><i><br></i></p><p>ghi</p>";
+  document.body.appendChild(host);
+  host.focus();
+  const first = host.firstChild;
+  const bold = first.querySelector("b").firstChild;
+  const blank = host.querySelector("i");
+  const last = host.lastChild.firstChild;
+  const s = getSelection();
+  let step = 0;
+  function check(container, offset) {
+    step++;
+    if (s.focusNode !== container || s.focusOffset !== offset) {
+      throw new Error("step " + step + " got " + s.focusNode.nodeName + ":" + s.focusOffset);
+    }
+  }
+
+  s.collapse(bold, 1);
+  s.modify("extend", "backward", "lineboundary");
+  check(first.firstChild, 0);
+  if (s.anchorNode !== bold || s.anchorOffset !== 1) return "anchor moved";
+  s.modify("move", "forward", "lineboundary");
+  check(bold, 2);
+  if (!s.isCollapsed) return "range did not collapse";
+
+  s.collapse(bold, 1);
+  s.modify("move", "forward", "Line");
+  check(first.lastChild, 2);
+  s.modify("move", "forward", "Line");
+  check(blank, 0);
+  s.collapse(blank, 0);
+  s.modify("move", "forward", "Line");
+  check(last, 0);
+  s.modify("move", "backward", "Line");
+  check(blank, 0);
+  s.modify("move", "backward", "Line");
+  check(first.lastChild, 0);
+
+  host.style.fontFamily = "monospace";
+  host.innerHTML = "<p>a\u0301x</p><p>ab</p>";
+  s.collapse(host.firstChild.firstChild, 2);
+  s.modify("move", "forward", "line");
+  check(host.lastChild.firstChild, 1);
+  s.modify("move", "backward", "line");
+  check(host.firstChild.firstChild, 2);
+
+  host.style.whiteSpace = "normal";
+  host.innerHTML = "\n      ab  c<br>   de    f\n  ";
+  s.setBaseAndExtent(host.firstChild, 12, host.firstChild, 7);
+  s.modify("move", "forward", "line");
+  check(host.lastChild, 3);
+  s.setBaseAndExtent(host.firstChild, 7, host.firstChild, 12);
+  s.modify("move", "forward", "line");
+  check(host.lastChild, 10);
+  s.modify("move", "backward", "line");
+  check(host.firstChild, 12);
+
+  host.style.whiteSpace = "pre";
+  host.textContent = "ab\ncd";
+  s.collapse(host.firstChild, 1);
+  s.modify("move", "forward", "line");
+  check(host.firstChild, 4);
+  s.modify("move", "backward", "line");
+  check(host.firstChild, 1);
+  return "ok";
+})()
+"#,
+        )
+        .expect("Selection.modify should follow hard lines");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_modify_skips_contenteditable_false_islands() {
     let mut vm = new_storage_test_vm("https://selection-modify-non-editable.test/");
 
