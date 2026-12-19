@@ -272,6 +272,9 @@ fn replace_selected_dom_range<'s>(
     if call_object_method(scope, range, "insertNode", &[text_node.into()]).is_none() {
         return false;
     }
+    if mode == TextRangeInsertionMode::Typing && !replacement_text.is_empty() {
+        remove_trailing_padding_break(scope, text_node);
+    }
     collapse_selection_to(
         scope,
         selection,
@@ -279,6 +282,34 @@ fn replace_selected_dom_range<'s>(
         utf16_len(replacement_text) as u32,
     );
     true
+}
+
+fn remove_trailing_padding_break<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    text: v8::Local<'s, v8::Object>,
+) {
+    let Ok((ptr, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, text)
+    else {
+        return;
+    };
+    let runtime = unsafe { &*ptr };
+    let dom = runtime.dom_host();
+    let Some(parent) = dom.parent_node(handle) else {
+        return;
+    };
+    // Only the newly inserted text and the candidate padding break may be present.
+    if dom.first_child(parent) == Some(handle)
+        && let Some(br) = dom.next_sibling(handle)
+        && dom.next_sibling(br).is_none()
+        && dom
+            .node(br)
+            .and_then(Node::as_element)
+            .is_some_and(|element| element.is_html_element("br") && !element.has_attributes())
+        && contenteditable_editing_host(runtime, parent).is_some()
+    {
+        crate::native_bridge::node::remove_child_in_reaction_scope(scope, ptr, parent, br);
+    }
 }
 
 fn append_text_to_editing_host(

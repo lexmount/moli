@@ -645,6 +645,37 @@ fn selection_contains_node_uses_native_node_boundaries() {
 }
 
 #[test]
+fn typing_consumes_only_a_lone_editable_padding_break() {
+    let mut vm = new_storage_html_test_vm("https://typing-padding-break.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.body.appendChild(document.createElement('div'));
+            host.contentEditable = 'true';
+            host.focus();
+            const s = getSelection();
+            for (const [markup, expected, padding] of [
+              ['<br>', 'X', true], ['<p><br></p>', '<p>X</p>', true],
+              ['<br>after', 'X<br>after', false], ['<br><br>', 'X<br><br>', false],
+              ['<br contenteditable="false">','X<br contenteditable="false">',false]
+            ]) {
+              host.innerHTML = markup;
+              const br = host.querySelector('br'), parent = br.parentNode;
+              const observer = new MutationObserver(() => {});
+              observer.observe(parent, {childList:true});
+              s.collapse(parent,0);
+              if (!document.execCommand('insertText',false,'X') || host.innerHTML !== expected) return host.innerHTML;
+              if (s.anchorNode !== parent.firstChild || s.anchorOffset !== 1) return 'caret';
+              const removed = observer.takeRecords().some(r => Array.from(r.removedNodes).includes(br));
+              if (removed !== padding) return 'removal';
+              observer.disconnect();
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_to_string_uses_rendered_native_range_projection() {
     let mut vm = new_storage_test_vm("https://selection-rendered-string.test/");
 
