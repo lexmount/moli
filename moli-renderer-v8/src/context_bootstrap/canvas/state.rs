@@ -63,8 +63,38 @@ enum TextRendering {
     GeometricPrecision,
 }
 
+#[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "kebab-case")]
+enum FontStretch {
+    UltraCondensed,
+    ExtraCondensed,
+    Condensed,
+    SemiCondensed,
+    #[default]
+    Normal,
+    SemiExpanded,
+    Expanded,
+    ExtraExpanded,
+    UltraExpanded,
+}
+
+#[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "kebab-case")]
+enum FontVariantCaps {
+    #[default]
+    Normal,
+    SmallCaps,
+    AllSmallCaps,
+    PetiteCaps,
+    AllPetiteCaps,
+    Unicase,
+    TitlingCaps,
+}
+
 #[derive(Clone, Copy, Default)]
 struct TextRenderingHints {
+    stretch: FontStretch,
+    caps: FontVariantCaps,
     kerning: FontKerning,
     rendering: TextRendering,
 }
@@ -123,6 +153,19 @@ text_hint!(
     TextRendering,
     text_rendering_getter,
     text_rendering_setter
+);
+
+text_hint!(
+    stretch,
+    FontStretch,
+    font_stretch_getter,
+    font_stretch_setter
+);
+text_hint!(
+    caps,
+    FontVariantCaps,
+    font_variant_caps_getter,
+    font_variant_caps_setter
 );
 
 impl DrawingState {

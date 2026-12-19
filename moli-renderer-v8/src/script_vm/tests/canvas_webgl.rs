@@ -30,6 +30,41 @@ async fn run_one_canvas_image_load_event_task(
 }
 
 #[test]
+fn canvas_font_stretch_and_variant_caps_round_trip_with_drawing_state() {
+    let mut vm = new_storage_html_test_vm("https://canvas-font-enums.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 2)]) {
+              const ctx = canvas.getContext('2d');
+              for (const [key, values] of [
+                ['fontStretch', ['ultra-condensed','extra-condensed','condensed','semi-condensed','semi-expanded','expanded','extra-expanded','ultra-expanded']],
+                ['fontVariantCaps', ['small-caps','all-small-caps','petite-caps','all-petite-caps','unicase','titling-caps']]
+              ]) {
+                if (ctx[key] !== 'normal') return key;
+                ctx.save();
+                for (const value of values) {
+                  ctx[key] = {toString() { return value; }};
+                  ctx[key] = value.toUpperCase();
+                  if (ctx[key] !== value) return 'enum:' + value;
+                }
+                ctx.save();
+                ctx[key] = 'normal';
+                ctx.restore();
+                if (ctx[key] !== values.at(-1)) return 'restore';
+                ctx.restore();
+                if (ctx[key] !== 'normal') return 'default';
+                ctx[key] = values[0];
+                canvas.width = 3;
+                if (ctx[key] !== 'normal') return 'reset';
+              }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn create_image_bitmap_matches_chromium_offscreen_canvas_and_close_contract() {
     let mut vm = new_storage_test_vm("https://image-bitmap-surface.test/");
 
