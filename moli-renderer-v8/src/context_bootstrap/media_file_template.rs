@@ -119,6 +119,10 @@ struct CanvasRenderingContext2dTemplateDeclaration {
 
     #[webapi(accessor_property = "fontKerning", getter = super::canvas::font_kerning_getter, setter = super::canvas::font_kerning_setter)]
     font_kerning: (),
+    #[webapi(accessor_property = "fontStretch", getter = super::canvas::font_stretch_getter, setter = super::canvas::font_stretch_setter)]
+    font_stretch: (),
+    #[webapi(accessor_property = "fontVariantCaps", getter = super::canvas::font_variant_caps_getter, setter = super::canvas::font_variant_caps_setter)]
+    font_variant_caps: (),
     #[webapi(accessor_property = "textRendering", getter = super::canvas::text_rendering_getter, setter = super::canvas::text_rendering_setter)]
     text_rendering: (),
     #[webapi(
