@@ -3337,6 +3337,80 @@ fn keyboard_word_deletion_keeps_ranges_and_input_types_in_sync() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_editing_ignores_hosts_without_a_live_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://empty-keyboard-selection.test/",
+        "<!doctype html><div contenteditable>abc<br></div><input>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        const selection = getSelection();
+        const edits = [];
+        for (const kind of ["beforeinput", "textInput", "input"]) {
+          document.addEventListener(kind, e => edits.push(e.type));
+        }
+        let keys = 0;
+        editor.addEventListener("keydown", () => keys++);
+        editor.focus();
+        selection.removeAllRanges();
+    "#,
+    )
+    .unwrap();
+    for (key, code, text, modifiers) in [
+        ("x", "KeyX", "x", 0),
+        ("Backspace", "Backspace", "", 0),
+        ("Delete", "Delete", "", 0),
+        ("Enter", "Enter", "\r", 0),
+        ("Enter", "Enter", "\r", 8),
+    ] {
+        vm.dispatch_key_event(
+            "keydown",
+            key,
+            code,
+            text,
+            modifiers,
+            false,
+            !text.is_empty(),
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval("[document.activeElement === editor, selection.rangeCount, editor.innerHTML, ...edits].join('|')").unwrap(),
+            "true|0|abc<br>", "{key} modifiers={modifiers}"
+        );
+    }
+    assert_eq!(vm.eval("keys").unwrap(), "5");
+
+    vm.eval(
+        r#"
+        selection.collapse(editor.firstChild, 1);
+        editor.addEventListener("beforeinput", () => selection.removeAllRanges(), { once: true });
+    "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[editor.innerHTML, edits.includes('input')].join('|')")
+            .unwrap(),
+        "abc<br>|false"
+    );
+
+    vm.eval(r#"
+        edits.length = 0;
+        editor.addEventListener("keydown", () => selection.collapse(editor.firstChild, 1), { once: true });
+    "#).unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("[editor.innerHTML, edits.includes('input')].join('|')")
+            .unwrap(),
+        "axbc<br>|true"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn beforeinput_ranges_describe_the_edit_before_listeners_change_selection() {
     let mut vm = new_parsed_test_vm(
         "https://beforeinput-ranges.test/",
