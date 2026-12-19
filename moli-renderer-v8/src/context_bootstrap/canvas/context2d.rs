@@ -282,7 +282,12 @@ pub(crate) fn canvas_context_font_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    set_context_string_slot(scope, instance.target(), CANVAS_CONTEXT_FONT_SLOT, &font);
+    let context = instance.target();
+    if let Some(value) = moli_css_parse::parse_css_font_for_canvas(&font, || {
+        super::helpers::canvas_font_source(scope, context)
+    }) {
+        set_context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT, &value);
+    }
     rv.set_undefined();
 }
 

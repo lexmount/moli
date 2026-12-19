@@ -387,7 +387,7 @@ pub(crate) fn initial_font_size_px() -> f64 {
     )
 }
 
-pub(super) fn new_style_device_with_viewport(
+pub(crate) fn new_style_device_with_viewport(
     viewport: StyleViewport,
     environment: StyloStyleEnvironment,
     quirks_mode: QuirksMode,

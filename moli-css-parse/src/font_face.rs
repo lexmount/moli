@@ -105,7 +105,7 @@ fn families(family: &FontFamily) -> Vec<CssFontFamily> {
         .collect()
 }
 
-fn font_load_query_contains_css_wide_keyword(query: &str) -> bool {
+pub(crate) fn font_load_query_contains_css_wide_keyword(query: &str) -> bool {
     let mut input = Parser::new(query);
     while let Ok(token) = input.next() {
         if let Token::Ident(value) = token
