@@ -304,6 +304,13 @@ fn canvas_factories_preserve_v8_template_and_native_identity_without_public_look
             actual_bounding_box_right: 11.5,
             actual_bounding_box_ascent: 8.0,
             actual_bounding_box_descent: 2.0,
+            font_bounding_box_ascent: 10.5,
+            font_bounding_box_descent: 3.5,
+            em_height_ascent: 9.0,
+            em_height_descent: 3.0,
+            hanging_baseline: 6.5,
+            alphabetic_baseline: -1.5,
+            ideographic_baseline: -4.5,
         }
         .bind(scope)
         .unwrap();

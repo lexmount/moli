@@ -77,10 +77,41 @@ fn standalone_bitmap_metrics_and_gradient_bindings_need_no_pixel_host() {
             actual_bounding_box_right: 11.5,
             actual_bounding_box_ascent: 8.0,
             actual_bounding_box_descent: 2.0,
+            font_bounding_box_ascent: 10.5,
+            font_bounding_box_descent: 3.5,
+            em_height_ascent: 9.0,
+            em_height_descent: 3.0,
+            hanging_baseline: 6.5,
+            alphabetic_baseline: -1.5,
+            ideographic_baseline: -4.5,
         }
         .bind(scope)
         .unwrap();
         publish(scope, "metrics", metrics);
+        eval(
+            scope,
+            r#"
+          const vertical = {
+            fontBoundingBoxAscent: 10.5,
+            fontBoundingBoxDescent: 3.5,
+            emHeightAscent: 9.0,
+            emHeightDescent: 3.0,
+            hangingBaseline: 6.5,
+            alphabeticBaseline: -1.5,
+            ideographicBaseline: -4.5,
+          };
+          for (const [name, expected] of Object.entries(vertical)) {
+            const desc = Object.getOwnPropertyDescriptor(TextMetrics.prototype, name);
+            if (!desc.enumerable || desc.set || metrics[name] !== expected) throw Error(name);
+            try {
+              desc.get.call({});
+              throw Error('accepted wrong receiver for ' + name);
+            } catch (e) {
+              if (!(e instanceof TypeError)) throw e;
+            }
+          }
+        "#,
+        );
         let gradient = canvas_gradient::build(scope);
         publish(scope, "gradient", gradient);
         eval(
@@ -113,7 +144,12 @@ fn text_metrics_snapshot_getters_preserve_receiver_checks_and_slots() {
         let pending = template.new_instance(scope).unwrap();
         let legacy = template.new_instance(scope).unwrap();
         for object in [snapshot, pending] {
-            for (index, number) in [7.5, -2.0, 9.5, 3.0, -0.0].into_iter().enumerate() {
+            for (index, number) in [
+                7.5, -2.0, 9.5, 3.0, -0.0, 11.0, 4.0, 8.5, 1.5, 5.75, 0.0, -2.5,
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 assert!(
                     object.set_internal_field(index + 1, v8::Number::new(scope, number).into())
                 );
@@ -126,6 +162,13 @@ fn text_metrics_snapshot_getters_preserve_receiver_checks_and_slots() {
             actual_bounding_box_right: 12.25,
             actual_bounding_box_ascent: 5.0,
             actual_bounding_box_descent: 1.0,
+            font_bounding_box_ascent: 10.5,
+            font_bounding_box_descent: 3.5,
+            em_height_ascent: 9.0,
+            em_height_descent: 3.0,
+            hanging_baseline: 6.5,
+            alphabetic_baseline: -1.5,
+            ideographic_baseline: -4.5,
         }
         .initialize(scope, legacy)
         .unwrap();
@@ -146,6 +189,13 @@ fn text_metrics_snapshot_getters_preserve_receiver_checks_and_slots() {
                 ['actualBoundingBoxRight', 9.5, 12.25],
                 ['actualBoundingBoxAscent', 3.0, 5.0],
                 ['actualBoundingBoxDescent', -0.0, 1.0],
+                ['fontBoundingBoxAscent', 11.0, 10.5],
+                ['fontBoundingBoxDescent', 4.0, 3.5],
+                ['emHeightAscent', 8.5, 9.0],
+                ['emHeightDescent', 1.5, 3.0],
+                ['hangingBaseline', 5.75, 6.5],
+                ['alphabeticBaseline', 0.0, -1.5],
+                ['ideographicBaseline', -2.5, -4.5],
             ]) {
                 const d = Object.getOwnPropertyDescriptor(proto, key);
                 const get = d.get;
