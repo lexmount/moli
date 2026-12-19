@@ -1447,7 +1447,16 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
         } else {
             normalize(start, first)
         };
-        let to = normalize(end, last);
+        let to = if order.is_eq()
+            && matches!(input_type, TextEditInputType::DeleteContentBackward)
+            && !dom.is_html_element_named(end.container, "li")
+            && let Some(edge) =
+                deletion::joined_padding_end(runtime, host, [start, end], &is_editable)
+        {
+            edge
+        } else {
+            normalize(end, last)
+        };
         if boundary_order(dom, from, to).is_some_and(|order| order.is_lt()) {
             [start, end] = [from, to];
         }
