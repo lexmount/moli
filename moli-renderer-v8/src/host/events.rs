@@ -344,6 +344,33 @@ fn invoke_listener_phase<'s>(
     }
     let entries = unsafe { &*host_ptr }.events.entries(target, event_type);
     if entries.is_empty() {
+        // Legacy matching is local to this target. The next target must
+        // still see the original wheel type and any cancellation.
+        if event_type == "wheel"
+            && !unsafe { &*host_ptr }
+                .events
+                .entries(target, "mousewheel")
+                .is_empty()
+            && crate::context_bootstrap::event_trusted(scope, event)
+        {
+            use moli_webapi::events::state::{define_event_property, event_attribute};
+            let original = event_attribute(scope, event, "type");
+            define_event_property(scope, event, "type", v8str(scope, "mousewheel").into());
+            let status = invoke_listener_phase(
+                scope,
+                dispatch,
+                path_target,
+                invocation_target_in_shadow_tree,
+                "mousewheel",
+                event,
+                filter,
+                at_target,
+            );
+            if let Some(original) = original {
+                define_event_property(scope, event, "type", original);
+            }
+            return status;
+        }
         return DispatchStatus::Continue;
     }
     let policy = crate::context_bootstrap::EventWorldPolicy::for_event(scope, event);
