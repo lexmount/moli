@@ -10191,6 +10191,67 @@ fn exec_command_indentation_preserves_one_editing_range_and_list_items() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_editing_joins_inline_text_after_the_last_list_item() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-last-list-item.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const sel = getSelection();
+        function prepare(html, index) {
+          editor.innerHTML = "<div>" + html + "</div>";
+          const prefix = editor.firstChild.firstChild;
+          const item = editor.querySelectorAll("li")[index].firstChild;
+          sel.setBaseAndExtent(item, 0, prefix, prefix.length);
+        }
+    "#,
+    )
+    .unwrap();
+    for (key, html, index, expected) in [
+        ("Delete", "abc<ul><li>def</li></ul>ghi", 0, "abcdefghi"),
+        (
+            "Backspace",
+            "abc  <ol><li> def </li></ol>  ghi",
+            0,
+            "abcdefghi",
+        ),
+        (
+            "x",
+            "abc<ul><li>def</li><li>ghi</li></ul>jkl",
+            1,
+            "abcxghijkl",
+        ),
+        ("x", "abc  <ul><li> def </li></ul>  ghi", 0, "abcxdefghi"),
+        (
+            "Delete",
+            "abc<ul><li>def&nbsp;</li></ul>ghi",
+            0,
+            "abcdef&nbsp;ghi",
+        ),
+        (
+            "Delete",
+            "abc<ul><li>def</li><li>ghi</li></ul>jkl",
+            0,
+            "abcdef<ul><li>ghi</li></ul>jkl",
+        ),
+    ] {
+        vm.eval(&format!("prepare('{html}', {index})")).unwrap();
+        let (code, text) = if key == "x" { ("KeyX", "x") } else { (key, "") };
+        vm.dispatch_key_event("keydown", key, code, text, 0, false, !text.is_empty())
+            .unwrap();
+        assert_eq!(
+            vm.eval("sel.isCollapsed && editor.innerHTML").unwrap(),
+            format!("<div>{expected}</div>"),
+            "{key} at {html}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn typing_across_nested_blocks_joins_only_the_selected_line() {
     let mut vm = new_parsed_test_vm(
         "https://typing-nested-blocks.test/",
