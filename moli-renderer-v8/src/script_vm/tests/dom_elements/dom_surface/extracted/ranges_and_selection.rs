@@ -6346,6 +6346,14 @@ fn exec_command_insert_paragraph_splits_before_void_elements_without_cloning_the
   split("<ol><li><hr>abc</li></ol>", "hr",
         "<ol><li><br></li><li><hr>abc</li></ol>");
   split("<div>a<img>b</div>", "img", "<div>a</div><div><img>b</div>");
+  split("<h1>abc<wbr></h1>", "wbr", "<h1>abc</h1><div><wbr><br></div>");
+  split("<h1><embed></h1>", "embed", "<h1><br></h1><div><embed><br></div>");
+  split("<h1>a<wbr>b</h1>", "wbr", "<h1>a</h1><h1><wbr>b</h1>");
+  split('<h1>a<embed type="text/plain"></h1>', "embed",
+        '<h1>a</h1><h1><embed type="text/plain"></h1>');
+  split('<h1>a<embed src=""></h1>', "embed", '<h1>a</h1><h1><embed src=""></h1>');
+  document.execCommand("defaultParagraphSeparator", false, "p");
+  split("<h2>a<embed></h2>", "embed", "<h2>a</h2><p><embed><br></p>");
 })()
 "#,
     )
