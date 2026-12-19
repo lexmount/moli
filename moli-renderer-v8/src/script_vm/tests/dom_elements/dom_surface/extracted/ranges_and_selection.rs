@@ -447,6 +447,31 @@ fn selection_modify_skips_contenteditable_false_islands() {
     );
 }
 #[test]
+fn exec_command_deletes_one_scalar_from_a_collapsed_text_caret() {
+    let mut vm = new_storage_html_test_vm("https://editable-caret-delete.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.body.appendChild(document.createElement('div'));
+            host.contentEditable = 'true';
+            host.focus();
+            const selection = getSelection();
+            const events = [];
+            host.onbeforeinput = () => events.push('before');
+            host.oninput = e => events.push([e.target === host, e.inputType, e.data === null].join('/'));
+            for (const [command, offset] of [['delete',3], ['forwardDelete',1]]) {
+              host.textContent = 'a\u{1f4d5}b';
+              selection.collapse(host.firstChild, offset);
+              if (!document.execCommand(command)) return command;
+              if (host.textContent !== 'ab' || selection.focusNode !== host.firstChild ||
+                  selection.focusOffset !== 1 || !selection.isCollapsed) return 'caret';
+            }
+            return events.join(',') === 'true/deleteContentBackward/true,true/deleteContentForward/true' ? 'ok' : events.join(',');
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_delete_preserves_inert_selection_endpoint_contents() {
     let mut vm = new_storage_test_vm("https://exec-command-delete-inert-selection.test/");
 
