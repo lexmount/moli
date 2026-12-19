@@ -296,9 +296,20 @@ impl DomHost {
     }
 
     pub(super) fn record_shadow_root_binding_mutation(&self) {
-        self.shadow_root_binding_version
-            .set(self.shadow_root_binding_version.get().saturating_add(1));
-        self.connected_shadow_roots_cache.borrow_mut().take();
+        self.update_shadow_root_binding_version(true);
+    }
+
+    fn update_shadow_root_binding_version(&self, affects_connected_roots: bool) {
+        let version = self.shadow_root_binding_version.get().saturating_add(1);
+        self.shadow_root_binding_version.set(version);
+        let mut cache = self.connected_shadow_roots_cache.borrow_mut();
+        if affects_connected_roots {
+            *cache = None;
+        } else if let Some(snapshot) = cache.as_mut() {
+            // The snapshot only contains connected (host, root) pairs. Detached
+            // attachments and metadata changes leave those pairs unchanged.
+            snapshot.shadow_root_binding_version = version;
+        }
     }
 
     fn record_connected_shadow_roots_mutation(&self) {
@@ -1937,7 +1948,7 @@ impl DomHost {
                 if let Some(state) = self.shadow_roots_by_host.borrow_mut().get_mut(&host) {
                     state.declarative = false;
                 }
-                self.record_shadow_root_binding_mutation();
+                self.update_shadow_root_binding_version(false);
                 return Some(existing_root);
             }
             return None;
@@ -1968,7 +1979,7 @@ impl DomHost {
             .mark_subtree_tree_scope(root, owner_document, connected, false);
         self.shadow_roots_by_host.borrow_mut().insert(host, state);
         self.shadow_hosts_by_root.borrow_mut().insert(root, host);
-        self.record_shadow_root_binding_mutation();
+        self.update_shadow_root_binding_version(connected);
         if connected && let Some(document) = owner_document {
             self.record_document_tree_scope_mutation(document);
         }
@@ -2283,7 +2294,7 @@ impl DomHost {
             true
         };
         if changed {
-            self.record_shadow_root_binding_mutation();
+            self.update_shadow_root_binding_version(false);
         }
         changed
     }
