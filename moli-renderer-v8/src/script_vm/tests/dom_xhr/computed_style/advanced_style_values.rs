@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn table_background_hint_tracks_mutations_and_author_overrides() {
+    let mut vm = new_storage_html_test_vm("https://html-background-hints.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const table = document.createElement('table');
+            document.body.append(table);
+            const read = () => getComputedStyle(table).backgroundImage;
+            table.setAttribute('background', 'https://example.test/a b.png');
+            if (read() !== 'url("https://example.test/a%20b.png")') return 'URL';
+            table.style.backgroundImage = 'none';
+            table.setAttribute('background', 'https://example.test/new.png');
+            if (read() !== 'none') return 'cascade';
+            table.style.removeProperty('background-image');
+            if (read() !== 'url("https://example.test/new.png")') return 'mutation';
+            table.removeAttribute('background');
+            return read() === 'none' ? 'ok' : 'removed';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn part_names_and_forwarding_changes_invalidate_elements_and_pseudos() {
     let mut vm = new_parsed_test_vm(
         "https://shadow-parts.test/",
@@ -898,6 +924,53 @@ fn html_replaced_dimensions_distinguish_css_hints_from_canvas_bitmap_size() {
     assert_eq!(
         result,
         r#"[[[36,150,"auto"],[45,15,"auto"],[45,15,"auto 45 / 15"],[45,15,"auto 45 / 15"]],[36,150],"auto"]"#
+    );
+}
+
+#[test]
+fn html_background_attribute_resolves_one_image_in_the_owner_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://background.test/path/page.html",
+        r#"<!doctype html><base href="/assets/"><style>.override { background-image: none }</style>
+           <body><table><thead><tr><th></th></tr></thead><tbody><tr><td></td></tr></tbody>
+           <tfoot><tr><td></td></tr></tfoot></table><div></div>"#,
+    );
+    vm.document_runtime
+        .set_document_character_set("windows-1252");
+    let result = vm.eval(r#"
+        (() => {
+          for (const tag of ['body', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'div']) {
+            const element = document.querySelector(tag);
+            const read = () => getComputedStyle(element).backgroundImage;
+            const check = expected => {
+              if (read() !== expected) throw Error(tag + ': expected ' + expected + ', got ' + read());
+            };
+            element.setAttributeNS('urn:foreign', 'background', 'ignored.png');
+            check('none');
+            element.setAttributeNS(null, 'background', 'ÿ.png?q=ÿ#ÿ');
+            check(tag === 'div' ? 'none' : 'url("https://background.test/assets/%C3%BF.png?q=%FF#%C3%BF")');
+            element.className = 'override';
+            check('none');
+            element.setAttributeNS(null, 'background', 'two.png');
+            check('none');
+            element.className = '';
+            check(tag === 'div' ? 'none' : 'url("https://background.test/assets/two.png")');
+            for (const invalid of ['', '  ', 'http://[']) {
+              element.setAttributeNS(null, 'background', invalid);
+              check('none');
+            }
+            element.setAttributeNS(null, 'background', 'one.png');
+            element.removeAttributeNS(null, 'background');
+            check('none');
+          }
+          document.body.setAttributeNS(null, 'background', 'literal"), url("abc.png');
+          if (document.body.style.backgroundImage) throw Error('changed inline style');
+          return getComputedStyle(document.body).backgroundImage;
+        })()
+    "#).expect("background hints participate in the cascade without changing inline style");
+    assert_eq!(
+        result,
+        r#"url("https://background.test/assets/literal%22),%20url(%22abc.png")"#
     );
 }
 
