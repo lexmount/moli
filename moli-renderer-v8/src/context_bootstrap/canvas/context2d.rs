@@ -611,7 +611,7 @@ fn set_context_bool_slot<'s>(
     set_private_value(scope, object, slot, value.into());
 }
 
-fn set_context_number_slot<'s>(
+pub(super) fn set_context_number_slot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     slot: &'static str,
@@ -689,7 +689,8 @@ fn canvas_context_clear_rect_callback<'s>(
     let Some(canvas) = canvas_owner_from_context(scope, context) else {
         return;
     };
-    let opaque = !super::settings::Canvas2dSettings::for_context(scope, context).alpha;
+    let opaque = !super::settings::Canvas2dSettings::for_context(scope, context).alpha
+        && !super::layers::active(scope, context);
     super::clipping::draw_with_clip(scope, context, canvas, |image, clip| {
         image
             .pixels
@@ -1405,7 +1406,7 @@ fn context_fill_paint<'s>(
     context_style_paint(scope, context, CANVAS_CONTEXT_FILL_STYLE_SLOT)
 }
 
-fn context_global_alpha<'s>(
+pub(super) fn context_global_alpha<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
 ) -> f64 {

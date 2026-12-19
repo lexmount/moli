@@ -353,7 +353,8 @@ pub(crate) fn canvas_like_to_data_url<'s>(
     mime_type: &str,
     quality: Option<f64>,
 ) -> Option<String> {
-    if !require_canvas_origin_clean(scope, canvas) {
+    if !super::layers::require_closed(scope, canvas) || !require_canvas_origin_clean(scope, canvas)
+    {
         return None;
     }
     let pixels = canvas_like_pixels_copy(scope, canvas);

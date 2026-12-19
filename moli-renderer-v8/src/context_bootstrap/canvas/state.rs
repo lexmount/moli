@@ -86,6 +86,7 @@ struct NativeCanvasState {
     path: Option<Rc<RefCell<Canvas2dPathState>>>,
     clipping: Option<Rc<RefCell<CanvasClipRegion>>>,
     filter: Option<Rc<super::filters::CanvasFilter>>,
+    layers: Vec<super::layers::Layer>,
     gradient: Option<Rc<RefCell<super::gradient::CanvasGradientData>>>,
     pattern: Option<Rc<RefCell<super::pattern::CanvasPatternData>>>,
 }
@@ -145,6 +146,15 @@ pub(super) fn canvas_clipping_state<'s>(
         .clone()
 }
 
+pub(super) fn with_layers<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    visit: impl FnOnce(&mut Vec<super::layers::Layer>) -> R,
+) -> R {
+    let state = canvas_native_state(scope, context);
+    visit(&mut state.borrow_mut().layers)
+}
+
 pub(super) fn canvas_filter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -168,6 +178,7 @@ pub(super) fn reset_canvas_native_state<'s>(
         let state = canvas_native_state(scope, object);
         let mut state = state.borrow_mut();
         state.filter = None;
+        state.layers.clear();
         if let Some(path) = &state.path {
             *path.borrow_mut() = Canvas2dPathState::default();
         }

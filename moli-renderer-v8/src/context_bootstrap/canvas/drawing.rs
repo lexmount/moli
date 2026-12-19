@@ -25,6 +25,9 @@ pub(super) struct CanvasDrawingState {
 }
 
 pub(super) enum DrawingSource<'a> {
+    Layer {
+        paint: &'a dyn PixelSource,
+    },
     Geometry {
         fragment: &'a PaintFragment,
         paint: &'a dyn PixelSource,
@@ -83,12 +86,22 @@ impl CanvasDrawingState {
             })
         };
         let opaque = shadow.is_some()
-            && !super::settings::Canvas2dSettings::for_context(scope, context).alpha;
+            && !super::settings::Canvas2dSettings::for_context(scope, context).alpha
+            && !super::layers::active(scope, context);
         Self {
             operation,
             filter: super::state::canvas_filter(scope, context).filter(|f| f.active()),
             shadow,
             opaque,
+        }
+    }
+
+    pub(super) fn prepend_layer_filter(
+        &mut self,
+        filter: Option<std::rc::Rc<super::filters::CanvasFilter>>,
+    ) {
+        if let Some(filter) = filter.filter(|filter| filter.active()) {
+            self.filter = Some(filter.followed_by(self.filter.take()));
         }
     }
 
@@ -109,6 +122,11 @@ impl CanvasDrawingState {
             target
                 .composite_pixels(clip, self.operation, &pixels)
                 .expect("validated filter and clipping dimensions");
+        } else if let DrawingSource::Layer { paint } = source {
+            self.composite_shadow(target, clip, &source)?;
+            target
+                .composite_pixels(clip, self.operation, paint)
+                .expect("validated layer and clipping dimensions");
         } else {
             let (coverage, paint) = source.raster(width, height, [0.0; 2])?;
             self.composite_shadow(target, clip, &source)?;
@@ -139,7 +157,7 @@ impl CanvasDrawingState {
         } else {
             source.alpha(&region)?
         };
-        let alpha = region.blur(alpha, shadow.sigma);
+        let alpha = region.blur(alpha, [shadow.sigma; 2]);
         let shadow = ShadowPixels {
             width,
             alpha,
@@ -163,7 +181,7 @@ pub(super) struct ShadowRegion {
     output_width: u32,
     output_height: u32,
     origin: [f64; 2],
-    radius: usize,
+    radius: [usize; 2],
 }
 
 impl ShadowRegion {
@@ -197,23 +215,23 @@ impl ShadowRegion {
                 -shadow.offset[0] - f64::from(radius),
                 -shadow.offset[1] - f64::from(radius),
             ],
-            radius: radius as usize,
+            radius: [radius as usize; 2],
         })
     }
 
-    pub(super) fn inset(width: u32, height: u32, radius: u32) -> Self {
+    pub(super) fn inset(width: u32, height: u32, radius: [u32; 2]) -> Self {
         Self {
             width,
             height,
-            output_width: width - 2 * radius,
-            output_height: height - 2 * radius,
+            output_width: width - 2 * radius[0],
+            output_height: height - 2 * radius[1],
             origin: [0.0; 2],
-            radius: radius as usize,
+            radius: radius.map(|r| r as usize),
         }
     }
 
-    pub(super) fn blur(&self, alpha: Vec<f32>, sigma: f64) -> Vec<f32> {
-        if self.radius == 0 {
+    pub(super) fn blur(&self, alpha: Vec<f32>, sigma: [f64; 2]) -> Vec<f32> {
+        if self.radius == [0; 2] {
             return alpha;
         }
         let width = self.output_width as usize;
@@ -223,16 +241,25 @@ impl ShadowRegion {
             return vec![first; width * height];
         }
         let mut output = vec![0.0; width * height];
-        let mut kernel: Vec<f64> = (0..self.radius * 2 + 1)
-            .map(|index| {
-                let distance = index as f64 - self.radius as f64;
-                (-0.5 * (distance / sigma).powi(2)).exp()
-            })
-            .collect();
-        let sum: f64 = kernel.iter().sum();
-        for weight in &mut kernel {
-            *weight /= sum;
-        }
+        let kernel = |axis: usize| {
+            let radius = self.radius[axis];
+            if radius == 0 {
+                return vec![1.0];
+            }
+            let mut weights: Vec<f64> = (0..radius * 2 + 1)
+                .map(|index| {
+                    let distance = (index as f64 - radius as f64) / sigma[axis];
+                    (-0.5 * distance * distance).exp()
+                })
+                .collect();
+            let sum: f64 = weights.iter().sum();
+            for weight in &mut weights {
+                *weight /= sum;
+            }
+            weights
+        };
+        let row_kernel = kernel(0);
+        let column_kernel = kernel(1);
         let mut horizontal = vec![0.0; width * self.height as usize];
         // Only retain the columns that can contribute to the output bitmap.
         // Padding supplies the source on both sides, before applying any clip.
@@ -244,16 +271,16 @@ impl ShadowRegion {
                 continue;
             }
             for (x, value) in destination.iter_mut().enumerate() {
-                *value = source[x..x + kernel.len()]
+                *value = source[x..x + row_kernel.len()]
                     .iter()
-                    .zip(&kernel)
+                    .zip(&row_kernel)
                     .map(|(alpha, weight)| f64::from(*alpha) * weight)
                     .sum::<f64>() as f32;
             }
         }
         for y in 0..height {
             for x in 0..width {
-                output[y * width + x] = kernel
+                output[y * width + x] = column_kernel
                     .iter()
                     .enumerate()
                     .map(|(offset, weight)| {
@@ -274,6 +301,11 @@ impl DrawingSource<'_> {
         origin: [f64; 2],
     ) -> Result<(Vec<u8>, &dyn PixelSource), PaintError> {
         Ok(match self {
+            Self::Layer { paint } => {
+                let length = moli_canvas::byte_len(width, height)
+                    .ok_or(PaintError::BufferLengthOverflow { width, height })?;
+                (vec![255; length], *paint)
+            }
             Self::Geometry { fragment, paint } => {
                 let mut fragment = (*fragment).clone();
                 let transform = match &mut fragment {
