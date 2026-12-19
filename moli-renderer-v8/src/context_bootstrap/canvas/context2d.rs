@@ -1024,15 +1024,22 @@ pub(crate) fn canvas_context_fill_callback<'s>(
         if state.is_empty() || state.inverse_transform().is_none() {
             return None;
         }
+        // The default path already records the transform at command time.
+        // An explicit Path2D is mapped at fill time, before choosing precision.
+        let transform = if explicit_path.is_some() {
+            transform
+        } else {
+            PaintTransform2D::IDENTITY
+        };
+        let (path, transform) = match state.refined_fill_path(transform) {
+            Some(path) => (path, PaintTransform2D::IDENTITY),
+            None => (state.paint_path(), transform),
+        };
         Some(PaintFragment::Fill {
             fill_rule: rule.paint_rule(),
-            shape: PaintShape::Path(state.paint_path()),
+            shape: PaintShape::Path(path),
             brush: PaintBrush::Solid(PaintColor::WHITE),
-            transform: if explicit_path.is_some() {
-                transform
-            } else {
-                PaintTransform2D::IDENTITY
-            },
+            transform,
         })
     });
     if let Some(fragment) = fragment {

@@ -1906,6 +1906,74 @@ fn html_canvas_clear_rect_only_clears_target_region() {
 }
 
 #[test]
+fn canvas_fill_preserves_full_coverage_inside_anisotropically_scaled_arcs() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r###"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(100,50)]) {
+  canvas.width = 100;
+  canvas.height = 50;
+  const ctx = canvas.getContext('2d');
+  // Even the corners are inside the disk in user space (25² + 50² < 56²).
+  const circle = new Path2D();
+  circle.arc(25, 50, 56, 0, 2 * Math.PI);
+  for (const explicit of [false, true]) {
+    ctx.clearRect(0,0,100,50);
+    ctx.scale(2, 0.5);
+    if (explicit) {
+      ctx.fill(circle);
+      ctx.resetTransform();
+    } else {
+      ctx.beginPath();
+      ctx.arc(25, 50, 56, 0, 2 * Math.PI);
+      ctx.resetTransform();
+      ctx.fill();
+    }
+    const pixels = ctx.getImageData(0,0,100,50).data;
+    for (let i = 3; i < pixels.length; i += 4) {
+      if (pixels[i] !== 255) throw Error([explicit, i >> 2, pixels[i]]);
+    }
+  }
+  ctx.clearRect(0,0,100,50);
+  ctx.fill(circle);
+  if (ctx.getImageData(99,25,1,1).data[3]) throw Error('scaled the original Path2D');
+  if (!ctx.isPointInPath(circle, 25, 10)) throw Error('changed hit testing');
+}
+"###,
+    )
+    .unwrap();
+}
+
+#[test]
+fn canvas_curve_fills_and_clips_share_subpixel_edges() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r###"
+const ctx = new OffscreenCanvas(48, 36).getContext('2d');
+const path = new Path2D();
+path.moveTo(2, 32);
+path.quadraticCurveTo(6, 2, 23, 3.25);
+path.bezierCurveTo(39, 3.25, 45, 16, 45, 32);
+path.closePath();
+path.rect(19, 20, 6, 6);
+ctx.fill(path, 'evenodd');
+const ink = ctx.getImageData(0, 0, 48, 36).data;
+if (ink[(22 * 48 + 22) * 4 + 3] || ink[(16 * 48 + 22) * 4 + 3] !== 255)
+  throw Error('wrong winding');
+if (!ink.some((a,i) => i % 4 === 3 && a > 0 && a < 255)) throw Error('missing antialiasing');
+ctx.clearRect(0,0,48,36);
+ctx.clip(path, 'evenodd');
+ctx.fillRect(0,0,48,36);
+const clip = ctx.getImageData(0, 0, 48, 36).data;
+for (let i = 3; i < ink.length; i += 4) {
+  if (Math.abs(ink[i]-clip[i]) > 1) throw Error([i >> 2, ink[i], clip[i]]);
+}
+"###,
+    )
+    .unwrap();
+}
+
+#[test]
 fn html_canvas_arc_fill_renders_pixels() {
     let mut vm = new_storage_test_vm("https://canvas-arc-fill.test/");
 
