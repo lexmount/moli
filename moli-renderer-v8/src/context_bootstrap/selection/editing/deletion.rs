@@ -764,6 +764,26 @@ fn selected_final_item_contents(
     .then_some([first, last])
 }
 
+// A join ending just inside an empty paragraph consumes its padding
+// break, including the anonymous wrapper removed with it.
+pub(super) fn joined_padding_end(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    [start, end]: [Boundary; 2],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<Boundary> {
+    let dom = runtime.dom_host();
+    if end.offset != 0 || dom.first_child(end.container).is_none() {
+        return None;
+    }
+    let (left, right, _) = enclosing_sibling_blocks(runtime, host, start.container, end.container)?;
+    if right != end.container || !is_editable(runtime, left) {
+        return None;
+    }
+    let padding = lone_editor_break_with(dom, right, is_inline_formatting)?;
+    boundary_of_node(dom, child_within(dom, right, padding)?, true)
+}
+
 pub(super) fn deletion_target_range(
     runtime: &PageScriptHost,
     host: DomHandle,
@@ -774,18 +794,8 @@ pub(super) fn deletion_target_range(
 ) -> Option<[Boundary; 2]> {
     if start != end {
         let dom = runtime.dom_host();
-        // A selection ending just inside an empty paragraph also consumes
-        // the padding break removed by join_sibling_blocks.
-        if end.offset == 0
-            && dom.first_child(end.container).is_some()
-            && let Some((left, right, _)) =
-                enclosing_sibling_blocks(runtime, host, start.container, end.container)
-            && right == end.container
-            && is_editable(runtime, left)
-            && let Some(padding) = lone_editor_break_with(dom, right, is_inline_formatting)
-            && let Some(child) = child_within(dom, right, padding)
-        {
-            return Some([start, boundary_of_node(dom, child, true)?]);
+        if let Some(to) = joined_padding_end(runtime, host, [start, end], is_editable) {
+            return Some([start, to]);
         }
         if end.offset != 0 || !dom.is_html_element_named(end.container, "li") {
             return selected_final_item_contents(runtime, [start, end], is_editable);
