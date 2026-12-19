@@ -13,8 +13,7 @@ use crate::dom::{
 };
 use crate::util::{
     call_object_method, node_wrapper_from_handle, object_number_property,
-    object_property_as_object, utf16_len, utf16_replace_units_range_lossy, utf16_units, v8_string,
-    v8str,
+    object_property_as_object, utf16_len, utf16_units, v8_string, v8str,
 };
 use crate::{
     RendererInputDispatchOutcome, RendererPendingDownloadActivation,
@@ -123,29 +122,39 @@ fn selected_text_node_range<'s>(
     Some((node, start, end))
 }
 
-fn replace_text_node_range(
-    scope: &mut v8::PinScope<'_, '_>,
-    node: v8::Local<'_, v8::Object>,
+fn replace_text_node_range<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
     start: usize,
     end: usize,
     replacement_text: &str,
 ) -> bool {
-    let value = node
-        .get(scope, v8str(scope, "textContent").into())
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    let next = utf16_replace_units_range_lossy(
-        &utf16_units(&value),
-        start,
-        end.saturating_sub(start),
-        &utf16_units(replacement_text),
-    );
-    let Some(next_value) = v8_string(scope, &next) else {
+    let Ok((runtime_ptr, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, node)
+    else {
         return false;
     };
-    node.set(scope, v8str(scope, "textContent").into(), next_value.into())
-        .unwrap_or(false)
+    let runtime = unsafe { &mut *runtime_ptr };
+    let Some(mut units) = runtime.character_data_utf16_units(handle) else {
+        return false;
+    };
+    if end > units.len() || start > end {
+        return false;
+    }
+    let replacement = utf16_units(replacement_text);
+    units.splice(start..end, replacement.iter().copied());
+    if runtime.set_character_data_utf16_units_for_edit(scope, runtime_ptr, handle, &units) {
+        crate::native_bridge::document::detached_record_tree_mutation(scope, node);
+    }
+    // Even replacing text by itself can move live boundaries inside the edit.
+    crate::context_bootstrap::live_ranges_character_data_edit(
+        scope,
+        handle,
+        start as u32,
+        (end - start) as u32,
+        replacement.len() as u32,
+    );
+    true
 }
 
 fn selected_dom_range<'s>(

@@ -979,6 +979,35 @@ fn cdata_split_text_preserves_cdata_node_type_and_updates_ranges() {
 }
 
 #[test]
+fn editable_replacement_preserves_untouched_code_units_and_live_ranges() {
+    let mut vm = new_storage_html_test_vm("https://editable-text-splice.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.body.appendChild(document.createElement('div'));
+            host.contentEditable = 'true';
+            host.textContent = 'a\ud800bcef\udc01';
+            host.focus();
+            const text = host.firstChild;
+            const live = document.createRange();
+            live.setStart(text, 4);
+            live.setEnd(text, 6);
+            const selection = getSelection();
+            selection.setBaseAndExtent(text, 3, text, 2);
+            Object.defineProperty(text,'textContent', {
+              get() { throw Error('unexpected read'); }, set() { throw Error('unexpected write'); }
+            });
+            if (!document.execCommand('insertText', false, 'news')) return 'rejected';
+            if (text.data !== 'a\ud800newscef\udc01') return 'untouched text';
+            if (selection.focusNode !== text || selection.focusOffset !== 6) return 'caret';
+            const result = live.endOffset === 9 && live.startOffset === 7 && String(live) === 'ef' ? 'ok' : 'range';
+            host.remove();
+            return result;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn partial_ranges_preserve_isolated_code_units_and_live_endpoints() {
     let mut vm = new_storage_html_test_vm("https://range-code-unit-slices.test/");
     let result = vm.eval(r##"
