@@ -26,6 +26,9 @@ impl Default for SharedImageResourceBudget {
 struct ImageResourceBudgetState {
     encoded_bytes: usize,
     decoded_bytes: usize,
+    peak_decoded_bytes: usize,
+    raster_decodes: u64,
+    raster_output_bytes: u64,
     // Layout snapshots and canvas reads can outlive the last request. Keep
     // accounting for their payload without keeping the payload itself alive.
     projected: Vec<(Weak<dyn Send + Sync>, usize)>,
@@ -97,6 +100,16 @@ impl SharedImageResourceBudget {
     }
 
     #[cfg(test)]
+    pub(crate) fn raster_stats(&self) -> (u64, u64, usize) {
+        let state = self.state.lock();
+        (
+            state.raster_decodes,
+            state.raster_output_bytes,
+            state.peak_decoded_bytes,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn counters(&self) -> (usize, usize, usize) {
         let mut state = self.state.lock();
         state.release_dead_projections();
@@ -145,6 +158,34 @@ pub(crate) struct ImageDecodedBytesPermit {
 }
 
 impl ImageDecodedBytesPermit {
+    pub(crate) fn record_raster(
+        &self,
+        source: moli_image::RasterImageMetadata,
+        encoded_bytes: usize,
+        image: &moli_image::RgbaImage,
+    ) {
+        let (decodes, total_bytes, peak_bytes) = {
+            let mut state = self.budget.state.lock();
+            state.raster_decodes += 1;
+            state.raster_output_bytes += u64::from(image.width) * u64::from(image.height) * 4;
+            (
+                state.raster_decodes,
+                state.raster_output_bytes,
+                state.peak_decoded_bytes,
+            )
+        };
+        tracing::trace!(
+            ?source,
+            encoded_bytes,
+            width = image.width,
+            height = image.height,
+            decodes,
+            total_bytes,
+            peak_bytes,
+            "decoded raster"
+        );
+    }
+
     pub(super) fn retire_with<T: Send + Sync + 'static>(&mut self, payload: &Arc<T>) {
         if Arc::strong_count(payload) > 1 {
             let weak = Arc::downgrade(payload);
@@ -177,6 +218,7 @@ impl ImageDecodedBytesPermit {
             .filter(|&bytes| bytes <= MAX_RETAINED_IMAGE_DECODED_BYTES)
             .ok_or(ImageResourceBudgetError::DecodedByteLimit)?;
         state.decoded_bytes = next;
+        state.peak_decoded_bytes = state.peak_decoded_bytes.max(next);
         self.decoded_bytes += extra;
         Ok(())
     }

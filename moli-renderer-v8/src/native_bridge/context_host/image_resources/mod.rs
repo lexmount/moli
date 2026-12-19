@@ -318,7 +318,7 @@ impl super::PageScriptHost {
             return None;
         }
         let resource = self.image_resources.ready(element)?;
-        resource.decoded.as_ref()?;
+        resource.source.as_ref()?;
         resource.descriptor.download.clone()
     }
 

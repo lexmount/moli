@@ -18,7 +18,7 @@ use crate::{
         RendererPageImageLoadEventTaskId,
     },
     resource::{
-        DecodedImage, DecodedImageContent, EncodedImage, SharedImageDecode,
+        DecodedPixels, EncodedImage, ImageSource, RasterSource, SharedImageDecode,
         image_budget::{
             IMAGE_DECODE_SLOTS, ImageDecodedBytesPermit, ImageEncodedBytesPermit,
             ImageResourceBudgetError, SharedImageResourceBudget,
@@ -149,7 +149,7 @@ pub(super) enum ImageDecodeQueueError {
 }
 
 pub(super) enum ImageDecodeResult {
-    Ready(Arc<DecodedImage>),
+    Ready(Arc<ImageSource>),
     Failed(String),
 }
 
@@ -329,7 +329,7 @@ impl ImageDecodeCoordinator {
         encoded: moli_parkable_image::ParkableImage,
         route: Option<DecodeRoute>,
         reservation: Option<ImageEncodedBytesPermit>,
-    ) -> Result<Arc<DecodedImage>, String> {
+    ) -> Result<Arc<ImageSource>, String> {
         // A queued input has already paid for its bytes. On the immediate
         // path only the producer of a cache miss reaches this point.
         let encoded_permit = match reservation {
@@ -341,11 +341,11 @@ impl ImageDecodeCoordinator {
                     format!("encoded image budget rejected the resource: {error:?}")
                 })?,
         };
-        let (snapshot, digest) = self
+        let (input, digest) = self
             .run_blocking(move || {
                 let snapshot = encoded.snapshot().map_err(|error| error.to_string())?;
                 let digest = moli_crypto::sha256_digest(&snapshot);
-                Ok((snapshot, digest))
+                Ok((DecodeSnapshot { encoded, snapshot }, digest))
             })
             .await?;
         let shared = self.shared_input(digest, descriptor);
@@ -354,7 +354,7 @@ impl ImageDecodeCoordinator {
                 self.budget(),
                 descriptor.decode_metadata,
                 descriptor.svg_base_url.as_deref(),
-                self.decode_input(descriptor, snapshot, route),
+                self.decode_input(descriptor, input, route),
             )
             .await;
         drop(encoded_permit);
@@ -383,12 +383,12 @@ impl ImageDecodeCoordinator {
     async fn decode_input(
         &self,
         descriptor: &ImageResponseDescriptor,
-        snapshot: moli_parkable_image::ParkableImageSnapshot,
+        input: DecodeSnapshot,
         route: Option<DecodeRoute>,
-    ) -> Result<Arc<DecodedImage>, String> {
+    ) -> Result<Arc<ImageSource>, String> {
         let metadata = descriptor.decode_metadata;
         let estimate = metadata
-            .retained_byte_len(snapshot.len())
+            .retained_byte_len(input.snapshot.len())
             .ok_or_else(|| "decoded image byte estimate overflowed".to_owned())?;
         let route = route.as_ref();
         let reserve = |bytes| async move {
@@ -403,9 +403,9 @@ impl ImageDecodeCoordinator {
         let permit = reserve(estimate).await?;
         let base = descriptor.svg_base_url.clone();
         let attempt = self
-            .run_blocking(move || decode_snapshot(snapshot, metadata, base, permit))
+            .run_blocking(move || decode_snapshot(input, metadata, base, permit))
             .await?;
-        let (snapshot, bytes) = match attempt {
+        let (input, bytes) = match attempt {
             DecodeAttempt::Ready(image) => return Ok(image),
             DecodeAttempt::NeedBudget(snapshot, bytes) => (snapshot, bytes),
         };
@@ -414,7 +414,7 @@ impl ImageDecodeCoordinator {
         let permit = reserve(bytes).await?;
         let base = descriptor.svg_base_url.clone();
         match self
-            .run_blocking(move || decode_snapshot(snapshot, metadata, base, permit))
+            .run_blocking(move || decode_snapshot(input, metadata, base, permit))
             .await?
         {
             DecodeAttempt::Ready(image) => Ok(image),
@@ -423,22 +423,36 @@ impl ImageDecodeCoordinator {
     }
 }
 
+struct DecodeSnapshot {
+    encoded: moli_parkable_image::ParkableImage,
+    snapshot: moli_parkable_image::ParkableImageSnapshot,
+}
+
 enum DecodeAttempt {
-    Ready(Arc<DecodedImage>),
-    NeedBudget(moli_parkable_image::ParkableImageSnapshot, usize),
+    Ready(Arc<ImageSource>),
+    NeedBudget(DecodeSnapshot, usize),
 }
 
 fn decode_snapshot(
-    snapshot: moli_parkable_image::ParkableImageSnapshot,
+    input: DecodeSnapshot,
     metadata: ImageDecodeMetadata,
     base_url: Option<Arc<url::Url>>,
     mut permit: ImageDecodedBytesPermit,
 ) -> Result<DecodeAttempt, String> {
-    let content = match metadata {
+    let DecodeSnapshot { encoded, snapshot } = input;
+    let source = match metadata {
         ImageDecodeMetadata::Raster(metadata) => {
             let decoded = moli_image::decode_raster_image_with_metadata(&snapshot, metadata)
                 .map_err(|error| error.to_string())?;
-            DecodedImageContent::Raster(Arc::new(decoded.image))
+            permit.record_raster(metadata, encoded.len(), &decoded.image);
+            ImageSource::Raster(RasterSource {
+                encoded,
+                metadata,
+                pixels: DecodedPixels {
+                    image: Arc::new(decoded.image),
+                    permit,
+                },
+            })
         }
         ImageDecodeMetadata::Svg(_) => {
             let base = base_url.as_deref().cloned().unwrap_or_else(|| {
@@ -448,17 +462,19 @@ fn decode_snapshot(
                 .map_err(|error| error.to_string())?;
             let measured_bytes = decoded.retained_byte_estimate(snapshot.len());
             if permit.grow_to(measured_bytes).is_err() {
-                return Ok(DecodeAttempt::NeedBudget(snapshot, measured_bytes));
+                return Ok(DecodeAttempt::NeedBudget(
+                    DecodeSnapshot { encoded, snapshot },
+                    measured_bytes,
+                ));
             }
-            DecodedImageContent::Svg {
+            ImageSource::Svg {
                 document: Arc::new(decoded),
                 base_url,
+                permit,
             }
         }
     };
-    Ok(DecodeAttempt::Ready(Arc::new(DecodedImage::new(
-        content, permit,
-    ))))
+    Ok(DecodeAttempt::Ready(Arc::new(source)))
 }
 
 #[cfg(test)]
@@ -481,7 +497,7 @@ mod tests {
         coordinator: &ImageDecodeCoordinator,
         descriptor: ImageResponseDescriptor,
         encoded: EncodedImage,
-    ) -> Arc<DecodedImage> {
+    ) -> Arc<ImageSource> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         coordinator
             .submit_preload(
@@ -563,10 +579,10 @@ mod tests {
             decoded(&coordinator, descriptor, fresh()),
         );
         assert!(Arc::ptr_eq(&a, &b));
-        let DecodedImageContent::Raster(pixels) = &a.content else {
+        let ImageSource::Raster(source) = a.as_ref() else {
             panic!("expected raster")
         };
-        let projection = pixels.clone();
+        let projection = source.pixels.image.clone();
         drop((a, b));
         let budget = coordinator.budget();
         assert_eq!(budget.counters().2, 4);
@@ -609,6 +625,7 @@ mod tests {
         drop((full, reused));
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!(coordinator.inner.budget.counters().2, 4);
+        assert_eq!(coordinator.budget().raster_stats(), (1, 4, 4));
         drop(a);
         assert_eq!(coordinator.inner.budget.counters().2, 4);
         let weak = Arc::downgrade(&b);
@@ -698,6 +715,14 @@ mod tests {
         );
         assert_eq!(manager.diagnostics().parked_count, 1);
         assert_eq!(manager.diagnostics().retained_memory_bytes, 0);
-        assert_eq!(encoded.snapshot().unwrap().as_ref(), bytes);
+        drop(encoded);
+        let ImageSource::Raster(source) = shared.as_ref() else {
+            panic!("expected raster source")
+        };
+        assert_eq!(source.metadata, metadata);
+        assert_eq!(source.encoded.snapshot().unwrap().as_ref(), bytes);
+        drop(shared);
+        assert_eq!(manager.diagnostics().image_count, 0);
+        assert_eq!(pool.diagnostics().free_bytes, bytes.len());
     }
 }

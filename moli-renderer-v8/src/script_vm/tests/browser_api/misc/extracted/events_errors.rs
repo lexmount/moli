@@ -320,19 +320,14 @@ async fn element_animate_autoplays_and_settles_finished_promise() {
         "#,
     )
     .expect("Element.animate probe should evaluate");
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while vm.eval("__animationProbe.length").unwrap() != "2" {
-            if !vm
-                .run_one_oldest_ready_page_task_executor_turn(&loader)
-                .await
-                .unwrap()
-            {
-                assert!(vm.wait_for_task_executor_work_arrival().await);
-            }
-        }
-    })
-    .await
-    .expect("animation must settle at its native timeline boundary");
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "__animationProbe.length",
+        "2",
+        "animation must settle at its native timeline boundary",
+    )
+    .await;
 
     assert_eq!(
         vm.eval("globalThis.__animationProbe.join('|')")
