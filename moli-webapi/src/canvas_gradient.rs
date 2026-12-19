@@ -26,18 +26,25 @@ pub fn canvas_gradient_add_color_stop_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(parsed) = webidl::parse_args::<CanvasGradientAddColorStopArgs>(scope, &args) else {
-        return;
-    };
+    if parse_color_stop(scope, &args).is_some() {
+        rv.set_undefined();
+    }
+}
+
+pub fn parse_color_stop<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> Option<(f64, String)> {
+    let parsed = webidl::parse_args::<CanvasGradientAddColorStopArgs>(scope, args)?;
     if !(0.0..=1.0).contains(&parsed.offset) {
         webidl::throw_index_size_error(scope);
-        return;
+        return None;
     }
     if !moli_css_parse::is_valid_css_color(&parsed.color) {
         webidl::throw_dom_exception(scope, "SyntaxError", "Invalid Canvas gradient color");
-        return;
+        return None;
     }
-    rv.set_undefined();
+    Some((parsed.offset, parsed.color))
 }
 
 #[derive(WebApiObject)]
