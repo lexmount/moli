@@ -774,6 +774,19 @@ pub(super) fn deletion_target_range(
 ) -> Option<[Boundary; 2]> {
     if start != end {
         let dom = runtime.dom_host();
+        // A selection ending just inside an empty paragraph also consumes
+        // the padding break removed by join_sibling_blocks.
+        if end.offset == 0
+            && dom.first_child(end.container).is_some()
+            && let Some((left, right, _)) =
+                enclosing_sibling_blocks(runtime, host, start.container, end.container)
+            && right == end.container
+            && is_editable(runtime, left)
+            && let Some(padding) = lone_editor_break_with(dom, right, is_inline_formatting)
+            && let Some(child) = child_within(dom, right, padding)
+        {
+            return Some([start, boundary_of_node(dom, child, true)?]);
+        }
         if end.offset != 0 || !dom.is_html_element_named(end.container, "li") {
             return selected_final_item_contents(runtime, [start, end], is_editable);
         }
