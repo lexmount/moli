@@ -630,6 +630,9 @@ pub(crate) fn replace_editable_selection_fragment(
     }
     let dom = unsafe { &*runtime_ptr }.dom_host();
     let last_child = dom.child_handles_reversed(fragment).next();
+    let image_fragment = last_child.is_some_and(|last| {
+        dom.is_html_element_named(last, "img") && dom.first_child(fragment) == Some(last)
+    });
     if order.is_eq() && last_child.is_none() {
         return Some(());
     }
@@ -660,6 +663,17 @@ pub(crate) fn replace_editable_selection_fragment(
     let selection = selection_value_for_window(scope, window)?;
     let range = new_editing_range(scope, document, start, end)?;
     range_delete_contents(scope, range)?;
+    if let Some(host) = rich_editing_host
+        && image_fragment
+    {
+        whitespace::prepare_for_image(
+            scope,
+            runtime_ptr,
+            host,
+            range,
+            &insertion_point_is_editable,
+        )?;
+    }
     let start = range::native_range_boundary_handles(scope, range)?.start;
     if !insertion_point_is_editable(unsafe { &*runtime_ptr }, start.container) {
         return None;
