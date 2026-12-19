@@ -936,6 +936,10 @@ async fn installed_service_worker_reopens_and_activates_waiting_with_saved_scrip
     Ok(())
 }
 
+// A fresh profile can open several on-disk databases before the first write.
+// Bound the whole operation without making disk latency part of the assertion.
+const PROFILE_STORAGE_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[tokio::test(flavor = "multi_thread")]
 async fn browser_profile_restored_service_worker_reads_cache_storage() -> Result<()> {
     let (base_url, requests, server) = spawn_main_resource_service_worker_server().await?;
@@ -951,11 +955,11 @@ async fn browser_profile_restored_service_worker_reads_cache_storage() -> Result
             .wait_for_script_truthy(
                 &mut page,
                 "globalThis.__mainResourceSwReady === 'ready:true'",
-                Duration::from_secs(5),
+                PROFILE_STORAGE_TIMEOUT,
             )
             .await?;
         let seeded = tokio::time::timeout(
-            Duration::from_secs(5),
+            PROFILE_STORAGE_TIMEOUT,
             page.evaluate_runtime_expression_with_await_async(
                 r#"(async () => {
                     const registration = await navigator.serviceWorker.ready;
@@ -972,7 +976,8 @@ async fn browser_profile_restored_service_worker_reads_cache_storage() -> Result
                 true,
             ),
         )
-        .await??;
+        .await
+        .context("seeding the service worker cache before profile restart")??;
         assert_eq!(seeded["value"], true);
     }
 
