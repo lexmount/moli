@@ -1147,17 +1147,19 @@ async fn realtime_hover_controls_retain_paint_across_transition_samples() {
             {
                 let time = start + std::time::Duration::from_millis(350);
                 let _sample = common.animation_clock.enter_script_time(time);
-                let prior = host.borrow().fragment_updates_for_test();
+                let before = solves();
                 assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
                 let snapshot = paint(&mut vm, &session);
-                assert_eq!(host.borrow().fragment_updates_for_test(), prior + 1);
+                assert_eq!(solves(), before, "color sample");
                 check_fresh_paint(&vm, &snapshot, "transition alone");
             }
+            let before = solves();
             let _sample = common
                 .animation_clock
                 .enter_script_time(start + std::time::Duration::from_secs(2));
             assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
             let snapshot = paint(&mut vm, &session);
+            assert_eq!(solves(), before, "last color sample");
             check_fresh_paint(&vm, &snapshot, "finished transition");
             assert_eq!(
                 vm.eval("getComputedStyle(label).color").unwrap(),
@@ -1165,4 +1167,52 @@ async fn realtime_hover_controls_retain_paint_across_transition_samples() {
             );
         })
         .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_background_samples_skip_an_unaffected_svg_and_respect_explicit_inheritance() {
+    tokio::task::LocalSet::new().run_until(async {
+        let loader = crate::network::ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        let mut vm = new_parsed_page_task_executor_test_vm("https://animation.test/",
+          r#"<!doctype html><style>
+          #button {display:inline-flex;background-color:blue;width:100px;height:40px;
+                 transition:background-color 1s linear,width 1s linear}
+          #button.hot {background-color:red;transition-duration:800ms,1s}
+          #button.wide {width:200px;transition-duration:600ms,1s}
+          #inherited {background-color:inherit}
+          </style>
+          <a id=button><svg width=8 height=8><circle cx=4 cy=4 r=4 /></svg><span id=inherited>Fork</span></a>"#,&loader);
+        vm.set_layout_policy(LayoutPolicy::Realtime);
+        let session = RendererScreencastPaintSession::default();
+        let host = vm.context_host_weak_for_test().upgrade().unwrap();
+        let clock = host.borrow().common.clone();
+        let start = std::time::Instant::now();
+        let solves = || host.borrow().realtime_main_numeric_solves_for_test();
+        for ms in [0, 100, 400, 800, 1100, 1200, 1700] {
+            let time = start + std::time::Duration::from_millis(ms);
+            let _sample = clock.animation_clock.enter_script_time(time);
+            if ms == 0 {
+                paint(&mut vm, &session);
+                vm.eval("button.className='hot'").unwrap();
+            }
+            if ms == 400 {
+                vm.eval("button.className=''").unwrap();
+            }
+            if ms == 1200 {
+                vm.eval("button.className='hot wide'").unwrap();
+            }
+            let before = solves();
+            vm.run_animation_frame_for_test(&loader).await.unwrap();
+            let snapshot = paint(&mut vm,&session);
+            if (100..=1100).contains(&ms) {
+                assert_eq!(solves(), before, "pure background sample {ms}");
+                assert_eq!(vm.eval("getComputedStyle(inherited).backgroundColor===getComputedStyle(button).backgroundColor").unwrap(),"true");
+            }
+            if ms == 1700 {
+                assert!(solves() > before);
+                assert_eq!(vm.eval("button.offsetWidth").unwrap(),"150");
+            }
+            check_fresh_paint(&vm,&snapshot,&ms.to_string());
+        }
+    }).await;
 }
