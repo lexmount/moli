@@ -86,7 +86,7 @@ impl TextInsertion {
 
     // Ordinary character input into a text run must preserve the original
     // DOM whitespace around the caret, including a collapsed prefix on focus.
-    pub(crate) fn needs_rich_typing(
+    pub(crate) fn needs_typing_rules(
         self,
         runtime: &PageScriptHost,
         document: DomHandle,
