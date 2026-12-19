@@ -1611,6 +1611,59 @@ fn exec_command_insert_paragraph_keeps_inline_runs_in_their_blockquote() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_enter_at_table_boundaries_breaks_in_the_next_editable_cell() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-in-table.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        const sel = getSelection();
+        host.focus();
+        const html = '<table><colgroup><col></colgroup><tbody><tr><th>A</th>' +
+          '<td contenteditable="false">B</td><td>C</td></tr><tr><td>D</td></tr></tbody></table>';
+        let grid, input;
+        host.oninput = event => input = event.inputType;
+        function prepare(tag, offset) {
+          host.innerHTML = html;
+          grid = Array.from(host.querySelectorAll("*"));
+          input = "";
+          sel.collapse(host.querySelector(tag), offset);
+        }
+        function verify(letter) {
+          const cell = grid.find(node => node.textContent === letter && node.matches("th, td"));
+          return host.innerHTML === html.replace(">" + letter, "><br>" + letter)
+            && grid.every(node => host.contains(node)) && input === "insertParagraph"
+            && sel.isCollapsed && cell.contains(sel.anchorNode);
+        }
+    "#,
+    )
+    .unwrap();
+    for (tag, offset, expected) in [
+        ("table", 0, "A"),
+        ("colgroup", 0, "A"),
+        ("col", 0, "A"),
+        ("tbody", 0, "A"),
+        ("tr", 0, "A"),
+        ("tr", 1, "C"),
+        ("tr", 2, "C"),
+        ("tbody", 1, "D"),
+    ] {
+        vm.eval(&format!("prepare('{tag}', {offset})")).unwrap();
+        vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+            .unwrap();
+        assert_eq!(
+            vm.eval(&format!("verify('{expected}') || host.innerHTML"))
+                .unwrap(),
+            "true",
+            "{tag} at {offset}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_enter_moves_outside_the_selected_control() {
     let mut vm = new_parsed_test_vm(
         "https://paragraph-in-select.test/",

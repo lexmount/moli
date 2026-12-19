@@ -46,13 +46,21 @@ pub(crate) fn replace_editable_selection_paragraph(
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
     let mut bounds = ordered_selection(runtime, document)?;
-    if bounds[0] == bounds[1]
-        && let Some(point) = outside_replaced_element(dom, host, bounds[0])
-    {
-        if !is_editable(runtime, point.container) {
-            return None;
+    let mut at_grid_boundary = false;
+    if bounds[0] == bounds[1] {
+        if let Some(point) = outside_replaced_element(dom, host, bounds[0]) {
+            if !is_editable(runtime, point.container) {
+                return None;
+            }
+            bounds = [point, point];
+        } else if let Some(point) =
+            super::line_break::table::paragraph_cell_start(runtime, bounds[0], &is_editable)
+        {
+            // Rows and columns cannot contain paragraphs. Leave the grid
+            // intact and insert a break inside the next editable cell.
+            bounds = [point, point];
+            at_grid_boundary = true;
         }
-        bounds = [point, point];
     }
     let following_block = block_after_selected_blocks(dom, bounds);
     let ends_with_line = dom
@@ -87,7 +95,13 @@ pub(crate) fn replace_editable_selection_paragraph(
     if !is_editable(runtime, point.container) {
         return None;
     }
-    let Some(container) = paragraph_container(runtime, host, point.container) else {
+    let container = if at_grid_boundary {
+        ParagraphContainer::LineBreak {
+            force_element: false,
+        }
+    } else if let Some(container) = paragraph_container(runtime, host, point.container) {
+        container
+    } else {
         return Some(edit.deleted_selection);
     };
     let mut insertion = ParagraphInsertion {

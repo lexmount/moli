@@ -2,9 +2,50 @@ use super::{DomHandle, PageScriptHost, XHTML_NS, create_break, is_text, new_edit
 use crate::context_bootstrap::range_algorithms::range_delete_contents;
 use crate::context_bootstrap::selection::editing::{boundary_of_node, boundary_order};
 use crate::custom_elements::with_custom_element_reaction_scope;
-use crate::dom::native::DomHost;
+use crate::dom::native::{DomHost, Node};
 use crate::native_bridge::SelectionBoundarySnapshot;
-use crate::range_boundary::point_order_in_dom;
+
+fn in_grid(node: &Node) -> bool {
+    node.is_html_element_named("table")
+        || super::super::block_selection::is_table_row_container(node)
+}
+
+fn next_cell_start(
+    runtime: &PageScriptHost,
+    table: DomHandle,
+    start: SelectionBoundarySnapshot,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<SelectionBoundarySnapshot> {
+    let dom = runtime.dom_host();
+    cells_in_table(dom, table)
+        .filter(|&cell| is_editable(runtime, cell))
+        .map(|container| SelectionBoundarySnapshot {
+            container,
+            offset: 0,
+        })
+        .find(|&point| boundary_order(dom, start, point).is_some_and(|order| order.is_le()))
+}
+
+pub(in crate::context_bootstrap::selection::editing) fn paragraph_cell_start(
+    runtime: &PageScriptHost,
+    point: SelectionBoundarySnapshot,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<SelectionBoundarySnapshot> {
+    let dom = runtime.dom_host();
+    let node = dom.node(point.container)?;
+    if !in_grid(node)
+        && !node.is_html_element_named("colgroup")
+        && !node.is_html_element_named("col")
+    {
+        return None;
+    }
+    next_cell_start(
+        runtime,
+        enclosing_table(dom, point.container)?,
+        point,
+        is_editable,
+    )
+}
 
 pub(in crate::context_bootstrap::selection::editing) fn selection_boundaries(
     runtime: &PageScriptHost,
@@ -21,44 +62,27 @@ pub(in crate::context_bootstrap::selection::editing) fn selection_boundaries(
     let Some(table) = table else {
         return Some([start, end]);
     };
-    let in_grid = |point: SelectionBoundarySnapshot| {
-        dom.node(point.container).is_some_and(|node| {
-            node.namespace() == Some(XHTML_NS)
-                && matches!(
-                    node.local_name(),
-                    Some("table" | "thead" | "tbody" | "tfoot" | "tr")
-                )
-        })
-    };
-    let compare = |a: SelectionBoundarySnapshot, b: SelectionBoundarySnapshot| {
-        point_order_in_dom(dom, a.container, a.offset, b.container, b.offset)
-    };
-    let cells = || cells_in_table(dom, table).filter(|&cell| is_editable(runtime, cell));
     // Element boundary points can describe a row or a set of cells. Move
     // those endpoints into the cells before creating the deletion range.
-    let start = if in_grid(start) {
-        cells()
-            .map(|container| SelectionBoundarySnapshot {
-                container,
-                offset: 0,
-            })
-            .find(|&point| compare(start, point).is_some_and(|order| order.is_le()))?
+    let start = if in_grid(dom.node(start.container)?) {
+        next_cell_start(runtime, table, start, is_editable)?
     } else {
         start
     };
-    let end = if in_grid(end) {
-        cells()
+    let end = if in_grid(dom.node(end.container)?) {
+        cells_in_table(dom, table)
+            .filter(|&cell| is_editable(runtime, cell))
             .rev()
             .map(|container| SelectionBoundarySnapshot {
                 container,
                 offset: dom.child_handles(container).count() as u32,
             })
-            .find(|&point| compare(point, end).is_some_and(|order| order.is_le()))?
+            .find(|&point| boundary_order(dom, point, end).is_some_and(|order| order.is_le()))?
     } else {
         end
     };
     (enclosing_cell(dom, start.container).is_some() == enclosing_cell(dom, end.container).is_some()
-        && compare(start, end)?.is_le())
+        && boundary_order(dom, start, end)?.is_le())
     .then_some([start, end])
 }
 
