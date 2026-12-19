@@ -19,6 +19,7 @@ use moli_webapi_declare::web_api_object_target;
 use std::rc::Rc;
 use style::values::computed::Filter;
 
+mod convolution;
 pub(super) mod layer;
 
 pub(super) struct CanvasFilter {
@@ -28,6 +29,7 @@ pub(super) struct CanvasFilter {
 #[derive(Clone)]
 enum Effect {
     Color([f32; 20]),
+    Convolution(Rc<convolution::Convolution>),
     ColorMatrix([f32; 20]),
     Opacity(f32),
     Blur([f64; 2]),
@@ -313,6 +315,7 @@ impl FilteredPixels {
                     *pixel = pixel.map(|c| c * amount);
                 }
             }
+            Effect::Convolution(ref kernel) => kernel.apply(self),
             Effect::ColorMatrix(matrix) => {
                 // feColorMatrix operates on straight RGBA and can change alpha.
                 // Convert back only after all four outputs have been computed.

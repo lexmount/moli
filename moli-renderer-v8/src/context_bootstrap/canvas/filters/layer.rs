@@ -73,6 +73,10 @@ impl<'s> WebIdlConverter<'s> for FilterObject {
         let name = webidl::optional_member::<webidl::DomString>(scope, object, "name", context)?;
         let effect = match name.as_ref().map(|name| name.0.as_str()) {
             Some("dropShadow") => Some(drop_shadow(scope, object, context)?),
+            Some("convolveMatrix") => {
+                super::convolution::Convolution::parse(scope, object, context)?
+                    .map(|kernel| Effect::Convolution(Rc::new(kernel)))
+            }
             Some("colorMatrix") => Some(color_matrix(scope, object, context)?),
             Some("gaussianBlur") => {
                 let deviation =
