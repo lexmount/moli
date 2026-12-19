@@ -75,6 +75,7 @@ pub(crate) use pattern::install_canvas_pattern_bindings;
 mod context2d;
 mod drawing;
 mod drawing_state;
+pub(crate) use filters::canvas_filter_constructor_callback;
 mod filters;
 mod helpers;
 mod image_bitmap;

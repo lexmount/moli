@@ -91,7 +91,7 @@ pub(super) fn begin_layer<'s>(
     // Apply the parent clip and group attributes exactly once, at endLayer.
     // The path, transform, paint styles and line attributes stay in effect.
     *state::canvas_clipping_state(scope, context).borrow_mut() = Default::default();
-    state::set_canvas_filter(scope, context, None);
+    super::filters::clear_filter(scope, context);
     for (slot, value) in [
         (
             super::CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT,

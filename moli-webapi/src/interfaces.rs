@@ -271,6 +271,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     CSSUnitValue: CSSNumericValue;
     Cache;
     CacheStorage;
+    CanvasFilter;
     CanvasGradient;
     CanvasPattern;
     CanvasRenderingContext2D;
