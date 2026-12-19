@@ -222,8 +222,8 @@ async fn per_page_isolate_policy_keeps_indexed_db_managers_page_owned() {
         2
     );
 
-    store_indexed_db_value_for_test(&first_page, &loader, "first").await;
-    store_indexed_db_value_for_test(&second_page, &loader, "second").await;
+    store_indexed_db_value_for_test(&first_page, "first").await;
+    store_indexed_db_value_for_test(&second_page, "second").await;
 
     for manager in [&first_manager, &second_manager] {
         assert_eq!(
