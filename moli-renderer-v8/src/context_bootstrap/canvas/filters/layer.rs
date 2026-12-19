@@ -72,6 +72,7 @@ impl<'s> WebIdlConverter<'s> for FilterObject {
         let object = webidl::convert::<v8::Local<v8::Object>>(scope, value, context)?;
         let name = webidl::optional_member::<webidl::DomString>(scope, object, "name", context)?;
         let effect = match name.as_ref().map(|name| name.0.as_str()) {
+            Some("dropShadow") => Some(drop_shadow(scope, object, context)?),
             Some("colorMatrix") => Some(color_matrix(scope, object, context)?),
             Some("gaussianBlur") => {
                 let deviation =
@@ -155,4 +156,57 @@ fn color_matrix<'s>(
         }
         _ => Err(WebIdlError::cannot_convert(context, "color matrix type")),
     }
+}
+
+// Filter descriptors are objects. A missing member uses its default, while an
+// explicitly present undefined still has to pass the requested conversion.
+fn present_member<'s, T: WebIdlConverter<'s>>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    key: &'static str,
+    context: Context,
+) -> Result<Option<T>, WebIdlError> {
+    let name = crate::util::v8str(scope, key);
+    if !object
+        .has(scope, name.into())
+        .ok_or_else(|| WebIdlError::pending_exception(context))?
+    {
+        return Ok(None);
+    }
+    let value = webidl::property_result(scope, object, key, context)?
+        .ok_or_else(|| WebIdlError::missing_required(context))?;
+    webidl::convert(scope, value, context).map(Some)
+}
+
+fn drop_shadow<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    context: Context,
+) -> Result<Effect, WebIdlError> {
+    let mut offset = [2.0; 2];
+    for (delta, key) in offset.iter_mut().zip(["dx", "dy"]) {
+        if let Some(value) = present_member::<webidl::Float>(scope, object, key, context)? {
+            *delta = f64::from(value.0);
+        }
+    }
+    let sigma = present_member::<Deviation>(scope, object, "stdDeviation", context)?
+        .map_or([2.0; 2], |deviation| deviation.0);
+    let mut color = match present_member::<webidl::DomString>(scope, object, "floodColor", context)?
+    {
+        None => style::color::AbsoluteColor::BLACK,
+        Some(text) => {
+            moli_css_parse::parse_css_color_for_canvas(&text.0, None)
+                .ok_or_else(|| WebIdlError::cannot_convert(context, "flood color"))?
+                .absolute
+        }
+    };
+    if let Some(opacity) = present_member::<webidl::Float>(scope, object, "floodOpacity", context)?
+    {
+        color.alpha *= opacity.0.clamp(0.0, 1.0);
+    }
+    Ok(Effect::DropShadow {
+        offset,
+        sigma,
+        color,
+    })
 }

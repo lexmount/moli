@@ -5,6 +5,7 @@ use super::{
     drawing::{DrawingSource, MAX_SHADOW_SIGMA, ShadowRegion},
     helpers, state,
 };
+use crate::context_bootstrap::image_data::ImageDataColorSpace;
 use crate::{
     util::{get_private_value, set_private_value, throw_type_error, v8str},
     web_api_interfaces, webidl,
@@ -33,7 +34,7 @@ enum Effect {
     DropShadow {
         offset: [f64; 2],
         sigma: [f64; 2],
-        color: [f32; 4],
+        color: style::color::AbsoluteColor,
     },
 }
 
@@ -173,20 +174,13 @@ impl CanvasFilter {
                     continue;
                 }
                 Filter::DropShadow(shadow) => {
-                    let space =
-                        super::settings::Canvas2dSettings::for_context(scope, context).color_space;
-                    let color = shadow
-                        .color
-                        .resolve_to_absolute(&list.current_color)
-                        .to_color_space(space.stylo());
-                    let (r, g, b) = (color.components.0, color.components.1, color.components.2);
                     effects.push(Effect::DropShadow {
                         offset: [
                             f64::from(shadow.horizontal.px()),
                             f64::from(shadow.vertical.px()),
                         ],
                         sigma: [f64::from(shadow.blur.px()).clamp(0.0, MAX_SHADOW_SIGMA); 2],
-                        color: [r, g, b, color.alpha],
+                        color: shadow.color.resolve_to_absolute(&list.current_color),
                     });
                     continue;
                 }
@@ -224,6 +218,7 @@ impl CanvasFilter {
         width: u32,
         height: u32,
         origin: [f64; 2],
+        color_space: ImageDataColorSpace,
     ) -> Result<FilteredPixels, PaintError> {
         let mut pad = [0u32; 2];
         for effect in &self.effects {
@@ -286,7 +281,7 @@ impl CanvasFilter {
             pad,
         };
         for effect in &self.effects {
-            image.apply(effect);
+            image.apply(effect, color_space);
         }
         Ok(image)
     }
@@ -311,7 +306,7 @@ impl PixelSource for FilteredPixels {
 }
 
 impl FilteredPixels {
-    fn apply(&mut self, effect: &Effect) {
+    fn apply(&mut self, effect: &Effect, color_space: ImageDataColorSpace) {
         match *effect {
             Effect::Opacity(amount) => {
                 for pixel in &mut self.pixels {
@@ -361,6 +356,14 @@ impl FilteredPixels {
                 sigma,
                 color,
             } => {
+                // A CanvasFilter can be reused on canvases with different primaries.
+                let color = color.to_color_space(color_space.stylo());
+                let color = [
+                    color.components.0,
+                    color.components.1,
+                    color.components.2,
+                    color.alpha,
+                ];
                 let alpha = self.blurred_channel(3, sigma);
                 let width = self.width as usize;
                 let height = self.height as usize;
