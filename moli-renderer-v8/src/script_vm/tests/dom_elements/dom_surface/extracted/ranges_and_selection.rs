@@ -592,6 +592,32 @@ fn selection_contains_node_tracks_slot_assignment_without_changing_dom_ranges() 
 }
 
 #[test]
+fn insert_line_break_replaces_rich_selection_and_pads_the_last_line() {
+    let mut vm = new_storage_html_test_vm("https://contenteditable-line-break.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.body.appendChild(document.createElement('div'));
+            host.contentEditable = 'true';
+            host.focus();
+            const s = getSelection();
+            const log = [];
+            host.onbeforeinput = () => log.push('before');
+            host.oninput = e => log.push(e.inputType === 'insertLineBreak' && e.data === null && s.isCollapsed);
+            for (const [from,to,html,caret] of [[2,2,'ab<br>cd','cd'],[3,1,'a<br>d','d'],[4,4,'abcd<br><br>',null]]) {
+              host.textContent = 'abcd';
+              s.setBaseAndExtent(host.firstChild,from,host.firstChild,to);
+              if (!document.queryCommandEnabled('insertLineBreak') || !document.execCommand('insertLineBreak')) return 'command';
+              if (host.innerHTML !== html) return host.innerHTML;
+              if (caret === null ? (s.anchorNode !== host || s.anchorOffset !== 2)
+                                 : (s.anchorNode.data !== caret || s.anchorOffset !== 0)) return 'caret';
+            }
+            return log.join() === 'true,true,true' ? 'ok' : log.join();
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_methods_validate_node_arguments_before_inspecting_ranges() {
     let mut vm = new_storage_html_test_vm("https://selection-boundary-nodes.test/");
     let result = vm.eval(r##"
