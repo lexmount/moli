@@ -1611,6 +1611,57 @@ fn exec_command_insert_paragraph_keeps_inline_runs_in_their_blockquote() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_enter_moves_outside_the_selected_control() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-in-select.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        const sel = getSelection();
+        host.focus();
+        const html = "<select><optgroup><option>A</option><option>B</option></optgroup></select>";
+        let control, selected;
+        function prepare(tag, after) {
+          host.innerHTML = "<div>left" + html + "right</div>";
+          control = host.querySelector("select");
+          selected = control.options[1];
+          control.selectedIndex = 1;
+          const node = after ? selected.firstChild : host.querySelector(tag);
+          sel.collapse(node, after ? node.length : 0);
+        }
+        function verify(after) {
+          const left = "<div>left" + (after ? html : "") + "</div>";
+          const right = "<div>" + (after ? "" : html) + "right</div>";
+          return host.innerHTML === left + right && host.querySelector("select") === control
+            && control.options[1] === selected && control.selectedIndex === 1
+            && sel.isCollapsed && host.lastChild.contains(sel.anchorNode)
+            && !control.contains(sel.anchorNode);
+        }
+    "#,
+    )
+    .unwrap();
+    for (tag, after) in [
+        ("select", false),
+        ("optgroup", false),
+        ("option", false),
+        ("option", true),
+    ] {
+        vm.eval(&format!("prepare('{tag}', {after})")).unwrap();
+        vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+            .unwrap();
+        assert_eq!(
+            vm.eval(&format!("verify({after}) || host.innerHTML"))
+                .unwrap(),
+            "true",
+            "{tag} after={after}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_enter_keeps_a_button_legend_or_caption_intact() {
     let mut vm = new_parsed_test_vm(
         "https://paragraph-in-unsplittable-container.test/",
