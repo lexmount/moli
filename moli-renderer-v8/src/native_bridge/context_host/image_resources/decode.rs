@@ -34,7 +34,6 @@ pub(super) struct ImageDecodeCoordinator {
 
 struct ImageDecodeCoordinatorInner {
     cache: Arc<RasterCache>,
-    budget: SharedImageResourceBudget,
     concurrency: Arc<tokio::sync::Semaphore>,
     inputs: Mutex<VecDeque<DecodeInput>>,
 }
@@ -132,11 +131,20 @@ impl DecodeRoute {
 
 impl Default for ImageDecodeCoordinator {
     fn default() -> Self {
-        let budget = SharedImageResourceBudget::default();
+        Self::new(RasterCache::for_page())
+    }
+}
+
+impl ImageDecodeCoordinator {
+    #[cfg(test)]
+    pub(super) fn isolated() -> Self {
+        Self::new(RasterCache::isolated(Default::default()))
+    }
+
+    fn new(cache: Arc<RasterCache>) -> Self {
         Self {
             inner: Arc::new(ImageDecodeCoordinatorInner {
-                cache: RasterCache::new(budget.clone()),
-                budget,
+                cache,
                 concurrency: Arc::new(tokio::sync::Semaphore::new(IMAGE_DECODE_CONCURRENCY)),
                 inputs: Mutex::default(),
             }),
@@ -157,7 +165,7 @@ pub(super) enum ImageDecodeResult {
 
 impl ImageDecodeCoordinator {
     pub(super) fn budget(&self) -> &SharedImageResourceBudget {
-        &self.inner.budget
+        &self.inner.cache.budget
     }
 
     pub(super) fn cache(&self) -> &Arc<RasterCache> {
@@ -355,7 +363,7 @@ impl ImageDecodeCoordinator {
                 Some(shared) => {
                     shared
                         .get_or_decode(
-                            &coordinator.inner.budget,
+                            coordinator.budget(),
                             descriptor.decode_metadata,
                             descriptor.svg_base_url.as_deref(),
                             decode,
@@ -380,7 +388,7 @@ impl ImageDecodeCoordinator {
         route: Option<DecodeRoute>,
         reservation: Option<ImageEncodedBytesPermit>,
     ) -> Result<Arc<ImageSource>, String> {
-        let cache = self.inner.cache.clone();
+        let cache = self.cache().clone();
         if let ImageDecodeMetadata::Raster(metadata) = descriptor.decode_metadata {
             // The complete response and validated header make this request
             // available. No snapshot, digest or pixel allocation until use.
@@ -542,13 +550,6 @@ fn decode_snapshot(
 }
 
 #[cfg(test)]
-impl crate::native_bridge::PageScriptHost {
-    pub(crate) fn image_decode_budget_for_test(&self) -> SharedImageResourceBudget {
-        self.image_resources.decode.inner.budget.clone()
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use std::time::Duration;
 
@@ -583,7 +584,7 @@ mod tests {
     async fn image_decode_waits_for_a_slot_during_a_burst() {
         use crate::resource::image_budget::MAX_QUEUED_IMAGE_ENCODED_BYTES;
 
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let budget = coordinator.budget();
         let mut occupied: Vec<_> = (0..IMAGE_DECODE_SLOTS)
             .map(|_| budget.admit_job(1).unwrap())
@@ -637,7 +638,7 @@ mod tests {
             ImageResponseDescriptor::raster(moli_image::probe_raster_image(&bytes).unwrap());
         let manager = ParkableImageManager::default();
         let fresh = || EncodedImage::uncached(manager.from_frozen_bytes(bytes.clone()));
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let (a, b) = tokio::join!(
             decoded(&coordinator, descriptor.clone(), fresh()),
             decoded(&coordinator, descriptor, fresh()),
@@ -663,20 +664,22 @@ mod tests {
         let budget = coordinator.budget();
         assert_eq!(budget.counters().2, 4);
         assert!(
-            budget
-                .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES)
+            coordinator
+                .cache()
+                .reserve(MAX_RETAINED_IMAGE_DECODED_BYTES)
                 .is_err()
         );
         drop(projection);
-        let full = budget
-            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES)
+        let full = coordinator
+            .cache()
+            .reserve(MAX_RETAINED_IMAGE_DECODED_BYTES)
             .unwrap();
         drop(full);
         assert_eq!(budget.counters().2, 0);
     }
 
     #[tokio::test]
-    async fn concurrent_consumers_share_one_decode_and_release_the_charge_together() {
+    async fn response_reuse_is_page_local_but_pixels_survive_the_last_consumer() {
         let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
         let bytes = moli_image::encode_png(&pixels).unwrap().bytes;
         let descriptor =
@@ -686,53 +689,50 @@ mod tests {
             payload: manager.from_frozen_bytes(bytes),
             image_decode: Some(Default::default()),
         };
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let (a, b) = tokio::join!(
             decoded(&coordinator, descriptor.clone(), encoded.clone()),
             decoded(&coordinator, descriptor.clone(), encoded.clone())
         );
-        let full = coordinator
-            .inner
-            .budget
+        let budget = coordinator.budget();
+        let full = budget
             .reserve_encoded(crate::resource::image_budget::MAX_QUEUED_IMAGE_ENCODED_BYTES)
             .unwrap();
         let reused = decoded(&coordinator, descriptor.clone(), encoded.clone()).await;
         assert!(Arc::ptr_eq(&a, &reused));
         drop((full, reused));
         assert!(Arc::ptr_eq(&a, &b));
-        let warm = |response: &ImageSource| {
+        let pixels = |response: &ImageSource| {
             let ImageSource::Raster(source) = response else {
                 panic!("expected raster")
             };
             moli_layout::PaintImageSource::pixels(source.as_ref())
                 .unwrap()
-                .unwrap();
+                .unwrap()
         };
-        assert_eq!(coordinator.inner.budget.counters().2, 0);
-        warm(&a);
-        warm(&b);
-        assert_eq!(coordinator.inner.budget.counters().2, 4);
-        assert_eq!(coordinator.budget().raster_stats(), (1, 4, 4));
-        drop(a);
-        assert_eq!(coordinator.inner.budget.counters().2, 4);
+        assert_eq!(budget.counters().2, 0);
+        let original = Arc::downgrade(&pixels(&a));
+        assert!(Arc::ptr_eq(&original.upgrade().unwrap(), &pixels(&b)));
+        assert_eq!(budget.raster_stats(), (1, 4, 4));
         let weak = Arc::downgrade(&b);
-        drop(b);
+        drop((a, b));
         assert!(weak.upgrade().is_none());
-        assert_eq!(coordinator.inner.budget.counters().2, 0);
+        assert_eq!(coordinator.cache().resident_source_bytes(), 0);
+        assert_eq!(budget.counters().2, 4);
         let fresh = decoded(&coordinator, descriptor.clone(), encoded.clone()).await;
-        warm(&fresh);
-        assert_eq!(coordinator.inner.budget.counters().2, 4);
-        let other = ImageDecodeCoordinator::default();
+        let other = ImageDecodeCoordinator::new(coordinator.cache().another_page());
         let separate = decoded(&other, descriptor, encoded).await;
         assert!(!Arc::ptr_eq(&fresh, &separate));
-        warm(&separate);
-        assert_eq!(other.inner.budget.counters().2, 4);
+        assert!(Arc::ptr_eq(&original.upgrade().unwrap(), &pixels(&fresh)));
+        assert!(Arc::ptr_eq(&pixels(&fresh), &pixels(&separate)));
+        assert_eq!(other.budget().raster_stats(), (1, 4, 4));
+        assert_eq!(other.budget().counters().2, 4);
     }
 
     #[tokio::test]
     async fn concurrent_decode_promises_share_one_surface_budget_and_hits_skip_the_queue() {
         use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         const SIZE: usize = 256 * 256 * 4;
         let _pressure = coordinator
             .budget()
@@ -785,7 +785,7 @@ mod tests {
     #[tokio::test]
     async fn embedded_svg_raster_pays_for_its_pixels_only_when_painted() {
         use base64::Engine;
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let pixels = moli_image::RgbaImage::try_new(256, 256, vec![255; 256 * 256 * 4]).unwrap();
         let png = moli_image::encode_png(&pixels).unwrap().bytes;
         let data = base64::engine::general_purpose::STANDARD.encode(png);
@@ -813,13 +813,21 @@ mod tests {
         assert_eq!(coordinator.budget().raster_stats().0, 1);
         assert!(coordinator.budget().counters().2 <= eager);
         drop((scene, image));
+        assert_eq!(coordinator.cache().resident_source_bytes(), 0);
+        assert_eq!(coordinator.budget().counters().2, 32 * 32 * 4);
+        drop(
+            coordinator
+                .cache()
+                .reserve(crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES)
+                .unwrap(),
+        );
         assert_eq!(coordinator.budget().counters().2, 0);
     }
 
     #[tokio::test]
     async fn svg_without_a_page_route_can_reclaim_idle_raster_pixels() {
         use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let manager = ParkableImageManager::default();
         let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>"#;
         let need =
@@ -873,7 +881,7 @@ mod tests {
             payload: ParkableImageManager::default().from_frozen_bytes(bytes.to_vec()),
             image_decode: Some(Default::default()),
         };
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let first = descriptor
             .clone()
             .with_response_url(&url::Url::parse("https://image.test/img.svg#a").unwrap());
@@ -882,8 +890,11 @@ mod tests {
         let a = decoded(&coordinator, first.clone(), encoded.clone()).await;
         let same = decoded(&coordinator, first, encoded.clone()).await;
         assert!(Arc::ptr_eq(&a, &same));
-        let b = decoded(&coordinator, second, encoded).await;
+        let b = decoded(&coordinator, second.clone(), encoded.clone()).await;
         assert!(!Arc::ptr_eq(&a, &b));
+        let other = ImageDecodeCoordinator::new(coordinator.cache().another_page());
+        let separate = decoded(&other, second, encoded).await;
+        assert!(!Arc::ptr_eq(&b, &separate));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -905,7 +916,7 @@ mod tests {
             payload: encoded.clone(),
             image_decode: Some(Default::default()),
         };
-        let coordinator = ImageDecodeCoordinator::default();
+        let coordinator = ImageDecodeCoordinator::isolated();
         let runner = RendererResourceTaskRunner::from_current_tokio().unwrap();
         let (complete_tx, complete_rx) = tokio::sync::oneshot::channel();
 

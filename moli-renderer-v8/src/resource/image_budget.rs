@@ -54,8 +54,17 @@ pub(crate) enum ImageResourceBudgetError {
 }
 
 impl SharedImageResourceBudget {
-    pub(crate) fn shares_domain(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.state, &other.state)
+    /// Only memory accounting crosses page boundaries. A paused page may hold
+    /// all its completion slots until it resumes draining its own inbox.
+    pub(crate) fn new_queue(&self) -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(IMAGE_DECODE_SLOTS)),
+            state: self.state.clone(),
+        }
+    }
+
+    pub(crate) fn same_queue(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.slots, &other.slots)
     }
 
     /// Never block the page thread: it needs to drain completions to free slots.
@@ -213,7 +222,7 @@ impl ImageDecodedBytesPermit {
     }
 
     pub(crate) fn belongs_to(&self, budget: &SharedImageResourceBudget) -> bool {
-        self.budget.shares_domain(budget)
+        self.budget.same_queue(budget)
     }
 
     pub(crate) fn grow_to(&mut self, decoded_bytes: usize) -> Result<(), ImageResourceBudgetError> {
@@ -259,6 +268,15 @@ mod tests {
         let waiting = budget.admit_job(MAX_QUEUED_IMAGE_ENCODED_BYTES).unwrap();
         assert!(matches!(
             budget.admit_job(1),
+            Err(ImageResourceBudgetError::EncodedByteLimit)
+        ));
+        // Other pages can still submit active work, but cannot charge
+        // another copy of the full encoded byte allowance.
+        let other = budget.new_queue();
+        assert!(!budget.same_queue(&other));
+        assert!(matches!(other.admit_job(1), Ok(ImageDecodeJob::Active(_))));
+        assert!(matches!(
+            other.reserve_encoded(1),
             Err(ImageResourceBudgetError::EncodedByteLimit)
         ));
         drop(waiting);

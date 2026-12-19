@@ -1,7 +1,10 @@
 //! Page-independent raster acquisition for immutable paint sources. A cache
 //! miss can be satisfied on the caller's thread, including after page teardown.
 
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::{Arc, LazyLock},
+};
 
 use hashlink::LinkedHashMap;
 use moli_image::{RasterDecodePlan, RasterImageMetadata, RgbaImage};
@@ -11,7 +14,10 @@ use parking_lot::{Condvar, Mutex};
 
 use super::{
     DecodedPixels,
-    image_budget::{ImageDecodedBytesPermit, ImageResourceBudgetError, SharedImageResourceBudget},
+    image_budget::{
+        ImageDecodedBytesPermit, ImageResourceBudgetError, MAX_RETAINED_IMAGE_DECODED_BYTES,
+        SharedImageResourceBudget,
+    },
 };
 
 const MAX_ENTRIES: usize = 4096;
@@ -42,7 +48,6 @@ enum Pixels {
 
 #[derive(Default)]
 struct Index {
-    users: HashMap<Content, usize>,
     // Hits move to the back. A producer always runs independently of the page.
     entries: LinkedHashMap<PixelKey, Pixels>,
     producers: usize,
@@ -63,6 +68,10 @@ impl Index {
         budget: &SharedImageResourceBudget,
         bytes: usize,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
+        // An impossible request must not flush other pages' cached pixels.
+        if bytes > MAX_RETAINED_IMAGE_DECODED_BYTES {
+            return Err(ImageResourceBudgetError::DecodedByteLimit);
+        }
         loop {
             match budget.reserve_decoded(bytes) {
                 Ok(permit) => return Ok(permit),
@@ -73,7 +82,18 @@ impl Index {
     }
 }
 
+/// Page-local admission to a shared raster pool. The queue also identifies
+/// the page for response-version reuse, including document-specific SVGs.
 pub(crate) struct RasterCache {
+    pub(crate) budget: SharedImageResourceBudget,
+    pool: Arc<RasterPool>,
+}
+
+/// A single LRU and producer limit for the process. Idle pixels survive
+/// navigation until pressure evicts them. No page, URL or encoded response
+/// is kept alive by the index.
+struct RasterPool {
+    // Charge cached pixels to the pool so permits never retain a page's queue.
     budget: SharedImageResourceBudget,
     index: Mutex<Index>,
     sources: Arc<ImageResidencyBudget>,
@@ -84,7 +104,7 @@ pub(crate) struct RasterCache {
 /// Holds a slot only for work that has started on a thread. Waiting for
 /// this guard can never depend on an event loop or a queued blocking job.
 struct Producer<'a> {
-    cache: &'a RasterCache,
+    cache: &'a RasterPool,
     key: PixelKey,
     result: Option<Pixels>,
 }
@@ -104,22 +124,52 @@ impl Drop for Producer<'_> {
     }
 }
 
-impl RasterCache {
-    pub(crate) fn new(budget: SharedImageResourceBudget) -> Arc<Self> {
+impl RasterPool {
+    fn new(budget: SharedImageResourceBudget, source_limit: usize) -> Arc<Self> {
         Arc::new(Self {
             budget,
             index: Mutex::default(),
-            sources: ImageResidencyBudget::new(SOURCE_MEMORY_LIMIT),
+            sources: ImageResidencyBudget::new(source_limit),
             available: Condvar::new(),
             progress: tokio::sync::Notify::new(),
         })
+    }
+
+    fn page(self: &Arc<Self>) -> Arc<RasterCache> {
+        Arc::new(RasterCache {
+            budget: self.budget.new_queue(),
+            pool: self.clone(),
+        })
+    }
+}
+
+impl RasterCache {
+    pub(crate) fn for_page() -> Arc<Self> {
+        static PROCESS: LazyLock<Arc<RasterPool>> =
+            LazyLock::new(|| RasterPool::new(Default::default(), SOURCE_MEMORY_LIMIT));
+        PROCESS.page()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn isolated(budget: SharedImageResourceBudget) -> Arc<Self> {
+        RasterPool::new(budget, SOURCE_MEMORY_LIMIT).page()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn another_page(&self) -> Arc<Self> {
+        self.pool.page()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resident_source_bytes(&self) -> usize {
+        self.pool.sources.resident_bytes()
     }
 
     pub(crate) fn reserve(
         &self,
         bytes: usize,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
-        self.index.lock().reserve(&self.budget, bytes)
+        self.pool.index.lock().reserve(&self.budget, bytes)
     }
 
     pub(crate) async fn reserve_for_document(
@@ -128,15 +178,18 @@ impl RasterCache {
         evict_idle: bool,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
         loop {
-            let progress = self.progress.notified();
+            let progress = self.pool.progress.notified();
             {
-                let mut index = self.index.lock();
+                let mut index = self.pool.index.lock();
                 let result = if evict_idle {
                     index.reserve(&self.budget, bytes)
                 } else {
                     self.budget.reserve_decoded(bytes)
                 };
-                if result.is_ok() || index.producers == 0 {
+                if result.is_ok()
+                    || index.producers == 0
+                    || bytes > MAX_RETAINED_IMAGE_DECODED_BYTES
+                {
                     return result;
                 }
             }
@@ -145,7 +198,7 @@ impl RasterCache {
     }
 
     pub(crate) fn progress(&self) -> impl Future<Output = ()> + '_ {
-        self.progress.notified()
+        self.pool.progress.notified()
     }
 }
 
@@ -189,6 +242,7 @@ impl RasterSource {
         metadata: RasterImageMetadata,
     ) -> Result<Arc<Self>, String> {
         let encoded = cache
+            .pool
             .sources
             .retain(encoded)
             .map_err(|error| error.to_string())?;
@@ -200,7 +254,7 @@ impl RasterSource {
         encoded: &ParkableImage,
         metadata: RasterImageMetadata,
     ) -> Option<Arc<Self>> {
-        let retained = cache.sources.try_retain(encoded)?;
+        let retained = cache.pool.sources.try_retain(encoded)?;
         Some(Self::from_retained(cache.clone(), retained, metadata))
     }
 
@@ -244,7 +298,6 @@ impl RasterSource {
             digest: moli_crypto::sha256_digest(&input.snapshot),
             metadata: self.metadata,
         };
-        *self.cache.index.lock().users.entry(content).or_default() += 1;
         *key = Some(content);
         // A parked response must only be read once on a cold miss.
         Ok((content, Some(input)))
@@ -262,13 +315,14 @@ impl RasterSource {
         budget: &SharedImageResourceBudget,
         metadata: RasterImageMetadata,
     ) -> bool {
-        self.cache.budget.shares_domain(budget) && self.metadata == metadata
+        self.cache.budget.same_queue(budget) && self.metadata == metadata
     }
 
     pub(crate) fn cached_result(&self) -> Option<bool> {
         let key = (*self.key.try_lock()?)?;
         match self
             .cache
+            .pool
             .index
             .lock()
             .entries
@@ -284,6 +338,7 @@ impl RasterSource {
     pub(crate) fn prime(&self, decoded: DecodedPixels) {
         let (key, _) = self.content().unwrap();
         self.cache
+            .pool
             .index
             .lock()
             .entries
@@ -303,13 +358,16 @@ impl RasterSource {
         let (content, mut input) = self.content()?;
         let plan = RasterDecodePlan::new(self.metadata, scale);
         let key = (content, plan.dimensions());
-        let cache = &self.cache;
+        let cache = &self.cache.pool;
         let mut index = cache.index.lock();
         let permit = loop {
             match index.entries.to_back(&key) {
                 Some(Pixels::Ready(p)) => return Ok(Some(consume(&p.image))),
                 Some(Pixels::Invalid) => return Ok(None),
                 Some(Pixels::Decoding) => {}
+                None if plan.peak_rgba_bytes() > MAX_RETAINED_IMAGE_DECODED_BYTES => {
+                    return Err(AcquisitionError::Unavailable);
+                }
                 None => {
                     if index.producers < IMAGE_DECODE_CONCURRENCY
                         && (index.entries.len() < MAX_ENTRIES || index.evict_one())
@@ -364,9 +422,11 @@ impl RasterSource {
             && let Some(fallback) = plan.full_decode_fallback()
         {
             drop(permit);
-            permit = self
-                .cache
-                .reserve(fallback.peak_rgba_bytes())
+            let pool = &self.cache.pool;
+            permit = pool
+                .index
+                .lock()
+                .reserve(&pool.budget, fallback.peak_rgba_bytes())
                 .map_err(|_| ImageUnavailable)?;
             result = fallback.decode(snapshot);
         }
@@ -392,7 +452,7 @@ impl PaintImageSource for RasterSource {
         // Border tiles have already tried the appropriate scale. A cached
         // thumbnail answers this question without another full-size decode.
         if let Some(key) = *self.key.lock() {
-            let index = self.cache.index.lock();
+            let index = self.cache.pool.index.lock();
             for size in levels(self.dimensions()) {
                 match index.entries.get(&(key, size)) {
                     Some(Pixels::Ready(_)) => return Ok(true),
@@ -411,29 +471,13 @@ impl PaintImageSource for RasterSource {
     }
 }
 
-impl Drop for RasterSource {
-    fn drop(&mut self) {
-        let Some(key) = *self.key.get_mut() else {
-            return;
-        };
-        let mut index = self.cache.index.lock();
-        let users = index.users.get_mut(&key).expect("live raster source");
-        *users -= 1;
-        if *users == 0 {
-            index.users.remove(&key);
-            for size in levels(self.dimensions()) {
-                index.entries.remove(&(key, size));
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
-    fn source(cache: &Arc<RasterCache>, red: u8) -> Arc<RasterSource> {
-        let image = RgbaImage::try_new(1, 1, vec![red, 0, 0, 255]).unwrap();
+
+    fn source(cache: &Arc<RasterCache>, color: u32) -> Arc<RasterSource> {
+        let [red, green, blue, _] = color.to_le_bytes();
+        let image = RgbaImage::try_new(1, 1, vec![red, green, blue, 255]).unwrap();
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
         let metadata = moli_image::probe_raster_image(&bytes).unwrap();
         RasterSource::new(
@@ -446,18 +490,17 @@ mod tests {
 
     #[test]
     fn retained_storage_is_charged_once_and_pressure_never_drops_a_live_input() {
-        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let cache = RasterCache::isolated(Default::default());
         let a = source(&cache, 7);
-        let b = RasterSource::new(cache.clone(), a.encoded.clone(), a.metadata).unwrap();
+        let b = RasterSource::new(cache.another_page(), a.encoded.clone(), a.metadata).unwrap();
         let charge = a.encoded.retained_memory_bytes();
-        assert_eq!(cache.sources.resident_bytes(), charge);
+        assert_eq!(cache.resident_source_bytes(), charge);
         drop(a);
-        assert_eq!(cache.sources.resident_bytes(), charge);
+        assert_eq!(cache.resident_source_bytes(), charge);
         drop(b);
-        assert_eq!(cache.sources.resident_bytes(), 0);
+        assert_eq!(cache.resident_source_bytes(), 0);
 
-        let mut cache = cache;
-        Arc::get_mut(&mut cache).unwrap().sources = ImageResidencyBudget::new(0);
+        let cache = RasterPool::new(Default::default(), 0).page();
         let image = RgbaImage::try_new(1, 1, vec![255; 4]).unwrap();
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
         let metadata = moli_image::probe_raster_image(&bytes).unwrap();
@@ -480,12 +523,12 @@ mod tests {
 
     #[test]
     fn pressure_evicts_the_oldest_unpinned_entry_after_a_cache_hit() {
-        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let cache = RasterCache::isolated(Default::default());
         let _pressure = cache
             .budget
             .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 12)
             .unwrap();
-        let [a, b, c, d] = [1, 2, 3, 4].map(|red| source(&cache, red));
+        let [a, b, c, d] = [1, 2, 3, 4].map(|red| source(&cache.another_page(), red));
         let pinned = a.pixels().unwrap().unwrap();
         drop(b.pixels().unwrap());
         drop(c.pixels().unwrap());
@@ -500,13 +543,13 @@ mod tests {
 
     #[test]
     fn blocking_reads_wait_only_for_independent_producers_under_pressure() {
-        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let cache = RasterCache::isolated(Default::default());
         let _pressure = cache
             .budget
             .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
             .unwrap();
         let a = source(&cache, 7);
-        let b = source(&cache, 8);
+        let b = source(&cache.another_page(), 8);
         let (started, waiting) = std::sync::mpsc::channel();
         let (resume, gate) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
@@ -534,7 +577,7 @@ mod tests {
 
     #[test]
     fn pinned_pixels_survive_pressure_and_cold_reads_need_no_page() {
-        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let cache = RasterCache::isolated(Default::default());
         let _pressure = cache
             .budget
             .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
@@ -554,6 +597,9 @@ mod tests {
             (5, 20, MAX_RETAINED_IMAGE_DECODED_BYTES)
         );
         drop((a, b));
+        assert_eq!(cache.resident_source_bytes(), 0);
+        assert_eq!(cache.budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+        drop(cache.another_page().reserve(4).unwrap());
         assert_eq!(
             cache.budget.counters().2,
             MAX_RETAINED_IMAGE_DECODED_BYTES - 4
@@ -561,14 +607,14 @@ mod tests {
     }
 
     #[test]
-    fn size_variants_charge_intermediate_and_retire_with_the_last_source() {
-        let cache = RasterCache::new(SharedImageResourceBudget::default());
+    fn size_variants_charge_intermediates_and_remain_evictable_after_teardown() {
+        let cache = RasterCache::isolated(Default::default());
         let image = RgbaImage::try_new(5, 3, [67, 45, 80, 255].repeat(15)).unwrap();
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
         let metadata = moli_image::probe_raster_image(&bytes).unwrap();
         let encoded = moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes);
         let source = RasterSource::new(cache.clone(), encoded.clone(), metadata).unwrap();
-        let alias = RasterSource::new(cache.clone(), encoded, metadata).unwrap();
+        let alias = RasterSource::new(cache.another_page(), encoded, metadata).unwrap();
         // 60 bytes for the original plus 24 for the 3x2 output.
         let pressure = cache
             .budget
@@ -596,11 +642,21 @@ mod tests {
         assert_eq!(cache.budget.counters().2, 24 + 60 + 4);
         drop(source);
         assert_eq!(cache.budget.raster_stats().0, 3);
-        assert_eq!(cache.index.lock().entries.len(), 3);
+        assert_eq!(cache.pool.index.lock().entries.len(), 3);
         drop(alias);
-        assert!(cache.index.lock().entries.is_empty());
+        assert_eq!(cache.resident_source_bytes(), 0);
+        assert_eq!(cache.pool.index.lock().entries.len(), 3);
+        let next_page = cache.another_page();
+        drop(
+            next_page
+                .reserve(MAX_RETAINED_IMAGE_DECODED_BYTES - 24)
+                .unwrap(),
+        );
         assert_eq!(cache.budget.counters().2, 24);
+        assert_eq!(cache.pool.index.lock().entries.len(), 1);
         drop(half);
+        drop(next_page.reserve(MAX_RETAINED_IMAGE_DECODED_BYTES).unwrap());
+        assert!(cache.pool.index.lock().entries.is_empty());
         assert_eq!(cache.budget.counters().2, 0);
     }
 
@@ -612,7 +668,7 @@ mod tests {
             PaintTileSource, PaintTiles, PaintTransform2D, PaintViewport,
         };
 
-        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let cache = RasterCache::isolated(Default::default());
         let image = RgbaImage::try_new(128, 128, [221, 21, 19, 255].repeat(128 * 128)).unwrap();
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
         let metadata = moli_image::probe_raster_image(&bytes).unwrap();
@@ -654,7 +710,7 @@ mod tests {
             PaintColor, PaintFragment, PaintImage, PaintImageResource, PaintImageSampling,
             PaintRect, PaintSnapshot, PaintTransform2D, PaintViewport,
         };
-        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let cache = RasterCache::isolated(Default::default());
         let _pressure = cache
             .budget
             .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 4)
@@ -686,9 +742,47 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_independent_sources_share_one_producer() {
-        let cache = RasterCache::new(SharedImageResourceBudget::default());
-        let sources = (0..8).map(|_| source(&cache, 1)).collect::<Vec<_>>();
+    fn the_entry_limit_and_hit_order_span_page_lifetimes() {
+        let cache = RasterCache::isolated(Default::default());
+        let load = |id| source(&cache.another_page(), id).pixels().unwrap().unwrap();
+        let hot = Arc::downgrade(&load(0));
+        let cold = Arc::downgrade(&load(1));
+        for id in 2..MAX_ENTRIES as u32 {
+            drop(load(id));
+        }
+        assert!(Arc::ptr_eq(&load(0), &hot.upgrade().unwrap()));
+        assert!(cold.upgrade().is_some());
+        drop(load(MAX_ENTRIES as u32));
+        assert!(cold.upgrade().is_none());
+        assert!(hot.upgrade().is_some());
+        assert_eq!(cache.resident_source_bytes(), 0);
+        assert_eq!(cache.budget.counters().2, MAX_ENTRIES * 4);
+        assert_eq!(cache.pool.index.lock().entries.len(), MAX_ENTRIES);
+    }
+
+    #[test]
+    fn unsatisfiable_reservation_does_not_evict_another_pages_pixels() {
+        let cache = RasterCache::isolated(Default::default());
+        let image = source(&cache, 7);
+        let pixels = Arc::downgrade(&image.pixels().unwrap().unwrap());
+        drop(image);
+        let next_page = cache.another_page();
+        assert!(
+            next_page
+                .reserve(MAX_RETAINED_IMAGE_DECODED_BYTES + 1)
+                .is_err()
+        );
+        let same = source(&next_page, 7).pixels().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&pixels.upgrade().unwrap(), &same));
+        assert_eq!(cache.budget.raster_stats(), (1, 4, 4));
+    }
+
+    #[test]
+    fn concurrent_pages_share_one_producer() {
+        let cache = RasterCache::isolated(Default::default());
+        let sources = (0..8)
+            .map(|_| source(&cache.another_page(), 1))
+            .collect::<Vec<_>>();
         let gate = std::sync::Barrier::new(sources.len());
         std::thread::scope(|scope| {
             let threads = sources
