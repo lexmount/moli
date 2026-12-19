@@ -1861,16 +1861,6 @@ impl PageScriptHost {
         None
     }
 
-    pub(crate) fn clear_text_control_change_pending(&mut self, handle: DomHandle) {
-        if self
-            .pending_text_control_change_commit
-            .as_ref()
-            .is_some_and(|commit| commit.handle == handle)
-        {
-            self.pending_text_control_change_commit = None;
-        }
-    }
-
     pub(crate) fn pending_media_load_sequence(
         &self,
         handle: DomHandle,
