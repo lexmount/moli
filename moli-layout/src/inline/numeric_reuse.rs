@@ -270,6 +270,13 @@ impl InlineNumericReuse {
             .store(owner, inputs, style, output);
     }
 
+    /// Return the real constraints of the last accepted layout. Normalized
+    /// comparison keys cannot be used to lay out replacement content.
+    pub(crate) fn final_input(&self, owner: LayoutBoxId) -> Option<LayoutInput> {
+        let slot = (self.owner_slots.get(owner)?.get() - 1) as usize;
+        Some(self.entries[slot].inputs.layout)
+    }
+
     pub(crate) fn lookup(
         &mut self,
         owner: LayoutBoxId,
@@ -277,12 +284,14 @@ impl InlineNumericReuse {
         style: &NumericStyle,
     ) -> Option<LayoutOutput> {
         let slot = (self.owner_slots.get(owner)?.get() - 1) as usize;
-        let entry = &self.entries[slot];
-        if entry.inputs != inputs.comparison_key(style.comparison_lengths())
+        let entry = &mut self.entries[slot];
+        let lengths = style.comparison_lengths();
+        if entry.inputs.comparison_key(lengths) != inputs.comparison_key(lengths)
             || !style.same_snapshot(&entry.style)
         {
             return None;
         }
+        entry.inputs = inputs;
         if entry.restored {
             self.retained_hits = self.retained_hits.saturating_add(1);
         }
@@ -312,7 +321,6 @@ impl InlineNumericReuse {
         // the persistent construction graph's index.
         self.owner_slots
             .insert(owner, cache_slot(self.entries.len()));
-        let inputs = inputs.comparison_key(style.comparison_lengths());
         self.entries.push(InlineNumericEntry {
             owner,
             inputs,

@@ -1170,6 +1170,39 @@ async fn realtime_hover_controls_retain_paint_across_transition_samples() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_inline_edit_replays_constraints_until_the_paragraph_grows() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+            body {margin:0;font:16px/20px monospace}
+            main {width:190px}
+            </style><main><div id=p>one</div><div id=next>two</div></main>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (text, top, roots) in [
+                ("three", 20, 1),
+                ("four", 20, 1),
+                ("a long line of words that wraps", 40, 0),
+                ("one", 20, 0),
+                ("two", 20, 1),
+            ] {
+                let edit = format!("p.firstChild.data='{text}'; next.getBoundingClientRect().top");
+                assert_eq!(vm.eval(&edit).unwrap(), top.to_string());
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(
+                    metrics.subtree_layout_root_count, roots,
+                    "{edit} {metrics:?}"
+                );
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, &edit);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_background_samples_skip_an_unaffected_svg_and_respect_explicit_inheritance() {
     tokio::task::LocalSet::new().run_until(async {
         let loader = crate::network::ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
