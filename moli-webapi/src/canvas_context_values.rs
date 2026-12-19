@@ -51,6 +51,7 @@ pub const CANVAS_CONTEXT_LINE_CAP_SLOT: &str = "__moliCanvasContextLineCap";
 pub const CANVAS_CONTEXT_LINE_JOIN_SLOT: &str = "__moliCanvasContextLineJoin";
 pub const CANVAS_CONTEXT_MITER_LIMIT_SLOT: &str = "__moliCanvasContextMiterLimit";
 pub const CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT: &str = "__moliCanvasContextLineDashOffset";
+pub const CANVAS_CONTEXT_LANG_SLOT: &str = "__moliCanvasContextLang";
 
 pub const DEFAULT_GLOBAL_ALPHA: f64 = 1.0;
 pub const DEFAULT_GLOBAL_COMPOSITE_OPERATION: &str = "source-over";
@@ -101,6 +102,8 @@ struct CanvasLikeContextObjectDeclaration {
         constructor_default = DEFAULT_LINE_DASH_OFFSET
     )]
     line_dash_offset: f64,
+    #[webapi(slot = CANVAS_CONTEXT_LANG_SLOT, constructor_default = "inherit")]
+    lang: &'static str,
 }
 
 #[derive(WebApiObject)]

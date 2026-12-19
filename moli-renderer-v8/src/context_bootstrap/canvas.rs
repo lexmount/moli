@@ -202,3 +202,28 @@ pub(super) fn install_canvas_template_bindings<'s>(
 
 mod image_source;
 pub(in crate::context_bootstrap) use image_source::image_source_pixels;
+
+pub(super) fn lang_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    use moli_webapi::canvas_context_values::CANVAS_CONTEXT_LANG_SLOT;
+    if let Some(value) =
+        crate::util::get_private_value(scope, args.this(), CANVAS_CONTEXT_LANG_SLOT)
+    {
+        rv.set(value);
+    }
+}
+
+pub(super) fn lang_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    use moli_webapi::canvas_context_values::CANVAS_CONTEXT_LANG_SLOT;
+    // Keep the DOMString in V8. A conversion through Rust str would replace unpaired surrogates.
+    if let Some(value) = args.get(0).to_string(scope) {
+        crate::util::set_private_value(scope, args.this(), CANVAS_CONTEXT_LANG_SLOT, value.into());
+    }
+}
