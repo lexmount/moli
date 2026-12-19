@@ -11,6 +11,22 @@ pub struct PngEncodeOptions {
     pub optimize_for_speed: bool,
 }
 
+/// Straight-alpha samples in PNG scanline order. Sixteen-bit samples use
+/// network byte order, as required by the PNG encoder.
+#[derive(Clone, Copy, Debug)]
+pub enum PngRgba<'a> {
+    Unorm8(&'a [u8]),
+    Unorm16Be(&'a [u8]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PngColorSpace {
+    Srgb,
+    SrgbLinear,
+    DisplayP3,
+    DisplayP3Linear,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EncodedPng {
     pub width: u32,
@@ -72,7 +88,29 @@ pub fn encode_png_rgba8_with_options(
     rgba: &[u8],
     options: PngEncodeOptions,
 ) -> Result<EncodedPng, PngEncodeError> {
-    let expected = checked_rgba_len(width, height)?;
+    encode_png_rgba(width, height, PngRgba::Unorm8(rgba), None, options)
+}
+
+/// Encode an RGBA surface without changing its color coordinates. Passing no
+/// color space preserves the untagged output of the RGBA8 entry points.
+pub fn encode_png_rgba(
+    width: u32,
+    height: u32,
+    samples: PngRgba<'_>,
+    color_space: Option<PngColorSpace>,
+    options: PngEncodeOptions,
+) -> Result<EncodedPng, PngEncodeError> {
+    let count = checked_rgba_len(width, height)?;
+    let (rgba, depth, expected) = match samples {
+        PngRgba::Unorm8(bytes) => (bytes, png::BitDepth::Eight, count),
+        PngRgba::Unorm16Be(bytes) => (
+            bytes,
+            png::BitDepth::Sixteen,
+            count
+                .checked_mul(2)
+                .ok_or(RgbaImageError::BufferLengthOverflow { width, height })?,
+        ),
+    };
     if rgba.len() != expected {
         return Err(PngEncodeError::InvalidInput(
             RgbaImageError::InvalidBufferLength {
@@ -85,12 +123,28 @@ pub fn encode_png_rgba8_with_options(
     let result = (|| {
         let mut encoder = png::Encoder::new(&mut bytes, width, height);
         encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_depth(depth);
+        // PNG 3 cICP uses H.273 primaries and transfer characteristics,
+        // followed by identity matrix coefficients and full-range RGB.
+        let cicp = match color_space {
+            None => None,
+            Some(PngColorSpace::Srgb) => {
+                encoder.set_source_srgb(png::SrgbRenderingIntent::RelativeColorimetric);
+                None
+            }
+            Some(PngColorSpace::SrgbLinear) => Some([1, 8, 0, 1]),
+            Some(PngColorSpace::DisplayP3) => Some([12, 13, 0, 1]),
+            Some(PngColorSpace::DisplayP3Linear) => Some([12, 8, 0, 1]),
+        };
         if options.optimize_for_speed {
             encoder.set_compression(png::Compression::Fast);
             encoder.set_filter(png::Filter::NoFilter);
         }
         let mut writer = encoder.write_header()?;
+        // png 0.18 reads cICP but does not emit it from the header.
+        if let Some(code_points) = cicp {
+            writer.write_chunk(png::chunk::cICP, &code_points)?;
+        }
         writer.write_image_data(rgba)?;
         writer.finish()?;
         Ok::<_, png::EncodingError>(())
