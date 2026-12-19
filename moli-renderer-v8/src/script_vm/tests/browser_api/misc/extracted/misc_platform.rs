@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn atob_requires_padding_to_complete_the_last_group() {
+    let mut vm = new_storage_html_test_vm("https://atob-final-quantum.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const value of ['ab=', 'a b\n=\t', 'YWJjYQ=', 'ab===', 'a=bc', 'YQ=\v=']) {
+              try { atob(value); return 'accepted ' + JSON.stringify(value); }
+              catch (e) { if (e.name !== 'InvalidCharacterError') return e.name; }
+            }
+            for (const value of ['ab', 'ab==', 'a\fb= =']) {
+              if (atob(value) !== 'i') return 'unused bits';
+            }
+            return atob('YWI') === 'ab' && atob('YWI=') === 'ab' ? 'ok' : 'tail';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn maplike_and_setlike_iterators_use_v8_intrinsics_after_public_tampering() {
     let mut vm = new_storage_test_vm("https://maplike-iterator-intrinsics.test/");
 
