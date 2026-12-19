@@ -2834,6 +2834,62 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(7, 7
 }
 
 #[test]
+fn canvas_filter_convolution_flips_the_kernel_and_respects_edge_modes() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(r###"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(3,1)]) {
+  canvas.width = 3; canvas.height = 1;
+  const ctx = canvas.getContext('2d');
+  for (const [mode, edge] of [['duplicate', '255,0,0,255'],['wrap','0,0,255,255'],['none','0,0,0,0']]) {
+    ctx.clearRect(0,0,3,1);
+    const kernel = [[0,0,1]];
+    ctx.beginLayer({filter:{name:'convolveMatrix', kernelMatrix:kernel, edgeMode:mode}});
+    kernel[0].fill(0);
+    for (const [x,color] of ['red','#00ff00','blue'].entries()) {
+      ctx.fillStyle = color;
+      ctx.fillRect(x,0,1,1);
+    }
+    ctx.endLayer();
+    const row = ctx.getImageData(0,0,3,1).data;
+    if (String(row) !== edge + ',255,0,0,255,0,255,0,255') throw Error(mode + ': ' + row);
+  }
+  ctx.reset();
+  ctx.filter = new CanvasFilter({name:'convolveMatrix', kernelMatrix:[[1],[1]], targetY:0,
+                                 divisor:2, bias:0.25, preserveAlpha:true, edgeMode:'none'});
+  ctx.fillStyle = 'rgba(255,0,0,0.5)';
+  ctx.fillRect(0,0,1,1);
+  const a = ctx.getImageData(0,0,1,1).data;
+  for (const [i,expected] of [191,64,64,128].entries())
+    if (Math.abs(a[i]-expected)>2) throw Error('preserve alpha ' + a);
+}
+"###).unwrap();
+}
+
+#[test]
+fn canvas_filter_convolution_rejects_ragged_input_and_can_filter_alpha() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r###"
+const ctx = new OffscreenCanvas(1,1).getContext('2d');
+for (const kernelMatrix of [undefined, [], [[],[]], [[1],[1,2]], [[NaN]], [1,2]]) {
+  for (const make of [obj => new CanvasFilter(obj), obj => ctx.beginLayer({filter:obj})]) {
+    try { make({name:'convolveMatrix',kernelMatrix}); throw Error('bad kernel accepted'); }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+}
+try { ctx.endLayer(); throw Error('bad matrix opened layer'); }
+catch(e) { if (e.name !== 'InvalidStateError') throw e; }
+ctx.filter = new CanvasFilter({name:'convolveMatrix',kernelMatrix:[[1]],divisor:2});
+ctx.fillStyle = 'blue';
+ctx.fillRect(0,0,1,1);
+const pixel = ctx.getImageData(0,0,1,1).data;
+if (pixel[2] !== 255 || Math.abs(pixel[3]-128)>1) throw Error('filtered alpha ' + pixel);
+"###,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_filter_drop_shadow_uses_group_alpha_and_destination_colors() {
     let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
     vm.eval(
