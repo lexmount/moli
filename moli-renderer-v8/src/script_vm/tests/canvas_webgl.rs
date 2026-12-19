@@ -1064,6 +1064,44 @@ fn html_canvas_2d_text_methods_are_available_for_fingerprinting_scripts() {
 }
 
 #[test]
+fn text_width_limit_condenses_glyphs_before_the_context_transform() {
+    let mut vm = new_storage_html_test_vm("https://canvas-condense-text.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const c of [document.createElement('canvas'), new OffscreenCanvas(240,60)]) {
+              c.width = 240; c.height = 60;
+              const ctx = c.getContext('2d');
+              ctx.font = '16px monospace';
+              const text = 'MM MM', advance = ctx.measureText(text).width;
+              for (const method of ['fillText','strokeText']) {
+                function last(width) {
+                  ctx.resetTransform();
+                  ctx.clearRect(0,0,240,60);
+                  ctx.translate(4,2);
+                  ctx.scale(2,1);
+                  ctx[method](text, 10, 25, width);
+                  const data = ctx.getImageData(0,0,240,60).data;
+                  let end = -1;
+                  for (let i=3;i<data.length;i+=4) if (data[i]) end = Math.max(end, (i >> 2) % 240);
+                  return end;
+                }
+                const normal = last(advance * 2), narrow = last(advance / 2);
+                if (normal !== last(advance) || narrow < 24 || narrow >= normal) return method;
+                if (Math.abs(narrow - 24 - (normal - 24) / 2) > 3) return 'anchor';
+                if (last(0) !== -1 || ctx.measureText(text).width !== advance) return 'width';
+              }
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_text_metrics_width_is_a_branded_readonly_snapshot() {
     let mut vm = new_storage_test_vm("https://text-metrics.test/");
     let result = vm
