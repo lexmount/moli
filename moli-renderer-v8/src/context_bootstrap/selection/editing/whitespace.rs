@@ -51,18 +51,27 @@ pub(super) fn range_including_trimmed_spaces(
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> [Boundary; 2] {
     let dom = runtime.dom_host();
-    // A single deletion unit outside text (e.g. a break) has its own
-    // element boundaries. A join with preformatted text likewise keeps
-    // the boundary before its preserved leading spaces.
-    if from_caret
-        && (!is_text(runtime, start.container)
-            || !is_text(runtime, end.container)
-            || (start.container != end.container
-                && dom.parent_node(end.container).is_some_and(|parent| {
-                    !collapses_white_space(white_space(runtime, parent), SPACE)
-                })))
-    {
-        return [start, end];
+    if from_caret {
+        // A single break has its own element boundaries. Across paragraphs
+        // a padding break can instead face text that loses invisible spaces.
+        let text_or_padding = |node| {
+            is_text(runtime, node)
+                || (start.container != end.container
+                    && super::lone_editor_break_with(dom, node, super::is_inline_formatting)
+                        .is_some())
+        };
+        if !text_or_padding(start.container) || !text_or_padding(end.container) {
+            return [start, end];
+        }
+        // Keep the boundary before the preserved spaces of preformatted text.
+        if start.container != end.container
+            && is_text(runtime, end.container)
+            && dom
+                .parent_node(end.container)
+                .is_some_and(|parent| !collapses_white_space(white_space(runtime, parent), SPACE))
+        {
+            return [start, end];
+        }
     }
     for point in [start, end] {
         for edit in edits_at(runtime, host, point, Preparation::Trim, is_editable) {

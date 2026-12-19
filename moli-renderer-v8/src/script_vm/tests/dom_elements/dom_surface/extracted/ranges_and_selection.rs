@@ -3800,6 +3800,80 @@ fn beforeinput_includes_the_trailing_break_removed_between_paragraphs() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn beforeinput_reports_padding_and_spaces_when_joining_an_empty_paragraph() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-blank-line.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(r#"
+        const host = document.querySelector("div");
+        host.focus();
+        const sel = getSelection();
+        let reported;
+        function prepare(html, forward) {
+          host.innerHTML = html;
+          const left = host.firstChild;
+          const right = host.lastChild;
+          sel.collapse(forward ? left : right, 0);
+          reported = "";
+          host.onbeforeinput = event => {
+            const [r] = event.getTargetRanges();
+            const name = node => node === left ? "left" : node === right ? "right" :
+              node === left.firstChild ? "prefix" : node === right.firstChild ? "suffix" : "?";
+            reported = [name(r.startContainer), r.startOffset, name(r.endContainer), r.endOffset].join("/");
+            event.preventDefault();
+          };
+        }
+    "#).unwrap();
+    for (key, html, expected) in [
+        ("Backspace", "<p>abc</p><p><br></p>", "prefix/3/right/1"),
+        ("Backspace", "<p>abc  </p><p><br></p>", "prefix/3/right/1"),
+        (
+            "Backspace",
+            "<p>abc</p><p><span><br></span></p>",
+            "prefix/3/right/1",
+        ),
+        (
+            "Backspace",
+            "<p>abc</p><p><span></span><br></p>",
+            "prefix/3/right/2",
+        ),
+        ("Backspace", "<p>abc</p><p><br><br></p>", "prefix/3/right/0"),
+        (
+            "Backspace",
+            "<p>abc<span contenteditable=\"false\">def</span></p><p><br></p>",
+            "left/2/right/1",
+        ),
+        ("Delete", "<p><br></p><p>  def</p>", "left/0/suffix/2"),
+        (
+            "Delete",
+            "<p><br></p><p style=\"white-space: pre\">  def</p>",
+            "left/0/suffix/0",
+        ),
+    ] {
+        vm.eval(&format!("prepare('{html}', {})", key == "Delete"))
+            .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("reported").unwrap(), expected, "{key} at {html}");
+        assert_eq!(vm.eval("host.innerHTML").unwrap(), html);
+        let paragraph = if key == "Delete" {
+            "firstChild"
+        } else {
+            "lastChild"
+        };
+        assert_eq!(
+            vm.eval(&format!(
+                "sel.isCollapsed && sel.focusOffset === 0 && sel.focusNode === host.{paragraph}"
+            ))
+            .unwrap(),
+            "true"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn beforeinput_reports_the_placeholder_removed_by_a_paragraph_join() {
     let mut vm = new_parsed_test_vm(
         "https://join-empty-paragraph.test/",
