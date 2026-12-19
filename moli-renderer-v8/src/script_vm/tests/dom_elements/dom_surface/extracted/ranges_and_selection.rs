@@ -1609,6 +1609,80 @@ fn exec_command_insert_paragraph_keeps_inline_runs_in_their_blockquote() {
     assert_eq!(result, "ok");
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_enter_keeps_a_button_legend_or_caption_intact() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-in-unsplittable-container.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        host.focus();
+        const sel = getSelection();
+        let container, input;
+        host.oninput = event => input = event.inputType;
+        function prepare(html, tag, offset) {
+          host.innerHTML = "<div>" + html + "</div>";
+          container = host.querySelector(tag);
+          input = "";
+          const text = document.createTreeWalker(container, NodeFilter.SHOW_TEXT).nextNode();
+          sel.collapse(offset ? text : container, offset);
+        }
+    "#,
+    )
+    .unwrap();
+    for (tag, html, offset, expected) in [
+        (
+            "button",
+            "<button>abc</button>",
+            0,
+            "<button><br>abc</button>",
+        ),
+        (
+            "legend",
+            "<fieldset><legend>abc</legend></fieldset>",
+            0,
+            "<fieldset><legend><br>abc</legend></fieldset>",
+        ),
+        (
+            "caption",
+            "<table><caption>abc</caption></table>",
+            0,
+            "<table><caption><br>abc</caption></table>",
+        ),
+        (
+            "legend",
+            "<fieldset><legend><b>abc</b></legend></fieldset>",
+            1,
+            "<fieldset><legend><b>a<br>bc</b></legend></fieldset>",
+        ),
+        (
+            "caption",
+            "<table><caption><p>abc</p></caption></table>",
+            1,
+            "<table><caption><p>a</p><p>bc</p></caption></table>",
+        ),
+    ] {
+        vm.eval(&format!("prepare('{html}', '{tag}', {offset})"))
+            .unwrap();
+        vm.dispatch_key_event("keydown", "Enter", "Enter", "\r", 0, false, true)
+            .unwrap();
+        assert_eq!(
+            vm.eval("host.innerHTML").unwrap(),
+            format!("<div>{expected}</div>"),
+            "{html}"
+        );
+        assert_eq!(
+            vm.eval("sel.isCollapsed && container.contains(sel.focusNode) && input")
+                .unwrap(),
+            "insertParagraph",
+            "{html}"
+        );
+    }
+}
+
 #[test]
 fn exec_command_insert_paragraph_in_phrasing_hosts_respects_local_white_space() {
     let mut vm = new_parsed_test_vm(

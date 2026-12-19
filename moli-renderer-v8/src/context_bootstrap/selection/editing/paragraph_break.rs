@@ -263,6 +263,14 @@ fn paragraph_container(
                 }
             });
         }
+        // A button cannot contain another paragraph, and splitting a
+        // legend or caption would give its parent a second title. Keep an
+        // existing inner paragraph as the split target.
+        if html && matches!(tag, "button" | "legend" | "caption") {
+            return Some(candidate.unwrap_or(ParagraphContainer::LineBreak {
+                force_element: false,
+            }));
+        }
         if html && matches!(tag, "li" | "dt" | "dd") {
             return Some(ParagraphContainer::Block(handle));
         }
