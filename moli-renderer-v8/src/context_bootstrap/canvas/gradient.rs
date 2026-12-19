@@ -3,6 +3,7 @@
 use super::{path::coordinates::NativeAffine, state::canvas_gradient_state};
 use crate::{web_api_interfaces, webidl};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use style::color::{AbsoluteColor, ColorSpace};
 
 mod geometry;
 use geometry::Geometry;
@@ -17,6 +18,7 @@ pub(super) struct GradientSnapshot {
     geometry: Geometry,
     inverse: Option<NativeAffine>,
     stops: Vec<(f64, [f32; 4])>,
+    oklab_destination: Option<ColorSpace>,
     alpha: f32,
 }
 
@@ -27,15 +29,27 @@ impl CanvasGradientData {
         transform: moli_layout::LayoutTransform2D,
         alpha: f32,
     ) -> GradientSnapshot {
+        // Match Chromium's Canvas gradients for modern CSS colors. One such
+        // stop selects Oklab for the entire gradient, even on legacy segments.
+        // Decide before conversion, which loses the distinction between e.g.
+        // rgb() and color(srgb ...), and after any addColorStop() mutations.
+        let destination = color_space.stylo();
+        let use_oklab = self.stops.len() > 1
+            && self
+                .stops
+                .iter()
+                .any(|(_, color)| !color.absolute.is_legacy_syntax());
+        let interpolation = if use_oklab {
+            ColorSpace::Oklab
+        } else {
+            destination
+        };
         let mut stops: Vec<_> = self
             .stops
             .iter()
             .map(|(offset, color)| {
-                let c = color.absolute.to_color_space(color_space.stylo());
-                (
-                    *offset,
-                    [c.components.0, c.components.1, c.components.2, c.alpha],
-                )
+                let color = color.absolute.to_color_space(interpolation);
+                (*offset, *color.raw_components())
             })
             .collect();
         // Stable ordering also treats -0 and +0 as the same offset.
@@ -44,6 +58,7 @@ impl CanvasGradientData {
             geometry: self.geometry,
             inverse: NativeAffine::inverse(kurbo::Affine::new(transform.coefficients)),
             stops,
+            oklab_destination: use_oklab.then_some(destination),
             alpha,
         }
     }
@@ -59,6 +74,12 @@ impl moli_canvas::PixelSource for GradientSnapshot {
             return [0.0; 4];
         };
         let mut color = self.color(t);
+        if let Some(destination) = self.oklab_destination {
+            let [l, a, b, alpha] = color;
+            color = *AbsoluteColor::new(ColorSpace::Oklab, l, a, b, alpha)
+                .to_color_space(destination)
+                .raw_components();
+        }
         color[3] *= self.alpha;
         color
     }
@@ -79,8 +100,7 @@ impl GradientSnapshot {
         let (left, a) = self.stops[index - 1];
         let (right, b) = self.stops[index];
         let progress = ((t - left) / (right - left)) as f32;
-        // HTML specifies independent color and alpha interpolation, without
-        // premultiplication, in the receiving context's color space.
+        // Canvas interpolates alpha independently of the color components.
         std::array::from_fn(|i| a[i] + (b[i] - a[i]) * progress)
     }
 }
