@@ -1837,18 +1837,31 @@ fn trailing_list_break_start(
     boundary_of_node(dom, first, false).filter(|edge| edge.offset != 0)
 }
 
-pub(super) fn list_join_start(
+pub(super) fn join_start(
     runtime: &PageScriptHost,
+    host: DomHandle,
     [start, end]: [Boundary; 2],
     forward: bool,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Option<Boundary> {
     let dom = runtime.dom_host();
-    if start.container == end.container
-        || end.offset != 0
-        || !dom.is_html_element_named(end.container, "li")
-    {
+    if start.container == end.container || end.offset != 0 {
         return None;
+    }
+    if !dom.is_html_element_named(end.container, "li") {
+        if dom.next_sibling(start.container) != Some(end.container)
+            || start.offset as usize != dom.child_handles(start.container).count()
+        {
+            return None;
+        }
+        let (left, right, _) =
+            enclosing_sibling_blocks(runtime, host, start.container, end.container)?;
+        let padded = lone_editor_break_with(dom, right, is_inline_formatting).is_some();
+        let br = break_removed_on_join(runtime, left, padded)?;
+        if !is_editable(runtime, br) || inert_ancestor(dom, br).is_some() {
+            return None;
+        }
+        return boundary_of_node(dom, br, false);
     }
     if let Some(edge) = trailing_list_break_start(runtime, start.container, is_editable)
         && start.offset as usize == dom.child_handles(start.container).count()
@@ -2389,6 +2402,17 @@ pub(super) fn prune_empty_boundary(
     }
 }
 
+// A join consumes the separator after visible content even when the
+// incoming paragraph is empty. Keep the break holding a blank line open.
+fn break_removed_on_join(
+    runtime: &PageScriptHost,
+    left: DomHandle,
+    right_has_padding: bool,
+) -> Option<DomHandle> {
+    let br = trailing_break(runtime.dom_host(), left, None)?;
+    (!right_has_padding || !super::line_break::starts_line(runtime, left, br)).then_some(br)
+}
+
 fn join_sibling_blocks(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -2411,14 +2435,11 @@ fn join_sibling_blocks(
     if let Some(line_break) = right_padding {
         remove_joining_break(scope, runtime_ptr, right, line_break, is_editable);
     }
-    // A join consumes the separator after visible content even when the
-    // incoming paragraph is empty. Keep the break holding a blank line open.
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
     if dom.parent_node(left) == Some(parent)
         && dom.next_sibling(left) == Some(right)
-        && let Some(line_break) = trailing_break(dom, left, None)
-        && (right_padding.is_none() || !super::line_break::starts_line(runtime, left, line_break))
+        && let Some(line_break) = break_removed_on_join(runtime, left, right_padding.is_some())
     {
         remove_joining_break(scope, runtime_ptr, left, line_break, is_editable);
     }
