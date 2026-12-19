@@ -35,7 +35,9 @@ fn base64_decode(s: &str) -> std::result::Result<Vec<u8>, ()> {
         .bytes()
         .filter(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
         .collect::<Vec<_>>();
-    if compact.len() % 4 == 1 {
+    // Forgiving Base64 allows omitted padding, but any padding present
+    // must complete a four-character group after removing ASCII whitespace.
+    if compact.ends_with(b"=") && !compact.len().is_multiple_of(4) {
         return Err(());
     }
     FORGIVING_BASE64.decode(compact).map_err(|_| ())
@@ -104,5 +106,26 @@ mod tests {
         assert_eq!(base64_decode("YQ==").unwrap(), b"a");
         assert_eq!(base64_decode(" Y\tQ\n==\r").unwrap(), b"a");
         assert!(base64_decode("Y").is_err());
+    }
+
+    #[test]
+    fn base64_decode_requires_complete_padding_when_present() {
+        for input in [
+            "ab=",
+            "a b \n=\t",
+            "YWJjYQ=",
+            "ab===",
+            "ab=c",
+            "YQ=\u{000b}=",
+        ] {
+            assert!(base64_decode(input).is_err(), "{input:?}");
+        }
+        // Nonzero unused bits are still allowed with or without padding.
+        for input in ["ab", "ab==", "a\x0cb= ="] {
+            assert_eq!(base64_decode(input).unwrap(), b"i", "{input:?}");
+        }
+        for input in ["YWI", "YWI="] {
+            assert_eq!(base64_decode(input).unwrap(), b"ab", "{input:?}");
+        }
     }
 }
