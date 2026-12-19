@@ -2686,6 +2686,41 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 
 }
 
 #[test]
+fn canvas_language_preserves_dom_strings_and_drawing_state() {
+    let mut vm = new_storage_html_test_vm("https://canvas-text-language.test/");
+    vm.eval(
+        r#"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 24)]) {
+  const ctx = canvas.getContext('2d');
+  const { get, set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx), 'lang');
+  if (get.call(ctx) !== 'inherit') throw Error('initial language');
+  let conversions = 0;
+  const value = { toString() { ++conversions; return 'tr-TR'; } };
+  try { set.call({}, value); throw Error('bad receiver'); }
+  catch (e) { if (!(e instanceof TypeError) || conversions) throw e; }
+  ctx.lang = value;
+  if (conversions !== 1 || ctx.lang !== 'tr-TR') throw Error('language conversion');
+  ctx.save();
+  for (const tag of ['', 'inherit', 'not-a-real-lang', '\ud800', null, undefined]) {
+    ctx.lang = tag;
+    if (get.call(ctx) !== String(tag)) throw Error('changed DOMString');
+  }
+  ctx.restore();
+  try { ctx.lang = Symbol(); throw Error('symbol'); }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  if (ctx.lang !== 'tr-TR') throw Error('language after throw');
+  ctx.reset();
+  if (ctx.lang !== 'inherit') throw Error('reset');
+  ctx.lang = 'en';
+  canvas.width += 1;
+  if (ctx.lang !== 'inherit') throw Error('resize');
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_text_alignment_uses_the_same_anchor_for_metrics_and_pixels() {
     let mut vm = new_storage_html_test_vm("https://canvas-text-anchor.test/");
     vm.eval(

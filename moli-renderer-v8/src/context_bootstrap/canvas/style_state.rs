@@ -8,8 +8,9 @@ use crate::webidl;
 use moli_webapi::canvas_context_values::{
     CANVAS_CONTEXT_DIRECTION_SLOT, CANVAS_CONTEXT_FONT_KERNING_SLOT,
     CANVAS_CONTEXT_FONT_STRETCH_SLOT, CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT,
-    CANVAS_CONTEXT_LETTER_SPACING_SLOT, CANVAS_CONTEXT_TEXT_RENDERING_SLOT,
-    CANVAS_CONTEXT_WORD_SPACING_SLOT, OFFSCREEN_CANVAS_INHERITED_RTL_SLOT,
+    CANVAS_CONTEXT_LANG_SLOT, CANVAS_CONTEXT_LETTER_SPACING_SLOT,
+    CANVAS_CONTEXT_TEXT_RENDERING_SLOT, CANVAS_CONTEXT_WORD_SPACING_SLOT,
+    OFFSCREEN_CANVAS_INHERITED_RTL_SLOT,
 };
 use moli_webapi_declare::{WebApiValue, web_api_object_target};
 use style::values::specified::length::{LengthUnit, NoCalcLength};
@@ -223,6 +224,8 @@ macro_rules! style_state_declaration {
             font_variant_caps: (),
             #[webapi(accessor_property = "textRendering", getter = text_rendering_getter, setter = text_rendering_setter)]
             text_rendering: (),
+            #[webapi(accessor_property, getter = lang_getter, setter = lang_setter)]
+            lang: (),
             #[webapi(accessor_property, getter = direction_getter, setter = direction_setter)]
             direction: (),
             #[webapi(accessor_property = "textAlign", getter = text_align_getter, setter = text_align_setter)]
@@ -278,6 +281,7 @@ macro_rules! state_getter {
 state_getter!(shadow_blur_getter, CANVAS_CONTEXT_SHADOW_BLUR_SLOT);
 state_getter!(shadow_offset_x_getter, CANVAS_CONTEXT_SHADOW_OFFSET_X_SLOT);
 state_getter!(shadow_offset_y_getter, CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT);
+state_getter!(lang_getter, CANVAS_CONTEXT_LANG_SLOT);
 state_getter!(letter_spacing_getter, CANVAS_CONTEXT_LETTER_SPACING_SLOT);
 state_getter!(word_spacing_getter, CANVAS_CONTEXT_WORD_SPACING_SLOT);
 
@@ -380,6 +384,27 @@ enum TextBaseline {
     Alphabetic,
     Ideographic,
     Bottom,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasTextDrawingStyles.lang")]
+struct LanguageArgs {
+    #[webidl(converter = "raw", default = webidl::DomString16("undefined".encode_utf16().collect()))]
+    value: webidl::DomString16,
+}
+
+fn lang_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let context = web_api_object_target(scope, args.this()).expect("validated Canvas receiver");
+    let Some(LanguageArgs { value }) = webidl::parse_args(scope, &args) else {
+        return;
+    };
+    if let Some(value) = value.to_v8_value(scope) {
+        set_private_value(scope, context, CANVAS_CONTEXT_LANG_SLOT, value);
+    }
 }
 
 fn spacing_length(raw: &str) -> Option<NoCalcLength> {
