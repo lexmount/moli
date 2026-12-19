@@ -1645,7 +1645,15 @@ fn anchor_click_default_action(
     user_initiated: bool,
     pending_child_navigations_before_default: &[(DomHandle, ChildBrowsingContextBootstrap)],
 ) -> Option<RendererPendingDownloadActivation> {
-    let url = parsed_hyperlink_url(unsafe { &*runtime_ptr }, handle)?;
+    // A listener can connect or disconnect the area during click dispatch.
+    // HTML anchors are allowed to follow links while disconnected.
+    let runtime = unsafe { &*runtime_ptr };
+    if runtime.dom_host().is_html_element_named(handle, "area")
+        && !runtime.dom_host().is_connected(handle)
+    {
+        return None;
+    }
+    let url = parsed_hyperlink_url(runtime, handle)?;
     send_anchor_ping_requests(runtime_ptr, handle, url.as_str());
     let runtime = unsafe { &*runtime_ptr };
     if let Some(download) = runtime.dom_host().get_attribute(handle, "download") {
