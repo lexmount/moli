@@ -9521,6 +9521,112 @@ fn beforeinput_ranges_track_typing_across_paragraphs_and_tables() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_typing_replaces_plaintext_line_padding() {
+    let mut vm = new_parsed_test_vm(
+        "https://plaintext-typing.test/",
+        "<!doctype html><div contenteditable='plaintext-only'></div>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const selection = getSelection();
+        const events = [];
+        for (const kind of ["beforeinput", "input"]) {
+          editor.addEventListener(kind, e => events.push([kind, e.inputType, e.data].join("/")));
+        }
+        function prepare(markup, style, node, from, to = from) {
+          editor.style.whiteSpace = style;
+          editor.innerHTML = markup;
+          const point = node ? editor.querySelector(node).firstChild : editor;
+          selection.setBaseAndExtent(point, from, point, to);
+          events.length = 0;
+        }
+    "#,
+    )
+    .unwrap();
+    for (setup, key, expected, offset) in [
+        ("prepare('<br>', 'normal', null, 0)", "x", "x", 1),
+        ("prepare('<br>', 'pre-wrap', null, 0)", " ", " ", 1),
+        (
+            "prepare('<b>\\n</b>', 'pre-line', 'b', 0)",
+            "x",
+            "<b>x</b>",
+            1,
+        ),
+        (
+            "prepare('<b>a\\n</b>', 'pre', 'b', 1)",
+            "x",
+            "<b>ax\n</b>",
+            2,
+        ),
+        (
+            "prepare('<b>a<br></b>', 'normal', 'b', 1)",
+            "x",
+            "<b>ax<br></b>",
+            2,
+        ),
+        (
+            "prepare('<b>AB</b>', 'normal', 'b', 1)",
+            "  ",
+            "<b>A&nbsp; B</b>",
+            3,
+        ),
+        (
+            "prepare('<b>AB</b>', 'pre-wrap', 'b', 1)",
+            "  ",
+            "<b>A  B</b>",
+            3,
+        ),
+        (
+            "prepare('<p style=\"white-space:normal\">AB</p>', 'pre', 'p', 1)",
+            "  ",
+            "<p style=\"white-space:normal\">A&nbsp; B</p>",
+            3,
+        ),
+        (
+            "prepare('<i>abc</i>', 'pre', 'i', 2, 1)",
+            "x",
+            "<i>axc</i>",
+            2,
+        ),
+        (
+            "prepare('<p>a</p><p><br></p>', 'pre', 'p', 1); editor.addEventListener('beforeinput', () => selection.collapse(editor.lastChild, 0), {once:true})",
+            "x",
+            "<p>a</p><p>x</p>",
+            1,
+        ),
+    ] {
+        vm.eval(setup).unwrap();
+        let before = vm.eval("editor.innerHTML").unwrap();
+        let code = if key == "x" { "KeyX" } else { "Space" };
+        vm.dispatch_key_event("keydown", key, code, key, 0, false, true)
+            .unwrap();
+        assert_eq!(vm.eval("editor.innerHTML").unwrap(), expected, "{setup}");
+        assert_eq!(
+            vm.eval("events.join('|')").unwrap(),
+            format!("beforeinput/insertText/{key}|input/insertText/{key}"),
+            "{setup}"
+        );
+        assert_eq!(vm.eval("selection.isCollapsed && selection.anchorNode.nodeName + ':' + selection.anchorOffset").unwrap(),
+            format!("#text:{offset}"), "{setup}");
+        assert_eq!(
+            vm.eval("document.execCommand('undo') && editor.innerHTML")
+                .unwrap(),
+            before,
+            "{setup}"
+        );
+        assert_eq!(
+            vm.eval("document.execCommand('redo') && editor.innerHTML")
+                .unwrap(),
+            expected,
+            "{setup}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_typing_distinguishes_empty_lines_from_author_breaks() {
     let mut vm = new_parsed_test_vm(
         "https://typing-line-padding.test/",
