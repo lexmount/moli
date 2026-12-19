@@ -620,6 +620,34 @@ fn selection_methods_validate_node_arguments_before_inspecting_ranges() {
 }
 
 #[test]
+fn deleting_all_block_host_children_keeps_one_padding_break() {
+    let mut vm = new_storage_html_test_vm("https://empty-block-editor-break.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const s = getSelection();
+            for (const command of ['delete','forwardDelete']) {
+              for (const [tag, expected] of [['div','<br>'],['p','<br>'],['span','']]) {
+                const host = document.body.appendChild(document.createElement(tag));
+                host.contentEditable = 'true';
+                host.innerHTML = '<i>text</i> after';
+                host.focus();
+                s.selectAllChildren(host);
+                if (!document.execCommand(command) || host.innerHTML !== expected) return command + ':' + tag;
+                if (!s.isCollapsed || s.anchorNode !== host || s.anchorOffset !== 0) return 'caret';
+                host.textContent = 'reset';
+                s.selectAllChildren(host);
+                s.deleteFromDocument();
+                if (host.firstChild) return 'DOM deletion';
+                host.remove();
+              }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_contains_node_uses_native_node_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://selection-node.test/",

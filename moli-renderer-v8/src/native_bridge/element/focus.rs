@@ -1196,6 +1196,14 @@ fn reading_flow_mode(runtime: &PageScriptHost, handle: DomHandle) -> Option<Read
     Some(mode)
 }
 
+pub(crate) fn is_block_editing_host(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    contenteditable_editing_host(runtime, handle) == Some(handle)
+        && matches!(
+            computed_display(runtime, handle).as_str(),
+            "block" | "flow-root" | "list-item"
+        )
+}
+
 fn computed_display(runtime: &PageScriptHost, handle: DomHandle) -> String {
     style_property_value(runtime, handle, StyleMode::Computed, "display")
         .trim()

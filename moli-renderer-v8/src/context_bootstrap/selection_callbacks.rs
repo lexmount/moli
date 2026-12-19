@@ -29,6 +29,7 @@ pub(super) use collapse::{
     selection_set_position_callback,
 };
 pub(crate) use edit::delete_editing_host_selection;
+pub(crate) use edit::fully_selected_block_host;
 pub(super) use edit::{selection_delete_from_document_callback, selection_modify_callback};
 pub(super) use ranges::{
     selection_add_range_callback, selection_contains_node_callback,

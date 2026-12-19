@@ -852,6 +852,9 @@ fn exec_command_delete_selection<'s>(
     else {
         return false;
     };
+    if let Some(host) = crate::context_bootstrap::fully_selected_block_host(scope, selection) {
+        return clear_block_editor(scope, runtime_ptr, host, command == "delete");
+    }
     if !selection
         .get(scope, v8str(scope, "isCollapsed").into())
         .is_some_and(|value| value.boolean_value(scope))
@@ -1069,6 +1072,47 @@ fn exec_command_delete_non_collapsed_selection<'s>(
     }
 
     false
+}
+
+fn clear_block_editor(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    host: DomHandle,
+    backward: bool,
+) -> bool {
+    let Some(document) = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .owner_document_handle(host)
+    else {
+        return false;
+    };
+    if crate::context_bootstrap::delete_editing_host_selection(scope, host, backward).is_none() {
+        return false;
+    }
+    let runtime = unsafe { &mut *runtime_ptr };
+    if runtime.dom_host().owner_document_handle(host) == Some(document)
+        && runtime.dom_host().first_child(host).is_none()
+        && crate::native_bridge::element::is_block_editing_host(runtime, host)
+    {
+        let padding = runtime
+            .dom_host_mut()
+            .create_element_without_attributes_for_document(
+                document,
+                "br".to_owned(),
+                super::XHTML_NS.to_owned(),
+                None,
+            );
+        runtime.append_child(scope, runtime_ptr, host, padding);
+    }
+    let kind = if backward {
+        TextEditInputType::DeleteContentBackward
+    } else {
+        TextEditInputType::DeleteContentForward
+    };
+    if let Some(event) = construct_input_event(scope, "input", kind, None) {
+        let _ = dispatch_public_event(scope, runtime_ptr, host, event);
+    }
+    true
 }
 
 fn exec_command_delete_range_part<'s>(
