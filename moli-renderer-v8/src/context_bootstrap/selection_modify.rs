@@ -73,6 +73,8 @@ fn selection_modify_target_in_editing_host<'s>(
     }))
 }
 
+mod lines;
+
 fn native_selection_modify_target_in_editing_host(
     runtime: &PageScriptHost,
     editing_host: DomHandle,
@@ -81,6 +83,9 @@ fn native_selection_modify_target_in_editing_host(
     direction: &str,
     granularity: &str,
 ) -> Option<(DomHandle, u32)> {
+    if matches!(granularity, "line" | "paragraph") {
+        return lines::adjacent_line(runtime, editing_host, node, offset, direction == "forward");
+    }
     if runtime
         .dom_host()
         .node(node)
@@ -89,32 +94,6 @@ fn native_selection_modify_target_in_editing_host(
         let text = runtime.dom_host().text_content(node).unwrap_or_default();
         let len = text.chars().count() as u32;
         match (direction, granularity) {
-            ("forward", "line" | "paragraph") => {
-                let next =
-                    next_editable_text_position_after_boundary(runtime, editing_host, node, len)?;
-                let next_len = runtime
-                    .dom_host()
-                    .text_content(next)
-                    .unwrap_or_default()
-                    .chars()
-                    .count() as u32;
-                return Some((next, offset.min(next_len)));
-            }
-            ("backward", "line" | "paragraph") => {
-                let previous = previous_editable_text_position_before_boundary(
-                    runtime,
-                    editing_host,
-                    node,
-                    0,
-                )?;
-                let previous_len = runtime
-                    .dom_host()
-                    .text_content(previous)
-                    .unwrap_or_default()
-                    .chars()
-                    .count() as u32;
-                return Some((previous, offset.min(previous_len)));
-            }
             ("forward", "character") if offset < len => return Some((node, offset + 1)),
             ("backward", "character") if offset > 0 => return Some((node, offset - 1)),
             ("forward", "word") => {

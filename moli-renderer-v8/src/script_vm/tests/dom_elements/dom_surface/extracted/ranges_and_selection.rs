@@ -326,6 +326,30 @@ fn selection_modify_extend_word_updates_focus_and_associated_range() {
     );
 }
 #[test]
+fn line_movement_follows_breaks_instead_of_inline_node_edges() {
+    let mut vm = new_storage_html_test_vm("https://selection-hard-line-motion.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const h=document.body.appendChild(document.createElement('div'));
+            h.contentEditable='true'; h.innerHTML='<p>ab<b>cd</b>ef<br>ghijk</p><p>xyz</p>';
+            h.focus();
+            const s=getSelection(),first=h.firstChild.firstChild,second=h.firstChild.lastChild;
+            s.collapse(first,1);
+            s.modify('move','forward','line');
+            if(s.focusNode!==second||s.focusOffset!==1)return 'inline';
+            s.modify('extend','forward','line');
+            if(s.anchorNode!==second||s.focusNode!==h.lastChild.firstChild||s.focusOffset!==1)return 'extend';
+            s.collapse(second,1);s.modify('move','backward','line');
+            if(s.focusNode!==first||s.focusOffset!==1)return 'backwards';
+            h.innerHTML='<p>abc</p><p><br></p><p>xyz</p>';
+            s.collapse(h.firstChild.firstChild,1);s.modify('move','forward','line');
+            return s.focusNode===h.children[1] && s.focusOffset===0 ? 'ok' : 'empty';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_modify_move_line_and_paragraph_collapses_selection_to_adjacent_text() {
     let mut vm = new_storage_test_vm("https://selection-modify-line-paragraph.test/");
 
