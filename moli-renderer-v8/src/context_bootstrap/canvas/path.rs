@@ -174,6 +174,59 @@ impl Canvas2dPathState {
         self.close_path();
     }
 
+    pub(super) fn round_rect(
+        &mut self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        [tl, tr, br, bl]: [kurbo::Vec2; 4],
+    ) {
+        use std::f64::consts::FRAC_PI_2;
+        if self.inverse_transform().is_none()
+            || !(x + width).is_finite()
+            || !(y + height).is_finite()
+        {
+            return;
+        }
+        // All four sides constrain a single scale. Normalize by the larger
+        // radius first to avoid overflowing a sum of two finite radii.
+        let mut scale = 1.0_f64;
+        for (extent, a, b) in [
+            (width, tl.x, tr.x),
+            (height, tr.y, br.y),
+            (width, bl.x, br.x),
+            (height, tl.y, bl.y),
+        ] {
+            let large = a.max(b);
+            if large > 0.0 {
+                scale = scale.min((extent.abs() / large) / (1.0 + a.min(b) / large));
+            }
+        }
+        let sx = width.signum();
+        let sy = height.signum();
+        let sweep = sx * sy * FRAC_PI_2;
+        let mut angle = -sy * FRAC_PI_2;
+        self.move_to(x + sx * tl.x * scale, y);
+        for (cx, cy, dx, dy, radius) in [
+            (x + width, y, -sx, sy, tr),
+            (x + width, y + height, -sx, -sy, br),
+            (x, y + height, sx, -sy, bl),
+            (x, y, sx, sy, tl),
+        ] {
+            let r = radius * scale;
+            if r.x == 0.0 || r.y == 0.0 {
+                self.line_to(cx, cy);
+            } else {
+                let center = (cx + dx * r.x, cy + dy * r.y);
+                self.append_arc(kurbo::Arc::new(center, r, angle, sweep, 0.0));
+            }
+            angle += sweep;
+        }
+        self.close_path();
+        self.move_to(x, y);
+    }
+
     /// Canvas arcs use positive angles clockwise in the screen's y-down space.
     pub(super) fn arc(
         &mut self,

@@ -36,6 +36,7 @@ use super::canvas::{
     install_canvas_rect_bindings, install_canvas_template_bindings,
     install_canvas_transform_bindings, offscreen_canvas_convert_to_blob_callback,
     offscreen_canvas_get_context_callback, offscreen_canvas_transfer_to_image_bitmap_callback,
+    round_rect_callback,
 };
 use super::file_api::{
     file_reader_abort_callback, file_reader_read_as_array_buffer_callback,
@@ -312,6 +313,8 @@ struct CanvasRenderingContext2dTemplateDeclaration {
 
     #[webapi(method = "rect", length = 4, callback = canvas_path_rect_callback)]
     rect: (),
+    #[webapi(method = "roundRect", length = 4, callback = round_rect_callback)]
+    round_rect: (),
 
     #[webapi(
         method = "isPointInPath",
