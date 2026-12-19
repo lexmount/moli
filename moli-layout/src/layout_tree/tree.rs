@@ -680,8 +680,7 @@ where
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
             .saturating_add(allocation::<N>(self.image_sources.capacity()))
-            .saturating_add(allocation::<LayoutFragment>(self.fragments.base.capacity()))
-            .saturating_add(super::LayoutFragments::run_bytes(&self.fragments.owners))
+            .saturating_add(self.fragments.estimated_bytes())
             .saturating_add(allocation::<LayoutScrollbarControls>(
                 self.scrollbar_controls.capacity(),
             ))
@@ -746,7 +745,7 @@ where
     }
 
     pub fn fragment(&self, id: LayoutFragmentId) -> Option<&LayoutFragment> {
-        self.fragments.get(id.index())
+        self.fragments.by_id(id)
     }
 
     /// Local physical boxes for a box or inline fragment in this snapshot.
@@ -870,10 +869,7 @@ where
             content_size,
             root_box,
             boxes,
-            fragments: super::LayoutFragments {
-                base: fragments,
-                owners: Vec::new(),
-            },
+            fragments: super::LayoutFragments::new(fragments),
             inline_box_models,
             scrollbar_controls: Vec::new(),
             split_inline_boxes: HashMap::new(),

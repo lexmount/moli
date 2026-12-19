@@ -281,10 +281,9 @@ where
     let mut context_cull_regions = Vec::new();
     let mut context_layers = Vec::new();
     let mut active_clips = ActivePaintClipChain::default();
-    let mut event_index = 0usize;
+    let mut events = projection.metadata.ordered_events().enumerate();
     let mut inline_text = HashMap::new();
-    while event_index < projection.metadata.event_count() {
-        let event = projection.metadata.event(event_index);
+    while let Some((event_index, event)) = events.next() {
         if let PaintOrderEvent::PushStackingContext(_) = event {
             // Context boundaries reset per-fragment clips even when the
             // complete balanced range is outside this capture.
@@ -295,7 +294,7 @@ where
                 metrics.culled_event_count = metrics
                     .culled_event_count
                     .saturating_add(pop_index - event_index + 1);
-                event_index = pop_index + 1;
+                events.nth(pop_index - event_index - 1);
                 continue;
             }
             context_cull_regions.push(current_cull);
@@ -309,7 +308,6 @@ where
             && cull_plan.event_misses(event_index, current_cull)
         {
             metrics.culled_event_count = metrics.culled_event_count.saturating_add(1);
-            event_index += 1;
             continue;
         }
 
@@ -329,7 +327,6 @@ where
             );
             if cull_plan.event_misses(event_index, clipped) {
                 metrics.culled_event_count = metrics.culled_event_count.saturating_add(1);
-                event_index += 1;
                 continue;
             }
             clipped
@@ -635,7 +632,6 @@ where
             PaintOrderEvent::InlineText { owner, line, item } => {
                 let layout_box = &projection.world.boxes[owner];
                 if !layout_box.style.is_visible() {
-                    event_index += 1;
                     continue;
                 }
                 active_clips.transition_to(
@@ -765,7 +761,6 @@ where
                     .expect("stacking cull regions are structurally balanced");
             }
         }
-        event_index += 1;
     }
     active_clips.clear(&mut snapshot);
     debug_assert!(active_clips.filter_output_clips.is_empty());

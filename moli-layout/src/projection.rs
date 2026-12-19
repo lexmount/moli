@@ -140,7 +140,7 @@ where
         }
         projection.build_clips_and_events();
         projection.build_fragments();
-        projection.assign_orders(0..projection.paint_metadata.events.len());
+        projection.assign_all_orders();
         (projection, scroll_projection, None)
     };
 
@@ -878,8 +878,7 @@ where
     // mappings only when producing a paint snapshot.
     paint_spaces: Vec<PaintSpace>,
     pub(crate) clip_chain: Vec<LayoutClipNode>,
-    paint_order_count: usize,
-    paint_event: usize,
+    paint_order: u64,
     pub(crate) diagnostics: Vec<PaintDiagnostic>,
     diagnostic_owners: Vec<usize>,
     resolved_transforms: Vec<ResolvedLayoutTransform>,
@@ -923,8 +922,7 @@ where
             scrollbar_controls: Vec::new(),
             paint_spaces: Vec::new(),
             clip_chain: Vec::new(),
-            paint_order_count: 0,
-            paint_event: 0,
+            paint_order: 0,
             diagnostics: Vec::new(),
             diagnostic_owners: Vec::new(),
             resolved_transforms: Vec::with_capacity(count),
@@ -1528,7 +1526,7 @@ where
 
     fn assign_clip_and_paint_order(&mut self) {
         self.build_clips_and_events();
-        self.assign_orders(0..self.paint_metadata.events.len());
+        self.assign_all_orders();
     }
 
     fn build_clips_and_events(&mut self) {
@@ -1569,20 +1567,45 @@ where
         }
     }
 
-    fn assign_orders(&mut self, events: std::ops::Range<usize>) {
-        // Each candidate hit consumes at most one fragment or one control.
-        // Fall back to dense ranks if the extra insertion space cannot fit.
-        if !self.staged
-            && self.paint_metadata.index.is_some()
-            && self.fragments.len() + self.scrollbar_controls.len()
-                >= (u32::MAX / incremental::STRIDE) as usize
-        {
-            self.paint_metadata.index = None;
+    fn assign_all_orders(&mut self) {
+        if let Some(index) = &mut self.paint_metadata.index {
+            index.order.group_contexts(
+                self.world,
+                &mut self.paint_metadata.events,
+                index.last_clip,
+            );
         }
+        self.assign_orders(0..self.paint_metadata.events.len(), None);
+        self.assign_group_orders();
+    }
+
+    fn assign_group_orders(&mut self) {
+        let Some(index) = self.paint_metadata.index.take() else {
+            return;
+        };
+        let mut slot = None;
+        for group in &index.order.groups {
+            if slot != Some(group.slot) {
+                self.paint_order = (group.slot as u64) << 33;
+                slot = Some(group.slot);
+            }
+            self.assign_orders(0..group.events.len(), Some(&group.events));
+        }
+        self.paint_metadata.index = Some(index);
+    }
+
+    fn assign_orders(&mut self, events: std::ops::Range<usize>, group: Option<&[PaintOrderEvent]>) {
         let mut text_owners = HashMap::new();
         for event_index in events {
-            self.paint_event = event_index;
-            let event = self.paint_metadata.events[event_index];
+            let event = if let Some(group) = group {
+                group[event_index]
+            } else {
+                // Lexicographic (event, phase, local ordinal). Groups paint
+                // immediately before their anchor. Each event owns its text
+                // ranks, so rewrapping never consumes another event's space.
+                self.paint_order = ((event_index as u64) << 33) | (1 << 32);
+                self.paint_metadata.events[event_index]
+            };
             match event {
                 PaintOrderEvent::BoxBackground(id) => {
                     let index = self.world.boxes.index_of(id);
@@ -1661,7 +1684,7 @@ where
                         .scroll_extent
                         .scrollbar_controls_index()
                         .unwrap();
-                    let order = self.next_paint_order(None);
+                    let order = self.next_paint_order();
                     self.scrollbar_controls[slot].paint_order = Some(order);
                 }
                 PaintOrderEvent::BoxOutsetShadow(_)
@@ -1923,28 +1946,15 @@ where
             | LayoutFragmentKind::Text { .. } => {}
             LayoutFragmentKind::Line { .. } => return,
         }
-        let order = self.next_paint_order(Some(fragment_id));
+        let order = self.next_paint_order();
         let fragment = &mut self.fragments[fragment_id.index()];
         fragment.clip_chain = clip_chain;
         fragment.paint_order = Some(order);
     }
 
-    fn next_paint_order(&mut self, fragment: Option<LayoutFragmentId>) -> u32 {
-        if let Some(index) = &mut self.paint_metadata.index {
-            index.hits.push((self.paint_event as u32, fragment));
-        }
-        let order = u32::try_from(self.paint_order_count)
-            .expect("one frozen layout tree exceeded the u32 paint-order limit");
-        self.paint_order_count = self.paint_order_count.saturating_add(1);
-        // Keep relative ranks stable on insertion. The retained fragment
-        // budget fits with room between consecutive hits, including controls.
-        if self.paint_metadata.index.is_some() && !self.staged {
-            (order + 1)
-                .checked_mul(incremental::STRIDE)
-                .expect("retained hit rank limit")
-        } else {
-            order
-        }
+    fn next_paint_order(&mut self) -> std::num::NonZeroU64 {
+        self.paint_order += 1;
+        std::num::NonZeroU64::new(self.paint_order).unwrap()
     }
 
     fn push_clip(
@@ -2042,6 +2052,13 @@ where
         tree.split_inline_boxes = split_inline_boxes;
         tree.image_sources = self.image_sources;
         tree.scrollbar_controls = self.scrollbar_controls;
+        if self.staged
+            || scroll_projection
+                .as_ref()
+                .is_some_and(|s| s.publication.is_some())
+        {
+            tree.fragments.separate_owners();
+        }
         tree.scroll_projection = scroll_projection;
         tree
     }
