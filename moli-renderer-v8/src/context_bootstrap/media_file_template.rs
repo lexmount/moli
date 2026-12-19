@@ -130,6 +130,9 @@ struct CanvasRenderingContext2dTemplateDeclaration {
     )]
     text_baseline: (),
 
+    #[webapi(accessor_property, getter = super::canvas::lang_getter, setter = super::canvas::lang_setter)]
+    lang: (),
+
     #[webapi(
         accessor_property = "imageSmoothingEnabled",
         getter = canvas_context_image_smoothing_enabled_getter_callback,
