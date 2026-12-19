@@ -1,5 +1,6 @@
 use super::block_join::{
-    BlockStylePolicy, preserve_joined_white_space, preserve_sibling_block_formatting,
+    BlockJoin, BlockStylePolicy, blocks_to_join, first_line_end, join_blocks,
+    preserve_joined_white_space, preserve_sibling_block_formatting,
 };
 use super::block_selection::ordered_selection;
 use super::deletion::{exclude_line_placeholder, is_editing_block_display};
@@ -169,6 +170,16 @@ pub(super) fn delete_before_insertion<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let runtime = unsafe { &*runtime_ptr };
     let blocks = enclosing_sibling_blocks(runtime, host, start.container, end.container);
+    // A selection may cross from an inline run into a child paragraph
+    // or back out of it. Capture both blocks before the DOM range collapses.
+    let nested =
+        if kind == InsertionKind::Text && blocks.is_none() && start.container != end.container {
+            let dom = runtime.dom_host().dom();
+            blocks_to_join(runtime, host, [start, end])
+                .filter(|&[left, right]| dom.contains(left, right) || dom.contains(right, left))
+        } else {
+            None
+        };
     let end = expand_rich_replacement_boundary(
         runtime.dom_host(),
         end,
@@ -199,6 +210,20 @@ pub(super) fn delete_before_insertion<'s>(
             document,
             blocks,
             BlockStylePolicy::MoveToContent,
+            is_editable,
+        )?;
+    } else if let Some(blocks) = nested {
+        let join = first_line_end(unsafe { &*runtime_ptr }, blocks, is_editable).map_or(
+            BlockJoin::All(BlockStylePolicy::KeepOnBlock),
+            BlockJoin::FirstLine,
+        );
+        join_blocks(
+            scope,
+            runtime_ptr,
+            document,
+            host,
+            blocks,
+            join,
             is_editable,
         )?;
     }

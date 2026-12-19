@@ -10191,6 +10191,65 @@ fn exec_command_indentation_preserves_one_editing_range_and_list_items() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn typing_across_nested_blocks_joins_only_the_selected_line() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing-nested-blocks.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const sel = getSelection();
+        function prepare(html, left, right, start, end) {
+          editor.innerHTML = "<div>" + html + "</div>";
+          const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+          const nodes = [];
+          while (walker.nextNode()) nodes.push(walker.currentNode);
+          sel.setBaseAndExtent(nodes[right], end, nodes[left], start);
+        }
+    "#,
+    )
+    .unwrap();
+    for (setup, expected) in [
+        (
+            "prepare('abc<p>def<br>ghi</p>',0,1,3,0)",
+            "abcxdef<p>ghi</p>",
+        ),
+        ("prepare('abc<p>def<br>ghi</p>',0,1,2,1)", "abxef<p>ghi</p>"),
+        (
+            "prepare('<p>abc</p>def<br>ghi',0,1,3,0)",
+            "<p>abcxdef</p>ghi",
+        ),
+        (
+            "prepare('abc<ul><li>def</li><li>ghi</li></ul>jkl',0,1,3,0)",
+            "abcxdef<ul><li>ghi</li></ul>jkl",
+        ),
+        (
+            "prepare('abc<ul><li>def</li><li>ghi</li></ul>jkl',1,3,3,0)",
+            "abc<ul><li>defxjkl</li></ul>",
+        ),
+    ] {
+        vm.eval(setup).unwrap();
+        vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+            .unwrap();
+        assert_eq!(
+            vm.eval("sel.isCollapsed && editor.innerHTML").unwrap(),
+            format!("<div>{expected}</div>"),
+            "{setup}"
+        );
+        vm.dispatch_key_event("keydown", "y", "KeyY", "y", 0, false, true)
+            .unwrap();
+        assert_eq!(
+            vm.eval("editor.innerHTML").unwrap(),
+            format!("<div>{}</div>", expected.replace('x', "xy")),
+            "{setup}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn beforeinput_ranges_track_typing_across_paragraphs_and_tables() {
     let mut vm = new_parsed_test_vm(
         "https://typing-across-nodes.test/",
