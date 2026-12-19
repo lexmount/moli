@@ -361,6 +361,56 @@ struct SpaceEdit {
     replacement: Vec<Option<u16>>,
 }
 
+// Only the text following the new break starts a new line. Preserve a
+// collapsed prefix as one space and let the rest of the run wrap again.
+pub(super) fn preserve_line_start(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    node: DomHandle,
+) -> Option<()> {
+    let runtime = unsafe { &*runtime_ptr };
+    let mut text = runtime.character_data_utf16_units(node)?;
+    if !text
+        .first()
+        .is_some_and(|&unit| unit == NBSP || is_collapsible_space(unit))
+    {
+        return Some(());
+    }
+    let collapse = white_space(runtime, runtime.dom_host().parent_node(node)?);
+    if !collapses_white_space(collapse, SPACE) {
+        return Some(());
+    }
+    let prefix = text
+        .iter()
+        .take_while(|&&unit| collapses_white_space(collapse, unit))
+        .count();
+    if prefix != 0 {
+        text[0] = NBSP;
+        text.drain(1..prefix);
+    }
+    let end = text
+        .iter()
+        .take_while(|&&unit| matches!(unit, SPACE | NBSP))
+        .count();
+    let terminal = text
+        .get(end)
+        .is_none_or(|&unit| matches!(unit, 0x0a | 0x0d) && !collapses_white_space(collapse, unit));
+    if rebalance_spaces(&mut text[..end], true, terminal) || prefix != 0 {
+        unsafe { &mut *runtime_ptr }.set_character_data_utf16_units_for_edit(
+            scope,
+            runtime_ptr,
+            node,
+            &text,
+        );
+        // Substitutions preserve live offsets. Only the excess collapsed
+        // spaces after the first character were removed.
+        if prefix > 1 {
+            live_ranges_character_data_edit(scope, node, 1, (prefix - 1) as u32, 0);
+        }
+    }
+    Some(())
+}
+
 // Trim spaces that were already invisible before inserting a break.
 // Stop at NBSP and preserve spaces between words.
 pub(super) fn trim_for_line_break(
