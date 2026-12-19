@@ -1408,8 +1408,14 @@ fn dispatch_button_command_event_if_needed(
         return true;
     }
     let popover_action = popover_command_action(&command);
+    // A listener can add or remove the popover attribute during dispatch.
+    // Only the default action needs a live popover.
     if popover_action.is_some()
-        && super::super::popover::effective_popover_state(runtime, target).is_none()
+        && !runtime
+            .dom_host()
+            .node(target)
+            .and_then(Node::as_element)
+            .is_some_and(|element| element.namespace() == "http://www.w3.org/1999/xhtml")
     {
         return true;
     }

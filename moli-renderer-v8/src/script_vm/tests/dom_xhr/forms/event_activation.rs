@@ -204,6 +204,39 @@ fn button_command_activation_dispatches_normalized_commands() {
 }
 
 #[test]
+fn popover_command_listeners_can_enable_or_cancel_the_default_action() {
+    let mut vm = new_storage_html_test_vm("https://popover-command-dispatch.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const button = document.createElement('button');
+            const target = document.createElement('div');
+            button.type = 'button';
+            target.id = 'receiver';
+            button.setAttribute('commandfor', target.id);
+            document.body.append(button, target);
+            const seen = [];
+            target.addEventListener('command', event => {
+              if (event.source === button) seen.push(event.command);
+              if (seen.length === 2) target.setAttribute('popover','manual');
+              if (seen.length === 3) event.preventDefault();
+            });
+            button.command = 'show-popover';
+            button.click();
+            if (seen.length !== 1 || target.matches(':popover-open')) return 'dispatch';
+            button.click();
+            if (!target.matches(':popover-open')) return 'listener';
+            button.command = 'hide-popover';
+            button.click();
+            if (!target.matches(':popover-open')) return 'cancel';
+            button.click();
+            if (target.matches(':popover-open')) return 'hide';
+            return seen.join() === 'show-popover,show-popover,hide-popover,hide-popover' ? 'ok' : 'order';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dialog_commands_require_a_dialog_before_dispatch() {
     let mut vm = new_parsed_test_vm(
         "https://command-target.test/",
