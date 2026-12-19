@@ -469,6 +469,17 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         });
     }
 
+    /// Last value actually used to paint this principal box. An animation
+    /// sample can differ from both the cascaded style and its last observation.
+    pub fn published_style(
+        &self,
+        source: N,
+    ) -> Option<&style::servo_arc::Arc<style::properties::ComputedValues>> {
+        self.world.boxes[*self.world.source_mapping.get(&source)?]
+            .style
+            .stylo_computed_values()
+    }
+
     /// Apply canonical REPAINT damage while retaining the published geometry.
     /// Prepare all replacements before changing the world, so an unsupported
     /// box or brush can fall back to the regular pass.

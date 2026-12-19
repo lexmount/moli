@@ -88,6 +88,7 @@ impl PageScriptHost {
                 scrollbars_hidden: self.scrollbars_hidden,
             },
             source_dom_version: self.dom_host().dom_version(),
+            animation_revision: state.animation_revision.get(),
             animation_sample,
         })
     }
@@ -117,6 +118,7 @@ impl PageScriptHost {
                     .borrow()
                     .layout_resource_revision(document, self.document_handle()),
                 environment: context.environment,
+                animation_revision: context.animation_revision,
                 animation_sample: context.animation_sample,
             },
         }
@@ -295,10 +297,11 @@ impl PageScriptHost {
                 return None;
             }
             // Read tracked damage directly when a DOM edit has changed the revision.
-            layout
-                .latest_layout
-                .main()
-                .is_some_and(|member| member.revisions == Some(input.revisions))
+            layout.latest_layout.main().is_some_and(|member| {
+                member
+                    .revisions
+                    .is_some_and(|old| old.dom == input.revisions.dom)
+            })
         } else {
             true
         };
@@ -883,29 +886,43 @@ impl PageScriptHost {
             let Some(old) = member.revisions else {
                 return false;
             };
-            let can_project = style_dirty
+            let can_project = (style_dirty
+                || old.animation_sample.is_some()
+                || old.animation_revision != input.revisions.animation_revision)
                 && document == self.document_handle()
                 && self.child_browsing_contexts.is_empty()
                 && layout.has_reusable_layout();
             (old, can_project)
         };
+        let resample = old.animation_revision != input.revisions.animation_revision
+            || (old
+                .animation_sample
+                .is_some_and(|time| time != self.animation_time())
+                && old.animation_sample != input.revisions.animation_sample);
+        let host = self.dom_host();
         let projectable_update = can_project
-            // Reversing a transition at its start can remove the last effect
-            // in the same sample. Only elapsed time requires a fresh sample.
-            && old.animation_sample.is_none_or(|time| time == self.animation_time())
             && old.environment == input.revisions.environment
             && old.stylesheets == input.revisions.stylesheets
             && old.resources == input.revisions.resources
-            && self
-                .dom_host()
-                .tracked_layout_changes_allow_projection(document);
+            && (style_dirty || old.dom == input.revisions.dom)
+            && (host.tracked_layout_changes_allow_projection(document)
+                || (resample
+                    && old.dom == input.revisions.dom
+                    && host
+                        .tracked_layout_targets(document)
+                        .is_some_and(|targets| targets.is_empty())));
         if old != input.revisions && !projectable_update {
             return false;
         }
-        if style_dirty {
+        if style_dirty || resample {
             let first_sample =
                 old.animation_sample.is_none() && input.revisions.animation_sample.is_some();
-            if !self.screen_styles_allow_document_reuse(document, can_project, first_sample) {
+            if !self.screen_styles_allow_document_reuse(
+                document,
+                can_project,
+                first_sample,
+                resample,
+            ) {
                 return false;
             }
             if let Some(member) = self
@@ -928,11 +945,86 @@ impl PageScriptHost {
         true
     }
 
+    /// A time tick has no cascade damage. Compare against the actual last
+    /// sample, including descendants that inherit animated values. The last
+    /// tick can retire an effect before ticking_targets() sees it.
+    fn collect_animation_styles(
+        &self,
+        document: DomHandle,
+        updates: &mut crate::style_engine::ScreenProjectionStyleUpdates,
+    ) -> bool {
+        let host = self.dom_host();
+        let Some(changes) = host.tracked_layout_targets(document) else {
+            return false;
+        };
+        let mut pending = self.animation_service().ticking_targets();
+        pending.extend(changes.into_iter().filter_map(|(node, change)| {
+            (change != super::LayoutTargetChange::Scroll).then_some(node)
+        }));
+        if pending.is_empty() {
+            return false;
+        }
+        let mut stack: Vec<_> = pending.into_iter().collect();
+        stack.extend(updates.styles.drain(..).map(|(node, _)| node));
+        let mut visited = HashSet::new();
+        let mut observation = crate::layout_renderer::layout_style_read_scope(
+            self,
+            document,
+            self.layout_viewport_for_document(document),
+            None,
+        );
+        while let Some(node) = stack.pop() {
+            if !visited.insert(node) {
+                continue;
+            }
+            if host.containing_shadow_root(node).is_some()
+                || host.shadow_root_handle(node).is_some()
+                || host.assigned_slot_for_node(node).is_some()
+                || host.svg_element(node).is_some()
+            {
+                return false;
+            }
+            let Some(previous) = self
+                .document_layout_state
+                .borrow()
+                .latest_layout
+                .work(document)
+                .and_then(|work| work.published_style(node))
+                .cloned()
+            else {
+                return false;
+            };
+            let Some((sample, None, None)) = observation.read(node).into_element_computed_values()
+            else {
+                return false;
+            };
+            let Some((damage, hint)) = crate::style_engine::sampled_repaint(&previous, &sample)
+            else {
+                return false;
+            };
+            if !hint.is_empty() {
+                // A background transition affects only children explicitly
+                // inheriting reset properties. Color can flow down the tree.
+                let reset_only = style::invalidation::element::restyle_hints::RestyleHint::RECASCADE_SELF_IF_INHERIT_RESET_STYLE.contains(hint);
+                observation.with_resolution_pass(document, |pass| {
+                    stack.extend(host.child_handles(node).filter(|&child| {
+                        host.node(child).is_some_and(|n| n.is_element())
+                            && (!reset_only || pass.may_inherit_reset_style(child))
+                    }));
+                });
+            }
+            updates.damage |= damage;
+            updates.styles.push((node, sample));
+        }
+        true
+    }
+
     fn screen_styles_allow_document_reuse(
         &self,
         document: DomHandle,
         can_project: bool,
         first_sample: bool,
+        resample: bool,
     ) -> bool {
         let supported_damage = if can_project {
             ServoRestyleDamage::RECALCULATE_OVERFLOW
@@ -975,34 +1067,39 @@ impl PageScriptHost {
                 return false;
             }
         }
-        if updates.styles.is_empty() {
-            return true;
-        }
-        // Stylo damage describes the after-change cascade. Paint the same
-        // sampled values as a fresh pass, including inherited transitions.
-        let mut observation = crate::layout_renderer::layout_style_read_scope(
-            self,
-            document,
-            self.layout_viewport_for_document(document),
-            None,
-        );
-        for (node, style) in &mut updates.styles {
-            if !crate::native_bridge::animation::css::animation_style_may_apply(self, *node) {
-                continue;
-            }
-            let Some(sample) = observation.read(*node).computed_values() else {
+        if resample {
+            if !self.collect_animation_styles(document, &mut updates) {
                 return false;
-            };
-            if !style::servo_arc::Arc::ptr_eq(style, &sample) {
-                let damage = ServoRestyleDamage::compute_style_difference::<
-                    moli_selector::StyloElement<'_>,
-                >(style, &sample)
-                .damage;
-                if !supported_damage.contains(damage) {
-                    return false;
+            }
+        } else if updates.styles.is_empty() {
+            return true;
+        } else {
+            // Stylo damage describes the after-change cascade. Paint the same
+            // sampled values as a fresh pass, including inherited transitions.
+            let mut observation = crate::layout_renderer::layout_style_read_scope(
+                self,
+                document,
+                self.layout_viewport_for_document(document),
+                None,
+            );
+            for (node, style) in &mut updates.styles {
+                if !crate::native_bridge::animation::css::animation_style_may_apply(self, *node) {
+                    continue;
                 }
-                updates.damage |= damage;
-                *style = sample;
+                let Some(sample) = observation.read(*node).computed_values() else {
+                    return false;
+                };
+                if !style::servo_arc::Arc::ptr_eq(style, &sample) {
+                    let damage = ServoRestyleDamage::compute_style_difference::<
+                        moli_selector::StyloElement<'_>,
+                    >(style, &sample)
+                    .damage;
+                    if !supported_damage.contains(damage) {
+                        return false;
+                    }
+                    updates.damage |= damage;
+                    *style = sample;
+                }
             }
         }
         if ServoRestyleDamage::REPAINT.contains(updates.damage) {

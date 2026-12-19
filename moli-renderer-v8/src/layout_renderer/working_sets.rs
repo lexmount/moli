@@ -354,14 +354,20 @@ pub(crate) struct DocumentLayoutRevisions {
     pub(crate) stylesheets: u64,
     pub(crate) resources: u64,
     pub(crate) environment: ScreenLayoutEnvironment,
+    pub(crate) animation_revision: u64,
     pub(crate) animation_sample: Option<std::time::Instant>,
 }
 
 impl DocumentLayoutRevisions {
     pub(crate) fn permits_reuse(self) -> bool {
-        [self.dom, self.stylesheets, self.resources]
-            .into_iter()
-            .all(|revision| revision != u64::MAX)
+        [
+            self.dom,
+            self.stylesheets,
+            self.resources,
+            self.animation_revision,
+        ]
+        .into_iter()
+        .all(|revision| revision != u64::MAX)
     }
 }
 

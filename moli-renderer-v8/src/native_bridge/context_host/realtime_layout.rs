@@ -91,6 +91,7 @@ impl PreparedLayoutPublication {
 /// Screen paint consumers request optional data on the document's publication.
 pub(super) struct RealtimeLayoutState {
     non_dom_revision: Cell<Option<u64>>,
+    animation_revision: Cell<u64>,
     dirty_scroll_documents: RefCell<HashSet<DomHandle>>,
     // Completing a page pass admits post-layout work. Reuse is checked against
     // the live inputs of each Document.
@@ -120,6 +121,7 @@ impl Default for RealtimeLayoutState {
     fn default() -> Self {
         Self {
             non_dom_revision: Cell::new(Some(0)),
+            animation_revision: Cell::new(0),
             dirty_scroll_documents: RefCell::default(),
             has_complete_publication: Cell::new(false),
             css_images: RefCell::default(),
@@ -196,6 +198,7 @@ struct ScreenLayoutContext {
     viewport: LayoutViewport,
     environment: ScreenLayoutEnvironment,
     source_dom_version: u64,
+    animation_revision: u64,
     animation_sample: Option<Instant>,
 }
 
@@ -624,7 +627,11 @@ impl PageScriptHost {
             };
             host.note_tracked_inline_style_target(target);
         }
-        state.invalidate();
+        // An effect may finish at the current clock time. Keep that
+        // invalidation separate from changes to the layout environment.
+        state
+            .animation_revision
+            .set(state.animation_revision.get().saturating_add(1));
         self.invalidate_layout_projection();
     }
 

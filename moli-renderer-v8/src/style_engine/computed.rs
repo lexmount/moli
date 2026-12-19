@@ -974,15 +974,11 @@ fn record_screen_restyle<E: TElement>(
         })
 }
 
-/// Compare the remaining properties once. Repeating the diff against the
-/// original style for each exception would put the other change back.
 fn screen_primary_damage<E: TElement>(
     previous: &ElementStyles,
     data: &ElementData,
     changed_flags: ComputedValueFlags,
 ) -> Option<ServoRestyleDamage> {
-    use style::values::computed::TextDecorationLine;
-
     let underline = !changed_flags.is_empty();
     if !underline && data.damage != ServoRestyleDamage::RELAYOUT {
         return Some(data.damage);
@@ -994,10 +990,43 @@ fn screen_primary_damage<E: TElement>(
     else {
         return (!underline).then_some(data.damage);
     };
-    let timing =
-        data.damage == ServoRestyleDamage::RELAYOUT && !old.transition_duration_equals(new);
+    adjusted_primary_damage::<E>(old, new, data.damage, changed_flags)
+}
+
+/// A timing change can reverse a running transition. Compare the sampled
+/// result with the published one using the same timing rule as the cascade.
+/// Keep the original child hint, including explicit inheritance of duration.
+pub(crate) fn sampled_repaint(
+    old: &ServoArc<ComputedValues>,
+    new: &ServoArc<ComputedValues>,
+) -> Option<(ServoRestyleDamage, RestyleHint)> {
+    let difference =
+        ServoRestyleDamage::compute_style_difference::<moli_selector::StyloElement<'_>>(old, new);
+    let damage = adjusted_primary_damage::<moli_selector::StyloElement<'_>>(
+        old,
+        new,
+        difference.damage,
+        ComputedValueFlags::empty(),
+    )? | layout_damage_for_style_change(Some(old), Some(new));
+    ServoRestyleDamage::REPAINT
+        .contains(damage)
+        .then(|| (damage, difference.child_restyle_hint(old, new, false)))
+}
+
+/// Compare the remaining properties once. Repeating the diff against the
+/// original style for each exception would put the other change back.
+fn adjusted_primary_damage<E: TElement>(
+    old: &ServoArc<ComputedValues>,
+    new: &ServoArc<ComputedValues>,
+    raw: ServoRestyleDamage,
+    changed_flags: ComputedValueFlags,
+) -> Option<ServoRestyleDamage> {
+    use style::values::computed::TextDecorationLine;
+
+    let underline = !changed_flags.is_empty();
+    let timing = raw == ServoRestyleDamage::RELAYOUT && !old.transition_duration_equals(new);
     if !timing && !underline {
-        return Some(data.damage);
+        return Some(raw);
     }
     let mut baseline = (**old).clone();
     if timing {
@@ -1008,7 +1037,7 @@ fn screen_primary_damage<E: TElement>(
     if underline {
         let line = new.clone_text_decoration_line();
         if changed_flags != ComputedValueFlags::HAS_TEXT_DECORATION_LINES
-            || (!timing && data.damage != ServoRestyleDamage::RECALCULATE_OVERFLOW)
+            || (!timing && raw != ServoRestyleDamage::RECALCULATE_OVERFLOW)
             || (old.clone_text_decoration_line() ^ line) != TextDecorationLine::UNDERLINE
         {
             return None;
