@@ -1870,8 +1870,8 @@ pub(crate) fn canvas_context_fill_text_callback<'s>(
         args.this(),
         canvas,
         &parsed.text,
-        parsed.x,
-        parsed.y,
+        (parsed.x, parsed.y),
+        parsed.max_width,
         StyleSlot::Fill,
     );
 }
@@ -1895,8 +1895,8 @@ pub(crate) fn canvas_context_stroke_text_callback<'s>(
         args.this(),
         canvas,
         &parsed.text,
-        parsed.x,
-        parsed.y,
+        (parsed.x, parsed.y),
+        parsed.max_width,
         StyleSlot::Stroke,
     );
 }
@@ -1906,8 +1906,8 @@ fn draw_canvas_context_text<'s>(
     context: v8::Local<'s, v8::Object>,
     canvas: v8::Local<'s, v8::Object>,
     text: &str,
-    x: f64,
-    y: f64,
+    (x, y): (f64, f64),
+    max_width: Option<f64>,
     style: StyleSlot,
 ) {
     if text.is_empty() {
@@ -1925,7 +1925,16 @@ fn draw_canvas_context_text<'s>(
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     let baseline = canvas_text_baseline(scope, context);
     let paint = context_paint(scope, context, style, transform);
-    if paint.pattern.is_none() && transform == PaintTransform2D::IDENTITY {
+    // Fit the whole advance, including spaces, before applying the CTM.
+    let scale_x = max_width.map_or(1.0, |limit| {
+        let advance = measure_text_width(text, &font);
+        if advance > limit {
+            limit / advance
+        } else {
+            1.0
+        }
+    });
+    if scale_x == 1.0 && paint.pattern.is_none() && transform == PaintTransform2D::IDENTITY {
         let rgba = paint.ink.components().map(clamp_unit_f32);
         let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
             draw_text_composited(
@@ -1947,8 +1956,8 @@ fn draw_canvas_context_text<'s>(
     // Both text styles use the bitmap font's coverage. Transform the glyphs
     // with the CTM, but apply the pattern's own transform only when sampling.
     let mut glyphs = super::path::Canvas2dPathState::default();
-    moli_canvas::visit_text_rects(text, x, y, &font, baseline, |x, y, w, h| {
-        glyphs.rect(x, y, w, h);
+    moli_canvas::visit_text_rects(text, 0.0, y, &font, baseline, |left, top, w, h| {
+        glyphs.rect(x + left * scale_x, top, w * scale_x, h);
     });
     if glyphs.is_empty() {
         return;
