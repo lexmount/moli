@@ -511,7 +511,7 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             let Some(value) = editing_command_value(scope, &args) else {
                 return;
             };
-            let inserted = exec_command_insert_html(scope, runtime_ptr, &value);
+            let inserted = exec_command_insert_html(scope, runtime_ptr, document_handle, &value);
             rv.set(v8::Boolean::new(scope, inserted).into());
             return;
         }
@@ -595,7 +595,11 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
                         || contenteditable_editing_host(runtime, active).is_some()
                 })
         }
-        Ok(EditingCommand::InsertHtml) => exec_command_insert_html_target(runtime).is_some(),
+        Ok(EditingCommand::InsertHtml) => {
+            exec_command_insert_html_target(runtime).is_some()
+                || crate::context_bootstrap::editing_html::rich_host(runtime, document_handle)
+                    .is_some()
+        }
         Ok(EditingCommand::SelectAll) => {
             exec_command_select_all_target(runtime, document_handle).is_some()
         }
@@ -812,11 +816,13 @@ fn editing_command_value<'s>(
 fn exec_command_insert_html(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
     value: &str,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     let Some(target) = exec_command_insert_html_target(runtime) else {
-        return false;
+        return crate::context_bootstrap::editing_html::insert(scope, runtime_ptr, document, value)
+            .is_some();
     };
     let insertion_text = super::insert_html::text_control_text_from_html(runtime, target, value);
     replace_text_control_selection_for_insert_html(scope, runtime_ptr, target, &insertion_text)
