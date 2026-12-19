@@ -1431,13 +1431,13 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
         } else {
             (RangeBoundarySide::Start, RangeBoundarySide::End)
         };
-        // A list join reports the original text position for Delete,
-        // and the item boundary before any trailing breaks for Backspace.
+        // A join reports the original text position for Delete and the
+        // boundary before the removed break for Backspace.
         let from = if order.is_eq()
             && !input_type.deletes_word()
             && let Some(forward) = input_type.deletion_direction()
             && let Some(edge) =
-                deletion::list_join_start(runtime, [start, end], forward, &is_editable)
+                deletion::join_start(runtime, host, [start, end], forward, &is_editable)
         {
             if forward {
                 normalize(edge, first)

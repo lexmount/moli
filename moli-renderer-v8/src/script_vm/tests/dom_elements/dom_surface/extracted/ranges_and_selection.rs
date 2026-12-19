@@ -3744,6 +3744,62 @@ fn beforeinput_ranges_include_trimmed_spaces_at_edit_boundaries() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn beforeinput_includes_the_trailing_break_removed_between_paragraphs() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-trailing-break.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        host.focus();
+        const sel = getSelection();
+        let reported, left, right, text;
+        function prepare(content, forward) {
+          host.innerHTML = "<p>" + content + "</p><p>def</p>";
+          left = host.firstChild;
+          right = host.lastChild.firstChild;
+          text = left.firstChild;
+          if (!forward) sel.collapse(right, 0);
+          else if (content === "abc<br>") sel.collapse(text, 3);
+          else sel.collapse(left, left.childNodes.length - 1);
+          reported = "";
+          host.onbeforeinput = event => {
+            const [r] = event.getTargetRanges();
+            reported = [r.startContainer === left ? "p" : r.startContainer === text ? "text" : "?",
+              r.startOffset, r.endContainer === right, r.endOffset].join("/");
+            event.preventDefault();
+          };
+        }
+    "#,
+    )
+    .unwrap();
+    for (key, html, expected) in [
+        ("Delete", "abc<br>", "text/3/true/0"),
+        ("Backspace", "abc<br>", "p/1/true/0"),
+        ("Delete", "abc<br><br>", "p/2/true/0"),
+        ("Backspace", "abc<br><br>", "p/2/true/0"),
+        ("Delete", "<img><br>", "p/1/true/0"),
+        ("Delete", "<br>", "p/0/true/0"),
+    ] {
+        vm.eval(&format!("prepare('{html}', {})", key == "Delete"))
+            .unwrap();
+        let before = vm
+            .eval("[host.innerHTML,sel.focusNode.nodeName,sel.focusOffset].join('|')")
+            .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("reported").unwrap(), expected, "{key} at {html}");
+        assert_eq!(
+            vm.eval("[host.innerHTML,sel.focusNode.nodeName,sel.focusOffset].join('|')")
+                .unwrap(),
+            before
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn beforeinput_reports_the_placeholder_removed_by_a_paragraph_join() {
     let mut vm = new_parsed_test_vm(
         "https://join-empty-paragraph.test/",
