@@ -49,6 +49,15 @@ fn stage_input_bounds(output: Rect, filter: &PaintFilter, transform: Affine) -> 
     if input.is_finite() { input } else { output }
 }
 
+/// RGB filter matrix for use with straight-alpha channels. Opacity, spatial
+/// filters and luminance-to-alpha use separate operations.
+pub fn color_filter_matrix(filter: &PaintFilter) -> Option<[f32; 20]> {
+    if matches!(filter, PaintFilter::Opacity(_)) {
+        return None;
+    }
+    crate::scene::color_matrix(filter).map(|matrix| matrix.0)
+}
+
 pub(super) fn apply_software_color_filter(rgba: &mut [u8], filter: &PaintFilter) {
     if let PaintFilter::LuminanceToAlpha { linear_rgb } = *filter {
         apply_luminance_to_alpha(rgba, linear_rgb);
