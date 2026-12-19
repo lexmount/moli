@@ -189,6 +189,88 @@ document.body.innerHTML = `
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_mask_or_clip_limits_the_source_before_the_group_blends_with_its_parent() {
+    use moli_page_types::LayoutPolicy;
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            let mut page = test_page_vm_with_loader_and_document_url(
+                &loader,
+                Vec::new(),
+                Url::parse("https://example.com/group-blending.html")?,
+            );
+            page.vm_mut().set_layout_policy(policy);
+            page.vm_mut().eval(
+                r#"
+document.head.innerHTML = `<style>
+body { margin:0; background:red }
+section,div { position:absolute; width:20px; height:20px; top:0 }
+div { background:lime; mix-blend-mode:plus-lighter }
+.mask { mask-image:linear-gradient(black,black) }
+.clip { clip-path:inset(0 10px 0 0) }
+</style>`;
+document.body.innerHTML = `
+<div class=mask></div>
+<div class=clip style="left:24px"></div>
+<section class=mask style="left:48px"><div></div></section>
+<section class=clip style="left:72px"><div></div></section>
+<section class="mask clip" style="left:96px;mix-blend-mode:plus-lighter"><div></div></section>
+<div class=mask style="left:120px;mix-blend-mode:multiply"></div>
+<div style="left:144px;mask-image:linear-gradient(#0008,#0008)"></div>
+<section id=outerGroup style="left:168px;transform:translate(0)">
+  <div id=child style="mix-blend-mode:normal;transform:translate(0)"></div>
+</section>`;
+"#,
+            )?;
+            let capture = |page: &mut PageVm| {
+                let snapshot = page
+                    .vm_mut()
+                    .screenshot_layout_snapshot(moli_layout::PaintViewport::new(192, 24, 1.0))?
+                    .expect("group paint");
+                Ok::<_, anyhow::Error>(moli_paint::raster_snapshot(&snapshot)?)
+            };
+            let image = capture(&mut page)?;
+            let pixel = |x: usize| {
+                let offset = (8 * image.width as usize + x) * 4;
+                &image.rgba[offset..offset + 4]
+            };
+            let yellow = [255, 255, 0, 255];
+            let lime = [0, 255, 0, 255];
+            let red = [255, 0, 0, 255];
+            assert_eq!(pixel(8), yellow, "{policy:?} mask");
+            assert_eq!(pixel(28), yellow, "clip interior");
+            assert_eq!(pixel(40), red, "clip exterior");
+            assert_eq!(pixel(56), lime, "parent mask isolates child");
+            assert_eq!(pixel(76), lime, "parent clip isolates child");
+            assert_eq!(pixel(100), yellow, "masked group blends exactly once");
+            assert_eq!(pixel(112), red);
+            assert_eq!(pixel(128), [0, 0, 0, 255], "masked multiply");
+            assert!(pixel(152)[0] == 255 && pixel(152)[1].abs_diff(136) <= 1);
+            assert_eq!(pixel(176), lime);
+            for (change, expected) in [
+                ("child.style.mixBlendMode='plus-lighter'", lime),
+                ("outerGroup.style.transform='none'", yellow),
+                ("outerGroup.style.zIndex='0'", lime),
+                ("outerGroup.style.zIndex='auto'", yellow),
+                ("child.style.mixBlendMode='normal'", lime),
+            ] {
+                page.vm_mut().eval(change)?;
+                let frame = capture(&mut page)?;
+                let offset = (8 * frame.width as usize + 176) * 4;
+                assert_eq!(
+                    &frame.rgba[offset..offset + 4],
+                    expected,
+                    "{policy:?} {change}"
+                );
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("group effects should apply in CSS order");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn identity_color_filters_preserve_containing_block_and_blend_isolation() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
