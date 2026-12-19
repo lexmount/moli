@@ -36,6 +36,7 @@ use moli_webapi::{
     dom_quad, dom_rect_list, encoded_video_chunk, geometry as geometry_runtime, geometry_clone,
     image_data, time_ranges,
 };
+pub(crate) mod editing_html;
 mod event_document;
 mod event_legacy;
 pub(crate) mod event_target_dispatch;

@@ -739,6 +739,27 @@ globalThis.__readFixture = () => {
     );
 }
 #[test]
+fn insert_html_replaces_rich_selection_with_a_fragment() {
+    let mut vm = new_storage_html_test_vm("https://edit-insert-html-fragment.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const h=document.body.appendChild(document.createElement('div'));
+            h.contentEditable='true'; h.textContent='abcd'; h.focus();
+            const s=getSelection(); s.setBaseAndExtent(h.firstChild,3,h.firstChild,1);
+            const inputs=[];
+            h.oninput=e=>inputs.push([e.target===h,e.inputType,e.data,s.isCollapsed,h.innerHTML].join('/'));
+            if(!document.queryCommandEnabled('insertHTML') ||
+                !document.execCommand('insertHTML', false, '<em>hi</em><b>br</b>')) return 'support';
+            if(inputs.join()!=='true///true/a<em>hi</em><b>br</b>d') return inputs.join();
+            const prefix=document.createRange();
+            prefix.selectNodeContents(h);prefix.setEnd(s.anchorNode,s.anchorOffset);
+            return s.isCollapsed && prefix.toString()==='ahibr' ? 'ok' : 'caret';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_only_applies_inert_attribute_to_html_elements() {
     let mut vm = new_storage_test_vm("https://selection-html-inert-namespace.test/");
 
