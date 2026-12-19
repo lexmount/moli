@@ -2027,7 +2027,6 @@ fn trailing_inline_content(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TextStep {
     Forward,
-    #[cfg(feature = "devtools")]
     Backward,
     Backspace,
 }
