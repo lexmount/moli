@@ -1476,3 +1476,35 @@ fn borrowed_geometry_calls_create_rectangles_in_the_receiver_realm() {
     "#).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn scroll_setters_propagate_abrupt_numeric_conversion() {
+    let mut vm = new_storage_html_test_vm("https://scroll-setter-conversion.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const element = document.createElement('div');
+            const marker = {};
+            for (const name of ['scrollTop', 'scrollLeft']) {
+              for (const attached of [false, true]) {
+                if (attached) document.body.append(element);
+                let count = 0;
+                try {
+                  element[name] = {valueOf() { count++; throw marker; }};
+                  return name + ' swallowed';
+                } catch (e) { if (e !== marker || count !== 1) return 'conversion'; }
+                try { element[name] = Symbol(); return 'symbol'; }
+                catch (e) { if (!(e instanceof TypeError)) return e.name; }
+                element[name] = Infinity;
+                if (element[name] !== 0) return name;
+                element.remove();
+              }
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}

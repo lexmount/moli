@@ -72,14 +72,14 @@ fn node_scroll_position_setter_for_object<'s>(
     value: v8::Local<'s, v8::Value>,
     horizontal: bool,
 ) -> Result<(), moli_layout::LayoutError> {
+    let Some(value) = value.number_value(scope) else {
+        return Ok(());
+    };
+    let value = if value.is_finite() { value } else { 0.0 };
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
     else {
         return Ok(());
     };
-    let value = value
-        .number_value(scope)
-        .filter(|value| value.is_finite())
-        .unwrap_or(0.0);
     let receiver_is_detached =
         document::detached_native_handle_for_runtime(scope, runtime_ptr, object).is_some();
     if receiver_is_detached {
