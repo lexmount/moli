@@ -93,6 +93,9 @@ mod path;
 mod path2d;
 mod pattern;
 mod state;
+pub(super) use state::{
+    font_kerning_getter, font_kerning_setter, text_rendering_getter, text_rendering_setter,
+};
 mod transform;
 use moli_webapi::webgl;
 

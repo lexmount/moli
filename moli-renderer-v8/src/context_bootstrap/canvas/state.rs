@@ -44,12 +44,38 @@ pub(super) enum CanvasStyle {
     Pattern(Rc<PatternState>),
 }
 
+#[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+enum FontKerning {
+    #[default]
+    Auto,
+    Normal,
+    None,
+}
+
+#[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "camelCase")]
+enum TextRendering {
+    #[default]
+    Auto,
+    OptimizeSpeed,
+    OptimizeLegibility,
+    GeometricPrecision,
+}
+
+#[derive(Clone, Copy, Default)]
+struct TextRenderingHints {
+    kerning: FontKerning,
+    rendering: TextRendering,
+}
+
 struct DrawingState {
     path: Rc<RefCell<Canvas2dPathState>>,
     saved: Vec<SavedDrawingState>,
     fill: CanvasStyle,
     stroke: CanvasStyle,
     text_baseline: TextBaseline,
+    hints: TextRenderingHints,
 }
 
 struct SavedDrawingState {
@@ -57,7 +83,47 @@ struct SavedDrawingState {
     fill: CanvasStyle,
     stroke: CanvasStyle,
     text_baseline: TextBaseline,
+    hints: TextRenderingHints,
 }
+
+macro_rules! text_hint {
+    ($field:ident, $ty:ty, $get:ident, $set:ident) => {
+        pub(in crate::context_bootstrap) fn $get<'s>(
+            scope: &mut v8::PinScope<'s, '_>,
+            args: v8::FunctionCallbackArguments<'s>,
+            mut rv: v8::ReturnValue<'_, v8::Value>,
+        ) {
+            let token: &'static str =
+                with_canvas_state(scope, args.this(), |state| state.hints.$field.into());
+            rv.set(crate::util::v8str(scope, token).into());
+        }
+
+        pub(in crate::context_bootstrap) fn $set<'s>(
+            scope: &mut v8::PinScope<'s, '_>,
+            args: v8::FunctionCallbackArguments<'s>,
+            _rv: v8::ReturnValue<'_, v8::Value>,
+        ) {
+            if let Some(value) = args.get(0).to_string(scope)
+                && let Ok(hint) = value.to_rust_string_lossy(scope).parse::<$ty>()
+            {
+                with_canvas_state(scope, args.this(), |state| state.hints.$field = hint);
+            }
+        }
+    };
+}
+
+text_hint!(
+    kerning,
+    FontKerning,
+    font_kerning_getter,
+    font_kerning_setter
+);
+text_hint!(
+    rendering,
+    TextRendering,
+    text_rendering_getter,
+    text_rendering_setter
+);
 
 impl DrawingState {
     fn style(&mut self, slot: StyleSlot) -> &mut CanvasStyle {
@@ -138,6 +204,7 @@ fn with_canvas_state<'s, T>(
                 fill: CanvasStyle::Color(AbsoluteColor::BLACK),
                 stroke: CanvasStyle::Color(AbsoluteColor::BLACK),
                 text_baseline: TextBaseline::default(),
+                hints: TextRenderingHints::default(),
             }),
         )
     });
@@ -289,6 +356,7 @@ pub(super) fn save_canvas_state<'s>(
             fill: state.fill.clone(),
             stroke: state.stroke.clone(),
             text_baseline: state.text_baseline,
+            hints: state.hints,
         });
     });
 }
@@ -313,6 +381,7 @@ pub(super) fn restore_canvas_state<'s>(
         state.fill = saved.fill;
         state.stroke = saved.stroke;
         state.text_baseline = saved.text_baseline;
+        state.hints = saved.hints;
     });
 }
 
@@ -328,6 +397,7 @@ pub(super) fn reset_canvas_state<'s>(
             state.saved.clear();
             *state.path.borrow_mut() = Canvas2dPathState::default();
             state.text_baseline = TextBaseline::default();
+            state.hints = TextRenderingHints::default();
         });
     }
 }
