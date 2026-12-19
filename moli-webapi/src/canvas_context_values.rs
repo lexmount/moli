@@ -39,6 +39,8 @@ pub const CANVAS_BACKING_STORE_SLOT: &str = "__moliCanvasBackingStore";
 pub const OFFSCREEN_CANVAS_WIDTH_SLOT: &str = "__moliOffscreenCanvasWidth";
 pub const OFFSCREEN_CANVAS_HEIGHT_SLOT: &str = "__moliOffscreenCanvasHeight";
 pub const CANVAS_CONTEXT_FONT_SLOT: &str = "__moliCanvasContextFont";
+pub const CANVAS_CONTEXT_LETTER_SPACING_SLOT: &str = "__moliCanvasContextLetterSpacing";
+pub const CANVAS_CONTEXT_WORD_SPACING_SLOT: &str = "__moliCanvasContextWordSpacing";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT: &str =
     "__moliCanvasContextImageSmoothingEnabled";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT: &str =
@@ -65,6 +67,10 @@ pub const DEFAULT_LINE_DASH_OFFSET: f64 = 0.0;
 struct CanvasLikeContextObjectDeclaration {
     #[webapi(slot = CANVAS_CONTEXT_FONT_SLOT, constructor_default = DEFAULT_FONT)]
     font: &'static str,
+    #[webapi(slot = CANVAS_CONTEXT_LETTER_SPACING_SLOT, constructor_default = "0px")]
+    letter_spacing: &'static str,
+    #[webapi(slot = CANVAS_CONTEXT_WORD_SPACING_SLOT, constructor_default = "0px")]
+    word_spacing: &'static str,
     #[webapi(
         slot = CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
         constructor_default = true

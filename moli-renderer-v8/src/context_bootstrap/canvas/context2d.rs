@@ -1923,6 +1923,7 @@ fn draw_canvas_context_text<'s>(
     };
     let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
+    let text = super::text_spacing::run(scope, context, text, &font);
     let baseline = canvas_text_baseline(scope, context);
     let paint = context_paint(scope, context, style, transform);
     if paint.pattern.is_none() && transform == PaintTransform2D::IDENTITY {
@@ -2385,7 +2386,10 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let (actual_bounding_box_ascent, actual_bounding_box_descent) =
         measure_text_vertical_bounds(&parsed.text, &font, baseline);
     let declaration = CanvasTextMetricsDeclaration {
-        width: measure_text_width(&parsed.text, &font),
+        width: measure_text_width(
+            super::text_spacing::run(scope, args.this(), &parsed.text, &font),
+            &font,
+        ),
         actual_bounding_box_ascent,
         actual_bounding_box_descent,
     };

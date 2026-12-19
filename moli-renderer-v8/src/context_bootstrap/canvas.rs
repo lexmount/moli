@@ -93,6 +93,7 @@ mod path;
 mod path2d;
 mod pattern;
 mod state;
+pub(super) mod text_spacing;
 mod transform;
 use moli_webapi::webgl;
 
