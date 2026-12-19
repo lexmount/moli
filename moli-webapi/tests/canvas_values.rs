@@ -73,6 +73,8 @@ fn standalone_bitmap_metrics_and_gradient_bindings_need_no_pixel_host() {
         publish(scope, "bitmap", bitmap);
         let metrics = text_metrics::CanvasTextMetricsDeclaration {
             width: 12.5,
+            actual_bounding_box_left: -1.25,
+            actual_bounding_box_right: 11.5,
             actual_bounding_box_ascent: 8.0,
             actual_bounding_box_descent: 2.0,
         }
@@ -83,7 +85,7 @@ fn standalone_bitmap_metrics_and_gradient_bindings_need_no_pixel_host() {
         publish(scope, "gradient", gradient);
         eval(
             scope,
-            "if(bitmap.width!==3 || bitmap.height!==4 || metrics.width!==12.5 || metrics.actualBoundingBoxAscent!==8 || metrics.actualBoundingBoxDescent!==2) throw 'value'; bitmap.close();bitmap.close();if(bitmap.width!==0 || bitmap.height!==0) throw 'close'; gradient.addColorStop(0.5,'red'); try{gradient.addColorStop(2,'red');throw 'offset accepted'}catch(e){if(e.name!=='IndexSizeError')throw e;}",
+            "if(bitmap.width!==3 || bitmap.height!==4 || metrics.width!==12.5 || metrics.actualBoundingBoxLeft!==-1.25 || metrics.actualBoundingBoxRight!==11.5 || metrics.actualBoundingBoxAscent!==8 || metrics.actualBoundingBoxDescent!==2) throw 'value'; bitmap.close();bitmap.close();if(bitmap.width!==0 || bitmap.height!==0) throw 'close'; gradient.addColorStop(0.5,'red'); try{gradient.addColorStop(2,'red');throw 'offset accepted'}catch(e){if(e.name!=='IndexSizeError')throw e;}",
         );
     });
 }
@@ -111,7 +113,7 @@ fn text_metrics_snapshot_getters_preserve_receiver_checks_and_slots() {
         let pending = template.new_instance(scope).unwrap();
         let legacy = template.new_instance(scope).unwrap();
         for object in [snapshot, pending] {
-            for (index, number) in [7.5, 3.0, -0.0].into_iter().enumerate() {
+            for (index, number) in [7.5, -2.0, 9.5, 3.0, -0.0].into_iter().enumerate() {
                 assert!(
                     object.set_internal_field(index + 1, v8::Number::new(scope, number).into())
                 );
@@ -120,6 +122,8 @@ fn text_metrics_snapshot_getters_preserve_receiver_checks_and_slots() {
         interface.initialize(scope, snapshot).unwrap();
         text_metrics::CanvasTextMetricsDeclaration {
             width: 11.5,
+            actual_bounding_box_left: -1.25,
+            actual_bounding_box_right: 12.25,
             actual_bounding_box_ascent: 5.0,
             actual_bounding_box_descent: 1.0,
         }
@@ -138,8 +142,10 @@ fn text_metrics_snapshot_getters_preserve_receiver_checks_and_slots() {
             Object.setPrototypeOf(snapshot, null);
             for (const [key, direct, fallback] of [
                 ['width', 7.5, 11.5],
-                ['actualBoundingBoxAscent', 3, 5],
-                ['actualBoundingBoxDescent', -0, 1],
+                ['actualBoundingBoxLeft', -2.0, -1.25],
+                ['actualBoundingBoxRight', 9.5, 12.25],
+                ['actualBoundingBoxAscent', 3.0, 5.0],
+                ['actualBoundingBoxDescent', -0.0, 1.0],
             ]) {
                 const d = Object.getOwnPropertyDescriptor(proto, key);
                 const get = d.get;

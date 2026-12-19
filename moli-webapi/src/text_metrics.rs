@@ -2,13 +2,17 @@ use crate::interfaces as web_api_interfaces;
 use moli_webapi_declare::{BindError, WebApiFunctionTemplate, WebApiObject, WebApiSnapshot};
 
 const TEXT_METRICS_WIDTH_SLOT: &str = "__moliTextMetricsWidth";
+const TEXT_METRICS_LEFT_SLOT: &str = "__moliTextMetricsActualBoundingBoxLeft";
+const TEXT_METRICS_RIGHT_SLOT: &str = "__moliTextMetricsActualBoundingBoxRight";
 const TEXT_METRICS_ASCENT_SLOT: &str = "__moliTextMetricsActualBoundingBoxAscent";
 const TEXT_METRICS_DESCENT_SLOT: &str = "__moliTextMetricsActualBoundingBoxDescent";
 
 // The interface ID occupies field zero. Each measurement owns its snapshot.
 const WIDTH: usize = 1;
-const ASCENT: usize = 2;
-const DESCENT: usize = 3;
+const LEFT: usize = 2;
+const RIGHT: usize = 3;
+const ASCENT: usize = 4;
+const DESCENT: usize = 5;
 const FIELD_COUNT: usize = DESCENT + 1;
 
 #[derive(WebApiObject)]
@@ -16,6 +20,10 @@ const FIELD_COUNT: usize = DESCENT + 1;
 pub struct CanvasTextMetricsDeclaration {
     #[webapi(slot = TEXT_METRICS_WIDTH_SLOT)]
     pub width: f64,
+    #[webapi(slot = TEXT_METRICS_LEFT_SLOT)]
+    pub actual_bounding_box_left: f64,
+    #[webapi(slot = TEXT_METRICS_RIGHT_SLOT)]
+    pub actual_bounding_box_right: f64,
     #[webapi(slot = TEXT_METRICS_ASCENT_SLOT)]
     pub actual_bounding_box_ascent: f64,
     #[webapi(slot = TEXT_METRICS_DESCENT_SLOT)]
@@ -34,6 +42,8 @@ impl CanvasTextMetricsDeclaration {
         if object.internal_field_count() == FIELD_COUNT {
             for (index, value) in [
                 (WIDTH, self.width),
+                (LEFT, self.actual_bounding_box_left),
+                (RIGHT, self.actual_bounding_box_right),
                 (ASCENT, self.actual_bounding_box_ascent),
                 (DESCENT, self.actual_bounding_box_descent),
             ] {
@@ -52,6 +62,16 @@ const WIDTH_VALUE: WebApiSnapshot = WebApiSnapshot::Field {
     slot: TEXT_METRICS_WIDTH_SLOT,
     property: "TextMetrics.width",
 };
+const LEFT_VALUE: WebApiSnapshot = WebApiSnapshot::Field {
+    index: LEFT,
+    slot: TEXT_METRICS_LEFT_SLOT,
+    property: "TextMetrics.actualBoundingBoxLeft",
+};
+const RIGHT_VALUE: WebApiSnapshot = WebApiSnapshot::Field {
+    index: RIGHT,
+    slot: TEXT_METRICS_RIGHT_SLOT,
+    property: "TextMetrics.actualBoundingBoxRight",
+};
 const ASCENT_VALUE: WebApiSnapshot = WebApiSnapshot::Field {
     index: ASCENT,
     slot: TEXT_METRICS_ASCENT_SLOT,
@@ -68,6 +88,10 @@ const DESCENT_VALUE: WebApiSnapshot = WebApiSnapshot::Field {
 struct TextMetricsPrototypeDeclaration {
     #[webapi(accessor_property, snapshot = WIDTH_VALUE)]
     width: (),
+    #[webapi(accessor_property = "actualBoundingBoxLeft", snapshot = LEFT_VALUE)]
+    actual_bounding_box_left: (),
+    #[webapi(accessor_property = "actualBoundingBoxRight", snapshot = RIGHT_VALUE)]
+    actual_bounding_box_right: (),
     #[webapi(accessor_property = "actualBoundingBoxAscent", snapshot = ASCENT_VALUE)]
     actual_bounding_box_ascent: (),
     #[webapi(accessor_property = "actualBoundingBoxDescent", snapshot = DESCENT_VALUE)]

@@ -300,6 +300,8 @@ fn canvas_factories_preserve_v8_template_and_native_identity_without_public_look
     with_unpublished_interface("TextMetrics", |scope, interface| {
         let metrics = moli_webapi::text_metrics::CanvasTextMetricsDeclaration {
             width: 12.5,
+            actual_bounding_box_left: -1.25,
+            actual_bounding_box_right: 11.5,
             actual_bounding_box_ascent: 8.0,
             actual_bounding_box_descent: 2.0,
         }

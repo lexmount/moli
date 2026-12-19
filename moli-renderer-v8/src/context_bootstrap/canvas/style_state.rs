@@ -6,11 +6,12 @@ use super::*;
 use crate::util::{get_private_object, get_private_value, set_private_value, v8str};
 use crate::webidl;
 use moli_webapi::canvas_context_values::{
-    CANVAS_CONTEXT_FONT_KERNING_SLOT, CANVAS_CONTEXT_FONT_STRETCH_SLOT,
-    CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT, CANVAS_CONTEXT_TEXT_RENDERING_SLOT,
+    CANVAS_CONTEXT_DIRECTION_SLOT, CANVAS_CONTEXT_LETTER_SPACING_SLOT,
+    CANVAS_CONTEXT_WORD_SPACING_SLOT, OFFSCREEN_CANVAS_INHERITED_RTL_SLOT,
 };
 use moli_webapi::canvas_context_values::{
-    CANVAS_CONTEXT_LETTER_SPACING_SLOT, CANVAS_CONTEXT_WORD_SPACING_SLOT,
+    CANVAS_CONTEXT_FONT_KERNING_SLOT, CANVAS_CONTEXT_FONT_STRETCH_SLOT,
+    CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT, CANVAS_CONTEXT_TEXT_RENDERING_SLOT,
 };
 use moli_webapi_declare::{WebApiValue, web_api_object_target};
 use style::values::specified::length::{LengthUnit, NoCalcLength};
@@ -216,6 +217,8 @@ macro_rules! style_state_declaration {
             letter_spacing: (),
             #[webapi(accessor_property = "wordSpacing", getter = word_spacing_getter, setter = spacing_setter, data = v8str(scope, CANVAS_CONTEXT_WORD_SPACING_SLOT))]
             word_spacing: (),
+            #[webapi(accessor_property, getter = direction_getter, setter = direction_setter)]
+            direction: (),
             #[webapi(accessor_property = "textAlign", getter = text_align_getter, setter = text_align_setter)]
             text_align: (),
             #[webapi(accessor_property = "textBaseline", getter = text_baseline_getter, setter = text_baseline_setter)]
@@ -279,6 +282,7 @@ state_getter!(shadow_offset_x_getter, CANVAS_CONTEXT_SHADOW_OFFSET_X_SLOT);
 state_getter!(shadow_offset_y_getter, CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT);
 state_getter!(letter_spacing_getter, CANVAS_CONTEXT_LETTER_SPACING_SLOT);
 state_getter!(word_spacing_getter, CANVAS_CONTEXT_WORD_SPACING_SLOT);
+state_getter!(direction_getter, CANVAS_CONTEXT_DIRECTION_SLOT);
 state_getter!(text_align_getter, CANVAS_CONTEXT_TEXT_ALIGN_SLOT);
 state_getter!(text_baseline_getter, CANVAS_CONTEXT_TEXT_BASELINE_SLOT);
 
@@ -457,6 +461,70 @@ pub(super) fn text_run<'a, 's>(
         spacing(CANVAS_CONTEXT_LETTER_SPACING_SLOT),
         spacing(CANVAS_CONTEXT_WORD_SPACING_SLOT),
     )
+}
+
+#[derive(strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+enum TextDirection {
+    Inherit,
+    Ltr,
+    Rtl,
+}
+
+fn direction_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    enum_setter::<TextDirection>(scope, args, CANVAS_CONTEXT_DIRECTION_SLOT);
+}
+
+fn inherited_rtl<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) -> bool {
+    let Some(canvas) = super::backing_store::canvas_owner_from_context(scope, context) else {
+        return false;
+    };
+    if let Some(value) = get_private_value(scope, canvas, OFFSCREEN_CANVAS_INHERITED_RTL_SLOT) {
+        return value.is_true();
+    }
+    let Ok((runtime, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, canvas)
+    else {
+        return false;
+    };
+    moli_selector::html_directionality(unsafe { &*runtime }.dom_host(), handle)
+        == moli_selector::CssDirection::Rtl
+}
+
+/// Distance from the left edge of the advance to the text alignment point.
+pub(super) fn text_anchor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    width: f64,
+) -> f64 {
+    let context = web_api_object_target(scope, context).expect("validated Canvas receiver");
+    let align = get_private_value(scope, context, CANVAS_CONTEXT_TEXT_ALIGN_SLOT)
+        .and_then(|value| value.to_rust_string_lossy(scope).parse().ok())
+        .unwrap_or(TextAlign::Start);
+    match align {
+        TextAlign::Left => 0.0,
+        TextAlign::Right => width,
+        TextAlign::Center => width * 0.5,
+        TextAlign::Start | TextAlign::End => {
+            let rtl = match get_private_value(scope, context, CANVAS_CONTEXT_DIRECTION_SLOT)
+                .and_then(|value| value.to_rust_string_lossy(scope).parse().ok())
+                .unwrap_or(TextDirection::Inherit)
+            {
+                TextDirection::Ltr => false,
+                TextDirection::Rtl => true,
+                TextDirection::Inherit => inherited_rtl(scope, context),
+            };
+            if matches!(align, TextAlign::Start) == rtl {
+                width
+            } else {
+                0.0
+            }
+        }
+    }
 }
 
 fn text_align_setter<'s>(
