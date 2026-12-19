@@ -661,7 +661,10 @@ mod tests {
         let moli_layout::LayoutImageContent::Raster(pixels) = ready.content else {
             panic!("preload decoded raster");
         };
-        assert_eq!(pixels.as_ref().as_ref(), &[1, 2, 3, 255]);
+        assert_eq!(
+            pixels.pixels().unwrap().unwrap().as_ref().as_ref(),
+            &[1, 2, 3, 255]
+        );
     }
 
     #[test]

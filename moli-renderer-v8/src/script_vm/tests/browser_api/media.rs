@@ -460,7 +460,12 @@ async fn media_source_appends_h264_and_paints_the_seeked_frame() {
             "object-fit declaration {fit:?}"
         );
 
-        let pixels = &snapshot.image(image.image).unwrap().image;
+        let pixels = snapshot
+            .image(image.image)
+            .unwrap()
+            .pixels()
+            .unwrap()
+            .unwrap();
         let pixel = &pixels.rgba[..4];
         assert!(pixel[0] < 12 && pixel[1] < 12 && pixel[2] > 240 && pixel[3] == 255);
     }

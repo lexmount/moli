@@ -416,7 +416,7 @@ impl SvgLayoutSource for ImageLayoutSource<'_> {
             EmbeddedImage::Raster(pixels) => LayoutImageResource {
                 intrinsic_width: pixels.width as f32,
                 intrinsic_height: pixels.height as f32,
-                content: LayoutImageContent::Raster(pixels.clone()),
+                content: LayoutImageContent::Raster(pixels.clone().into()),
             },
             EmbeddedImage::Svg(svg) => LayoutImageResource {
                 intrinsic_width: svg.metadata().concrete_width,

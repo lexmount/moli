@@ -381,5 +381,7 @@ fn image_source_can_decode(runtime: &PageScriptHost, handle: DomHandle, source: 
     {
         return false;
     }
-    runtime.image_resource_is_ready(handle) && image_intrinsic_dimensions(runtime, handle).is_some()
+    runtime.image_resource_is_ready(handle)
+        && image_intrinsic_dimensions(runtime, handle).is_some()
+        && runtime.image_pixels_available(handle)
 }

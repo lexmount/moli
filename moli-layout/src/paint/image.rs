@@ -72,7 +72,7 @@ pub(super) fn project_replaced_image<N>(
         || container.height <= 0.0
         || object.width <= 0.0
         || object.height <= 0.0
-        || matches!(&resource.content, LayoutImageContent::Raster(pixels) if pixels.width == 0 || pixels.height == 0)
+        || matches!(&resource.content, LayoutImageContent::Raster(pixels) if matches!(pixels.dimensions(), (0, _) | (_, 0)))
     {
         return;
     }

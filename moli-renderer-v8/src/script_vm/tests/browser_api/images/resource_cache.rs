@@ -64,7 +64,7 @@ async fn replacing_an_image_reclaims_its_exclusive_decode_at_the_byte_limit() {
 }
 
 #[tokio::test]
-async fn foreign_object_image_in_an_external_capture_stays_charged_until_release() {
+async fn foreign_object_capture_can_restore_the_old_source_after_eviction() {
     use moli_page_types::LayoutPolicy;
     for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
         check_replacement_at_limit(policy, true, true).await;
@@ -126,15 +126,6 @@ async fn check_replacement_at_limit(
             );
         }
         run_next_image_event_task(&mut vm, &loader, name).await;
-        if let Some(snapshot) = capture.take() {
-            assert_eq!(vm.eval("events.join()").unwrap(), "error", "{policy:?}");
-            assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
-            let painted = moli_paint::raster_snapshot(&snapshot).unwrap();
-            assert!(painted.rgba.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
-            drop(snapshot);
-            assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES - 4);
-            break;
-        }
         assert_eq!(
             vm.eval("events.join()").unwrap(),
             "load",
@@ -148,7 +139,14 @@ async fn check_replacement_at_limit(
             painted.rgba.as_chunks::<4>().0.contains(&color),
             "{policy:?}, embedded={embedded}, {name}"
         );
-        if keep_capture {
+        if let Some(old) = capture.take() {
+            let painted = moli_paint::raster_snapshot(&old).unwrap();
+            assert!(painted.rgba.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
+            assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+            let current = moli_paint::raster_snapshot(&snapshot).unwrap();
+            assert!(current.rgba.as_chunks::<4>().0.contains(&color));
+            assert!(vm.take_pending_subresource_fetch_infos().is_empty());
+        } else if keep_capture {
             capture = Some(snapshot);
         }
     }
@@ -222,7 +220,9 @@ async fn superseding_an_image_with_a_queued_budget_request_cannot_reclaim_its_su
                 .unwrap()
                 .unwrap()
                 .images[0]
-                .image
+                .pixels()
+                .unwrap()
+                .unwrap()
                 .rgba,
             [255, 0, 0, 255]
         );
@@ -571,7 +571,7 @@ async fn check_frame_image(cache_headers: &'static str, shared: bool) {
         else {
             panic!("expected raster content")
         };
-        pixels
+        pixels.pixels().unwrap().unwrap()
     };
     let parent_pixels = pixels(None, "#parent-image");
     let first = pixels(Some(frame_document("first")), "#first-image");

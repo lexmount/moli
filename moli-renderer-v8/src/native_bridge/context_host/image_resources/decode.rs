@@ -18,15 +18,14 @@ use crate::{
         RendererPageImageLoadEventTaskId,
     },
     resource::{
-        DecodedPixels, EncodedImage, ImageSource, RasterSource, SharedImageDecode,
+        DecodedPixels, EncodedImage, ImageSource, SharedImageDecode,
         image_budget::{
             IMAGE_DECODE_SLOTS, ImageDecodedBytesPermit, ImageEncodedBytesPermit,
             ImageResourceBudgetError, SharedImageResourceBudget,
         },
+        raster_cache::{IMAGE_DECODE_CONCURRENCY, RasterCache, RasterSource},
     },
 };
-
-const IMAGE_DECODE_CONCURRENCY: usize = 4;
 
 #[derive(Clone)]
 pub(super) struct ImageDecodeCoordinator {
@@ -34,6 +33,7 @@ pub(super) struct ImageDecodeCoordinator {
 }
 
 struct ImageDecodeCoordinatorInner {
+    cache: Arc<RasterCache>,
     budget: SharedImageResourceBudget,
     concurrency: Arc<tokio::sync::Semaphore>,
     inputs: Mutex<VecDeque<DecodeInput>>,
@@ -84,14 +84,14 @@ pub(super) struct DecodeBudgetRequest {
 }
 
 impl DecodeBudgetRequest {
-    pub(super) fn fulfill(self, budget: &SharedImageResourceBudget, reclaim: impl FnOnce()) {
+    pub(super) fn fulfill(self, budget: &RasterCache, reclaim: impl FnOnce()) {
         if self.reply.is_closed() {
             return;
         }
         // Another consumer may have released its permit on the way here.
-        let result = budget.reserve_decoded(self.bytes).or_else(|_| {
+        let result = budget.reserve(self.bytes).or_else(|_| {
             reclaim();
-            budget.reserve_decoded(self.bytes)
+            budget.reserve(self.bytes)
         });
         let _ = self.reply.send(result);
     }
@@ -132,9 +132,11 @@ impl DecodeRoute {
 
 impl Default for ImageDecodeCoordinator {
     fn default() -> Self {
+        let budget = SharedImageResourceBudget::default();
         Self {
             inner: Arc::new(ImageDecodeCoordinatorInner {
-                budget: SharedImageResourceBudget::default(),
+                cache: RasterCache::new(budget.clone()),
+                budget,
                 concurrency: Arc::new(tokio::sync::Semaphore::new(IMAGE_DECODE_CONCURRENCY)),
                 inputs: Mutex::default(),
             }),
@@ -156,6 +158,10 @@ pub(super) enum ImageDecodeResult {
 impl ImageDecodeCoordinator {
     pub(super) fn budget(&self) -> &SharedImageResourceBudget {
         &self.inner.budget
+    }
+
+    pub(super) fn cache(&self) -> &Arc<RasterCache> {
+        &self.inner.cache
     }
 
     fn shared_input(
@@ -341,14 +347,20 @@ impl ImageDecodeCoordinator {
                     format!("encoded image budget rejected the resource: {error:?}")
                 })?,
         };
-        let (input, digest) = self
+        let cache = self.inner.cache.clone();
+        let input = self
             .run_blocking(move || {
                 let snapshot = encoded.snapshot().map_err(|error| error.to_string())?;
                 let digest = moli_crypto::sha256_digest(&snapshot);
-                Ok((DecodeSnapshot { encoded, snapshot }, digest))
+                Ok(DecodeSnapshot {
+                    encoded,
+                    snapshot,
+                    cache,
+                    digest,
+                })
             })
             .await?;
-        let shared = self.shared_input(digest, descriptor);
+        let shared = self.shared_input(input.digest, descriptor);
         let result = shared
             .get_or_decode(
                 self.budget(),
@@ -392,11 +404,14 @@ impl ImageDecodeCoordinator {
             .ok_or_else(|| "decoded image byte estimate overflowed".to_owned())?;
         let route = route.as_ref();
         let reserve = |bytes| async move {
-            let result = match (self.budget().reserve_decoded(bytes), route) {
-                (Err(ImageResourceBudgetError::DecodedByteLimit), Some(route)) => {
-                    route.request(bytes).await
-                }
-                (result, _) => result,
+            // The page route evicts idle pixels after checking the request
+            // is still current. CSS and preloads have no page to ask.
+            let result = match self.budget().reserve_decoded(bytes) {
+                Err(ImageResourceBudgetError::DecodedByteLimit) => match route {
+                    Some(route) => route.request(bytes).await,
+                    None => self.cache().reserve(bytes),
+                },
+                result => result,
             };
             result.map_err(|error| format!("decoded image budget rejected the resource: {error:?}"))
         };
@@ -424,6 +439,8 @@ impl ImageDecodeCoordinator {
 }
 
 struct DecodeSnapshot {
+    cache: Arc<RasterCache>,
+    digest: [u8; 32],
     encoded: moli_parkable_image::ParkableImage,
     snapshot: moli_parkable_image::ParkableImageSnapshot,
 }
@@ -439,20 +456,23 @@ fn decode_snapshot(
     base_url: Option<Arc<url::Url>>,
     mut permit: ImageDecodedBytesPermit,
 ) -> Result<DecodeAttempt, String> {
-    let DecodeSnapshot { encoded, snapshot } = input;
+    let DecodeSnapshot {
+        encoded,
+        snapshot,
+        cache,
+        digest,
+    } = input;
     let source = match metadata {
         ImageDecodeMetadata::Raster(metadata) => {
             let decoded = moli_image::decode_raster_image_with_metadata(&snapshot, metadata)
                 .map_err(|error| error.to_string())?;
             permit.record_raster(metadata, encoded.len(), &decoded.image);
-            ImageSource::Raster(RasterSource {
-                encoded,
-                metadata,
-                pixels: DecodedPixels {
-                    image: Arc::new(decoded.image),
-                    permit,
-                },
-            })
+            let source = RasterSource::new(cache, encoded, metadata, digest);
+            source.prime(DecodedPixels {
+                image: Arc::new(decoded.image),
+                permit,
+            });
+            ImageSource::Raster(source)
         }
         ImageDecodeMetadata::Svg(_) => {
             let base = base_url.as_deref().cloned().unwrap_or_else(|| {
@@ -463,7 +483,12 @@ fn decode_snapshot(
             let measured_bytes = decoded.retained_byte_estimate(snapshot.len());
             if permit.grow_to(measured_bytes).is_err() {
                 return Ok(DecodeAttempt::NeedBudget(
-                    DecodeSnapshot { encoded, snapshot },
+                    DecodeSnapshot {
+                        encoded,
+                        snapshot,
+                        cache,
+                        digest,
+                    },
                     measured_bytes,
                 ));
             }
@@ -582,7 +607,9 @@ mod tests {
         let ImageSource::Raster(source) = a.as_ref() else {
             panic!("expected raster")
         };
-        let projection = source.pixels.image.clone();
+        let projection = moli_layout::PaintImageSource::pixels(source.as_ref())
+            .unwrap()
+            .unwrap();
         drop((a, b));
         let budget = coordinator.budget();
         assert_eq!(budget.counters().2, 4);
@@ -638,6 +665,54 @@ mod tests {
         let separate = decoded(&other, descriptor, encoded).await;
         assert!(!Arc::ptr_eq(&fresh, &separate));
         assert_eq!(other.inner.budget.counters().2, 4);
+    }
+
+    #[tokio::test]
+    async fn svg_without_a_page_route_can_reclaim_idle_raster_pixels() {
+        use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+        let coordinator = ImageDecodeCoordinator::default();
+        let manager = ParkableImageManager::default();
+        let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>"#;
+        let need =
+            moli_svg_dom::SvgImageDocument::parse(bytes, url::Url::parse("about:blank").unwrap())
+                .unwrap()
+                .retained_byte_estimate(bytes.len())
+                .max(bytes.len() * 8);
+        let _pressure = coordinator
+            .budget()
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - need)
+            .unwrap();
+        let pixel = moli_image::RgbaImage::try_new(1, 1, vec![0; 4]).unwrap();
+        let png = moli_image::encode_png(&pixel).unwrap().bytes;
+        let image = decoded(
+            &coordinator,
+            ImageResponseDescriptor::raster(moli_image::probe_raster_image(&png).unwrap()),
+            EncodedImage::uncached(manager.from_frozen_bytes(png)),
+        )
+        .await;
+        let ImageSource::Raster(source) = image.as_ref() else {
+            unreachable!()
+        };
+        drop(
+            moli_layout::PaintImageSource::pixels(source.as_ref())
+                .unwrap()
+                .unwrap(),
+        );
+        let svg = decoded(
+            &coordinator,
+            ImageResponseDescriptor::svg(moli_image::probe_svg_image(bytes).unwrap()).unwrap(),
+            EncodedImage::uncached(manager.from_frozen_bytes(bytes.to_vec())),
+        )
+        .await;
+        assert!(matches!(svg.as_ref(), ImageSource::Svg { .. }));
+        assert_eq!(coordinator.budget().raster_stats().0, 1);
+        drop(svg);
+        assert!(
+            moli_layout::PaintImageSource::pixels(source.as_ref())
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(coordinator.budget().raster_stats().0, 2);
     }
 
     #[tokio::test]
@@ -719,7 +794,7 @@ mod tests {
         let ImageSource::Raster(source) = shared.as_ref() else {
             panic!("expected raster source")
         };
-        assert_eq!(source.metadata, metadata);
+        assert!(source.matches(coordinator.budget(), metadata));
         assert_eq!(source.encoded.snapshot().unwrap().as_ref(), bytes);
         drop(shared);
         assert_eq!(manager.diagnostics().image_count, 0);

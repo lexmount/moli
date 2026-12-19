@@ -1005,7 +1005,10 @@ async fn replacing_image_source_discards_queued_stale_decode_pixels() {
     else {
         panic!("replacement decoded raster");
     };
-    assert_eq!(ready.rgba.as_slice(), &[0, 0, 255, 255]);
+    assert_eq!(
+        ready.pixels().unwrap().unwrap().rgba.as_slice(),
+        &[0, 0, 255, 255]
+    );
 }
 
 #[tokio::test]
@@ -1188,7 +1191,10 @@ async fn image_decode_waits_for_in_flight_pixels_and_reuses_the_ready_resource()
         panic!("second shared decoded raster");
     };
     assert!(
-        std::sync::Arc::ptr_eq(&first_pixels, &second_pixels),
+        std::sync::Arc::ptr_eq(
+            &first_pixels.pixels().unwrap().unwrap(),
+            &second_pixels.pixels().unwrap().unwrap()
+        ),
         "same exact request must share one decoded RGBA allocation"
     );
 }

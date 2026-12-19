@@ -386,20 +386,25 @@ impl<'a, 's> PdfPainter<'a, 's> {
                     let key = (image.image.index(), interpolate);
                     if let std::collections::hash_map::Entry::Vacant(entry) = self.images.entry(key)
                     {
-                        entry.insert(super::image::from_rgba(&resource.image, interpolate)?);
+                        let Some(pixels) = resource
+                            .pixels()
+                            .map_err(|_| crate::PaintError::ImageUnavailable)?
+                        else {
+                            continue;
+                        };
+                        entry.insert(super::image::from_rgba(&pixels, interpolate)?);
                     }
                     let data = self.images[&key].clone();
+                    let (width, height) = resource.dimensions();
                     let matrix = crate::geometry::to_backend_transform(image.transform)
                         * Affine::translate((destination.x as f64, destination.y as f64))
                         * Affine::scale_non_uniform(
-                            destination.width as f64 / resource.image.width as f64,
-                            destination.height as f64 / resource.image.height as f64,
+                            destination.width as f64 / width as f64,
+                            destination.height as f64 / height as f64,
                         );
                     self.surface.push_transform(&transform(matrix));
-                    self.surface.draw_image(
-                        data,
-                        super::image_size(resource.image.width, resource.image.height)?,
-                    );
+                    self.surface
+                        .draw_image(data, super::image_size(width, height)?);
                     self.surface.pop();
                 }
                 _ => {

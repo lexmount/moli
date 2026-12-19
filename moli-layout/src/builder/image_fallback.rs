@@ -146,7 +146,7 @@ fn broken_image_icon() -> &'static LayoutImageResource {
         LayoutImageResource {
             intrinsic_width: 16.0,
             intrinsic_height: 16.0,
-            content: LayoutImageContent::Raster(Arc::new(pixels)),
+            content: LayoutImageContent::Raster(Arc::new(pixels).into()),
         }
     })
 }

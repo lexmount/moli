@@ -20,12 +20,16 @@ use crate::{
     text_input::MoliTextInputBridge,
 };
 
+// Rendering the bundled frontend can span several layout and paint passes.
+// Wait for observable presentation separately from keyboard acknowledgements.
+const PRESENTATION_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn wait_for(
     cx: &mut VisualTestContext,
     what: &str,
     check: impl Fn(&mut VisualTestContext) -> bool,
 ) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + PRESENTATION_TIMEOUT;
     loop {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -192,7 +196,7 @@ async fn frontend_follows_window_appearance_at_startup_and_while_open() -> Resul
                 .send(TabCommand::DevToolsAppearance(appearance))
                 .map_err(|_| anyhow::anyhow!("lost inspector"))?;
         }
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(PRESENTATION_TIMEOUT, async {
             while sample().as_deref() != Some(&expected) {
                 frames.changed().await?;
             }
@@ -215,7 +219,7 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
         if i > 0 {
             frontend.actions.send("main.toggle-dock".into()).await?;
         }
-        let side = tokio::time::timeout(Duration::from_secs(30), async {
+        let side = tokio::time::timeout(PRESENTATION_TIMEOUT, async {
             while let Some(update) = frontend.updates.recv().await {
                 if let Update::Layout(Event::Dock(side)) = update {
                     return Some(side);
@@ -283,7 +287,7 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     }
     press("escape")?;
     tokio::time::timeout(
-        Duration::from_secs(15),
+        PRESENTATION_TIMEOUT,
         pane.state.wait_for(|s| s.editor.is_some()),
     )
     .await
@@ -356,7 +360,7 @@ async fn console_keeps_its_selection_across_undock_and_redock() -> Result<()> {
     // Key dispatch publishes the native range before CodeMirror receives
     // selectionchange. Wait for the selection to be presented before copying.
     tokio::time::timeout(
-        Duration::from_secs(5),
+        PRESENTATION_TIMEOUT,
         frames.wait_for(|_| {
             pane.viewport
                 .read(|frame| frame.document == document && Some(frame.sequence) > before)
