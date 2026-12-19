@@ -13,7 +13,7 @@ fn anchor_url_string_function_getter<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = parsed_url_like_attribute(unsafe { &*runtime_ptr }, handle, "href")
+    let value = parsed_hyperlink_url(unsafe { &*runtime_ptr }, handle)
         .map(|url| project(&url))
         .unwrap_or_else(|| parse_failure_value.to_owned());
     if let Some(value) = v8_string(scope, &value) {
@@ -302,7 +302,7 @@ fn hyperlink_url_setter_input<'s>(
     // Resolve the current node and URL only after those script side effects.
     let (runtime_ptr, handle) =
         node_runtime_and_handle_from_object_or_detached(scope, args.this()).ok()?;
-    let url = parsed_url_like_attribute(unsafe { &*runtime_ptr }, handle, "href")?;
+    let url = parsed_hyperlink_url(unsafe { &*runtime_ptr }, handle)?;
     Some((runtime_ptr, handle, url, value))
 }
 
@@ -2744,6 +2744,62 @@ pub(super) struct SvgAElementPrototypeDeclaration {
         setter_data = UsvStringReflection::SvgAnchorPing
     )]
     ping: (),
+    #[webapi(
+        accessor_property,
+        getter = anchor_host_getter_function,
+        setter = anchor_host_setter_function
+    )]
+    host: (),
+    #[webapi(
+        accessor_property,
+        getter = anchor_hostname_getter_function,
+        setter = anchor_hostname_setter_function
+    )]
+    hostname: (),
+    #[webapi(
+        accessor_property,
+        getter = anchor_port_getter_function,
+        setter = anchor_port_setter_function
+    )]
+    port: (),
+    #[webapi(
+        accessor_property,
+        getter = anchor_pathname_getter_function,
+        setter = anchor_pathname_setter_function
+    )]
+    pathname: (),
+    #[webapi(
+        accessor_property,
+        getter = anchor_search_getter_function,
+        setter = anchor_search_setter_function
+    )]
+    search: (),
+    #[webapi(
+        accessor_property,
+        getter = anchor_hash_getter_function,
+        setter = anchor_hash_setter_function
+    )]
+    hash: (),
+    #[webapi(accessor_property, getter = anchor_origin_getter_function)]
+    origin: (),
+    #[webapi(
+        accessor_property,
+        getter = anchor_protocol_getter_function,
+        setter = anchor_protocol_setter_function
+    )]
+    protocol: (),
+    #[webapi(
+        accessor_property,
+        getter = anchor_username_getter_function,
+        setter = anchor_username_setter_function
+    )]
+    username: (),
+    #[webapi(
+        accessor_property,
+        getter = anchor_password_getter_function,
+        setter = anchor_password_setter_function
+    )]
+    password: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

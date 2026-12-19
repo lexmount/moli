@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn svg_anchor_components_read_live_href_and_update_xlink_when_present() {
+    let mut vm = new_storage_html_test_vm("https://svg-anchor-components.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const xlink = 'http://www.w3.org/1999/xlink';
+            const anchor = document.createElementNS('http://www.w3.org/2000/svg','a');
+            const animated = anchor.href;
+            anchor.setAttributeNS(xlink, 'xlink:href','https://one.test:81/sub?a=1#h');
+            if (anchor.host !== 'one.test:81' || anchor.pathname !== '/sub') return 'XLink';
+            anchor.search = '?two=2';
+            if (anchor.hasAttribute('href') || anchor.getAttributeNS(xlink,'href') !== 'https://one.test:81/sub?two=2#h') return 'write';
+            anchor.setAttribute('href','https://two.test/new');
+            anchor.hash = '#changed';
+            if (anchor.hostname !== 'two.test' || anchor.hash !== '') return 'precedence';
+            if (anchor.getAttributeNS(xlink,'href') !== 'https://two.test/new#changed') return 'both';
+            anchor.removeAttributeNS(xlink,'href');
+            anchor.pathname = {toString() { anchor.setAttribute('href','https://three.test/old'); return '/a b'; }};
+            return anchor.href === animated && anchor.getAttribute('href') === 'https://three.test/a%20b' ? 'ok' : 'conversion';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_root_factories_validate_native_receivers_in_main_and_child_realms() {
     let mut vm = new_parsed_test_vm(
         "https://svg-root-receivers.test/",
