@@ -52,15 +52,15 @@ pub(crate) fn editing_host_for_input(
     target: DomHandle,
 ) -> Option<DomHandle> {
     let dom = runtime.dom_host();
-    let host = dom.dom().contenteditable_editing_host(target)?;
+    let target_host = dom.dom().contenteditable_editing_host(target)?;
     let document = dom.owner_document_handle(target)?;
-    if !runtime.document_design_mode_enabled(document) {
-        return Some(host);
-    }
-    match editing_insertion_target(runtime, document)? {
-        EditingInsertionTarget::EditingHost(host) => Some(host),
-        EditingInsertionTarget::TextControl(_) => None,
-    }
+    // Focus survives removeAllRanges(). Without a live editing range there
+    // is no keyboard edit to report to beforeinput listeners.
+    let EditingInsertionTarget::EditingHost(host) = editing_insertion_target(runtime, document)?
+    else {
+        return None;
+    };
+    (host == target_host || runtime.document_design_mode_enabled(document)).then_some(host)
 }
 
 pub(super) fn rich_editing_host_for_selection(
