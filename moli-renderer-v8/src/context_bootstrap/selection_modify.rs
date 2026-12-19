@@ -1,5 +1,6 @@
 use super::selection::{
-    editing_line_target, first_text_descendant, last_text_descendant, text_length,
+    editing_character_target, editing_line_target, first_text_descendant, last_text_descendant,
+    text_length,
 };
 use super::*;
 use crate::document_runtime::DomHandle;
@@ -75,24 +76,6 @@ fn selection_modify_target_in_editing_host<'s>(
     }))
 }
 
-// DOM offsets are UTF-16 code units, even for an extended grapheme.
-fn character_boundary(text: &str, offset: u32, forward: bool) -> Option<u32> {
-    use unicode_segmentation::UnicodeSegmentation;
-
-    let mut start = 0;
-    for cluster in text.graphemes(true) {
-        let end = start + cluster.encode_utf16().count() as u32;
-        if forward && offset < end {
-            return Some(end);
-        }
-        if !forward && offset <= end {
-            return (offset > start).then_some(start);
-        }
-        start = end;
-    }
-    None
-}
-
 fn native_selection_modify_target_in_editing_host(
     runtime: &PageScriptHost,
     editing_host: DomHandle,
@@ -101,19 +84,18 @@ fn native_selection_modify_target_in_editing_host(
     direction: &str,
     granularity: &str,
 ) -> Option<(DomHandle, u32)> {
+    let point = SelectionBoundarySnapshot {
+        container: node,
+        offset,
+    };
+    let forward = direction == "forward";
+    if granularity.eq_ignore_ascii_case("character") {
+        let target = editing_character_target(runtime, editing_host, point, forward)?;
+        return Some((target.container, target.offset));
+    }
     let boundary = granularity.eq_ignore_ascii_case("lineboundary");
     if boundary || granularity.eq_ignore_ascii_case("line") {
-        let point = SelectionBoundarySnapshot {
-            container: node,
-            offset,
-        };
-        let target = editing_line_target(
-            runtime,
-            editing_host,
-            point,
-            direction == "forward",
-            boundary,
-        )?;
+        let target = editing_line_target(runtime, editing_host, point, forward, boundary)?;
         return Some((target.container, target.offset));
     }
     if runtime
@@ -149,11 +131,6 @@ fn native_selection_modify_target_in_editing_host(
                     .chars()
                     .count() as u32;
                 return Some((previous, offset.min(previous_len)));
-            }
-            (_, "character") => {
-                if let Some(next) = character_boundary(&text, offset, direction == "forward") {
-                    return Some((node, next));
-                }
             }
             ("forward", "word") => {
                 let next = next_word_forward(&text, offset as usize) as u32;
