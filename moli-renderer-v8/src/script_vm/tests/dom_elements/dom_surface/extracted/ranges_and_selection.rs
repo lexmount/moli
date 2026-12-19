@@ -3332,6 +3332,64 @@ fn input_event_ranges_follow_the_original_target_during_shadow_dispatch() {
 }
 
 #[test]
+fn exec_command_delete_unwraps_only_redundant_outer_divs() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-outer-div.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  editor.focus();
+  for (const [markup, expected] of [
+    ["<div>ab<div>cd</div></div>", "abcd"],
+    ["<div><div>ab</div>cd</div>", "<div>abcd</div>"],
+    ["<div><p>ab</p>cd</div>", "<p>abcd</p>"],
+    ["<div><b>ab</b><div><i>cd</i></div></div>", "<b>ab</b><i>cd</i>"],
+    ["<div id=x>ab<div>cd</div></div>", '<div id="x">abcd</div>'],
+    ["<div class=x><div>ab</div>cd</div>", '<div class="x"><div>abcd</div></div>'],
+    ["<section>ab<div>cd</div></section>", "<section>abcd</section>"],
+    ["<div>ab<div>cd</div></div><p>z</p>", "<div>abcd</div><p>z</p>"],
+    ["z<div><div>ab</div>cd</div>", "z<div><div>abcd</div></div>"],
+    ["<div>ab<div>cd<br>next</div></div>", "<div>abcd<div>next</div></div>"],
+  ]) {
+    for (const command of ["delete", "forwardDelete", "range"]) {
+      editor.innerHTML = markup;
+      const original = editor.innerHTML;
+      const outer = editor.firstElementChild;
+      const walker = document.createTreeWalker(outer, NodeFilter.SHOW_TEXT);
+      const left = walker.nextNode(), right = walker.nextNode();
+      const live = new Range();
+      live.setStart(left, 1);
+      live.setEnd(left, 2);
+      selection.collapse(left, 2);
+      if (command === "delete") selection.collapse(right, 0);
+      if (command === "range") selection.extend(right, 0);
+      const ok = document.execCommand(command === "range" ? "delete" : command);
+      if (!ok || editor.innerHTML !== expected || !left.isConnected || !right.isConnected ||
+          !selection.isCollapsed || selection.anchorNode !== left || selection.anchorOffset !== 2 ||
+          live.startContainer !== left || live.toString() !== "b") {
+        failures.push([markup, command, editor.innerHTML, selection.anchorOffset, live.toString()]);
+      }
+      if (!document.execCommand("undo") || editor.innerHTML !== original ||
+          !document.execCommand("redo") || editor.innerHTML !== expected) {
+        failures.push(["history", markup, command, editor.innerHTML]);
+      }
+    }
+  }
+  return JSON.stringify(failures);
+})()
+"#,
+        )
+        .expect("joining nested paragraphs should preserve significant wrappers and ranges");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_delete_joins_nested_editable_blocks() {
     let mut vm = new_storage_html_test_vm("https://exec-command-delete-nested-blocks.test/");
     let result = vm

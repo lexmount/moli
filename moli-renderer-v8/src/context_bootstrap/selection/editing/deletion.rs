@@ -1491,7 +1491,7 @@ fn break_before_cell(
     None
 }
 
-fn is_only_plain_div_line(dom: &DomHost, host: DomHandle, mut block: DomHandle) -> bool {
+pub(super) fn is_only_plain_div_line(dom: &DomHost, host: DomHandle, mut block: DomHandle) -> bool {
     while block != host {
         let Some(parent) = dom.parent_node(block) else {
             return false;
