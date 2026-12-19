@@ -1,4 +1,8 @@
-use moli_webapi::canvas_context_values::ImageSmoothingQuality;
+use moli_webapi::canvas_context_values::{
+    CANVAS_CONTEXT_FONT_SIZE_PX_SLOT, CANVAS_CONTEXT_FONT_STRETCH_SLOT,
+    CANVAS_CONTEXT_FONT_STYLE_WEIGHT_SLOT, CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT,
+    ImageSmoothingQuality,
+};
 use moli_webapi_declare::WebApiInstance;
 
 use super::backing_store::canvas_owner_from_context;
@@ -259,8 +263,20 @@ pub(crate) fn canvas_context_font_getter_callback<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = context_string_slot(scope, instance.target(), CANVAS_CONTEXT_FONT_SLOT)
-        .unwrap_or_else(|| "10px sans-serif".to_owned());
+    let context = instance.target();
+    let mut value = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_STYLE_WEIGHT_SLOT)
+        .unwrap_or_default();
+    if !value.is_empty() {
+        value.push(' ');
+    }
+    // Only small-caps has a non-default representation in the font shorthand.
+    if context_string_slot(scope, context, CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT).as_deref()
+        == Some("small-caps")
+    {
+        value.push_str("small-caps ");
+    }
+    let size_family = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT);
+    value.push_str(size_family.as_deref().unwrap_or(DEFAULT_FONT));
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
@@ -281,10 +297,32 @@ pub(crate) fn canvas_context_font_setter_callback<'s>(
         return;
     };
     let context = instance.target();
-    if let Some(value) = moli_css_parse::parse_css_font_for_canvas(&font, || {
-        super::helpers::canvas_font_source(scope, context)
-    }) {
-        set_context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT, &value);
+    if let Some(value) = super::state::resolve_canvas_font(scope, context, font) {
+        set_context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT, &value.size_family);
+        set_context_number_slot(
+            scope,
+            context,
+            CANVAS_CONTEXT_FONT_SIZE_PX_SLOT,
+            f64::from(value.size_px),
+        );
+        set_context_string_slot(
+            scope,
+            context,
+            CANVAS_CONTEXT_FONT_STYLE_WEIGHT_SLOT,
+            &value.style_weight,
+        );
+        set_context_string_slot(
+            scope,
+            context,
+            CANVAS_CONTEXT_FONT_STRETCH_SLOT,
+            &value.stretch,
+        );
+        set_context_string_slot(
+            scope,
+            context,
+            CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT,
+            &value.variant_caps,
+        );
     }
     rv.set_undefined();
 }
@@ -1554,10 +1592,8 @@ fn draw_canvas_context_text<'s>(
         }
         state.transform()
     };
-    let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
-        .unwrap_or_else(|| DEFAULT_FONT.to_owned());
-    let font = moli_css_parse::absolute_font_size_px(&font)
-        .map(moli_canvas::BitmapFont::from_size_px)
+    let font = context_number_slot(scope, context, CANVAS_CONTEXT_FONT_SIZE_PX_SLOT)
+        .map(|px| moli_canvas::BitmapFont::from_size_px(px as f32))
         .unwrap_or_default();
     let Some(color) = context_style_paint(scope, context, slot) else {
         return;
@@ -1723,10 +1759,8 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let Some(parsed) = webidl::parse_args::<CanvasContextMeasureTextArgs>(scope, &args) else {
         return;
     };
-    let font = context_string_slot(scope, instance.target(), CANVAS_CONTEXT_FONT_SLOT)
-        .unwrap_or_else(|| DEFAULT_FONT.to_owned());
-    let font = moli_css_parse::absolute_font_size_px(&font)
-        .map(moli_canvas::BitmapFont::from_size_px)
+    let font = context_number_slot(scope, instance.target(), CANVAS_CONTEXT_FONT_SIZE_PX_SLOT)
+        .map(|px| moli_canvas::BitmapFont::from_size_px(px as f32))
         .unwrap_or_default();
     let baseline = context_string_slot(scope, instance.target(), CANVAS_CONTEXT_TEXT_BASELINE_SLOT)
         .as_deref()

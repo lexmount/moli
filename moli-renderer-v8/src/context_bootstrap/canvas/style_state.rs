@@ -6,12 +6,10 @@ use super::*;
 use crate::util::{get_private_object, get_private_value, set_private_value, v8str};
 use crate::webidl;
 use moli_webapi::canvas_context_values::{
-    CANVAS_CONTEXT_DIRECTION_SLOT, CANVAS_CONTEXT_LETTER_SPACING_SLOT,
+    CANVAS_CONTEXT_DIRECTION_SLOT, CANVAS_CONTEXT_FONT_KERNING_SLOT,
+    CANVAS_CONTEXT_FONT_STRETCH_SLOT, CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT,
+    CANVAS_CONTEXT_LETTER_SPACING_SLOT, CANVAS_CONTEXT_TEXT_RENDERING_SLOT,
     CANVAS_CONTEXT_WORD_SPACING_SLOT, OFFSCREEN_CANVAS_INHERITED_RTL_SLOT,
-};
-use moli_webapi::canvas_context_values::{
-    CANVAS_CONTEXT_FONT_KERNING_SLOT, CANVAS_CONTEXT_FONT_STRETCH_SLOT,
-    CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT, CANVAS_CONTEXT_TEXT_RENDERING_SLOT,
 };
 use moli_webapi_declare::{WebApiValue, web_api_object_target};
 use style::values::specified::length::{LengthUnit, NoCalcLength};
@@ -217,20 +215,20 @@ macro_rules! style_state_declaration {
             letter_spacing: (),
             #[webapi(accessor_property = "wordSpacing", getter = word_spacing_getter, setter = spacing_setter, data = v8str(scope, CANVAS_CONTEXT_WORD_SPACING_SLOT))]
             word_spacing: (),
-            #[webapi(accessor_property, getter = direction_getter, setter = direction_setter)]
-            direction: (),
-            #[webapi(accessor_property = "textAlign", getter = text_align_getter, setter = text_align_setter)]
-            text_align: (),
-            #[webapi(accessor_property = "textBaseline", getter = text_baseline_getter, setter = text_baseline_setter)]
-            text_baseline: (),
-            #[webapi(accessor_property = "textRendering", getter = text_rendering_getter, setter = text_rendering_setter)]
-            text_rendering: (),
             #[webapi(accessor_property = "fontKerning", getter = font_kerning_getter, setter = font_kerning_setter)]
             font_kerning: (),
             #[webapi(accessor_property = "fontStretch", getter = font_stretch_getter, setter = font_stretch_setter)]
             font_stretch: (),
             #[webapi(accessor_property = "fontVariantCaps", getter = font_variant_caps_getter, setter = font_variant_caps_setter)]
             font_variant_caps: (),
+            #[webapi(accessor_property = "textRendering", getter = text_rendering_getter, setter = text_rendering_setter)]
+            text_rendering: (),
+            #[webapi(accessor_property, getter = direction_getter, setter = direction_setter)]
+            direction: (),
+            #[webapi(accessor_property = "textAlign", getter = text_align_getter, setter = text_align_setter)]
+            text_align: (),
+            #[webapi(accessor_property = "textBaseline", getter = text_baseline_getter, setter = text_baseline_setter)]
+            text_baseline: (),
         }
     };
 }
@@ -282,9 +280,6 @@ state_getter!(shadow_offset_x_getter, CANVAS_CONTEXT_SHADOW_OFFSET_X_SLOT);
 state_getter!(shadow_offset_y_getter, CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT);
 state_getter!(letter_spacing_getter, CANVAS_CONTEXT_LETTER_SPACING_SLOT);
 state_getter!(word_spacing_getter, CANVAS_CONTEXT_WORD_SPACING_SLOT);
-state_getter!(direction_getter, CANVAS_CONTEXT_DIRECTION_SLOT);
-state_getter!(text_align_getter, CANVAS_CONTEXT_TEXT_ALIGN_SLOT);
-state_getter!(text_baseline_getter, CANVAS_CONTEXT_TEXT_BASELINE_SLOT);
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasShadowStyles")]
@@ -471,12 +466,47 @@ enum TextDirection {
     Rtl,
 }
 
-fn direction_setter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    enum_setter::<TextDirection>(scope, args, CANVAS_CONTEXT_DIRECTION_SLOT);
+#[derive(strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+enum FontKerning {
+    Auto,
+    Normal,
+    None,
+}
+
+#[derive(strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "kebab-case")]
+enum FontStretch {
+    UltraCondensed,
+    ExtraCondensed,
+    Condensed,
+    SemiCondensed,
+    Normal,
+    SemiExpanded,
+    Expanded,
+    ExtraExpanded,
+    UltraExpanded,
+}
+
+#[derive(strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "kebab-case")]
+enum FontVariantCaps {
+    Normal,
+    SmallCaps,
+    AllSmallCaps,
+    PetiteCaps,
+    AllPetiteCaps,
+    Unicase,
+    TitlingCaps,
+}
+
+#[derive(strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "camelCase")]
+enum TextRendering {
+    Auto,
+    OptimizeSpeed,
+    OptimizeLegibility,
+    GeometricPrecision,
 }
 
 fn inherited_rtl<'s>(scope: &mut v8::PinScope<'s, '_>, context: v8::Local<'s, v8::Object>) -> bool {
@@ -527,103 +557,62 @@ pub(super) fn text_anchor<'s>(
     }
 }
 
-fn text_align_setter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    enum_setter::<TextAlign>(scope, args, CANVAS_CONTEXT_TEXT_ALIGN_SLOT);
+macro_rules! text_enum_accessors {
+    ($ty:ty, $slot:ident, $getter:ident, $setter:ident) => {
+        state_getter!($getter, $slot);
+
+        fn $setter<'s>(
+            scope: &mut v8::PinScope<'s, '_>,
+            args: v8::FunctionCallbackArguments<'s>,
+            _rv: v8::ReturnValue<'_, v8::Value>,
+        ) {
+            enum_setter::<$ty>(scope, args, $slot);
+        }
+    };
 }
 
-fn text_baseline_setter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    enum_setter::<TextBaseline>(scope, args, CANVAS_CONTEXT_TEXT_BASELINE_SLOT);
-}
-
-#[derive(strum::EnumString, strum::IntoStaticStr)]
-#[strum(serialize_all = "lowercase")]
-enum FontKerning {
-    Auto,
-    Normal,
-    None,
-}
-
-#[derive(strum::EnumString, strum::IntoStaticStr)]
-#[strum(serialize_all = "kebab-case")]
-enum FontStretch {
-    UltraCondensed,
-    ExtraCondensed,
-    Condensed,
-    SemiCondensed,
-    Normal,
-    SemiExpanded,
-    Expanded,
-    ExtraExpanded,
-    UltraExpanded,
-}
-
-#[derive(strum::EnumString, strum::IntoStaticStr)]
-#[strum(serialize_all = "kebab-case")]
-enum FontVariantCaps {
-    Normal,
-    SmallCaps,
-    AllSmallCaps,
-    PetiteCaps,
-    AllPetiteCaps,
-    Unicase,
-    TitlingCaps,
-}
-
-state_getter!(font_kerning_getter, CANVAS_CONTEXT_FONT_KERNING_SLOT);
-fn font_kerning_setter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    enum_setter::<FontKerning>(scope, args, CANVAS_CONTEXT_FONT_KERNING_SLOT);
-}
-
-state_getter!(font_stretch_getter, CANVAS_CONTEXT_FONT_STRETCH_SLOT);
-fn font_stretch_setter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    enum_setter::<FontStretch>(scope, args, CANVAS_CONTEXT_FONT_STRETCH_SLOT);
-}
-
-state_getter!(
-    font_variant_caps_getter,
-    CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT
+text_enum_accessors!(
+    TextDirection,
+    CANVAS_CONTEXT_DIRECTION_SLOT,
+    direction_getter,
+    direction_setter
 );
-fn font_variant_caps_setter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    enum_setter::<FontVariantCaps>(scope, args, CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT);
-}
-
-#[derive(strum::EnumString, strum::IntoStaticStr)]
-#[strum(serialize_all = "camelCase")]
-enum TextRendering {
-    Auto,
-    OptimizeSpeed,
-    OptimizeLegibility,
-    GeometricPrecision,
-}
-
-state_getter!(text_rendering_getter, CANVAS_CONTEXT_TEXT_RENDERING_SLOT);
-fn text_rendering_setter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    enum_setter::<TextRendering>(scope, args, CANVAS_CONTEXT_TEXT_RENDERING_SLOT);
-}
+text_enum_accessors!(
+    TextAlign,
+    CANVAS_CONTEXT_TEXT_ALIGN_SLOT,
+    text_align_getter,
+    text_align_setter
+);
+text_enum_accessors!(
+    TextBaseline,
+    CANVAS_CONTEXT_TEXT_BASELINE_SLOT,
+    text_baseline_getter,
+    text_baseline_setter
+);
+text_enum_accessors!(
+    FontKerning,
+    CANVAS_CONTEXT_FONT_KERNING_SLOT,
+    font_kerning_getter,
+    font_kerning_setter
+);
+text_enum_accessors!(
+    FontStretch,
+    CANVAS_CONTEXT_FONT_STRETCH_SLOT,
+    font_stretch_getter,
+    font_stretch_setter
+);
+text_enum_accessors!(
+    FontVariantCaps,
+    CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT,
+    font_variant_caps_getter,
+    font_variant_caps_setter
+);
+text_enum_accessors!(
+    TextRendering,
+    CANVAS_CONTEXT_TEXT_RENDERING_SLOT,
+    text_rendering_getter,
+    text_rendering_setter
+);
 
 fn enum_setter<'s, T: FromStr + Into<&'static str>>(
     scope: &mut v8::PinScope<'s, '_>,

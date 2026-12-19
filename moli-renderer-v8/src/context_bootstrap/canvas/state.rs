@@ -85,6 +85,7 @@ struct NativeCanvasState {
     // but allocate only the native components they actually use.
     path: Option<Rc<RefCell<Canvas2dPathState>>>,
     clipping: Option<Rc<RefCell<CanvasClipRegion>>>,
+    fonts: Vec<(String, Rc<moli_css_parse::CanvasFont>)>,
     gradient: Option<Rc<RefCell<super::gradient::CanvasGradientData>>>,
     pattern: Option<Rc<RefCell<super::pattern::CanvasPatternData>>>,
 }
@@ -144,13 +145,42 @@ pub(super) fn canvas_clipping_state<'s>(
         .clone()
 }
 
+/// Reuse the last two absolute fonts for alternating labels. A relative
+/// shorthand must observe the current style even on repeated assignment.
+pub(super) fn resolve_canvas_font<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    source: String,
+) -> Option<Rc<moli_css_parse::CanvasFont>> {
+    let state = canvas_native_state(scope, context);
+    {
+        let fonts = &mut state.borrow_mut().fonts;
+        if let Some(index) = fonts.iter().position(|(key, _)| *key == source) {
+            fonts.swap(0, index);
+            return Some(fonts[0].1.clone());
+        }
+    }
+    let mut depends_on_style = false;
+    let parsed = Rc::new(moli_css_parse::parse_css_font_for_canvas(&source, || {
+        depends_on_style = true;
+        super::helpers::canvas_font_source(scope, context)
+    })?);
+    if !depends_on_style {
+        let fonts = &mut state.borrow_mut().fonts;
+        fonts.truncate(1);
+        fonts.insert(0, (source, parsed.clone()));
+    }
+    Some(parsed)
+}
+
 pub(super) fn reset_canvas_native_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) {
     if get_private_value(scope, object, NATIVE_STATE_SLOT).is_some() {
         let state = canvas_native_state(scope, object);
-        let state = state.borrow();
+        let mut state = state.borrow_mut();
+        state.fonts.clear();
         if let Some(path) = &state.path {
             *path.borrow_mut() = Canvas2dPathState::default();
         }

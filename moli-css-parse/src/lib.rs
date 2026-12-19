@@ -26,7 +26,7 @@ mod transform;
 mod typed_om_tests;
 mod util;
 
-pub use canvas_font::{CanvasFontSource, parse_css_font_for_canvas};
+pub use canvas_font::{CanvasFont, CanvasFontSource, parse_css_font_for_canvas};
 pub use color::{
     CanvasColor, ColorWellSpace, is_valid_css_color, parse_absolute_css_color, parse_canvas_color,
     parse_css_color_for_canvas, parse_css_color_scheme_flags, parse_css_color_to_opaque_srgb_hex,
