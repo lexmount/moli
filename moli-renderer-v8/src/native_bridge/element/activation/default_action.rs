@@ -422,22 +422,31 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
         return false;
     };
-    let in_rich_host = |runtime: &PageScriptHost, node| {
-        crate::native_bridge::document::node_has_rich_editing_host(runtime, document, handle, node)
+    let typing = matches!(input_type, TextEditInputType::InsertText);
+    // Plaintext hosts still need the same placeholder and visible-space
+    // handling as insertText. Keep non-typing actions on their own path.
+    let in_host = |runtime: &PageScriptHost, node| {
+        if typing {
+            contenteditable_editing_host_in_document(runtime, node, document) == Some(handle)
+        } else {
+            crate::native_bridge::document::node_has_rich_editing_host(
+                runtime, document, handle, node,
+            )
+        }
     };
-    let insertion = if matches!(input_type, TextEditInputType::InsertText) {
+    let insertion = if typing {
         TextInsertion::Typing(handle)
     } else {
         TextInsertion::InsertText(handle)
     };
-    let rich_edit = !replacement_text.is_empty()
+    let use_editing_rules = !replacement_text.is_empty()
         && runtime
             .document_editing_selection(document)
             .is_some_and(|selection| {
                 let (start, end) = (selection.start.container, selection.end.container);
-                in_rich_host(runtime, start)
-                    && (start == end || in_rich_host(runtime, end))
-                    && insertion.needs_rich_typing(runtime, document, selection, replacement_text)
+                in_host(runtime, start)
+                    && (start == end || in_host(runtime, end))
+                    && insertion.needs_typing_rules(runtime, document, selection, replacement_text)
             });
     let Some(target) = node_wrapper_from_handle(scope, handle) else {
         return false;
@@ -458,14 +467,14 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
                     matches!(input_type, TextEditInputType::DeleteContentBackward),
                 )
                 .is_some()
-            } else if rich_edit {
+            } else if use_editing_rules {
                 replace_editable_selection_text(
                     scope,
                     runtime_ptr,
                     document,
                     insertion,
                     replacement_text,
-                    in_rich_host,
+                    in_host,
                 )
                 .unwrap_or(false)
             } else if let Some(selection) = window_selection(scope) {
