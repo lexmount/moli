@@ -62,10 +62,42 @@ pub struct TextMeasurement {
     pub descent: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "kebab-case")]
+pub enum FontVariantCaps {
+    #[default]
+    Normal,
+    SmallCaps,
+    AllSmallCaps,
+    PetiteCaps,
+    AllPetiteCaps,
+    Unicase,
+    TitlingCaps,
+}
+
+impl FontVariantCaps {
+    // This bitmap face only contains Basic Latin, with no OpenType variants.
+    // Petite caps fall back to small caps. Caseless glyphs keep their size.
+    fn synthesize(self, ch: char) -> bool {
+        match self {
+            Self::SmallCaps | Self::PetiteCaps => ch.is_ascii_lowercase(),
+            Self::AllSmallCaps | Self::AllPetiteCaps => ch.is_ascii_alphabetic(),
+            Self::Unicase => ch.is_ascii_uppercase(),
+            Self::Normal | Self::TitlingCaps => false,
+        }
+    }
+}
+
+// In the eight-row face, H occupies rows 0..7 and x occupies rows 2..7.
+const CAP_HEIGHT: f64 = 7.0;
+const X_HEIGHT: f64 = 5.0;
+const GLYPH_ADVANCE: f64 = 9.0;
+
 /// A bitmap text run in user coordinates, before maxWidth and the canvas transform.
 pub struct TextRun<'a> {
     text: &'a str,
     scale: u32,
+    variant_caps: FontVariantCaps,
     letter_spacing: f64,
     word_spacing: f64,
 }
@@ -75,9 +107,23 @@ impl<'a> TextRun<'a> {
         Self {
             text,
             scale: text_scale(font),
+            variant_caps: FontVariantCaps::Normal,
             letter_spacing,
             word_spacing,
         }
+    }
+
+    pub fn with_variant_caps(mut self, caps: FontVariantCaps) -> Self {
+        self.variant_caps = caps;
+        self
+    }
+
+    pub fn needs_positioned_glyphs(&self) -> bool {
+        self.has_spacing()
+            || !matches!(
+                self.variant_caps,
+                FontVariantCaps::Normal | FontVariantCaps::TitlingCaps
+            )
     }
 
     pub fn has_spacing(&self) -> bool {
@@ -85,23 +131,29 @@ impl<'a> TextRun<'a> {
     }
 
     pub fn width(&self) -> f64 {
-        if !self.has_spacing() {
-            return self.text.chars().count() as f64 * self.glyph_advance();
+        if !self.needs_positioned_glyphs() {
+            return self.text.chars().count() as f64 * GLYPH_ADVANCE * f64::from(self.scale);
         }
-        self.walk(|_, _| {})
+        self.walk(|_, _, _| {})
     }
 
-    fn glyph_advance(&self) -> f64 {
-        9.0 * f64::from(self.scale)
+    fn glyph_top(&self, baseline: TextBaseline, scale: f64) -> f64 {
+        // Keep the alphabetic baseline fixed even when a run mixes sizes.
+        baseline.top_offset(self.scale) + CAP_HEIGHT * (f64::from(self.scale) - scale)
     }
 
     // Use the same advances for measurement, fitting and bitmap geometry.
-    fn walk(&self, mut visit: impl FnMut(char, f64)) -> f64 {
+    fn walk(&self, mut visit: impl FnMut(char, f64, f64)) -> f64 {
         let mut x = 0.0;
-        let advance = self.glyph_advance();
+        let scale = f64::from(self.scale);
         let mut glyph = |ch, extra| {
-            visit(ch, x);
-            x += advance + extra;
+            let (ch, glyph_scale) = if self.variant_caps.synthesize(ch) {
+                (ch.to_ascii_uppercase(), scale * X_HEIGHT / CAP_HEIGHT)
+            } else {
+                (ch, scale)
+            };
+            visit(ch, x, glyph_scale);
+            x += GLYPH_ADVANCE * glyph_scale + extra;
             if matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c' | '\u{a0}') {
                 x += self.word_spacing;
             }
@@ -127,15 +179,16 @@ impl<'a> TextRun<'a> {
     /// Measure the same glyphs and advances as drawing. Leading and trailing
     /// spaces move the pen without expanding the ink rectangle.
     pub fn measure(&self, baseline: TextBaseline) -> TextMeasurement {
-        let scale = f64::from(self.scale);
         let mut left = f64::INFINITY;
         let mut right = f64::NEG_INFINITY;
-        let mut first_row = 8;
-        let mut end_row = 0;
-        let width = self.walk(|ch, offset| {
+        let mut top = f64::INFINITY;
+        let mut bottom = f64::NEG_INFINITY;
+        let width = self.walk(|ch, offset, scale| {
             let Some(glyph) = BASIC_FONTS.get(ch) else {
                 return;
             };
+            let mut first_row = 8;
+            let mut end_row = 0;
             let mut columns = 0u8;
             for (row, bits) in glyph.into_iter().enumerate() {
                 if bits != 0 {
@@ -145,23 +198,25 @@ impl<'a> TextRun<'a> {
                 }
             }
             if columns != 0 {
+                let origin = self.glyph_top(baseline, scale);
+                top = top.min(origin + first_row as f64 * scale);
+                bottom = bottom.max(origin + end_row as f64 * scale);
                 left = left.min(offset + f64::from(columns.trailing_zeros()) * scale);
                 right = right.max(offset + f64::from(u8::BITS - columns.leading_zeros()) * scale);
             }
         });
-        if first_row >= end_row {
+        if top >= bottom {
             return TextMeasurement {
                 width,
                 ..Default::default()
             };
         }
-        let top = baseline.top_offset(self.scale);
         TextMeasurement {
             width,
             left,
             right,
-            ascent: -(top + first_row as f64 * scale),
-            descent: top + end_row as f64 * scale,
+            ascent: -top,
+            descent: bottom,
         }
     }
 
@@ -172,9 +227,8 @@ impl<'a> TextRun<'a> {
         baseline: TextBaseline,
         mut visit: impl FnMut(f64, f64, f64, f64),
     ) {
-        let top = y + baseline.top_offset(self.scale);
-        let scale = f64::from(self.scale);
-        self.walk(|ch, offset| {
+        self.walk(|ch, offset, scale| {
+            let top = y + self.glyph_top(baseline, scale);
             let Some(glyph) = BASIC_FONTS.get(ch) else {
                 return;
             };
@@ -347,6 +401,33 @@ fn text_scale(font: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bitmap_text_caps_use_the_faces_x_height_and_preserve_spacing() {
+        use FontVariantCaps::*;
+        let run = |text, caps| TextRun::new(text, "56px serif", 0.0, 0.0).with_variant_caps(caps);
+        let measure = |text, caps| run(text, caps).measure(TextBaseline::Alphabetic);
+        let lower = measure("h", SmallCaps);
+        assert_eq!(lower.ascent, measure("x", Normal).ascent);
+        assert_eq!(lower.descent, measure("H", Normal).descent);
+        assert_eq!(lower, measure("H", AllSmallCaps));
+        assert_eq!(lower, measure("h", PetiteCaps));
+        assert_eq!(lower, measure("H", AllPetiteCaps));
+        assert_eq!(lower, measure("H", Unicase));
+        assert_eq!(measure("h", Unicase), measure("h", Normal));
+        assert_eq!(measure("H", SmallCaps), measure("H", Normal));
+        assert_eq!(measure("Hh", TitlingCaps), measure("Hh", Normal));
+        assert_eq!(measure("2! ", AllSmallCaps), measure("2! ", Normal));
+        let spaced = TextRun::new("H h", "56px serif", 2.0, 3.0).with_variant_caps(SmallCaps);
+        assert_eq!(
+            spaced.width(),
+            run("H ", Normal).width() + lower.width + 9.0
+        );
+        let metrics = spaced.measure(TextBaseline::Top);
+        assert_eq!(metrics.width, spaced.width());
+        assert_eq!(metrics.ascent, 0.0);
+        assert_eq!(metrics.descent, measure("H", Normal).ascent);
+    }
 
     #[test]
     fn bitmap_text_renders_asymmetric_glyphs_in_reading_orientation() {

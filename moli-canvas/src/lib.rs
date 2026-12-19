@@ -28,7 +28,7 @@ pub use rect::{
     clear_transformed_rect, css_named_color_rgb, normalize_rect, paint_rect, serialize_srgb_color,
 };
 pub use text::{
-    TextBaseline, TextMeasurement, TextRun, draw_text, draw_text_composited,
+    FontVariantCaps, TextBaseline, TextMeasurement, TextRun, draw_text, draw_text_composited,
     draw_text_with_baseline, font_size_px, measure_text_vertical_bounds, measure_text_width,
     visit_text_rects,
 };

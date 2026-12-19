@@ -5,6 +5,7 @@ use std::str::FromStr;
 use super::*;
 use crate::util::{get_private_object, get_private_value, set_private_value, v8str};
 use crate::webidl;
+use moli_canvas::FontVariantCaps;
 use moli_webapi::canvas_context_values::{
     CANVAS_CONTEXT_DIRECTION_SLOT, CANVAS_CONTEXT_FONT_KERNING_SLOT,
     CANVAS_CONTEXT_FONT_STRETCH_SLOT, CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT,
@@ -470,6 +471,9 @@ pub(super) fn text_run<'a, 's>(
     font: &str,
 ) -> moli_canvas::TextRun<'a> {
     let context = web_api_object_target(scope, context).expect("validated Canvas receiver");
+    let caps = get_private_value(scope, context, CANVAS_CONTEXT_FONT_VARIANT_CAPS_SLOT)
+        .and_then(|value| value.to_rust_string_lossy(scope).parse().ok())
+        .unwrap_or_default();
     let mut spacing = |slot| {
         let value =
             get_private_value(scope, context, slot).expect("native drawing state is initialized");
@@ -481,6 +485,7 @@ pub(super) fn text_run<'a, 's>(
         spacing(CANVAS_CONTEXT_LETTER_SPACING_SLOT),
         spacing(CANVAS_CONTEXT_WORD_SPACING_SLOT),
     )
+    .with_variant_caps(caps)
 }
 
 #[derive(strum::EnumString, strum::IntoStaticStr)]
@@ -511,18 +516,6 @@ enum FontStretch {
     Expanded,
     ExtraExpanded,
     UltraExpanded,
-}
-
-#[derive(strum::EnumString, strum::IntoStaticStr)]
-#[strum(serialize_all = "kebab-case")]
-enum FontVariantCaps {
-    Normal,
-    SmallCaps,
-    AllSmallCaps,
-    PetiteCaps,
-    AllPetiteCaps,
-    Unicase,
-    TitlingCaps,
 }
 
 #[derive(strum::EnumString, strum::IntoStaticStr)]
