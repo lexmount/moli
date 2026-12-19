@@ -244,8 +244,8 @@ impl PageVmTaskExecutorTestHarness {
             .await
     }
 
-    /// Advance Page timers only through the production selected-task
-    /// dispatcher.
+    /// Advance Page timers and due rendering work through the
+    /// production selected-task dispatcher.
     ///
     /// `PageVmTaskExecutorTestHarness` dereferences to `ScriptVm` for
     /// synchronous domain setup. Without this explicit proxy, method
@@ -259,6 +259,9 @@ impl PageVmTaskExecutorTestHarness {
             .checked_add(std::time::Duration::from_millis(3_200))
             .unwrap_or_else(std::time::Instant::now);
         for _ in 0..10_000 {
+            if self.run_one_rendering_update_executor_turn(loader).await? {
+                continue;
+            }
             self.page_vm.promote_due_page_timers();
             if let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer { head }) =
                 self.page_vm.ready_page_timer_descriptor(
@@ -276,19 +279,22 @@ impl PageVmTaskExecutorTestHarness {
                     .await?;
                 continue;
             }
-            let Some(ms_to_next) = self.page_vm.vm().ms_to_next_timeout() else {
+            // Respect both clocks. Admitting every future frame immediately
+            // would spin on pages with a continuous rendering request.
+            let Some(next) = self
+                .page_vm
+                .vm()
+                .next_timeout_deadline()
+                .into_iter()
+                .chain(self.next_rendering_deadline())
+                .min()
+            else {
                 return Ok(());
             };
-            let now = std::time::Instant::now();
-            if now >= deadline {
+            if std::time::Instant::now() >= deadline {
                 return Ok(());
             }
-            let sleep_for = std::time::Duration::from_millis(ms_to_next)
-                .min(deadline.saturating_duration_since(now));
-            if sleep_for.is_zero() {
-                continue;
-            }
-            tokio::time::sleep(sleep_for).await;
+            tokio::time::sleep_until(next.min(deadline).into()).await;
         }
         anyhow::bail!("Page timer test executor exceeded its bounded 10,000-turn budget")
     }
@@ -697,6 +703,16 @@ impl PageVmTaskExecutorTestHarness {
             .dynamic_import_owner_action()
             .pop_front()
             .map(|(_, task)| task.into_action())
+    }
+
+    /// The standalone fixture has no page scheduler to signal a future
+    /// rendering opportunity. Wake at its deadline and recheck the sources.
+    pub(crate) async fn wait_for_rendering_or_task(&mut self) -> bool {
+        let deadline = self.next_rendering_deadline();
+        tokio::select! {
+            _ = super::wait_for_page_timer_deadline(deadline) => true,
+            arrived = self.wait_for_task_executor_work_arrival() => arrived,
+        }
     }
 
     /// Wait for either the harness owner wake or the Page's initial runtime
