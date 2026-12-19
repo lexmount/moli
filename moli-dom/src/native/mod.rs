@@ -2680,6 +2680,38 @@ mod tests {
     }
 
     #[test]
+    fn detached_shadow_bindings_preserve_the_connected_snapshot_until_insertion() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let document = host.document_node_id();
+        let parent = host.create_element("section");
+        assert!(host.append_child(document, parent));
+        let active_root = host.attach_shadow_root(parent, "open").unwrap();
+        assert_eq!(host.snapshot_connected_shadow_roots(), vec![active_root]);
+
+        let child = host.create_element("article");
+        let version = host.shadow_root_binding_version();
+        let connected = host.connected_shadow_roots_version();
+        let root = host.attach_shadow_root(child, "open").unwrap();
+        assert_eq!(
+            host.connected_shadow_roots_cache_versions_for_test(),
+            Some((version + 1, connected))
+        );
+        assert!(host.set_shadow_root_available_to_element_internals(root, true));
+        assert_eq!(
+            host.connected_shadow_roots_cache_versions_for_test(),
+            Some((version + 2, connected))
+        );
+        assert_eq!(host.snapshot_connected_shadow_roots(), vec![active_root]);
+
+        assert!(host.append_child(parent, child));
+        assert_eq!(host.connected_shadow_roots_cache_versions_for_test(), None);
+        assert_eq!(
+            host.snapshot_connected_shadow_roots_for_test(),
+            vec![active_root, root]
+        );
+    }
+
+    #[test]
     fn connected_shadow_roots_snapshot_cache_uses_shadow_connection_version() {
         let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
         let document = host.document_node_id();
