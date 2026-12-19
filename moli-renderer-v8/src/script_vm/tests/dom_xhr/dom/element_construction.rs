@@ -208,6 +208,33 @@ fn live_html_create_element_matches_replay_brands_for_standard_tags() {
 }
 
 #[test]
+fn template_html_for_reflects_the_for_attribute() {
+    let mut vm = new_storage_html_test_vm("https://template-for-attribute.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const t = document.createElement('template');
+            if (t.htmlFor !== '' || t.hasAttribute('for')) return 'missing';
+            const prop = Object.getOwnPropertyDescriptor(HTMLTemplateElement.prototype, 'htmlFor');
+            if (!prop || !prop.enumerable || !prop.configurable) return 'descriptor';
+            t.htmlFor = null;
+            if (t.getAttribute('for') !== 'null') return 'conversion';
+            t.setAttribute('for', '  a b  ');
+            if (t.htmlFor !== '  a b  ') return 'read';
+            t.htmlFor = '';
+            if (!t.hasAttribute('for') || t.getAttribute('for') !== '') return 'empty';
+            let coerced = false;
+            try { prop.set.call(document.body, {toString() {coerced = true;}}); return 'receiver'; }
+            catch (e) { return e instanceof TypeError && !coerced ? 'ok' : 'order'; }
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn parsed_html_template_content_is_exposed_through_live_wrapper() {
     let mut vm = new_parsed_test_vm(
         "https://live-template-content.test/",
