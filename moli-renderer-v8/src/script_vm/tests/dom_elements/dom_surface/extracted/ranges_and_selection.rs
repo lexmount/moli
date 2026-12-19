@@ -620,6 +620,30 @@ fn selection_methods_validate_node_arguments_before_inspecting_ranges() {
 }
 
 #[test]
+fn live_selection_observes_cascaded_content_visibility() {
+    let mut vm = new_storage_html_test_vm("https://selection-computed-content-visibility.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const h=document.body.appendChild(document.createElement('div'));
+            const style=document.head.appendChild(document.createElement('style'));
+            style.textContent='.force {content-visibility: visible !important}';
+            h.innerHTML='start<div class="force" style="content-visibility:hidden">YES</div>end';
+            const s=getSelection();s.selectAllChildren(h);
+            if(String(s)!=='start\nYES\nend')return 'visible override';
+            style.textContent='.force {content-visibility: hidden !important}';
+            h.firstElementChild.style.contentVisibility='visible';
+            if(String(s)!=='startend')return 'hidden override';
+            return s.getRangeAt(0).toString()==='startYESend'?'ok':'range';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_contains_node_uses_native_node_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://selection-node.test/",
