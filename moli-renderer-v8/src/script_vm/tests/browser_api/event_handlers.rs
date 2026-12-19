@@ -254,6 +254,44 @@ mod node_compilation;
 mod document_replacement;
 
 #[test]
+fn trusted_wheel_falls_back_to_mousewheel_per_target_and_restores_the_type() {
+    const MARKUP: &str = r#"<!doctype html><style>body{margin:0}#leaf{width:100px;height:100px}</style>
+<div id=outer><div id=leaf></div></div><div id=sibling></div>"#;
+    let mut vm = new_parsed_test_vm("https://legacy-wheel.test/", MARKUP);
+    vm.eval(
+        r#"
+        window.trace = [];
+        const leaf = document.getElementById('leaf');
+        const outer = document.getElementById('outer');
+        leaf.addEventListener('mousewheel', e => {
+            window.saved = e;
+            e.preventDefault();
+            trace.push([e.type, e instanceof WheelEvent, e.cancelable, e.defaultPrevented]);
+        }, {passive:false});
+        outer.addEventListener('mousewheel', () => trace.push('duplicate'));
+        outer.addEventListener('wheel', e => trace.push([e.type, e === window.saved, e.defaultPrevented]),
+            {passive:true});
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_mouse_event_at_point(40.0, 40.0, "wheel", -1, Some(0), 0.0, 12.0)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([trace, saved.type])").unwrap(),
+        r#"[[["mousewheel",true,true,true],["wheel",true,true]],"wheel"]"#
+    );
+    assert_eq!(
+        vm.eval(
+            r#"trace.length = 0;
+            leaf.dispatchEvent(new WheelEvent('wheel', {bubbles:true, cancelable:true}));
+            JSON.stringify(trace)"#,
+        )
+        .unwrap(),
+        r#"[["wheel",false,false]]"#
+    );
+}
+
+#[test]
 fn native_wheel_event_delta_accessors() {
     let mut vm = new_storage_test_vm("https://event-accessors.test/");
     let result = vm
