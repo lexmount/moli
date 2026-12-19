@@ -2040,6 +2040,7 @@ fn trailing_inline_content(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TextStep {
     Forward,
+    CaretForward,
     Backward,
     Backspace,
 }
@@ -2053,7 +2054,7 @@ pub(super) fn adjacent_text_span(
     step: TextStep,
 ) -> Option<(u32, u32)> {
     let offset = offset as usize;
-    let forward = step == TextStep::Forward;
+    let forward = matches!(step, TextStep::Forward | TextStep::CaretForward);
     let at = if forward {
         offset
     } else {
@@ -2076,6 +2077,16 @@ pub(super) fn adjacent_text_span(
         let before = from != 0 || adjacent_inline_content(runtime, node, false);
         let after = to != units.len() || adjacent_inline_content(runtime, node, true);
         match (before, after, forward) {
+            // The first space owns the visible advance. A second caret step
+            // skips the remaining collapsed spaces, even at an inline edge.
+            // Forward deletion still consumes the complete run.
+            (true, true, true) if step == TextStep::CaretForward => {
+                if offset == from {
+                    (from, from + 1)
+                } else {
+                    grapheme_span(units, to, step)?
+                }
+            }
             (true, true, _) => (from, to),
             (true, false, false) if from > 0 => (grapheme_span(units, from - 1, step)?.0, to),
             (false, true, true) if to < units.len() => (from, grapheme_span(units, to, step)?.1),
