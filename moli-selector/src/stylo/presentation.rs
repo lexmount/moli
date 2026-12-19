@@ -12,7 +12,7 @@ use style::{
     context::QuirksMode,
     properties::{
         Importance, PropertyDeclaration, PropertyDeclarationBlock, PropertyId,
-        SourcePropertyDeclaration, parse_one_declaration_into,
+        SourcePropertyDeclaration, longhands::background_image, parse_one_declaration_into,
     },
     rule_tree::{CascadeLevel, CascadeOrigin},
     servo_arc::Arc,
@@ -143,6 +143,9 @@ fn html_presentation_attribute_applies(element: &Element, name: &str) -> bool {
         "color" | "size" => local_name == "font",
         "frameborder" => local_name == "iframe",
         "cellpadding" | "cellspacing" => local_name == "table",
+        "background" => {
+            matches!(local_name, "body" | "table") || is_html_table_row_part(local_name)
+        }
         "bgcolor" | "valign" => local_name == "table" || is_html_table_row_part(local_name),
         "type" => local_name == "input",
         "width" => {
@@ -218,6 +221,14 @@ impl QueryElement<'_> {
         } else if element.namespace() == HTML_NAMESPACE {
             append_html_direction_declaration(*self, &mut block);
             append_html_text_alignment_declaration(*self, &mut block);
+            if html_presentation_attribute_applies(element, "background")
+                && let Some(image) = html_background_image(*self)
+            {
+                block.push(
+                    PropertyDeclaration::BackgroundImage(image),
+                    Importance::Normal,
+                );
+            }
             if element.local_name() == "font" {
                 if let Some(color) = element.attribute("color").and_then(parse_html_legacy_color) {
                     append_parsed_presentation_declaration(*self, "color", &color, &mut block);
@@ -259,6 +270,37 @@ impl QueryElement<'_> {
             hints,
         );
     }
+}
+
+fn html_background_image(element: QueryElement<'_>) -> Option<background_image::SpecifiedValue> {
+    use style::values::specified::{Image, url::SpecifiedUrl};
+
+    let value = element
+        .element()
+        .attribute_ns("", "background")?
+        .trim_ascii();
+    if value.is_empty() {
+        return None;
+    }
+    let host = element.host();
+    let document = host
+        .node(host.owner_document_handle(element.handle())?)?
+        .as_document()?;
+    // Parse the HTML URL before constructing the image layer. The URL parser
+    // applies the document encoding only to eligible query strings.
+    let base = document.base_url();
+    let url = match moli_encoding::form_output_encoding_for_label(document.character_set()) {
+        Some(encoding) => url::Url::options()
+            .base_url(Some(base))
+            .encoding_override(Some(&|query| {
+                moli_encoding::encode_url_query_for_url_parser(query, encoding)
+            }))
+            .parse(value),
+        None => base.join(value),
+    }
+    .ok()?;
+    let image = Image::Url(SpecifiedUrl::for_cascade(Arc::new(url)));
+    Some(background_image::SpecifiedValue(vec![image].into()))
 }
 
 fn append_html_direction_declaration(
