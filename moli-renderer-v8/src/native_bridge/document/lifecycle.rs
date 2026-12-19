@@ -875,6 +875,28 @@ fn exec_command_delete_selection<'s>(
     else {
         return false;
     };
+    let runtime = unsafe { &*runtime_ptr };
+    if runtime
+        .dom_host()
+        .node(parent)
+        .is_some_and(|node| node.as_text().is_some())
+    {
+        let Some(host) = contenteditable_editing_host(runtime, parent) else {
+            return false;
+        };
+        let direction = if command == "forwarddelete" {
+            TextEditInputType::DeleteContentForward
+        } else {
+            TextEditInputType::DeleteContentBackward
+        };
+        return crate::native_bridge::element::replace_contenteditable_selection_after_beforeinput(
+            scope,
+            runtime_ptr,
+            host,
+            "",
+            direction,
+        );
+    }
     let children = unsafe { &*runtime_ptr }
         .dom_host()
         .child_handles(parent)
