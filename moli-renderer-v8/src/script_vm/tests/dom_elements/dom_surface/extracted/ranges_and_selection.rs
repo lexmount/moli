@@ -3490,6 +3490,59 @@ fn beforeinput_ranges_include_trimmed_spaces_at_edit_boundaries() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn beforeinput_reports_the_placeholder_removed_by_a_paragraph_join() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-empty-paragraph.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const sel = getSelection();
+        let reported;
+        function prepare(html) {
+          editor.innerHTML = "<p>abc</p><p>" + html + "</p>";
+          const prefix = editor.firstChild.firstChild;
+          const paragraph = editor.lastChild;
+          sel.setBaseAndExtent(paragraph, 0, prefix, 3);
+          reported = "";
+          editor.onbeforeinput = event => {
+            const [r] = event.getTargetRanges();
+            reported = [r.startContainer === prefix, r.startOffset,
+                        r.endContainer === paragraph, r.endOffset].join("/");
+            event.preventDefault();
+          };
+        }
+    "#,
+    )
+    .unwrap();
+    for (key, html, expected) in [
+        ("Backspace", "<br>", 1),
+        ("Delete", "<br>", 1),
+        ("Delete", "<span><br></span>", 1),
+        ("Delete", "<br><br>", 0),
+        ("Backspace", "<br>def", 0),
+        ("x", "<br>", 0),
+    ] {
+        vm.eval(&format!("prepare('{html}')")).unwrap();
+        let (code, text) = if key == "x" { ("KeyX", "x") } else { (key, "") };
+        vm.dispatch_key_event("keydown", key, code, text, 0, false, !text.is_empty())
+            .unwrap();
+        assert_eq!(
+            vm.eval("reported").unwrap(),
+            format!("true/3/true/{expected}"),
+            "{key} at {html}"
+        );
+        assert_eq!(
+            vm.eval("sel.anchorNode === editor.lastChild && sel.anchorOffset === 0 && sel.focusOffset === 3 && editor.innerHTML").unwrap(),
+            format!("<p>abc</p><p>{html}</p>")
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn beforeinput_ranges_describe_the_edit_before_listeners_change_selection() {
     let mut vm = new_parsed_test_vm(
         "https://beforeinput-ranges.test/",
