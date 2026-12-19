@@ -265,6 +265,7 @@ mod streams;
 mod style_font_template;
 pub(crate) mod svg_runtime;
 use moli_webapi::touch as touch_runtime;
+pub(crate) mod text_siblings;
 mod trusted_types;
 mod url_form;
 mod url_pattern;

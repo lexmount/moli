@@ -1012,6 +1012,30 @@ fn partial_ranges_preserve_isolated_code_units_and_live_endpoints() {
 }
 
 #[test]
+fn deletion_crosses_split_text_nodes_and_retains_live_sibling_ranges() {
+    let mut vm = new_storage_html_test_vm("https://delete-between-text-siblings.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const h=document.body.appendChild(document.createElement('div'));
+            h.contentEditable='true'; h.focus();
+            const s=getSelection();
+            for(const gap of [0,1,2])for(const forward of [true,false]){
+                const left=new Text('a😀'),right=new Text('cd');
+                h.replaceChildren(left,...Array.from({length:gap},()=>new Text('')),right);
+                const tail=document.createRange();tail.setStart(right,1);tail.setEnd(right,2);
+                if(forward)s.collapse(left,3);else s.collapse(right,0);
+                if(!document.execCommand(forward?'forwardDelete':'delete')||h.textContent!==(forward?'a😀d':'acd'))return 'delete';
+                if(h.childNodes.length!==2||h.firstChild!==left||h.lastChild!==right||
+                   tail.startContainer!==right||tail.toString()!=='d')return 'range';
+                if(s.anchorNode!==left||s.anchorOffset!==left.length||!s.isCollapsed)return 'caret';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn text_split_preserves_dom_string_utf16() {
     let mut vm = new_storage_html_test_vm("https://text-split-utf16.test/");
     let result = vm

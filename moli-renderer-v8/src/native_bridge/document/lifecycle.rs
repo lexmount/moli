@@ -875,6 +875,13 @@ fn exec_command_delete_selection<'s>(
     else {
         return false;
     };
+    if let Some(result) = crate::context_bootstrap::text_siblings::delete_across_boundary(
+        scope,
+        selection,
+        command == "delete",
+    ) {
+        return result;
+    }
     let children = unsafe { &*runtime_ptr }
         .dom_host()
         .child_handles(parent)
