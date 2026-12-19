@@ -2623,6 +2623,88 @@ if (ctx.font !== '10px serif') throw Error('detached ' + ctx.font);
 }
 
 #[test]
+fn canvas_text_alignment_uses_the_same_anchor_for_metrics_and_pixels() {
+    let mut vm = new_storage_html_test_vm("https://canvas-text-anchor.test/");
+    vm.eval(
+        r#"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(128, 40)]) {
+  canvas.width = 128;
+  canvas.height = 40;
+  const ctx = canvas.getContext('2d');
+  if (ctx.direction !== 'inherit') throw Error('initial direction ' + ctx.direction);
+  const {set} = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx), 'direction');
+  let converted = false;
+  try { set.call({}, {toString() { converted = true; return 'rtl'; }}); throw Error('receiver'); }
+  catch (e) { if (!(e instanceof TypeError) || converted) throw e; }
+  ctx.direction = 'ltr';
+  ctx.direction = 'RTL';
+  if (ctx.direction !== 'ltr') throw Error('invalid enum');
+  ctx.font = '16px monospace';
+  if (!(ctx.measureText(' XX').actualBoundingBoxLeft < 0)) throw Error('leading space');
+  const text = 'XXX';
+  const first = ctx.measureText(text);
+  const {width, actualBoundingBoxLeft: left, actualBoundingBoxRight: right} = first;
+  if (!(left < right && width > 0)) throw Error('ink bounds');
+  for (const key of ['actualBoundingBoxLeft', 'actualBoundingBoxRight']) {
+    const desc = Object.getOwnPropertyDescriptor(TextMetrics.prototype, key);
+    if (!desc.enumerable || desc.set || Object.hasOwn(first, key)) throw Error(key);
+    try { desc.get.call({}); throw Error('bad metric receiver'); }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  function draw(align, direction, x, limit) {
+    ctx.clearRect(0, 0, 128, 40);
+    ctx.save();
+    ctx.direction = direction;
+    ctx.textAlign = align;
+    if (limit) {
+      ctx.translate(3, 1);
+      ctx.fillText(text, x, 26, limit);
+    } else {
+      ctx.fillText(text, x, 26);
+    }
+    ctx.restore();
+    const pixels = ctx.getImageData(0, 0, 128, 40).data;
+    if (!pixels.some(Boolean)) throw Error('empty raster');
+    return pixels.join(',');
+  }
+  for (const limit of [undefined, 20]) {
+    const advance = limit ?? width;
+    const start = draw('left', 'ltr', 8, limit);
+    for (const [align, dir, factor] of [
+        ['start', 'rtl', 1], ['end', 'ltr', 1], ['right', 'ltr', 1],
+        ['end', 'rtl', 0], ['center', 'rtl', 0.5]]) {
+      if (draw(align, dir, 8 + factor * advance, limit) !== start) throw Error([align, dir, limit]);
+    }
+  }
+  if (ctx.direction !== 'ltr' || ctx.textAlign !== 'start') throw Error('restore');
+  ctx.direction = 'rtl';
+  const last = ctx.measureText(text);
+  if (last.actualBoundingBoxLeft !== left + width || last.actualBoundingBoxRight !== right - width)
+    throw Error('signed ink bounds');
+  if (first.actualBoundingBoxLeft !== left || first.actualBoundingBoxRight !== right) throw Error('snapshot');
+  ctx.reset();
+  if (ctx.direction !== 'inherit') throw Error('reset');
+}
+const element = document.createElement('canvas');
+document.body.appendChild(element);
+const ctx = element.getContext('2d');
+const ltr = ctx.measureText('hello');
+element.dir = 'rtl';
+const rtl = ctx.measureText('hello');
+if (rtl.actualBoundingBoxLeft !== ltr.actualBoundingBoxLeft + ltr.width) throw Error('live dir');
+const owner = document.createElement('canvas');
+owner.dir = 'rtl';
+const first = owner.transferControlToOffscreen();
+owner.dir = 'ltr';
+const transferred = structuredClone(first, {transfer: [first]});
+const inherited = transferred.getContext('2d').measureText('hello');
+if (!(inherited.actualBoundingBoxLeft > inherited.actualBoundingBoxRight)) throw Error('transferred dir');
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_text_spacing_tracks_the_current_font_and_native_drawing_state() {
     let mut vm = new_storage_html_test_vm("https://canvas-spacing.test/");
     vm.eval(

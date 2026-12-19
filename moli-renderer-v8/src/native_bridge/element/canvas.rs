@@ -326,7 +326,9 @@ pub(crate) fn canvas_transfer_control_to_offscreen_callback<'s>(
         .node(handle)
         .and_then(Node::as_element)
         .map_or((300, 150), canvas_dimensions);
-    let Some(offscreen) = build_offscreen_canvas_object(scope, width, height) else {
+    let inherited_rtl =
+        moli_selector::html_directionality(dom, handle) == moli_selector::CssDirection::Rtl;
+    let Some(offscreen) = build_offscreen_canvas_object(scope, width, height, inherited_rtl) else {
         rv.set_null();
         return;
     };

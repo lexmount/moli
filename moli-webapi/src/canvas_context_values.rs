@@ -41,6 +41,7 @@ impl CanvasImageSource {
 pub const CANVAS_BACKING_STORE_SLOT: &str = "__moliCanvasBackingStore";
 pub const OFFSCREEN_CANVAS_WIDTH_SLOT: &str = "__moliOffscreenCanvasWidth";
 pub const OFFSCREEN_CANVAS_HEIGHT_SLOT: &str = "__moliOffscreenCanvasHeight";
+pub const OFFSCREEN_CANVAS_INHERITED_RTL_SLOT: &str = "__moliOffscreenCanvasInheritedRtl";
 pub const OFFSCREEN_CANVAS_DETACHED_SLOT: &str = "__moliOffscreenCanvasDetached";
 pub const CANVAS_CONTEXT_FILL_STYLE_SLOT: &str = "__moliCanvasContextFillStyle";
 pub const CANVAS_CONTEXT_FONT_KERNING_SLOT: &str = "__moliCanvasContextFontKerning";
@@ -68,6 +69,7 @@ pub const CANVAS_CONTEXT_SHADOW_OFFSET_X_SLOT: &str = "__moliCanvasContextShadow
 pub const CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT: &str = "__moliCanvasContextShadowOffsetY";
 pub const CANVAS_CONTEXT_LETTER_SPACING_SLOT: &str = "__moliCanvasContextLetterSpacing";
 pub const CANVAS_CONTEXT_WORD_SPACING_SLOT: &str = "__moliCanvasContextWordSpacing";
+pub const CANVAS_CONTEXT_DIRECTION_SLOT: &str = "__moliCanvasContextDirection";
 pub const CANVAS_CONTEXT_TEXT_ALIGN_SLOT: &str = "__moliCanvasContextTextAlign";
 pub const CANVAS_CONTEXT_TEXT_BASELINE_SLOT: &str = "__moliCanvasContextTextBaseline";
 
@@ -169,6 +171,7 @@ canvas_drawing_slots! {
     shadow_offset_y: f64 => CANVAS_CONTEXT_SHADOW_OFFSET_Y_SLOT = 0.0;
     letter_spacing: &'static str => CANVAS_CONTEXT_LETTER_SPACING_SLOT = "0px";
     word_spacing: &'static str => CANVAS_CONTEXT_WORD_SPACING_SLOT = "0px";
+    direction: &'static str => CANVAS_CONTEXT_DIRECTION_SLOT = "inherit";
     text_align: &'static str => CANVAS_CONTEXT_TEXT_ALIGN_SLOT = "start";
     text_baseline: &'static str => CANVAS_CONTEXT_TEXT_BASELINE_SLOT = "alphabetic";
 }
@@ -182,6 +185,8 @@ struct OffscreenCanvasObjectDeclaration {
     width: f64,
     #[webapi(slot = OFFSCREEN_CANVAS_HEIGHT_SLOT)]
     height: f64,
+    #[webapi(slot = OFFSCREEN_CANVAS_INHERITED_RTL_SLOT)]
+    inherited_rtl: bool,
     #[webapi(slot = OFFSCREEN_CANVAS_DETACHED_SLOT, constructor_default = false)]
     detached: bool,
 }
@@ -220,7 +225,7 @@ pub fn offscreen_canvas_constructor_callback<'s>(
         return;
     };
     if let Some(canvas) =
-        bind_offscreen_canvas(scope, Some(args.this()), parsed.width, parsed.height)
+        bind_offscreen_canvas(scope, Some(args.this()), parsed.width, parsed.height, false)
     {
         rv.set(canvas.into());
     }
@@ -257,8 +262,9 @@ pub fn build_offscreen_canvas_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     width: u32,
     height: u32,
+    inherited_rtl: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    bind_offscreen_canvas(scope, None, width, height)
+    bind_offscreen_canvas(scope, None, width, height, inherited_rtl)
 }
 
 fn bind_offscreen_canvas<'s>(
@@ -266,10 +272,12 @@ fn bind_offscreen_canvas<'s>(
     receiver: Option<v8::Local<'s, v8::Object>>,
     width: u32,
     height: u32,
+    inherited_rtl: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = OffscreenCanvasObjectDeclaration::new(f64::from(width), f64::from(height))
-        .bind_or_initialize(scope, receiver)
-        .ok()?;
+    let object =
+        OffscreenCanvasObjectDeclaration::new(f64::from(width), f64::from(height), inherited_rtl)
+            .bind_or_initialize(scope, receiver)
+            .ok()?;
     crate::event_target::initialize_simple_event_target(scope, object);
     // A fresh OffscreenCanvas has no HTMLCanvasElement or attached context.
     // Allocate its initial pixels once; native drawing attaches its owner later.
