@@ -124,6 +124,20 @@ struct CanvasRenderingContext2dTemplateDeclaration {
     font: (),
 
     #[webapi(
+        accessor_property = "letterSpacing",
+        getter = super::canvas::text_spacing::letter_getter,
+        setter = super::canvas::text_spacing::letter_setter
+    )]
+    letter_spacing: (),
+
+    #[webapi(
+        accessor_property = "wordSpacing",
+        getter = super::canvas::text_spacing::word_getter,
+        setter = super::canvas::text_spacing::word_setter
+    )]
+    word_spacing: (),
+
+    #[webapi(
         accessor_property = "textBaseline",
         getter = canvas_context_text_baseline_getter_callback,
         setter = canvas_context_text_baseline_setter_callback

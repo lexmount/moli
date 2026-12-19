@@ -2310,6 +2310,50 @@ fn canvas_owner_and_backing_store_use_private_slots_for_reflection_and_spoofing(
 }
 
 #[test]
+fn canvas_spacing_shares_advances_across_metrics_and_paint() {
+    let mut vm = new_storage_html_test_vm("https://canvas-text-spacing.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(180, 50)]) {
+              canvas.width = 180; canvas.height = 50;
+              const ctx = canvas.getContext('2d');
+              if (ctx.letterSpacing !== '0px' || ctx.wordSpacing !== '0px') return 'defaults';
+              ctx.font = '16px monospace';
+              const measure = t => ctx.measureText(t).width;
+              const plain = measure('MM MM');
+              function lastPixel() {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.fillText('MM MM', 5, 28);
+                const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+                let last = -1;
+                for (let i=3;i<pixels.length;i+=4) if (pixels[i]) last = Math.max(last, (i >> 2) % canvas.width);
+                return last;
+              }
+              const right = lastPixel();
+              ctx.save();
+              ctx.letterSpacing = '2.00px';
+              ctx.wordSpacing = '5px';
+              ctx.letterSpacing = '12%';
+              ctx.wordSpacing = 'normal';
+              if (ctx.letterSpacing !== '2px' || ctx.wordSpacing !== '5px') return 'parse';
+              if (Math.abs(measure('MM MM') - plain - 15) > 0.02) return 'width';
+              if (Math.abs(lastPixel() - right - 13) > 1) return 'paint';
+              ctx.restore();
+              if (ctx.letterSpacing !== '0px' || ctx.wordSpacing !== '0px' || measure('MM MM') !== plain) return 'restore';
+              const cluster = 'e\u0301B';
+              const before = measure(cluster);
+              ctx.letterSpacing = '0.5em';
+              if (Math.abs(measure(cluster) - before - 16) > 0.02) return 'cluster';
+              canvas.width = 200;
+              if (ctx.letterSpacing !== '0px') return 'resize';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_context_string_setters_parse_webidl_domstring() {
     let mut vm = new_storage_test_vm("https://canvas-context-string-webidl.test/");
 
