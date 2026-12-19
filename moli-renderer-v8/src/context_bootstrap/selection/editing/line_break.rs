@@ -360,13 +360,7 @@ pub(super) fn insert_line_break_at_range<'s>(
     let offset = index + 1;
     let (caret, offset) = match adjacent_line_content(runtime, host, parent, offset, true) {
         Some(next) if is_text(runtime, next) && insertion_point_is_editable(runtime, next) => {
-            let data = dom.node(next)?.character_data_value()?;
-            let prefix = collapsed_prefix(runtime, dom.parent_node(next)?, &data.utf16_units());
-            if prefix != 0 {
-                // The leading space would disappear once the suffix starts a
-                // new line. Preserve the collapsed space as one NBSP.
-                replace_text_span(scope, runtime_ptr, next, 0..prefix as u32, &[0xa0])?;
-            }
+            super::whitespace::preserve_line_start(scope, runtime_ptr, next)?;
             (next, 0)
         }
         Some(_) => (parent, offset),

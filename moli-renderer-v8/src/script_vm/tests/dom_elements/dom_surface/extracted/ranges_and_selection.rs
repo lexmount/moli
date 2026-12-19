@@ -11622,6 +11622,55 @@ fn exec_command_insert_line_break_preserves_the_line_and_caret() {
 }
 
 #[test]
+fn exec_command_line_break_rebalances_only_the_new_lines_initial_spaces() {
+    let mut vm = new_parsed_test_vm(
+        "https://line-break-space-run.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(r#"
+(() => {
+  const host = document.querySelector("div");
+  const selection = getSelection();
+  host.focus();
+  const nbsp = "\u00a0";
+  for (const [mode, suffix, expected] of [
+    ["normal", nbsp.repeat(4) + "b", nbsp + " " + nbsp + " b"],
+    ["normal", nbsp.repeat(4), nbsp + " " + nbsp.repeat(2)],
+    ["pre-line", nbsp.repeat(2) + "\nb", nbsp.repeat(2) + "\nb"],
+    ["pre-wrap", nbsp.repeat(4) + "b", nbsp.repeat(4) + "b"],
+  ]) {
+    host.style.whiteSpace = mode;
+    const prefix = "a" + nbsp.repeat(3);
+    host.textContent = prefix + suffix;
+    selection.collapse(host.firstChild, prefix.length);
+    if (!document.execCommand("insertLineBreak") ||
+        host.firstChild.data !== prefix || host.lastChild.data !== expected ||
+        !selection.isCollapsed || selection.focusNode !== host.lastChild || selection.focusOffset !== 0) {
+      throw new Error(mode + " " + host.innerHTML);
+    }
+  }
+
+  host.style.whiteSpace = "normal";
+  host.innerHTML = "a<span>   &nbsp;b</span>";
+  const text = host.lastChild.firstChild;
+  const kept = document.createRange();
+  kept.setStart(text, 4);
+  kept.setEnd(text, 5);
+  const observer = new MutationObserver(() => {});
+  observer.observe(text, {characterData:true, characterDataOldValue:true});
+  selection.collapse(host, 1);
+  document.execCommand("insertLineBreak");
+  const records = observer.takeRecords();
+  observer.disconnect();
+  if (host.innerHTML !== "a<br><span>&nbsp; b</span>" || kept.toString() !== "b" ||
+      selection.focusNode !== text || selection.focusOffset !== 0 ||
+      records.length !== 1 || records[0].oldValue !== "   " + nbsp + "b")
+    throw new Error(host.innerHTML + " " + kept.toString() + " " + records.length);
+})()
+"#).expect("a break should preserve editable whitespace and live text offsets");
+}
+
+#[test]
 fn exec_command_line_break_trims_only_collapsed_line_edges() {
     let mut vm = new_parsed_test_vm(
         "https://line-break-whitespace.test/",
