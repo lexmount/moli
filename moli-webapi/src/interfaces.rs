@@ -241,6 +241,7 @@ interfaces! {
     CSSVariableReferenceValue;
     Cache;
     CacheStorage;
+    CanvasFilter;
     CanvasGradient;
     CanvasPattern;
     CanvasRenderingContext2D;

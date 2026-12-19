@@ -1600,6 +1600,10 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::CanvasFilter::DESCRIPTOR,
+        kind: ConstructorKind::CanvasFilter,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::CanvasGradient::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },

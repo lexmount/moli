@@ -5,18 +5,22 @@ use super::{
     drawing::{DrawingSource, MAX_SHADOW_SIGMA, ShadowRegion},
     helpers, state,
 };
-use crate::{util::v8str, webidl};
+use crate::{
+    util::{get_private_value, set_private_value, throw_type_error, v8str},
+    web_api_interfaces, webidl,
+};
 use moli_canvas::{AlphaMode, CompositeOperation, PixelSource};
 use moli_layout::PaintFilter;
 use moli_paint::PaintError;
+use moli_webapi::canvas_context_values::CANVAS_CONTEXT_FILTER_SLOT;
 use moli_webapi_declare::WebApiValue;
+use moli_webapi_declare::web_api_object_target;
 use std::rc::Rc;
 use style::values::computed::Filter;
 
 pub(super) mod layer;
 
 pub(super) struct CanvasFilter {
-    spelling: webidl::DomString16,
     effects: Vec<Effect>,
 }
 
@@ -33,25 +37,69 @@ enum Effect {
     },
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasFilter")]
+struct ConstructorArgs {
+    #[webidl(required, converter = "raw")]
+    init: layer::LayerFilter,
+}
+
+pub(crate) fn canvas_filter_constructor_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !args.is_construct_call() {
+        throw_type_error(scope, "CanvasFilter requires the new operator");
+        return;
+    }
+    let Some(ConstructorArgs { init }) = webidl::parse_args(scope, &args) else {
+        return;
+    };
+    let object = args.this();
+    let filter = init.resolve(scope, object);
+    state::set_canvas_filter(scope, object, filter);
+    rv.set(object.into());
+}
+
 pub(super) fn filter_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(filter) = state::canvas_filter(scope, args.this()) {
-        if let Some(value) = filter.spelling.to_v8_value(scope) {
-            rv.set(value);
+    let context = web_api_object_target(scope, args.this()).expect("validated Canvas receiver");
+    if let Some(value) = get_private_value(scope, context, CANVAS_CONTEXT_FILTER_SLOT) {
+        rv.set(value);
+    }
+}
+
+enum FilterValue<'s> {
+    Object(v8::Local<'s, v8::Object>),
+    Css(webidl::DomString16),
+}
+
+impl<'s> webidl::WebIdlConverter<'s> for FilterValue<'s> {
+    type Options = ();
+    fn convert(
+        scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+        context: webidl::Context,
+        _: &(),
+    ) -> Result<Self, webidl::WebIdlError> {
+        if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
+            && web_api_interfaces::CanvasFilter::is_instance(scope, object)
+        {
+            return Ok(Self::Object(object));
         }
-    } else {
-        rv.set(v8str(scope, "none").into());
+        webidl::convert(scope, value, context).map(Self::Css)
     }
 }
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CanvasFilters.filter")]
-struct FilterArgs {
-    #[webidl(converter = "raw", default = webidl::DomString16(Vec::new()))]
-    value: webidl::DomString16,
+struct FilterArgs<'s> {
+    #[webidl(converter = "raw")]
+    value: Option<FilterValue<'s>>,
 }
 
 pub(super) fn filter_setter<'s>(
@@ -59,20 +107,42 @@ pub(super) fn filter_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let context = args.this();
-    let Some(FilterArgs { value }) = webidl::parse_args(scope, &args) else {
+    let context = web_api_object_target(scope, args.this()).expect("validated Canvas receiver");
+    let Some(FilterArgs { value: Some(value) }) = webidl::parse_args(scope, &args) else {
         return;
     };
-    if let Ok(filter) = CanvasFilter::parse(scope, context, value) {
-        state::set_canvas_filter(scope, context, filter);
-    }
+    let (value, filter) = match value {
+        FilterValue::Object(object) => (object.into(), state::canvas_filter(scope, object)),
+        FilterValue::Css(spelling) => {
+            let Ok(filter) = CanvasFilter::parse(scope, context, &spelling) else {
+                return;
+            };
+            let Some(value) = spelling.to_v8_value(scope) else {
+                return;
+            };
+            (value, filter)
+        }
+    };
+    // V8 traces the original object or string in the saved drawing slots.
+    // The native state retains only the immutable effects used for painting.
+    set_private_value(scope, context, CANVAS_CONTEXT_FILTER_SLOT, value);
+    state::set_canvas_filter(scope, context, filter);
+}
+
+pub(super) fn clear_filter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) {
+    let none = v8str(scope, "none");
+    set_private_value(scope, context, CANVAS_CONTEXT_FILTER_SLOT, none.into());
+    state::set_canvas_filter(scope, context, None);
 }
 
 impl CanvasFilter {
     pub(super) fn parse<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         context: v8::Local<'s, v8::Object>,
-        spelling: webidl::DomString16,
+        spelling: &webidl::DomString16,
     ) -> Result<Option<Rc<Self>>, ()> {
         let raw = String::from_utf16_lossy(&spelling.0);
         if raw == "none" {
@@ -130,7 +200,7 @@ impl CanvasFilter {
                 moli_paint::color_filter_matrix(&paint).expect("RGB filter"),
             ));
         }
-        Ok(Some(Rc::new(Self { spelling, effects })))
+        Ok(Some(Rc::new(Self { effects })))
     }
 
     // A layer's own filter runs before the parent context's filter.
@@ -140,7 +210,6 @@ impl CanvasFilter {
             return self;
         };
         Rc::new(Self {
-            spelling: webidl::DomString16(Vec::new()),
             effects: self.effects.iter().chain(&outer.effects).cloned().collect(),
         })
     }

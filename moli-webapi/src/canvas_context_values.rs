@@ -53,6 +53,7 @@ pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT: &str =
     "__moliCanvasContextImageSmoothingEnabled";
 pub const CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT: &str =
     "__moliCanvasContextImageSmoothingQuality";
+pub const CANVAS_CONTEXT_FILTER_SLOT: &str = "__moliCanvasContextFilter";
 pub const CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT: &str = "__moliCanvasContextGlobalAlpha";
 pub const CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT: &str =
     "__moliCanvasContextGlobalCompositeOperation";
@@ -158,6 +159,7 @@ canvas_drawing_slots! {
     text_rendering: &'static str => CANVAS_CONTEXT_TEXT_RENDERING_SLOT = "auto";
     image_smoothing_enabled: bool => CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT = true;
     image_smoothing_quality: &'static str => CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT = "low";
+    filter: &'static str => CANVAS_CONTEXT_FILTER_SLOT = "none";
     global_alpha: f64 => CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT = DEFAULT_GLOBAL_ALPHA;
     global_composite_operation: &'static str => CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT = DEFAULT_GLOBAL_COMPOSITE_OPERATION;
     line_width: f64 => CANVAS_CONTEXT_LINE_WIDTH_SLOT = DEFAULT_LINE_WIDTH;

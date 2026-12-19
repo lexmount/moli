@@ -1625,6 +1625,7 @@ pub(crate) fn finish_context_bootstrap(
         ("DataTransfer", "DataTransfer"),
         ("ImageData", "ImageData"),
         ("ImageBitmap", "ImageBitmap"),
+        ("CanvasFilter", "CanvasFilter"),
         ("CanvasGradient", "CanvasGradient"),
         ("CanvasPattern", "CanvasPattern"),
         ("TextMetrics", "TextMetrics"),

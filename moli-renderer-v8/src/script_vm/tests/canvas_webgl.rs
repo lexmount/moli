@@ -2592,6 +2592,88 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(7, 7
 }
 
 #[test]
+fn canvas_filter_objects_preserve_identity_across_contexts_and_save_restore() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(r###"
+if (CanvasFilter.length !== 1) throw Error('constructor arity');
+for (const invoke of [() => CanvasFilter('none'), () => new CanvasFilter()]) {
+  try { invoke(); throw Error('missing argument or new'); }
+  catch(e) { if (!(e instanceof TypeError)) throw e; }
+}
+const canvas = document.createElement('canvas');
+canvas.width = 3; canvas.height = 1;
+const first = canvas.getContext('2d');
+const other = new OffscreenCanvas(3, 1).getContext('2d');
+class DerivedFilter extends CanvasFilter {}
+const invert = new DerivedFilter('invert(100%)');
+if (!(invert instanceof DerivedFilter) || Object.prototype.toString.call(invert) !== '[object CanvasFilter]')
+  throw Error('prototype');
+invert.toString = () => { throw Error('filter should not be stringified'); };
+first.filter = invert;
+first.save();
+first.filter = 'blur(3px)';
+first.restore();
+if (first.filter !== invert) throw Error('saved filter');
+other.filter = first.filter;
+first.filter = 'not-a-filter';
+if (first.filter !== invert || other.filter !== invert) throw Error('lost identity');
+for (const ctx of [first, other]) {
+  ctx.fillStyle = 'red';
+  ctx.beginLayer();
+  if (ctx.filter !== 'none') throw Error('inherited group effect');
+  ctx.fillRect(0,0,1,1);
+  ctx.endLayer();
+  if (ctx.filter !== invert) throw Error('group restore');
+  ctx.fillRect(1,0,1,1);
+  if (String(ctx.getImageData(0,0,2,1).data) !== '0,255,255,255,0,255,255,255')
+    throw Error('filter pixels');
+  ctx.filter = 'none';
+  ctx.fillRect(2,0,1,1);
+  if (String(ctx.getImageData(2,0,1,1).data) !== '255,0,0,255') throw Error('stale filter');
+  ctx.filter = invert;
+  ctx.reset();
+  if (ctx.filter !== 'none') throw Error('filter reset');
+}
+"###).unwrap();
+}
+
+#[test]
+fn canvas_filter_objects_snapshot_effects_and_propagate_iterator_errors() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r###"
+const m = [0,0,1,0,0, 0,1,0,0,0, 1,0,0,0,0, 0,0,0,1,0];
+let reads = 0;
+const filter = new CanvasFilter([
+  {name:'colorMatrix', get values() { ++reads; return m; }},
+  {name:'gaussianBlur', stdDeviation:[0,0]}
+]);
+m.fill(0);
+const ctx = new OffscreenCanvas(1, 1).getContext('2d');
+ctx.filter = filter;
+ctx.fillStyle = 'red';
+ctx.fillRect(0,0,1,1);
+if (reads !== 1 || String(ctx.getImageData(0,0,1,1).data) !== '0,0,255,255')
+  throw Error('filter did not snapshot inputs');
+const sentinel = {};
+try {
+  ctx.filter = new CanvasFilter({get name() { throw sentinel; }});
+  throw Error('no exception');
+} catch (error) { if (error !== sentinel) throw error; }
+if (ctx.filter !== filter) throw Error('conversion changed current filter');
+const noop = new CanvasFilter([]);
+ctx.filter = noop;
+if (ctx.filter !== noop) throw Error('empty filter identity');
+ctx.fillRect(0,0,1,1);
+if (String(ctx.getImageData(0,0,1,1).data) !== '255,0,0,255') throw Error('empty filter pixels');
+ctx.filter = {toString() { return 'invert(50%)'; }};
+if (ctx.filter !== 'invert(50%)') throw Error('ordinary CSS string conversion');
+"###,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_layer_color_matrices_transform_straight_rgba_in_sequence() {
     let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
     vm.eval(
