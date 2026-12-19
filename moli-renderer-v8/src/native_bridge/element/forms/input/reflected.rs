@@ -1,5 +1,7 @@
 use super::super::*;
-use crate::native_bridge::element::{html_element_getter_receiver, html_element_setter_receiver};
+use crate::native_bridge::element::{
+    html_element_getter_receiver, html_element_setter_receiver, resolve_url_like_attribute,
+};
 
 fn input_getter_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -108,19 +110,7 @@ fn input_src_getter_from_receiver<'s>(
         rv.set_null();
         return;
     };
-    let runtime = unsafe { &*runtime_ptr };
-    let value = match runtime.dom_host().get_attribute(handle, "src") {
-        None => String::new(),
-        // `HTMLInputElement.src` is a reflected URL attribute, so present-but-empty resolves
-        // against the document URL while a missing attribute stays the empty string.
-        Some(src) if src.is_empty() => runtime.document_url().to_string(),
-        Some(src) => runtime
-            .document_url()
-            .join(&src)
-            .or_else(|_| url::Url::parse(&src))
-            .map(|url| url.to_string())
-            .unwrap_or(src),
-    };
+    let value = resolve_url_like_attribute(unsafe { &*runtime_ptr }, handle, "src");
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
         return;
