@@ -19,6 +19,8 @@ impl ImageBitmapClonePayload {
         serializer.write_uint32(match image.color_space {
             ImageDataColorSpace::Srgb => 0,
             ImageDataColorSpace::DisplayP3 => 1,
+            ImageDataColorSpace::SrgbLinear => 2,
+            ImageDataColorSpace::DisplayP3Linear => 3,
         });
         serializer.write_uint32(match image.pixels.format() {
             PixelFormat::Unorm8 => 0,
@@ -47,6 +49,8 @@ impl ImageBitmapClonePayload {
         let color_space = match read()? {
             0 => ImageDataColorSpace::Srgb,
             1 => ImageDataColorSpace::DisplayP3,
+            2 => ImageDataColorSpace::SrgbLinear,
+            3 => ImageDataColorSpace::DisplayP3Linear,
             _ => return None,
         };
         let format = match read()? {

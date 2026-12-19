@@ -84,7 +84,9 @@ impl ImageDataColorSpace {
     pub fn stylo(self) -> style::color::ColorSpace {
         match self {
             Self::Srgb => style::color::ColorSpace::Srgb,
+            Self::SrgbLinear => style::color::ColorSpace::SrgbLinear,
             Self::DisplayP3 => style::color::ColorSpace::DisplayP3,
+            Self::DisplayP3Linear => style::color::ColorSpace::DisplayP3Linear,
         }
     }
 }

@@ -23,7 +23,7 @@ fn image_bitmap_clone_rejects_malformed_pixel_records_before_allocation() {
             vec![],
             vec![0, 1, 0, 0, 0, 0],
             vec![1, 1, 2, 0, 0, 4],
-            vec![1, 1, 0, 2, 0, 4],
+            vec![1, 1, 0, 4, 0, 4],
             vec![1, 1, 0, 0, 2, 4],
             vec![1, 1, 0, 0, 0, 3],
             vec![1, 1, 0, 0, 1, 4],
@@ -134,7 +134,7 @@ async fn image_bitmap_clone_and_transfer_preserve_pixels_lifetime_and_receiving_
         "{}",
         vm.eval("JSON.stringify(__bitmapClones)").unwrap()
     );
-    assert_eq!(vm.eval("__bitmapClones.length").unwrap(), "112");
+    assert_eq!(vm.eval("__bitmapClones.length").unwrap(), "144");
     assert_eq!(
         vm.eval("JSON.stringify(__bitmapClones.filter(row=>!row.passed))")
             .unwrap(),

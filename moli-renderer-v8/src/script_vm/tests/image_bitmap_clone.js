@@ -38,7 +38,7 @@ async (owner, callee, label) => {
             colorSpace, pixelFormat: colorType === 'float16' ? 'rgba-float16' : 'rgba-unorm8'
         }).data);
     };
-    for (const colorSpace of ['srgb', 'display-p3']) {
+    for (const colorSpace of ['srgb', 'srgb-linear', 'display-p3', 'display-p3-linear']) {
         for (const colorType of ['unorm8', 'float16']) {
             for (const transfer of [false, true]) {
                 await check(`${transfer ? 'transfer' : 'clone'} ${colorSpace} ${colorType}`, () => {
