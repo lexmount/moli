@@ -180,6 +180,8 @@ mod selection;
 mod selection_callbacks;
 mod selection_modify;
 mod selection_surface;
+mod soft_break;
+pub(crate) use soft_break::{can_insert_soft_break, insert_soft_break};
 mod shared;
 mod shared_installers;
 mod shared_worker_host;
