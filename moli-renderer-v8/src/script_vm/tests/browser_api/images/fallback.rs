@@ -664,7 +664,10 @@ async fn first_layout_during_replacement_does_not_show_an_undisplayed_decode() {
             );
             page.set_layout_policy(policy);
             page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
-            let budget = page._context_host.borrow().image_decode_budget_for_test();
+            let cache = page
+                ._context_host
+                .borrow_mut()
+                .isolate_image_cache_for_test();
             page.eval(&format!(
                 "globalThis.image = new Image(); {setup}; image.src = 'first.gif'; image.decode()"
             ))
@@ -679,7 +682,8 @@ async fn first_layout_during_replacement_does_not_show_an_undisplayed_decode() {
             .unwrap();
             run_next_image_event_task(&mut page, &loader, "preloaded image").await;
             assert_eq!(page.eval("image.naturalWidth").unwrap(), "1");
-            assert_eq!(budget.counters().2, 4);
+            assert!(cache.resident_source_bytes() > 0);
+            assert_eq!(cache.budget.counters().2, 4);
             page.publish_layout_for_test().unwrap();
             assert_eq!(
                 page.eval("image.getClientRects().length > 0").unwrap(),
@@ -689,7 +693,7 @@ async fn first_layout_during_replacement_does_not_show_an_undisplayed_decode() {
                 page.eval("image.remove()").unwrap();
             }
             page.eval("image.src = 'slow.png'").unwrap();
-            assert_eq!(budget.counters().2, 0, "{policy:?} {setup}");
+            assert_eq!(cache.resident_source_bytes(), 0, "{policy:?} {setup}");
             assert_eq!(page.take_pending_subresource_fetch_infos().len(), 1);
             page.eval("image.style.display = 'block'; document.body.append(image)")
                 .unwrap();
@@ -741,7 +745,10 @@ async fn numeric_layout_can_attach_and_detach_an_image_before_geometry_publicati
         new_storage_page_task_executor_test_vm_with_loader("https://image-fallback.test/", &loader);
     page.set_layout_policy(LayoutPolicy::Realtime);
     page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
-    let budget = page._context_host.borrow().image_decode_budget_for_test();
+    let cache = page
+        ._context_host
+        .borrow_mut()
+        .isolate_image_cache_for_test();
     page.eval("globalThis.image = new Image(); image.src = 'first.gif'")
         .unwrap();
     let first = page.take_pending_subresource_fetch_infos();
@@ -762,11 +769,12 @@ async fn numeric_layout_can_attach_and_detach_an_image_before_geometry_publicati
         .unwrap();
     page._context_host.borrow().accept_numeric_layout_for_test();
     page.eval("image.src = 'second.gif'").unwrap();
-    assert_eq!(budget.counters().2, 4);
+    assert!(cache.resident_source_bytes() > 0);
+    assert_eq!(cache.budget.counters().2, 4);
     page.eval("image.style.display = 'none'").unwrap();
     page._context_host.borrow().accept_numeric_layout_for_test();
     assert_eq!(page.layout_pass_observability_for_test().1, publications);
-    assert_eq!(budget.counters().2, 0);
+    assert_eq!(cache.resident_source_bytes(), 0);
     page.eval("image.style.display = 'block'").unwrap();
     assert!(fallback_snapshot(&mut page).images.is_empty());
     assert_eq!(page.take_pending_subresource_fetch_infos().len(), 1);
@@ -907,7 +915,10 @@ async fn losing_the_image_box_drops_only_the_old_display_during_replacement() {
             );
             page.set_layout_policy(policy);
             page.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
-            let budget = page._context_host.borrow().image_decode_budget_for_test();
+            let cache = page
+                ._context_host
+                .borrow_mut()
+                .isolate_image_cache_for_test();
             page.eval(&format!(
                 "globalThis.wrapper = document.createElement('div');
                  globalThis.image = new Image(); document.body.append(document.createElement('div'), wrapper);
@@ -935,13 +946,14 @@ async fn losing_the_image_box_drops_only_the_old_display_during_replacement() {
             assert_eq!(pending.len(), 1);
             // Toggling display without a layout in between keeps the existing box.
             page.publish_layout_for_test().unwrap();
-            assert_eq!(budget.counters().2, 4);
+            assert!(cache.resident_source_bytes() > 0);
+            assert_eq!(cache.budget.counters().2, 4);
             page.eval(detach).unwrap();
             // Removing and reinserting can happen without any intervening layout.
             if publish_hidden {
                 page.publish_layout_for_test().unwrap();
             }
-            assert_eq!(budget.counters().2, 0, "{policy:?} {detach}");
+            assert_eq!(cache.resident_source_bytes(), 0, "{policy:?} {detach}");
             page.eval(attach).unwrap();
             assert!(fallback_snapshot(&mut page).images.is_empty());
             assert_eq!(

@@ -122,7 +122,7 @@ impl ImageSource {
     ) -> Self {
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
         let source = RasterSource::new(
-            raster_cache::RasterCache::new(permit.budget.clone()),
+            raster_cache::RasterCache::isolated(permit.budget.clone()),
             moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes.clone()),
             moli_image::probe_raster_image(&bytes).unwrap(),
         )
