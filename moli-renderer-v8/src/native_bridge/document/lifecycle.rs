@@ -856,6 +856,16 @@ fn exec_command_delete_selection<'s>(
         .get(scope, v8str(scope, "isCollapsed").into())
         .is_some_and(|value| value.boolean_value(scope))
     {
+        if crate::context_bootstrap::inline_deletion::delete_run(
+            scope,
+            runtime_ptr,
+            selection,
+            command,
+        )
+        .is_some()
+        {
+            return true;
+        }
         if !exec_command_delete_non_collapsed_selection(scope, runtime_ptr, document, selection) {
             let _ = call_object_method(scope, selection, "deleteFromDocument", &[]);
         }
