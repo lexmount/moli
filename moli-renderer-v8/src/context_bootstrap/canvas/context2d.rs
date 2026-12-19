@@ -267,9 +267,6 @@ pub(crate) fn canvas_context_font_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "font getter") {
-        return;
-    }
     let value = context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| "10px sans-serif".to_owned());
     if let Some(value) = v8_string(scope, &value) {
@@ -284,16 +281,18 @@ pub(crate) fn canvas_context_font_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "font setter") {
-        return;
-    }
     let Some(font) =
         canvas_context_dom_string_value(scope, args.get(0), "CanvasRenderingContext2D", "font")
     else {
         rv.set_undefined();
         return;
     };
-    set_context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT, &font);
+    let context = args.this();
+    if let Some(value) = moli_css_parse::parse_css_font_for_canvas(&font, || {
+        super::helpers::canvas_font_source(scope, context)
+    }) {
+        set_context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT, &value);
+    }
     rv.set_undefined();
 }
 

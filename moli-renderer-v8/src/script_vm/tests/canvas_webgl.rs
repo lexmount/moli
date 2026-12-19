@@ -2276,7 +2276,7 @@ fn canvas_context_string_setters_parse_webidl_domstring() {
 
     assert_eq!(
         result,
-        r##"{"fontNull":"null","fontUndefined":"undefined","fontObject":"16px serif","fontSymbol":"TypeError","fontAfterSymbol":"16px serif","fontThrow":"RangeError","fontAfterThrow":"16px serif","fillObject":"#ff0000","fillSymbol":"TypeError","fillAfterSymbol":"#ff0000","fillThrow":"RangeError","fillAfterThrow":"#ff0000","offscreenFont":"20px sans-serif","offscreenFill":"#00ff00"}"##
+        r##"{"fontNull":"10px sans-serif","fontUndefined":"10px sans-serif","fontObject":"16px serif","fontSymbol":"TypeError","fontAfterSymbol":"16px serif","fontThrow":"RangeError","fontAfterThrow":"16px serif","fillObject":"#ff0000","fillSymbol":"TypeError","fillAfterSymbol":"#ff0000","fillThrow":"RangeError","fillAfterThrow":"#ff0000","offscreenFont":"20px sans-serif","offscreenFill":"#00ff00"}"##
     );
 }
 
@@ -2326,6 +2326,58 @@ fn canvas_bitmap_text_honors_global_opacity_and_destination_out() {
         )
         .unwrap();
     assert_eq!(result, "ok");
+}
+
+#[test]
+fn canvas_font_parses_css_and_snapshots_the_style_source() {
+    let mut vm = new_storage_html_test_vm("https://canvas-font.test/");
+    vm.eval(
+        r#"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 24)]) {
+  const ctx = canvas.getContext('2d');
+  const { get, set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx), 'font');
+  let conversions = 0;
+  const value = { toString() { ++conversions; return 'small-caps italic 400 12pt/2 Unknown Font, SERIF'; } };
+  try { set.call({}, value); throw Error('missing receiver check'); }
+  catch (e) { if (!(e instanceof TypeError) || conversions) throw e; }
+  set.call(ctx, value);
+  const expected = 'italic small-caps 16px "Unknown Font", serif';
+  if (conversions !== 1 || get.call(ctx) !== expected) throw Error(ctx.font);
+  for (const invalid of [null, undefined, '', '12px', 'inherit', '10px default', '16px var(--a)',
+                         'var(--x, 12px Arial)', '12px serif !important', '12px serif; color:red']) {
+    ctx.font = invalid;
+    if (ctx.font !== expected) throw Error(invalid + ' replaced font with ' + ctx.font);
+  }
+  ctx.save();
+  ctx.font = '300 1.5em "serif", MONOSPACE';
+  if (ctx.font !== '300 15px "serif", monospace') throw Error(ctx.font);
+  ctx.restore();
+  if (ctx.font !== expected) throw Error('restore ' + ctx.font);
+  ctx.font = 'message-box';
+  if (!/^[\d.]+px .+/.test(ctx.font)) throw Error('system font ' + ctx.font);
+  ctx.reset();
+  if (ctx.font !== '10px sans-serif') throw Error('reset ' + ctx.font);
+}
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d');
+document.documentElement.style.fontSize = '18px';
+ctx.font = { toString() {
+  canvas.style.cssText = 'font-size: 30px; font-weight: bold';
+  document.body.appendChild(canvas);
+  return 'bolder calc(50% + 1px) serif';
+} };
+canvas.style.fontSize = '24px';
+if (ctx.font !== '900 16px serif') throw Error('computed snapshot ' + ctx.font);
+ctx.font = '1em serif';
+if (ctx.font !== '24px serif') throw Error('connected ' + ctx.font);
+canvas.remove();
+ctx.font = '1rem serif';
+if (ctx.font !== '18px serif') throw Error('root size ' + ctx.font);
+ctx.font = '1em serif';
+if (ctx.font !== '10px serif') throw Error('detached ' + ctx.font);
+"#,
+    )
+    .unwrap();
 }
 
 #[test]
