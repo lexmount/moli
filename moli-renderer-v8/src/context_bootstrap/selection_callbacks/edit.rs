@@ -53,6 +53,11 @@ pub(crate) fn delete_editing_host_selection<'s>(
         return delete_selection_range(scope, selection, range);
     }
 
+    if crate::context_bootstrap::atomic_deletion::delete_neighbor(scope, selection, backward)
+        .is_some()
+    {
+        return Some(());
+    }
     // At a caret delete one scalar, without exposing an expanded selection.
     dom.node(bounds.start.container)?.as_text()?;
     let units = host.character_data_utf16_units(bounds.start.container)?;

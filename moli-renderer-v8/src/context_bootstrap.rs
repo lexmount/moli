@@ -1,6 +1,7 @@
 pub(crate) use moli_webapi::abort_signal_values as abort_signal;
 pub(crate) mod abort_signal_events;
 mod animation_runtime;
+pub(crate) mod atomic_deletion;
 pub(crate) use animation_runtime::{PlaybackNotificationPublication, dispatch_animation_playback};
 mod assets;
 mod bar_prop;
