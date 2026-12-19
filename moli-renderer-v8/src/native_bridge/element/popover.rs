@@ -144,9 +144,13 @@ fn set_popover_open_state(
     }
     if open && !is_manual_popover(unsafe { &*runtime_ptr }, handle) {
         let runtime = unsafe { &*runtime_ptr };
-        let restore_target = runtime
-            .active_element_handle()
-            .or_else(|| runtime.document_focus_fallback_handle());
+        let restore_target = if runtime.has_open_popover_in_document(handle) {
+            None
+        } else {
+            runtime
+                .active_element_handle()
+                .or_else(|| runtime.document_focus_fallback_handle())
+        };
         unsafe { &mut *runtime_ptr }.set_popover_focus_restore_target(handle, restore_target);
     }
     let runtime = unsafe { &mut *runtime_ptr };
@@ -221,7 +225,11 @@ fn restore_popover_focus_if_needed(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) {
-    let restore_target = unsafe { &mut *runtime_ptr }.take_popover_focus_restore_target(handle);
+    let Some(restore_target) =
+        (unsafe { &mut *runtime_ptr }).take_popover_focus_restore_target(handle)
+    else {
+        return;
+    };
     let runtime = unsafe { &*runtime_ptr };
     let Some(active) = runtime.active_element_handle() else {
         return;
@@ -229,7 +237,7 @@ fn restore_popover_focus_if_needed(
     if !shadow_including_tree_contains(runtime, handle, active) {
         return;
     }
-    let next = restore_target.filter(|target| {
+    let next = Some(restore_target).filter(|target| {
         runtime
             .dom_host()
             .node(*target)

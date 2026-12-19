@@ -294,6 +294,23 @@ impl PageScriptHost {
         self.dom_host_mut().adopt_node(document_handle, handle)
     }
 
+    pub(in crate::native_bridge) fn has_open_popover_in_document(
+        &self,
+        opening: DomHandle,
+    ) -> bool {
+        let dom = self.dom_host();
+        let document = dom.owner_document_handle(opening);
+        self.popover_focus_restore_targets.keys().any(|&handle| {
+            handle != opening
+                && dom.owner_document_handle(handle) == document
+                && dom.is_connected(handle)
+                && dom
+                    .node(handle)
+                    .and_then(|node| node.as_element())
+                    .is_some_and(|element| element.popover_open())
+        })
+    }
+
     pub(crate) fn set_popover_focus_restore_target(
         &mut self,
         popover: DomHandle,
