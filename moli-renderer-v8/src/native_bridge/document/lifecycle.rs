@@ -852,6 +852,15 @@ fn exec_command_delete_selection<'s>(
     else {
         return false;
     };
+    if let Some(result) = crate::context_bootstrap::table_deletion::delete_cells(
+        scope,
+        runtime_ptr,
+        document,
+        selection,
+        command,
+    ) {
+        return result;
+    }
     if !selection
         .get(scope, v8str(scope, "isCollapsed").into())
         .is_some_and(|value| value.boolean_value(scope))
