@@ -2546,6 +2546,57 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(100,
 }
 
 #[test]
+fn canvas_shapes_typographic_spaces_missing_from_the_font() {
+    use base64::Engine;
+    let mut vm = new_storage_html_test_vm("https://canvas-space.test/");
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../moli-layout/tests/fixtures/moli-ahem.ttf"
+    ));
+    let font = base64::engine::general_purpose::STANDARD.encode(bytes);
+    vm.eval(&format!(
+        r#"
+const bytes = Uint8Array.from(atob('{font}'), c => c.charCodeAt(0));
+document.fonts.add(new FontFace('Boxes', bytes));
+document.fonts.add(new FontFace('Limited', bytes, {{unicodeRange:'U+0020-007E'}}));
+"#
+    ))
+    .unwrap();
+    vm.eval(
+        r#"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(100, 50)]) {
+  const ctx = canvas.getContext('2d');
+  ctx.font = '40px Boxes';
+  const eq = (actual, expected) => {
+    if (!(Math.abs(actual - expected) < .02)) throw Error(actual + ' expected ' + expected);
+  };
+  for (const [space, advance] of [
+    [' ', 24], ['\u2002', 20], ['\u2003', 40], ['\u2005', 10],
+    ['\u2007', 24], ['\u2009', 8], ['\u3000', 40]
+  ]) {
+    const m = ctx.measureText(space + 'A');
+    eq(m.width, advance + 24);
+    eq(m.actualBoundingBoxLeft, -advance);
+    eq(ctx.measureText('A' + space).actualBoundingBoxRight, 24);
+  }
+  ctx.fillText('\u3000A', 0, 40);
+  const alpha = x => ctx.getImageData(x, 15, 1, 1).data[3];
+  if (alpha(39) || !alpha(41) || !alpha(63) || alpha(65)) throw Error('space outline');
+  ctx.letterSpacing = '1px';
+  ctx.wordSpacing = '3px';
+  eq(ctx.measureText('\u3000A').width, 66);
+  eq(ctx.measureText(' A').width, 53);
+  ctx.font = '40px monospace';
+  const fallback = ctx.measureText('\u2002').width;
+  ctx.font = '40px Limited';
+  eq(ctx.measureText('\u2002').width, fallback);
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_uses_loaded_font_faces_for_measurement_and_paint() {
     use base64::Engine;
     let mut vm = new_storage_html_test_vm("https://canvas-font-source.test/");

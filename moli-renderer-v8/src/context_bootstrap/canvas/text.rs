@@ -169,15 +169,7 @@ impl<'a> CanvasText<'a> {
         let maps = faces.iter().map(Face::charmap).collect::<Vec<_>>();
         let mut chars = normalized
             .char_indices()
-            .map(|(i, ch)| {
-                (
-                    i,
-                    faces
-                        .iter()
-                        .zip(&maps)
-                        .position(|(face, map)| map.as_ref().is_some_and(|m| face.covers(m, ch))),
-                )
-            })
+            .map(|(i, ch)| (i, Face::select(&faces, &maps, ch)))
             .peekable();
         while let Some((start, index)) = chars.next() {
             while chars.next_if(|&(_, i)| i == index).is_some() {}
