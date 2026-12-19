@@ -44,6 +44,43 @@ fn link_navigation_to_the_current_fragment_replaces_in_the_same_document() {
 }
 
 #[test]
+fn link_navigation_checks_connectedness_after_click_listeners() {
+    let mut vm = new_parsed_test_vm(
+        "https://anchor-navigation-target.test/source",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+                const seen = [];
+                navigation.onnavigate = event => {
+                    seen.push(new URL(event.destination.url).pathname);
+                    event.preventDefault();
+                };
+                const anchor = document.createElement('a');
+                anchor.href = '/anchor';
+                anchor.click();
+
+                const area = document.createElement('area');
+                area.href = '/detached';
+                area.click();
+                area.href = '/inserted';
+                area.onclick = () => document.body.appendChild(area);
+                area.click();
+                area.href = '/removed';
+                area.onclick = () => area.remove();
+                area.click();
+                return seen.join(',');
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "/anchor,/inserted");
+    assert!(vm.take_pending_location_navigation_with_seed().is_none());
+}
+
+#[test]
 fn anchor_navigation_fires_once_when_click_is_borrowed_from_child_realm() {
     for target in ["", "_sElF", "_ToP", "_PARENT"] {
         for use_child_realm in [true, false] {
