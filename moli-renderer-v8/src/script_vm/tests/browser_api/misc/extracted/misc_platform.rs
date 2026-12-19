@@ -431,6 +431,36 @@ fn show_and_hide_popover_throw_on_redundant_state_changes() {
     );
 }
 #[test]
+fn popover_hint_replaces_hints_without_dismissing_unrelated_auto_popovers() {
+    let mut vm = new_storage_html_test_vm("https://hint-auto-popovers.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const make = mode => {
+              const box = document.body.appendChild(document.createElement('div'));
+              box.popover = mode;
+              return box;
+            };
+            const items = ['auto','hint','hint','auto','manual'].map(make);
+            const [a,h,k,b,m] = items;
+            const open = () => items.map(e => Number(e.matches(':popover-open'))).join('');
+            m.showPopover(); a.showPopover(); h.showPopover();
+            if (open() !== '11001') return 'first hint';
+            k.showPopover();
+            if (open() !== '10101') return 'second hint';
+            k.hidePopover();
+            if (open() !== '10001') return 'hide hint';
+            h.showPopover(); b.showPopover();
+            return open() === '00011' ? 'ok' : open();
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn opening_auto_popovers_preserves_flat_tree_ancestors() {
     let mut vm = new_storage_test_vm("https://popover-flat-tree-ancestors.test/");
 
