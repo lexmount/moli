@@ -559,56 +559,40 @@ async fn has_pending_location_navigation_for_test(page: &RendererPageHandle) -> 
     renderer_bool(reply)
 }
 
-async fn store_indexed_db_value_for_test(
-    page: &RendererPageHandle,
-    loader: &ResourceRequestClient,
-    value: &str,
-) {
+async fn store_indexed_db_value_for_test(page: &RendererPageHandle, value: &str) {
     let expression = format!(
         r#"
-(() => {{
-  globalThis.__lm_runtime_indexed_db_store = "pending";
+new Promise((resolve, reject) => {{
   const open = indexedDB.open("shared-manager-db", 1);
-  open.onerror = () => {{
-    globalThis.__lm_runtime_indexed_db_store = `open-error:${{open.error && open.error.name}}`;
-  }};
-  open.onupgradeneeded = () => {{
-    open.result.createObjectStore("kv");
-  }};
+  open.onerror = () => reject(open.error);
+  open.onupgradeneeded = () => open.result.createObjectStore("kv");
   open.onsuccess = () => {{
     const db = open.result;
     const tx = db.transaction("kv", "readwrite");
-    const put = tx.objectStore("kv").put({value:?}, "key");
-    put.onerror = () => {{
-      globalThis.__lm_runtime_indexed_db_store = `put-error:${{put.error && put.error.name}}`;
+    tx.onabort = () => {{
+      db.close();
+      reject(tx.error);
     }};
     tx.oncomplete = () => {{
       db.close();
-      globalThis.__lm_runtime_indexed_db_store = "stored";
+      resolve("stored");
     }};
+    tx.objectStore("kv").put({value:?}, "key");
   }};
-  return "scheduled";
-}})()
+}})
 "#
     );
-    let (scheduled, _) = page
+    let (reply, _) = page
         .run_async_command(RendererPageCommand::EvaluateExpression {
             expression,
-            await_promise: false,
+            await_promise: true,
         })
         .await
-        .expect("indexedDB store should schedule");
+        .expect("indexedDB store should complete");
     assert_eq!(
-        renderer_json_value(scheduled),
-        Some(serde_json::json!("scheduled"))
+        renderer_json_value(reply),
+        Some(serde_json::json!("stored"))
     );
-    page.run_async_command(RendererPageCommand::WaitForScriptTruthy {
-        expression: r#"globalThis.__lm_runtime_indexed_db_store === "stored""#.to_owned(),
-        timeout_ms: 2_000,
-        loader: loader.clone(),
-    })
-    .await
-    .expect("indexedDB store should complete");
 }
 
 fn runtime_indexed_db_test_root(label: &str) -> std::path::PathBuf {
