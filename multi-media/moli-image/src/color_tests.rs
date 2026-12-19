@@ -145,6 +145,59 @@ fn image_invalid_icc_profiles_leave_valid_png_pixels_readable() {
 }
 
 #[test]
+fn image_png_encoder_retains_native_samples_and_color_space() {
+    for (space, expected) in [
+        (PngColorSpace::Srgb, None),
+        (PngColorSpace::SrgbLinear, Some([1, 8, 0, 1])),
+        (PngColorSpace::DisplayP3, Some([12, 13, 0, 1])),
+        (PngColorSpace::DisplayP3Linear, Some([12, 8, 0, 1])),
+    ] {
+        let samples = [0x12, 0x34, 0x56, 0x78, 0xff, 0xff, 0x80, 0];
+        let encoded = encode_png_rgba(
+            1,
+            1,
+            PngRgba::Unorm16Be(&samples),
+            Some(space),
+            PngEncodeOptions::default(),
+        )
+        .unwrap();
+        let mut reader = ::png::Decoder::new(std::io::Cursor::new(encoded.bytes))
+            .read_info()
+            .unwrap();
+        let info = reader.info();
+        assert_eq!(info.bit_depth, ::png::BitDepth::Sixteen);
+        assert_eq!(info.srgb.is_some(), space == PngColorSpace::Srgb);
+        assert_eq!(
+            info.coding_independent_code_points.map(|c| [
+                c.color_primaries,
+                c.transfer_function,
+                c.matrix_coefficients,
+                u8::from(c.is_video_full_range_image),
+            ]),
+            expected
+        );
+        let mut actual = [0; 8];
+        reader.next_frame(&mut actual).unwrap();
+        assert_eq!(actual, samples);
+    }
+    assert!(matches!(
+        encode_png_rgba(
+            1,
+            1,
+            PngRgba::Unorm16Be(&[0; 4]),
+            None,
+            PngEncodeOptions::default()
+        ),
+        Err(PngEncodeError::InvalidInput(
+            RgbaImageError::InvalidBufferLength {
+                expected: 8,
+                actual: 4
+            }
+        ))
+    ));
+}
+
+#[test]
 fn image_png_cicp_takes_precedence_over_icc_and_converts_neutral_gray() {
     let mut info = ::png::Info::with_size(1, 1);
     info.color_type = ::png::ColorType::Rgba;

@@ -411,7 +411,7 @@ pub(crate) fn canvas_like_to_data_url<'s>(
     {
         return None;
     }
-    let pixels = canvas_like_pixels_copy(scope, canvas);
+    let pixels = canvas_image_snapshot(scope, canvas);
     let encode = super::CanvasBlobEncodeJob::new(pixels, mime_type, quality);
     Some(
         encode
@@ -487,6 +487,7 @@ where
     Ok(true)
 }
 
+#[cfg(feature = "webgpu")]
 pub(crate) fn canvas_like_pixels_copy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,

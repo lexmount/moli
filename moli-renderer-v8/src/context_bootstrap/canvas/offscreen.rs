@@ -1,5 +1,5 @@
 use super::backing_store::{
-    attach_canvas_like_context_object, canvas_like_dimensions, canvas_like_pixels_copy,
+    attach_canvas_like_context_object, canvas_image_snapshot, canvas_like_dimensions,
     reset_canvas_like_backing_store, transfer_canvas_bitmap,
 };
 use super::blob_serialization::CanvasBlobEncodeJob;
@@ -348,7 +348,7 @@ pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
         .get_creation_context(scope)
         .unwrap_or_else(|| scope.get_current_context());
     let encode = CanvasBlobEncodeJob::new(
-        canvas_like_pixels_copy(scope, canvas),
+        canvas_image_snapshot(scope, canvas),
         &parsed.options.mime_type,
         parsed.options.quality,
     );

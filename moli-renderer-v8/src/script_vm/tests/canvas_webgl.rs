@@ -1680,6 +1680,67 @@ fn html_canvas_radial_gradient_matches_chromium_argument_handling() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn canvas_png_export_preserves_color_space_and_sample_depth() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader("https://canvas-png.test/", &loader);
+    vm.eval(
+        r#"
+        globalThis.pngResult = 'pending';
+        (async () => {
+            for (const offscreen of [false, true]) {
+                for (const wide of [false, true]) {
+                    const canvas = offscreen ? new OffscreenCanvas(2, 1) : document.createElement('canvas');
+                    canvas.width = 2;
+                    canvas.height = 1;
+                    const colorSpace = wide ? 'display-p3' : 'srgb-linear';
+                    const colorType = wide ? 'unorm8' : 'float16';
+                    const ctx = canvas.getContext('2d', {colorSpace, colorType});
+                    if (wide) {
+                        ctx.fillStyle = 'color(display-p3 1 0 0 / 0.5)';
+                        ctx.fillRect(0, 0, 2, 1);
+                    } else {
+                        // These grays would collapse to the same 8-bit sample.
+                        const p = new Float16Array([0.5, 0.5, 0.5, 1, 0.501, 0.501, 0.501, 1]);
+                        ctx.putImageData(new ImageData(p, 2, 1, {colorSpace, pixelFormat:'rgba-float16'}), 0, 0);
+                    }
+                    const depth = wide ? 8 : 16;
+                    if (!offscreen && atob(canvas.toDataURL().split(',')[1]).charCodeAt(24) !== depth)
+                        throw Error('data URL bit depth ' + colorSpace);
+                    const pending = offscreen ? canvas.convertToBlob() : new Promise(resolve => canvas.toBlob(resolve));
+                    ctx.clearRect(0, 0, 2, 1);
+                    const blob = await pending;
+                    if (new Uint8Array(await blob.arrayBuffer())[24] !== depth) throw Error('Blob bit depth');
+                    const bitmap = await createImageBitmap(blob);
+                    ctx.drawImage(bitmap, 0, 0);
+                    bitmap.close();
+                    const out = ctx.getImageData(0, 0, 2, 1, {colorSpace, pixelFormat:'rgba-float16'}).data;
+                    if (wide) {
+                        if (Math.abs(out[0] - 1) > 0.01 || Math.abs(out[1]) > 0.01 ||
+                            Math.abs(out[2]) > 0.01 || Math.abs(out[3] - 0.5) > 0.01)
+                            throw Error('P3 or alpha lost: ' + out);
+                    } else if (!(out[4] > out[0] && Math.abs(out[0] - 0.5) < 0.001)) {
+                        throw Error('linear samples lost: ' + out);
+                    }
+                }
+            }
+            return 'ok';
+        })().then(value => pngResult = value, error => pngResult = String(error));
+        "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "pngResult !== 'pending'",
+        "true",
+        "Canvas PNG serialization and decoding should finish",
+    )
+    .await;
+    assert_eq!(vm.eval("pngResult").unwrap(), "ok");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn offscreen_canvas_convert_to_blob_snapshots_pixels_and_converts_options() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(

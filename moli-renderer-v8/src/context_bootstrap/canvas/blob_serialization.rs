@@ -7,7 +7,9 @@ use crate::{
     window_webidl_callback::WindowWebIdlCallbackFunction,
 };
 
-use super::backing_store::canvas_like_pixels_copy;
+use super::{backing_store::canvas_image_snapshot, pixels::CanvasImage};
+use crate::context_bootstrap::image_data::{ImageDataColorSpace, ImageDataPixelFormat};
+use moli_image::{PngColorSpace, PngRgba};
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLCanvasElement.toBlob")]
@@ -40,18 +42,45 @@ impl CanvasBlobFile {
     }
 }
 
+fn encode_canvas_png(image: CanvasImage) -> Option<moli_image::EncodedPng> {
+    let source = image.color_space;
+    let format = ImageDataPixelFormat::from_native(image.pixels.format());
+    let color_space = match source {
+        // Preserve the existing untagged sRGB8 encoding for default canvases.
+        ImageDataColorSpace::Srgb if format == ImageDataPixelFormat::RgbaUnorm8 => None,
+        ImageDataColorSpace::Srgb => Some(PngColorSpace::Srgb),
+        ImageDataColorSpace::SrgbLinear => Some(PngColorSpace::SrgbLinear),
+        ImageDataColorSpace::DisplayP3 => Some(PngColorSpace::DisplayP3),
+        ImageDataColorSpace::DisplayP3Linear => Some(PngColorSpace::DisplayP3Linear),
+    };
+    let image = image.convert(source, format, moli_canvas::AlphaMode::Straight)?;
+    let width = image.pixels.width();
+    let height = image.pixels.height();
+    let mut bytes = image.pixels.into_bytes();
+    let samples = match format {
+        ImageDataPixelFormat::RgbaUnorm8 => PngRgba::Unorm8(&bytes),
+        ImageDataPixelFormat::RgbaFloat16 => {
+            // PNG has no floating-point representation. Reuse the snapshot
+            // storage for full-range, big-endian unsigned 16-bit samples.
+            for channel in bytes.as_chunks_mut::<2>().0 {
+                let value = half::f16::from_ne_bytes(*channel).to_f32();
+                let sample = (value.clamp(0.0, 1.0) * 65535.0).round_ties_even() as u16;
+                *channel = sample.to_be_bytes();
+            }
+            PngRgba::Unorm16Be(&bytes)
+        }
+    };
+    moli_image::encode_png_rgba(width, height, samples, color_space, Default::default()).ok()
+}
+
 /// Immutable serialization input; no DOM or V8 residence crosses threads.
 pub(crate) struct CanvasBlobEncodeJob {
-    pixels: Option<(Vec<u8>, u32, u32)>,
+    pixels: Option<CanvasImage>,
     jpeg_quality: Option<u8>,
 }
 
 impl CanvasBlobEncodeJob {
-    pub(super) fn new(
-        pixels: Option<(Vec<u8>, u32, u32)>,
-        mime_type: &str,
-        quality: Option<f64>,
-    ) -> Self {
+    pub(super) fn new(pixels: Option<CanvasImage>, mime_type: &str, quality: Option<f64>) -> Self {
         Self {
             pixels,
             jpeg_quality: mime_type.eq_ignore_ascii_case("image/jpeg").then(|| {
@@ -64,12 +93,13 @@ impl CanvasBlobEncodeJob {
     }
 
     pub(crate) fn encode(self) -> Option<CanvasBlobFile> {
-        let (mut pixels, width, height) = self.pixels?;
-        if width == 0 || height == 0 {
+        let image = self.pixels?;
+        if image.pixels.width() == 0 || image.pixels.height() == 0 {
             return None;
         }
         let (bytes, mime_type) = match self.jpeg_quality {
             Some(quality) => {
+                let (mut pixels, width, height) = image.into_rgba8()?;
                 // JPEG has no alpha channel. Composite over opaque black before
                 // passing the RGBA surface to the existing JPEG encoder.
                 moli_canvas::premultiply_rgba8_in_place(&mut pixels)?;
@@ -82,12 +112,7 @@ impl CanvasBlobEncodeJob {
                     "image/jpeg",
                 )
             }
-            None => (
-                moli_image::encode_png_rgba8(width, height, &pixels)
-                    .ok()?
-                    .bytes,
-                "image/png",
-            ),
+            None => (encode_canvas_png(image)?.bytes, "image/png"),
         };
         Some(CanvasBlobFile { bytes, mime_type })
     }
@@ -260,7 +285,7 @@ pub(crate) fn canvas_to_blob_callback<'s>(
     // Conversion may mutate the canvas. Snapshot after conversion and before
     // returning to script; later drawing or resizing cannot alter this export.
     let encode = CanvasBlobEncodeJob::new(
-        canvas_like_pixels_copy(scope, canvas),
+        canvas_image_snapshot(scope, canvas),
         &parsed.mime_type,
         quality,
     );
