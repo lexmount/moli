@@ -158,8 +158,12 @@ fn joined_space_edits(
     caret: Boundary,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> Vec<SpaceEdit> {
-    let Some((spans, at_start, at_end)) =
-        spaces_around(runtime, host, caret, is_editable, is_editing_space)
+    let Some(SpaceRun {
+        spans,
+        at_start,
+        at_end,
+        ..
+    }) = spaces_around(runtime, host, caret, is_editable, is_editing_space)
     else {
         return Vec::new();
     };
@@ -420,13 +424,19 @@ pub(super) fn trim_for_line_break(
     point: Boundary,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> bool {
-    let Some((spans, at_start, at_end)) = spaces_around(
+    let Some(SpaceRun {
+        spans,
+        at_start,
+        at_end,
+        ..
+    }) = spaces_around(
         unsafe { &*runtime_ptr },
         host,
         point,
         is_editable,
         collapses_white_space,
-    ) else {
+    )
+    else {
         return false;
     };
     if !at_start && !at_end {
@@ -447,13 +457,21 @@ pub(super) fn trim_for_line_break(
     changed
 }
 
+struct SpaceRun {
+    spans: Vec<SpaceSpan>,
+    // Index of the first span following the insertion point.
+    split: usize,
+    at_start: bool,
+    at_end: bool,
+}
+
 fn spaces_around(
     runtime: &PageScriptHost,
     host: DomHandle,
     point: Boundary,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
     is_space: impl Fn(ComputedWhiteSpaceCollapseKind, u16) -> bool + Copy,
-) -> Option<(Vec<SpaceSpan>, bool, bool)> {
+) -> Option<SpaceRun> {
     if !is_editable(runtime, point.container) {
         return None;
     }
@@ -462,27 +480,74 @@ fn spaces_around(
         scan_spaces(runtime, host, point, forward, is_editable, is_space, spans)
     };
     let at_start = scan(false, &mut spans)?;
+    let split = spans.len();
     spans.reverse();
     let at_end = scan(true, &mut spans)?;
-    Some((spans, at_start, at_end))
+    Some(SpaceRun {
+        spans,
+        split,
+        at_start,
+        at_end,
+    })
 }
 
 fn is_editing_space(collapse: ComputedWhiteSpaceCollapseKind, unit: u16) -> bool {
     matches!(unit, SPACE | NBSP) && collapses_white_space(collapse, SPACE)
 }
 
-fn edits_at(
-    runtime: &PageScriptHost,
+// Image and HTML insertion both split the surrounding run. Drop spaces
+// that were already invisible before the image made them visible. The live
+// insertion range tracks any removals, including ones across inline nodes.
+pub(super) fn prepare_for_image<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
     host: DomHandle,
-    point: Boundary,
-    preparation: Preparation,
+    range: v8::Local<'s, v8::Object>,
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
-) -> Vec<SpaceEdit> {
-    let Some((spans, at_start, at_end)) =
-        spaces_around(runtime, host, point, is_editable, is_editing_space)
-    else {
-        return Vec::new();
+) -> Option<()> {
+    let runtime = unsafe { &*runtime_ptr };
+    let start = range::native_range_boundary_handles(scope, range)?.start;
+    let point = Boundary {
+        container: start.container,
+        offset: start.offset,
     };
+    let Some(SpaceRun {
+        spans,
+        split,
+        at_start,
+        at_end,
+    }) = spaces_around(runtime, host, point, is_editable, is_editing_space)
+    else {
+        return Some(());
+    };
+    if spans.is_empty() {
+        return Some(());
+    }
+    let mut units = visible_spaces(&spans, at_start, at_end);
+    let offset = spans[..split]
+        .iter()
+        .map(|span| span.units.len())
+        .sum::<usize>();
+    let (left, right) = units.split_at_mut(offset);
+    // Protect the space next to the image on each side. Only the text
+    // ending at the image needs its wrap opportunities restored.
+    if let Some(previous) = spans[..split].last() {
+        let run = &mut left[offset - previous.units.len()..];
+        let mut spaces = run.iter().flatten().copied().collect::<Vec<_>>();
+        rebalance_spaces(&mut spaces, previous.start == 0, true);
+        for (unit, space) in run.iter_mut().flatten().zip(spaces) {
+            *unit = space;
+        }
+    }
+    if let Some(first) = right.iter_mut().flatten().next() {
+        *first = NBSP;
+    }
+    let edits = space_edits(spans, units.into_iter());
+    apply_edits(scope, runtime_ptr, edits, is_editable);
+    Some(())
+}
+
+fn visible_spaces(spans: &[SpaceSpan], at_start: bool, at_end: bool) -> Vec<Option<u16>> {
     let mut units = spans
         .iter()
         .flat_map(|span| span.units.iter().copied().map(Some))
@@ -506,6 +571,26 @@ fn edits_at(
         *last = None;
     }
 
+    units
+}
+
+fn edits_at(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    point: Boundary,
+    preparation: Preparation,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Vec<SpaceEdit> {
+    let Some(SpaceRun {
+        spans,
+        at_start,
+        at_end,
+        ..
+    }) = spaces_around(runtime, host, point, is_editable, is_editing_space)
+    else {
+        return Vec::new();
+    };
+    let mut units = visible_spaces(&spans, at_start, at_end);
     if preparation == Preparation::Normalize {
         let spaces = canonical_spaces(units.iter().flatten().count(), at_start, at_end);
         let crosses_nodes = spans
