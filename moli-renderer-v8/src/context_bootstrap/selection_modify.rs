@@ -73,6 +73,24 @@ fn selection_modify_target_in_editing_host<'s>(
     }))
 }
 
+// DOM offsets are UTF-16 code units, even for an extended grapheme.
+fn character_boundary(text: &str, offset: u32, forward: bool) -> Option<u32> {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let mut start = 0;
+    for cluster in text.graphemes(true) {
+        let end = start + cluster.encode_utf16().count() as u32;
+        if forward && offset < end {
+            return Some(end);
+        }
+        if !forward && offset <= end {
+            return (offset > start).then_some(start);
+        }
+        start = end;
+    }
+    None
+}
+
 fn native_selection_modify_target_in_editing_host(
     runtime: &PageScriptHost,
     editing_host: DomHandle,
@@ -115,8 +133,11 @@ fn native_selection_modify_target_in_editing_host(
                     .count() as u32;
                 return Some((previous, offset.min(previous_len)));
             }
-            ("forward", "character") if offset < len => return Some((node, offset + 1)),
-            ("backward", "character") if offset > 0 => return Some((node, offset - 1)),
+            (_, "character") => {
+                if let Some(next) = character_boundary(&text, offset, direction == "forward") {
+                    return Some((node, next));
+                }
+            }
             ("forward", "word") => {
                 let next = next_word_forward(&text, offset as usize) as u32;
                 if next != offset.min(len) {
@@ -160,7 +181,7 @@ fn native_selection_modify_target_from_editing_boundary(
                         .dom_host()
                         .text_content(text)
                         .unwrap_or_default()
-                        .chars()
+                        .encode_utf16()
                         .count() as u32;
                     (text, len)
                 })

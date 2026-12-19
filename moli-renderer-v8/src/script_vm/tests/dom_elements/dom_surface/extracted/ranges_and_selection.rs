@@ -273,6 +273,32 @@ fn selection_collapse_focuses_contenteditable_editing_host() {
     );
 }
 #[test]
+fn editable_character_moves_preserve_utf16_cluster_boundaries() {
+    let mut vm = new_storage_html_test_vm("https://selection-grapheme-offsets.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.body.appendChild(document.createElement('div'));
+            host.contentEditable = 'true';
+            host.textContent = 'a😀e\u0301👨‍👩‍👧‍👦b';
+            host.focus();
+            const sel = getSelection();
+            const text = host.firstChild;
+            sel.collapse(text, 0);
+            for (const end of [1, 3, 5, 16, 17]) {
+              sel.modify('move','forward','character');
+              if (sel.focusNode !== text || sel.focusOffset !== end) return 'forward ' + end;
+            }
+            for (const end of [16, 5, 3, 1, 0]) {
+              sel.modify('extend','backward','character');
+              if (sel.focusOffset !== end || sel.anchorOffset !== text.length) return 'backward ' + end;
+            }
+            return sel.toString() === text.data ? 'ok' : 'range';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_modify_extend_word_updates_focus_and_associated_range() {
     let mut vm = new_storage_test_vm("https://selection-modify-extend-word.test/");
 
