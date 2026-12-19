@@ -367,6 +367,31 @@ impl Element {
         self.set_custom_element_state(CustomElementState::Undefined)
     }
 
+    pub fn is_html_void_element(&self) -> bool {
+        self.namespace() == "http://www.w3.org/1999/xhtml"
+            && matches!(
+                self.local_name(),
+                "area"
+                    | "base"
+                    | "basefont"
+                    | "bgsound"
+                    | "br"
+                    | "col"
+                    | "embed"
+                    | "frame"
+                    | "hr"
+                    | "img"
+                    | "input"
+                    | "keygen"
+                    | "link"
+                    | "meta"
+                    | "param"
+                    | "source"
+                    | "track"
+                    | "wbr"
+            )
+    }
+
     pub fn is_html_element(&self, local_name: &str) -> bool {
         self.namespace() == "http://www.w3.org/1999/xhtml" && self.local_name() == local_name
     }

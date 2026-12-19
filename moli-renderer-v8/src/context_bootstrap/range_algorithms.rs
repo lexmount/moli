@@ -64,3 +64,45 @@ pub(in crate::context_bootstrap::range_algorithms) use mutation::{
     range_insert_node_handle_at_boundary, range_insertion_container_handle,
     range_select_node_handle,
 };
+
+/// A script may leave a caret inside an HTML void element. Typing there
+/// would create an invisible child, so edit the equivalent parent boundary.
+pub(crate) fn adjust_typing_range_for_void_element<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
+) {
+    let Some(bounds) = native_range_boundary_handles(scope, range) else {
+        return;
+    };
+    let node = bounds.start.container;
+    let Some(ptr) = context_host_ptr_from_global_bridge(scope) else {
+        return;
+    };
+    let runtime = unsafe { &*ptr };
+    let dom = runtime.dom_host();
+    if !dom
+        .node(node)
+        .and_then(|node| node.as_element())
+        .is_some_and(|element| element.is_html_void_element())
+    {
+        return;
+    }
+    let Some(parent) = dom.parent_node(node) else {
+        return;
+    };
+    let Some(host) = dom.dom().contenteditable_editing_host(node) else {
+        return;
+    };
+    if host == node || dom.dom().contenteditable_editing_host(parent) != Some(host) {
+        return;
+    }
+    let Some(index) = dom.child_handles(parent).position(|child| child == node) else {
+        return;
+    };
+    let Some(container) = node_wrapper_from_handle(scope, parent) else {
+        return;
+    };
+    for side in [RangeBoundarySide::Start, RangeBoundarySide::End] {
+        set_range_boundary(scope, range, side, container, index as u32);
+    }
+}

@@ -1050,6 +1050,29 @@ fn text_split_preserves_dom_string_utf16() {
 }
 
 #[test]
+fn insert_text_resolves_dom_carets_inside_html_void_elements() {
+    let mut vm = new_storage_html_test_vm("https://void-element-caret.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.body.appendChild(document.createElement('div'));
+            host.contentEditable = 'true';
+            host.focus();
+            const s = getSelection();
+            for (const tag of ['br','img','hr','input']) {
+              host.innerHTML = '<' + tag + '>after';
+              const empty = host.firstChild;
+              s.collapse(empty, 0);
+              if (!document.execCommand('insertText', false, 'X')) return tag;
+              if (empty.hasChildNodes() || host.firstChild.data !== 'X' || empty.previousSibling !== host.firstChild) return 'children:' + tag;
+              if (s.anchorNode !== host.firstChild || !s.isCollapsed || s.anchorOffset !== 1) return 'caret:' + tag;
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn range_insert_node_preserves_split_text_utf16() {
     let mut vm = new_storage_html_test_vm("https://range-insert-split-utf16.test/");
     let result = vm

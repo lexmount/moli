@@ -159,6 +159,7 @@ pub(crate) use reporting_observer::notify_report as notify_reporting_observers;
 mod performance_runtime;
 mod range;
 mod range_algorithms;
+pub(crate) use range_algorithms::adjust_typing_range_for_void_element;
 #[cfg(feature = "devtools")]
 pub(crate) use range_algorithms::selection_text_element_is_hidden;
 #[cfg(feature = "devtools")]
