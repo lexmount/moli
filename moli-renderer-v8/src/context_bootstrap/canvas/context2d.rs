@@ -8,9 +8,7 @@ use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
-use moli_canvas::{
-    DEFAULT_FONT, TextBaseline, draw_text_with_baseline, measure_text_vertical_bounds,
-};
+use moli_canvas::{DEFAULT_FONT, TextBaseline, draw_text_with_baseline};
 use moli_layout::{
     PaintBrush, PaintColor, PaintFragment, PaintLineCap, PaintLineJoin, PaintShape, PaintSnapshot,
     PaintStroke, PaintTransform2D, PaintViewport,
@@ -1624,14 +1622,15 @@ fn draw_canvas_context_text<'s>(
     let run = super::style_state::text_run(scope, context, text, &font);
     // Fit the advance of the whole run, including spaces, before applying
     // the context transform. Only glyph geometry is condensed.
+    let advance = run.width();
     let scale_x = max_width.map_or(1.0, |limit| {
-        let advance = run.width();
         if advance > limit {
             limit / advance
         } else {
             1.0
         }
     });
+    let x = x - super::style_state::text_anchor(scope, context, advance * scale_x);
     if run.has_spacing()
         || scale_x < 1.0
         || transform != PaintTransform2D::IDENTITY
@@ -1770,9 +1769,6 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "measureText") {
-        return;
-    }
     let Some(parsed) = webidl::parse_args::<CanvasContextMeasureTextArgs>(scope, &args) else {
         return;
     };
@@ -1782,12 +1778,15 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
         .as_deref()
         .and_then(TextBaseline::parse)
         .unwrap_or_default();
-    let (actual_bounding_box_ascent, actual_bounding_box_descent) =
-        measure_text_vertical_bounds(&parsed.text, &font, baseline);
+    let measured =
+        super::style_state::text_run(scope, args.this(), &parsed.text, &font).measure(baseline);
+    let anchor = super::style_state::text_anchor(scope, args.this(), measured.width);
     let declaration = CanvasTextMetricsDeclaration {
-        width: super::style_state::text_run(scope, args.this(), &parsed.text, &font).width(),
-        actual_bounding_box_ascent,
-        actual_bounding_box_descent,
+        width: measured.width,
+        actual_bounding_box_left: anchor - measured.left,
+        actual_bounding_box_right: measured.right - anchor,
+        actual_bounding_box_ascent: measured.ascent,
+        actual_bounding_box_descent: measured.descent,
     };
     let relevant_context = canvas_context_relevant_context(scope, args.this())
         .unwrap_or_else(|| scope.get_current_context());

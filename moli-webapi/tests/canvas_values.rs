@@ -69,6 +69,8 @@ fn standalone_bitmap_metrics_and_gradient_bindings_need_no_pixel_host() {
         publish(scope, "bitmap", bitmap);
         let metrics = text_metrics::CanvasTextMetricsDeclaration {
             width: 12.5,
+            actual_bounding_box_left: -1.25,
+            actual_bounding_box_right: 11.5,
             actual_bounding_box_ascent: 8.0,
             actual_bounding_box_descent: 2.0,
         }
@@ -79,7 +81,7 @@ fn standalone_bitmap_metrics_and_gradient_bindings_need_no_pixel_host() {
         publish(scope, "gradient", gradient);
         eval(
             scope,
-            "if(bitmap.width!==3 || bitmap.height!==4 || metrics.width!==12.5 || metrics.actualBoundingBoxAscent!==8 || metrics.actualBoundingBoxDescent!==2) throw 'value'; bitmap.close();bitmap.close();if(bitmap.width!==0 || bitmap.height!==0) throw 'close'; gradient.addColorStop(0.5,'red'); try{gradient.addColorStop(2,'red');throw 'offset accepted'}catch(e){if(e.name!=='IndexSizeError')throw e;}",
+            "if(bitmap.width!==3 || bitmap.height!==4 || metrics.width!==12.5 || metrics.actualBoundingBoxLeft!==-1.25 || metrics.actualBoundingBoxRight!==11.5 || metrics.actualBoundingBoxAscent!==8 || metrics.actualBoundingBoxDescent!==2) throw 'value'; bitmap.close();bitmap.close();if(bitmap.width!==0 || bitmap.height!==0) throw 'close'; gradient.addColorStop(0.5,'red'); try{gradient.addColorStop(2,'red');throw 'offset accepted'}catch(e){if(e.name!=='IndexSizeError')throw e;}",
         );
     });
 }

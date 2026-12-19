@@ -1,5 +1,6 @@
 use super::*;
 use crate::context_bootstrap::throw_dom_exception_value;
+use moli_webapi::canvas_context_values::OFFSCREEN_CANVAS_INHERITED_RTL_SLOT;
 
 /// Only context-mode none is transferable: its receiver starts with a blank
 /// bitmap. No source pixels, V8 handles or author constructors cross agents.
@@ -7,6 +8,7 @@ use crate::context_bootstrap::throw_dom_exception_value;
 pub(crate) struct OffscreenCanvasTransferPayload {
     width: u32,
     height: u32,
+    inherited_rtl: bool,
 }
 
 impl OffscreenCanvasTransferPayload {
@@ -14,7 +16,7 @@ impl OffscreenCanvasTransferPayload {
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        build_offscreen_canvas_object(scope, self.width, self.height)
+        build_offscreen_canvas_object(scope, self.width, self.height, self.inherited_rtl)
     }
 }
 
@@ -40,6 +42,8 @@ pub(crate) fn transfer_offscreen_canvas<'s>(
         );
         return None;
     }
+    let inherited_rtl = get_private_value(scope, canvas, OFFSCREEN_CANVAS_INHERITED_RTL_SLOT)
+        .is_some_and(|value| value.is_true());
     let (width, height) = canvas_like_dimensions(scope, canvas)?;
     set_private_value(
         scope,
@@ -51,5 +55,9 @@ pub(crate) fn transfer_offscreen_canvas<'s>(
         set_private_value(scope, canvas, slot, v8::Number::new(scope, 0.0).into());
     }
     reset_canvas_like_backing_store(scope, canvas);
-    Some(OffscreenCanvasTransferPayload { width, height })
+    Some(OffscreenCanvasTransferPayload {
+        width,
+        height,
+        inherited_rtl,
+    })
 }

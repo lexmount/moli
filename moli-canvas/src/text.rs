@@ -52,6 +52,16 @@ impl TextBaseline {
     }
 }
 
+/// Glyph bounds use the left edge of the advance as the horizontal origin.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextMeasurement {
+    pub width: f64,
+    pub left: f64,
+    pub right: f64,
+    pub ascent: f64,
+    pub descent: f64,
+}
+
 /// A bitmap text run in user coordinates, before maxWidth and the canvas transform.
 pub struct TextRun<'a> {
     text: &'a str,
@@ -114,6 +124,47 @@ impl<'a> TextRun<'a> {
         x
     }
 
+    /// Measure the same glyphs and advances as drawing. Leading and trailing
+    /// spaces move the pen without expanding the ink rectangle.
+    pub fn measure(&self, baseline: TextBaseline) -> TextMeasurement {
+        let scale = f64::from(self.scale);
+        let mut left = f64::INFINITY;
+        let mut right = f64::NEG_INFINITY;
+        let mut first_row = 8;
+        let mut end_row = 0;
+        let width = self.walk(|ch, offset| {
+            let Some(glyph) = BASIC_FONTS.get(ch) else {
+                return;
+            };
+            let mut columns = 0u8;
+            for (row, bits) in glyph.into_iter().enumerate() {
+                if bits != 0 {
+                    first_row = first_row.min(row);
+                    end_row = end_row.max(row + 1);
+                    columns |= bits;
+                }
+            }
+            if columns != 0 {
+                left = left.min(offset + f64::from(columns.trailing_zeros()) * scale);
+                right = right.max(offset + f64::from(u8::BITS - columns.leading_zeros()) * scale);
+            }
+        });
+        if first_row >= end_row {
+            return TextMeasurement {
+                width,
+                ..Default::default()
+            };
+        }
+        let top = baseline.top_offset(self.scale);
+        TextMeasurement {
+            width,
+            left,
+            right,
+            ascent: -(top + first_row as f64 * scale),
+            descent: top + end_row as f64 * scale,
+        }
+    }
+
     pub fn visit_rects(
         &self,
         x: f64,
@@ -154,25 +205,8 @@ pub fn measure_text_width(text: &str, font: &str) -> f64 {
 }
 
 pub fn measure_text_vertical_bounds(text: &str, font: &str, baseline: TextBaseline) -> (f64, f64) {
-    let mut first_row = 8;
-    let mut end_row = 0;
-    for glyph in text.chars().filter_map(|ch| BASIC_FONTS.get(ch)) {
-        for (row, bits) in glyph.into_iter().enumerate() {
-            if bits != 0 {
-                first_row = first_row.min(row);
-                end_row = end_row.max(row + 1);
-            }
-        }
-    }
-    if first_row >= end_row {
-        return (0.0, 0.0);
-    }
-    let scale = text_scale(font);
-    let top = baseline.top_offset(scale);
-    (
-        -(top + first_row as f64 * f64::from(scale)),
-        top + end_row as f64 * f64::from(scale),
-    )
+    let metrics = TextRun::new(text, font, 0.0, 0.0).measure(baseline);
+    (metrics.ascent, metrics.descent)
 }
 
 pub fn draw_text(
