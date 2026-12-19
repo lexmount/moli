@@ -965,7 +965,7 @@ fn unwrap_editing_element(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     element: DomHandle,
-    bookmarks: &mut [bookmarks::SelectionBookmark; 2],
+    bookmarks: &mut [bookmarks::SelectionBookmark],
 ) -> Option<()> {
     replace_editing_element(scope, runtime_ptr, element, None, bookmarks)
 }
@@ -977,7 +977,7 @@ fn replace_editing_element(
     runtime_ptr: *mut PageScriptHost,
     element: DomHandle,
     replacement: Option<DomHandle>,
-    bookmarks: &mut [bookmarks::SelectionBookmark; 2],
+    bookmarks: &mut [bookmarks::SelectionBookmark],
 ) -> Option<()> {
     let dom = unsafe { &*runtime_ptr }.dom_host();
     let (destination, _) = block_selection::node_edges(dom, element)?;
