@@ -264,6 +264,7 @@ use moli_webapi::streams::adapter as stream_adapter;
 mod streams;
 mod style_font_template;
 pub(crate) mod svg_runtime;
+pub(crate) mod table_deletion;
 use moli_webapi::touch as touch_runtime;
 mod trusted_types;
 mod url_form;

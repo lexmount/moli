@@ -645,6 +645,37 @@ fn selection_contains_node_uses_native_node_boundaries() {
 }
 
 #[test]
+fn deletion_inside_a_row_retains_the_original_cells_and_caret() {
+    let mut vm = new_storage_html_test_vm("https://preserve-row-cells.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const h=document.body.appendChild(document.createElement('div'));
+            h.contentEditable='true'; h.focus();
+            const s=getSelection();
+            for (const command of ['delete','forwardDelete']){
+                h.innerHTML='<table><tr><th>ab</th><td id="mid">cd</td><td>ef</td></tr></table>';
+                const cells=[...h.querySelectorAll('th,td')];
+                const a=cells[0].firstChild,b=cells[2].firstChild;
+                const log=[]; h.oninput=e=>log.push(e.inputType);
+                if(command==='delete')s.setBaseAndExtent(a,1,b,1);
+                else s.setBaseAndExtent(b,1,a,1);
+                if(!document.execCommand(command)||h.querySelectorAll('th,td').length!==3||
+                    cells.some(cell=>!h.contains(cell))||cells[1].id!=='mid')return 'cell identity';
+                if(cells.map(cell=>cell.textContent).join('/')!=='a//f'||!s.isCollapsed||
+                    s.anchorNode!==a||s.anchorOffset!==1)return h.innerHTML;
+                if(log.length!==1)return 'input count';
+            }
+            return 'ok';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_to_string_uses_rendered_native_range_projection() {
     let mut vm = new_storage_test_vm("https://selection-rendered-string.test/");
 
