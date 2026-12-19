@@ -1,7 +1,8 @@
 mod first_line;
 
 use super::deletion::{
-    editing_block, is_editing_block_display, prune_empty_boundary, trailing_break,
+    editing_block, is_editing_block_display, is_only_plain_div_line, prune_empty_boundary,
+    trailing_break,
 };
 use super::inline_style::{
     block_decoration_for_join, create_block_style_wrapper, write_editing_style,
@@ -572,6 +573,24 @@ pub(super) fn join_blocks(
             children.push(child);
         }
 
+        // A command can discard a plain outer DIV once its two lines
+        // become one. A remaining line or a neighboring block still needs
+        // that separator. Check attributes before moving any inline styles.
+        let outer = if reference == Some(right) {
+            Some(left)
+        } else if source_branch == Some(left) {
+            Some(right)
+        } else {
+            None
+        };
+        let redundant = outer.filter(|&block| {
+            matches!(join, BlockJoin::All(BlockStylePolicy::MoveToContent))
+                && dom.parent_node(block) == Some(host)
+                && is_only_plain_div_line(dom, host, block)
+                && children
+                    .last()
+                    .is_some_and(|&last| dom.next_sibling(last).is_none())
+        });
         if !children.is_empty() {
             let runtime = unsafe { &mut *runtime_ptr };
             if let Some(line_break) = trailing_break(runtime.dom_host(), left, reference) {
@@ -688,6 +707,9 @@ pub(super) fn join_blocks(
                 .remove_child_appending_to_current_reaction_queue(scope, runtime_ptr, parent, empty)
                 .then_some(())?;
             empty = parent;
+        }
+        if let Some(block) = redundant {
+            super::unwrap_editing_element(scope, runtime_ptr, block, &mut [])?;
         }
         Some(())
     })
