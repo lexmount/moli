@@ -144,6 +144,8 @@ pub struct ElementControlState {
     input_value_user_edited: bool,
     pub(super) user_validity: bool,
     input_bad_input: bool,
+    // Only allocated for transient text such as "1e-" or a trimmed email address.
+    editor_value: Option<Box<str>>,
     datalist_text_decoration_initial_value_dirty: Option<bool>,
     autofilled: bool,
     selected_files: Vec<SelectedFile>,
@@ -363,6 +365,10 @@ impl ElementControlState {
         self.input_value_user_edited
     }
 
+    pub(super) fn editor_value(&self) -> Option<&str> {
+        self.editor_value.as_deref()
+    }
+
     pub fn input_bad_input(&self) -> bool {
         self.input_bad_input
     }
@@ -569,15 +575,20 @@ impl ElementControlState {
     }
 
     pub fn set_input_value(&mut self, value: &str) -> bool {
-        self.set_input_value_with_state(value, true, false, false)
+        self.set_input_value_with_state(value, true, false, false, None)
     }
 
     pub fn set_input_value_with_dirty(&mut self, value: &str, dirty: bool) -> bool {
-        self.set_input_value_with_state(value, dirty, false, false)
+        self.set_input_value_with_state(value, dirty, false, false, None)
     }
 
-    pub fn set_input_value_from_user_edit(&mut self, value: &str, bad_input: bool) -> bool {
-        self.set_input_value_with_state(value, true, true, bad_input)
+    pub(super) fn set_input_value_from_user_edit(
+        &mut self,
+        value: &str,
+        bad_input: bool,
+        editor_value: Option<&str>,
+    ) -> bool {
+        self.set_input_value_with_state(value, true, true, bad_input, editor_value)
     }
 
     pub fn prepare_datalist_text_decoration_for_value_mutation(
@@ -613,11 +624,13 @@ impl ElementControlState {
         dirty: bool,
         user_edited: bool,
         bad_input: bool,
+        editor_value: Option<&str>,
     ) -> bool {
         if self.input_value.as_deref() == Some(value)
             && self.input_value_dirty == dirty
             && self.input_value_user_edited == user_edited
             && self.input_bad_input == bad_input
+            && self.editor_value() == editor_value
         {
             return false;
         }
@@ -625,6 +638,7 @@ impl ElementControlState {
         self.input_value_dirty = dirty;
         self.input_value_user_edited = user_edited;
         self.input_bad_input = bad_input;
+        self.editor_value = editor_value.map(Box::from);
         true
     }
 
@@ -1024,6 +1038,8 @@ impl ElementControlState {
                 }
             }
             ("input", "type") => {
+                self.editor_value = None;
+                self.input_bad_input = false;
                 if input_type_has_value_sanitization(input_type)
                     || matches!(input_type, InputType::Range | InputType::Email)
                 {
@@ -1036,6 +1052,7 @@ impl ElementControlState {
                 }
             }
             ("input", "multiple") if input_type == InputType::Email => {
+                self.editor_value = None;
                 let current = self.input_value.as_deref().unwrap_or_default();
                 self.input_value = Some(sanitize_input_value_for_type_with_context(
                     input_type,
