@@ -1,7 +1,7 @@
 //! OpenType advances, ink bounds and outlines for one contiguous face run.
 
 use harfrust::{Feature, Language, ShapeOptions, ShaperData, UnicodeBuffer};
-use moli_canvas::{FontVariantCaps, TextBaseline, TextMeasurement};
+use moli_canvas::{FontVariantCaps, TextFontMetrics, TextMeasurement};
 use moli_layout::{FontFaceData, WebFontFace};
 use read_fonts::TableProvider;
 use skrifa::{
@@ -32,10 +32,36 @@ impl Face {
         Some(FontRef::new(self.data.bytes()).ok()?.charmap())
     }
 
-    pub(super) fn covers(&self, map: &Charmap<'_>, ch: char) -> bool {
+    fn includes(&self, ch: char) -> bool {
         let ranges = self.descriptor.unicode_ranges();
-        (ranges.is_empty() || ranges.iter().any(|range| range.contains(ch)))
-            && map.map(ch).is_some_and(|id| id.to_u32() != 0)
+        ranges.is_empty() || ranges.iter().any(|range| range.contains(ch))
+    }
+
+    pub(super) fn covers(&self, map: &Charmap<'_>, ch: char) -> bool {
+        self.includes(ch) && map.map(ch).is_some_and(|id| id.to_u32() != 0)
+    }
+
+    pub(super) fn line_metrics(&self, px: f64, script: Tag) -> Option<TextFontMetrics> {
+        if !self.includes(' ') {
+            return None;
+        }
+        let font = FontRef::new(self.data.bytes()).ok()?;
+        let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+        if metrics.units_per_em == 0 {
+            return None;
+        }
+        let scale = px / f64::from(metrics.units_per_em);
+        let ascent = f64::from(metrics.ascent) * scale;
+        let descent = -f64::from(metrics.descent) * scale;
+        let coordinate =
+            |tag| baseline_coordinate(&font, script, tag).map(|value| f64::from(value) * scale);
+        Some(TextFontMetrics::new(
+            px,
+            ascent,
+            descent,
+            coordinate(Tag::new(b"hang")).unwrap_or(0.8 * ascent),
+            coordinate(Tag::new(b"ideo")).unwrap_or(-descent),
+        ))
     }
 }
 
@@ -50,42 +76,7 @@ pub(super) struct WebFontRun {
     size: Size,
     glyphs: Vec<Glyph>,
     pub(super) width: f64,
-    baseline: Baselines,
-}
-
-struct Baselines {
-    ascent: f64,
-    descent: f64,
-    hanging: f64,
-    ideographic: f64,
-}
-
-impl Baselines {
-    fn new(font: &FontRef<'_>, scale: f64, script: Tag) -> Self {
-        let metrics = font.metrics(Size::unscaled(), LocationRef::default());
-        let ascent = f64::from(metrics.ascent) * scale;
-        let descent = -f64::from(metrics.descent) * scale;
-        let coordinate =
-            |tag| baseline_coordinate(font, script, tag).map(|value| f64::from(value) * scale);
-        Self {
-            ascent,
-            descent,
-            hanging: coordinate(Tag::new(b"hang")).unwrap_or(0.8 * ascent),
-            ideographic: coordinate(Tag::new(b"ideo")).unwrap_or(-descent),
-        }
-    }
-
-    // Canvas y grows down. BASE coordinates grow up from the alphabetic origin.
-    fn origin(&self, baseline: TextBaseline) -> f64 {
-        match baseline {
-            TextBaseline::Alphabetic => 0.0,
-            TextBaseline::Top => self.ascent,
-            TextBaseline::Bottom => -self.descent,
-            TextBaseline::Middle => (self.ascent - self.descent) / 2.0,
-            TextBaseline::Hanging => self.hanging,
-            TextBaseline::Ideographic => self.ideographic,
-        }
-    }
+    pub(super) script: Tag,
 }
 
 fn baseline_coordinate(font: &FontRef<'_>, script: Tag, tag: Tag) -> Option<i16> {
@@ -162,7 +153,6 @@ impl WebFontRun {
         buffer.guess_segment_properties();
         let mut script = buffer.script().tag().to_be_bytes();
         script.make_ascii_lowercase();
-        let baseline = Baselines::new(&font, scale, Tag::new(&script));
         let data = ShaperData::new(&font);
         let shaper = data.shaper(&font).build();
         let result = shaper.shape(
@@ -198,14 +188,13 @@ impl WebFontRun {
             size: Size::new(px as f32),
             glyphs,
             width,
-            baseline,
+            script: Tag::new(&script),
         })
     }
 
-    pub(super) fn measure(&self, baseline: TextBaseline) -> TextMeasurement {
+    pub(super) fn measure(&self) -> TextMeasurement {
         let font = FontRef::new(self.data.bytes()).expect("validated face");
         let metrics = font.glyph_metrics(self.size, LocationRef::default());
-        let origin = self.baseline.origin(baseline);
         let mut left = f64::INFINITY;
         let mut right = f64::NEG_INFINITY;
         let mut top = f64::INFINITY;
@@ -219,8 +208,8 @@ impl WebFontRun {
             }
             left = left.min(g.x + f64::from(b.x_min));
             right = right.max(g.x + f64::from(b.x_max));
-            top = top.min(origin - g.y - f64::from(b.y_max));
-            bottom = bottom.max(origin - g.y - f64::from(b.y_min));
+            top = top.min(-g.y - f64::from(b.y_max));
+            bottom = bottom.max(-g.y - f64::from(b.y_min));
         }
         if left >= right {
             return TextMeasurement {
@@ -237,17 +226,9 @@ impl WebFontRun {
         }
     }
 
-    pub(super) fn append_path(
-        &self,
-        path: &mut Canvas2dPathState,
-        x: f64,
-        y: f64,
-        scale_x: f64,
-        baseline: TextBaseline,
-    ) {
+    pub(super) fn append_path(&self, path: &mut Canvas2dPathState, x: f64, y: f64, scale_x: f64) {
         let font = FontRef::new(self.data.bytes()).expect("validated face");
         let outlines = font.outline_glyphs();
-        let y = y + self.baseline.origin(baseline);
         for glyph in &self.glyphs {
             let Some(outline) = outlines.get(glyph.id) else {
                 continue;

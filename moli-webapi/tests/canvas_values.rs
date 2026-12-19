@@ -73,10 +73,41 @@ fn standalone_bitmap_metrics_and_gradient_bindings_need_no_pixel_host() {
             actual_bounding_box_right: 11.5,
             actual_bounding_box_ascent: 8.0,
             actual_bounding_box_descent: 2.0,
+            font_bounding_box_ascent: 10.5,
+            font_bounding_box_descent: 3.5,
+            em_height_ascent: 9.0,
+            em_height_descent: 3.0,
+            hanging_baseline: 6.5,
+            alphabetic_baseline: -1.5,
+            ideographic_baseline: -4.5,
         }
         .bind(scope)
         .unwrap();
         publish(scope, "metrics", metrics);
+        eval(
+            scope,
+            r#"
+          const vertical = {
+            fontBoundingBoxAscent: 10.5,
+            fontBoundingBoxDescent: 3.5,
+            emHeightAscent: 9.0,
+            emHeightDescent: 3.0,
+            hangingBaseline: 6.5,
+            alphabeticBaseline: -1.5,
+            ideographicBaseline: -4.5,
+          };
+          for (const [name, expected] of Object.entries(vertical)) {
+            const desc = Object.getOwnPropertyDescriptor(TextMetrics.prototype, name);
+            if (!desc.enumerable || desc.set || metrics[name] !== expected) throw Error(name);
+            try {
+              desc.get.call({});
+              throw Error('accepted wrong receiver for ' + name);
+            } catch (e) {
+              if (!(e instanceof TypeError)) throw e;
+            }
+          }
+        "#,
+        );
         let gradient = canvas_gradient::build(scope);
         publish(scope, "gradient", gradient);
         eval(

@@ -1809,8 +1809,10 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
         .as_deref()
         .and_then(TextBaseline::parse)
         .unwrap_or_default();
-    let measured =
-        super::style_state::text_run(scope, args.this(), &parsed.text, &font).measure(baseline);
+    let run = super::style_state::text_run(scope, args.this(), &parsed.text, &font);
+    let measured = run.measure(baseline);
+    let metrics = run.font_metrics();
+    let origin = metrics.origin(baseline);
     let anchor = super::style_state::text_anchor(scope, args.this(), measured.width);
     let declaration = CanvasTextMetricsDeclaration {
         width: measured.width,
@@ -1818,6 +1820,13 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
         actual_bounding_box_right: measured.right - anchor,
         actual_bounding_box_ascent: measured.ascent,
         actual_bounding_box_descent: measured.descent,
+        font_bounding_box_ascent: metrics.ascent - origin,
+        font_bounding_box_descent: metrics.descent + origin,
+        em_height_ascent: metrics.em_ascent - origin,
+        em_height_descent: metrics.em_descent + origin,
+        hanging_baseline: metrics.hanging - origin,
+        alphabetic_baseline: -origin,
+        ideographic_baseline: metrics.ideographic - origin,
     };
     let relevant_context = canvas_context_relevant_context(scope, args.this())
         .unwrap_or_else(|| scope.get_current_context());

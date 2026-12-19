@@ -33,7 +33,7 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
 enum MatchOrder {
     Set,
     // Font matching tries the last declared face of a segmented family first.
-    FontFallback,
+    Canvas,
 }
 
 pub(in crate::context_bootstrap) fn canvas_font_candidates<'s>(
@@ -42,14 +42,9 @@ pub(in crate::context_bootstrap) fn canvas_font_candidates<'s>(
     query: &moli_css_parse::CssFontShorthand,
     text: &str,
 ) -> Vec<crate::font_loading::FontFaceLoad> {
-    matching_faces(
-        scope,
-        fonts,
-        query,
-        text,
-        MatchOrder::FontFallback,
-        |candidate| candidate.load.clone(),
-    )
+    matching_faces(scope, fonts, query, text, MatchOrder::Canvas, |candidate| {
+        candidate.load.clone()
+    })
     .unwrap_or_default()
 }
 
@@ -93,7 +88,12 @@ fn matching_faces<'s, T>(
             selection,
         });
     }
-    let text = text.chars().collect::<Vec<_>>();
+    // CSS Fonts uses the first face whose unicode-range admits U+0020
+    // for line metrics, even if the measured string is empty.
+    let text = text
+        .chars()
+        .chain(matches!(order, MatchOrder::Canvas).then_some(' '))
+        .collect::<Vec<_>>();
     let mut matching = Vec::new();
     for family in &query.named_families {
         let family = moli_css_parse::font_family_name_key(family);
@@ -125,7 +125,7 @@ fn matching_faces<'s, T>(
                 matching.push(select(face));
             }
         }
-        if matches!(order, MatchOrder::FontFallback) {
+        if matches!(order, MatchOrder::Canvas) {
             matching[start..].reverse();
         }
     }
