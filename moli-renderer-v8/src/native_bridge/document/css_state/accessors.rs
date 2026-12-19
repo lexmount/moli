@@ -17,8 +17,8 @@ use crate::{
         node::{node_backing_object, node_is_document, node_runtime_and_handle_from_object},
     },
     util::{
-        context_host_ptr_from_global_bridge, get_private_value, node_wrapper_from_handle,
-        set_private_value, throw_type_error, v8str,
+        context_host_ptr_from_global_bridge, get_private_object, get_private_value,
+        node_wrapper_from_handle, set_private_value, throw_type_error, v8str,
     },
     webidl,
 };
@@ -375,41 +375,37 @@ fn throw_document_style_sheets_illegal_invocation(scope: &mut v8::PinScope<'_, '
 pub(in crate::native_bridge) fn document_fonts_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let holder = args.this();
     let Some((runtime_ptr, handle)) = document_runtime_and_handle_from_receiver(scope, holder)
     else {
-        let mut rv = rv;
         rv.set_undefined();
         return;
     };
-    document_fonts_for_receiver(scope, holder, runtime_ptr, handle, rv);
+    if let Some(fonts) = document_font_face_set(scope, holder, runtime_ptr, handle) {
+        rv.set(fonts.into());
+    }
 }
 
-fn document_fonts_for_receiver<'s>(
+pub(crate) fn document_font_face_set<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     holder: v8::Local<'s, v8::Object>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
+) -> Option<v8::Local<'s, v8::Object>> {
     let is_detached = detached_native_handle_for_runtime(scope, runtime_ptr, holder).is_some();
     unsafe { &mut *runtime_ptr }
         .apply_pending_stylesheet_source_css_projections(scope, runtime_ptr);
     let runtime = unsafe { &*runtime_ptr };
-    if let Some(existing) = get_private_value(scope, holder, FONTS_SLOT) {
-        rv.set(existing);
-        return;
+    if let Some(existing) = get_private_object(scope, holder, FONTS_SLOT) {
+        return Some(existing);
     }
-    let Some(fonts) = create_document_font_face_set(scope, holder) else {
-        rv.set_undefined();
-        return;
-    };
+    let fonts = create_document_font_face_set(scope, holder)?;
     if !is_detached {
         let _ = sync_document_fonts(scope, holder, runtime, handle);
     }
-    rv.set(fonts.into());
+    Some(fonts)
 }
 
 fn create_document_font_face_set<'s>(

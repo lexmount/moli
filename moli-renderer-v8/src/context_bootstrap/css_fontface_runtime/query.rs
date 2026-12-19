@@ -5,6 +5,7 @@ use moli_css_parse::{FontLoadQuery, FontSelectionCapabilities};
 
 struct Candidate<'s> {
     face: v8::Local<'s, v8::Value>,
+    load: crate::font_loading::FontFaceLoad,
     descriptor: std::sync::Arc<moli_layout::WebFontFace>,
     selection: FontSelectionCapabilities,
 }
@@ -22,6 +23,52 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
     else {
         return serialize_v8_iter_array(scope, std::iter::empty::<v8::Local<'s, v8::Value>>());
     };
+    let matching = matching_faces(
+        scope,
+        object,
+        &families,
+        requested,
+        text,
+        MatchOrder::Set,
+        |candidate| candidate.face,
+    )?;
+    serialize_v8_iter_array(scope, matching)
+}
+
+enum MatchOrder {
+    Set,
+    // Font matching tries the last declared face of a segmented family first.
+    FontFallback,
+}
+
+pub(in crate::context_bootstrap) fn canvas_font_candidates<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    fonts: v8::Local<'s, v8::Object>,
+    families: &[moli_css_parse::CssFontFamily],
+    selection: FontSelectionCapabilities,
+    text: &str,
+) -> Vec<crate::font_loading::FontFaceLoad> {
+    matching_faces(
+        scope,
+        fonts,
+        families,
+        selection,
+        text,
+        MatchOrder::FontFallback,
+        |candidate| candidate.load.clone(),
+    )
+    .unwrap_or_default()
+}
+
+fn matching_faces<'s, T>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    families: &[moli_css_parse::CssFontFamily],
+    requested: FontSelectionCapabilities,
+    text: &str,
+    order: MatchOrder,
+    select: impl Fn(&Candidate<'s>) -> T,
+) -> Option<Vec<T>> {
     let faces = font_face_set_faces_array(scope, object)?;
     let mut candidates = Vec::new();
     for index in 0..faces.length() {
@@ -48,6 +95,7 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
             .expect("FontFace has computed CSS descriptors");
         candidates.push(Candidate {
             face,
+            load,
             descriptor,
             selection,
         });
@@ -58,7 +106,7 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
         let moli_css_parse::CssFontFamily::Named(family) = family else {
             continue;
         };
-        let family = moli_css_parse::font_family_name_key(&family);
+        let family = moli_css_parse::font_family_name_key(family);
         let family_faces = candidates
             .iter()
             .filter(|face| family == face.descriptor.family_name_key())
@@ -69,6 +117,7 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
         else {
             continue;
         };
+        let start = matching.len();
         for face in &family_faces {
             // Select capabilities from the entire family first. Filtering by
             // text or load state earlier could choose an unrelated fallback
@@ -83,11 +132,14 @@ pub(super) fn font_face_set_matching_faces_array<'s>(
                             .any(|range| range.contains(character))
                 })
             {
-                matching.push(face.face);
+                matching.push(select(face));
             }
         }
+        if matches!(order, MatchOrder::FontFallback) {
+            matching[start..].reverse();
+        }
     }
-    serialize_v8_iter_array(scope, matching)
+    Some(matching)
 }
 
 pub(super) fn make_rejected_dom_exception_promise<'s>(

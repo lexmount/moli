@@ -176,7 +176,8 @@ pub(in crate::native_bridge) use css_state::{
 };
 pub(crate) use css_state::{
     apply_stylesheet_owner_css_projections, apply_stylesheet_source_css_projection,
-    clear_adopted_stylesheet_font_face_wrappers, sync_document_fonts_for_handle,
+    clear_adopted_stylesheet_font_face_wrappers, document_font_face_set,
+    sync_document_fonts_for_handle,
 };
 pub(crate) use css_state::{
     node_document_adopted_style_sheets_getter_function,

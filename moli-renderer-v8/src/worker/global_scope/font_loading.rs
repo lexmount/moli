@@ -2,7 +2,7 @@ use super::fetch::{ResolvedWorkerFetchInput, start_worker_resource_fetch};
 use super::*;
 use crate::worker::timer_callback::WorkerTimerCallback;
 
-const WORKER_FONTS_SLOT: &str = "__moliWorkerFonts";
+use crate::context_bootstrap::WORKER_FONTS_SLOT;
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WorkerGlobalScope, enumerable)]

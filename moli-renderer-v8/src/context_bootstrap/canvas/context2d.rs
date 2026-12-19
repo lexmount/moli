@@ -1620,9 +1620,7 @@ fn draw_canvas_context_text<'s>(
         || matches!(color, super::style_state::CanvasPaint::Pattern(_))
     {
         let mut glyphs = super::path::Canvas2dPathState::default();
-        run.visit_rects(0.0, y, baseline, |left, top, w, h| {
-            glyphs.rect(x + left * scale_x, top, w * scale_x, h);
-        });
+        run.append_path(&mut glyphs, x, y, scale_x, baseline);
         let fragment = PaintFragment::Fill {
             fill_rule: moli_layout::PaintFillRule::NonZero,
             shape: PaintShape::Path(glyphs.paint_path()),

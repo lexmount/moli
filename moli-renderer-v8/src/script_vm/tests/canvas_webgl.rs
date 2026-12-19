@@ -2721,6 +2721,111 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 
 }
 
 #[test]
+fn canvas_uses_loaded_font_faces_for_measurement_and_paint() {
+    use base64::Engine;
+    let mut vm = new_storage_html_test_vm("https://canvas-font-source.test/");
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../moli-layout/tests/fixtures/moli-ahem.woff2"
+    ));
+    let font = base64::engine::general_purpose::STANDARD.encode(bytes);
+    vm.eval(&format!(
+        r#"
+globalThis.contexts = [document.createElement('canvas'), new OffscreenCanvas(100, 50)]
+  .map(canvas => canvas.getContext('2d'));
+for (const ctx of contexts) ctx.font = '40px "Box Face"';
+globalThis.fallback = contexts[0].measureText('A').width;
+globalThis.face = new FontFace('Box Face', Uint8Array.from(atob('{font}'), c => c.charCodeAt(0)));
+document.fonts.add(face);
+"#
+    ))
+    .unwrap();
+    vm.eval(
+        r#"
+if (face.status !== 'loaded' || fallback === 24) throw Error('font fixture');
+const fonts = document.fonts;
+Object.defineProperty(document, 'fonts', { get() { throw Error('author getter'); } });
+for (const ctx of contexts) {
+  const approx = (val, expected) => {
+    if (Math.abs(val - expected) > 0.02) throw Error(val + ' expected ' + expected);
+  };
+  const tm = ctx.measureText('AA');
+  approx(tm.width, 48);
+  approx(tm.actualBoundingBoxAscent, 32);
+  approx(tm.actualBoundingBoxRight, 48);
+  approx(ctx.measureText('A\tA').width, 72);
+  approx(ctx.measureText('A\u754cA').width, 48 + fallback);
+  ctx.textAlign = 'center';
+  ctx.fillText('AA', 50, 36, 24);
+  const alpha = x => ctx.getImageData(x, 12, 1, 1).data[3];
+  if (alpha(36) || !alpha(39) || !alpha(60) || alpha(63)) throw Error('fitted outlines');
+  ctx.letterSpacing = '3px';
+  ctx.wordSpacing = '2px';
+  approx(ctx.measureText('A A').width, 72 + 9 + 2);
+  ctx.letterSpacing = '0px';
+  fonts.delete(face);
+  approx(ctx.measureText('A').width, fallback);
+  approx(tm.width, 48);
+  fonts.add(face);
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn canvas_font_selection_tracks_segments_and_the_adopted_document() {
+    use base64::Engine;
+    let mut vm = new_storage_html_test_vm("https://canvas-font-family.test/");
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let narrow = encode(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../moli-layout/tests/fixtures/moli-ahem-narrow.ttf"
+    )));
+    let wide = encode(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../moli-layout/tests/fixtures/moli-ahem-wide.ttf"
+    )));
+    vm.eval(&format!(
+        r#"
+const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+globalThis.narrow = new FontFace('Segment', bytes('{narrow}'));
+globalThis.wide = new FontFace('Segment', bytes('{wide}'), {{unicodeRange:'U+0042'}});
+globalThis.bold = new FontFace('Segment', bytes('{wide}'), {{weight:'bold'}});
+document.fonts.add(narrow);
+document.fonts.add(wide);
+document.fonts.add(bold);
+"#
+    ))
+    .unwrap();
+    vm.eval(
+        r#"
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d');
+const check = expected => {
+  const width = ctx.measureText('ABA').width;
+  if (width !== expected) throw Error(width + ' expected ' + expected);
+};
+ctx.font = '40px Segment';
+check(80);
+ctx.save();
+ctx.font = 'bold 40px Segment';
+check(120);
+ctx.restore();
+check(80);
+const frame = document.body.appendChild(document.createElement('iframe'));
+const child = frame.contentDocument;
+child.fonts.add(narrow);
+child.adoptNode(canvas);
+check(60);
+document.adoptNode(canvas);
+check(80);
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_small_caps_measure_the_same_glyphs_that_are_painted() {
     let mut vm = new_storage_html_test_vm("https://canvas-small-caps.test/");
     vm.eval(

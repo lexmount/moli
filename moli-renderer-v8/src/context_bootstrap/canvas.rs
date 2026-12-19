@@ -58,6 +58,7 @@ pub(super) mod pixels;
 mod settings;
 pub(crate) use settings::{Canvas2dSettings, parse_canvas_2d_settings};
 mod style_state;
+mod text;
 pub(crate) use style_state::install_canvas_style_state_bindings;
 mod bitmap_renderer;
 pub(crate) use bitmap_renderer::build_bitmap_renderer_context;
