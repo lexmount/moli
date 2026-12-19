@@ -1097,6 +1097,7 @@ pub(crate) struct PageScriptHost {
     pending_media_text_track_gates: HashMap<DomHandle, PendingMediaTextTrackGate>,
     pointers: HashMap<i32, pointer_capture::PointerState>,
     pub(super) synthetic_clicks_in_progress: HashSet<DomHandle>,
+    pub(super) popover_hides_in_progress: HashSet<DomHandle>,
     #[cfg(feature = "devtools")]
     mouse_input: mouse_click::MouseInputState,
     #[cfg(feature = "devtools")]
