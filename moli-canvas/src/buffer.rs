@@ -708,45 +708,74 @@ impl PixelBuffer {
         operation: CompositeOperation,
         source: &(impl PixelSource + ?Sized),
     ) -> Option<()> {
-        if clip.is_some_and(|mask| mask.len() != coverage.len()) {
+        let rect = Rgba8Rect {
+            x: 0,
+            y: 0,
+            width: self.width,
+            height: self.height,
+        };
+        self.composite_source_region(rect, coverage, clip, operation, source)
+    }
+
+    /// Coverage is local to the raster, while the clip and paint use canvas
+    /// coordinates. Operators that affect transparent pixels need a full mask.
+    pub fn composite_source_region(
+        &mut self,
+        rect: Rgba8Rect,
+        coverage: &[u8],
+        clip: Option<&[u8]>,
+        operation: CompositeOperation,
+        source: &(impl PixelSource + ?Sized),
+    ) -> Option<()> {
+        if !rect.fits_within(self.width, self.height)
+            || crate::byte_len(rect.width, rect.height)? != coverage.len()
+            || clip.is_some_and(|mask| Some(mask.len()) != crate::byte_len(self.width, self.height))
+            || (operation.affects_transparent_source()
+                && (rect.width, rect.height) != (self.width, self.height))
+        {
             return None;
         }
-        if crate::byte_len(self.width, self.height)? != coverage.len() {
-            return None;
+        if coverage.is_empty() {
+            return Some(());
         }
         let source_alpha = source.alpha_mode();
-        for (index, (destination, mask)) in self
-            .bytes
-            .chunks_exact_mut(self.format.bytes_per_pixel())
-            .zip(coverage.as_chunks::<4>().0)
+        let stride = self.format.bytes_per_pixel();
+        let row_width = rect.width as usize;
+        for (dy, row) in coverage
+            .as_chunks::<4>()
+            .0
+            .chunks_exact(row_width)
             .enumerate()
         {
-            let clipping = clip.map_or(1.0, |mask| f32::from(mask[index * 4 + 3]) / 255.0);
-            if (mask[3] == 0 && !operation.affects_transparent_source()) || clipping == 0.0 {
-                continue;
-            }
-            let source = if mask[3] == 0 {
-                [0.0; 4]
-            } else {
-                let mut color = source.sample(
-                    (index % self.width as usize) as f64,
-                    (index / self.width as usize) as f64,
-                );
-                let coverage = f32::from(mask[3]) / 255.0;
-                match source_alpha {
-                    AlphaMode::Straight => {
-                        color[3] *= coverage;
-                        if color[3] == 0.0 {
-                            [0.0; 4]
-                        } else {
-                            AlphaMode::Straight.convert_pixel(color, AlphaMode::Premultiplied)
-                        }
-                    }
-                    AlphaMode::Premultiplied => color.map(|channel| channel * coverage),
+            let y = rect.y as usize + dy;
+            let start = y * self.width as usize + rect.x as usize;
+            let pixels = &mut self.bytes[start * stride..(start + row_width) * stride];
+            for (dx, (destination, mask)) in pixels.chunks_exact_mut(stride).zip(row).enumerate() {
+                let index = start + dx;
+                let clipping = clip.map_or(1.0, |mask| f32::from(mask[index * 4 + 3]) / 255.0);
+                if (mask[3] == 0 && !operation.affects_transparent_source()) || clipping == 0.0 {
+                    continue;
                 }
-            };
-            self.format
-                .composite(self.alpha_mode, destination, source, clipping, operation);
+                let source = if mask[3] == 0 {
+                    [0.0; 4]
+                } else {
+                    let mut color = source.sample(rect.x as f64 + dx as f64, y as f64);
+                    let coverage = f32::from(mask[3]) / 255.0;
+                    match source_alpha {
+                        AlphaMode::Straight => {
+                            color[3] *= coverage;
+                            if color[3] == 0.0 {
+                                [0.0; 4]
+                            } else {
+                                AlphaMode::Straight.convert_pixel(color, AlphaMode::Premultiplied)
+                            }
+                        }
+                        AlphaMode::Premultiplied => color.map(|channel| channel * coverage),
+                    }
+                };
+                self.format
+                    .composite(self.alpha_mode, destination, source, clipping, operation);
+            }
         }
         Some(())
     }
@@ -957,6 +986,38 @@ mod tests {
             assert!((p[3] - 127.0 / 255.0).abs() < 0.001, "{operation:?}");
             assert_eq!(&target.bytes()[16..], &original[16..], "{operation:?}");
         }
+    }
+
+    #[test]
+    fn cropped_mask_samples_paint_and_clip_in_canvas_coordinates() {
+        struct Pattern;
+        impl PixelSource for Pattern {
+            fn sample(&self, x: f64, y: f64) -> [f32; 4] {
+                assert_eq!((x, y), (2.0, 1.0));
+                [1.0, 0.0, 0.0, 1.0]
+            }
+        }
+        let mut target = PixelBuffer::new(4, 3, PixelFormat::Unorm8, vec![0; 48]).unwrap();
+        let mut clip = [0; 48];
+        clip[27] = 255;
+        let rect = Rgba8Rect::new(1, 1, 2, 2).unwrap();
+        target
+            .composite_source_region(
+                rect,
+                &[255; 16],
+                Some(&clip),
+                CompositeOperation::SourceOver,
+                &Pattern,
+            )
+            .unwrap();
+        let mut expected = [0; 48];
+        expected[24..28].copy_from_slice(&[255, 0, 0, 255]);
+        assert_eq!(target.bytes(), &expected);
+        assert!(
+            target
+                .composite_source_region(rect, &[255; 16], None, CompositeOperation::Copy, &Pattern)
+                .is_none()
+        );
     }
 
     #[test]

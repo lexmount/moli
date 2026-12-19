@@ -85,6 +85,7 @@ struct NativeCanvasState {
     // but allocate only the native components they actually use.
     path: Option<Rc<RefCell<Canvas2dPathState>>>,
     clipping: Option<Rc<RefCell<CanvasClipRegion>>>,
+    filter: Option<Rc<super::filters::CanvasFilter>>,
     fonts: Vec<(String, Rc<moli_css_parse::CanvasFont>)>,
     gradient: Option<Rc<RefCell<super::gradient::CanvasGradientData>>>,
     pattern: Option<Rc<RefCell<super::pattern::CanvasPatternData>>>,
@@ -173,6 +174,21 @@ pub(super) fn resolve_canvas_font<'s>(
     Some(parsed)
 }
 
+pub(super) fn canvas_filter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<Rc<super::filters::CanvasFilter>> {
+    canvas_native_state(scope, object).borrow().filter.clone()
+}
+
+pub(super) fn set_canvas_filter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    filter: Option<Rc<super::filters::CanvasFilter>>,
+) {
+    canvas_native_state(scope, object).borrow_mut().filter = filter;
+}
+
 pub(super) fn reset_canvas_native_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -180,6 +196,7 @@ pub(super) fn reset_canvas_native_state<'s>(
     if get_private_value(scope, object, NATIVE_STATE_SLOT).is_some() {
         let state = canvas_native_state(scope, object);
         let mut state = state.borrow_mut();
+        state.filter = None;
         state.fonts.clear();
         if let Some(path) = &state.path {
             *path.borrow_mut() = Canvas2dPathState::default();

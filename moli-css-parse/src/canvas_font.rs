@@ -28,7 +28,7 @@ pub struct CanvasFontSource {
 const DEFAULT_CANVAS_FONT_SIZE: f32 = 10.0;
 
 impl CanvasFontSource {
-    fn standalone() -> Self {
+    pub(crate) fn standalone() -> Self {
         let device = crate::device::standalone_device();
         device.set_root_font_size(DEFAULT_CANVAS_FONT_SIZE);
         Self {
@@ -37,7 +37,7 @@ impl CanvasFontSource {
         }
     }
 
-    fn with_context<R>(self, compute: impl FnOnce(&Context<'_>) -> R) -> R {
+    pub(crate) fn with_context<R>(self, compute: impl FnOnce(&Context<'_>) -> R) -> R {
         let parent = self.inherited.unwrap_or_else(default_canvas_style);
         compute(&Context::new(
             StyleBuilder::for_inheritance(&self.device, None, Some(&parent), None),

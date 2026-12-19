@@ -54,6 +54,8 @@ fn copy_drawing_slots<'s>(
         .borrow()
         .clone();
     *super::state::canvas_clipping_state(scope, destination).borrow_mut() = clipping;
+    let filter = super::state::canvas_filter(scope, source);
+    super::state::set_canvas_filter(scope, destination, filter);
     for slot in CANVAS_DRAWING_SLOTS {
         let value = get_private_value(scope, source, slot)
             .expect("native drawing attributes are initialized together");

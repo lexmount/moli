@@ -205,6 +205,8 @@ macro_rules! style_state_declaration {
             fill_style: (),
             #[webapi(accessor_property = "strokeStyle", getter = color_getter, setter = paint_setter, data = v8str(scope, CANVAS_CONTEXT_STROKE_STYLE_SLOT))]
             stroke_style: (),
+            #[webapi(accessor_property, getter = filters::filter_getter, setter = filters::filter_setter)]
+            filter: (),
             #[webapi(accessor_property = "shadowBlur", getter = shadow_blur_getter, setter = shadow_blur_setter)]
             shadow_blur: (),
             #[webapi(accessor_property = "shadowColor", getter = color_getter, setter = color_setter, data = v8str(scope, CANVAS_CONTEXT_SHADOW_COLOR_SLOT))]
