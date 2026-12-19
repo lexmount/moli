@@ -688,7 +688,25 @@ pub(super) fn join_blocks(
             }
             let parent = dom.parent_node(empty)?;
             let next = dom.next_sibling(empty);
-            if Some(empty) == reference && next.is_some_and(|node| is_inline(runtime, node)) {
+            let followed_by_inline =
+                Some(empty) == reference && next.is_some_and(|node| is_inline(runtime, node));
+            if followed_by_inline && super::EditingListKind::at(dom, empty).is_some() {
+                // The last item joined the surrounding inline text. Trim
+                // invisible spaces while the list still marks both line edges.
+                let edges = [
+                    super::boundary_of_node(dom, empty, false)?,
+                    super::boundary_of_node(dom, empty, true)?,
+                ];
+                for edge in edges {
+                    super::whitespace::trim_for_line_break(
+                        scope,
+                        runtime_ptr,
+                        host,
+                        edge,
+                        is_editable,
+                    );
+                }
+            } else if followed_by_inline {
                 let line_break = create_break(runtime, document);
                 runtime
                     .insert_before_appending_to_current_reaction_queue(
@@ -700,7 +718,7 @@ pub(super) fn join_blocks(
                     )
                     .then_some(())?;
             }
-            runtime
+            unsafe { &mut *runtime_ptr }
                 .remove_child_appending_to_current_reaction_queue(scope, runtime_ptr, parent, empty)
                 .then_some(())?;
             empty = parent;
