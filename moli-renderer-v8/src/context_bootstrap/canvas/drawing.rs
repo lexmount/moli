@@ -9,7 +9,7 @@ use moli_paint::PaintError;
 
 // HTML explicitly permits an implementation limit on the Gaussian sigma.
 // Four standard deviations retain more than 99.99% of the kernel's mass.
-const MAX_SHADOW_SIGMA: f64 = 64.0;
+pub(super) const MAX_SHADOW_SIGMA: f64 = 64.0;
 
 struct ShadowStyle {
     color: [f32; 4],
@@ -18,12 +18,13 @@ struct ShadowStyle {
 }
 
 pub(super) struct CanvasDrawingState {
-    pub(super) operation: CompositeOperation,
+    operation: CompositeOperation,
+    filter: Option<std::rc::Rc<super::filters::CanvasFilter>>,
     shadow: Option<ShadowStyle>,
     opaque: bool,
 }
 
-pub(super) enum ShadowSource<'a> {
+pub(super) enum DrawingSource<'a> {
     Geometry {
         fragment: &'a PaintFragment,
         paint: &'a dyn PixelSource,
@@ -85,27 +86,59 @@ impl CanvasDrawingState {
             && !super::settings::Canvas2dSettings::for_context(scope, context).alpha;
         Self {
             operation,
+            filter: super::state::canvas_filter(scope, context).filter(|f| f.active()),
             shadow,
             opaque,
         }
     }
 
-    pub(super) fn composite_shadow(
+    pub(super) fn draw(
         &self,
         target: &mut PixelBuffer,
         clip: Option<&[u8]>,
-        source: ShadowSource<'_>,
+        source: DrawingSource<'_>,
     ) -> Result<(), PaintError> {
-        let Some(shadow) = &self.shadow else {
-            return Ok(());
-        };
         let width = target.width();
         let height = target.height();
         if width == 0 || height == 0 {
             return Ok(());
         }
-        let region = ShadowRegion::new(width, height, shadow)?;
-        let alpha = source.alpha(&region)?;
+        if let Some(filter) = &self.filter {
+            let pixels = filter.render(&source, width, height, [0.0; 2])?;
+            self.composite_shadow(target, clip, &source)?;
+            target
+                .composite_pixels(clip, self.operation, &pixels)
+                .expect("validated filter and clipping dimensions");
+        } else {
+            let (coverage, paint) = source.raster(width, height, [0.0; 2])?;
+            self.composite_shadow(target, clip, &source)?;
+            target
+                .composite_source(&coverage, clip, self.operation, paint)
+                .expect("validated raster and clipping dimensions");
+        }
+        Ok(())
+    }
+
+    fn composite_shadow(
+        &self,
+        target: &mut PixelBuffer,
+        clip: Option<&[u8]>,
+        source: &DrawingSource<'_>,
+    ) -> Result<(), PaintError> {
+        let Some(shadow) = &self.shadow else {
+            return Ok(());
+        };
+        let width = target.width();
+        let region = ShadowRegion::new(width, target.height(), shadow)?;
+        let alpha = if let Some(filter) = &self.filter {
+            let pixels = filter.render(source, region.width, region.height, region.origin)?;
+            (0..region.height)
+                .flat_map(|y| (0..region.width).map(move |x| (x, y)))
+                .map(|(x, y)| pixels.sample(f64::from(x), f64::from(y))[3])
+                .collect()
+        } else {
+            source.alpha(&region)?
+        };
         let alpha = region.blur(alpha, shadow.sigma);
         let shadow = ShadowPixels {
             width,
@@ -124,7 +157,7 @@ impl CanvasDrawingState {
     }
 }
 
-struct ShadowRegion {
+pub(super) struct ShadowRegion {
     width: u32,
     height: u32,
     output_width: u32,
@@ -168,7 +201,18 @@ impl ShadowRegion {
         })
     }
 
-    fn blur(&self, alpha: Vec<f32>, sigma: f64) -> Vec<f32> {
+    pub(super) fn inset(width: u32, height: u32, radius: u32) -> Self {
+        Self {
+            width,
+            height,
+            output_width: width - 2 * radius,
+            output_height: height - 2 * radius,
+            origin: [0.0; 2],
+            radius: radius as usize,
+        }
+    }
+
+    pub(super) fn blur(&self, alpha: Vec<f32>, sigma: f64) -> Vec<f32> {
         if self.radius == 0 {
             return alpha;
         }
@@ -222,11 +266,14 @@ impl ShadowRegion {
     }
 }
 
-impl ShadowSource<'_> {
-    fn alpha(&self, region: &ShadowRegion) -> Result<Vec<f32>, PaintError> {
-        let width = region.width;
-        let height = region.height;
-        let (coverage, paint) = match self {
+impl DrawingSource<'_> {
+    pub(super) fn raster(
+        &self,
+        width: u32,
+        height: u32,
+        origin: [f64; 2],
+    ) -> Result<(Vec<u8>, &dyn PixelSource), PaintError> {
+        Ok(match self {
             Self::Geometry { fragment, paint } => {
                 let mut fragment = (*fragment).clone();
                 let transform = match &mut fragment {
@@ -234,8 +281,8 @@ impl ShadowSource<'_> {
                     PaintFragment::Stroke(stroke) => &mut stroke.transform,
                     _ => unreachable!("Canvas geometry contains fills or strokes"),
                 };
-                transform.coefficients[4] -= region.origin[0];
-                transform.coefficients[5] -= region.origin[1];
+                transform.coefficients[4] -= origin[0];
+                transform.coefficients[5] -= origin[1];
                 let mut snapshot = PaintSnapshot::new(
                     PaintViewport::new(width, height, 1.0),
                     PaintColor::new(0.0, 0.0, 0.0, 0.0),
@@ -254,15 +301,15 @@ impl ShadowSource<'_> {
                 let mut coverage = vec![
                     0;
                     moli_canvas::byte_len(width, height)
-                        .expect("validated shadow dimensions")
+                        .expect("validated drawing dimensions")
                 ];
                 moli_canvas::draw_text_with_baseline(
                     &mut coverage,
                     width,
                     height,
                     text,
-                    x - region.origin[0],
-                    y - region.origin[1],
+                    x - origin[0],
+                    y - origin[1],
                     font,
                     *baseline,
                     [255; 4],
@@ -270,14 +317,15 @@ impl ShadowSource<'_> {
                 (coverage, *paint)
             }
             Self::Path { path, paint } => {
-                let path = path.transformed_snapshot(LayoutTransform2D::new([
-                    1.0,
-                    0.0,
-                    0.0,
-                    1.0,
-                    -region.origin[0],
-                    -region.origin[1],
-                ]));
+                let translated;
+                let path = if origin == [0.0; 2] {
+                    *path
+                } else {
+                    translated = path.transformed_snapshot(LayoutTransform2D::new([
+                        1.0, 0.0, 0.0, 1.0, -origin[0], -origin[1],
+                    ]));
+                    &translated
+                };
                 let raster = moli_paint::raster_canvas_clip_mask(
                     width,
                     height,
@@ -288,7 +336,12 @@ impl ShadowSource<'_> {
                 )?;
                 (raster.rgba, *paint)
             }
-        };
+        })
+    }
+
+    fn alpha(&self, region: &ShadowRegion) -> Result<Vec<f32>, PaintError> {
+        let width = region.width;
+        let (coverage, paint) = self.raster(width, region.height, region.origin)?;
         Ok(coverage
             .as_chunks::<4>()
             .0

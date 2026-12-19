@@ -2546,6 +2546,126 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(100,
 }
 
 #[test]
+fn canvas_filter_snapshots_relative_units_and_current_color() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(r###"const canvas = document.body.appendChild(document.createElement('canvas'));
+canvas.style.cssText = "font-size: 15px; color: red";
+const ctx = canvas.getContext("2d");
+ctx.filter = "drop-shadow(1em 0 currentColor)";
+canvas.style.cssText = "font-size: 25px; color: blue";
+ctx.fillRect(0,0,2,2);
+const sample = x => ctx.getImageData(x, 0,1,1).data.join();
+if (sample(15) !== '255,0,0,255' || sample(25) !== '0,0,0,0') throw Error([ctx.filter,sample(10),sample(15),sample(25)]);
+ctx.filter = "drop-shadow(1em 0 currentColor)";
+ctx.fillRect(0,0,2,2);
+if (sample(25) !== '0,0,255,255') throw Error('recomputed shadow ' + sample(25));"###).unwrap();
+}
+
+#[test]
+fn canvas_filter_uses_css_syntax_and_saved_drawing_state() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(r###"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 16)]) {
+  const ctx = canvas.getContext('2d');
+  if (ctx.filter !== 'none') throw Error('initial filter');
+  const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx), 'filter');
+  if (!desc.enumerable || desc.get.length !== 0 || desc.set.length !== 1) throw Error('binding');
+  const sentinel = {};
+  try { desc.set.call({}, {toString(){ throw sentinel; }}); throw Error('brand'); }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+  const value = 'blur(  2px)  invert(20%)';
+  ctx.filter = value;
+  for (const bad of [null, undefined, '', 'unset', 'inherit', 'blur(4)', 'opacity(-1)', 'none blur(1px)']) {
+    ctx.filter = bad;
+    if (ctx.filter !== value) throw Error('changed on ' + bad);
+  }
+  ctx.save();
+  ctx.filter = {toString() { return 'brightness(0%)'; }};
+  ctx.save();
+  ctx.filter = 'none';
+  ctx.restore();
+  ctx.fillStyle = 'red';
+  ctx.fillRect(0, 0, 1, 1);
+  if (ctx.getImageData(0,0,1,1).data.join() !== '0,0,0,255') throw Error('saved filter');
+  ctx.restore();
+  if (ctx.filter !== value) throw Error('lost spelling');
+  ctx.reset();
+  if (ctx.filter !== 'none') throw Error('reset');
+  ctx.filter = 'invert(100%)';
+  canvas.width = canvas.width;
+  if (ctx.filter !== 'none') throw Error('resize');
+  ctx.fillStyle = 'red';
+  ctx.fillRect(0,0,1,1);
+  if (ctx.getImageData(0,0,1,1).data.join() !== '255,0,0,255') throw Error('stale filter');
+}
+"###).unwrap();
+}
+
+#[test]
+fn canvas_filters_cover_geometry_images_and_text_before_shadows_and_clip() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r###"
+const src = new OffscreenCanvas(2, 2);
+const paint = src.getContext('2d');
+paint.fillStyle = 'red';
+paint.fillRect(0,0,2,2);
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(48, 20)]) {
+  const ctx = canvas.getContext('2d');
+  const sample = (x,y) => ctx.getImageData(x,y,1,1).data;
+  const check = (x,y,...expected) => {
+    const data = sample(x,y);
+    if (expected.some((v,i)=>Math.abs(v-data[i])>1)) throw Error(x + ',' + y + ' got ' + data);
+  };
+  ctx.fillStyle = 'red';
+  ctx.filter = 'invert(100%) opacity(50%)';
+  ctx.shadowOffsetX = 4;
+  ctx.shadowColor = 'blue';
+  ctx.fillRect(0, 0, 2, 2);
+  check(0,0,0,255,255,128);
+  check(4,0,0,0,255,128);
+  ctx.shadowColor = 'transparent';
+  ctx.globalAlpha = 0.5;
+  ctx.drawImage(src, 10, 0);
+  check(10,0,0,255,255,64);
+  ctx.globalAlpha = 1;
+  ctx.filter = 'brightness(0) invert(1)';
+  ctx.beginPath();
+  ctx.rect(15, 0, 3, 3);
+  ctx.fill();
+  check(16,1,255,255,255,255);
+  ctx.font = '8px monospace';
+  ctx.textBaseline = 'top';
+  ctx.fillText('F', 20, 0);
+  check(21,0,255,255,255,255);
+  ctx.filter = 'opacity(0)';
+  ctx.putImageData(paint.getImageData(0,0,1,1),30,0);
+  check(30,0,255,0,0,255);
+  ctx.reset();
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(1,0,3,20);
+  ctx.clip();
+  ctx.filter = 'drop-shadow(3px 0 blue)';
+  ctx.scale(2,1);
+  ctx.fillStyle = 'red';
+  ctx.fillRect(-1, 2, 1, 2);
+  check(1,2,0,0,255,255);
+  check(2,2,0,0,255,255);
+  check(3,2,0,0,0,0);
+  ctx.restore();
+  ctx.filter = 'blur(1px)';
+  ctx.fillStyle = 'red';
+  ctx.fillRect(-2,8,2,4);
+  const a = sample(0,10), b = sample(1,10);
+  if (a[0] < 250 || a[3] <= b[3] || !b[3] || a[3] >= 128) throw Error('blur ' + a + '/' + b);
+}
+"###,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_shapes_typographic_spaces_missing_from_the_font() {
     use base64::Engine;
     let mut vm = new_storage_html_test_vm("https://canvas-space.test/");

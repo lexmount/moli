@@ -85,6 +85,7 @@ struct NativeCanvasState {
     // but allocate only the native components they actually use.
     path: Option<Rc<RefCell<Canvas2dPathState>>>,
     clipping: Option<Rc<RefCell<CanvasClipRegion>>>,
+    filter: Option<Rc<super::filters::CanvasFilter>>,
     gradient: Option<Rc<RefCell<super::gradient::CanvasGradientData>>>,
     pattern: Option<Rc<RefCell<super::pattern::CanvasPatternData>>>,
 }
@@ -144,13 +145,29 @@ pub(super) fn canvas_clipping_state<'s>(
         .clone()
 }
 
+pub(super) fn canvas_filter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<Rc<super::filters::CanvasFilter>> {
+    canvas_native_state(scope, object).borrow().filter.clone()
+}
+
+pub(super) fn set_canvas_filter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    filter: Option<Rc<super::filters::CanvasFilter>>,
+) {
+    canvas_native_state(scope, object).borrow_mut().filter = filter;
+}
+
 pub(super) fn reset_canvas_native_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) {
     if get_private_value(scope, object, NATIVE_STATE_SLOT).is_some() {
         let state = canvas_native_state(scope, object);
-        let state = state.borrow();
+        let mut state = state.borrow_mut();
+        state.filter = None;
         if let Some(path) = &state.path {
             *path.borrow_mut() = Canvas2dPathState::default();
         }

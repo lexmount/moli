@@ -285,25 +285,14 @@ fn canvas_context_draw_image_callback<'s>(
         context,
         canvas,
         |target, clip| {
-            let width = target.pixels.width();
-            let height = target.pixels.height();
-            if width == 0 || height == 0 {
-                return Ok(());
-            }
-            let coverage = paint.coverage(width, height)?;
-            drawing.composite_shadow(
+            drawing.draw(
                 &mut target.pixels,
                 clip,
-                crate::context_bootstrap::canvas::drawing::ShadowSource::Path {
+                crate::context_bootstrap::canvas::drawing::DrawingSource::Path {
                     path: paint.path(),
                     paint: &paint,
                 },
-            )?;
-            target
-                .pixels
-                .composite_source(&coverage.rgba, clip, drawing.operation, &paint)
-                .expect("validated image and clipping dimensions");
-            Ok(())
+            )
         },
     );
 }

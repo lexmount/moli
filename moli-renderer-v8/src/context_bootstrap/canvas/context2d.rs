@@ -11,10 +11,10 @@ use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::webidl;
 use crate::webidl::dom_string_property_value as canvas_context_dom_string_value;
-use moli_canvas::{DEFAULT_FONT, TextBaseline, draw_text_with_baseline};
+use moli_canvas::{DEFAULT_FONT, TextBaseline};
 use moli_layout::{
-    PaintBrush, PaintColor, PaintFragment, PaintLineCap, PaintLineJoin, PaintShape, PaintSnapshot,
-    PaintStroke, PaintTransform2D, PaintViewport,
+    PaintBrush, PaintColor, PaintFragment, PaintLineCap, PaintLineJoin, PaintShape, PaintStroke,
+    PaintTransform2D,
 };
 use moli_webapi::text_metrics::CanvasTextMetricsDeclaration;
 
@@ -1531,34 +1531,14 @@ fn rasterize_canvas_fragment<'s>(
 ) {
     let drawing = super::drawing::CanvasDrawingState::for_context(scope, context);
     super::clipping::draw_with_clip(scope, context, canvas, |image, clip| {
-        let width = image.pixels.width();
-        let height = image.pixels.height();
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
-        let mut snapshot = PaintSnapshot::new(
-            PaintViewport::new(width, height, 1.0),
-            PaintColor::new(0.0, 0.0, 0.0, 0.0),
-        );
-        snapshot.push_fragment(fragment.clone());
-        if let Ok(raster) = moli_paint::raster_snapshot(&snapshot)
-            && raster.width == width
-            && raster.height == height
-        {
-            drawing.composite_shadow(
-                &mut image.pixels,
-                clip,
-                super::drawing::ShadowSource::Geometry {
-                    fragment: &fragment,
-                    paint: &paint,
-                },
-            )?;
-            image
-                .pixels
-                .composite_source(&raster.rgba, clip, drawing.operation, &paint)
-                .expect("validated raster and clipping dimensions");
-        }
-        Ok(())
+        drawing.draw(
+            &mut image.pixels,
+            clip,
+            super::drawing::DrawingSource::Geometry {
+                fragment: &fragment,
+                paint: &paint,
+            },
+        )
     });
 }
 
@@ -1682,27 +1662,10 @@ fn draw_canvas_context_text<'s>(
     }
     let drawing = super::drawing::CanvasDrawingState::for_context(scope, context);
     super::clipping::draw_with_clip(scope, context, canvas, |image, clip| {
-        let width = image.pixels.width();
-        let height = image.pixels.height();
-        let Some(length) = moli_canvas::byte_len(width, height) else {
-            return Ok(());
-        };
-        let mut coverage = vec![0; length];
-        draw_text_with_baseline(
-            &mut coverage,
-            width,
-            height,
-            text,
-            x,
-            y,
-            &font,
-            baseline,
-            [255; 4],
-        );
-        drawing.composite_shadow(
+        drawing.draw(
             &mut image.pixels,
             clip,
-            super::drawing::ShadowSource::Text {
+            super::drawing::DrawingSource::Text {
                 text,
                 font: &font,
                 baseline,
@@ -1710,12 +1673,7 @@ fn draw_canvas_context_text<'s>(
                 y,
                 paint: &color,
             },
-        )?;
-        image
-            .pixels
-            .composite_source(&coverage, clip, drawing.operation, &color)
-            .expect("validated text and clipping dimensions");
-        Ok(())
+        )
     });
 }
 

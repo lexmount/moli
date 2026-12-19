@@ -43,7 +43,9 @@ pub(super) fn filter_input_bounds(output: Rect, filter: &PaintFilter, transform:
     if input.is_finite() { input } else { output }
 }
 
-pub(super) fn apply_software_color_filter(rgba: &mut [u8], filter: &PaintFilter) {
+/// RGB filter matrix for use with straight-alpha channels. Opacity, spatial
+/// filters and luminance-to-alpha use separate operations.
+pub fn color_filter_matrix(filter: &PaintFilter) -> Option<[f32; 20]> {
     use anyrender::filters::color_transformation::ColorMatrix;
 
     let matrix = match *filter {
@@ -52,25 +54,28 @@ pub(super) fn apply_software_color_filter(rgba: &mut [u8], filter: &PaintFilter)
         PaintFilter::Grayscale(amount) => ColorMatrix::grayscale(amount),
         PaintFilter::HueRotate(angle) => ColorMatrix::hue_rotate(angle),
         PaintFilter::Invert(amount) => rgb_linear_matrix(1.0 - 2.0 * amount, amount),
+        PaintFilter::Saturate(amount) => ColorMatrix::saturate(amount),
+        PaintFilter::Sepia(amount) => ColorMatrix::sepia(amount),
+        _ => return None,
+    };
+    Some(matrix.0)
+}
+
+pub(super) fn apply_software_color_filter(rgba: &mut [u8], filter: &PaintFilter) {
+    match *filter {
         PaintFilter::Opacity(amount) => {
             for [_, _, _, alpha] in rgba.as_chunks_mut::<4>().0 {
                 let value = amount * (f32::from(*alpha) / 255.0);
                 *alpha = (finite_or_zero(value).clamp(0.0, 1.0) * 255.0).round() as u8;
             }
-            return;
         }
-        PaintFilter::Saturate(amount) => ColorMatrix::saturate(amount),
-        PaintFilter::Sepia(amount) => ColorMatrix::sepia(amount),
-        PaintFilter::LuminanceToAlpha { linear_rgb } => {
-            apply_luminance_to_alpha(rgba, linear_rgb);
-            return;
+        PaintFilter::LuminanceToAlpha { linear_rgb } => apply_luminance_to_alpha(rgba, linear_rgb),
+        _ => {
+            if let Some(matrix) = color_filter_matrix(filter) {
+                apply_color_matrix(rgba, &matrix);
+            }
         }
-        PaintFilter::Blur(_)
-        | PaintFilter::DropShadow { .. }
-        | PaintFilter::Offset(_)
-        | PaintFilter::SvgGraph(_) => return,
-    };
-    apply_color_matrix(rgba, &matrix.0);
+    }
 }
 
 fn apply_luminance_to_alpha(rgba: &mut [u8], linear_rgb: bool) {

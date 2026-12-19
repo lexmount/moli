@@ -10,6 +10,7 @@
 //! Vello CPU pixel rendering, RGBA readback and bounded software-filter surfaces.
 
 mod filters;
+pub use filters::color_filter_matrix;
 mod shadows;
 mod svg_filter;
 mod svg_image;

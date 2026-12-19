@@ -71,6 +71,7 @@ pub(crate) use pattern::install_canvas_pattern_bindings;
 mod context2d;
 mod drawing;
 mod drawing_state;
+mod filters;
 mod helpers;
 mod image_bitmap;
 mod image_paint;

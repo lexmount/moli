@@ -5,7 +5,7 @@ use super::path::{
     coordinates::{NativeAffine, Point, Scalar},
 };
 use moli_canvas::{AlphaMode, PixelBuffer, PixelSource, ScaleFilter};
-use moli_layout::{LayoutTransform2D, PaintFillRule};
+use moli_layout::LayoutTransform2D;
 
 #[derive(Clone, Copy)]
 struct ImageRect {
@@ -167,21 +167,6 @@ impl<'a> CanvasImagePaint<'a> {
 
     pub(super) fn path(&self) -> &Canvas2dPathState {
         &self.path
-    }
-
-    pub(super) fn coverage(
-        &self,
-        width: u32,
-        height: u32,
-    ) -> Result<moli_paint::RasterImage, moli_paint::PaintError> {
-        moli_paint::raster_canvas_clip_mask(
-            width,
-            height,
-            &[moli_paint::CanvasClip {
-                path: self.path.clip_paint_path(width, height)?,
-                fill_rule: PaintFillRule::NonZero,
-            }],
-        )
     }
 }
 
