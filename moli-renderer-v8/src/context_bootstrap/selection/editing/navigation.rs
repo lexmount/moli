@@ -54,6 +54,16 @@ pub(crate) fn keyboard_editing_caret(
     (next != focus || (!extend && selection.start != selection.end)).then_some(next)
 }
 
+pub(in crate::context_bootstrap) fn editing_character_target(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    point: Boundary,
+    forward: bool,
+) -> Option<Boundary> {
+    let next = walk_line(runtime, host, point, forward, Walk::Step)?;
+    (next != point).then_some(next)
+}
+
 // A line can span several text nodes or contain only a placeholder BR.
 // Count grapheme clusters up to the caret, then walk the adjacent hard
 // line from its start. Soft wrapping requires layout information.
@@ -188,7 +198,7 @@ fn walk_line(
                 &units,
                 point.offset,
                 if forward {
-                    TextStep::Forward
+                    TextStep::CaretForward
                 } else {
                     TextStep::Backward
                 },
