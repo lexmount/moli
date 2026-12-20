@@ -226,21 +226,58 @@ pub fn visit_text_rects(
     }
 }
 
-fn parse_font_size_px(font: &str) -> u32 {
-    font.split_whitespace()
-        .find_map(|part| part.strip_suffix("px"))
-        .and_then(|value| value.parse::<u32>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(10)
+fn parse_font_size_px(font: &str) -> f64 {
+    font.split_ascii_whitespace()
+        .find_map(|part| {
+            let size = part.split('/').next()?;
+            let (value, unit) = size.split_at_checked(size.len().checked_sub(2)?)?;
+            unit.eq_ignore_ascii_case("px").then_some(value)
+        })
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| *value > 0.0 && *value <= f64::from(u32::MAX))
+        .unwrap_or(10.0)
 }
 
 fn text_scale(font: &str) -> u32 {
-    (parse_font_size_px(font) / 8).max(1)
+    ((parse_font_size_px(font) / 8.0) as u32).max(1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bitmap_font_size_allows_fractional_pixels_and_attached_line_height() {
+        let measure = |font| {
+            let mut ink = Vec::new();
+            visit_text_rects(
+                "Ab",
+                0.0,
+                40.0,
+                font,
+                TextBaseline::Alphabetic,
+                |x, y, w, h| ink.push((x, y, w, h)),
+            );
+            (
+                measure_text_width("Ab", font),
+                measure_text_vertical_bounds("Ab", font, TextBaseline::Alphabetic),
+                ink,
+            )
+        };
+        let expected = measure("24px serif");
+        assert!(!expected.2.is_empty());
+        for font in [
+            "24.5px serif",
+            "bold 24px/1.5 serif",
+            "italic 24.75PX/32px serif",
+        ] {
+            assert_eq!(measure(font), expected, "{font}");
+        }
+        assert_eq!(text_scale("23.99px sans-serif"), 2);
+        for font in ["-3px serif", "1e90px serif", "medium serif", "é日"] {
+            assert_eq!(parse_font_size_px(font), 10.0);
+        }
+    }
 
     #[test]
     fn bitmap_text_renders_asymmetric_glyphs_in_reading_orientation() {
