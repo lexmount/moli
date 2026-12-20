@@ -220,6 +220,7 @@ fn detached_document_focus_change_pending_work_uses_owner_document_world() {
         &[crate::dom::native::DomFocusStateChange {
             element: detached,
             was_focused: Some(false),
+            was_focus_visible: Some(false),
             was_focus_within: None,
         }],
     );
