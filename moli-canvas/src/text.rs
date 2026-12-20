@@ -57,6 +57,30 @@ pub fn measure_text_width(text: &str, font: &str) -> f64 {
     text.chars().count() as f64 * glyph_advance as f64
 }
 
+/// Signed distances from the left-aligned text origin to the ink edges.
+/// Spaces advance the pen but have no ink of their own.
+pub fn measure_text_horizontal_bounds(text: &str, font: &str) -> (f64, f64) {
+    let scale = f64::from(text_scale(font));
+    let mut left = f64::INFINITY;
+    let mut right = f64::NEG_INFINITY;
+    for (index, ch) in text.chars().enumerate() {
+        let Some(glyph) = BASIC_FONTS.get(ch) else {
+            continue;
+        };
+        let columns = glyph.into_iter().fold(0u8, |mask, row| mask | row);
+        if columns != 0 {
+            let origin = 9.0 * index as f64;
+            left = left.min(origin + f64::from(columns.trailing_zeros()));
+            right = right.max(origin + f64::from(u8::BITS - columns.leading_zeros()));
+        }
+    }
+    if left < right {
+        (-left * scale, right * scale)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
 pub fn measure_text_vertical_bounds(text: &str, font: &str, baseline: TextBaseline) -> (f64, f64) {
     let mut first_row = 8;
     let mut end_row = 0;

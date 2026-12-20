@@ -2366,8 +2366,12 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let baseline = canvas_text_baseline(scope, args.this());
     let (actual_bounding_box_ascent, actual_bounding_box_descent) =
         measure_text_vertical_bounds(&parsed.text, &font, baseline);
+    let (actual_bounding_box_left, actual_bounding_box_right) =
+        moli_canvas::measure_text_horizontal_bounds(&parsed.text, &font);
     let declaration = CanvasTextMetricsDeclaration {
         width: measure_text_width(&parsed.text, &font),
+        actual_bounding_box_left,
+        actual_bounding_box_right,
         actual_bounding_box_ascent,
         actual_bounding_box_descent,
     };
