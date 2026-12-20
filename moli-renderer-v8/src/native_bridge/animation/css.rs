@@ -491,9 +491,12 @@ fn scan_element_animations(
         ) else {
             continue;
         };
+        // Rule lookup is tree-scoped. Matching an existing CSSAnimation
+        // against the new list uses the decoded name alone.
+        let name = declaration.name.as_atom().expect("resolved keyframes");
         let (animation, new_animation) = if let Some(index) = previous
             .iter()
-            .rposition(|old| old.borrow().name == declaration.name)
+            .rposition(|old| old.borrow().name == AsRef::<str>::as_ref(name))
         {
             (previous.remove(index), false)
         } else {
@@ -503,7 +506,7 @@ fn scan_element_animations(
                 owner,
                 pseudo,
                 AnimationKind::CssAnimation,
-                declaration.name,
+                name.to_string(),
                 changed_at,
             ) else {
                 continue;

@@ -28,6 +28,27 @@ fn typed_css_timing_preserves_none_positions_and_cycles_each_list_independently(
 }
 
 #[test]
+fn css_keyframe_names_resolve_from_the_declaring_tree_and_its_ancestors() {
+    assert_eq!(
+        sample(
+            "@keyframes outer { from, to { opacity: .2 } } #box { animation: inner 1s paused }",
+            r#"(() => {
+                const root = box.attachShadow({mode:'open'});
+                root.innerHTML = '<style>@keyframes inner { from, to { opacity: .6 } } .child { animation: outer 1s paused }</style><div class="child"></div>';
+                const child = root.querySelector('.child');
+                const nested = child.attachShadow({mode:'open'});
+                nested.innerHTML = '<style>div { animation: inner 1s paused }</style><div></div>';
+                const leaf = nested.querySelector('div');
+                const result = [box.getAnimations().length, getComputedStyle(child).opacity, getComputedStyle(leaf).opacity];
+                nested.querySelector('style').sheet.insertRule('@keyframes inner {from,to { opacity: .8 }}');
+                return [...result, getComputedStyle(leaf).opacity].join(',');
+            })()"#,
+        ),
+        "0,0.2,0.6,0.8",
+    );
+}
+
+#[test]
 fn css_keyframes_use_effective_conditions_and_case_sensitive_names() {
     for (extra, expected) in [
         ("@media print{@keyframes fade{from,to{opacity:.8}}}", "0.2"),
