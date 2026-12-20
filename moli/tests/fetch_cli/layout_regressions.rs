@@ -1075,6 +1075,52 @@ async fn cli_external_svg_use_tracks_shadow_host_connection_and_disconnection() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_external_svg_use_reports_one_timing_per_document_fetch() -> Result<()> {
+    const ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="10">
+        <rect id="all" width="18" height="10"/>
+        <rect id="part" width="7" height="10"/>
+    </svg>"#;
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><svg width="30" height="20">
+                    <use href="/icon.svg#all"/>
+                    <use href="/icon.svg#part"/>
+                    <use style="display:none" href="/missing.svg#missing"/>
+                    </svg>"#,
+                )
+            }),
+        )
+        .route(
+            "/icon.svg",
+            get(|| async { ([("content-type", "image/svg+xml")], ICON) }),
+        )
+        .route("/missing.svg", get(|| async { StatusCode::NOT_FOUND }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let outcome = eval_external_svg_fixture(
+        &url,
+        r#"(() => {
+            return performance.getEntriesByType('resource')
+                .map(e => [new URL(e.name).pathname, e.initiatorType, e.responseStatus, e.decodedBodySize])
+                .sort();
+        })()"#,
+    )?;
+    server.abort();
+    assert_eq!(
+        outcome,
+        serde_json::json!([
+            ["/icon.svg", "other", 200, ICON.len()],
+            ["/missing.svg", "other", 404, 0]
+        ])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_external_svg_use_tracks_exact_terminal_events_for_each_reference() -> Result<()> {
     use std::sync::{
         Arc,

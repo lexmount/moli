@@ -15,9 +15,17 @@ pub(crate) struct FetchResourceTiming {
 
 impl FetchResourceTiming {
     pub(crate) fn capture(scope: &mut v8::PinScope<'_, '_>, origin: &WebOrigin) -> Self {
+        Self::capture_for_initiator_type(scope, origin, "fetch")
+    }
+
+    pub(crate) fn capture_for_initiator_type(
+        scope: &mut v8::PinScope<'_, '_>,
+        origin: &WebOrigin,
+        initiator_type: &'static str,
+    ) -> Self {
         Self {
             start_monotonic_millis: moli_time::monotonic_epoch_millis(),
-            initiator_type: "fetch",
+            initiator_type,
             initiator_url: crate::resource_initiator::current_url(scope, origin),
         }
     }
