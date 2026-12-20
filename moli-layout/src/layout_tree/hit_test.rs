@@ -187,20 +187,25 @@ where
     ) -> Option<LayoutHit<N>> {
         let mut clips = PointClipQuery::new(self, point);
         let mut foremost: Option<LayoutHit<N>> = None;
-        for entry in self.hit_test_entries(Some(point)) {
-            if foremost.is_some_and(|hit| hit.paint_order >= Some(entry.paint_order)) {
-                continue;
-            }
-            let svg_hit = entry.svg_layout.and_then(|id| {
-                let (layout, size, point) = self.svg_hit_context(id, &entry, &mut clips)?;
-                let mut hit = layout.first_hit_at(size, point, ignore_pointer_events_none)?;
-                hit.paint_order = Some(entry.paint_order);
-                Some(hit)
-            });
-            let hit = svg_hit
-                .or_else(|| self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips));
-            if let Some(hit) = hit {
-                foremost = Some(hit);
+        for run in self.hit_test_runs(point) {
+            for entry in run
+                .iter()
+                .filter_map(|fragment| self.hit_test_entry(fragment))
+            {
+                if foremost.is_some_and(|hit| hit.paint_order >= Some(entry.paint_order)) {
+                    continue;
+                }
+                let svg_hit = entry.svg_layout.and_then(|id| {
+                    let (layout, size, point) = self.svg_hit_context(id, &entry, &mut clips)?;
+                    let mut hit = layout.first_hit_at(size, point, ignore_pointer_events_none)?;
+                    hit.paint_order = Some(entry.paint_order);
+                    Some(hit)
+                });
+                let hit = svg_hit
+                    .or_else(|| self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips));
+                if let Some(hit) = hit {
+                    foremost = Some(hit);
+                }
             }
         }
         foremost
@@ -237,18 +242,26 @@ where
     ) -> Vec<LayoutHit<N>> {
         let mut clips = PointClipQuery::new(self, point);
         let mut hits = Vec::new();
-        for entry in self.hit_test_entries(Some(point)) {
-            if let Some(id) = entry.svg_layout
-                && let Some((layout, size, point)) = self.svg_hit_context(id, &entry, &mut clips)
+        for run in self.hit_test_runs(point) {
+            for entry in run
+                .iter()
+                .filter_map(|fragment| self.hit_test_entry(fragment))
             {
-                let start = hits.len();
-                layout.append_hits_at(size, point, ignore_pointer_events_none, &mut hits);
-                for hit in &mut hits[start..] {
-                    hit.paint_order = Some(entry.paint_order);
+                if let Some(id) = entry.svg_layout
+                    && let Some((layout, size, point)) =
+                        self.svg_hit_context(id, &entry, &mut clips)
+                {
+                    let start = hits.len();
+                    layout.append_hits_at(size, point, ignore_pointer_events_none, &mut hits);
+                    for hit in &mut hits[start..] {
+                        hit.paint_order = Some(entry.paint_order);
+                    }
                 }
-            }
-            if let Some(hit) = self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips) {
-                hits.push(hit);
+                if let Some(hit) =
+                    self.hit_for_entry(&entry, ignore_pointer_events_none, &mut clips)
+                {
+                    hits.push(hit);
+                }
             }
         }
         hits
@@ -351,9 +364,13 @@ where
             return None;
         }
         let mut clips = PointClipQuery::new(self, viewport_point);
-        // Caret distance ties follow front-to-back order. Keep that ordering
-        // local to the caret query rather than sorting every point query.
-        let mut entries = self.hit_test_entries(None).collect::<Vec<_>>();
+        // Caret queries need distant candidates too. For equal distances
+        // prefer the frontmost entry.
+        let mut entries = self
+            .fragments
+            .iter()
+            .filter_map(|fragment| self.hit_test_entry(fragment))
+            .collect::<Vec<_>>();
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.paint_order));
         let top_entry = entries
             .iter()
@@ -486,55 +503,50 @@ where
         })
     }
 
-    /// Streams candidates directly from canonical geometry, without retaining
-    /// an index or duplicating the fragment set into a query-local vector.
-    ///
-    /// Fragment storage order is not paint order; callers select or sort by
-    /// the explicit paint ordinal only after resolving geometric hits.
-    fn hit_test_entries(
-        &self,
-        point: Option<LayoutPoint>,
-    ) -> impl Iterator<Item = LayoutHitTestEntry<N>> + '_ {
+    /// Keep the inner loop over a slice. A one-shot layout has a single
+    /// dense slice. Retained layouts can skip entire runs before scanning.
+    fn hit_test_runs(&self, point: LayoutPoint) -> impl Iterator<Item = &[LayoutFragment]> + '_ {
         // Test a formatting context in its own space before visiting its
         // fragments. Scroll and sticky offsets come from the same publication.
-        // Caret queries need distant candidates. SVG has its own overflow hits.
-        self.fragments
-            .filtered_runs(move |space, bounds| {
-                let Some(point) = point else { return true };
-                if self.boxes[space.index() - 1].svg_layout.is_some() {
-                    return true;
-                }
-                self.local_to_viewport(space)
-                    .and_then(LayoutTransform2D::inverse)
-                    .is_some_and(|inverse| bounds.contains(inverse.map_point(point)))
-            })
-            .flatten()
-            .filter_map(|fragment| {
-                let paint_order = fragment.paint_order?.get();
-                let (box_id, is_text) = match fragment.kind {
-                    LayoutFragmentKind::Box { box_id }
-                    | LayoutFragmentKind::InlineBox { box_id, .. } => (box_id, false),
-                    LayoutFragmentKind::Text { box_id, .. } => (box_id, true),
-                    LayoutFragmentKind::Line { .. } => return None,
-                };
-                let layout_box = self.boxes.get(box_id.index())?;
-                let source = layout_box.hit_source?;
-                if !layout_box.visible && layout_box.svg_layout.is_none() {
-                    return None;
-                }
-                Some(LayoutHitTestEntry {
-                    source,
-                    fragment: fragment.id,
-                    coordinate_space: fragment.coordinate_space,
-                    clip_chain: fragment.clip_chain,
-                    local_rect: fragment.rect,
-                    paint_order,
-                    svg_layout: layout_box.svg_layout,
-                    is_text,
-                    visible: layout_box.visible,
-                    pointer_events: layout_box.pointer_events,
-                })
-            })
+        // SVG can hit content outside the bounds of its fragments.
+        self.fragments.filtered_runs(move |space, bounds| {
+            if self.boxes[space.index() - 1].svg_layout.is_some() {
+                return true;
+            }
+            self.local_to_viewport(space)
+                .and_then(LayoutTransform2D::inverse)
+                .is_some_and(|inverse| bounds.contains(inverse.map_point(point)))
+        })
+    }
+
+    /// Storage order can differ from paint order. Callers compare the
+    /// published ordinals after resolving geometric hits.
+    fn hit_test_entry(&self, fragment: &LayoutFragment) -> Option<LayoutHitTestEntry<N>> {
+        let paint_order = fragment.paint_order?.get();
+        let (box_id, is_text) = match fragment.kind {
+            LayoutFragmentKind::Box { box_id } | LayoutFragmentKind::InlineBox { box_id, .. } => {
+                (box_id, false)
+            }
+            LayoutFragmentKind::Text { box_id, .. } => (box_id, true),
+            LayoutFragmentKind::Line { .. } => return None,
+        };
+        let layout_box = self.boxes.get(box_id.index())?;
+        let source = layout_box.hit_source?;
+        if !layout_box.visible && layout_box.svg_layout.is_none() {
+            return None;
+        }
+        Some(LayoutHitTestEntry {
+            source,
+            fragment: fragment.id,
+            coordinate_space: fragment.coordinate_space,
+            clip_chain: fragment.clip_chain,
+            local_rect: fragment.rect,
+            paint_order,
+            svg_layout: layout_box.svg_layout,
+            is_text,
+            visible: layout_box.visible,
+            pointer_events: layout_box.pointer_events,
+        })
     }
 
     fn caret_position_for_text_entry(
