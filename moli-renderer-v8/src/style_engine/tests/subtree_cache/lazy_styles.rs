@@ -49,6 +49,48 @@ fn computed_style_is_published_on_canonical_element_data_and_reused() {
 }
 
 #[test]
+fn animation_tick_shares_only_compatible_sibling_styles() {
+    let mut host = test_host();
+    let document = host.document_handle();
+    let root = host.create_element("main");
+    assert!(host.append_child(document, root));
+    let mut section = || {
+        let parent = host.create_element("section");
+        assert!(host.append_child(root, parent));
+        std::array::from_fn::<_, 4, _>(|_| {
+            let child = host.create_element("i");
+            assert!(host.append_child(parent, child));
+            child
+        })
+    };
+    let [first, second, third, fourth] = section();
+    let [cousin, ..] = section();
+    assert!(host.set_attribute(fourth, "data-hidden", ""));
+
+    let engine = MoliStyleEngine::new();
+    let url = url::Url::parse("https://example.test/").unwrap();
+    let mut inputs = FullStyleWorldSnapshot::default();
+    inputs
+        .document_stylesheet_sources
+        .push(StyloStylesheetSource::new(
+            ".unused { transition:color 1s } i:nth-child(3), i[data-hidden] {display:none}"
+                .to_owned(),
+            url.clone(),
+        ));
+    computed_style_snapshot_for_test(&engine, &host, &url, root, &inputs);
+    engine.with_style_resolution_pass(&host, &url, document, None, |pass| {
+        pass.animation_restyle_targets(AnimationRestyleScope::Tick);
+    });
+
+    let retained = |node| retained_primary_style_for_test(&engine, &host, node).unwrap();
+    assert!(ServoArc::ptr_eq(&retained(first), &retained(second)));
+    assert!(!ServoArc::ptr_eq(&retained(first), &retained(cousin)));
+    assert!(!retained(first).clone_display().is_none());
+    assert!(retained(third).clone_display().is_none());
+    assert!(retained(fourth).clone_display().is_none());
+}
+
+#[test]
 fn rendered_check_reads_observed_ancestor_styles_without_rebinding() {
     let mut host = test_host();
     let root = host.create_element("main");
