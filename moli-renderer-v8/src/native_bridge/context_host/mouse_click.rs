@@ -79,6 +79,9 @@ impl PageScriptHost {
                 selection_host: None,
             },
         );
+        if button == 0 {
+            self.set_pointer_active_element_for_input(Some(handle));
+        }
     }
 
     // Keep selection tracking on the press so release, cancellation and
@@ -96,15 +99,25 @@ impl PageScriptHost {
     }
 
     pub(crate) fn clear_mouse_button_press(&mut self, button: i32) {
-        self.mouse_input.presses.remove(&button);
+        if self.mouse_input.presses.remove(&button).is_some() && button == 0 {
+            self.set_pointer_active_element_for_input(None);
+        }
     }
 
     pub(crate) fn clear_mouse_presses(&mut self) {
         self.mouse_input.presses.clear();
+        self.set_pointer_active_element_for_input(None);
     }
 
     #[cfg(feature = "devtools")]
     pub(crate) fn retain_mouse_presses(&mut self, buttons: i32, released_button: Option<i32>) {
+        // Keep the original target for click dispatch, but end :active
+        // before pointerup and mouseup listeners run.
+        if (buttons & 1 == 0 || released_button == Some(0))
+            && self.mouse_input.presses.contains_key(&0)
+        {
+            self.set_pointer_active_element_for_input(None);
+        }
         self.mouse_input.presses.retain(|button, _| {
             Some(*button) == released_button || buttons & mouse_button_mask(*button) != 0
         });
@@ -144,10 +157,12 @@ impl PageScriptHost {
     }
 
     pub(crate) fn clear_mouse_input_state(&mut self) {
+        self.set_pointer_active_element_for_input(None);
         self.mouse_input = MouseInputState::default();
     }
 
     pub(crate) fn cancel_mouse_presses(&mut self) {
+        self.set_pointer_active_element_for_input(None);
         self.mouse_input = MouseInputState {
             origin: self.mouse_input.origin,
             ..Default::default()

@@ -98,6 +98,7 @@ impl PageScriptHost {
         {
             return;
         }
+        let primary_pressed = self.mouse_input.presses.contains_key(&0);
         // Observe removal even when the node is immediately reinserted.
         // Shadow-including ancestry excludes light children assigned to a removed slot.
         for mutation in effects.style().child_list_mutations() {
@@ -118,6 +119,9 @@ impl PageScriptHost {
                     };
                 }
             }
+        }
+        if primary_pressed && !self.mouse_input.presses.contains_key(&0) {
+            self.set_pointer_active_element_for_input(None);
         }
     }
 }

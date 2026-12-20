@@ -160,6 +160,10 @@ impl DomHost {
             source.space_pressed_control.set(None);
         }
         source
+            .pointer_active_elements
+            .borrow_mut()
+            .retain(|node| !plan.membership.contains(node));
+        source
             .hovered_elements
             .borrow_mut()
             .retain(|node| !plan.membership.contains(node));
