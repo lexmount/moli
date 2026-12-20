@@ -3,6 +3,8 @@
 use crate::abort_signal_route::{ResolvedAbortSignal, event_listener_signal_from_options_value};
 use crate::dom::native::DomStringValue;
 use crate::webidl;
+use indexmap::Equivalent;
+use std::hash::{Hash, Hasher};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EventType(DomStringValue);
@@ -35,13 +37,40 @@ impl EventType {
     }
 }
 
+impl Hash for EventType {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Borrowed native event names and scalar DOMStrings must hash alike.
+        if let Some(name) = self.0.as_str() {
+            name.hash(state);
+        } else {
+            self.0.utf16_units().hash(state);
+        }
+    }
+}
+
+impl Equivalent<EventType> for str {
+    fn equivalent(&self, other: &EventType) -> bool {
+        other.0.as_str() == Some(self)
+    }
+}
+
+impl Equivalent<EventType> for String {
+    fn equivalent(&self, other: &EventType) -> bool {
+        self.as_str().equivalent(other)
+    }
+}
+
 /// Native events have scalar names. Script can supply any DOMString.
-pub(crate) trait EventTypeKey {
+pub(crate) trait EventTypeKey: Hash + Equivalent<EventType> {
+    fn to_event_type(&self) -> EventType;
     fn label(&self) -> &str;
     fn to_v8<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::String>>;
 }
 
 impl EventTypeKey for str {
+    fn to_event_type(&self) -> EventType {
+        EventType(self.into())
+    }
     fn label(&self) -> &str {
         self
     }
@@ -50,7 +79,22 @@ impl EventTypeKey for str {
     }
 }
 
+impl EventTypeKey for String {
+    fn to_event_type(&self) -> EventType {
+        self.as_str().to_event_type()
+    }
+    fn label(&self) -> &str {
+        self
+    }
+    fn to_v8<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::String>> {
+        self.as_str().to_v8(scope)
+    }
+}
+
 impl EventTypeKey for EventType {
+    fn to_event_type(&self) -> EventType {
+        self.clone()
+    }
     fn label(&self) -> &str {
         self.as_str_lossy()
     }
