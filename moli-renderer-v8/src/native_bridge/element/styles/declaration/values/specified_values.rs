@@ -607,6 +607,31 @@ pub(super) fn box_shorthand_component(value: &str, shorthand_index: usize) -> Op
     }
 }
 
+pub(super) fn default_display(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> style::values::specified::box_::Display {
+    use style::values::specified::box_::Display;
+    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
+        return Display::Inline;
+    };
+    match element.local_name() {
+        "table" => Display::Table,
+        "thead" => Display::TableHeaderGroup,
+        "tbody" => Display::TableRowGroup,
+        "tfoot" => Display::TableFooterGroup,
+        "col" => Display::TableColumn,
+        "colgroup" => Display::TableColumnGroup,
+        "tr" => Display::TableRow,
+        "td" | "th" => Display::TableCell,
+        "caption" => Display::TableCaption,
+        "div" | "body" | "html" | "p" | "section" | "article" | "header" | "footer" | "main"
+        | "nav" | "ul" | "ol" | "li" | "form" => Display::Block,
+        "slot" => Display::Contents,
+        _ => Display::Inline,
+    }
+}
+
 pub(in crate::native_bridge::element::styles::declaration) fn computed_style_default_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
@@ -614,27 +639,7 @@ pub(in crate::native_bridge::element::styles::declaration) fn computed_style_def
 ) -> String {
     let property = property.to_ascii_lowercase();
     match property.as_str() {
-        "display" => runtime
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .map(|element| match element.local_name() {
-                "table" => "table",
-                "thead" => "table-header-group",
-                "tbody" => "table-row-group",
-                "tfoot" => "table-footer-group",
-                "col" => "table-column",
-                "colgroup" => "table-column-group",
-                "tr" => "table-row",
-                "td" | "th" => "table-cell",
-                "caption" => "table-caption",
-                "div" | "body" | "html" | "p" | "section" | "article" | "header" | "footer"
-                | "main" | "nav" | "ul" | "ol" | "li" | "form" => "block",
-                "slot" => "contents",
-                _ => "inline",
-            })
-            .unwrap_or("inline")
-            .to_owned(),
+        "display" => style_traits::ToCss::to_css_string(&default_display(runtime, handle)),
         "visibility" => "visible".to_owned(),
         "will-change" => "auto".to_owned(),
         "zoom" => "1".to_owned(),

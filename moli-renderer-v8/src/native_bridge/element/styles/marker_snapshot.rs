@@ -13,10 +13,10 @@ use crate::{
         element_child_box_policy, layout_element_classification, suppresses_noscript_box,
     },
     native_bridge::PageScriptHost,
-    style_engine::StyleResolutionPass,
+    style_engine::{AncestorQueries, StyleResolutionPass},
 };
 
-use super::{StyleObservation, ancestry::AncestorQueries};
+use super::StyleObservation;
 
 #[derive(Default)]
 struct MarkerTargets {

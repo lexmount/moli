@@ -102,9 +102,8 @@ fn cold_document_export_inherits_from_shadow_host_like_single_node_resolution() 
         {
             let host = vm.context_host_weak_for_test().upgrade().unwrap();
             let host = host.borrow();
-            let values =
-                computed_style_export_values_for_document_snapshot(&host, [node], &properties);
-            assert_eq!(values[0].values, expected, "cold {mode} shadow tree");
+            let values = sample_style_property_values(&host, [node], &properties);
+            assert_eq!(values[0], expected, "cold {mode} shadow tree");
         }
         assert_eq!(
             vm.eval("JSON.stringify(['font-weight','letter-spacing','font-style','text-transform'].map(name => getComputedStyle(styleTarget).getPropertyValue(name)))")
@@ -117,6 +116,9 @@ fn cold_document_export_inherits_from_shadow_host_like_single_node_resolution() 
 
 #[test]
 fn document_export_checks_flat_tree_membership_linearly_in_either_node_order() {
+    use crate::style_engine::take_ancestor_steps_for_test;
+    use style::{computed_values::visibility::T as Visibility, values::specified::box_::Display};
+
     let depth = 256;
     let vm = fixture(&format!(
         "{}HELLO{}",
@@ -127,22 +129,25 @@ fn document_export_checks_flat_tree_membership_linearly_in_either_node_order() {
     let host = host.borrow();
     let mut nodes = divs_in_subtree(&host, host.document_handle());
     assert_eq!(nodes.len(), depth);
-    let properties = ["display", "visibility"].map(str::to_owned);
     for _ in 0..2 {
         take_flat_tree_steps();
-        let values = computed_style_export_values_for_document_snapshot(
-            &host,
-            nodes.iter().copied(),
-            &properties,
-        );
+        take_ancestor_steps_for_test();
+        let values =
+            computed_style_export_values_for_document_snapshot(&host, nodes.iter().copied());
         let steps = take_flat_tree_steps();
+        let lifecycle_steps = take_ancestor_steps_for_test();
         assert_eq!(values.len(), depth);
         for style in values {
-            assert_eq!(style.values, ["block", "visible"]);
+            assert_eq!(style.display, Some(Display::Block));
+            assert_eq!(style.visibility, Some(Visibility::Visible));
         }
         assert!(
             steps <= 4 * (depth + 4),
             "one export must share ancestor checks: {steps} steps for {depth} nodes",
+        );
+        assert!(
+            (depth..=2 * (depth + 4)).contains(&lifecycle_steps),
+            "inline animations and transition baselines took {lifecycle_steps} steps for {depth} nodes",
         );
         nodes.reverse();
     }
@@ -187,19 +192,13 @@ fn document_export_reuses_one_style_resolution_context_for_its_targets() {
             nodes.reverse();
         }
         take_style_resolution_context_count_for_test();
-        let values = computed_style_export_values_for_document_snapshot(&host, nodes, &properties);
+        let values = sample_style_property_values(&host, nodes, &properties);
         let contexts = take_style_resolution_context_count_for_test();
         assert!(
             contexts <= 3,
             "a cold export must share its resolver: {contexts} contexts for {depth} nodes",
         );
-        assert_eq!(
-            values
-                .into_iter()
-                .map(|style| style.values)
-                .collect::<Vec<_>>(),
-            unbatched
-        );
+        assert_eq!(values, unbatched);
     }
 }
 
@@ -231,16 +230,12 @@ fn document_export_shares_shadow_scope_queries_across_nodes_and_properties() {
     for _ in 0..2 {
         take_flat_tree_steps();
         SHADOW_TREE_STEPS.replace(0);
-        let values = computed_style_export_values_for_document_snapshot(
-            &host,
-            nodes.iter().copied(),
-            &properties,
-        );
+        let values = sample_style_property_values(&host, nodes.iter().copied(), &properties);
         let flat_steps = take_flat_tree_steps();
         let shadow_steps = SHADOW_TREE_STEPS.replace(0);
         assert_eq!(values.len(), depth);
         for style in values {
-            assert_eq!(&style.values[..2], ["block", "visible"]);
+            assert_eq!(&style[..2], ["block", "visible"]);
         }
         assert!(
             flat_steps <= 4 * (depth + 5),
@@ -294,17 +289,22 @@ fn document_export_membership_cache_does_not_survive_tree_or_slot_changes() {
         let host = vm.context_host_weak_for_test().upgrade().unwrap();
         let host = host.borrow();
         for nodes in [handles, [handles[2], handles[1], handles[0]]] {
-            let values =
-                computed_style_export_values_for_document_snapshot(&host, nodes, &properties);
-            for (handle, value) in nodes.into_iter().zip(values) {
+            let styles = computed_style_export_values_for_document_snapshot(&host, nodes);
+            let values = sample_style_property_values(&host, nodes, &properties);
+            for ((handle, style), value) in nodes.into_iter().zip(styles).zip(values) {
                 let index = handles.iter().position(|&node| node == handle).unwrap();
                 assert_eq!(
-                    !value.values.is_empty(),
+                    style.display.is_some(),
+                    expected[index],
+                    "node {handle:?} after {script}"
+                );
+                assert_eq!(
+                    !value.is_empty(),
                     expected[index],
                     "node {handle:?} after {script}",
                 );
                 if expected[index] {
-                    assert_eq!(value.values, ["block", "visible"]);
+                    assert_eq!(value, ["block", "visible"]);
                 }
             }
         }
@@ -318,10 +318,7 @@ fn export_values(
 ) -> Vec<Vec<String>> {
     let host = vm.context_host_weak_for_test().upgrade().unwrap();
     let host = host.borrow();
-    computed_style_export_values_for_document_snapshot(&host, nodes, properties)
-        .into_iter()
-        .map(|style| style.values)
-        .collect()
+    sample_style_property_values(&host, nodes, properties)
 }
 
 #[test]

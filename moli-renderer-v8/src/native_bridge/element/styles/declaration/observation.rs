@@ -17,16 +17,14 @@ use crate::{
         service,
     },
     style_engine::{
-        AnimationStyleContext, FullStyleWorldSnapshot, PreparedStyleWorldUpdate,
+        AncestorQueries, AnimationStyleContext, FullStyleWorldSnapshot, PreparedStyleWorldUpdate,
         StyleObservationSnapshot, StyleResolutionPass, StyleViewport, StyleWorldUpdatePlan,
         StyloComputedStyleSnapshot, StyloStyleEnvironment,
     },
 };
 
 use super::super::super::super::PageScriptHost;
-use super::super::{
-    ancestry::AncestorQueries, computed_style_flat_tree_step, style_viewport_for_document,
-};
+use super::super::{computed_style_flat_tree_step, style_viewport_for_document};
 use super::sizing::LayoutSizeReads;
 use super::style_world::{
     StyleObservationKey, prepare_style_world_update, stylesheet_query_fallback,
@@ -109,7 +107,16 @@ pub(crate) struct StyleObservation<'a> {
     primary_document: Option<Rc<StyleObservationInputs<'a>>>,
     additional_documents: Vec<Rc<StyleObservationInputs<'a>>>,
     flat_tree_membership: AncestorQueries<bool>,
+    snapshot_ancestors: Option<Box<SnapshotAncestors>>,
     svg_resource_instance_styles: HashMap<DomHandle, StyleArc<ComputedValues>>,
+}
+
+/// Document snapshots resolve all requested styles before reading them.
+/// Only those reads may share the answers to flat-tree animation queries.
+#[derive(Default)]
+struct SnapshotAncestors {
+    inline_effects: AncestorQueries<bool>,
+    rendered: AncestorQueries<bool>,
 }
 
 pub(super) struct StyleObservationInputs<'a> {
@@ -427,6 +434,7 @@ impl<'a> StyleObservation<'a> {
             primary_document: None,
             additional_documents: Vec::new(),
             flat_tree_membership: AncestorQueries::default(),
+            snapshot_ancestors: None,
             svg_resource_instance_styles: HashMap::new(),
         }
     }
@@ -524,6 +532,7 @@ impl<'a> StyleObservation<'a> {
         for (document, handles) in documents {
             self.with_resolution_pass(document, |pass| pass.prepare_targets(&handles));
         }
+        self.snapshot_ancestors = Some(Box::default());
     }
 
     pub(in crate::native_bridge::element::styles) fn target_is_in_flat_tree(
@@ -633,8 +642,14 @@ impl<'a> StyleObservation<'a> {
             sample_animations: false,
             sampled_values: std::cell::OnceCell::new(),
         };
-        read.sample_animations =
-            !reconciling && css::animation_style_may_apply(self.runtime, &read);
+        read.sample_animations = !reconciling
+            && css::animation_style_may_apply(
+                self.runtime,
+                &read,
+                self.snapshot_ancestors
+                    .as_mut()
+                    .map(|cache| &mut cache.inline_effects),
+            );
         if self.tracks_persistent_world
             && let Some(style) = read.stylo_style.as_ref()
         {
@@ -643,7 +658,12 @@ impl<'a> StyleObservation<'a> {
             }
             self.runtime
                 .observe_initial_transition_style(handle, style, || {
-                    read.css_lifecycle_is_rendered()
+                    self.runtime.is_rendered_with_observed_ancestors(
+                        handle,
+                        self.snapshot_ancestors
+                            .as_mut()
+                            .map(|cache| &mut cache.rendered),
+                    )
                 });
         }
         read

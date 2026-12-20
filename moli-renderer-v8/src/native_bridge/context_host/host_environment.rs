@@ -16,10 +16,10 @@ use crate::{
     },
     network::context::DocumentResourceLoader,
     style_engine::{
-        AdoptedStyleSheetInstallation, CssCustomPropertyRegistration, FullStyleWorldSnapshot,
-        OwnedStyleSourceDocumentContext, PreparedStyleWorldUpdate, StyleMutationEffect,
-        StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot, StyloStyleEnvironment,
-        StyloStylesheetSource,
+        AdoptedStyleSheetInstallation, AncestorQueries, CssCustomPropertyRegistration,
+        FullStyleWorldSnapshot, OwnedStyleSourceDocumentContext, PreparedStyleWorldUpdate,
+        StyleMutationEffect, StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot,
+        StyloStyleEnvironment, StyloStylesheetSource,
     },
     {
         RendererWebStorageHandles,
@@ -103,8 +103,16 @@ impl PageScriptHost {
     }
 
     pub(crate) fn is_rendered_after_style_observation(&self, handle: DomHandle) -> bool {
+        self.is_rendered_with_observed_ancestors(handle, None)
+    }
+
+    pub(in crate::native_bridge) fn is_rendered_with_observed_ancestors(
+        &self,
+        handle: DomHandle,
+        ancestors: Option<&mut AncestorQueries<bool>>,
+    ) -> bool {
         self.style_engine
-            .is_rendered_after_style_observation(self.dom_host(), handle)
+            .is_rendered_after_style_observation(self.dom_host(), handle, ancestors)
     }
 
     pub(crate) fn documents_with_adopted_style_sheets(&self) -> Vec<DomHandle> {

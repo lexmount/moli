@@ -1,7 +1,7 @@
 mod marker;
 mod resolution_pass;
 
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::ControlFlow};
 
 use dom::ElementState as StyloElementState;
 use style::{
@@ -44,8 +44,8 @@ use crate::{
 use moli_selector::InlineStyleSnapshot;
 
 use super::{
-    FullStyleWorldSnapshot, MoliStyleEngine, PreparedStyleWorldUpdate, StyleViewport,
-    StyleWorldUpdate, StyleWorldUpdatePlan,
+    AncestorQueries, FullStyleWorldSnapshot, MoliStyleEngine, PreparedStyleWorldUpdate,
+    StyleViewport, StyleWorldUpdate, StyleWorldUpdatePlan,
     cache::ComputedElementStyleCacheKey,
     document_world::DocumentStyleWorld,
     source_document::StyleSourceDocumentContext,
@@ -81,29 +81,27 @@ impl MoliStyleEngine {
         &self,
         host: &DomHost,
         handle: DomHandle,
+        ancestors: Option<&mut AncestorQueries<bool>>,
     ) -> bool {
         let Some(document) = host.owner_document_handle(handle) else {
             return false;
         };
         // A fresh binding per element would repeatedly clear the node table
         // sized by the preceding document-wide style pass.
-        let mut current = handle;
-        loop {
+        AncestorQueries::resolve_or_walk(ancestors, handle, |current| {
             if self
                 .dom_adapter
                 .stored_element_display(document, current)
                 .is_none_or(|display| display.is_none())
             {
-                return false;
+                return ControlFlow::Break(false);
             }
-            let Some(parent) = host.flat_tree_parent(current) else {
-                return false;
-            };
-            if parent == document {
-                return true;
+            match host.flat_tree_parent(current) {
+                Some(parent) if parent == document => ControlFlow::Break(true),
+                Some(parent) => ControlFlow::Continue(parent),
+                None => ControlFlow::Break(false),
             }
-            current = parent;
-        }
+        })
     }
 }
 
@@ -370,8 +368,8 @@ impl StyloComputedStyleSnapshot {
         serialize_raw_computed_property(&self.primary, property_id)
     }
 
-    pub(crate) fn original_display(&self) -> String {
-        style_traits::ToCss::to_css_string(&self.primary.get_box().original_display)
+    pub(crate) fn original_display(&self) -> Display {
+        self.primary.get_box().original_display
     }
 
     pub(crate) fn has_own_visibility_value(&self) -> bool {

@@ -13,6 +13,59 @@ fn options(strip_css: bool) -> RendererMarkdownOptions {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn markdown_computed_outer_display_preserves_text_boundaries() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), Url::parse("https://example.test/").unwrap());
+        for (display, expected) in [
+            ("flow-root", "Before\n\nItem\n\nAfter"),
+            ("list-item", "Before\n\nItem\n\nAfter"),
+            ("inline list-item", "Before Item After"),
+            ("inline flow list-item", "Before Item After"),
+            ("inline-block", "BeforeItemAfter"),
+            ("-webkit-inline-box", "Before\n\nItem\n\nAfter"),
+            ("inline flow", "BeforeItemAfter"),
+            ("contents", "BeforeItemAfter"),
+        ] {
+            page.vm_mut().eval(&format!(
+                "document.body.innerHTML = 'Before<span style=\"display:{display}\">Item</span>After'"
+            )).unwrap();
+            assert_eq!(page.render_markdown(options(false)), expected, "{display}");
+        }
+    }).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn markdown_samples_animation_values_and_refreshes_after_stylesheet_changes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.test/").unwrap(),
+        );
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = `<div style="display:flex"><span>A</span><span>B</span></div>
+                <p style="visibility:visible">C</p>`;
+            document.head.innerHTML = `<style>
+                @keyframes stack { from, to { flex-direction:column-reverse } }
+                @keyframes hide { from, to { visibility:hidden } }
+                div { animation: stack 10s both paused }
+                p { animation: hide 10s both paused }
+            </style>`;
+        "#,
+            )
+            .unwrap();
+        assert_eq!(page.render_markdown(options(false)), "A\n\nB");
+        page.vm_mut().eval("document.head.innerHTML = ''").unwrap();
+        assert_eq!(page.render_markdown(options(false)), "A B\n\nC");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn markdown_content_visibility_excludes_locked_contents() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

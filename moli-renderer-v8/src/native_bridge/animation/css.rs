@@ -9,10 +9,10 @@ use crate::{
         PageScriptHost, WindowDocumentOwner,
         element::{ComputedStyleRead, StyleObservation},
     },
-    style_engine::AnimationRestyleScope,
+    style_engine::{AncestorQueries, AnimationRestyleScope},
 };
 use moli_animation::{AdvanceMode, AnimationPhase, FillMode};
-use std::{collections::HashSet, time::Instant};
+use std::{collections::HashSet, ops::ControlFlow, time::Instant};
 
 pub(crate) fn queue_animation_start_for_listener_target(
     scope: &mut v8::PinScope<'_, '_>,
@@ -154,20 +154,22 @@ pub(crate) fn note_style_mutations(
 pub(crate) fn animation_style_may_apply(
     runtime: &PageScriptHost,
     style: &ComputedStyleRead<'_>,
+    ancestors: Option<&mut AncestorQueries<bool>>,
 ) -> bool {
     if runtime.animation_service().has_effects() || style.has_css_lifecycle_style_sources() {
         return true;
     }
     // Inline effects on a flat-tree ancestor may be first observed through
     // its descendant. No full Document scan is needed for this admission.
-    let mut current = Some(style.handle_for_animation());
-    while let Some(node) = current {
+    AncestorQueries::resolve_or_walk(ancestors, style.handle_for_animation(), |node| {
         if element_has_inline_css_lifecycle(runtime, node) {
-            return true;
+            return ControlFlow::Break(true);
         }
-        current = runtime.dom_host().flat_tree_parent(node);
-    }
-    false
+        match runtime.dom_host().flat_tree_parent(node) {
+            Some(parent) => ControlFlow::Continue(parent),
+            None => ControlFlow::Break(false),
+        }
+    })
 }
 
 pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &ComputedStyleRead<'_>) {
