@@ -119,6 +119,7 @@ pub(super) enum PendingSubresourceContinuation {
     FontFace(v8::Global<v8::Object>),
     SvgUse {
         load: crate::native_bridge::SvgUseLoad,
+        timing: Box<crate::context_bootstrap::FetchResourceTiming>,
         request_initiator_type: SubresourceRequestInitiatorType,
     },
     StylesheetSubresource {
