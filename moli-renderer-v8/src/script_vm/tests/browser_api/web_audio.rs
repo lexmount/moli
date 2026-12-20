@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn audio_param_cancellation_preserves_unscheduled_and_curve_state() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const ctx = new OfflineAudioContext(1, 128, 48000);
+            const p = ctx.createGain().gain;
+            for (const name of ["cancelScheduledValues", "cancelAndHoldAtTime"]) {
+                if (p[name](1) !== p || p.value !== 1) return name;
+                try { p[name](-1); return 'negative time'; }
+                catch (err) { if (!(err instanceof RangeError)) throw err; }
+            }
+            const curve = new Float32Array([0, 0.5, 1]);
+            p.setValueCurveAtTime(curve, 2, 4).cancelAndHoldAtTime(4);
+            try { p.setValueAtTime(0, 3); return 'surviving prefix'; }
+            catch (err) { if (err.name !== 'NotSupportedError') throw err; }
+            p.setValueAtTime(0, 5);
+            p.cancelScheduledValues(0).cancelAndHoldAtTime(0);
+            return p.setValueCurveAtTime(curve, 2, 4) === p;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn web_audio_listener_parameters_are_owned_by_the_context_and_follow_legacy_setters() {
     let mut vm = new_storage_html_test_vm("https://audio-listener.test/");
     let result = vm.eval(r#"

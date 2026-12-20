@@ -201,17 +201,18 @@ pub(super) fn render_value<'s>(
     let max = web_audio_number_slot(scope, param, MAX_VALUE).expect("AudioParam maximum");
     let k_rate = get_private_value(scope, param, AUTOMATION_RATE)
         .is_some_and(|value| value.strict_equals(v8str(scope, "k-rate").into()));
-    let events = read_events(scope, param);
+    let events = web_audio_array_slot(scope, param, SCHEDULE)
+        .map(|schedule| read_events(scope, schedule))
+        .unwrap_or_default();
     dsp::Param::with_automation(value, events, rate, min..=max, k_rate)
 }
 
 fn read_events<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    param: v8::Local<'s, v8::Object>,
+    schedule: v8::Local<'s, v8::Array>,
 ) -> Vec<AutomationEvent> {
-    let mut events = Vec::new();
-    if let Some(schedule) = web_audio_array_slot(scope, param, SCHEDULE) {
-        for index in 0..schedule.length() {
+    (0..schedule.length())
+        .map(|index| {
             let event = stored_event(scope, schedule, index);
             let kind = match read_event_number(scope, event, 2) as i32 {
                 0 => AutomationKind::SetValue,
@@ -243,14 +244,13 @@ fn read_events<'s>(
                 }
                 _ => unreachable!("AudioParam automation event kind"),
             };
-            events.push(AutomationEvent {
+            AutomationEvent {
                 time: read_event_number(scope, event, 0),
                 value: read_event_number(scope, event, 1),
                 kind,
-            });
-        }
-    }
-    events
+            }
+        })
+        .collect()
 }
 
 fn automation_rate_getter<'s>(
@@ -542,7 +542,13 @@ fn cancel_events<'s>(
         return None;
     }
     let param = args.this();
-    let mut events = read_events(scope, param);
+    let Some(schedule) = web_audio_array_slot(scope, param, SCHEDULE) else {
+        return Some(param);
+    };
+    if schedule.length() == 0 {
+        return Some(param);
+    }
+    let mut events = read_events(scope, schedule);
     if hold {
         dsp::cancel_and_hold(
             intrinsic_value(scope, param) as f32,
