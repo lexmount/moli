@@ -99,6 +99,9 @@ pub(super) fn single_changed_mouse_button(mask: i32) -> Option<i32> {
 pub(super) fn clear_input_dispatch_state(vm: &mut ScriptVm) {
     vm.pressed_mouse_buttons = 0;
     vm._context_host
+        .borrow_mut()
+        .set_space_pressed_control(None);
+    vm._context_host
         .borrow()
         .dom_host()
         .clear_hovered_element_handles();

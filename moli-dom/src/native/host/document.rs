@@ -87,6 +87,7 @@ impl DomHost {
             shadow_disabled_custom_element_definitions: RefCell::new(HashSet::new()),
             element_focus: Cell::default(),
             pointer_focus: Cell::default(),
+            space_pressed_control: Cell::new(None),
             hovered_elements: RefCell::new(IndexSet::new()),
             mutation_observer_records_enabled: Cell::new(false),
             devtools_mutation_records_enabled: Cell::new(false),
@@ -728,6 +729,20 @@ impl DomHost {
         self.shadow_including_root_handle(handle)
             .and_then(|root| self.node(root))
             .is_some_and(Node::is_document)
+    }
+
+    pub fn space_pressed_control(&self) -> Option<DomHandle> {
+        self.space_pressed_control.get()
+    }
+
+    pub fn set_space_pressed_control(&self, control: Option<DomHandle>) {
+        if self.space_pressed_control.replace(control) != control {
+            self.record_mutation(MutationScope::QueryState, []);
+        }
+    }
+
+    pub fn element_matches_active(&self, handle: DomHandle) -> bool {
+        self.space_pressed_control() == Some(handle) && self.is_connected(handle)
     }
 
     pub fn hovered_element_handles(&self) -> Vec<DomHandle> {
@@ -2046,6 +2061,7 @@ impl DomHost {
     /// fresh main Document into the same LocalWindow's DOM arena.
     pub fn replace_main_document(&mut self, document: &Document) -> DomHandle {
         self.element_focus.set(Default::default());
+        self.space_pressed_control.set(None);
         self.hovered_elements.borrow_mut().clear();
         let handle = self.dom.replace_main_document(document);
         self.record_mutation(MutationScope::QueryState, [handle]);
