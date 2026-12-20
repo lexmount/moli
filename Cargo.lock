@@ -247,9 +247,10 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "anyrender"
-version = "0.12.0"
-source = "git+https://github.com/lexmount/anyrender?rev=c7f37c311678f7c1f7a70d779de7ee2a5e7929a5#c7f37c311678f7c1f7a70d779de7ee2a5e7929a5"
+version = "0.16.0"
+source = "git+https://github.com/lexmount/anyrender?rev=a180b2067f8a2da4fbf95dc024b5f8d936606826#a180b2067f8a2da4fbf95dc024b5f8d936606826"
 dependencies = [
+ "image_filters_types",
  "kurbo",
  "peniko",
  "raw-window-handle",
@@ -258,10 +259,12 @@ dependencies = [
 
 [[package]]
 name = "anyrender_vello_cpu"
-version = "0.15.0"
-source = "git+https://github.com/lexmount/anyrender?rev=c7f37c311678f7c1f7a70d779de7ee2a5e7929a5#c7f37c311678f7c1f7a70d779de7ee2a5e7929a5"
+version = "0.20.0"
+source = "git+https://github.com/lexmount/anyrender?rev=a180b2067f8a2da4fbf95dc024b5f8d936606826#a180b2067f8a2da4fbf95dc024b5f8d936606826"
 dependencies = [
  "anyrender",
+ "bytemuck",
+ "color",
  "debug_timer",
  "glifo",
  "kurbo",
@@ -475,7 +478,7 @@ checksum = "4f8abc12baad266b1c8cec146854c195b5864b4221d4b2ca7296a7ae82d9e451"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -510,7 +513,7 @@ checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -984,7 +987,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1060,7 +1063,7 @@ checksum = "fc0e56a716f1e132ff6bf4bdac1c944a3fcdc1cae65f70a4a2a1ac3b401d2d1f"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1875,7 +1878,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "scratch",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1889,7 +1892,7 @@ dependencies = [
  "indexmap",
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1907,7 +1910,7 @@ dependencies = [
  "indexmap",
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2125,7 +2128,7 @@ dependencies = [
  "diplomat_core",
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2145,7 +2148,7 @@ dependencies = [
  "serde",
  "smallvec",
  "strck",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2478,6 +2481,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "etagere"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "482e9b9608874cd691324c61fcc7cc796cf3f7d309b4a6ba4291e240e158fc6f"
+dependencies = [
+ "euclid",
+]
+
+[[package]]
 name = "euclid"
 version = "0.22.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2557,9 +2569,20 @@ dependencies = [
 
 [[package]]
 name = "fearless_simd"
-version = "0.4.1"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
+checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
+
+[[package]]
+name = "fearless_simd_macros"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e91d94c6885390b81782d7ee60fd6583b33907333a8b340de25ccf468353315"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "ff"
@@ -2659,9 +2682,9 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "font-types"
-version = "0.12.1"
+version = "0.12.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad67eced03f5504d9cbd3a879b5958b5c54d4e5fd794361c6eb21b05fb703411"
+checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
 dependencies = [
  "bytemuck",
 ]
@@ -2707,7 +2730,7 @@ dependencies = [
  "objc2-core-text",
  "objc2-foundation 0.3.2",
  "parlance 0.1.0",
- "read-fonts",
+ "read-fonts 0.41.0",
  "roxmltree 0.21.2",
  "smallvec",
  "windows 0.62.2",
@@ -2729,7 +2752,7 @@ dependencies = [
  "objc2-core-text",
  "objc2-foundation 0.3.2",
  "parlance 0.1.1",
- "read-fonts",
+ "read-fonts 0.41.0",
  "roxmltree 0.21.2",
  "smallvec",
  "windows 0.62.2",
@@ -2764,7 +2787,7 @@ checksum = "ea5190182e6915eb873ddbc16e23b711b6eb1f9c00a0d0a3a91b5f6228475225"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3041,8 +3064,8 @@ checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
 
 [[package]]
 name = "glifo"
-version = "0.3.0"
-source = "git+https://github.com/lexmount/vello?rev=ca03791fb49aea697c305433f0342028245bbecd#ca03791fb49aea697c305433f0342028245bbecd"
+version = "0.6.0"
+source = "git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5#3a4f7661c0b009704234cc1399c465f9b52f2da5"
 dependencies = [
  "bytemuck",
  "foldhash 0.2.0",
@@ -3050,7 +3073,7 @@ dependencies = [
  "log",
  "peniko",
  "png",
- "skrifa",
+ "skrifa 0.50.0",
  "smallvec",
  "vello_common",
 ]
@@ -3135,7 +3158,7 @@ dependencies = [
  "derive_more",
  "derive_setters",
  "embed-resource",
- "etagere",
+ "etagere 0.2.15",
  "foreign-types 0.5.0",
  "futures",
  "futures-concurrency",
@@ -3173,7 +3196,7 @@ dependencies = [
  "seahash",
  "serde",
  "serde_json",
- "skrifa",
+ "skrifa 0.44.0",
  "slotmap",
  "smallvec",
  "spin 0.10.1",
@@ -3204,7 +3227,7 @@ dependencies = [
  "core-graphics",
  "core-video",
  "derive_more",
- "etagere",
+ "etagere 0.2.15",
  "foreign-types 0.5.0",
  "gpui-ce",
  "gpui_ce_collections",
@@ -3305,7 +3328,7 @@ dependencies = [
  "core-text",
  "ctor",
  "dispatch2",
- "etagere",
+ "etagere 0.2.15",
  "foreign-types 0.5.0",
  "futures",
  "gpui-ce",
@@ -3332,7 +3355,7 @@ dependencies = [
  "pathfinder_geometry",
  "raw-window-handle",
  "semver",
- "skrifa",
+ "skrifa 0.44.0",
  "smallvec",
  "strum 0.27.2",
  "url",
@@ -3375,7 +3398,7 @@ dependencies = [
  "gpui-ce",
  "parking_lot 0.12.5",
  "parley 0.12.0",
- "skrifa",
+ "skrifa 0.44.0",
  "unicode-segmentation",
 ]
 
@@ -3410,7 +3433,7 @@ dependencies = [
  "gpui-ce",
  "naga 24.0.0",
  "naga 29.0.4",
- "skrifa",
+ "skrifa 0.44.0",
  "smallvec",
  "swash",
  "thiserror 2.0.21",
@@ -3497,7 +3520,7 @@ dependencies = [
  "anyhow",
  "core-foundation",
  "core-video",
- "etagere",
+ "etagere 0.2.15",
  "gpui-ce",
  "gpui_ce_collections",
  "gpui_ce_render",
@@ -3530,7 +3553,7 @@ dependencies = [
  "accesskit_windows",
  "anyhow",
  "dunce",
- "etagere",
+ "etagere 0.2.15",
  "futures",
  "gpui-ce",
  "gpui_ce_collections",
@@ -3621,7 +3644,7 @@ checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
 dependencies = [
  "bitflags",
  "bytemuck",
- "read-fonts",
+ "read-fonts 0.41.0",
  "smallvec",
 ]
 
@@ -4122,6 +4145,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "image_filters_types"
+version = "0.1.0"
+source = "git+https://github.com/lexmount/anyrender?rev=a180b2067f8a2da4fbf95dc024b5f8d936606826#a180b2067f8a2da4fbf95dc024b5f8d936606826"
+dependencies = [
+ "kurbo",
+ "peniko",
+ "smallvec",
+]
+
+[[package]]
 name = "imagesize"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4400,7 +4433,7 @@ dependencies = [
  "png",
  "rustc-hash 2.1.1",
  "siphasher",
- "skrifa",
+ "skrifa 0.44.0",
  "smallvec",
  "subsetter",
  "tiny-skia-path",
@@ -5504,7 +5537,7 @@ dependencies = [
  "moli-system-fonts",
  "moli-trace",
  "parley 0.11.0",
- "read-fonts",
+ "read-fonts 0.41.0",
  "slotmap",
  "stylo",
  "stylo_taffy",
@@ -5632,7 +5665,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-core-text",
  "peniko",
- "skrifa",
+ "skrifa 0.44.0",
  "url",
 ]
 
@@ -5924,7 +5957,7 @@ dependencies = [
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "png",
  "precomputed-hash",
- "read-fonts",
+ "read-fonts 0.41.0",
  "rusqlite",
  "selectors",
  "serde",
@@ -6342,7 +6375,7 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6387,7 +6420,7 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7725,7 +7758,7 @@ dependencies = [
  "parlance 0.1.0",
  "parley_data 0.11.0",
  "parley_emoji 0.11.0",
- "skrifa",
+ "skrifa 0.44.0",
 ]
 
 [[package]]
@@ -7745,7 +7778,7 @@ dependencies = [
  "parlance 0.1.1",
  "parley_data 0.12.0",
  "parley_emoji 0.12.0",
- "skrifa",
+ "skrifa 0.44.0",
 ]
 
 [[package]]
@@ -7953,7 +7986,7 @@ checksum = "358938fd6df944c1e44bb328b60fb275f13c804aac47ba26a1165d45a3f87756"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -8146,9 +8179,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.106"
+version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934"
+checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]
@@ -8202,7 +8235,7 @@ dependencies = [
  "convert_case 0.11.0",
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -8267,9 +8300,9 @@ dependencies = [
 
 [[package]]
 name = "quote"
-version = "1.0.45"
+version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41f2619966050689382d2b44f664f4bc593e129785a36d6ee376ddf37259b924"
+checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
@@ -8495,6 +8528,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "read-fonts"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
+dependencies = [
+ "bytemuck",
+ "foldhash 0.2.0",
+ "font-types",
+ "once_cell",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8540,7 +8587,7 @@ checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -8874,7 +8921,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde_derive_internals",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -8997,7 +9044,7 @@ checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -9042,7 +9089,7 @@ checksum = "8d3b1629de253c70a0508c3899572da79ca359fdab27c7920ff00406df418906"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -9242,7 +9289,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
 dependencies = [
  "bytemuck",
- "read-fonts",
+ "read-fonts 0.41.0",
+]
+
+[[package]]
+name = "skrifa"
+version = "0.50.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
+dependencies = [
+ "bytemuck",
+ "once_cell",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -9691,7 +9751,7 @@ source = "git+https://github.com/lexmount/subsetter?rev=8d3815245835af309559c3b4
 dependencies = [
  "kurbo",
  "rustc-hash 2.1.1",
- "skrifa",
+ "skrifa 0.44.0",
  "write-fonts",
 ]
 
@@ -9802,7 +9862,7 @@ version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
 dependencies = [
- "skrifa",
+ "skrifa 0.44.0",
  "yazi",
  "zeno",
 ]
@@ -9882,9 +9942,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.3"
+version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53e9bae58849f64dfa4f5d5ae372c8341f7305f82a3868709269343628b659a3"
+checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -10067,7 +10127,7 @@ checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -10667,7 +10727,7 @@ dependencies = [
  "roxmltree 0.21.2",
  "simplecss",
  "siphasher",
- "skrifa",
+ "skrifa 0.44.0",
  "strict-num",
  "svgtypes",
  "tiny-skia-path",
@@ -10825,11 +10885,13 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vello_common"
-version = "0.2.0"
-source = "git+https://github.com/lexmount/vello?rev=ca03791fb49aea697c305433f0342028245bbecd#ca03791fb49aea697c305433f0342028245bbecd"
+version = "0.5.0"
+source = "git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5#3a4f7661c0b009704234cc1399c465f9b52f2da5"
 dependencies = [
  "bytemuck",
+ "etagere 0.3.1",
  "fearless_simd",
+ "fearless_simd_macros",
  "guillotiere",
  "log",
  "peniko",
@@ -10840,13 +10902,14 @@ dependencies = [
 
 [[package]]
 name = "vello_cpu"
-version = "0.2.0"
-source = "git+https://github.com/lexmount/vello?rev=ca03791fb49aea697c305433f0342028245bbecd#ca03791fb49aea697c305433f0342028245bbecd"
+version = "0.5.0"
+source = "git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5#3a4f7661c0b009704234cc1399c465f9b52f2da5"
 dependencies = [
  "bytemuck",
+ "fearless_simd",
+ "fearless_simd_macros",
  "glifo",
  "hashbrown 0.17.1",
- "png",
  "vello_common",
 ]
 
@@ -11011,7 +11074,7 @@ dependencies = [
  "bumpalo",
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
  "wasm-bindgen-shared",
 ]
 
@@ -11917,7 +11980,7 @@ dependencies = [
  "indexmap",
  "kurbo",
  "log",
- "read-fonts",
+ "read-fonts 0.41.0",
 ]
 
 [[package]]
@@ -12204,7 +12267,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
  "zbus_names",
  "zvariant",
  "zvariant_utils",
@@ -12218,7 +12281,7 @@ checksum = "2f5aa7f2c4ea81b7ccfb26bafefdb4d1a44dd9d4f82c8426173a3727311743e4"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
  "zbus_utils",
 ]
 
@@ -12242,7 +12305,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde",
- "syn 3.0.3",
+ "syn 3.0.10",
  "winnow",
 ]
 
@@ -12405,7 +12468,7 @@ checksum = "34df6fc39dbd26ddc9c10e6a2984476e13acce22e64e4487636ef494369225da"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -12431,7 +12494,7 @@ checksum = "bd6ca94bb7097734710aa30f08cc9979045b220e743ca3a5d6cda1bed58396e9"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
  "zbus_utils",
 ]
 
@@ -12522,7 +12585,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "syn 3.0.3",
+ "syn 3.0.10",
  "zvariant_utils",
 ]
 
@@ -12535,6 +12598,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde",
- "syn 3.0.3",
+ "syn 3.0.10",
  "winnow",
 ]

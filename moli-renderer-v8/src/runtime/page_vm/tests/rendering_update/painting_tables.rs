@@ -271,6 +271,36 @@ document.body.innerHTML = `
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn css_filter_functions_share_one_layer_and_execute_in_list_order() {
+    use moli_layout::{PaintFilter, PaintFragment, PaintViewport};
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/filter-list.html")?,
+        );
+        page.vm_mut().eval(r#"
+document.body.style.margin = "0";
+document.body.innerHTML = '<div style="background:red;height:32px;filter:brightness(.5) invert(1)"></div>';
+"#)?;
+        let snapshot = page.vm_mut()
+            .screenshot_layout_snapshot(PaintViewport::new(32, 32, 1.0))?
+            .expect("filter list paint");
+        let mut chains = snapshot.fragments.iter().filter_map(|fragment| match fragment {
+            PaintFragment::PushLayer { filters, .. } if !filters.is_empty() => Some(filters.as_ref()),
+            _ => None,
+        });
+        assert_eq!(chains.next().unwrap(), [PaintFilter::Brightness(0.5), PaintFilter::Invert(1.)]);
+        assert!(chains.next().is_none());
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let index = 4 * (16 * 32 + 16);
+        assert_eq!(&image.rgba[index..index + 4], [127, 255, 255, 255]);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("CSS filters should run in order on one surface");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn identity_color_filters_preserve_containing_block_and_blend_isolation() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -302,10 +332,11 @@ document.body.innerHTML = '<div id=identity><div id=child></div></div><div id=mi
         let filters: Vec<_> = snapshot
             .fragments
             .iter()
-            .filter_map(|fragment| match fragment {
-                moli_layout::PaintFragment::PushLayer { filter, .. } => filter.clone(),
-                _ => None,
+            .flat_map(|fragment| match fragment {
+                moli_layout::PaintFragment::PushLayer { filters, .. } => filters.as_ref(),
+                _ => &[],
             })
+            .cloned()
             .collect();
         assert_eq!(filters, [moli_layout::PaintFilter::Brightness(0.0)]);
         assert_eq!(
@@ -368,9 +399,9 @@ document.getElementById('masked').style.setProperty('mask-repeat','no-repeat');
         assert!(snapshot.fragments.iter().any(|fragment| matches!(
             fragment,
             moli_layout::PaintFragment::PushLayer {
-                filter: Some(moli_layout::PaintFilter::Brightness(amount)),
+                filters,
                 ..
-            } if *amount == 0.0
+            } if matches!(filters.as_ref(), [moli_layout::PaintFilter::Brightness(0.0)])
         )));
         assert!(snapshot.fragments.iter().any(|fragment| matches!(
             fragment,
@@ -455,11 +486,11 @@ document.body.innerHTML = '<section><div id="ink"></div></section>';
                     .fragments
                     .iter()
                     .filter_map(|fragment| {
-                        if let PaintFragment::PushLayer {
-                            filter: Some(PaintFilter::Brightness(_)),
-                            clip,
-                            ..
-                        } = fragment
+                        if let PaintFragment::PushLayer { filters, clip, .. } = fragment
+                            && matches!(
+                                filters.as_ref(),
+                                [PaintFilter::Brightness(0.5), PaintFilter::Brightness(0.5)]
+                            )
                         {
                             Some(clip.bounds())
                         } else {
@@ -467,7 +498,7 @@ document.body.innerHTML = '<section><div id="ink"></div></section>';
                         }
                     })
                     .collect();
-                assert_eq!(clips.len(), 2);
+                assert_eq!(clips.len(), 1);
                 for rect in clips {
                     assert!(
                         rect.width <= 34.0 && rect.height <= 24.0,
@@ -510,9 +541,10 @@ html,body{margin:0;padding:0;background:white;height:220px}
 #outline{left:40px;top:57px;outline:5px solid rgb(0,128,0);outline-offset:5px}
 #filtered{left:75px;top:55px;width:10px;background:linear-gradient(blue,blue);filter:blur(8px)}
 #shifted{left:52px;top:82px;width:10px;background:linear-gradient(blue,blue);filter:drop-shadow(0 -45px magenta)}
+#chained{left:28px;top:82px;width:10px;background:blue;filter:drop-shadow(0 -22px red) drop-shadow(0 -23px lime)}
 #discarded{left:5px;top:170px;background:rgb(255,255,0)}
 </style>`;
-document.body.innerHTML = '<div id=shadow class=case></div><div id=outline class=case></div><div id=filtered class=case></div><div id=shifted class=case></div><div id=discarded class=case></div>';
+document.body.innerHTML = '<div id=shadow class=case></div><div id=outline class=case></div><div id=filtered class=case></div><div id=shifted class=case></div><div id=chained class=case></div><div id=discarded class=case></div>';
 'installed'
 "#,
         )?;
@@ -556,6 +588,7 @@ document.body.innerHTML = '<div id=shadow class=case></div><div id=outline class
             "blurred blue ink should reach the capture from below it: {filtered:?}"
         );
         assert_eq!(pixel(55, 40), [255, 0, 255, 255]);
+        assert_eq!(pixel(33, 40), [0, 255, 0, 255]);
         Ok::<_, anyhow::Error>(())
     })
     .await

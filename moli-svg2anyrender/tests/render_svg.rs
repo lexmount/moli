@@ -30,6 +30,7 @@ fn with_backdrop(width: u32, height: u32) -> Scene {
         Color::from_rgba8(0, 255, 0, 255),
         None,
         &Rect::new(0.0, 0.0, f64::from(width), f64::from(height)),
+        anyrender::AntiAliasing::Enabled,
     );
     scene
 }
@@ -64,7 +65,11 @@ fn placed_svg_and_nested_svg_keep_vector_commands() {
         8.0,
     );
     let mut scene = with_backdrop(36, 24);
-    scene.push_clip_layer(Affine::IDENTITY, &Rect::new(0.0, 0.0, 36.0, 22.0));
+    scene.push_clip_layer(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        &Rect::new(0.0, 0.0, 36.0, 22.0),
+    );
     render_svg(
         &mut scene,
         &svg,
@@ -84,6 +89,7 @@ fn placed_svg_and_nested_svg_keep_vector_commands() {
         Color::from_rgba8(255, 255, 0, 255),
         None,
         &Rect::new(31.0, 19.0, 36.0, 24.0),
+        anyrender::AntiAliasing::Enabled,
     );
     scene.pop_layer();
 

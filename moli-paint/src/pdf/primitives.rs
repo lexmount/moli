@@ -104,7 +104,7 @@ fn scope_ends(fragments: &[PaintFragment]) -> Result<Vec<(usize, bool)>, PdfErro
     for (i, fragment) in fragments.iter().enumerate() {
         match fragment {
             PaintFragment::PushLayer {
-                filter,
+                filters,
                 blend_mode,
                 composite,
                 ..
@@ -134,7 +134,7 @@ fn scope_ends(fragments: &[PaintFragment]) -> Result<Vec<(usize, bool)>, PdfErro
                     // A root plus-lighter reads the page backdrop. It is
                     // replayed with that backdrop in the affected region.
                 }
-                scopes[i].1 = filter.is_some()
+                scopes[i].1 = !filters.is_empty()
                     || *blend_mode == PaintBlendMode::PlusLighter
                     || *composite != PaintCompositeMode::SrcOver;
                 stack.push(i);
@@ -292,9 +292,9 @@ fn is_additive(fragment: &PaintFragment) -> bool {
     )
 }
 
-fn hidden_layer(fragment: &PaintFragment) -> bool {
-    matches!(fragment, PaintFragment::PushLayer { opacity, filter, .. }
-        if *opacity <= 0.0 || matches!(filter, Some(moli_layout::PaintFilter::Opacity(value)) if *value <= 0.0))
+pub(super) fn hidden_layer(fragment: &PaintFragment) -> bool {
+    matches!(fragment, PaintFragment::PushLayer { opacity, filters, .. }
+        if *opacity <= 0.0 || filters.iter().any(|f| matches!(f, moli_layout::PaintFilter::Opacity(value) if *value <= 0.0)))
 }
 
 pub(super) struct PdfPainter<'a, 's> {
@@ -536,13 +536,10 @@ impl<'a, 's> PdfPainter<'a, 's> {
                     clip,
                     transform,
                     composite,
-                    opacity,
-                    filter,
                     ..
                 } => {
                     let mask = *composite != PaintCompositeMode::SrcOver;
-                    let transparent = *opacity <= 0.0
-                        || matches!(filter, Some(moli_layout::PaintFilter::Opacity(value)) if *value <= 0.0);
+                    let transparent = hidden_layer(fragment);
                     masks.push((mask, transparent));
                     mask_depth += usize::from(mask);
                     hidden += usize::from(transparent);

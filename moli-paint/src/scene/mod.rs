@@ -50,7 +50,11 @@ pub(crate) fn paint_fragment(
         PaintFragment::Backdrop { .. } => unreachable!("backdrops are resolved with layer depth"),
         PaintFragment::PushClip { shape, transform } => {
             let shape = to_backend_shape(shape);
-            scene.push_clip_layer(device_transform(*transform, scale), &shape);
+            scene.push_clip_layer(
+                peniko::Fill::NonZero,
+                device_transform(*transform, scale),
+                &shape,
+            );
         }
         PaintFragment::PopLayer => scene.pop_layer(),
         PaintFragment::Fill {
@@ -59,18 +63,19 @@ pub(crate) fn paint_fragment(
             transform,
             fill_rule,
         } => {
-            let shape = to_backend_shape(shape);
+            let transform = device_transform(*transform, scale);
             let rule = match fill_rule {
                 moli_layout::PaintFillRule::NonZero => peniko::Fill::NonZero,
                 moli_layout::PaintFillRule::EvenOdd => peniko::Fill::EvenOdd,
             };
-            paint_fill(
-                scene,
-                &shape,
-                brush,
-                device_transform(*transform, scale),
-                rule,
-            );
+            // Preserve rectangles for the CPU rasterizer's analytic coverage path.
+            if let moli_layout::PaintShape::Rect(rect) = shape {
+                if let Some(rect) = crate::geometry::to_backend_rect(*rect) {
+                    paint_fill(scene, &rect, brush, transform, rule);
+                }
+            } else {
+                paint_fill(scene, &to_backend_shape(shape), brush, transform, rule);
+            }
         }
         PaintFragment::Stroke(stroke) => paint_stroke(scene, stroke, scale),
         PaintFragment::Border {

@@ -117,7 +117,7 @@ pub(super) fn project_css_mask<N>(
             composite,
             clip: clip.clone(),
             transform: clip_transform,
-            filter: None,
+            filters: Box::default(),
         });
 
         match layer.image {

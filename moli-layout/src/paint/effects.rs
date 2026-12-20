@@ -185,7 +185,7 @@ impl ContextEffects {
                 composite: PaintCompositeMode::SrcOver,
                 clip,
                 transform,
-                filter: None,
+                filters: Box::default(),
             });
         }
         let clip_path_layer = match project_clip_path(style, areas) {
@@ -209,21 +209,20 @@ impl ContextEffects {
                 false
             }
         };
-        // CSS applies filter functions in list order. Nest the list in
-        // reverse so pop order evaluates f1, f2, ... while every CPU
-        // layer contains one backend-supported filter node.
-        for filter in filters.effects.iter().rev() {
+        // A chain uses one isolation boundary, including for backdrop reads.
+        let filtered = !filters.effects.is_empty();
+        if filtered {
             snapshot.push_fragment(PaintFragment::PushLayer {
                 opacity: 1.0,
                 blend_mode: PaintBlendMode::Normal,
                 composite: PaintCompositeMode::SrcOver,
                 clip: PaintShape::Rect(effect_clip),
                 transform,
-                filter: Some(filter.clone()),
+                filters: filters.effects.clone().into_boxed_slice(),
             });
         }
 
-        let mut source_layers = filters.effects.len() + usize::from(clip_path_layer);
+        let mut source_layers = usize::from(filtered) + usize::from(clip_path_layer);
         let prior_backdrop_depth = active_clips.backdrop_depth;
         let ancestor_layers =
             prior_backdrop_depth + source_layers + usize::from(self.group) + filter_output_clips;
@@ -286,7 +285,7 @@ impl ContextEffects {
                         composite: PaintCompositeMode::SrcOver,
                         clip: PaintShape::Rect(effect_clip),
                         transform,
-                        filter: None,
+                        filters: Box::default(),
                     });
                     source_layers += 1;
                 }
@@ -334,7 +333,7 @@ impl OpenEffects {
                     snapshot.pixel_grid(),
                 ),
                 transform: paint_space.property_transform(),
-                filter: None,
+                filters: Box::default(),
             });
             let native_mask = layout_box.element_semantics().is_some_and(|semantics| {
                 semantics.replaced == Some(crate::LayoutReplacedKind::Svg)

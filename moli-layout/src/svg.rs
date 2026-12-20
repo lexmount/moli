@@ -65,9 +65,7 @@ enum SvgPaintCommand {
         filter: SvgFilter,
         transform: LayoutTransform2D,
     },
-    PopFilter {
-        effects: usize,
-    },
+    PopFilter,
     PushOpacity {
         bounds: LayoutRect,
         opacity: f32,
@@ -114,10 +112,7 @@ impl SvgPaintCommand {
                     || snapshot.fragments.iter().any(|fragment| {
                         matches!(
                             fragment,
-                            PaintFragment::PushLayer {
-                                filter: Some(_),
-                                ..
-                            }
+                            PaintFragment::PushLayer { filters, .. } if !filters.is_empty()
                         )
                     })
             }
@@ -432,7 +427,7 @@ impl SvgMask {
             composite: crate::PaintCompositeMode::SrcOver,
             clip: clip.clone(),
             transform,
-            filter: None,
+            filters: Box::default(),
         });
         content(snapshot);
         snapshot.push_fragment(PaintFragment::PushLayer {
@@ -441,7 +436,7 @@ impl SvgMask {
             composite: crate::PaintCompositeMode::DestIn,
             clip,
             transform,
-            filter: self.filter(),
+            filters: self.filter().into_iter().collect(),
         });
         self.paint(snapshot, transform);
         snapshot.push_fragment(PaintFragment::PopLayer);
@@ -732,7 +727,7 @@ impl SvgPattern {
                     stencil.clone()
                 },
                 transform,
-                filter: None,
+                filters: Box::default(),
             });
         } else {
             snapshot.push_fragment(PaintFragment::PushClip {
@@ -758,7 +753,7 @@ impl SvgPattern {
                 composite: crate::PaintCompositeMode::DestIn,
                 clip: inking_bounds,
                 transform,
-                filter: None,
+                filters: Box::default(),
             });
             snapshot.push_fragment(PaintFragment::Fill {
                 shape: stencil,
@@ -1443,7 +1438,7 @@ impl SvgPaintScene {
             composite: crate::PaintCompositeMode::SrcOver,
             clip: PaintShape::rect(mask.region),
             transform,
-            filter: mask.filter(),
+            filters: mask.filter().into_iter().collect(),
         });
         mask.paint(snapshot, transform);
         snapshot.push_fragment(PaintFragment::PopLayer);
@@ -1473,10 +1468,7 @@ impl SvgPaintScene {
                     snapshot.fragments.len().saturating_add(4)
                 }
                 SvgPaintCommand::ApplyMask { mask, .. } => mask.fragment_count().saturating_add(3),
-                SvgPaintCommand::PushFilter { filter, .. } => {
-                    filter.effects.len().saturating_add(1)
-                }
-                SvgPaintCommand::PopFilter { effects } => effects.saturating_add(1),
+                SvgPaintCommand::PushFilter { .. } | SvgPaintCommand::PopFilter => 2,
                 _ => 1,
             };
             total.saturating_add(fragments)
@@ -1613,10 +1605,8 @@ impl SvgPaintScene {
         transform: LayoutTransform2D,
         clip: Option<SvgClipPlacement<'_>>,
     ) {
-        if let Some(filter) = &effects.filter {
-            self.commands.push(SvgPaintCommand::PopFilter {
-                effects: filter.effects.len(),
-            });
+        if effects.filter.is_some() {
+            self.commands.push(SvgPaintCommand::PopFilter);
         }
         if let Some(clip) = clip {
             self.end_clip(clip);
@@ -1757,21 +1747,18 @@ impl SvgPaintScene {
                         transform,
                     });
                     let source_region = filter_source_region(filter.region, &filter.effects);
-                    for effect in filter.effects.iter().rev() {
-                        snapshot.push_fragment(PaintFragment::PushLayer {
-                            opacity: 1.0,
-                            blend_mode: crate::PaintBlendMode::Normal,
-                            composite: crate::PaintCompositeMode::SrcOver,
-                            clip: PaintShape::rect(source_region),
-                            transform,
-                            filter: Some(effect.clone()),
-                        });
-                    }
+                    snapshot.push_fragment(PaintFragment::PushLayer {
+                        opacity: 1.0,
+                        blend_mode: crate::PaintBlendMode::Normal,
+                        composite: crate::PaintCompositeMode::SrcOver,
+                        clip: PaintShape::rect(source_region),
+                        transform,
+                        filters: Box::from(filter.effects.as_ref()),
+                    });
                 }
-                SvgPaintCommand::PopFilter { effects } => {
-                    for _ in 0..=*effects {
-                        snapshot.push_fragment(PaintFragment::PopLayer);
-                    }
+                SvgPaintCommand::PopFilter => {
+                    snapshot.push_fragment(PaintFragment::PopLayer);
+                    snapshot.push_fragment(PaintFragment::PopLayer);
                 }
                 SvgPaintCommand::PushOpacity {
                     bounds,
@@ -1784,7 +1771,7 @@ impl SvgPaintScene {
                         composite: crate::PaintCompositeMode::SrcOver,
                         clip: PaintShape::rect(*bounds),
                         transform,
-                        filter: None,
+                        filters: Box::default(),
                     });
                 }
                 SvgPaintCommand::PopOpacity => snapshot.push_fragment(PaintFragment::PopLayer),
@@ -1804,7 +1791,7 @@ impl SvgPaintScene {
                             composite: crate::PaintCompositeMode::SrcOver,
                             clip: PaintShape::rect(*ink_bounds),
                             transform,
-                            filter: None,
+                            filters: Box::default(),
                         });
                     }
                     snapshot.append_subtree_snapshot(content.as_ref().clone(), *clip, transform);
@@ -1822,7 +1809,7 @@ impl SvgPaintScene {
                         composite: crate::PaintCompositeMode::SrcOver,
                         clip: PaintShape::rect(*region),
                         transform: transform.concatenate(*local),
-                        filter: None,
+                        filters: Box::default(),
                     });
                 }
                 SvgPaintCommand::ApplyMask {
@@ -1836,7 +1823,7 @@ impl SvgPaintScene {
                         composite: crate::PaintCompositeMode::DestIn,
                         clip: PaintShape::rect(mask.region),
                         transform,
-                        filter: mask.filter(),
+                        filters: mask.filter().into_iter().collect(),
                     });
                     mask.paint(snapshot, transform);
                     snapshot.push_fragment(PaintFragment::PopLayer);
@@ -1876,7 +1863,7 @@ fn paint_text_with_brush(
         composite: crate::PaintCompositeMode::SrcOver,
         clip: PaintShape::rect(bounds),
         transform,
-        filter: None,
+        filters: Box::default(),
     });
     if let SvgBrush::Pattern(pattern) = fill {
         let rect = kurbo::Rect::new(
@@ -1911,7 +1898,7 @@ fn paint_text_with_brush(
         composite: crate::PaintCompositeMode::DestIn,
         clip: PaintShape::rect(mask_bounds),
         transform: LayoutTransform2D::IDENTITY,
-        filter: None,
+        filters: Box::default(),
     });
     // The mask glyphs supply alpha coverage for the paint server.
     run.text = None;

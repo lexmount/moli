@@ -12,6 +12,7 @@
 use crate::geometry::{finite_nonnegative, finite_or_zero};
 use anyrender::{Filter, filters::FilterEffect};
 use moli_layout::PaintFilter;
+use peniko::kurbo::Rect;
 
 fn filter_effect(filter: &PaintFilter) -> Option<FilterEffect> {
     let effect = match *filter {
@@ -35,7 +36,11 @@ fn filter_effect(filter: &PaintFilter) -> Option<FilterEffect> {
     Some(effect)
 }
 
-pub(crate) fn backdrop_filter(filters: &[PaintFilter], ancestor_layers: usize) -> Option<Filter> {
+pub(crate) fn backdrop_filter(
+    filters: &[PaintFilter],
+    ancestor_layers: usize,
+    bounds: Rect,
+) -> Option<Filter> {
     let effects = filters
         .iter()
         .map(|filter| {
@@ -46,19 +51,27 @@ pub(crate) fn backdrop_filter(filters: &[PaintFilter], ancestor_layers: usize) -
             Some(effect)
         })
         .collect::<Option<Vec<_>>>()?;
-    let mut graph = Filter::linear_list(effects.into_iter());
+    let mut graph = Filter::linear_list(effects, bounds);
     graph.backdrop_ancestors = ancestor_layers;
     anyrender_vello_cpu::supports_backdrop_filter(&graph).then_some(graph)
 }
 
-pub(crate) fn backend_filter(filter: &PaintFilter) -> Option<Filter> {
-    let effect = filter_effect(filter)?;
-    #[cfg(test)]
-    if matches!(effect, FilterEffect::ColorMatrix(_)) && FORCE_SOFTWARE.get() {
-        return None;
-    }
-    let filter = Filter::single(effect);
-    anyrender_vello_cpu::supports_filter(&filter).then_some(filter)
+pub(crate) fn backend_filter(filters: &[PaintFilter], bounds: Rect) -> Option<Filter> {
+    let graph = if let [filter] = filters {
+        let effect = filter_effect(filter)?;
+        #[cfg(test)]
+        if matches!(effect, FilterEffect::ColorMatrix(_)) && FORCE_SOFTWARE.get() {
+            return None;
+        }
+        Filter::single(effect, bounds)
+    } else {
+        let effects = filters
+            .iter()
+            .map(filter_effect)
+            .collect::<Option<Vec<_>>>()?;
+        Filter::linear_list(effects, bounds)
+    };
+    anyrender_vello_cpu::supports_filter(&graph).then_some(graph)
 }
 
 #[cfg(test)]

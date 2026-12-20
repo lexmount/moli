@@ -469,7 +469,7 @@ fn rejects_nested_filters_over_transient_surface_budget() {
             composite: PaintCompositeMode::SrcOver,
             clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 4_096.0, 4_096.0)),
             transform: PaintTransform2D::IDENTITY,
-            filter: Some(PaintFilter::Brightness(1.0)),
+            filters: Box::new([PaintFilter::Brightness(1.0)]),
         });
     }
     for _ in 0..4 {
@@ -792,12 +792,39 @@ fn svg_pattern_repeats_a_single_clipped_period_with_transparent_spacing() {
             one_image, repeat,
             "{dpr}x {x:?} {source_rect:?} {transform:?}"
         );
+        // A cached period must preserve coverage and premultiplied color exactly.
+        snapshot.canvas_color = PaintColor::TRANSPARENT;
         let mut pixels = vec![0; layout.byte_len];
         render_snapshot(&snapshot, layout, filter_depth, &mut pixels).unwrap();
-        assert!(
-            pixels == raster_with_vector_resources(&snapshot),
+        assert_eq!(
+            pixels,
+            raster_with_vector_resources(&snapshot),
             "{dpr}x {x:?} {source_rect:?} {transform:?}"
         );
+
+        // Vello rounds coverage before compositing a cached pixel and during
+        // compositing a vector edge. Only translucent edges can differ by one.
+        snapshot.canvas_color = PaintColor::WHITE;
+        let mut over_white = vec![0; layout.byte_len];
+        render_snapshot(&snapshot, layout, filter_depth, &mut over_white).unwrap();
+        let vector = raster_with_vector_resources(&snapshot);
+        for ((cached, direct), source) in over_white
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(vector.as_chunks::<4>().0)
+            .zip(pixels.as_chunks::<4>().0)
+        {
+            let tolerance = u8::from((1..255).contains(&source[3]));
+            assert_eq!(cached[3], direct[3]);
+            assert!(
+                cached[..3]
+                    .iter()
+                    .zip(&direct[..3])
+                    .all(|(a, b)| a.abs_diff(*b) <= tolerance),
+                "{dpr}x {x:?} {source_rect:?} {transform:?} {cached:?} vs {direct:?}"
+            );
+        }
     }
 }
 
@@ -1292,7 +1319,7 @@ fn color_filter_layers_apply_the_specified_matrix() {
         composite: PaintCompositeMode::SrcOver,
         clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 2.0, 2.0)),
         transform: PaintTransform2D::IDENTITY,
-        filter: Some(PaintFilter::Brightness(0.0)),
+        filters: Box::new([PaintFilter::Brightness(0.0)]),
     });
     snapshot.push_fragment(PaintFragment::solid_rect(
         PaintRect::new(0.0, 0.0, 2.0, 2.0),
@@ -1318,7 +1345,7 @@ fn transparent_raster_and_filter_readbacks_preserve_straight_alpha() {
             composite: PaintCompositeMode::SrcOver,
             clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 2.0, 2.0)),
             transform: PaintTransform2D::IDENTITY,
-            filter,
+            filters: filter.into_iter().collect(),
         });
         snapshot.push_fragment(PaintFragment::solid_rect(
             PaintRect::new(0.0, 0.0, 2.0, 2.0),
@@ -1346,7 +1373,7 @@ fn backend_filter_handles_inner_clip_layers_without_panicking() {
         composite: PaintCompositeMode::SrcOver,
         clip: PaintShape::Rect(PaintRect::new(25.0, 25.0, 50.0, 50.0)),
         transform: PaintTransform2D::IDENTITY,
-        filter: Some(PaintFilter::Blur(10.0)),
+        filters: Box::new([PaintFilter::Blur(10.0)]),
     });
     snapshot.push_fragment(PaintFragment::push_clip(PaintRect::new(
         30.0, 30.0, 40.0, 40.0,
@@ -1890,7 +1917,7 @@ fn raster_demand_tracks_device_scale_clips_and_filter_halos() {
         blend_mode: PaintBlendMode::PlusLighter,
         composite: PaintCompositeMode::SrcOver,
         clip: PaintShape::Rect(PaintRect::new(0., 0., 64., 64.)),
-        filter: None,
+        filters: Box::default(),
         transform: PaintTransform2D::IDENTITY,
     });
     frame.push_fragment(draw(8., linear));
@@ -1903,7 +1930,7 @@ fn raster_demand_tracks_device_scale_clips_and_filter_halos() {
         blend_mode: PaintBlendMode::Normal,
         composite: PaintCompositeMode::SrcOver,
         clip: PaintShape::Rect(PaintRect::new(0., 0., 64., 64.)),
-        filter: Some(PaintFilter::Blur(3.)),
+        filters: Box::new([PaintFilter::Blur(3.)]),
         transform: PaintTransform2D::IDENTITY,
     });
     frame.push_fragment(draw(33., linear)); // outside output, inside blur input
@@ -2024,6 +2051,39 @@ fn pixel_pressure_reuses_a_fitting_step_for_the_remaining_rows() {
 }
 
 #[test]
+fn chained_shadows_can_move_offscreen_source_into_the_output_clip() {
+    let mut scene = snapshot(16, 16, 1.0);
+    let shadow = |color| PaintFilter::DropShadow {
+        offset: PaintPoint::new(0., -24.),
+        blur_radius: 0.,
+        color,
+    };
+    scene.fragments = vec![
+        PaintFragment::PushLayer {
+            blend_mode: PaintBlendMode::Normal,
+            composite: PaintCompositeMode::SrcOver,
+            opacity: 1.0,
+            transform: PaintTransform2D::IDENTITY,
+            clip: PaintShape::Rect(PaintRect::new(0., 0., 16., 16.)),
+            filters: Box::new([
+                shadow(PaintColor::BLACK),
+                shadow(PaintColor::new(1., 0., 1., 1.)),
+            ]),
+        },
+        PaintFragment::Fill {
+            shape: PaintShape::Rect(PaintRect::new(4., 52., 8., 8.)),
+            brush: PaintBrush::Solid(PaintColor::BLACK),
+            fill_rule: moli_layout::PaintFillRule::NonZero,
+            transform: PaintTransform2D::IDENTITY,
+        },
+        PaintFragment::PopLayer,
+    ];
+    let image = raster_snapshot(&scene).unwrap();
+    let offset = (8 * 16 + 8) * 4;
+    assert_eq!(image.rgba[offset..offset + 4], [255, 0, 255, 255]);
+}
+
+#[test]
 fn opaque_neutral_layer_isolates_blending_and_destination_masks() {
     let area = PaintShape::Rect(PaintRect::new(0.0, 0.0, 16.0, 8.0));
     let layer = |blend_mode, composite| PaintFragment::PushLayer {
@@ -2032,7 +2092,7 @@ fn opaque_neutral_layer_isolates_blending_and_destination_masks() {
         opacity: 1.0,
         transform: PaintTransform2D::IDENTITY,
         clip: area.clone(),
-        filter: None,
+        filters: Box::default(),
     };
     let fill = |width, color| PaintFragment::Fill {
         shape: PaintShape::Rect(PaintRect::new(0.0, 0.0, width, 8.0)),
@@ -2081,7 +2141,7 @@ fn clipping_preserves_the_parent_backdrop_and_still_clips_later_siblings() {
             opacity: 1.0,
             transform: PaintTransform2D::IDENTITY,
             clip: area(0.0, 24.0),
-            filter: None,
+            filters: Box::default(),
         },
         fill(0.0, PaintColor::new(0.0, 1.0, 0.0, 1.0)),
         PaintFragment::PopLayer,
@@ -2121,7 +2181,13 @@ fn native_color_filters_match_the_straight_rgba_reference() {
         PaintFilter::Grayscale(0.4),
         PaintFilter::Opacity(0.4),
     ] {
-        assert!(crate::scene::backend_filter(&filter).is_some());
+        assert!(
+            crate::scene::backend_filter(
+                std::slice::from_ref(&filter),
+                peniko::kurbo::Rect::new(0., 0., 16., 16.)
+            )
+            .is_some()
+        );
         for canvas in [
             PaintColor::WHITE,
             PaintColor::BLACK,
@@ -2136,7 +2202,7 @@ fn native_color_filters_match_the_straight_rgba_reference() {
                     composite: PaintCompositeMode::SrcOver,
                     clip: PaintShape::Rect(PaintRect::new(-1.0, 0.0, 11.5, 5.5)),
                     transform: PaintTransform2D::IDENTITY,
-                    filter: Some(filter.clone()),
+                    filters: Box::new([filter.clone()]),
                 });
                 for (i, alpha) in [0., 1. / 255., 0.5, 1.].into_iter().enumerate() {
                     frame.push_fragment(PaintFragment::solid_rect(

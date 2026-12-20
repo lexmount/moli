@@ -44,11 +44,12 @@ pub(super) fn paint_text_shadow(
     let blur = finite_nonnegative(shadow.blur_radius) * 0.5;
     if blur > 0.0 {
         scene.push_layer(
+            peniko::Fill::NonZero,
             Mix::Normal,
             1.0,
             Affine::scale(scale),
             &clip,
-            Some(Arc::new(Filter::single(FilterEffect::blur(blur)))),
+            Some(Arc::new(Filter::single(FilterEffect::blur(blur), clip))),
             None,
         );
     }
@@ -64,7 +65,14 @@ pub(super) fn paint_text_shadow(
         glyph_transform,
         glyph_embolden,
     ) {
-        scene.fill(Fill::NonZero, transform, color, None, &path);
+        scene.fill(
+            Fill::NonZero,
+            transform,
+            color,
+            None,
+            &path,
+            anyrender::AntiAliasing::Enabled,
+        );
         if blur > 0.0 {
             scene.pop_layer();
         }
@@ -73,7 +81,11 @@ pub(super) fn paint_text_shadow(
     scene.draw_glyphs(
         &font.font,
         shadow.run.font_size,
-        glyph_embolden == Vec2::ZERO,
+        if glyph_embolden == Vec2::ZERO {
+            anyrender::GlyphPixelSnap::Hinted
+        } else {
+            anyrender::GlyphPixelSnap::None
+        },
         &shadow.run.normalized_coords,
         glyph_embolden,
         Fill::NonZero,
@@ -86,6 +98,7 @@ pub(super) fn paint_text_shadow(
             x: glyph.x + finite_or_zero(shadow.offset.x),
             y: glyph.y + finite_or_zero(shadow.offset.y),
         }),
+        anyrender::AntiAliasing::Enabled,
     );
     if blur > 0.0 {
         scene.pop_layer();
@@ -162,7 +175,7 @@ pub(super) fn paint_glyph_run(
                 scene,
                 &font.font,
                 run.font_size,
-                false,
+                anyrender::GlyphPixelSnap::None,
                 &run.normalized_coords,
                 glyph_embolden,
                 outline.as_ref(),
@@ -171,6 +184,7 @@ pub(super) fn paint_glyph_run(
                 transform,
                 glyph_transform,
                 glyphs(),
+                anyrender::AntiAliasing::Enabled,
             );
         }
     };
@@ -180,7 +194,11 @@ pub(super) fn paint_glyph_run(
     scene.draw_glyphs(
         &font.font,
         run.font_size,
-        glyph_embolden == Vec2::ZERO,
+        if glyph_embolden == Vec2::ZERO {
+            anyrender::GlyphPixelSnap::Hinted
+        } else {
+            anyrender::GlyphPixelSnap::None
+        },
         &run.normalized_coords,
         glyph_embolden,
         Fill::NonZero,
@@ -189,6 +207,7 @@ pub(super) fn paint_glyph_run(
         transform,
         glyph_transform,
         glyphs(),
+        anyrender::AntiAliasing::Enabled,
     );
     if !stroke_first {
         paint_stroke(scene);
@@ -212,7 +231,14 @@ pub(super) fn paint_text_decoration(
     match decoration.style {
         PaintTextDecorationStyle::Solid => {
             let rect = Rect::new(x, y - thickness * 0.5, x + width, y + thickness * 0.5);
-            scene.fill(Fill::NonZero, transform, color, None, &rect);
+            scene.fill(
+                Fill::NonZero,
+                transform,
+                color,
+                None,
+                &rect,
+                anyrender::AntiAliasing::Enabled,
+            );
         }
         PaintTextDecorationStyle::Double => {
             for center in [y - thickness, y + thickness] {
@@ -222,7 +248,14 @@ pub(super) fn paint_text_decoration(
                     x + width,
                     center + thickness * 0.5,
                 );
-                scene.fill(Fill::NonZero, transform, color, None, &rect);
+                scene.fill(
+                    Fill::NonZero,
+                    transform,
+                    color,
+                    None,
+                    &rect,
+                    anyrender::AntiAliasing::Enabled,
+                );
             }
         }
         PaintTextDecorationStyle::Dotted | PaintTextDecorationStyle::Dashed => {
@@ -242,6 +275,7 @@ pub(super) fn paint_text_decoration(
                 color,
                 None,
                 &peniko::kurbo::Line::new((x, y), (x + width, y)),
+                anyrender::AntiAliasing::Enabled,
             );
         }
         PaintTextDecorationStyle::Wavy => {
@@ -262,6 +296,7 @@ pub(super) fn paint_text_decoration(
                 color,
                 None,
                 &path,
+                anyrender::AntiAliasing::Enabled,
             );
         }
     }

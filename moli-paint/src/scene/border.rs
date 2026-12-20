@@ -217,7 +217,7 @@ fn paint_border_edge(
             1.0,
             transform,
             |scene, ring| {
-                scene.push_clip_layer(transform, ring);
+                scene.push_clip_layer(peniko::Fill::NonZero, transform, ring);
                 paint_edge(scene);
                 scene.pop_layer();
             },
@@ -283,6 +283,7 @@ fn paint_uniform_solid_border(
             to_backend_color(colors.top),
             None,
             &outline,
+            anyrender::AntiAliasing::Enabled,
         );
         return true;
     }
@@ -312,6 +313,7 @@ fn paint_uniform_solid_border(
             to_backend_color(colors.top),
             None,
             &RoundedRect::from_rect(centerline, radii),
+            anyrender::AntiAliasing::Enabled,
         );
         return true;
     }
@@ -330,6 +332,7 @@ fn paint_uniform_solid_border(
             to_backend_color(colors.top),
             None,
             &Ellipse::new(rect.center(), (radius_x, radius_y), 0.0),
+            anyrender::AntiAliasing::Enabled,
         );
         return true;
     }
@@ -416,13 +419,14 @@ fn paint_dashed_border_edge(
     let stroke = Stroke::new(thickness)
         .with_caps(Cap::Butt)
         .with_dashes(0.0, [dash, gap]);
-    scene.push_clip_layer(transform, clip);
+    scene.push_clip_layer(peniko::Fill::NonZero, transform, clip);
     scene.stroke(
         &stroke,
         transform,
         to_backend_color(color),
         None,
         &centerline,
+        anyrender::AntiAliasing::Enabled,
     );
     scene.pop_layer();
 }
@@ -486,13 +490,14 @@ fn paint_dotted_border_edge(
         }
     }
 
-    scene.push_clip_layer(transform, clip);
+    scene.push_clip_layer(peniko::Fill::NonZero, transform, clip);
     scene.fill(
         Fill::NonZero,
         transform,
         to_backend_color(color),
         None,
         &path,
+        anyrender::AntiAliasing::Enabled,
     );
     scene.pop_layer();
 }
@@ -509,7 +514,7 @@ fn paint_border_ring_slice(
     color: PaintColor,
     transform: Affine,
 ) {
-    scene.push_clip_layer(transform, clip);
+    scene.push_clip_layer(peniko::Fill::NonZero, transform, clip);
     with_border_ring(
         scene,
         rect,
@@ -525,6 +530,7 @@ fn paint_border_ring_slice(
                 to_backend_color(color),
                 None,
                 ring,
+                anyrender::AntiAliasing::Enabled,
             )
         },
     );
@@ -554,7 +560,7 @@ fn with_border_ring<S: PaintScene>(
         let bounds = transform.transform_rect_bbox(outer.rect).inflate(1.0, 1.0);
         let mut cutout = rect_path(bounds, transform.determinant() >= 0.0);
         cutout.extend(transform * inner_outline);
-        scene.push_clip_layer(Affine::IDENTITY, &cutout);
+        scene.push_clip_layer(peniko::Fill::NonZero, Affine::IDENTITY, &cutout);
         paint(scene, &outline);
         scene.pop_layer();
     } else {

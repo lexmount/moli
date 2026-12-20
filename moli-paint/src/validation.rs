@@ -27,13 +27,13 @@ fn validate_snapshot(
     let mut max_filter_depth = 0;
     for (fragment_index, fragment) in snapshot.fragments.iter().enumerate() {
         match fragment {
-            PaintFragment::PushLayer { filter, .. } => {
-                let surfaces = match filter {
-                    Some(moli_layout::PaintFilter::SvgGraph(graph)) => {
+            PaintFragment::PushLayer { filters, .. } => {
+                let surfaces = match filters.as_ref() {
+                    [moli_layout::PaintFilter::SvgGraph(graph)] => {
                         graph.raster_temporary_surfaces()
                     }
-                    Some(_) => 1,
-                    None => 0,
+                    [] => 0,
+                    _ => 1,
                 };
                 layers.push(surfaces);
                 filter_depth += surfaces;

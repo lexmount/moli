@@ -331,7 +331,7 @@ fn invisible_and_fully_clipped_links_are_absent_and_invalid_metadata_fails() {
         opacity: 0.0,
         blend_mode: Default::default(),
         composite: Default::default(),
-        filter: None,
+        filters: Box::default(),
         clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 300.0, 300.0)),
         transform: PaintTransform2D::IDENTITY,
     });

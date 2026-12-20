@@ -534,9 +534,6 @@ pub enum PaintCompositeMode {
 }
 
 /// One resolved CSS filter function or an SVG filter's named operations.
-///
-/// A CSS filter list is serialized as nested single-filter layers so the CPU
-/// backend never silently truncates AnyRender's filter graph to its first node.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaintFilter {
     Blur(f32),
@@ -995,7 +992,8 @@ pub enum PaintFragment {
         composite: PaintCompositeMode,
         clip: PaintShape,
         transform: PaintTransform2D,
-        filter: Option<PaintFilter>,
+        /// Foreground functions in CSS order, or one standalone SVG operation.
+        filters: Box<[PaintFilter]>,
     },
     /// Sample the unfinished sources through the nearest backdrop root.
     /// The border clip applies only to the filtered pixels, before foreground paint.
@@ -1448,14 +1446,14 @@ fn rebase_embedded_fragment(
             composite,
             clip,
             transform,
-            filter,
+            filters,
         } => PaintFragment::PushLayer {
             opacity,
             blend_mode,
             composite,
             clip,
             transform: parent.concatenate(transform),
-            filter,
+            filters,
         },
         PaintFragment::Backdrop {
             filters,

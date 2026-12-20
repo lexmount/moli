@@ -1,7 +1,7 @@
 //! Computed CSS filter projection.
 //!
 //! Conversion follows `blitz-paint/src/filters.rs` at Blitz d788124a.
-//! Preserve CSS order for both nested foreground layers and backdrop chains.
+//! Preserve CSS order for both foreground and backdrop chains.
 
 use style::computed_values::filter::single_value::T as StyloFilter;
 
@@ -150,10 +150,12 @@ pub(super) fn expanded_filter_clip(rect: LayoutRect, effects: &[PaintFilter]) ->
             | PaintFilter::Sepia(_)
             | PaintFilter::LuminanceToAlpha { .. } => (0.0, 0.0, 0.0, 0.0),
         };
-        left = left.min(effect_left);
-        top = top.min(effect_top);
-        right = right.max(effect_right);
-        bottom = bottom.max(effect_bottom);
+        // Each stage sees the preceding stage's entire output, including
+        // shadows that were outside the original ink bounds.
+        left += effect_left;
+        top += effect_top;
+        right += effect_right;
+        bottom += effect_bottom;
     }
     LayoutRect::new(
         rect.x + left,

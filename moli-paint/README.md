@@ -29,25 +29,29 @@ The dependency uses a fixed Git revision with only `raster-images` enabled;
 `simple-text` remains disabled because Parley already performs shaping. Krilla's
 own `pdf-writer` Git pin (`fdf0901`) is recorded in `Cargo.lock`. This revision
 requires Rust 1.92; the repository toolchain is 1.100.0. Krilla and the adapter now
-share `skrifa` 0.44 with Parley and Vello. The adapter uses `skrifa::raw`
+share `skrifa` 0.44 with Parley. Glifo 0.6 uses `skrifa` 0.50 and
+`read-fonts` 0.47. The adapter uses `skrifa::raw`
 instead of declaring a separate `read-fonts` dependency. Moli's root
 `[patch.crates-io]` also aligns `subsetter` with `skrifa` 0.44 and `write-fonts`
 0.50, so subsetting shares `read-fonts` 0.41 and `font-types` 0.12 with the
-rendering stack. The patch pins our [subsetter dependency update](https://github.com/lexmount/subsetter/commit/8d3815245835af309559c3b4a872d6a0a54913a9)
+PDF stack. The patch pins our [subsetter dependency update](https://github.com/lexmount/subsetter/commit/8d3815245835af309559c3b4a872d6a0a54913a9)
 and can be removed when upstream publishes compatible fontations dependencies.
 The dependency update preserves the subsetting algorithm, variable fonts and
 CFF2 support.
 
 Synthetic weight is expressed in local CSS pixels. The pinned AnyRender CPU
 adapter passes it to both fill and stroke. The Glifo patch converts it when
-absorbing transforms and preparing cached outlines. The workspace pins Glifo,
-`vello_common` and `vello_cpu` together so the CPU renderer and AnyRender share
-the same types and filter capabilities.
+absorbing transforms and preparing cached outlines. AnyRender pins Glifo,
+`vello_common` and `vello_cpu` to a single Vello revision. Keep the workspace's
+direct Glifo dependency for tests and iOS on that revision.
 
-The CPU adapter checks the whole filter operation before recording it. CSS
-color matrices that preserve transparent black run on the filter surface.
-Each step unpremultiplies, computes in straight RGBA and writes premultiplied
-pixels. Unsupported foreground operations keep their bounded software path.
+The CPU adapter checks the whole filter operation before recording it. One
+CSS filter list occupies one layer. The layout pass accumulates the output
+extent of each stage. The rasterizer works back from the output clip to retain
+offscreen sources, including shadows of shadows. Color matrices that preserve
+transparent black run in sequence on the same surface. Each step unpremultiplies,
+computes in straight RGBA and writes premultiplied pixels. SVG graphs and
+luminance masks keep their bounded software paths.
 Rectangular clips can constrain a blend group's output directly when the
 intersection preserves edge coverage. Other clips retain their replay order.
 
