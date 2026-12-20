@@ -986,7 +986,6 @@ pub(crate) fn activate_handle_via_click_with_detail_and_modifiers(
     )
 }
 
-#[cfg(feature = "devtools")]
 pub(crate) fn activate_handle_via_keyboard(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,

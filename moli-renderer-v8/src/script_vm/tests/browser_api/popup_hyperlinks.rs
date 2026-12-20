@@ -49,6 +49,63 @@ fn popup_and_windowless_hyperlink_clicks_do_not_rewrite_reflected_attributes() {
     assert!(vm.take_pending_download_activations().is_empty());
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn accesskey_focus_precedes_activation_and_respects_canceled_keydown() {
+    let mut vm = new_rendered_test_vm(
+        "https://accesskey-focus.test/",
+        r#"<!doctype html>
+        <style>body { margin: 0 } #start { width: 120px; height: 40px }</style>
+        <div id="start" tabindex="0" accesskey="s">Start</div>
+        <button id="go" accesskey="g">Go</button>
+        <label for="box" accesskey="l">Check</label><input id="box" type="checkbox">
+        <input id="editor" accesskey="e">
+        <button disabled accesskey="d">Disabled</button>"#,
+    );
+    vm.publish_layout_for_test().unwrap();
+    for event in ["mousedown", "mouseup"] {
+        vm.dispatch_mouse_event_at_point(12., 12., event, 0, None, 0., 0.)
+            .unwrap();
+    }
+    vm.eval(
+        r#"
+        const box = document.getElementById('box');
+        const log = [];
+        const read = () => {
+          const el = document.activeElement;
+          return [el.id, log.splice(0).join(',')].join('|');
+        };
+        for (const type of ['focus', 'click', 'input', 'change']) {
+          document.addEventListener(type, e => log.push(type + ':' + e.target.id), true);
+        }
+        document.addEventListener('keydown', e => e.preventDefault(), { once: true });
+    "#,
+    )
+    .unwrap();
+    let press = |vm: &mut ScriptVm, key: &str| {
+        let modifiers = if cfg!(target_os = "macos") { 3 } else { 9 };
+        let code = format!("Key{}", key.to_ascii_uppercase());
+        for event in ["keydown", "keyup"] {
+            vm.dispatch_key_event(event, key, &code, "", modifiers, false, false)
+                .unwrap();
+        }
+        vm.eval("read()").unwrap()
+    };
+    assert_eq!(press(&mut vm, "g"), "start|");
+    assert_eq!(press(&mut vm, "x"), "start|");
+    assert_eq!(press(&mut vm, "s"), "start|click:start");
+    assert_eq!(press(&mut vm, "g"), "go|focus:go,click:go");
+    assert_eq!(press(&mut vm, "d"), "go|");
+    assert_eq!(
+        press(&mut vm, "l"),
+        "box|focus:box,click:box,input:box,change:box"
+    );
+    vm.eval("box.onclick = e => e.preventDefault()").unwrap();
+    assert_eq!(press(&mut vm, "l"), "box|click:box");
+    assert_eq!(vm.eval("box.checked").unwrap(), "true");
+    assert_eq!(press(&mut vm, "e"), "editor|focus:editor");
+}
+
 #[test]
 fn popup_hyperlink_activation_ignores_author_getters_and_uses_listener_updated_attributes() {
     let mut vm = new_storage_test_vm("https://popup-hyperlink-download.test/path/index.html");

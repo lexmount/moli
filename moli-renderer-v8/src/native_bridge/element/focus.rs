@@ -1,3 +1,4 @@
+use crate::dom::forms::InputType;
 use crate::dom::native::{ContentEditableState, Element, FocusSupport, Node};
 
 use super::super::{
@@ -10,9 +11,8 @@ use super::geometry::{read_element_metrics, scroll_node_into_view_if_needed};
 use super::rendered_state::{ElementBoxState, ElementRenderedState, ElementRenderedStyle};
 use super::styles::{StyleMode, StyleObservation, style_property_value};
 use super::{
-    ClickEventSource, InputEventCoordinates, construct_element_focus_event,
-    construct_interest_event, dispatch_popover_show_events, dispatch_public_event,
-    resolved_reflected_element_attribute_handle,
+    construct_element_focus_event, construct_interest_event, dispatch_popover_show_events,
+    dispatch_public_event, resolved_reflected_element_attribute_handle,
 };
 use super::{label_control_handle, label_receives_programmatic_focus};
 use crate::document_runtime::DomHandle;
@@ -844,18 +844,25 @@ pub(crate) fn perform_access_key_default_action_for_dispatched_event(
     let Some(target) = access_key_target(runtime, document, &key) else {
         return;
     };
-    let _ = super::activation::dispatch_click_event(
-        scope,
-        runtime_ptr,
-        target,
-        "click",
-        InputEventCoordinates::default(),
-        0,
-        0,
-        0,
-        0,
-        ClickEventSource::UserAgent,
-    );
+    // A label's shortcut activates its control. A label without a control
+    // still receives its own non-pointer click.
+    let target = label_control_handle(runtime, target).unwrap_or(target);
+    let Some(element) = runtime.dom_host().node(target).and_then(Node::as_element) else {
+        return;
+    };
+    if is_disabled_form_control(runtime, target)
+        || runtime.dom_host().is_inert_in_document(target)
+        || (element.is_html_input() && element.input_type() == InputType::Hidden)
+    {
+        return;
+    }
+    let focus_only = element.is_html_textarea()
+        || (element.is_html_input() && element.input_type().supports_readonly());
+
+    focus_element(scope, runtime_ptr, target);
+    if !focus_only {
+        let _ = super::activation::activate_handle_via_keyboard(scope, runtime_ptr, target, 0);
+    }
 }
 
 pub(crate) fn perform_tab_focus_default_action_for_dispatched_event(
