@@ -38,6 +38,9 @@ pub(super) enum Preparation {
     // Insertion and deletion rebalance only the affected text after the
     // edit. Beforehand, remove just the spaces that already collapse.
     Trim,
+    // At a visible BR the preceding word separator can stay on the
+    // joined line. The leading indentation on the next line still collapses.
+    JoinAtBreak,
     Normalize,
 }
 
@@ -51,9 +54,16 @@ pub(super) fn range_including_trimmed_spaces(
     is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
 ) -> [Boundary; 2] {
     let dom = runtime.dom_host();
-    if from_caret {
-        // A single break has its own element boundaries. Across paragraphs
-        // a padding break can instead face text that loses invisible spaces.
+    let preparation = if from_caret
+        && super::deletion::joins_at_inline_break(runtime, [start, end], is_editable)
+    {
+        Preparation::JoinAtBreak
+    } else {
+        Preparation::Trim
+    };
+    if from_caret && preparation == Preparation::Trim {
+        // Across paragraphs a padding break can face text that loses
+        // invisible spaces. Keep other object boundaries unchanged.
         let text_or_padding = |node| {
             is_text(runtime, node)
                 || (start.container != end.container
@@ -74,7 +84,7 @@ pub(super) fn range_including_trimmed_spaces(
         }
     }
     for point in [start, end] {
-        for edit in edits_at(runtime, host, point, Preparation::Trim, is_editable) {
+        for edit in edits_at(runtime, host, point, preparation, is_editable) {
             let removed = |offset: usize| Boundary {
                 container: edit.original.node,
                 offset: (edit.original.start + offset) as u32,
@@ -599,7 +609,11 @@ fn edits_at(
     else {
         return Vec::new();
     };
-    let mut units = visible_spaces(&spans, at_start, at_end);
+    let mut units = visible_spaces(
+        &spans,
+        at_start,
+        at_end && preparation != Preparation::JoinAtBreak,
+    );
     if preparation == Preparation::Normalize {
         let spaces = canonical_spaces(units.iter().flatten().count(), at_start, at_end);
         let crosses_nodes = spans
