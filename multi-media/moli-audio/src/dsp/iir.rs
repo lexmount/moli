@@ -40,6 +40,18 @@ impl IirFilter {
     pub(super) fn render(&mut self, frames: usize, output: &mut [Block]) {
         self.histories.resize(output.len(), History::default());
         for (history, channel) in self.histories.iter_mut().zip(output) {
+            // Input silence alone is insufficient. A delayed tap may still
+            // produce output, and a feedback path can ring for many blocks.
+            if history.input[..self.input_history]
+                .iter()
+                .all(|&x| x == 0.0)
+                && history.output[..self.output_history]
+                    .iter()
+                    .all(|&y| y == 0.0)
+                && channel[..frames].iter().all(|&x| x == 0.0)
+            {
+                continue;
+            }
             for sample in &mut channel[..frames] {
                 let input = f64::from(*sample);
                 let forward: f64 = self
@@ -188,5 +200,32 @@ mod history_tests {
         filter.render(3, &mut data);
         assert_eq!(&data[0][..3], &[0.5, 0.5, 0.25]);
         assert_eq!(&data[1][..3], &[-1.0, -0.5, -0.5]);
+    }
+}
+
+#[cfg(test)]
+mod silence_tests {
+    use super::*;
+    #[test]
+    fn silent_iir_blocks_preserve_pending_taps_and_feedback() {
+        let mut filter = IirFilter::new(&[0.0, 0.0, 1.0], &[1.0, -0.5]);
+        let mut data = [[0.0; 128]; 2];
+        data[0][0] = 1.0;
+        data[1][3] = 7.0;
+        for expected in [0.0, 0.0, 1.0, 0.5, 0.25] {
+            filter.render(1, &mut data);
+            assert_eq!(data[0][0], expected);
+            assert_eq!(data[1][0], 0.0);
+            assert_eq!(data[1][3], 7.0);
+            data[0][0] = 0.0;
+        }
+        let mut fir = IirFilter::new(&[1.0, -1.0], &[1.0]);
+        data[0][0] = 1.0;
+        fir.render(3, &mut data);
+        assert_eq!(&data[0][..3], &[1.0, -1.0, 0.0]);
+        data[0].fill(0.0);
+        fir.render(3, &mut data);
+        assert_eq!(&data[0][..3], &[0.0; 3]);
+        assert_eq!(data[1][3], 7.0);
     }
 }
