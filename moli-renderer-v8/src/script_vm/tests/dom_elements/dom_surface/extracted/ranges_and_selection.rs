@@ -3864,6 +3864,80 @@ fn beforeinput_ranges_include_trimmed_spaces_at_edit_boundaries() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletes_the_padding_break_and_horizontal_rule_together() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-horizontal-rule.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(r#"
+        const editor = document.querySelector("div");
+        editor.focus();
+        const sel = getSelection();
+        let line, cancel, events, anchor, offset;
+        editor.onbeforeinput = event => {
+          const [r] = event.getTargetRanges();
+          if (r.startContainer !== line || r.endContainer !== line)
+            throw Error("expected boundaries in the parent");
+          events.push(r.startOffset + "-" + r.endOffset);
+          if (cancel) event.preventDefault();
+        };
+        editor.oninput = () => events.push("input");
+        function prepare(content, forward) {
+          editor.innerHTML = "<div>" + content + "</div>";
+          line = editor.firstChild;
+          if (!forward) sel.collapse(line.lastChild, 0);
+          else if (line.firstChild.nodeType === 3) sel.collapse(line.firstChild, line.firstChild.length);
+          else sel.collapse(line, 1);
+          anchor = sel.anchorNode;
+          offset = sel.anchorOffset;
+          events = [];
+          cancel = true;
+        }
+    "#).unwrap();
+    for (key, initial, bounds, expected) in [
+        ("Delete", "abc<br><hr>def", "1-3", "abcdef"),
+        ("Backspace", "abc<br><hr>def", "1-3", "abcdef"),
+        ("Delete", "<img><br><hr>def", "1-3", "<img>def"),
+        ("Backspace", "abc<br><br><hr>def", "3-4", "abc<br><br>def"),
+        (
+            "Delete",
+            "abc<br><hr style='display:inline'>def",
+            "1-2",
+            r#"abc<hr style="display:inline">def"#,
+        ),
+    ] {
+        vm.eval(&format!(r#"prepare("{initial}", {})"#, key == "Delete"))
+            .unwrap();
+        let before = vm.eval("line.innerHTML").unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("events.join()").unwrap(), bounds, "{key} {initial}");
+        assert_eq!(vm.eval("line.innerHTML").unwrap(), before);
+        assert_eq!(
+            vm.eval("sel.isCollapsed && sel.anchorNode === anchor && sel.anchorOffset === offset")
+                .unwrap(),
+            "true"
+        );
+        vm.eval("cancel = false; events.length = 0").unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("events.join()").unwrap(), format!("{bounds},input"));
+        assert_eq!(
+            vm.eval("line.innerHTML").unwrap(),
+            expected,
+            "{key} {initial}"
+        );
+    }
+    vm.eval(r#"prepare("abc<br><hr>def", false); document.execCommand("delete")"#)
+        .unwrap();
+    assert_eq!(vm.eval("line.innerHTML").unwrap(), "abc<br>def");
+    vm.eval(r#"prepare("abc<br><hr>def", true); document.execCommand("forwardDelete")"#)
+        .unwrap();
+    assert_eq!(vm.eval("line.innerHTML").unwrap(), "abcdef");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn beforeinput_includes_the_trailing_break_removed_between_paragraphs() {
     let mut vm = new_parsed_test_vm(
         "https://join-trailing-break.test/",
