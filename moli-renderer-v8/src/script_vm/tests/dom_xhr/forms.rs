@@ -1804,6 +1804,72 @@ fn option_click_ignores_foreign_multiple_when_deciding_to_toggle() {
 }
 
 #[test]
+fn option_click_updates_selectedcontent_and_runs_clone_reactions_before_input() {
+    let mut vm = new_parsed_test_vm("https://option-click.test/", "<!doctype html><body>");
+    let trace = vm
+        .eval(
+            r#"
+(() => {
+  const events = [];
+  customElements.define('x-label', class extends HTMLElement {
+    connectedCallback() {
+      if (this.parentElement.localName === 'selectedcontent') events.push('connected');
+    }
+  });
+  const select = document.createElement('select');
+  select.size = 4;
+  select.innerHTML = `<optgroup><legend><selectedcontent></selectedcontent></legend></optgroup>
+    <option selected><x-label>one</x-label></option><option>two</option>`;
+  document.body.append(select);
+  const content = select.querySelector('selectedcontent');
+  const first = select.options[0];
+  first.selected = false;
+  events.length = 0;
+  for (const type of ['input', 'change']) {
+    select.addEventListener(type, () => events.push(type + ':' + content.textContent));
+  }
+  first.click();
+  const clone = content.firstChild;
+  first.click();
+  return JSON.stringify([events, clone !== first.firstChild, clone === content.firstChild]);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        trace,
+        r#"[["connected","input:one","change:one"],true,true]"#
+    );
+}
+
+#[test]
+fn select_arrow_keys_update_selectedcontent_before_events() {
+    let mut vm = new_parsed_test_vm(
+        "https://select.test/",
+        "<!doctype html><select id=s><button><selectedcontent></selectedcontent></button>
+         <option value=a selected>one</option><option value=b><b>two</b></option></select>",
+    );
+    vm.eval(
+        r#"
+        const select = document.getElementById('s');
+        const content = select.querySelector('selectedcontent');
+        const events = [];
+        for (const type of ['input', 'change']) {
+          select.addEventListener(type, () => events.push([type, select.value, content.innerHTML]));
+        }
+        select.focus();
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "ArrowDown", "ArrowDown", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["input","b","<b>two</b>"],["change","b","<b>two</b>"]]"#
+    );
+}
+
+#[test]
 fn option_click_default_action_updates_select_selectedness_and_events() {
     let mut vm = new_storage_test_vm("https://option-click-default-action.test/");
 

@@ -103,6 +103,46 @@ fn select_emits_events_only_for_changes_to_the_actual_selected_options() {
 }
 
 #[test]
+fn select_value_actions_update_selectedcontent_before_events() {
+    let mut vm = new_parsed_test_vm(
+        "https://select.test/",
+        "<!doctype html><select id=s><button><selectedcontent></selectedcontent></button>
+         <option value=a selected>one</option><option value=b><b>two</b></option></select>",
+    );
+    let select = handle(&vm, "s");
+    vm.eval(
+        r#"
+        const select = document.getElementById('s');
+        const content = select.querySelector('selectedcontent');
+        const events = [];
+        for (const type of ['input', 'change']) {
+          select.addEventListener(type, () => events.push([type, select.value, content.innerHTML]));
+        }
+        "#,
+    )
+    .unwrap();
+    vm.select_control_values(select, &["b".into()]).unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["input","b","<b>two</b>"],["change","b","<b>two</b>"]]"#
+    );
+    vm.eval("events.length = 0; const clone = content.firstChild")
+        .unwrap();
+    vm.select_control_values(select, &["b".into()]).unwrap();
+    assert_eq!(
+        vm.eval("content.firstChild === clone && !events.length")
+            .unwrap(),
+        "true"
+    );
+    vm.select_control_values(select, &["a".into()]).unwrap();
+    vm.select_control_values(select, &[]).unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["input","a","one"],["change","a","one"],["input","",""],["change","",""]]"#
+    );
+}
+
+#[test]
 fn select_uses_the_live_multiple_attribute_and_option_identities() {
     let mut vm = new_parsed_test_vm(
         "https://select.test/",
