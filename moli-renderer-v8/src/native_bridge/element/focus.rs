@@ -374,22 +374,31 @@ pub(crate) fn reset_document_navigation_focus(
     if let Some(target) = target {
         update_focus(scope, runtime_ptr, Some(target));
     } else {
-        let runtime = unsafe { &mut *runtime_ptr };
-        let previous = runtime.active_element_handle();
-        runtime.note_document_focused_area(document, None);
-        transition_focus(
-            scope,
-            runtime_ptr,
-            previous,
-            FocusDestination::viewport(endpoint),
-            SelectionBehaviorOnFocus::Preserve,
-        );
-        let runtime = unsafe { &mut *runtime_ptr };
-        if runtime.is_focused_window(endpoint) && runtime.active_element_handle().is_none() {
-            runtime.select_focused_document_viewport(document);
-        }
+        focus_document_viewport(scope, runtime_ptr, document, endpoint);
     }
     unsafe { &mut *runtime_ptr }.set_sequential_focus_starting_point(document, focus_target);
+}
+
+fn focus_document_viewport(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    endpoint: PendingWindowMessageEndpoint,
+) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    let previous = runtime.active_element_handle();
+    runtime.note_document_focused_area(document, None);
+    transition_focus(
+        scope,
+        runtime_ptr,
+        previous,
+        FocusDestination::viewport(endpoint),
+        SelectionBehaviorOnFocus::Preserve,
+    );
+    let runtime = unsafe { &mut *runtime_ptr };
+    if runtime.is_focused_window(endpoint) && runtime.active_element_handle().is_none() {
+        runtime.select_focused_document_viewport(document);
+    }
 }
 
 pub(super) fn run_dialog_focusing_steps(
@@ -1790,6 +1799,32 @@ fn focus_element_with_options(
         scroll_node_into_view_if_needed(scope, runtime_ptr, target, None)?;
     }
     Ok(())
+}
+
+#[cfg(feature = "devtools")]
+pub(crate) fn focus_viewport_for_inspector(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+) -> RendererDomFocusOutcome {
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    let Some(document) = dom.owner_document_handle(handle) else {
+        return RendererDomFocusOutcome::NodeNotFound;
+    };
+    if dom.document_body_handle_for_document(document) != Some(handle)
+        && dom.document_element_handle_for_document(document) != Some(handle)
+    {
+        return RendererDomFocusOutcome::NodeNotFound;
+    }
+    let Some(endpoint) = runtime.window_endpoint_for_document(document) else {
+        return RendererDomFocusOutcome::NodeNotFound;
+    };
+    if dom.is_inert_in_document(handle) {
+        return RendererDomFocusOutcome::ElementNotFocusable;
+    }
+    focus_document_viewport(scope, runtime_ptr, document, endpoint);
+    RendererDomFocusOutcome::Focused
 }
 
 #[cfg(feature = "devtools")]

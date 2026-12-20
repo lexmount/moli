@@ -201,6 +201,27 @@ pub(crate) fn complete_pending_dom_command_result(
             complete_query_selector_set_child_nodes_live_result(page, completion, multiple)
                 .map(AutomationResult::QuerySelector)
         }
+        PendingDomCommandKind::Focus { .. } => {
+            let Some(page) = loaded_page_mut_for_owner(conn, &owner_scope) else {
+                return devtools_dom_command_task_complete(Err(DevToolsError::new(
+                    DevToolsErrorKind::Internal,
+                    "NoDocumentLoaded",
+                )));
+            };
+            match page.finish_focus_document_node_id(completion) {
+                // Inert document targets leave the current key target in place.
+                Ok(
+                    RendererDomFocusOutcome::Focused | RendererDomFocusOutcome::ElementNotFocusable,
+                ) => Ok(AutomationResult::Empty),
+                Ok(
+                    RendererDomFocusOutcome::NodeNotFound | RendererDomFocusOutcome::NodeNotElement,
+                ) => Err(devtools_dom_node_not_found_error()),
+                Err(error) => Err(DevToolsError::new(
+                    DevToolsErrorKind::Internal,
+                    format!("Could not focus viewport: {error}"),
+                )),
+            }
+        }
         PendingDomCommandKind::RemoveNode => {
             let Some(page) = loaded_page_mut_for_owner(conn, &owner_scope) else {
                 return devtools_dom_command_task_complete(Err(DevToolsError::new(
@@ -1712,6 +1733,7 @@ pub(super) fn dom_geometry_operation_for_object_reference(
             Ok(DevToolsDomGeometryOperation::GetContentQuads)
         }
         PendingDomObjectReferenceOperation::RequestNode
+        | PendingDomObjectReferenceOperation::FocusViewport
         | PendingDomObjectReferenceOperation::Focus
         | PendingDomObjectReferenceOperation::GetOuterHtml { .. }
         | PendingDomObjectReferenceOperation::ScrollIntoViewIfNeeded { .. }

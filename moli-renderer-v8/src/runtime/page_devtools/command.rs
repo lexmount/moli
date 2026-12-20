@@ -753,6 +753,16 @@ impl RendererPageCommand {
         )
     }
 
+    pub fn focus_viewport_for_object_id(
+        inspector_session_id: Option<String>,
+        object_id: String,
+    ) -> Self {
+        Self::inspector_command(
+            inspector_session_id,
+            RendererInspectorPageCommand::FocusViewportForObjectId { object_id },
+        )
+    }
+
     pub fn focus_document_node_for_object_id(
         inspector_session_id: Option<String>,
         object_id: String,

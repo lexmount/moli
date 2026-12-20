@@ -336,8 +336,6 @@ pub(crate) use events::{
     construct_sampled_pointer_event_for_target, construct_wheel_event_for_target,
 };
 pub(crate) use events::{construct_element_focus_event, construct_window_focus_event};
-#[cfg(feature = "devtools")]
-pub(crate) use focus::focus_live_element_for_inspector;
 pub(crate) use focus::is_disabled_form_control;
 use focus::is_focusable;
 #[cfg(feature = "devtools")]
@@ -351,6 +349,8 @@ pub(crate) use focus::{
     process_post_parse_autofocus, reset_document_navigation_focus, schedule_focus_blur_if_needed,
     update_focus,
 };
+#[cfg(feature = "devtools")]
+pub(crate) use focus::{focus_live_element_for_inspector, focus_viewport_for_inspector};
 pub(super) use focus::{node_blur_callback, node_focus_callback};
 #[cfg(feature = "devtools")]
 pub(crate) use forms::cache_input_files_from_selected_files;

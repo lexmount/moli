@@ -83,6 +83,9 @@ pub enum InspectorCommand<Handles: InspectorCommandHandles> {
     NodeHasGeometryForObjectId {
         object_id: String,
     },
+    FocusViewportForObjectId {
+        object_id: String,
+    },
     FocusDocumentNodeForObjectId {
         object_id: String,
     },

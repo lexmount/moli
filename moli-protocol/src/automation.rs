@@ -1148,11 +1148,20 @@ pub struct DevToolsDescribeNodeCommand {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DevToolsDomObjectReferenceOperation {
     RequestNode,
-    GetOuterHtml { include_shadow_dom: bool },
+    /// Focus a body or document element's viewport if it can receive keyboard input.
+    FocusViewport,
+    GetOuterHtml {
+        include_shadow_dom: bool,
+    },
     GetBoxModel,
     GetContentQuads,
-    ScrollIntoViewIfNeeded { rect: Option<DomScrollIntoViewRect> },
-    DescribeNode { depth: i32, pierce: bool },
+    ScrollIntoViewIfNeeded {
+        rect: Option<DomScrollIntoViewRect>,
+    },
+    DescribeNode {
+        depth: i32,
+        pierce: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
