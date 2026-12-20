@@ -1738,6 +1738,18 @@ impl DocumentRuntime {
         if state.intersects(StyloElementState::VALIDITY_STATES) {
             self.push_validity_container_impacts(handle, &mut impacts);
         }
+        // When this control starts or stops submitting, only the first
+        // other submit button can gain or lose :default.
+        if state.contains(StyloElementState::DEFAULT)
+            && matches!(attribute_name, "type" | "command" | "commandfor")
+            && let Some(form) = self.dom_host.form_control_owner(handle)
+            && let Some(peer) = self
+                .dom_host
+                .form_submit_buttons(form)
+                .find(|&node| node != handle)
+        {
+            push_state_impact(&mut impacts, peer, StyloElementState::DEFAULT);
+        }
         if attribute_name == "disabled"
             && state.intersects(StyloElementState::DISABLED | StyloElementState::ENABLED)
         {
@@ -2954,6 +2966,11 @@ fn style_state_impact_for_attribute_mutation(
     if name == "open" && host.is_html_element_named(handle, "dialog") {
         return StyloElementState::MODAL;
     }
+    if matches!(name.as_str(), "command" | "commandfor")
+        && host.is_html_element_named(handle, "button")
+    {
+        return StyloElementState::DEFAULT | StyloElementState::VALIDITY_STATES;
+    }
     if matches!(name.as_str(), "switch" | "defaultindeterminate") && host.is_html_element_named(handle, "input") {
         return StyloElementState::INDETERMINATE;
     }
@@ -3001,7 +3018,8 @@ fn style_state_impact_for_attribute(name: &str) -> StyloElementState {
         return StyloElementState::VALIDITY_STATES;
     }
     if name == "type" {
-        return StyloElementState::CHECKED
+        return StyloElementState::DEFAULT
+            | StyloElementState::CHECKED
             | StyloElementState::INDETERMINATE
             | StyloElementState::LTR
             | StyloElementState::PLACEHOLDER_SHOWN

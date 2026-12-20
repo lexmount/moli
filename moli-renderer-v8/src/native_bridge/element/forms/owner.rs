@@ -37,19 +37,7 @@ fn form_associated_reflected_form_owner(
 }
 
 pub(crate) fn is_valid_submit_button(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .is_some_and(|element| {
-            if element.is_html_input() {
-                element.input_type().is_submit_button()
-            } else if element.is_html_element("button") {
-                runtime.dom_host().button_is_submit_button(handle)
-            } else {
-                false
-            }
-        })
+    runtime.dom_host().is_submit_button(handle)
 }
 
 pub(crate) fn form_control_is_effectively_disabled(
