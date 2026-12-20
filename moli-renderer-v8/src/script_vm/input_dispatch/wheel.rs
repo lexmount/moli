@@ -49,6 +49,15 @@ impl ScriptVm {
         let Some(document) = self.wheel_document_owner() else {
             return Ok(input_dispatch_outcome(false));
         };
+        // A platform wheel update can enter outside the HTML task loop. Hit
+        // testing, listeners and the default action share its animation sample.
+        // DOM/style changes still invalidate geometry inside the dispatch.
+        let _animation_time = self
+            ._context_host
+            .borrow()
+            .layout_policy()
+            .is_realtime()
+            .then(|| self.enter_animation_task_time(false));
         let mut prepared = self.wheel_input.borrow_mut().prepare(input, document);
         let (x, y) = input.position;
         let hit = match input.source {

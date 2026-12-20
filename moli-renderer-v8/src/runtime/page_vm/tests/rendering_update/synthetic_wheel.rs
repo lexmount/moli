@@ -48,6 +48,50 @@ fn install(page: &mut PageVm) {
 }
 
 #[test]
+fn realtime_wheel_shares_animation_time_but_observes_listener_edits() {
+    run_page_vm_large_stack_async_test("wheel-animation-time", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/wheel").unwrap(),
+        );
+        install(&mut page);
+        page.vm_mut()
+            .eval(
+                r#"
+            window.samples = [];
+            a.addEventListener('wheel', () => {
+                samples.push([document.timeline.currentTime, a.getBoundingClientRect().width]);
+                a.style.width = '200px';
+            });
+            document.addEventListener('wheel', () => {
+                samples.at(-1).push(document.timeline.currentTime, a.getBoundingClientRect().width);
+            });
+        "#,
+            )
+            .unwrap();
+        let gesture = RendererSyntheticWheelGesture::default();
+        for _ in 0..2 {
+            wheel(&mut page, &gesture, 40.0, 0.0, 25.0).unwrap();
+        }
+        assert_eq!(
+            page.vm_mut()
+                .eval(
+                    r#"
+            JSON.stringify([
+                samples.every(([a, , b]) => a === b),
+                samples[1][0] > samples[0][0],
+                samples.map(s => [s[1], s[3]])
+            ])
+        "#
+                )
+                .unwrap(),
+            "[true,true,[[160,200],[200,200]]]"
+        );
+    });
+}
+
+#[test]
 fn platform_wheel_foreign_object_target_survives_layout_publication() {
     run_page_vm_large_stack_async_test("platform-wheel-foreign-object", || async move {
         use crate::wheel_input::{WheelInput, WheelPhase, WheelSource};
