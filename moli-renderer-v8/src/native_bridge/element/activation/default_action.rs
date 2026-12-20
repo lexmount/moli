@@ -869,7 +869,8 @@ fn click_activation_default_action_handle(
             return None;
         }
         if element_has_click_activation_behavior(runtime, handle) {
-            return Some(ClickActivationDefaultAction::Element(handle));
+            return (!summary_activation_blocked(runtime, target, handle))
+                .then_some(ClickActivationDefaultAction::Element(handle));
         }
         current = runtime.dom_host().parent_node(handle);
     }
@@ -879,6 +880,28 @@ fn click_activation_default_action_handle(
 enum ClickActivationDefaultAction {
     Element(DomHandle),
     LabelControl(DomHandle),
+}
+
+fn summary_activation_blocked(
+    runtime: &PageScriptHost,
+    target: DomHandle,
+    candidate: DomHandle,
+) -> bool {
+    let dom = runtime.dom_host();
+    if target == candidate || !dom.is_html_element_named(candidate, "summary") {
+        return false;
+    }
+    std::iter::successors(Some(target), |node| dom.flat_tree_parent(*node))
+        .take_while(|node| *node != candidate)
+        .filter_map(|node| dom.node(node).and_then(Node::as_element))
+        .any(|element| {
+            element.is_html_element("select")
+                || element.is_html_element("textarea")
+                || element.is_html_label()
+                || element.is_html_element("embed")
+                || element.is_html_button()
+                || (element.is_html_input() && element.input_type() != InputType::Hidden)
+        })
 }
 
 fn element_has_click_activation_behavior(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -922,6 +945,7 @@ pub(crate) fn dispatched_click_activation_target(
             | EventTargetHandle::ChildWindow(_)
             | EventTargetHandle::Node(_) => None,
         })
+        .filter(|handle| !summary_activation_blocked(runtime, target, *handle))
 }
 
 fn synthetic_click_focuses_element(runtime: &PageScriptHost, handle: DomHandle) -> bool {
