@@ -29,10 +29,10 @@ pub(super) fn validate(snapshot: &PaintSnapshot) -> Result<(), PdfError> {
                 clip,
                 transform,
                 opacity,
-                filter,
+                filters,
                 ..
             } => (
-                shape(clip) && opacity.is_finite() && filter.as_ref().is_none_or(valid_filter),
+                shape(clip) && opacity.is_finite() && filters.iter().all(valid_filter),
                 *transform,
             ),
             PaintFragment::Backdrop {

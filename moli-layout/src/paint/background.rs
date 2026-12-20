@@ -260,7 +260,7 @@ fn begin_background_text_clip_layer(
         composite: PaintCompositeMode::SrcOver,
         clip: clip.clone(),
         transform,
-        filter: None,
+        filters: Box::default(),
     });
 }
 
@@ -279,7 +279,7 @@ fn finish_background_text_clip_layer(
         composite: PaintCompositeMode::DestIn,
         clip,
         transform,
-        filter: None,
+        filters: Box::default(),
     });
     text_clip_mask(snapshot);
     snapshot.push_fragment(PaintFragment::PopLayer); // DestIn text mask

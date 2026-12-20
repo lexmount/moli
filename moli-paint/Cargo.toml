@@ -22,11 +22,11 @@ peniko = "0.6.0"
 [dev-dependencies]
 moli-svg-dom = { path = "../moli-svg-dom" }
 url = "2.5.7"
-glifo = { version = "0.3.0", default-features = false }
+glifo.workspace = true
 lopdf = { version = "0.45.0", default-features = false }
 
 [target.aarch64-apple-ios.dependencies]
-glifo = { version = "0.3.0", default-features = false }
+glifo.workspace = true
 moli-system-fonts = { path = "../moli-system-fonts" }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["alloc", "CFString"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGAffineTransform", "CGFont", "CGPath"] }

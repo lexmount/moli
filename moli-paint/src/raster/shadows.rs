@@ -348,7 +348,16 @@ impl MaskScratch {
             .as_mut()
             .expect("mask renderer was initialized")
             .render_to_vec(
-                |scene| scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, path),
+                |scene| {
+                    scene.fill(
+                        Fill::NonZero,
+                        Affine::IDENTITY,
+                        Color::WHITE,
+                        None,
+                        path,
+                        anyrender::AntiAliasing::Enabled,
+                    )
+                },
                 &mut self.rgba,
             );
         self.alpha.clear();
@@ -486,12 +495,26 @@ impl ShadowMask {
             let mut exterior =
                 rect_path(geometry.ink.union(geometry.border).inflate(1.0, 1.0), true);
             exterior.extend(rect_path(geometry.ink, false));
-            scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &exterior);
+            scene.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                color,
+                None,
+                &exterior,
+                anyrender::AntiAliasing::Enabled,
+            );
         }
         for (patch, dst) in visible {
             if patch.alpha.len() == 1 {
                 let color = color.multiply_alpha(f32::from(patch.alpha[0]) / 255.0);
-                scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &dst);
+                scene.fill(
+                    Fill::NonZero,
+                    Affine::IDENTITY,
+                    color,
+                    None,
+                    &dst,
+                    anyrender::AntiAliasing::Enabled,
+                );
             } else {
                 paint_mask_image(
                     scene,
@@ -633,11 +656,12 @@ pub(crate) fn paint_box_shadow(
             color,
             None,
             &geometry.clip(),
+            anyrender::AntiAliasing::Enabled,
         );
         return Ok(());
     }
 
-    scene.push_clip_layer(geometry.to_device, &geometry.clip());
+    scene.push_clip_layer(peniko::Fill::NonZero, geometry.to_device, &geometry.clip());
     if sharp {
         let caster = geometry.mask.caster;
         let path = if geometry.mask.inset {
@@ -647,7 +671,14 @@ pub(crate) fn paint_box_shadow(
         } else {
             rounded_rect_path(caster, geometry.mask.radii, true)
         };
-        scene.fill(Fill::NonZero, geometry.to_device, color, None, &path);
+        scene.fill(
+            Fill::NonZero,
+            geometry.to_device,
+            color,
+            None,
+            &path,
+            anyrender::AntiAliasing::Enabled,
+        );
         scene.pop_layer();
         return Ok(());
     }

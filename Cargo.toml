@@ -122,14 +122,12 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 v8 = "=158.1.0"
-anyrender = { git = "https://github.com/lexmount/anyrender", rev = "c7f37c311678f7c1f7a70d779de7ee2a5e7929a5" }
-anyrender_vello_cpu = { git = "https://github.com/lexmount/anyrender", rev = "c7f37c311678f7c1f7a70d779de7ee2a5e7929a5", default-features = false, features = ["bitmap-glyphs", "filters"] }
+anyrender = { git = "https://github.com/lexmount/anyrender", rev = "a180b2067f8a2da4fbf95dc024b5f8d936606826" }
+anyrender_vello_cpu = { git = "https://github.com/lexmount/anyrender", rev = "a180b2067f8a2da4fbf95dc024b5f8d936606826", default-features = false, features = ["filters"] }
+
+glifo = { git = "https://github.com/lexmount/vello", rev = "3a4f7661c0b009704234cc1399c465f9b52f2da5", default-features = false }
 
 [patch.crates-io]
-# Keep CPU filters, scene recording and PDF glyph measurement on one revision.
-glifo = { git = "https://github.com/lexmount/vello", rev = "ca03791fb49aea697c305433f0342028245bbecd" }
-vello_cpu = { git = "https://github.com/lexmount/vello", rev = "ca03791fb49aea697c305433f0342028245bbecd" }
-vello_common = { git = "https://github.com/lexmount/vello", rev = "ca03791fb49aea697c305433f0342028245bbecd" }
 # Share AWS-LC 0.46 with aws-lc-rs until upstream openssl-sys updates its backend.
 openssl-sys = { git = "https://github.com/lexmount/rust-openssl", rev = "4497b245b09660f838dd00750616929b4cfe52ba" }
 parley = { git = "https://github.com/lexmount/parley", rev = "4d65ba4b8de4c7bb815b683d3dd66e78ddd46731" }

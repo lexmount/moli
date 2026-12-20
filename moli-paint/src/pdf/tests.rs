@@ -317,7 +317,7 @@ fn page_index_reuses_raster_groups_across_page_edges() {
         composite: PaintCompositeMode::SrcOver,
         clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 300.0, 1200.0)),
         transform: PaintTransform2D::IDENTITY,
-        filter: Some(filter),
+        filters: Box::new([filter]),
     };
     snapshot.push_fragment(layer(PaintFilter::Blur(4.0)));
     snapshot.push_fragment(PaintFragment::Fill {
@@ -401,7 +401,7 @@ fn page_index_keeps_svg_filters_with_empty_input() {
         composite: PaintCompositeMode::SrcOver,
         clip: PaintShape::Rect(region),
         transform: PaintTransform2D::IDENTITY,
-        filter: Some(PaintFilter::SvgGraph(Arc::new(graph))),
+        filters: Box::new([PaintFilter::SvgGraph(Arc::new(graph))]),
     });
     snapshot.push_fragment(PaintFragment::PopLayer);
 
@@ -459,7 +459,7 @@ fn shadows_masks_and_filtered_text_have_one_semantic_copy() {
         composite: PaintCompositeMode::SrcOver,
         clip: PaintShape::Rect(PaintRect::new(0.0, 60.0, 200.0, 50.0)),
         transform: PaintTransform2D::IDENTITY,
-        filter: Some(PaintFilter::Blur(1.0)),
+        filters: Box::new([PaintFilter::Blur(1.0)]),
     });
     snapshot.push_fragment(PaintFragment::GlyphRun(run));
     snapshot.push_fragment(PaintFragment::PopLayer);
@@ -597,7 +597,7 @@ fn transparency_group_bounds_include_the_last_glyph_advance() {
         composite: moli_layout::PaintCompositeMode::SrcOver,
         clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 300.0, 300.0)),
         transform: PaintTransform2D::IDENTITY,
-        filter: None,
+        filters: Box::default(),
     });
     snapshot.push_fragment(PaintFragment::GlyphRun(run));
     snapshot.push_fragment(PaintFragment::PopLayer);
@@ -633,7 +633,7 @@ fn hidden_masks_and_zero_opacity_do_not_export_source_text() {
         composite,
         clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 300.0, 300.0)),
         transform: PaintTransform2D::IDENTITY,
-        filter: None,
+        filters: Box::default(),
     };
     let mut snapshot = snapshot();
     let hidden = text(&mut snapshot, "Hidden", 40.0, false);
@@ -1745,7 +1745,7 @@ fn filtered_wide_text_stroke_retains_all_rasterized_ink() {
             composite: PaintCompositeMode::SrcOver,
             clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 300.0, 300.0)),
             transform: PaintTransform2D::IDENTITY,
-            filter: Some(PaintFilter::Opacity(0.5)),
+            filters: Box::new([PaintFilter::Opacity(0.5)]),
         });
         let mut run = text(&mut snapshot, label, 150.0, label == "中");
         for glyph in &mut run.glyphs {
@@ -1857,7 +1857,7 @@ fn filtered_hollow_text_keeps_one_searchable_semantic_copy() {
             composite: PaintCompositeMode::SrcOver,
             clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 200.0, 100.0)),
             transform: PaintTransform2D::IDENTITY,
-            filter: Some(PaintFilter::Blur(1.0)),
+            filters: Box::new([PaintFilter::Blur(1.0)]),
         });
         let mut run = text(&mut snapshot, "TEST", 50.0, false);
         run.color = PaintColor::TRANSPARENT;
@@ -1914,7 +1914,7 @@ fn filtered_fixture_glyph(bytes: &[u8], ch: char, stroke: Option<f32>) -> PaintS
         composite: PaintCompositeMode::SrcOver,
         clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 300.0, 300.0)),
         transform: PaintTransform2D::IDENTITY,
-        filter: Some(PaintFilter::Opacity(0.5)),
+        filters: Box::new([PaintFilter::Opacity(0.5)]),
     });
     snapshot.push_fragment(PaintFragment::GlyphRun(run));
     snapshot.push_fragment(PaintFragment::PopLayer);
@@ -2219,7 +2219,7 @@ fn root_blending_replays_only_the_affected_page_region_with_its_backdrop() {
         composite: PaintCompositeMode::SrcOver,
         clip: PaintShape::Rect(clip),
         transform: PaintTransform2D::IDENTITY,
-        filter: None,
+        filters: Box::default(),
     };
     snapshot.fragments = vec![
         fill(20.0, 10.0, PaintColor::new(0.0, 0.0, 1.0, 1.0)),
@@ -2271,7 +2271,7 @@ fn backdrop_reads_the_page_behind_the_panel_and_keeps_other_content_native() {
             composite: moli_layout::PaintCompositeMode::SrcOver,
             clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 300.0, 600.0)),
             transform: PaintTransform2D::IDENTITY,
-            filter: None,
+            filters: Box::default(),
         },
         PaintFragment::Backdrop {
             filters: Box::new([moli_layout::PaintFilter::Invert(1.)]),

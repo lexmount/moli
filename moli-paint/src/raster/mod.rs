@@ -127,7 +127,7 @@ pub fn append_snapshot_to_scene(
     let output = capture_bounds(snapshot.surface)?;
     validate_fragment_stream(snapshot)?;
     let mut recording = anyrender::Scene::new();
-    recording.push_clip_layer(Affine::IDENTITY, &output);
+    recording.push_clip_layer(peniko::Fill::NonZero, Affine::IDENTITY, &output);
     let mut resources = RasterPaintResources::new(0);
     paint_snapshot_contents(&mut recording, snapshot, output, &mut resources)?;
     recording.pop_layer();
@@ -205,10 +205,8 @@ pub fn raster_damage_rows(
     let mut bottom = 0;
     for fragment in &current.fragments {
         let (id, rect, transform) = match fragment {
-            PaintFragment::Backdrop { .. }
-            | PaintFragment::PushLayer {
-                filter: Some(_), ..
-            } => return full,
+            PaintFragment::Backdrop { .. } => return full,
+            PaintFragment::PushLayer { filters, .. } if !filters.is_empty() => return full,
             PaintFragment::Border {
                 fallback_for: Some(id),
                 rect,
@@ -435,7 +433,7 @@ fn render_snapshot_with_resources(
     renderer.render(
         |scene| {
             result = paint_snapshot_contents(scene, snapshot, dimensions.bounds(), resources)
-                .and_then(|()| resources.check_budget(scene.render_ctx.filter_memory_bytes()));
+                .and_then(|()| resources.check_budget(scene.filter_memory_bytes()));
             if result.is_err() {
                 scene.reset();
             }
@@ -575,6 +573,7 @@ fn paint_canvas(scene: &mut impl PaintScene, canvas_color: PaintColor, bounds: R
         to_backend_color(canvas_color),
         None,
         &bounds,
+        anyrender::AntiAliasing::Enabled,
     );
 }
 
@@ -669,13 +668,16 @@ fn blend_output_clip(
     let PaintFragment::PushLayer {
         clip,
         transform,
-        filter: None,
+        filters,
         composite: moli_layout::PaintCompositeMode::SrcOver,
         ..
     } = group
     else {
         return None;
     };
+    if !filters.is_empty() {
+        return None;
+    }
     let mut fractional = false;
     let mut rectangle = |shape: &moli_layout::PaintShape, transform| {
         let moli_layout::PaintShape::Rect(rect) = shape else {
@@ -723,16 +725,23 @@ pub(crate) fn paint_fragment_stream(
             .last()
             .map_or((output, output), |scope| (scope.input, scope.images));
         let mut backend = None;
-        let isolated_filter = match fragment {
-            PaintFragment::PushLayer {
-                filter: Some(filter),
-                ..
-            } => {
-                backend = crate::scene::backend_filter(filter);
-                backend.is_none().then_some(filter)
+        let mut isolated_filter = None;
+        if let PaintFragment::PushLayer { filters, clip, .. } = fragment
+            && !filters.is_empty()
+        {
+            let bounds =
+                crate::geometry::to_backend_rect_allow_empty(clip.bounds()).unwrap_or_default();
+            // The layer clip constrains the output. The filter region must also
+            // contain the source, e.g. a shadow cast by an offscreen element.
+            let region = filter_input_bounds(bounds, filters, Affine::IDENTITY);
+            backend = crate::scene::backend_filter(filters, region);
+            if backend.is_none() {
+                let [filter] = filters.as_ref() else {
+                    return Err(PaintError::UnsupportedFilterChain);
+                };
+                isolated_filter = Some(filter);
             }
-            _ => None,
-        };
+        }
         let Some(filter) = isolated_filter else {
             // Vello's clip *layer* isolates its children. At either edge of
             // a blending group, move just the enclosing clips to the source
@@ -770,6 +779,7 @@ pub(crate) fn paint_fragment_stream(
                     blend_output_clip(fragment, &layers[first_clip..], fragments, scale)
             {
                 scene.push_layer(
+                    peniko::Fill::NonZero,
                     to_backend_blend_mode(*blend_mode, *composite),
                     sanitize_unit(*opacity),
                     Affine::IDENTITY,
@@ -789,6 +799,7 @@ pub(crate) fn paint_fragment_stream(
             } = fragment
             {
                 scene.push_layer(
+                    peniko::Fill::NonZero,
                     to_backend_blend_mode(*blend_mode, *composite),
                     sanitize_unit(*opacity),
                     device_transform(*transform, scale),
@@ -811,11 +822,15 @@ pub(crate) fn paint_fragment_stream(
                     .take(*ancestor_layers)
                     .map(|scope| scope.folded_clips)
                     .sum();
-                let graph =
-                    crate::scene::backdrop_filter(filters, ancestor_layers.saturating_sub(folded))
-                        .ok_or(PaintError::UnsupportedBackdropFilter)?;
+                let graph = crate::scene::backdrop_filter(
+                    filters,
+                    ancestor_layers.saturating_sub(folded),
+                    crate::geometry::to_backend_rect_allow_empty(clip.bounds()).unwrap_or_default(),
+                )
+                .ok_or(PaintError::UnsupportedBackdropFilter)?;
                 // Only the sampled image is clipped to the rounded border.
                 scene.push_layer(
+                    peniko::Fill::NonZero,
                     peniko::BlendMode::default(),
                     1.0,
                     device_transform(*transform, scale),
@@ -853,15 +868,14 @@ pub(crate) fn paint_fragment_stream(
             }
             match fragment {
                 PaintFragment::PushLayer {
-                    filter: Some(filter),
-                    transform,
-                    ..
-                } => {
+                    filters, transform, ..
+                } if !filters.is_empty() => {
                     let transform = device_transform(*transform, scale);
+                    let source = |output| filter_input_bounds(output, filters, transform);
                     layers.push(PaintScope {
                         start: index,
-                        input: filter_input_bounds(input, filter, transform),
-                        images: filter_input_bounds(images, filter, transform),
+                        input: source(input),
+                        images: source(images),
                         folded_clips,
                     });
                 }
@@ -930,6 +944,7 @@ pub(crate) fn paint_fragment_stream(
         let Some(filtered) = filtered else { continue };
 
         scene.push_layer(
+            peniko::Fill::NonZero,
             to_backend_blend_mode(*blend_mode, *composite),
             sanitize_unit(*opacity),
             transform,
@@ -988,7 +1003,11 @@ fn raster_filter_source(
     VelloCpuImageRenderer::new(area.layout.width, area.layout.height).render_to_vec(
         |scene| {
             if let Some((clip, transform)) = clip {
-                scene.push_clip_layer(Affine::translate(-area.origin()) * transform, &clip);
+                scene.push_clip_layer(
+                    peniko::Fill::NonZero,
+                    Affine::translate(-area.origin()) * transform,
+                    &clip,
+                );
             }
             result = paint_fragment_stream(
                 scene,
@@ -1004,7 +1023,7 @@ fn raster_filter_source(
                 if clip.is_some() {
                     scene.pop_layer();
                 }
-                result = resources.check_budget(scene.render_ctx.filter_memory_bytes());
+                result = resources.check_budget(scene.filter_memory_bytes());
                 if result.is_err() {
                     scene.reset();
                 }

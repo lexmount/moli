@@ -20,7 +20,7 @@ use moli_layout::{
     PaintGradientHueDirection, PaintGradientInterpolation, PaintLineJoin, PaintStroke,
 };
 use peniko::color::{ColorSpaceTag, HueDirection};
-use peniko::kurbo::{Affine, BezPath, Join, Stroke};
+use peniko::kurbo::{Affine, Join, Shape, Stroke};
 use peniko::{Color, Extend, Fill, Gradient, InterpolationAlphaSpace};
 
 pub(super) fn paint_stroke(scene: &mut impl PaintScene, stroke: &PaintStroke, scale: f64) {
@@ -50,20 +50,26 @@ pub(super) fn paint_stroke(scene: &mut impl PaintScene, stroke: &PaintStroke, sc
         to_backend_color(stroke.color),
         None,
         &path,
+        anyrender::AntiAliasing::Enabled,
     );
 }
 
 pub(super) fn paint_fill(
     scene: &mut impl PaintScene,
-    shape: &BezPath,
+    shape: &impl Shape,
     brush: &PaintBrush,
     transform: Affine,
     rule: Fill,
 ) {
     match brush {
-        PaintBrush::Solid(color) => {
-            scene.fill(rule, transform, to_backend_color(*color), None, shape)
-        }
+        PaintBrush::Solid(color) => scene.fill(
+            rule,
+            transform,
+            to_backend_color(*color),
+            None,
+            shape,
+            anyrender::AntiAliasing::Enabled,
+        ),
         PaintBrush::LinearGradient(gradient) => {
             let gradient = interpolate_gradient(
                 Gradient::new_linear(
@@ -74,7 +80,14 @@ pub(super) fn paint_fill(
             )
             .with_extend(to_backend_extend(gradient.extend))
             .with_stops(backend_gradient_stops(&gradient.stops).as_slice());
-            scene.fill(rule, transform, &gradient, None, shape);
+            scene.fill(
+                rule,
+                transform,
+                &gradient,
+                None,
+                shape,
+                anyrender::AntiAliasing::Enabled,
+            );
         }
         PaintBrush::RadialGradient(gradient) => {
             let gradient_brush = interpolate_gradient(
@@ -100,6 +113,7 @@ pub(super) fn paint_fill(
                 &gradient_brush,
                 Some(to_backend_transform(gradient.transform)),
                 shape,
+                anyrender::AntiAliasing::Enabled,
             );
         }
         PaintBrush::ConicGradient(gradient) => {
@@ -119,6 +133,7 @@ pub(super) fn paint_fill(
                 &gradient_brush,
                 Some(to_backend_transform(gradient.transform)),
                 shape,
+                anyrender::AntiAliasing::Enabled,
             );
         }
     }

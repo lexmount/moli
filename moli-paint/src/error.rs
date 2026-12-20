@@ -20,6 +20,8 @@ pub enum PaintError {
     ImageBudget,
     /// A backdrop chain cannot be executed as a whole by this backend.
     UnsupportedBackdropFilter,
+    /// A foreground chain cannot be executed as a whole by this backend.
+    UnsupportedFilterChain,
     /// At least one capture-surface dimension was non-finite or not positive.
     InvalidCaptureSurfaceDimensions {
         /// Width in CSS pixels.
@@ -93,6 +95,9 @@ impl fmt::Display for PaintError {
             Self::ImageBudget => formatter.write_str("image pixel budget exhausted"),
             Self::ImageUnavailable => {
                 formatter.write_str("image pixels are temporarily unavailable")
+            }
+            Self::UnsupportedFilterChain => {
+                formatter.write_str("unsupported foreground filter chain")
             }
             Self::UnsupportedBackdropFilter => {
                 formatter.write_str("unsupported backdrop filter chain")

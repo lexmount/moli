@@ -4,7 +4,17 @@ use crate::geometry::{finite_nonnegative, finite_or_zero};
 use moli_layout::PaintFilter;
 use peniko::kurbo::{Affine, Rect, Vec2};
 
-pub(super) fn filter_input_bounds(output: Rect, filter: &PaintFilter, transform: Affine) -> Rect {
+pub(super) fn filter_input_bounds(
+    output: Rect,
+    filters: &[PaintFilter],
+    transform: Affine,
+) -> Rect {
+    filters.iter().rev().fold(output, |bounds, filter| {
+        stage_input_bounds(bounds, filter, transform)
+    })
+}
+
+fn stage_input_bounds(output: Rect, filter: &PaintFilter, transform: Affine) -> Rect {
     let (blur, x, y) = match *filter {
         PaintFilter::Blur(blur) => (blur, 0.0, 0.0),
         PaintFilter::Offset(offset) => (0.0, finite_or_zero(offset.x), finite_or_zero(offset.y)),
@@ -20,13 +30,22 @@ pub(super) fn filter_input_bounds(output: Rect, filter: &PaintFilter, transform:
         _ => return output,
     };
     let [a, b, c, d, _, _] = transform.as_coeffs();
-    // Vello scales sigma by the mean of the two singular values. The mean
-    // column length bounds that scale, including for sheared layers.
-    let blur_scale = (a.hypot(b) + c.hypot(d)) * 0.5;
-    let radius = (3.0 * f64::from(finite_nonnegative(blur)) * blur_scale).ceil();
+    // The device-space blur is the projection onto each output axis.
+    // A tall blur under non-uniform scale can sample far below the viewport.
+    let extent = 3.0 * f64::from(finite_nonnegative(blur));
+    let mut radius_x = extent * a.hypot(c);
+    let mut radius_y = extent * b.hypot(d);
+    // Vello's shadow alpha is blurred with one kernel on both axes.
+    if matches!(filter, PaintFilter::DropShadow { .. }) {
+        radius_x = (radius_x + radius_y) * 0.5;
+        radius_y = radius_x;
+    }
     let (x, y) = (f64::from(x), f64::from(y));
     let offset = Vec2::new(a * x + c * y, b * x + d * y);
-    let input = output.union((output - offset).inflate(radius, radius));
+    let input = output
+        .union(output - offset)
+        .inflate(radius_x, radius_y)
+        .expand();
     if input.is_finite() { input } else { output }
 }
 
@@ -81,6 +100,22 @@ fn apply_color_matrix(rgba: &mut [u8], matrix: &[f32; 20]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blur_input_tracks_each_transformed_axis() {
+        let output = Rect::new(0., 0., 40., 20.);
+        let blur = PaintFilter::Blur(2.);
+        let stretched = Affine::scale_non_uniform(1., 4.);
+        assert_eq!(
+            stage_input_bounds(output, &blur, stretched),
+            output.inflate(6., 24.)
+        );
+        let rotated = Affine::new([0., 1., -4., 0., 200., 10.]);
+        assert_eq!(
+            stage_input_bounds(output, &blur, rotated),
+            output.inflate(24., 6.)
+        );
+    }
 
     #[test]
     fn opacity_filter_matches_the_color_matrix_for_every_byte() {

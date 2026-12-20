@@ -253,7 +253,7 @@ impl RasterGroup {
         for fragment in fragments {
             let local = match fragment {
                 PaintFragment::PushLayer {
-                    filter,
+                    filters,
                     transform,
                     composite,
                     blend_mode,
@@ -265,9 +265,11 @@ impl RasterGroup {
                     {
                         can_cull = false;
                     }
-                    let Some(filter) = filter else { continue };
-                    input_padding += filter_padding(filter, *transform);
-                    let PaintFilter::SvgGraph(graph) = filter else {
+                    input_padding += filters
+                        .iter()
+                        .map(|f| filter_padding(f, *transform))
+                        .sum::<f64>();
+                    let [PaintFilter::SvgGraph(graph)] = filters.as_ref() else {
                         continue;
                     };
                     // A graph can paint with empty input. Preserve the existing

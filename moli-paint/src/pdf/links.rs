@@ -9,7 +9,7 @@ use krilla::{
     geom::{Point as PdfPoint, Quadrilateral},
     page::Page,
 };
-use moli_layout::{PaintFilter, PaintFragment, PaintLinkTarget, PaintShape, PaintSnapshot};
+use moli_layout::{PaintFragment, PaintLinkTarget, PaintShape, PaintSnapshot};
 use peniko::kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
 
 use super::{PdfError, PdfOptions, index::PageIndex};
@@ -96,16 +96,8 @@ pub(super) fn collect(snapshot: &PaintSnapshot) -> Result<Vec<LinkRegion>, PdfEr
         let (shape, matrix, hidden) = match fragment {
             PaintFragment::PushClip { shape, transform } => (shape, transform, false),
             PaintFragment::PushLayer {
-                clip,
-                transform,
-                opacity,
-                filter,
-                ..
-            } => (
-                clip,
-                transform,
-                *opacity <= 0.0 || matches!(filter, Some(PaintFilter::Opacity(v)) if *v <= 0.0),
-            ),
+                clip, transform, ..
+            } => (clip, transform, super::primitives::hidden_layer(fragment)),
             PaintFragment::PopLayer => {
                 scopes.pop();
                 continue;

@@ -149,7 +149,7 @@ fn paint_region(
     resources.reserve(image_bytes)?;
     let transformed = geometry.to_device != Affine::IDENTITY;
     if transformed {
-        scene.push_clip_layer(Affine::IDENTITY, &output);
+        scene.push_clip_layer(peniko::Fill::NonZero, Affine::IDENTITY, &output);
     }
     let destination = region.destination;
     let transform = geometry.to_device

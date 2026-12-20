@@ -84,7 +84,7 @@ fn render_mask(geometry: &ShadowGeometry, color: PaintColor, compact: bool) -> V
     let color = to_backend_color(color);
     VelloCpuImageRenderer::new(680, 470).render_to_vec(
         |scene| {
-            scene.push_clip_layer(geometry.to_device, &geometry.clip());
+            scene.push_clip_layer(peniko::Fill::NonZero, geometry.to_device, &geometry.clip());
             if compact {
                 let key = geometry.compact_key().unwrap();
                 assert_eq!((key.x.sections[1], key.y.sections[1]), (1, 1));
@@ -362,11 +362,11 @@ fn drop_shadow_filter_keeps_box_shadow_ink_outside_the_output() {
         composite: PaintCompositeMode::SrcOver,
         clip: PaintShape::Rect(clip),
         transform: PaintTransform2D::IDENTITY,
-        filter: Some(PaintFilter::DropShadow {
+        filters: Box::new([PaintFilter::DropShadow {
             offset: PaintPoint::new(-90.0, 0.0),
             blur_radius: 2.0,
             color: PaintColor::BLACK,
-        }),
+        }]),
     });
     snapshot.push_fragment(shadow);
     snapshot.push_fragment(PaintFragment::PopLayer);
@@ -532,7 +532,7 @@ fn rotated_tiles_match_a_single_sampled_mask() {
         let mut full = Vec::new();
         renderer.render_to_vec(
             |scene| {
-                scene.push_clip_layer(geometry.to_device, &geometry.clip());
+                scene.push_clip_layer(peniko::Fill::NonZero, geometry.to_device, &geometry.clip());
                 paint_mask_image(
                     scene,
                     mask,
@@ -547,7 +547,7 @@ fn rotated_tiles_match_a_single_sampled_mask() {
         let mut tiles = Vec::new();
         renderer.render_to_vec(
             |scene| {
-                scene.push_clip_layer(geometry.to_device, &geometry.clip());
+                scene.push_clip_layer(peniko::Fill::NonZero, geometry.to_device, &geometry.clip());
                 region::paint_tiles(
                     scene,
                     &geometry,
@@ -629,7 +629,7 @@ fn wide_inset_shadow_charges_only_the_sampled_strip() {
     let mut full = Vec::new();
     renderer.render_to_vec(
         |scene| {
-            scene.push_clip_layer(geometry.to_device, &geometry.clip());
+            scene.push_clip_layer(peniko::Fill::NonZero, geometry.to_device, &geometry.clip());
             paint_mask_image(
                 scene,
                 mask,

@@ -310,6 +310,7 @@ fn evaluate_node<'a>(
         } => render(output.layout, linear_rgb, |scene| {
             draw_input(scene, output, input(back), linear_rgb, Vec2::ZERO);
             scene.push_layer(
+                peniko::Fill::NonZero,
                 to_backend_blend_mode(mode, PaintCompositeMode::SrcOver),
                 1.0,
                 Affine::IDENTITY,
@@ -411,11 +412,12 @@ fn effect_layer(
     input: impl FnOnce(&mut VelloCpuScenePainter),
 ) {
     scene.push_layer(
+        peniko::Fill::NonZero,
         BlendMode::new(Mix::Normal, Compose::SrcOver),
         1.0,
         Affine::IDENTITY,
         &surface(layout),
-        Some(Arc::new(Filter::single(effect))),
+        Some(Arc::new(Filter::single(effect, surface(layout)))),
         None,
     );
     input(scene);

@@ -8,7 +8,7 @@ use moli_layout::{
     LayoutSize, LayoutTransform2D, PaintColor, PaintImageSampling, PaintPixelGrid, PaintSnapshot,
     PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles, PaintViewport, svg::SvgPaintScene,
 };
-use peniko::kurbo::{Affine, Point, Rect, Shape};
+use peniko::kurbo::{Affine, Point, Rect};
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
     ImageSampler,
@@ -94,6 +94,7 @@ pub(super) fn paint_tiles(
                 brush.as_ref(),
                 Some(source_transform(source, tile)),
                 &coverage,
+                anyrender::AntiAliasing::Enabled,
             );
         } else if let Some(texture) = Texture::new(
             &image.rgba,
@@ -165,6 +166,7 @@ pub(super) fn paint_tiles(
                 brush.as_ref(),
                 Some(Affine::translate((left, top))),
                 &device_coverage,
+                anyrender::AntiAliasing::Enabled,
             );
             return Ok(());
         }
@@ -295,7 +297,7 @@ fn paint_vector_tile(
             let visible_source = mapping.inverse().transform_rect_bbox(clip);
             paint_fill(
                 scene,
-                &visible_source.to_path(0.1),
+                &visible_source,
                 brush,
                 transform * mapping,
                 Fill::NonZero,
@@ -307,7 +309,7 @@ fn paint_vector_tile(
             };
             let placement = svg_tile_transform(&resource.image, *viewport, transform * mapping);
             let image = svg_scene_snapshot(snapshot, &resource.image, placement);
-            scene.push_clip_layer(transform, &clip);
+            scene.push_clip_layer(peniko::Fill::NonZero, transform, &clip);
             let output = transform.transform_rect_bbox(clip);
             let result =
                 paint_fragment_stream(scene, &image, &image.fragments, 1.0, output, resources);
@@ -604,7 +606,7 @@ fn paint_sampled_tiles(
     // Work and temporary sampling buffers are bounded by the visible output,
     // irrespective of the source size or how many periods the grid contains.
     let rows_per_band = (4 * 1024 * 1024 / (width * 4)).max(1);
-    scene.push_clip_layer(transform, &grid.coverage);
+    scene.push_clip_layer(peniko::Fill::NonZero, transform, &grid.coverage);
     for first in (0..height).step_by(rows_per_band as usize) {
         let rows = rows_per_band.min(height - first);
         let origin_y = bounds.y0 + f64::from(first);
