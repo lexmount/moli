@@ -1623,11 +1623,14 @@ fn event_related_target_handle(
         .map(EventTargetHandle::Node)
 }
 
-fn event_source_target_handle(
-    scope: &mut v8::PinScope<'_, '_>,
+fn event_source_target_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
-    event: v8::Local<'_, v8::Object>,
+    event: v8::Local<'s, v8::Object>,
 ) -> Option<EventTargetHandle> {
+    if crate::context_bootstrap::event_source_retargets_on_access(scope, event) {
+        return None;
+    }
     let value = crate::context_bootstrap::event_backing(scope, event)
         .get(scope, v8str(scope, "source").into())?;
     if value.is_null_or_undefined() || !value.is_object() {

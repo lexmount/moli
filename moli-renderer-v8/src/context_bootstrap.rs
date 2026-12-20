@@ -40,6 +40,7 @@ mod event_document;
 mod event_legacy;
 pub(crate) mod event_target_dispatch;
 mod event_template;
+pub(crate) use events::event_source_retargets_on_access;
 mod events;
 pub(crate) mod exposed_interfaces;
 mod file_api;

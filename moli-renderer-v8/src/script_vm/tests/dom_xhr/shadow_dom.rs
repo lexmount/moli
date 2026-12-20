@@ -6618,3 +6618,33 @@ fn set_html_unsafe_checks_the_required_argument_before_mutating_children() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn interaction_event_source_uses_the_current_tree_at_each_read() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const host = document.body.appendChild(document.createElement('div'));
+            const root = host.attachShadow({mode: 'closed'});
+            const source = root.appendChild(document.createElement('button'));
+            const target = root.appendChild(document.createElement('span'));
+            for (const C of [CommandEvent, ToggleEvent]) {
+                const event = new C('check', {source});
+                if (event.source !== host) return C.name + ' before dispatch';
+                let inside;
+                target.addEventListener('check', e => inside = e.source, {once: true});
+                target.dispatchEvent(event);
+                if (inside !== source || event.source !== host) return C.name + ' dispatch';
+                document.body.appendChild(source);
+                if (event.source !== source) return C.name + ' after reparenting';
+                root.appendChild(source);
+            }
+            return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
