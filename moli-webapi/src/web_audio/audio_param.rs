@@ -326,6 +326,23 @@ pub(super) fn set_spatial_values<'s, const N: usize>(
     parameters: [v8::Local<'s, v8::Object>; N],
     values: [f32; N],
 ) {
+    // Validate all coordinates before scheduling any of them.
+    for &param in &parameters {
+        if !get_private_value(scope, param, HAS_VALUE_CURVES)
+            .is_some_and(|value| value.boolean_value(scope))
+        {
+            continue;
+        }
+        let schedule = web_audio_array_slot(scope, param, SCHEDULE).expect("AudioParam schedule");
+        for index in 0..schedule.length() {
+            let event = stored_event(scope, schedule, index);
+            let start = read_event_number(scope, event, 0);
+            if curve_contains_time(scope, event, start, 0.0) {
+                throw_curve_overlap(scope);
+                return;
+            }
+        }
+    }
     for (param, value) in parameters.into_iter().zip(values) {
         schedule_value(scope, param, value, 0.0);
     }
