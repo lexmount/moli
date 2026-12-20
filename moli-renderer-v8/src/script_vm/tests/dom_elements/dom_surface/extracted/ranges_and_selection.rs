@@ -2557,6 +2557,82 @@ fn keyboard_backspace_joins_an_indented_paragraph_at_the_previous_line() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_joins_paragraphs_without_detaching_document_metadata() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-across-head.test/",
+        "<!doctype html><title>original</title><body>unchanged</body>",
+    );
+    vm.eval(r#"
+        const root = document.documentElement;
+        const head = document.head;
+        const title = head.firstChild;
+        const meta = document.createElement("meta");
+        const style = document.createElement("style");
+        const selection = getSelection();
+        const removed = [];
+        function recordRemovals(records) {
+            for (const record of records) removed.push(...record.removedNodes);
+        }
+        const observer = new MutationObserver(recordRemovals);
+        const left = document.createElement("div");
+        const right = document.createElement("p");
+        root.contentEditable = "true";
+        root.focus();
+        function prepare(inHead, action) {
+            left.textContent = "abc";
+            right.innerHTML = action === "Backspace" ? "def<br>rest" : "def";
+            if (inHead) {
+                head.style.display = "block";
+                head.replaceChildren(left, title, meta, style, right);
+            } else {
+                head.style.display = "none";
+                root.insertBefore(left, head);
+                root.insertBefore(right, document.body);
+            }
+            removed.length = 0;
+            observer.observe(root, {childList:true, subtree:true});
+            if (action === "Delete") selection.collapse(left.firstChild, 3);
+            else selection.collapse(right.firstChild, 0);
+        }
+        function check(action) {
+            recordRemovals(observer.takeRecords());
+            observer.disconnect();
+            if (document.head !== head || document.title !== "original" ||
+                [head, title, meta, style].some(node => !node.isConnected || removed.includes(node)))
+                return "metadata " + root.innerHTML;
+            if (left.textContent !== "abcdef" || (action === "Delete" ? right.isConnected : right.innerHTML !== "rest") ||
+                !selection.isCollapsed || !left.contains(selection.anchorNode))
+                return "join " + root.innerHTML;
+            document.execCommand("insertText", false, "X");
+            return left.textContent;
+        }
+    "#).unwrap();
+    for in_head in [true, false] {
+        for key in ["Backspace", "Delete"] {
+            vm.eval(&format!("prepare({in_head}, '{key}')")).unwrap();
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+            assert_eq!(
+                vm.eval(&format!("check('{key}')")).unwrap(),
+                "abcXdef",
+                "{key} in head: {in_head}"
+            );
+        }
+    }
+    // An explicit selection still deletes the nodes it covers.
+    vm.eval(
+        r#"
+        prepare(true, "Delete");
+        selection.setBaseAndExtent(left.firstChild, 2, right.firstChild, 1);
+        document.execCommand("delete");
+    "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("head.innerHTML").unwrap(), "<div>abef</div>");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_joins_only_the_first_line_of_the_next_block() {
     let mut vm = new_parsed_test_vm(
         "https://join-first-line.test/",
