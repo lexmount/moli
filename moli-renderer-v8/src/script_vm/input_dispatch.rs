@@ -2376,6 +2376,12 @@ impl ScriptVm {
                     modifiers,
                 );
             }
+            // A mouseover/enter listener may have reattached the hit before
+            // this move. A removal by pointermove itself must still retarget
+            // its compatibility event to the surviving ancestor.
+            let reentered = (event_name == "mousemove")
+                .then(|| unsafe { &*runtime_ptr }.reconnected_mouse_target())
+                .flatten();
             let pointer_was_captured = unsafe { &*runtime_ptr }
                 .active_pointer_capture_target(pointer_id)
                 .is_some();
@@ -2429,7 +2435,7 @@ impl ScriptVm {
             let suppress_current_mouse_event =
                 suppress_compat_mouse_events && can_suppress_compat_mouse_event(event_name);
             let mouse_dispatch_handle = if pointer_event_name.is_some() {
-                unsafe { &*runtime_ptr }.mouse_origin().target()
+                unsafe { &mut *runtime_ptr }.compatibility_mouse_target(reentered)
             } else {
                 Some(pointer_dispatch_handle)
             };

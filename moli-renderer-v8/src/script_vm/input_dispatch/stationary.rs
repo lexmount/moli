@@ -49,6 +49,9 @@ impl ScriptVm {
             modifiers: sample.modifiers,
         };
         pointer.update_boundary(scope, runtime_ptr, target);
+        if let Some(hit) = target {
+            unsafe { &mut *runtime_ptr }.restore_stationary_mouse_target(hit);
+        }
         update_mouse_boundary(
             scope,
             runtime_ptr,

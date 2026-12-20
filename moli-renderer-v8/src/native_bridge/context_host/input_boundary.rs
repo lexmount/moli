@@ -84,7 +84,43 @@ impl PageScriptHost {
         &mut self,
         target: Option<InputHit>,
     ) -> Option<BoundaryTransition> {
+        self.mouse_input.removed_over_target = None;
         self.mouse_input.origin.transition(target)
+    }
+
+    /// A stationary sample can coalesce a temporary removal. Real movement
+    /// and a changed parent both require normal boundary transitions.
+    pub(crate) fn restore_stationary_mouse_target(&mut self, hit: InputHit) {
+        if self.mouse_input.removed_over_target == Some(hit.handle)
+            && let BoundaryOrigin::RemovedChildOf(parent) = self.mouse_origin()
+            && self.dom_host().flat_tree_parent(hit.handle) == Some(parent.handle)
+        {
+            self.mouse_input.origin = BoundaryOrigin::Hit(hit);
+        }
+    }
+
+    pub(crate) fn compatibility_mouse_target(
+        &mut self,
+        reentered: Option<DomHandle>,
+    ) -> Option<DomHandle> {
+        if reentered.is_some() && self.reconnected_mouse_target() == reentered {
+            return reentered;
+        }
+        // The compatibility event is going to the surviving ancestor. The
+        // next hit on the old target must generate a new mouseover.
+        self.mouse_input.removed_over_target = None;
+        self.mouse_origin().target()
+    }
+
+    pub(crate) fn reconnected_mouse_target(&self) -> Option<DomHandle> {
+        let target = self.mouse_input.removed_over_target?;
+        let BoundaryOrigin::RemovedChildOf(parent) = self.mouse_origin() else {
+            return None;
+        };
+        let dom = self.dom_host();
+        (dom.is_connected(target)
+            && dom.owner_document_handle(target) == dom.owner_document_handle(parent.handle))
+        .then_some(target)
     }
 
     pub(crate) fn note_input_target_removals(
@@ -98,6 +134,7 @@ impl PageScriptHost {
         {
             return;
         }
+        let hovering = self.mouse_input.presses.is_empty();
         let primary_pressed = self.mouse_input.presses.contains_key(&0);
         // Observe removal even when the node is immediately reinserted.
         // Shadow-including ancestry excludes light children assigned to a removed slot.
@@ -110,6 +147,12 @@ impl PageScriptHost {
                 // Reuse that walk without coupling their subsequent transitions.
                 let mouse = self.mouse_origin();
                 let next_mouse = mouse.after_removal(dom, root, mutation.target());
+                if hovering
+                    && let BoundaryOrigin::Hit(hit) = mouse
+                    && matches!(next_mouse, BoundaryOrigin::RemovedChildOf(_))
+                {
+                    self.mouse_input.removed_over_target = Some(hit.handle);
+                }
                 self.mouse_input.origin = next_mouse;
                 for pointer in self.pointers.values_mut() {
                     pointer.origin = if pointer.origin == mouse {
