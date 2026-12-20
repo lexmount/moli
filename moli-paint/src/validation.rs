@@ -39,6 +39,14 @@ fn validate_snapshot(
                 filter_depth += surfaces;
                 max_filter_depth = max_filter_depth.max(filter_depth);
             }
+            PaintFragment::Backdrop {
+                ancestor_layers, ..
+            } => {
+                if *ancestor_layers > layers.len() {
+                    return Err(PaintError::LayerStackUnderflow { fragment_index });
+                }
+                max_filter_depth = max_filter_depth.max(filter_depth + 1);
+            }
             PaintFragment::PushClip { .. } => {
                 layers.push(0);
             }

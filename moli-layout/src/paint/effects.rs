@@ -19,27 +19,66 @@ use crate::{
 pub(super) struct ContextEffects {
     pub(super) filters: ProjectedFilters,
     mask: CssMaskPlan,
+    backdrop_root: bool,
     group: bool,
 }
 
 pub(super) struct OpenEffects {
+    prior_backdrop_depth: usize,
     filter_output_clips: usize,
     source_layers: usize,
     mask_layer: bool,
     group: bool,
 }
 
+fn anticipates_backdrop_root(style: &ResolvedLayoutStyle) -> bool {
+    use style::values::specified::WillChangeBits;
+    use style_traits::ToCss;
+    let Some(computed) = style.stylo_computed_values() else {
+        return false;
+    };
+    let hint = &computed.get_box().will_change;
+    if hint.bits.contains(WillChangeBits::BACKDROP_ROOT) {
+        return true;
+    }
+    // Stylo gives mask-image and isolation the same stacking-context bit.
+    // Only the mask establishes a backdrop root. The feature list is private.
+    hint.bits
+        .contains(WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL)
+        && hint.to_css_string().split(',').any(|name| {
+            name.trim().eq_ignore_ascii_case("mask")
+                || name.trim().eq_ignore_ascii_case("mask-image")
+        })
+}
+
 impl ContextEffects {
-    pub(super) fn plan(style: &ResolvedLayoutStyle, isolate_children: bool) -> Self {
+    pub(super) fn plan(
+        style: &ResolvedLayoutStyle,
+        isolate_children: bool,
+        has_reader: bool,
+    ) -> Self {
         let filters = project_filters(style);
         let mask = inspect_css_mask(style);
         // A mask needs a destination for DestIn. Reuse that same group for
         // opacity and blending. A real filter already isolates its children.
-        let group = matches!(mask, CssMaskPlan::Supported { .. })
+        let backdrop = !filters.backdrop.is_empty() || filters.backdrop_url;
+        let hinted = has_reader && anticipates_backdrop_root(style);
+        let group = backdrop
+            || hinted
+            || matches!(mask, CssMaskPlan::Supported { .. })
             || style.opacity() < 1.0
             || style.blend_mode() != PaintBlendMode::Normal
             || (filters.effects.is_empty() && (filters.has_identity_effect || isolate_children));
+        let backdrop_root = backdrop
+            || hinted
+            || filters.has_identity_effect
+            || filters.skipped_url
+            || !filters.effects.is_empty()
+            || !matches!(mask, CssMaskPlan::None)
+            || style.opacity() < 1.0
+            || style.blend_mode() != PaintBlendMode::Normal;
         Self {
+            backdrop_root,
             filters,
             mask,
             group,
@@ -68,7 +107,7 @@ impl ContextEffects {
         // Filter source paint may sample outside a CSS clip. Keep the
         // rectangle around the filtered output and omit it from the
         // per-fragment clip chain until this context closes.
-        let filter_output_clips = if has_filter_group {
+        let filter_output_clips = if has_filter_group || !filters.backdrop.is_empty() {
             active_clips.push_filter_output_clips(
                 projection,
                 projection
@@ -116,17 +155,6 @@ impl ContextEffects {
                 ),
             );
         }
-        if filters.has_backdrop_filter {
-            push_diagnostic_once(
-                snapshot,
-                "backdrop-filter-unsupported",
-                format!(
-                    "{} uses backdrop-filter, which the CPU backend does not implement",
-                    layout_box.source_label
-                ),
-            );
-        }
-
         // Visible overflow can extend beyond a zero-sized parent. Filters
         // also need source pixels outside the output viewport.
         let effect_source_clip = viewport_transform
@@ -193,8 +221,70 @@ impl ContextEffects {
             });
         }
 
+        let source_layers = filters.effects.len() + usize::from(clip_path_layer);
+        let prior_backdrop_depth = active_clips.backdrop_depth;
+        let ancestor_layers =
+            prior_backdrop_depth + source_layers + usize::from(self.group) + filter_output_clips;
+        // The document root has no page backdrop of its own.
+        if id != projection.world.root
+            && style.is_visible()
+            && (filters.backdrop_url || !filters.backdrop.is_empty())
+        {
+            let [_, b, c, _, _, _] = transform.coefficients;
+            if filters.backdrop_url {
+                push_diagnostic_once(
+                    snapshot,
+                    "backdrop-filter-url-unsupported",
+                    format!("{} requires a URL backdrop filter", layout_box.source_label),
+                );
+            } else if projection.resolved_transform_has_unsupported_3d(id)
+                || ((b != 0. || c != 0.)
+                    && filters.backdrop.iter().any(|f| {
+                        matches!(
+                            f,
+                            crate::PaintFilter::Blur(_) | crate::PaintFilter::DropShadow { .. }
+                        )
+                    }))
+            {
+                push_diagnostic_once(
+                    snapshot,
+                    "backdrop-filter-transform-unsupported",
+                    format!(
+                        "{} requires non-axis-aligned spatial sampling",
+                        layout_box.source_label
+                    ),
+                );
+            } else {
+                // Match the box background's overflow clips. They constrain
+                // the result only, so the read can still reach pixels outside.
+                active_clips.transition_to(
+                    projection,
+                    projection
+                        .geometry(projection.world.boxes.index_of(id))
+                        .clip_chain,
+                    snapshot,
+                );
+                snapshot.push_fragment(PaintFragment::Backdrop {
+                    filters: filters.backdrop.clone().into_boxed_slice(),
+                    clip: paint_space.pixel_snapped_box_clip(
+                        areas.shape(BoxModelBox::Border),
+                        snapshot.pixel_grid(),
+                    ),
+                    transform: paint_space.property_transform(),
+                    ancestor_layers: ancestor_layers + active_clips.nodes.len(),
+                });
+                active_clips.clear(snapshot);
+            }
+        }
+        active_clips.backdrop_depth = if self.backdrop_root || clip_path_layer {
+            0
+        } else {
+            ancestor_layers
+        };
+
         OpenEffects {
-            source_layers: filters.effects.len() + usize::from(clip_path_layer),
+            prior_backdrop_depth,
+            source_layers,
             filter_output_clips,
             mask_layer,
             group: self.group,
@@ -211,6 +301,7 @@ impl OpenEffects {
         active_clips: &mut ActivePaintClipChain,
         snapshot: &mut PaintSnapshot,
     ) {
+        active_clips.backdrop_depth = self.prior_backdrop_depth;
         pop_clips(self.source_layers, snapshot);
         if self.mask_layer {
             let layout_box = &projection.world.boxes[id];

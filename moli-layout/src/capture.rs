@@ -171,6 +171,7 @@ pub(crate) struct ResolvedPaintCapture {
     pub(crate) viewport_to_surface: LayoutTransform2D,
     pub(crate) surface: PaintCaptureSurface,
     pub(crate) raster_crop: Option<PaintCaptureCrop>,
+    pub(crate) clip_source_bounds: Option<LayoutRect>,
     /// Clip painted content to the transformed live viewport. The propagated
     /// canvas color still clears the whole surface, matching the compositor.
     pub(crate) clip_to_viewport: bool,
@@ -275,41 +276,46 @@ impl PaintCaptureRequest {
         }
 
         surface.device_scale = device_scale;
+        let source_bounds = match self.region {
+            PaintCaptureRegion::TransformedViewport { .. } => Some(viewport_bounds),
+            PaintCaptureRegion::PageClip { .. } if self.include_viewport_controls => {
+                Some(viewport_bounds)
+            }
+            PaintCaptureRegion::PageClip { .. } => Some(LayoutRect::new(
+                -viewport_scroll.x,
+                -viewport_scroll.y,
+                content_size.width,
+                content_size.height,
+            )),
+            _ => None,
+        };
         let mut capture = ResolvedPaintCapture {
             viewport_rect,
             viewport_to_surface,
             surface,
             raster_crop: None,
+            clip_source_bounds: source_bounds,
             clip_to_viewport,
             print_document: self.region == PaintCaptureRegion::PrintDocument,
             include_backgrounds: self.include_backgrounds,
             paint_root_scrollbars: self.include_viewport_controls,
             base_background_color: self.base_background_color,
         };
-        if self.clip_filter_outset > 0.0 {
-            let source_bounds = match self.region {
-                PaintCaptureRegion::TransformedViewport { .. } => Some(viewport_bounds),
-                PaintCaptureRegion::PageClip { .. } if self.include_viewport_controls => {
-                    Some(viewport_bounds)
-                }
-                PaintCaptureRegion::PageClip { .. } => Some(LayoutRect::new(
-                    -viewport_scroll.x,
-                    -viewport_scroll.y,
-                    content_size.width,
-                    content_size.height,
-                )),
-                _ => None,
-            };
-            if let Some(source_bounds) = source_bounds {
-                capture.outset_filter_raster(source_bounds, self.clip_filter_outset)?;
-            }
+        if self.clip_filter_outset > 0.0
+            && let Some(source_bounds) = source_bounds
+        {
+            capture.outset_filter_raster(source_bounds, self.clip_filter_outset)?;
         }
         Ok(capture)
     }
 }
 
 impl ResolvedPaintCapture {
-    fn outset_filter_raster(&mut self, bounds: LayoutRect, outset: f32) -> Result<(), LayoutError> {
+    pub(crate) fn outset_filter_raster(
+        &mut self,
+        bounds: LayoutRect,
+        outset: f32,
+    ) -> Result<(), LayoutError> {
         let scale = f64::from(self.surface.device_scale);
         let raster_scale = self
             .surface
@@ -332,11 +338,13 @@ impl ResolvedPaintCapture {
             return Ok(());
         }
 
-        self.raster_crop = Some(PaintCaptureCrop {
+        let crop = self.raster_crop.get_or_insert(PaintCaptureCrop {
             surface: self.surface,
-            x: left as u32,
-            y: top as u32,
+            x: 0,
+            y: 0,
         });
+        crop.x = crop.x.saturating_add(left as u32);
+        crop.y = crop.y.saturating_add(top as u32);
         // Offset by whole pixels so the padded raster samples the same subpixel
         // positions as the original capture. Keep the output's original scale.
         self.viewport_to_surface.coefficients[4] += left / scale;

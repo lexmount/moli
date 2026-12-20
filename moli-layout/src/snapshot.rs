@@ -997,6 +997,14 @@ pub enum PaintFragment {
         transform: PaintTransform2D,
         filter: Option<PaintFilter>,
     },
+    /// Sample the unfinished sources through the nearest backdrop root.
+    /// The border clip applies only to the filtered pixels, before foreground paint.
+    Backdrop {
+        filters: Box<[PaintFilter]>,
+        clip: PaintShape,
+        transform: PaintTransform2D,
+        ancestor_layers: usize,
+    },
     /// Begins a clip-only layer.
     PushClip {
         shape: PaintShape,
@@ -1448,6 +1456,17 @@ fn rebase_embedded_fragment(
             clip,
             transform: parent.concatenate(transform),
             filter,
+        },
+        PaintFragment::Backdrop {
+            filters,
+            clip,
+            transform,
+            ancestor_layers,
+        } => PaintFragment::Backdrop {
+            filters,
+            clip,
+            transform: parent.concatenate(transform),
+            ancestor_layers,
         },
         PaintFragment::PushClip { shape, transform } => PaintFragment::PushClip {
             shape,

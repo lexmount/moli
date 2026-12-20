@@ -1,21 +1,8 @@
-//! CSS filter backend adaptation.
-//!
-//! Conversion starts from Blitz d788124a's AnyRender filter mapping. Blur and
-//! drop-shadow execute directly in the pinned Vello CPU 0.2 backend. The other
-//! CSS color-only functions are applied to an isolated one-shot RGBA layer so
-//! they share one complete matrix implementation instead of depending on the
-//! backend's currently partial single-node filter coverage.
+//! Source bounds and straight RGBA reference filters for CPU fallback.
 
-use crate::{
-    geometry::{finite_nonnegative, finite_or_zero},
-    scene::backend_filter,
-};
+use crate::geometry::{finite_nonnegative, finite_or_zero};
 use moli_layout::PaintFilter;
 use peniko::kurbo::{Affine, Rect, Vec2};
-
-pub(super) fn is_software_color_filter(filter: &PaintFilter) -> bool {
-    backend_filter(filter).is_none()
-}
 
 pub(super) fn filter_input_bounds(output: Rect, filter: &PaintFilter, transform: Affine) -> Rect {
     let (blur, x, y) = match *filter {
@@ -44,33 +31,11 @@ pub(super) fn filter_input_bounds(output: Rect, filter: &PaintFilter, transform:
 }
 
 pub(super) fn apply_software_color_filter(rgba: &mut [u8], filter: &PaintFilter) {
-    use anyrender::filters::color_transformation::ColorMatrix;
-
-    let matrix = match *filter {
-        PaintFilter::Brightness(amount) => rgb_linear_matrix(amount, 0.0),
-        PaintFilter::Contrast(amount) => rgb_linear_matrix(amount, -(0.5 * amount) + 0.5),
-        PaintFilter::Grayscale(amount) => ColorMatrix::grayscale(amount),
-        PaintFilter::HueRotate(angle) => ColorMatrix::hue_rotate(angle),
-        PaintFilter::Invert(amount) => rgb_linear_matrix(1.0 - 2.0 * amount, amount),
-        PaintFilter::Opacity(amount) => {
-            for [_, _, _, alpha] in rgba.as_chunks_mut::<4>().0 {
-                let value = amount * (f32::from(*alpha) / 255.0);
-                *alpha = (finite_or_zero(value).clamp(0.0, 1.0) * 255.0).round() as u8;
-            }
-            return;
-        }
-        PaintFilter::Saturate(amount) => ColorMatrix::saturate(amount),
-        PaintFilter::Sepia(amount) => ColorMatrix::sepia(amount),
-        PaintFilter::LuminanceToAlpha { linear_rgb } => {
-            apply_luminance_to_alpha(rgba, linear_rgb);
-            return;
-        }
-        PaintFilter::Blur(_)
-        | PaintFilter::DropShadow { .. }
-        | PaintFilter::Offset(_)
-        | PaintFilter::SvgGraph(_) => return,
-    };
-    apply_color_matrix(rgba, &matrix.0);
+    if let PaintFilter::LuminanceToAlpha { linear_rgb } = *filter {
+        apply_luminance_to_alpha(rgba, linear_rgb);
+    } else if let Some(matrix) = crate::scene::color_matrix(filter) {
+        apply_color_matrix(rgba, &matrix.0);
+    }
 }
 
 fn apply_luminance_to_alpha(rgba: &mut [u8], linear_rgb: bool) {
@@ -111,16 +76,6 @@ fn apply_color_matrix(rgba: &mut [u8], matrix: &[f32; 20]) {
             *output_channel = (finite_or_zero(output).clamp(0.0, 1.0) * 255.0).round() as u8;
         }
     }
-}
-
-fn rgb_linear_matrix(
-    slope: f32,
-    intercept: f32,
-) -> anyrender::filters::color_transformation::ColorMatrix {
-    anyrender::filters::color_transformation::ColorMatrix([
-        slope, 0.0, 0.0, 0.0, intercept, 0.0, slope, 0.0, 0.0, intercept, 0.0, 0.0, slope, 0.0,
-        intercept, 0.0, 0.0, 0.0, 1.0, 0.0,
-    ])
 }
 
 #[cfg(test)]

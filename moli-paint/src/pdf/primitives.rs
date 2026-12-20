@@ -139,6 +139,21 @@ fn scope_ends(fragments: &[PaintFragment]) -> Result<Vec<(usize, bool)>, PdfErro
                     || *composite != PaintCompositeMode::SrcOver;
                 stack.push(i);
             }
+            PaintFragment::Backdrop {
+                ancestor_layers, ..
+            } => {
+                // A source-only raster may start at the backdrop root. If
+                // the read reaches the page, include its enclosing effects
+                // in the same page replay used for additive blending.
+                let start = stack
+                    .len()
+                    .saturating_sub(ancestor_layers.saturating_add(1));
+                if let Some(&group) = stack.get(start) {
+                    scopes[group].1 = true;
+                } else {
+                    scopes[i] = (i, true);
+                }
+            }
             PaintFragment::PushClip { .. } => stack.push(i),
             PaintFragment::PopLayer => {
                 let start = stack.pop().expect("validated paint scopes");
@@ -178,7 +193,7 @@ impl<'a> PdfPaintStream<'a> {
                 let group = RasterGroup::prepare(snapshot, &fragments[index..=end], glyphs)?;
                 // Nested blends have already promoted their enclosing layer
                 // to a raster group. Only page-level blends reach this point.
-                if is_additive(&fragments[index]) {
+                if is_additive(&fragments[index]) || group.reads_page {
                     root_blends.push(group.extent);
                 }
                 raster_groups.insert(index, group);
@@ -360,6 +375,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
                 // Root additive pixels are already covered by the page
                 // replay. Preserve searchable text exactly once.
                 if is_additive(fragment)
+                    || group.reads_page
                     || self.rasterize(fragments, group.extent, group.input_padding)?
                 {
                     self.effect_text(fragments)?;

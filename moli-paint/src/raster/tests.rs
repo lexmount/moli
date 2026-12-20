@@ -1284,7 +1284,7 @@ fn rectangular_clip_scopes_bound_following_fragments() {
 }
 
 #[test]
-fn color_filter_layers_are_executed_by_the_one_shot_rgba_fallback() {
+fn color_filter_layers_apply_the_specified_matrix() {
     let mut snapshot = snapshot(2, 2, 1.0);
     snapshot.push_fragment(PaintFragment::PushLayer {
         opacity: 1.0,
@@ -2089,10 +2089,142 @@ fn clipping_preserves_the_parent_backdrop_and_still_clips_later_siblings() {
         PaintFragment::PopLayer,
         PaintFragment::PopLayer,
     ];
-    let image = raster_snapshot(&scene).unwrap();
-    let pixel = |x: usize| &image.rgba[x * 4..x * 4 + 4];
-    assert_eq!(pixel(2), [255, 0, 0, 255]);
-    assert_eq!(pixel(8), [255, 255, 0, 255]);
-    assert_eq!(pixel(14), [0, 0, 0, 255]);
-    assert_eq!(pixel(20), [255, 0, 0, 255]);
+    for left in [4.0, 4.5] {
+        scene.fragments[1] = clip(left, 24.0 - left);
+        for fills in [1, 2] {
+            if fills == 2 {
+                scene.fragments.insert(4, scene.fragments[4].clone());
+            }
+            let image = raster_snapshot(&scene).unwrap();
+            let pixel = |x: usize| &image.rgba[x * 4..x * 4 + 4];
+            assert_eq!(pixel(2), [255, 0, 0, 255]);
+            assert_eq!(pixel(4), [255, if left == 4.5 { 128 } else { 255 }, 0, 255]);
+            assert_eq!(pixel(8), [255, 255, 0, 255]);
+            assert_eq!(pixel(14), [0, 0, 0, 255]);
+            assert_eq!(pixel(20), [255, 0, 0, 255]);
+            if fills == 2 {
+                scene.fragments.remove(4);
+            }
+        }
+    }
+}
+
+#[test]
+fn native_color_filters_match_the_straight_rgba_reference() {
+    for filter in [
+        PaintFilter::Brightness(1.4),
+        PaintFilter::Contrast(0.7),
+        PaintFilter::Invert(0.8),
+        PaintFilter::Sepia(0.85),
+        PaintFilter::Saturate(1.3),
+        PaintFilter::HueRotate(0.9),
+        PaintFilter::Grayscale(0.4),
+        PaintFilter::Opacity(0.4),
+    ] {
+        assert!(crate::scene::backend_filter(&filter).is_some());
+        for canvas in [
+            PaintColor::WHITE,
+            PaintColor::BLACK,
+            PaintColor::TRANSPARENT,
+        ] {
+            for scale in [1.0, 1.5, 2.0] {
+                let mut frame = snapshot(11, 6, scale);
+                frame.canvas_color = canvas;
+                frame.push_fragment(PaintFragment::PushLayer {
+                    opacity: 1.0,
+                    blend_mode: PaintBlendMode::Normal,
+                    composite: PaintCompositeMode::SrcOver,
+                    clip: PaintShape::Rect(PaintRect::new(-1.0, 0.0, 11.5, 5.5)),
+                    transform: PaintTransform2D::IDENTITY,
+                    filter: Some(filter.clone()),
+                });
+                for (i, alpha) in [0., 1. / 255., 0.5, 1.].into_iter().enumerate() {
+                    frame.push_fragment(PaintFragment::solid_rect(
+                        PaintRect::new(i as f32 * 3. - 1., 0., 3., 6.),
+                        PaintColor::new(0.27, 0.65, 0.83, alpha),
+                    ));
+                }
+                frame.push_fragment(PaintFragment::PopLayer);
+                let actual = raster_snapshot(&frame).unwrap();
+                crate::scene::FORCE_SOFTWARE.set(true);
+                let reference = raster_snapshot(&frame);
+                crate::scene::FORCE_SOFTWARE.set(false);
+                let reference = reference.unwrap();
+                if let Some(i) = actual
+                    .rgba
+                    .iter()
+                    .zip(&reference.rgba)
+                    .position(|(a, b)| a != b)
+                {
+                    panic!(
+                        "{filter:?} at {scale}x over {canvas:?}, byte {i}: native {} reference {}",
+                        actual.rgba[i], reference.rgba[i]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn backdrop_budget_counts_sibling_surfaces_and_checks_the_read_boundary() {
+    let mut scene = snapshot(1024, 1024, 1.);
+    let mut read = PaintFragment::Backdrop {
+        filters: Box::new([PaintFilter::Invert(1.)]),
+        clip: PaintShape::Rect(PaintRect::new(0., 0., 1024., 1024.)),
+        transform: PaintTransform2D::IDENTITY,
+        ancestor_layers: 1,
+    };
+    scene.push_fragment(read.clone());
+    assert!(matches!(
+        raster_snapshot(&scene),
+        Err(PaintError::LayerStackUnderflow { .. })
+    ));
+    if let PaintFragment::Backdrop {
+        ancestor_layers, ..
+    } = &mut read
+    {
+        *ancestor_layers = 0;
+    }
+    scene.fragments = vec![read; 65];
+    assert!(matches!(
+        raster_snapshot(&scene),
+        Err(PaintError::TransientRasterBudgetExceeded { .. })
+    ));
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn replacing_a_backdrop_input_repaints_the_filtered_bgra_viewport() {
+    let mut first = snapshot(50, 60, 1.);
+    let image = first.add_image(Arc::new(
+        moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap(),
+    ));
+    first.push_fragment(PaintFragment::Image(PaintImage {
+        image,
+        destination: PaintRect::new(0., 12., 50., 20.),
+        sampling: PaintImageSampling::Linear,
+        transform: PaintTransform2D::IDENTITY,
+    }));
+    first.push_fragment(PaintFragment::Backdrop {
+        filters: Box::new([PaintFilter::Blur(3.), PaintFilter::Invert(1.)]),
+        clip: PaintShape::Rect(PaintRect::new(0., 2., 50., 49.)),
+        transform: PaintTransform2D::IDENTITY,
+        ancestor_layers: 0,
+    });
+    let mut second = first.clone();
+    second.images[image.index()] =
+        Arc::new(moli_image::RgbaImage::try_new(1, 1, vec![0, 255, 0, 255]).unwrap()).into();
+    let layout = raster_buffer_layout(50., 60., 1.).unwrap();
+    let rows = raster_damage_rows(&first, &second, layout);
+    assert_eq!(rows, 0..layout.height);
+    let mut actual = vec![0; layout.byte_len];
+    let mut expected = actual.clone();
+    let format = RasterPixelFormat::Bgra8;
+    raster_snapshot_into(&first, &mut actual, format).unwrap();
+    raster_snapshot_into(&second, &mut expected, format).unwrap();
+    let at = (10 * 50 + 25) * 4;
+    assert_ne!(&actual[at..at + 4], &expected[at..at + 4]);
+    raster_snapshot_rows_into(&second, &mut actual, format, rows).unwrap();
+    assert_eq!(actual, expected);
 }

@@ -13,7 +13,7 @@ use crate::geometry::{finite_nonnegative, finite_or_zero};
 use anyrender::{Filter, filters::FilterEffect};
 use moli_layout::PaintFilter;
 
-pub(crate) fn backend_filter(filter: &PaintFilter) -> Option<Filter> {
+fn filter_effect(filter: &PaintFilter) -> Option<FilterEffect> {
     let effect = match *filter {
         PaintFilter::Blur(radius) => FilterEffect::blur(finite_nonnegative(radius)),
         PaintFilter::Offset(offset) => FilterEffect::Offset(peniko::kurbo::Vec2::new(
@@ -30,16 +30,71 @@ pub(crate) fn backend_filter(filter: &PaintFilter) -> Option<Filter> {
             finite_nonnegative(blur_radius),
             super::to_backend_color(color),
         ),
-        PaintFilter::Brightness(_)
-        | PaintFilter::Contrast(_)
-        | PaintFilter::Grayscale(_)
-        | PaintFilter::HueRotate(_)
-        | PaintFilter::Invert(_)
-        | PaintFilter::Opacity(_)
-        | PaintFilter::Saturate(_)
-        | PaintFilter::Sepia(_)
-        | PaintFilter::LuminanceToAlpha { .. }
-        | PaintFilter::SvgGraph(_) => return None,
+        _ => FilterEffect::ColorMatrix(color_matrix(filter)?),
     };
-    Some(Filter::single(effect))
+    Some(effect)
+}
+
+pub(crate) fn backdrop_filter(filters: &[PaintFilter], ancestor_layers: usize) -> Option<Filter> {
+    let effects = filters
+        .iter()
+        .map(|filter| {
+            let mut effect = filter_effect(filter)?;
+            if let FilterEffect::GaussianBlur(blur) = &mut effect {
+                blur.edge_mode = anyrender::filters::EdgeMode::Mirror;
+            }
+            Some(effect)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut graph = Filter::linear_list(effects.into_iter());
+    graph.backdrop_ancestors = ancestor_layers;
+    anyrender_vello_cpu::supports_backdrop_filter(&graph).then_some(graph)
+}
+
+pub(crate) fn backend_filter(filter: &PaintFilter) -> Option<Filter> {
+    let effect = filter_effect(filter)?;
+    #[cfg(test)]
+    if matches!(effect, FilterEffect::ColorMatrix(_)) && FORCE_SOFTWARE.get() {
+        return None;
+    }
+    let filter = Filter::single(effect);
+    anyrender_vello_cpu::supports_filter(&filter).then_some(filter)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FORCE_SOFTWARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn color_matrix(
+    filter: &PaintFilter,
+) -> Option<anyrender::filters::color_transformation::ColorMatrix> {
+    use anyrender::filters::color_transformation::ColorMatrix;
+
+    let matrix = match *filter {
+        PaintFilter::Brightness(amount) => rgb_linear_matrix(amount, 0.0),
+        PaintFilter::Contrast(amount) => rgb_linear_matrix(amount, -(0.5 * amount) + 0.5),
+        PaintFilter::Grayscale(amount) => ColorMatrix::grayscale(amount),
+        PaintFilter::HueRotate(angle) => ColorMatrix::hue_rotate(angle),
+        PaintFilter::Invert(amount) => rgb_linear_matrix(1.0 - 2.0 * amount, amount),
+        PaintFilter::Opacity(amount) => {
+            let mut matrix = rgb_linear_matrix(1.0, 0.0);
+            matrix.0[18] = amount;
+            matrix
+        }
+        PaintFilter::Saturate(amount) => ColorMatrix::saturate(amount),
+        PaintFilter::Sepia(amount) => ColorMatrix::sepia(amount),
+        _ => return None,
+    };
+    Some(matrix)
+}
+
+fn rgb_linear_matrix(
+    slope: f32,
+    intercept: f32,
+) -> anyrender::filters::color_transformation::ColorMatrix {
+    anyrender::filters::color_transformation::ColorMatrix([
+        slope, 0.0, 0.0, 0.0, intercept, 0.0, slope, 0.0, 0.0, intercept, 0.0, 0.0, slope, 0.0,
+        intercept, 0.0, 0.0, 0.0, 1.0, 0.0,
+    ])
 }

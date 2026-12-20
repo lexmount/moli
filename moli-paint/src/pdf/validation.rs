@@ -35,6 +35,15 @@ pub(super) fn validate(snapshot: &PaintSnapshot) -> Result<(), PdfError> {
                 shape(clip) && opacity.is_finite() && filter.as_ref().is_none_or(valid_filter),
                 *transform,
             ),
+            PaintFragment::Backdrop {
+                clip,
+                transform,
+                filters,
+                ..
+            } => (
+                shape(clip) && !filters.is_empty() && filters.iter().all(valid_filter),
+                *transform,
+            ),
             PaintFragment::PushClip {
                 shape: value,
                 transform,
