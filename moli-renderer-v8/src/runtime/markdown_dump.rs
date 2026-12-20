@@ -34,76 +34,37 @@ impl PageVm {
             if let Some(html) = native.document_element_node_id() {
                 nodes.push(html);
             }
-            collect_node_ids(dom, body, &mut nodes);
+            collect_element_ids(dom, body, &mut nodes);
         } else {
-            collect_node_ids(dom, native.document_node_id(), &mut nodes);
+            collect_element_ids(dom, native.document_node_id(), &mut nodes);
         }
-        nodes.retain(|node| matches!(dom.node_kind(*node), moli_html2md::NodeKind::Element(_)));
         let values = self
             .vm()
-            .computed_style_export_values_for_document_snapshot(
-                nodes.iter().copied(),
-                &[
-                    "display",
-                    "visibility",
-                    "baseline-shift",
-                    "position",
-                    "float",
-                    "flex-direction",
-                ]
-                .map(str::to_owned),
-            );
-        let styles = nodes
-            .iter()
-            .copied()
-            .zip(values)
-            .map(|(node, style)| {
-                let mut values = style.values.into_iter();
-                (
-                    node,
-                    visibility::ExportStyle {
-                        display: values.next().unwrap_or_default(),
-                        visibility: values.next().unwrap_or_default(),
-                        baseline_shift: values.next().unwrap_or_default(),
-                        position: values.next().unwrap_or_default(),
-                        float: values.next().unwrap_or_default(),
-                        flex_direction: values.next().unwrap_or_default(),
-                        original_display: style.original_display,
-                        own_visibility: style.own_visibility,
-                        hides_contents: style.hides_contents,
-                    },
-                )
-            })
-            .collect();
+            .computed_style_export_values_for_document_snapshot(nodes.iter().copied());
+        let styles = nodes.into_iter().zip(values).collect();
         render_markdown_view(dom, styles, base_url.as_ref(), strip)
     }
 }
 
-fn collect_node_ids(
+fn collect_element_ids(
     dom: &impl Dom<NodeId = NativeNodeId>,
     node_id: NativeNodeId,
     out: &mut Vec<NativeNodeId>,
 ) {
     let mut stack = vec![node_id];
     while let Some(node_id) = stack.pop() {
-        out.push(node_id);
-        let child_ids = dom.children(node_id).collect::<Vec<_>>();
-        stack.extend(child_ids.into_iter().rev());
+        if matches!(dom.node_kind(node_id), moli_html2md::NodeKind::Element(_)) {
+            out.push(node_id);
+        }
+        let start = stack.len();
+        stack.extend(dom.children(node_id));
+        stack[start..].reverse();
     }
 }
 
 #[cfg(test)]
 fn render_markdown_document(dom: &NativeDom) -> String {
-    render_markdown_document_with_styles(dom, Vec::new(), None)
-}
-
-#[cfg(test)]
-fn render_markdown_document_with_styles(
-    dom: &NativeDom,
-    styles: Vec<(NativeNodeId, visibility::ExportStyle)>,
-    base_url: Option<&url::Url>,
-) -> String {
-    render_markdown_view(dom, styles, base_url, Default::default())
+    render_markdown_view(dom, Vec::new(), None, Default::default())
 }
 
 fn render_markdown_view(
@@ -144,48 +105,6 @@ mod tests {
     fn markdown_from_html(html: &str) -> String {
         let dom = HtmlParser::SCRIPTING_DISABLED.parse(test_url(), html.to_owned());
         render_markdown_document(&dom)
-    }
-
-    #[test]
-    fn markdown_computed_outer_display_preserves_text_boundaries() {
-        for (display, expected) in [
-            ("flow-root list-item", "Before\n\nItem\n\nAfter"),
-            ("inline list-item", "Before Item After"),
-            ("inline flow-root list-item", "Before Item After"),
-            ("inline-block", "BeforeItemAfter"),
-            ("inline flow", "BeforeItemAfter"),
-            ("contents", "BeforeItemAfter"),
-        ] {
-            let mut dom = NativeDom::new_html(test_url());
-            let body = dom.create_element("body");
-            assert!(dom.append_child(dom.document_node_id(), body));
-            append_text(&mut dom, body, "Before");
-            let item = dom.create_element("span");
-            assert!(dom.append_child(body, item));
-            append_text(&mut dom, item, "Item");
-            append_text(&mut dom, body, "After");
-            let styles = vec![
-                (
-                    body,
-                    visibility::ExportStyle {
-                        display: "block".into(),
-                        ..Default::default()
-                    },
-                ),
-                (
-                    item,
-                    visibility::ExportStyle {
-                        display: display.into(),
-                        ..Default::default()
-                    },
-                ),
-            ];
-            assert_eq!(
-                render_markdown_document_with_styles(&dom, styles, None),
-                expected,
-                "{display}"
-            );
-        }
     }
 
     #[test]

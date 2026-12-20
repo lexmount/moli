@@ -72,10 +72,17 @@ fn rendered_check_reads_observed_ancestor_styles_without_rebinding() {
 
     // Holding the binding catches a fresh traversal per element without timing the export.
     engine.dom_adapter.with_bound_host(&host, |binding| {
-        assert!(engine.is_rendered_after_style_observation(&host, visible));
-        assert!(!engine.is_rendered_after_style_observation(&host, hidden));
-        assert!(!engine.is_rendered_after_style_observation(&host, child));
-        assert!(!engine.is_rendered_after_style_observation(&host, unresolved));
+        let mut ancestors = crate::style_engine::AncestorQueries::default();
+        for node in [child, hidden, visible, unresolved] {
+            assert_eq!(
+                engine.is_rendered_after_style_observation(&host, node, None),
+                node == visible,
+            );
+            assert_eq!(
+                engine.is_rendered_after_style_observation(&host, node, Some(&mut ancestors)),
+                node == visible,
+            );
+        }
         assert_eq!(binding.bound_node_count(), 0);
     });
 }

@@ -10,7 +10,6 @@ use crate::webidl;
 
 use super::super::node::{node_is_element, node_runtime_and_handle_from_object_or_detached};
 mod accessors;
-mod ancestry;
 mod computed_names;
 mod declaration;
 #[cfg(feature = "devtools")]
@@ -630,61 +629,70 @@ pub(crate) fn computed_style_property_values_for_document_snapshot(
     Ok(sample_style_property_values(host, handles, properties))
 }
 
-#[cfg(feature = "devtools")]
+#[cfg(any(feature = "devtools", test))]
 fn sample_style_property_values(
     host: &PageScriptHost,
     handles: impl IntoIterator<Item = DomHandle>,
     properties: &[String],
 ) -> Vec<Vec<String>> {
-    computed_style_export_values_for_document_snapshot(host, handles, properties)
-        .into_iter()
-        .map(|style| style.values)
-        .collect()
+    let columns = declaration::SnapshotProperties::new(properties);
+    map_document_snapshot_styles(
+        host,
+        handles,
+        || vec![String::new(); properties.len()],
+        |read| columns.values_for(read),
+    )
 }
 
+/// Document export consumes a small set of computed facts. Keep them typed
+/// so it doesn't have to serialize and re-interpret a CSS declaration per node.
 #[derive(Default)]
 pub(crate) struct ComputedStyleExportValues {
-    pub(crate) values: Vec<String>,
+    pub(crate) display: Option<style::values::specified::box_::Display>,
+    pub(crate) original_display: Option<style::values::specified::box_::Display>,
+    pub(crate) visibility: Option<style::computed_values::visibility::T>,
+    pub(crate) baseline_shift: Option<style::values::generics::box_::BaselineShiftKeyword>,
+    pub(crate) positioned: bool,
+    pub(crate) floated: bool,
+    pub(crate) flex_column: bool,
     pub(crate) own_visibility: bool,
-    pub(crate) original_display: String,
     pub(crate) hides_contents: bool,
 }
 
 pub(crate) fn computed_style_export_values_for_document_snapshot(
     host: &PageScriptHost,
     handles: impl IntoIterator<Item = DomHandle>,
-    properties: &[String],
 ) -> Vec<ComputedStyleExportValues> {
+    map_document_snapshot_styles(host, handles, Default::default, |read| read.export_values())
+}
+
+fn map_document_snapshot_styles<T: Default>(
+    host: &PageScriptHost,
+    handles: impl IntoIterator<Item = DomHandle>,
+    hidden_frame: impl Fn() -> T,
+    project: impl Fn(&ComputedStyleRead<'_>) -> T,
+) -> Vec<T> {
     let mut observation = StyleObservation::new(host);
-    let mut values = Vec::new();
-    let mut available = Vec::new();
+    let handles = handles.into_iter();
+    let mut values = Vec::with_capacity(handles.size_hint().0);
+    let mut available = Vec::with_capacity(values.capacity());
     for handle in handles {
         let context = document_snapshot_style_context(host, handle, |handle| {
             observation.target_is_in_flat_tree(handle)
         });
         let value = match context {
-            None => ComputedStyleExportValues::default(),
-            Some(DocumentSnapshotStyleComputation::HiddenChildFrame) => ComputedStyleExportValues {
-                values: vec![String::new(); properties.len()],
-                ..Default::default()
-            },
+            None => T::default(),
+            Some(DocumentSnapshotStyleComputation::HiddenChildFrame) => hidden_frame(),
             Some(DocumentSnapshotStyleComputation::Available { .. }) => {
                 available.push((values.len(), handle));
-                ComputedStyleExportValues::default()
+                T::default()
             }
         };
         values.push(value);
     }
     observation.prepare_targets(available.iter().map(|&(_, handle)| handle));
-    let properties = declaration::SnapshotProperties::new(properties);
     for (index, handle) in available {
-        let style = observation.read(handle);
-        values[index] = ComputedStyleExportValues {
-            values: properties.values_for(&style),
-            own_visibility: style.computed_style_has_own_visibility_value(),
-            original_display: style.computed_style_original_display(),
-            hides_contents: style.computed_style_hides_contents(),
-        };
+        values[index] = project(&observation.read(handle));
     }
     values
 }

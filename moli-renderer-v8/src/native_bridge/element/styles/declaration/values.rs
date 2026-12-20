@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use style::{properties::ComputedValues, servo_arc::Arc as ServoArc, stylesheets::CssRuleType};
 
 use super::super::super::super::PageScriptHost;
+use super::super::ComputedStyleExportValues;
 use super::observation::{ComputedStyleRead, StyleComputationContext, StyleObservation};
 use super::sizing::used_size_from_layout_snapshot;
 use super::{
@@ -127,8 +128,10 @@ impl<'a> StyleResolutionContext<'a> {
 
 /// A document snapshot requests the same properties in order for every
 /// element. Keep unsupported names in place so column indices stay stable.
+#[cfg(any(feature = "devtools", test))]
 pub(in crate::native_bridge::element::styles) struct SnapshotProperties(Vec<Option<String>>);
 
+#[cfg(any(feature = "devtools", test))]
 impl SnapshotProperties {
     pub(in crate::native_bridge::element::styles) fn new(properties: &[String]) -> Self {
         Self(
@@ -245,25 +248,46 @@ impl<'a> ComputedStyleRead<'a> {
         )
     }
 
-    pub(in crate::native_bridge::element) fn computed_style_hides_contents(&self) -> bool {
-        self.stylo_style
-            .as_ref()
-            .is_some_and(StyloComputedStyleSnapshot::hides_contents)
-    }
-
-    pub(in crate::native_bridge::element) fn computed_style_original_display(&self) -> String {
-        self.stylo_style
-            .as_ref()
-            .map(StyloComputedStyleSnapshot::original_display)
-            .unwrap_or_default()
-    }
-
-    pub(in crate::native_bridge::element) fn computed_style_has_own_visibility_value(
+    pub(in crate::native_bridge::element::styles) fn export_values(
         &self,
-    ) -> bool {
-        self.stylo_style
-            .as_ref()
-            .is_some_and(StyloComputedStyleSnapshot::has_own_visibility_value)
+    ) -> ComputedStyleExportValues {
+        use style::{
+            computed_values::{flex_direction::T as FlexDirection, visibility::T as Visibility},
+            values::{computed::Float, generics::box_::BaselineShift},
+        };
+
+        // Preserve the distinction between canonical metadata (before
+        // blockification and animation) and the CSSOM sample for this read.
+        let base = self.style_snapshot();
+        let mut export = ComputedStyleExportValues {
+            original_display: base.map(StyloComputedStyleSnapshot::original_display),
+            own_visibility: base.is_some_and(StyloComputedStyleSnapshot::has_own_visibility_value),
+            hides_contents: base.is_some_and(StyloComputedStyleSnapshot::hides_contents),
+            ..Default::default()
+        };
+        let (measured, sampled) = self.cssom_sample(None);
+        let read = measured.as_ref().unwrap_or(self);
+        if !computed_style_applies_with_observation(read.runtime, read.handle, Some(read)) {
+            return export;
+        }
+        let Some(sampled) = sampled else {
+            export.display = Some(specified_values::default_display(read.runtime, read.handle));
+            export.visibility = Some(Visibility::Visible);
+            return export;
+        };
+        let values = sampled.computed_values();
+        export.display = Some(values.clone_display());
+        export.visibility = Some(values.clone_visibility());
+        if let BaselineShift::Keyword(keyword) = values.clone_baseline_shift() {
+            export.baseline_shift = Some(keyword);
+        }
+        export.positioned = values.clone_position().is_absolutely_positioned();
+        export.floated = values.clone_float() != Float::None;
+        export.flex_column = matches!(
+            values.clone_flex_direction(),
+            FlexDirection::Column | FlexDirection::ColumnReverse
+        );
+        export
     }
 
     pub(crate) fn computed_values(&self) -> Option<ServoArc<ComputedValues>> {

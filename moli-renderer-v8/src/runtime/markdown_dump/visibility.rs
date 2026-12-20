@@ -9,20 +9,14 @@ use crate::runtime::page_surface::RendererContentStripOptions;
 
 use super::live_dom::MarkdownSource;
 
-/// Computed properties needed for document export. Paint effects such as
-/// opacity and composited colors do not determine whether source text exists.
-#[derive(Default)]
-pub(super) struct ExportStyle {
-    pub display: String,
-    pub original_display: String,
-    pub position: String,
-    pub float: String,
-    pub flex_direction: String,
-    pub visibility: String,
-    pub baseline_shift: String,
-    pub own_visibility: bool,
-    pub hides_contents: bool,
-}
+pub(super) use crate::native_bridge::element::ComputedStyleExportValues as ExportStyle;
+use style::{
+    computed_values::visibility::T as Visibility,
+    values::{
+        generics::box_::BaselineShiftKeyword,
+        specified::box_::{Display, DisplayOutside},
+    },
+};
 
 /// Read the current page's computed visibility without mutating the live DOM.
 /// Explicit disclosure content remains useful in a document dump, even while
@@ -63,7 +57,10 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
         let body = dom.native().body_node_id();
         let document_visibility_is_hidden = styles.iter().any(|(node, values)| {
             (Some(*node) == document_element || Some(*node) == body)
-                && matches!(values.visibility.as_str(), "hidden" | "collapse")
+                && matches!(
+                    values.visibility,
+                    Some(Visibility::Hidden | Visibility::Collapse)
+                )
         });
         let fragment_links = styles.iter().any(|(node, _)| {
             Dom::attribute(dom, *node, "href").is_some_and(|href| {
@@ -105,7 +102,7 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
         let hidden_nodes: HashSet<_> = styles
             .iter()
             .filter_map(|(node, values)| {
-                (values.display == "none" || values.hides_contents).then_some(*node)
+                (values.display == Some(Display::None) || values.hides_contents).then_some(*node)
             })
             .collect();
         let mut disclosure_paths = HashSet::new();
@@ -136,10 +133,10 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
         let item_blocks: HashMap<_, _> = styles
             .iter()
             .filter_map(|(node, values)| {
-                let blocks = match values.display.as_str() {
-                    "flex" | "inline-flex" => values.flex_direction.starts_with("column"),
-                    "grid" => true,
-                    "inline-grid" => false,
+                let blocks = match values.display? {
+                    Display::Flex | Display::InlineFlex => values.flex_column,
+                    Display::Grid => true,
+                    Display::InlineGrid => false,
                     _ => return None,
                 };
                 Some((*node, blocks))
@@ -211,35 +208,38 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 .parent_node(node)
                 .and_then(|parent| visibility_modes.get(&parent).copied())
                 .unwrap_or(VisibilityMode::Normal);
-            let computed_visibility = values.visibility.as_str();
+            let hidden = matches!(
+                values.visibility,
+                Some(Visibility::Hidden | Visibility::Collapse)
+            );
             let visibility_mode = if in_source {
                 VisibilityMode::Normal
-            } else if document_root
-                && document_visibility_is_hidden
-                && matches!(computed_visibility, "hidden" | "collapse")
-            {
+            } else if document_root && document_visibility_is_hidden && hidden {
                 VisibilityMode::RootVeil
-            } else if disclosure_root && matches!(computed_visibility, "hidden" | "collapse") {
+            } else if disclosure_root && hidden {
                 VisibilityMode::DisclosureVeil
             } else if !values.own_visibility {
                 // Inherited visibility follows the same distributed parent
                 // as traversal, including across a slot assignment.
                 parent_visibility
-            } else if computed_visibility == "visible" {
+            } else if values.visibility == Some(Visibility::Visible) {
                 VisibilityMode::Normal
-            } else if matches!(computed_visibility, "hidden" | "collapse") {
+            } else if hidden {
                 VisibilityMode::Hidden
             } else {
                 parent_visibility
             };
             visibility_modes.insert(node, visibility_mode);
-            let collapsed_table_part = values.visibility == "collapse"
+            let collapsed_table_part = values.visibility == Some(Visibility::Collapse)
                 && matches!(
                     Dom::node_kind(dom, node),
                     NodeKind::Element("tr" | "thead" | "tbody" | "tfoot")
                 );
             if collapsed_table_part
-                || (values.display == "none" && !in_source && !disclosure_root && !disclosure_path)
+                || (values.display == Some(Display::None)
+                    && !in_source
+                    && !disclosure_root
+                    && !disclosure_path)
                 || (parent_is_disclosure_path && !disclosure_root && !disclosure_path)
                 || dom.parent_node(node).is_some_and(|parent| {
                     suppressed.contains(&parent) || hidden_contents.contains(&parent)
@@ -255,18 +255,11 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
             {
                 source_regions.insert(node);
             }
-            let display = if values.original_display.is_empty() {
-                values.display.as_str()
-            } else {
-                values.original_display.as_str()
-            };
-            let positioned = matches!(values.position.as_str(), "absolute" | "fixed");
             let parent_item = dom
                 .parent_node(node)
                 .and_then(|parent| item_blocks.get(&parent).copied());
-            let out_of_flow = positioned
-                || (parent_item.is_none() && !matches!(values.float.as_str(), "" | "none"));
-            let item_block = if positioned { None } else { parent_item };
+            let out_of_flow = values.positioned || (parent_item.is_none() && values.floated);
+            let item_block = if values.positioned { None } else { parent_item };
             if let Some(block) = item_block {
                 if block {
                     blocks.insert(node);
@@ -274,14 +267,18 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                     inline_boundaries.insert(node);
                 }
             } else if !out_of_flow
-                && !matches!(display, "" | "none" | "contents" | "inline" | "inline flow")
+                && let Some(display) = values.original_display.or(values.display)
+                && !matches!(display, Display::None | Display::Contents | Display::Inline)
             {
-                if display.starts_with("inline") {
+                // -webkit-inline-box is a legacy box, serialized with a vendor prefix.
+                if display.outside() == DisplayOutside::Inline
+                    && display != Display::WebkitInlineBox
+                {
                     // Atomic inline glyph wrappers do not invent word spaces.
                     if matches!(
                         Dom::node_kind(dom, node),
                         NodeKind::Element("input" | "textarea" | "select" | "button")
-                    ) || display.contains("list-item")
+                    ) || display.is_list_item()
                     {
                         inline_boundaries.insert(node);
                     }
@@ -290,10 +287,9 @@ impl<'a, D: MarkdownSource> MarkdownDom<'a, D> {
                 }
             }
             if matches!(Dom::node_kind(dom, node), NodeKind::Element("span")) {
-                let vertical_align = values.baseline_shift.as_str();
-                if vertical_align == "super" {
+                if values.baseline_shift == Some(BaselineShiftKeyword::Super) {
                     superscripts.insert(node);
-                } else if vertical_align == "sub" {
+                } else if values.baseline_shift == Some(BaselineShiftKeyword::Sub) {
                     subscripts.insert(node);
                 }
             }

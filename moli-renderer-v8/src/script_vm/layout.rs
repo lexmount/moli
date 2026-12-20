@@ -99,12 +99,10 @@ impl ScriptVm {
     pub(crate) fn computed_style_export_values_for_document_snapshot(
         &self,
         handles: impl IntoIterator<Item = DomHandle>,
-        properties: &[String],
     ) -> Vec<crate::native_bridge::element::ComputedStyleExportValues> {
         crate::native_bridge::element::computed_style_export_values_for_document_snapshot(
             &self._context_host.borrow(),
             handles,
-            properties,
         )
     }
 
