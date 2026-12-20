@@ -2296,6 +2296,7 @@ mod media_streams;
 #[cfg(feature = "devtools")]
 mod mouse_click_pointer_events;
 mod mouse_layer_coordinates;
+mod scroll_input_listeners;
 #[cfg(feature = "devtools")]
 mod user_activation;
 
