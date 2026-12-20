@@ -1470,6 +1470,20 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
                 order.is_eq(),
                 &is_editable,
             );
+            if order.is_eq()
+                && !input_type.deletes_word()
+                && let Some(forward) = input_type.deletion_direction()
+                && let Some(bounds) = deletion::pruned_inline_target(
+                    runtime,
+                    host,
+                    [start, end],
+                    a,
+                    forward,
+                    &is_editable,
+                )
+            {
+                [start, end] = bounds;
+            }
         }
     }
     new_editing_range(scope, document, start, end)
