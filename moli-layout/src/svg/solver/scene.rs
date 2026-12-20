@@ -18,10 +18,10 @@ use crate::{
     svg::{
         SvgBrush, SvgClip, SvgEffects, SvgEmbeddedClip, SvgEmbeddedContent, SvgHitTarget,
         SvgMarker, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern, SvgSceneChildren,
-        SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeMarkers, SvgShapeStroke,
-        SvgTextSpanGeometry, SvgViewport, resolve_svg_image_transform, resolve_svg_stroke,
-        resolve_svg_transform, svg_blend_mode, svg_children_bounds, svg_css_filter,
-        svg_positioning_rect,
+        SvgSceneInput, SvgSceneNode, SvgShapeGeometry, SvgShapeInput, SvgShapeMarkers,
+        SvgShapeStroke, SvgTextSpanGeometry, SvgViewport, resolve_svg_image_transform,
+        resolve_svg_stroke, resolve_svg_transform, svg_blend_mode, svg_children_bounds,
+        svg_css_filter, svg_positioning_rect,
     },
 };
 use moli_svg::{
@@ -41,7 +41,8 @@ use super::{
     clip::svg_clip,
     filter::svg_filter,
     geometry::{
-        svg_geometry_for_viewport, svg_nested_viewport, svg_use_placement, svg_viewport_mapping,
+        shape_geometry, svg_geometry_for_viewport, svg_nested_viewport, svg_use_placement,
+        svg_viewport_mapping,
     },
     gradient::{computed_svg_color, computed_svg_url_target, gradient_brush},
     image::{svg_image_node, svg_image_positioning_rect},
@@ -235,7 +236,7 @@ fn image_root_background(
     };
     Some(SvgSceneNode::Shape(SvgShapeInput {
         fill: SvgBrush::Solid(color),
-        ..SvgShapeInput::geometry_only(0, rect, mapping.inverse()?)
+        ..SvgShapeInput::geometry_only(0, SvgShapeGeometry::new(rect, None), mapping.inverse()?)
     }))
 }
 
@@ -281,7 +282,6 @@ fn collect_svg_root<S: SvgLayoutSource>(
     let previous = collector
         .reuse
         .as_ref()
-        .filter(|reuse| !reuse.changed.contains(&root))
         .map(SvgReusableBranches::root_children);
     let mut children = collector.children(root, viewport, 1, previous, 0)?;
     if image && let Some(background) = image_root_background(computed, size, mapping) {
@@ -433,6 +433,7 @@ struct SvgReusableBranches<'a, N> {
     previous: &'a SvgLayoutResult<N>,
     changed: HashSet<N>,
     dirty_ancestors: HashSet<N>,
+    styles_only: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -440,6 +441,7 @@ struct SvgPreviousChildren<'a> {
     nodes: &'a [SvgSceneNode],
     offset: isize,
     end: usize,
+    resample: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -448,6 +450,7 @@ struct SvgPreviousBranch<'a> {
     offset: isize,
     start: usize,
     end: usize,
+    resample: bool,
 }
 
 impl<'a> SvgPreviousBranch<'a> {
@@ -459,6 +462,7 @@ impl<'a> SvgPreviousBranch<'a> {
             nodes: children.nodes(),
             offset: self.offset + children.index_offset,
             end: self.end,
+            resample: self.resample,
         })
     }
 }
@@ -479,12 +483,17 @@ impl<'a, N: Copy + Eq + Hash> SvgReusableBranches<'a, N> {
             previous: reuse.previous,
             changed,
             dirty_ancestors,
+            styles_only: reuse
+                .changes
+                .iter()
+                .all(|change| matches!(change, crate::LayoutSourceChange::ElementStyle(_))),
         }
     }
 
     fn root_children(&self) -> SvgPreviousChildren<'a> {
         let nodes = self.previous.scene.children.as_slice();
         let end = self.previous.elements.len();
+        let resample = self.changed.contains(&self.previous.elements[0]);
         // A root effect can wrap the whole list replayed for inline paint.
         if let [
             SvgSceneNode::Container {
@@ -498,12 +507,14 @@ impl<'a, N: Copy + Eq + Hash> SvgReusableBranches<'a, N> {
                 nodes: children.nodes(),
                 offset: children.index_offset,
                 end,
+                resample,
             };
         }
         SvgPreviousChildren {
             nodes,
             offset: 0,
             end,
+            resample,
         }
     }
 
@@ -524,6 +535,8 @@ impl<'a, N: Copy + Eq + Hash> SvgReusableBranches<'a, N> {
                         offset: children.offset,
                         start,
                         end,
+                        resample: children.resample
+                            || self.changed.contains(&self.previous.elements[start]),
                     },
                 )
             })
@@ -619,6 +632,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                 .and_then(|nodes| nodes.get(&child))
                 .copied();
             if let Some(branch) = previous_branch
+                && !branch.resample
                 && self
                     .reuse
                     .as_ref()
@@ -720,12 +734,16 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         let descriptor = element.descriptor();
         let is_geometry = descriptor.capabilities.contains(SvgCapabilities::GEOMETRY);
         let node = if is_geometry {
-            let shape = self.shape(element, computed, viewport, element_index, depth)?;
+            let geometry = previous.and_then(|branch| match branch.node {
+                SvgSceneNode::Shape(shape) => Some(&shape.geometry),
+                _ => None,
+            });
+            let shape = self.shape(element, computed, viewport, element_index, depth, geometry)?;
             if self.purpose == SvgPurpose::Inline {
                 self.record_dom_metrics(
                     element_index,
                     SvgDomMetrics {
-                        object_bounds: moli_svg::bounding_box_for_element(&shape.geometry),
+                        object_bounds: shape.geometry.bounds,
                         local_transform: Some(shape.transform),
                         ..Default::default()
                     },
@@ -740,14 +758,17 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             let transform = resolve_svg_transform(computed, viewport, || Some(rect_bounds(rect)))?;
             SvgSceneNode::Shape(SvgShapeInput::geometry_only(
                 element_index,
-                SvgGeometryElement::Rect {
-                    x: rect.x.into(),
-                    y: rect.y.into(),
-                    width: rect.width.into(),
-                    height: rect.height.into(),
-                    rx: 0.0,
-                    ry: 0.0,
-                },
+                SvgShapeGeometry::new(
+                    SvgGeometryElement::Rect {
+                        x: rect.x.into(),
+                        y: rect.y.into(),
+                        width: rect.width.into(),
+                        height: rect.height.into(),
+                        rx: 0.0,
+                        ry: 0.0,
+                    },
+                    None,
+                ),
                 transform,
             ))
         } else if descriptor.kind == ForeignObject {
@@ -905,11 +926,9 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                 (viewport, LayoutTransform2D::IDENTITY, None)
             };
             let incomplete = self.incomplete_bounds;
-            let previous = previous.and_then(SvgPreviousBranch::children).filter(|_| {
-                self.reuse
-                    .as_ref()
-                    .is_some_and(|reuse| !reuse.changed.contains(&child))
-            });
+            // Inherited styles require fresh brushes throughout a changed
+            // branch, but the prior geometry is still a valid candidate.
+            let previous = previous.and_then(SvgPreviousBranch::children);
             let children = SvgSceneChildren::from(self.children(
                 child,
                 child_viewport,
@@ -1267,6 +1286,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         viewport: SvgViewport,
         element_index: usize,
         depth: usize,
+        previous: Option<&Arc<SvgShapeGeometry>>,
     ) -> Option<SvgShapeInput> {
         use style::properties::generated::longhands::visibility::computed_value::T as Visibility;
         use style::values::{
@@ -1280,18 +1300,15 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             FillRule::Nonzero => PaintFillRule::NonZero,
             FillRule::Evenodd => PaintFillRule::EvenOdd,
         };
-        let geometry =
-            svg_geometry_for_viewport(self.reads, element.handle(), Some(computed), viewport)?;
-        if matches!(&geometry, moli_svg::SvgGeometryElement::Polyline { points, .. } if points.is_empty())
-            && element
-                .raw_attribute(moli_svg::SvgPropertyId::Points)
-                .is_some_and(|value| !value.trim().is_empty())
-        {
-            return None;
-        }
-        let transform = resolve_svg_transform(computed, viewport, || {
-            moli_svg::bounding_box_for_element(&geometry)
-        })?;
+        let geometry = shape_geometry(
+            self.reads,
+            &element,
+            computed,
+            viewport,
+            previous,
+            self.reuse.as_ref().is_some_and(|reuse| reuse.styles_only),
+        )?;
+        let transform = resolve_svg_transform(computed, viewport, || geometry.bounds)?;
         if self.purpose == SvgPurpose::Geometry {
             return Some(SvgShapeInput::geometry_only(
                 element_index,
@@ -1307,7 +1324,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             element: element.handle(),
             computed,
             viewport,
-            geometry: &geometry,
+            geometry: &geometry.element,
             depth,
         };
         let fill = self.shape_brush(
@@ -1325,7 +1342,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         let stroke = if stroke_opacity > 0.0
             && !matches!(stroke_paint.kind, SVGPaintKind::None)
             && let Some(style) =
-                resolve_svg_stroke(computed, viewport, &geometry, element.path_length())
+                resolve_svg_stroke(computed, viewport, &geometry.element, element.path_length())
         {
             let coverage_outset = (style.width * 0.5 * style.miter_limit.max(1.5)) as f32;
             let brush = self.shape_brush(
@@ -1355,7 +1372,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             None
         };
         let effects = self.effects(element.handle(), computed, viewport, depth, || {
-            moli_svg::bounding_box_for_element(&geometry)
+            geometry.bounds
         })?;
         let markers = if visible && has_markers(computed) {
             let context_paint = [Some(&fill), stroke.as_deref().map(|stroke| &stroke.brush)].map(
@@ -1372,7 +1389,8 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             && stroke.is_none()
             && SvgHitTarget::from_style(element.handle(), computed).can_hit_stroke()
         {
-            resolve_svg_stroke(computed, viewport, &geometry, element.path_length()).map(Box::new)
+            resolve_svg_stroke(computed, viewport, &geometry.element, element.path_length())
+                .map(Box::new)
         } else {
             None
         };
@@ -1716,7 +1734,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
 impl SvgShapeInput {
     fn geometry_only(
         element_index: usize,
-        geometry: SvgGeometryElement,
+        geometry: Arc<SvgShapeGeometry>,
         transform: LayoutTransform2D,
     ) -> Self {
         Self {

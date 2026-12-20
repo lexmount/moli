@@ -130,7 +130,7 @@ impl SvgPaintCommand {
 
 #[derive(Debug)]
 struct SvgPaintShape {
-    path: PaintPath,
+    path: Arc<PaintPath>,
     transform: LayoutTransform2D,
     fill: SvgBrush,
     fill_rule: PaintFillRule,
@@ -146,10 +146,48 @@ enum SvgStrokePaintPath {
     Viewport(PaintPath),
 }
 
+/// Immutable local geometry. Color, hit testing, effects and placement can
+/// change independently of the path, including during an inherited transition.
+pub struct SvgShapeGeometry {
+    pub element: SvgGeometryElement,
+    bounds: Option<moli_svg::SvgGeometryBox>,
+    d: Option<style::values::computed::DProperty>,
+    paint_path: OnceLock<Option<Arc<PaintPath>>>,
+}
+
+impl SvgShapeGeometry {
+    fn new(
+        element: SvgGeometryElement,
+        d: Option<style::values::computed::DProperty>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            bounds: moli_svg::bounding_box_for_element(&element),
+            element,
+            d,
+            paint_path: OnceLock::new(),
+        })
+    }
+
+    fn paint_path(&self) -> Option<Arc<PaintPath>> {
+        self.paint_path
+            .get_or_init(|| {
+                let bounds = layout_rect(self.bounds?);
+                let path = match &self.element {
+                    SvgGeometryElement::Path { path } => paint_path_for_svg_geometry(path, bounds),
+                    element => {
+                        paint_path_for_svg_geometry(&moli_svg::geometry_path(element)?, bounds)
+                    }
+                };
+                Some(Arc::new(path))
+            })
+            .clone()
+    }
+}
+
 #[derive(Clone)]
 pub struct SvgShapeInput {
     pub element_index: usize,
-    pub geometry: SvgGeometryElement,
+    pub geometry: Arc<SvgShapeGeometry>,
     pub transform: LayoutTransform2D,
     pub fill: SvgBrush,
     pub fill_rule: PaintFillRule,
@@ -1104,9 +1142,13 @@ fn svg_transformed_children_bounds(
         .iter()
         .filter_map(|node| match node {
             SvgSceneNode::Shape(shape) => {
-                let [a, b, c, d, e, f] = parent.concatenate(shape.transform).coefficients;
+                let transform = parent.concatenate(shape.transform);
+                if transform == LayoutTransform2D::IDENTITY {
+                    return shape.geometry.bounds;
+                }
+                let [a, b, c, d, e, f] = transform.coefficients;
                 moli_svg::bounding_box_for_transformed_element(
-                    &shape.geometry,
+                    &shape.geometry.element,
                     moli_svg::SvgMatrixComponents { a, b, c, d, e, f },
                 )
             }
@@ -1176,7 +1218,7 @@ impl SvgProjection {
             .map_or_else(SvgNodeClips::default, |_| child.clips(parent, to_viewport));
         let bounds = match child {
             SvgSceneNode::Shape(shape) => {
-                let bounds = geometry_bounds(&shape.geometry)?;
+                let bounds = layout_rect(shape.geometry.bounds?);
                 if let Some(paint) = &mut self.paint {
                     let layer = paint.begin_opacity_group(shape.opacity, shape.blend);
                     if let Some(effects) = shape.effects.as_deref() {
@@ -1310,11 +1352,12 @@ impl SvgProjection {
 
 impl SvgShapeInput {
     pub fn retained_bytes(&self) -> usize {
-        let geometry_bytes = match &self.geometry {
-            SvgGeometryElement::Path { path } => size_of_val(path.elements()),
-            SvgGeometryElement::Polyline { points, .. } => size_of_val(points.as_ref()),
-            _ => 0,
-        };
+        let geometry_bytes = size_of::<SvgShapeGeometry>()
+            + match &self.geometry.element {
+                SvgGeometryElement::Path { path } => size_of_val(path.elements()),
+                SvgGeometryElement::Polyline { points, .. } => size_of_val(points.as_ref()),
+                _ => 0,
+            };
         geometry_bytes
             + self.fill.retained_bytes()
             + self
@@ -1447,12 +1490,15 @@ impl SvgPaintScene {
         transform: LayoutTransform2D,
     ) {
         if input.fill.is_visible() || input.stroke.is_some() || input.markers.is_some() {
-            let Some(geometry_path) = moli_svg::geometry_path(&input.geometry) else {
+            let Some(path) = input.geometry.paint_path() else {
                 return;
             };
-            let path = paint_path_for_svg_geometry(&geometry_path, bounds);
             let stroke_path = input.stroke.as_ref().and_then(|stroke| {
                 use kurbo::Shape;
+                if !stroke.non_scaling && matches!(stroke.brush, SvgBrush::Solid(_)) {
+                    return None;
+                }
+                let geometry_path = moli_svg::geometry_path(&input.geometry.element)?;
                 let viewport_space = kurbo::Affine::new(transform.coefficients);
                 if !matches!(stroke.brush, SvgBrush::Solid(_)) {
                     let outline = if stroke.non_scaling {
@@ -1526,7 +1572,7 @@ impl SvgPaintScene {
                 markers: input.markers.clone(),
                 crisp_edges: input.crisp_edges
                     && matches!(
-                        input.geometry,
+                        input.geometry.element,
                         SvgGeometryElement::Rect {
                             rx: 0.0,
                             ry: 0.0,
@@ -1897,7 +1943,7 @@ impl SvgPaintShape {
                 snapshot.push_fragment(stroke.paint_solid(path.clone(), viewport_to_surface));
             }
             None if matches!(stroke.brush, SvgBrush::Solid(_)) => {
-                snapshot.push_fragment(stroke.paint_solid(self.path.clone(), transform));
+                snapshot.push_fragment(stroke.paint_solid((*self.path).clone(), transform));
             }
             None => {}
         };
@@ -1905,7 +1951,7 @@ impl SvgPaintShape {
             if let SvgBrush::Pattern(pattern) = &self.fill {
                 pattern.paint(snapshot, &self.path, transform, self.fill_rule);
             } else if self.fill.is_visible() {
-                let mut shape = PaintShape::Path(self.path.clone());
+                let mut shape = PaintShape::Path((*self.path).clone());
                 let mut placement = transform;
                 if self.crisp_edges && matches!(self.fill, SvgBrush::Solid(_)) {
                     let [_, b, c, _, _, _] = transform.coefficients;
@@ -2130,10 +2176,6 @@ pub fn svg_stroke_contains(
     }
     let outline = svg_stroke_outline(path, style);
     moli_svg::path_contains(&outline, point, SvgFillRule::NonZero)
-}
-
-fn geometry_bounds(geometry: &SvgGeometryElement) -> Option<LayoutRect> {
-    moli_svg::bounding_box_for_element(geometry).map(layout_rect)
 }
 
 fn layout_rect(bounds: moli_svg::SvgGeometryBox) -> LayoutRect {

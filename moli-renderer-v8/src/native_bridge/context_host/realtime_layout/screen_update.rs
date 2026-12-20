@@ -1000,9 +1000,9 @@ impl PageScriptHost {
         if !can_project {
             return Ok(ScreenReuse::Current);
         }
-        let mut targets = self
-            .style_engine
-            .screen_projection_targets(document, supported_damage)?;
+        let mut targets =
+            self.style_engine
+                .screen_projection_targets(host, document, supported_damage)?;
         targets.extend(svg_roots);
         if resample {
             // A final tick can retire an effect, and a hover change can
@@ -1021,21 +1021,28 @@ impl PageScriptHost {
             return Ok(ScreenReuse::Current);
         }
         let reprojected = crate::layout_renderer::with_screen_styles(self, document, |resolver| {
-            let mut styles = Vec::with_capacity(targets.len());
+            let mut styles =
+                Vec::<moli_layout::ScreenStyleUpdate<DomHandle>>::with_capacity(targets.len());
             let mut visited = HashSet::new();
+            let mut svg_updates = HashMap::<_, usize>::new();
             while let Some(mut node) = targets.pop() {
+                if resample && !visited.insert(node) {
+                    continue;
+                }
+                let changed = node;
                 let svg = host.svg_element(node).is_some();
                 if svg {
-                    // A style read or animation can report an inner SVG element
-                    // directly. Its containing viewport owns the CSS box.
+                    // Only the viewport has a CSS box. Preserve the actual
+                    // changed branches for the retained SVG solver.
                     while let Some(parent) = host.parent_node(node)
                         && host.svg_element(parent).is_some()
                     {
                         node = parent;
                     }
-                }
-                if (resample || svg) && !visited.insert(node) {
-                    continue;
+                    if let Some(&index) = svg_updates.get(&node) {
+                        styles[index].add_svg_change(changed);
+                        continue;
+                    }
                 }
                 if resample
                     && (!host.is_connected(node)
@@ -1055,7 +1062,10 @@ impl PageScriptHost {
                     .context("style_resolution")?
                     .context("missing_style")?;
                 let mut update = moli_layout::ScreenStyleUpdate::new(node, next);
-                if resample && !svg {
+                if svg {
+                    svg_updates.insert(node, styles.len());
+                    update.add_svg_change(changed);
+                } else if resample {
                     self.extend_sampled_children(document, &mut update, &mut targets)?;
                 }
                 styles.push(update);

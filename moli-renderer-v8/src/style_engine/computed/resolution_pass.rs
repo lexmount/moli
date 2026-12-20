@@ -293,9 +293,14 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         ensure!(!state.screen_uses_lazy_pseudo(handle), "lazy_pseudo");
         let element = self.prepare(handle).context("missing_style")?;
         if !supported_damage.is_empty()
-            && element
-                .borrow_data()
-                .is_some_and(|data| !supported_damage.contains(data.damage))
+            && element.borrow_data().is_some_and(|data| {
+                !crate::style_engine::screen_damage_supported(
+                    self.host,
+                    handle,
+                    supported_damage,
+                    data.damage,
+                )
+            })
         {
             bail!("layout_damage");
         }

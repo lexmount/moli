@@ -197,6 +197,77 @@ fn svg_solver_reuses_a_clean_subtree_when_earlier_siblings_change_its_indices() 
 }
 
 #[test]
+fn svg_solver_resamples_inherited_paint_without_rebuilding_local_paths() {
+    use crate::{
+        LayoutSourceChange,
+        svg::{SvgBrush, SvgSceneNode, SvgShapeInput},
+    };
+
+    fn shape(input: &crate::SvgLayoutResult<TestId>, i: usize) -> &SvgShapeInput {
+        let SvgSceneNode::Container { children, .. } = &input.scene.children[0] else {
+            panic!("expected group");
+        };
+        let SvgSceneNode::Shape(shape) = &children.nodes()[i] else {
+            panic!("expected shape");
+        };
+        shape
+    }
+
+    let mut source = TestSource::default();
+    let root = source.element(None, "svg", &[]);
+    let group = source.element(Some(root), "g", &[]);
+    let polygon = source.element(Some(group), "polygon", &[("points", "0,0 8,0 8,8")]);
+    let rect = source.element(Some(group), "rect", &[]);
+    let length =
+        |px| Size::LengthPercentage(NonNegative(LengthPercentage::new_length(Length::new(px))));
+    let style = Arc::make_mut(&mut source.0[rect.0].style).mutate_position();
+    style.set_width(length(6.0));
+    style.set_height(length(8.0));
+    let viewport = LayoutSize::new(40.0, 20.0);
+    let initial =
+        collect_svg_input(&source, root, &source.0[root.0].style, viewport, None).unwrap();
+    initial.project(Some(viewport), false);
+    let next = |source: &TestSource, previous, change| {
+        collect_svg_input_reusing(
+            source,
+            root,
+            &source.0[root.0].style,
+            viewport,
+            None,
+            Some(InlineSvgReuse {
+                previous,
+                changes: &[change],
+                reference_changes: &[],
+            }),
+        )
+        .unwrap()
+    };
+    for node in [polygon, rect] {
+        Arc::make_mut(&mut source.0[node.0].style)
+            .mutate_inherited_svg()
+            .set_fill_opacity(style::values::computed::SVGOpacity::Opacity(0.5));
+    }
+    let recolored = next(&source, &initial, LayoutSourceChange::ElementStyle(root));
+    for i in 0..2 {
+        let old = shape(&initial, i);
+        let new = shape(&recolored, i);
+        assert!(matches!(new.fill, SvgBrush::Solid(color) if color.alpha == 0.5));
+        assert!(std::sync::Arc::ptr_eq(
+            &old.geometry.paint_path().unwrap(),
+            &new.geometry.paint_path().unwrap()
+        ));
+    }
+
+    source.0[polygon.0].attributes[0].1 = "0,0 16,0 16,8";
+    Arc::make_mut(&mut source.0[rect.0].style)
+        .mutate_position()
+        .set_width(length(12.0));
+    let resized = next(&source, &recolored, LayoutSourceChange::Subtree(group));
+    assert_eq!(shape(&resized, 0).geometry.bounds.unwrap().width, 16.0);
+    assert_eq!(shape(&resized, 1).geometry.bounds.unwrap().width, 12.0);
+}
+
+#[test]
 fn svg_solver_projects_the_same_use_instance_for_bounds_paint_and_hits() {
     let mut source = TestSource::default();
     let root = source.element(None, "svg", &[("viewBox", "0 0 20 10")]);

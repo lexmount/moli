@@ -13,8 +13,8 @@ use crate::{
 use super::style_resolver::layout_style_read_scope;
 
 /// Settle outstanding selector work while the current screen layout may still
-/// be reused. Return the inline SVG viewports to refresh alongside the
-/// canonical paint damage, even when only their descendants changed.
+/// be reused. Resolve explicit SVG targets here too, but leave whole
+/// viewports reached from outside to the lazy SVG solver.
 pub(crate) fn screen_targets_allow_layout_reuse(
     runtime: &PageScriptHost,
     document: DomHandle,
@@ -23,14 +23,14 @@ pub(crate) fn screen_targets_allow_layout_reuse(
     supported_damage: ServoRestyleDamage,
 ) -> anyhow::Result<Vec<DomHandle>> {
     let host = runtime.dom_host();
-    // Targets inside an SVG (including embedded CSS) and slot inheritance
-    // still require the retained layout pass.
+    // Embedded HTML and slot inheritance still need the retained layout pass.
     if targets.iter().any(|&(root, _)| {
         !host.is_connected(root)
             || host.owner_document_handle(root) != Some(document)
             || host.containing_shadow_root(root).is_some()
-            || std::iter::successors(host.parent_node(root), |&node| host.parent_node(node))
-                .any(|node| host.svg_element(node).is_some())
+            || (host.svg_element(root).is_none()
+                && std::iter::successors(host.parent_node(root), |&node| host.parent_node(node))
+                    .any(|node| host.svg_element(node).is_some()))
     }) {
         bail!("unsupported_style_tree");
     }
@@ -50,9 +50,14 @@ pub(crate) fn screen_targets_allow_layout_reuse(
             {
                 bail!("unsupported_style_tree");
             }
-            // Only the viewport owns a CSS box. Validate its sampled style
-            // against that box in the batch and let SVG resolve its contents.
-            if host.svg_element(handle).is_some() {
+            // A whole SVG can be hidden or outside the paint region. Do
+            // not materialize styles for its descendants just to validate
+            // the CSS box. Internal targets still follow Stylo's hints.
+            if host.svg_element(handle).is_some()
+                && host
+                    .parent_node(handle)
+                    .is_none_or(|parent| host.svg_element(parent).is_none())
+            {
                 if supported_damage.is_empty() {
                     bail!("unsupported_style_tree");
                 }

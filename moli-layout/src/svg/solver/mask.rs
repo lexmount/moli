@@ -1,9 +1,6 @@
 use crate::{
     LayoutRect, LayoutTransform2D, PaintBlendMode, PaintFilter, PaintShape,
-    svg::{
-        SvgBrush, SvgMask, SvgMaskShape, SvgMaskSource, SvgSceneNode, SvgViewport,
-        paint_path_for_svg_geometry,
-    },
+    svg::{SvgBrush, SvgMask, SvgMaskShape, SvgMaskSource, SvgSceneNode, SvgViewport},
 };
 use style::{
     computed_values::{color_interpolation, mask_mode, mask_type},
@@ -110,17 +107,7 @@ pub(super) fn simple_svg_mask(
     } else {
         return None;
     };
-    let bounds = moli_svg::bounding_box_for_element(&shape.geometry)?;
-    let path = moli_svg::geometry_path(&shape.geometry)?;
-    let path = PaintShape::Path(paint_path_for_svg_geometry(
-        &path,
-        LayoutRect::new(
-            bounds.x as f32,
-            bounds.y as f32,
-            bounds.width as f32,
-            bounds.height as f32,
-        ),
-    ));
+    let path = PaintShape::Path((*shape.geometry.paint_path()?).clone());
     Some(SvgMask {
         region: layout.region,
         source: SvgMaskSource::Geometry(

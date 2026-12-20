@@ -711,6 +711,40 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgLayout<N> {
         }
     }
 
+    fn invalidate_nodes(
+        &mut self,
+        changes: Arc<[crate::LayoutSourceChange<N>]>,
+        references: Vec<N>,
+    ) {
+        self.image = None;
+        // An offscreen viewport may receive more than one batch before
+        // the next paint or geometry query consumes its pending changes.
+        self.invalidation = match &self.invalidation {
+            InlineSvgInvalidation::Clean => InlineSvgInvalidation::ChangedNodes {
+                changes,
+                references,
+            },
+            InlineSvgInvalidation::ChangedNodes {
+                changes: pending,
+                references: old_refs,
+            } => {
+                let mut seen = HashSet::new();
+                let changes = pending
+                    .iter()
+                    .chain(changes.iter())
+                    .copied()
+                    .filter(|change| seen.insert(*change))
+                    .collect();
+                let references = old_refs.iter().copied().chain(references).collect();
+                InlineSvgInvalidation::ChangedNodes {
+                    changes,
+                    references,
+                }
+            }
+            InlineSvgInvalidation::Rebuild => InlineSvgInvalidation::Rebuild,
+        };
+    }
+
     pub(crate) fn resolve(
         &mut self,
         retain_world: bool,
@@ -838,6 +872,16 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgLayouts<N> {
             .is_some_and(|index| index.has_consumers(root))
     }
 
+    pub(crate) fn invalidate_nodes(
+        &mut self,
+        id: LayoutBoxId,
+        changes: Arc<[crate::LayoutSourceChange<N>]>,
+    ) {
+        if let Some(layout) = self.layouts.get_mut(&id) {
+            layout.invalidate_nodes(changes, Vec::new());
+        }
+    }
+
     pub(crate) fn remove(&mut self, id: LayoutBoxId) {
         if let Some(layout) = self.layouts.remove(&id)
             && let Some(index) = &mut self.references
@@ -926,11 +970,10 @@ where
                     .as_ref()
                     .is_some_and(|result| result.elements.iter().any(|node| changed.contains(node)))
             {
-                layout.invalidation = InlineSvgInvalidation::ChangedNodes {
-                    changes: Arc::clone(shared_changes.get_or_insert_with(|| Arc::from(changes))),
-                    references: dependents.remove(&id).unwrap_or_default(),
-                };
-                layout.image = None;
+                layout.invalidate_nodes(
+                    Arc::clone(shared_changes.get_or_insert_with(|| Arc::from(changes))),
+                    dependents.remove(&id).unwrap_or_default(),
+                );
             }
         }
         svg.retain(|id, layout| self.boxes.get(id).is_some() && layout.input.is_some());
