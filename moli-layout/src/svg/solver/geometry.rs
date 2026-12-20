@@ -1,8 +1,10 @@
+use std::sync::Arc;
+
 use crate::{
     LayoutRect, LayoutTransform2D,
     svg::{
-        SvgUsedLength, SvgViewport, resolve_absolute_svg_length, resolve_svg_geometry_length,
-        resolve_svg_length,
+        SvgShapeGeometry, SvgUsedLength, SvgViewport, resolve_absolute_svg_length,
+        resolve_svg_geometry_length, resolve_svg_length,
     },
 };
 use moli_svg::{
@@ -121,6 +123,52 @@ pub fn svg_use_placement<S: SvgLayoutSource>(
     })
 }
 
+/// Reuse local geometry independently of the shape's paint and transform.
+/// CSS d can animate, while points comes only from the DOM attribute. For
+/// length-based shapes compare used lengths after resolving the viewport.
+pub(super) fn shape_geometry<S: SvgLayoutSource>(
+    source: &S,
+    element: &SvgElement<'_, S>,
+    computed: &ComputedValues,
+    viewport: SvgViewport,
+    previous: Option<&Arc<SvgShapeGeometry>>,
+    styles_only: bool,
+) -> Option<Arc<SvgShapeGeometry>> {
+    let kind = element.descriptor().kind;
+    if kind == SvgElementKind::Path {
+        let d = computed.clone_d();
+        if let Some(previous) = previous
+            && previous.d.as_ref() == Some(&d)
+        {
+            return Some(previous.clone());
+        }
+        let path = SvgGeometryElement::Path {
+            path: svg_computed_path(&d),
+        };
+        return Some(SvgShapeGeometry::new(path, Some(d)));
+    }
+    if styles_only
+        && matches!(kind, SvgElementKind::Polygon | SvgElementKind::Polyline)
+        && let Some(previous) = previous
+    {
+        return Some(previous.clone());
+    }
+    let used = svg_geometry_for_viewport(source, element.handle(), Some(computed), viewport)?;
+    if matches!(&used, SvgGeometryElement::Polyline { points, .. } if points.is_empty())
+        && element
+            .raw_attribute(SvgPropertyId::Points)
+            .is_some_and(|value| !value.trim().is_empty())
+    {
+        return None;
+    }
+    if let Some(previous) = previous
+        && previous.element == used
+    {
+        return Some(previous.clone());
+    }
+    Some(SvgShapeGeometry::new(used, None))
+}
+
 pub fn svg_geometry_for_viewport<S: SvgLayoutSource>(
     source: &S,
     node: S::NodeId,
@@ -192,7 +240,7 @@ pub fn svg_geometry_for_viewport<S: SvgLayoutSource>(
         }),
         SvgElementKind::Path => Some(SvgGeometryElement::Path {
             path: match style {
-                Some(computed) => svg_computed_path(computed),
+                Some(computed) => svg_computed_path(&computed.clone_d()),
                 None => element
                     .raw_attribute(SvgPropertyId::D)
                     .map(moli_svg::parse_path_data)
@@ -219,9 +267,9 @@ pub fn svg_geometry_for_viewport<S: SvgLayoutSource>(
     }
 }
 
-fn svg_computed_path(computed: &style::properties::ComputedValues) -> moli_svg::SvgPath {
-    match computed.clone_d() {
-        style::values::computed::DProperty::Path(path) => super::path::geometry_path(&path),
+fn svg_computed_path(d: &style::values::computed::DProperty) -> moli_svg::SvgPath {
+    match d {
+        style::values::computed::DProperty::Path(path) => super::path::geometry_path(path),
         style::values::computed::DProperty::None => Default::default(),
     }
 }

@@ -12,12 +12,15 @@ use style::{
     servo_arc::Arc,
 };
 
+type SvgStyleChanges<N> = Vec<crate::LayoutSourceChange<N>>;
+
 /// One element update for the current synchronous refresh. Animation
 /// sampling computes the primary damage while resolving inheritance.
 pub struct ScreenStyleUpdate<N> {
     source: N,
     styles: ResolvedLayoutElementStyles,
     sampled_damage: Option<Damage>,
+    svg_changes: SvgStyleChanges<N>,
 }
 
 impl<N: Copy> ScreenStyleUpdate<N> {
@@ -26,7 +29,14 @@ impl<N: Copy> ScreenStyleUpdate<N> {
             source,
             styles,
             sampled_damage: None,
+            svg_changes: Vec::new(),
         }
+    }
+
+    /// Mark a branch inside this viewport for a fresh style sample.
+    pub fn add_svg_change(&mut self, node: N) {
+        self.svg_changes
+            .push(crate::LayoutSourceChange::ElementStyle(node));
     }
 
     pub fn source(&self) -> N {
@@ -175,11 +185,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         )?;
         // A successful batch keeps the measured CSS viewports. Paint, DOM
         // geometry and hit testing must all observe the same new SVG scene.
-        for &id in &svg {
-            self.world.inline_svg_layouts.get_mut().remove(id);
-        }
         let invalidated =
-            tree.invalidate_svg_layouts(svg.into_iter().map(|id| self.world.output_id(id)));
+            tree.invalidate_svg_layouts(svg.iter().map(|(id, _)| self.world.output_id(*id)));
+        for (id, changes) in svg {
+            self.world
+                .inline_svg_layouts
+                .get_mut()
+                .invalidate_nodes(id, changes.into());
+        }
         Ok(projected || invalidated)
     }
 
@@ -241,7 +254,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         &mut self,
         styles: impl IntoIterator<Item = ScreenStyleUpdate<N>>,
         mut resolver: Option<&mut dyn LayoutStyleResolver<N>>,
-        mut svg: Option<&mut Vec<LayoutBoxId>>,
+        mut svg: Option<&mut Vec<(LayoutBoxId, SvgStyleChanges<N>)>>,
         compare: impl Fn(&ComputedValues, &ComputedValues) -> Damage,
         project: impl FnOnce(&mut Self, &[LayoutBoxId], bool) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
@@ -294,7 +307,13 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     world.inline_svg_layouts.borrow().can_refresh(id, source),
                     "svg_dependencies"
                 );
-                svg.as_mut().context("missing_svg_publication")?.push(id);
+                let mut changes = update.svg_changes;
+                if changes.is_empty() {
+                    changes.push(crate::LayoutSourceChange::ElementStyle(source));
+                }
+                svg.as_mut()
+                    .context("missing_svg_publication")?
+                    .push((id, changes));
             } else if element.namespace != LayoutNamespace::Html {
                 bail!("non_principal_box");
             }

@@ -146,6 +146,23 @@ impl Default for MoliStyleEngine {
     }
 }
 
+/// SVG descendants lay out inside an independently solved viewport. Their
+/// geometry damage belongs to the SVG scene. The CSS box of the outer SVG
+/// still has to pass the normal layout and dependency checks.
+fn screen_damage_supported(
+    host: &DomHost,
+    handle: DomHandle,
+    supported: ServoRestyleDamage,
+    damage: ServoRestyleDamage,
+) -> bool {
+    supported.contains(damage)
+        || (!supported.is_empty()
+            && host.svg_element(handle).is_some()
+            && host
+                .parent_node(handle)
+                .is_some_and(|parent| host.svg_element(parent).is_some()))
+}
+
 impl MoliStyleEngine {
     pub(crate) fn new() -> Self {
         Self::new_with_author_styles_disabled(false)
@@ -277,6 +294,7 @@ impl MoliStyleEngine {
     /// provides primary and eager pseudo styles in one sampled observation.
     pub(crate) fn screen_projection_targets(
         &self,
+        host: &DomHost,
         document: DomHandle,
         supported_damage: ServoRestyleDamage,
     ) -> anyhow::Result<Vec<DomHandle>> {
@@ -292,7 +310,10 @@ impl MoliStyleEngine {
                 .dom_adapter
                 .element_restyle_damage(document, handle)
                 .context("missing_damage")?;
-            ensure!(supported_damage.contains(damage), "layout_damage");
+            ensure!(
+                screen_damage_supported(host, handle, supported_damage, damage),
+                "layout_damage"
+            );
         }
         Ok(targets.iter().copied().collect())
     }

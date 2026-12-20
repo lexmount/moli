@@ -350,7 +350,7 @@ enum NumericLayoutPlan<N> {
 /// A complete retained box update includes every changed native and style
 /// input since the world was last published. A subtree change requires
 /// rechecking its descendants even when the root's primary style is equal.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum LayoutSourceChange<N> {
     Node(N),
     ElementStyle(N),

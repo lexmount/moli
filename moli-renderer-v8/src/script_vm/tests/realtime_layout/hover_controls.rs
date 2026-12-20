@@ -221,6 +221,67 @@ async fn realtime_hover_samples_inherited_transition_and_keyframes_without_layou
         .await;
 }
 
+fn svg_shape_geometry<N>(
+    svg: &moli_layout::SvgLayoutResult<N>,
+    index: usize,
+) -> &std::sync::Arc<moli_layout::svg::SvgShapeGeometry> {
+    let moli_layout::svg::SvgSceneNode::Shape(shape) = &svg.scene.children[index] else {
+        panic!("expected an SVG shape");
+    };
+    &shape.geometry
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_reuses_clean_svg_branches_and_revalidates_changed_paths() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0} svg {display:block}
+                    #color:hover {fill:blue}
+                    #resize:hover {d:path("M20 0H35V10H20Z")}
+                </style><svg id="chart" width="100" height="20">
+                  <path id="color" d="M0 0H10V10H0Z"/>
+                  <path id="resize" d="M20 0H30V10H20Z"/>
+                  <g><path d="M40 0H50V10H40Z"/><rect x="60" width="10" height="10"/></g>
+                </svg>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            let metrics = "JSON.stringify([resize.getBoundingClientRect().width,
+                document.elementFromPoint(32,5)===resize])";
+            assert_eq!(vm.eval(metrics).unwrap(), "[10,false]");
+            let original = vm.retained_inline_svg_for_test("chart").unwrap();
+            for (id, expected, reused) in [("color", "[10,false]", 4), ("resize", "[15,true]", 3)] {
+                let builds = vm.layout_pass_observability_for_test().1;
+                let target = host.borrow().dom_host().element_handle_by_id(id).unwrap();
+                assert!(
+                    host.borrow_mut()
+                        .set_hovered_element_for_input(Some(target))
+                );
+                assert_eq!(vm.eval(metrics).unwrap(), expected);
+                let current = vm.retained_inline_svg_for_test("chart").unwrap();
+                assert_eq!(current.reused_node_count, reused, "{id}");
+                for i in 0..2 {
+                    let shared = std::sync::Arc::ptr_eq(
+                        svg_shape_geometry(&original, i),
+                        svg_shape_geometry(&current, i),
+                    );
+                    assert_eq!(shared, i == 0 || id == "color", "{id}, path {i}");
+                }
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(vm.layout_pass_observability_for_test().1, builds, "{id}");
+                let raster = moli_paint::raster_snapshot(&snapshot).unwrap();
+                let offset = (5 * raster.width as usize + 5) * 4;
+                let blue = if id == "color" { 255 } else { 0 };
+                assert_eq!(raster.rgba[offset..offset + 4], [0, 0, blue, 255]);
+                check_fresh_paint(&vm, &snapshot, id);
+            }
+        })
+        .await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_repaints_inherited_svg_color_without_layout() {
     tokio::task::LocalSet::new()
@@ -232,7 +293,7 @@ async fn realtime_hover_repaints_inherited_svg_color_without_layout() {
                 </style><details open><summary>
                     <span id=label>Activity</span>
                     <span style="float:right">
-                        <svg width="16" height="16" fill="currentColor"><path id=icon d="M0 0H16V16H0Z"/></svg>
+                        <svg id="symbol" width="16" height="16" fill="currentColor"><path id=icon d="M0 0H16V16H0Z"/></svg>
                         <span hidden><svg width="16" height="16" fill="currentColor"><path d="M0 0H8V8H0Z"/></svg></span>
                     </span>
                 </summary></details>"#,
@@ -242,6 +303,7 @@ async fn realtime_hover_repaints_inherited_svg_color_without_layout() {
             let clock = host.borrow().common.clone();
             let start = std::time::Instant::now();
             let label = host.borrow().dom_host().element_handle_by_id("label").unwrap();
+            let mut geometry = None;
             for ms in [0, 10, 50, 100, 120, 160, 210] {
                 let time = start + std::time::Duration::from_millis(ms);
                 let _time = clock.animation_clock.enter_script_time(time);
@@ -255,6 +317,9 @@ async fn realtime_hover_repaints_inherited_svg_color_without_layout() {
                 let snapshot = paint(&mut vm, &session);
                 assert_eq!(fill, vm.eval("getComputedStyle(label).color").unwrap(), "{ms}ms");
                 assert_eq!(vm.eval("icon.getBoundingClientRect().width").unwrap(), "16");
+                let svg = vm.retained_inline_svg_for_test("symbol").unwrap();
+                let path = svg_shape_geometry(&svg, 0);
+                assert!(std::sync::Arc::ptr_eq(geometry.get_or_insert_with(|| path.clone()), path), "{ms}ms");
                 if ms > 0 {
                     assert_eq!(vm.layout_pass_observability_for_test().1, builds, "{ms}ms");
                 }

@@ -177,7 +177,7 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                     let svg_point = SvgGeometryPoint::new(local.x.into(), local.y.into());
                     if (fill
                         && is_point_in_fill_with_rule(
-                            &shape.geometry,
+                            &shape.geometry.element,
                             svg_point,
                             fill_rule(shape.fill_rule),
                         ))
@@ -189,7 +189,7 @@ impl<N: Copy + Debug + Eq + Hash> SvgLayoutResult<N> {
                                 .or(shape.hit_stroke.as_deref())
                                 .is_some_and(|style| {
                                     svg_stroke_contains(
-                                        &shape.geometry,
+                                        &shape.geometry.element,
                                         style,
                                         svg_point,
                                         target.non_scaling_stroke.then_some(transform),
