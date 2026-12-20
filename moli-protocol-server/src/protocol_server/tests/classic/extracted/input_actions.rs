@@ -1032,6 +1032,96 @@ async fn webdriver_classic_send_keys_targets_the_focused_editable_descendant() {
 }
 
 #[tokio::test]
+async fn readonly_dates_receive_keys_without_replacing_the_value() {
+    let app = build_router(test_state());
+    let session = classic_request_json(app.clone(), Method::POST, "/session").await;
+    let session_id = session["value"]["sessionId"]
+        .as_str()
+        .expect("classic session id");
+
+    let page = classic_data_url(
+        r#"<!doctype html>
+        <input id="date" type="date" value="2000-01-01" readonly>
+        <input id="range" type="range" readonly>"#,
+    );
+    let navigated = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/url"),
+        json!({ "url": page }),
+    )
+    .await;
+    classic_capture_layout(app.clone(), session_id).await;
+    assert_eq!(navigated, json!({ "value": null }));
+
+    async fn send_keys(app: ProtocolApp, session_id: &str, selector: &str, text: &str) {
+        let element_id = classic_find_css_element_id(app.clone(), session_id, selector).await;
+        let sent = classic_request_json_with_body(
+            app,
+            Method::POST,
+            &format!("/session/{session_id}/element/{element_id}/value"),
+            json!({ "text": text }),
+        )
+        .await;
+        assert_eq!(sent, json!({ "value": null }), "{selector} send keys");
+    }
+
+    async fn property_value(
+        app: ProtocolApp,
+        session_id: &str,
+        selector: &str,
+    ) -> serde_json::Value {
+        let element_id = classic_find_css_element_id(app.clone(), session_id, selector).await;
+        classic_request_json(
+            app,
+            Method::GET,
+            &format!("/session/{session_id}/element/{element_id}/property/value"),
+        )
+        .await
+    }
+
+    let prepared = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/execute/sync"),
+        json!({
+            "script": r#"
+                const input = document.getElementById('date');
+                window.dateEvents = [];
+                for (const type of ['keydown', 'input', 'change']) {
+                    input.addEventListener(type, event => dateEvents.push(event.key ?? type));
+                }
+            "#,
+            "args": []
+        }),
+    )
+    .await;
+    assert_eq!(prepared, json!({ "value": null }));
+    for key in [" ", "\u{E015}", "\u{E007}"] {
+        send_keys(app.clone(), session_id, "#date", key).await;
+    }
+    let events = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/execute/sync"),
+        json!({ "script": "return window.dateEvents;", "args": [] }),
+    )
+    .await;
+    assert_eq!(events, json!({ "value": [" ", "ArrowDown", "Enter"] }));
+    assert_eq!(
+        property_value(app.clone(), session_id, "#date").await,
+        json!({ "value": "2000-01-01" })
+    );
+
+    // The readonly attribute does not apply to a range control.
+    send_keys(app.clone(), session_id, "#range", "73").await;
+    assert_eq!(
+        property_value(app.clone(), session_id, "#range").await,
+        json!({ "value": "73" })
+    );
+}
+
+#[tokio::test]
 async fn webdriver_classic_send_keys_form_control_cases_ported_from_chromium_wpt() {
     // Ported from Chromium's WPT checkout:
     // third_party/blink/web_tests/external/wpt/webdriver/tests/classic/

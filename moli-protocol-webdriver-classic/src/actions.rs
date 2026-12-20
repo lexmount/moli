@@ -369,9 +369,11 @@ pub fn element_send_keys_prepare_target_command(
             const isTextControl =
                 localName === 'textarea' ||
                 (localName === 'input' && ['text', 'search', 'tel', 'url', 'password'].includes(type));
-            const isWholeValueInput =
-                localName === 'input' &&
-                ['color', 'date', 'datetime-local', 'month', 'number', 'range', 'time', 'week'].includes(type);
+            // Read-only date and time inputs still receive keys. Assigning the
+            // value directly would discard the key events and replace the date.
+            const isDateOrTime = ['date', 'datetime-local', 'month', 'time', 'week'].includes(type);
+            const isWholeValueInput = ['color', 'number', 'range'].includes(type) ||
+                (isDateOrTime && !this.readOnly);
             if (isWholeValueInput) {
                 this.value = arguments[0];
                 this.dispatchEvent(new Event('input', { bubbles: true }));
