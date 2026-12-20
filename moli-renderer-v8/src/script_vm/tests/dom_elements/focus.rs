@@ -152,6 +152,97 @@ fn focus_visible_follows_pointer_and_keyboard_without_moving_focus() {
     );
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn tab_navigation_uses_one_stop_per_radio_group() {
+    let mut vm = new_parsed_test_vm(
+        "https://radio-tab.test/",
+        r#"<!doctype html>
+        <button id="start"></button>
+        <form id="f">
+          <input type="radio" name="g" id="a">
+          <button type="button" id="middle"></button>
+          <input type="radio" name="g" id="b">
+        </form>
+        <input type="radio" name="g" form="f" id="c" checked disabled>
+        <button id="end"></button>"#,
+    );
+    vm.eval("document.getElementById('start').focus()").unwrap();
+    let mut step = |setup: &str, key: &str, reverse: bool, expected: &str| {
+        if !setup.is_empty() {
+            vm.eval(setup).unwrap();
+        }
+        vm.dispatch_key_event(
+            "keydown",
+            key,
+            key,
+            "",
+            if reverse { 8 } else { 0 },
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval("document.activeElement.id").unwrap(),
+            expected,
+            "{setup}, {key}, reverse={reverse}"
+        );
+    };
+    // A disabled checked radio does not consume the group's stop.
+    step("", "Tab", false, "a");
+    step("", "Tab", false, "middle");
+    step("", "Tab", false, "end");
+    step("", "Tab", true, "middle");
+    step("", "Tab", true, "a");
+    // A previously focused member still supplies the navigation start.
+    step("c.disabled = false", "Tab", false, "middle");
+    step("", "Tab", false, "c");
+    step("", "Tab", true, "middle");
+    step("", "Tab", true, "start");
+    step("a.focus(); b.checked = true", "Tab", false, "middle");
+    step("", "Tab", false, "b");
+    step("", "ArrowDown", false, "c");
+    step("", "Tab", false, "end");
+    step("", "Tab", true, "c");
+    step("c.tabIndex = -1; end.focus()", "Tab", true, "middle");
+    step("", "Tab", true, "a");
+    step("a.hidden = true; middle.focus()", "Tab", false, "b");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn radio_tab_stops_respect_form_owners_tree_roots_and_names() {
+    let mut vm = new_parsed_test_vm(
+        "https://radio-scopes.test/",
+        r#"<!doctype html>
+        <button id="start"></button>
+        <input type="radio" name="g" id="first">
+        <input type="radio" name="g">
+        <form><input type="radio" name="g" id="other" checked></form>
+        <input type="radio" name="G" id="capital">
+        <input type="radio" id="unnamed">
+        <input type="radio" name="" id="empty">
+        <div id="host"></div>
+        <button id="end"></button>"#,
+    );
+    vm.eval(r#"
+        const root = document.getElementById("host").attachShadow({ mode: "open" });
+        root.innerHTML = '<input type="radio" name="g"><input type="radio" name="g" id="inner" checked>';
+        document.getElementById("start").focus();
+    "#).unwrap();
+    for expected in [
+        "first", "other", "capital", "unnamed", "empty", "inner", "end",
+    ] {
+        vm.dispatch_key_event("keydown", "Tab", "Tab", "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("(root.activeElement || document.activeElement).id")
+                .unwrap(),
+            expected
+        );
+    }
+}
+
 #[test]
 fn focus_callbacks_can_redirect_or_cancel_a_transition() {
     for (listener, action, expected) in [

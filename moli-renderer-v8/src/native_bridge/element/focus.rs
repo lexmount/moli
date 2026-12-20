@@ -1217,10 +1217,12 @@ fn sequential_focus_order_for_children(
             (1, 0, entry.order)
         }
     });
-    entries
+    let mut candidates = entries
         .into_iter()
         .flat_map(|entry| entry.handles)
-        .collect()
+        .collect();
+    navigation::retain_radio_tab_stops(runtime, &mut candidates);
+    candidates
 }
 
 fn collect_sequential_focus_entries(

@@ -250,23 +250,29 @@ impl DomHost {
         self.dom.option_is_disabled(handle)
     }
 
-    pub fn radio_group_members(&self, handle: DomHandle) -> Vec<DomHandle> {
-        let Some(element) = self.node(handle).and_then(Node::as_element) else {
-            return Vec::new();
-        };
+    /// Named radios share a group only within one tree and form owner.
+    pub fn radio_group_key(
+        &self,
+        handle: DomHandle,
+    ) -> Option<(DomHandle, Option<DomHandle>, &str)> {
+        let element = self.element(handle)?;
         if !element.is_html_input() || element.input_type() != InputType::Radio {
-            return Vec::new();
+            return None;
         }
-        let Some(name) = element
+        let name = element
             .attribute_ns("", "name")
-            .filter(|name| !name.is_empty())
-        else {
+            .filter(|name| !name.is_empty())?;
+        Some((
+            self.root_node_handle(handle)?,
+            self.form_control_owner(handle),
+            name,
+        ))
+    }
+
+    pub fn radio_group_members(&self, handle: DomHandle) -> Vec<DomHandle> {
+        let Some((tree_root, form_owner, name)) = self.radio_group_key(handle) else {
             return Vec::new();
         };
-        let Some(tree_root) = self.root_node_handle(handle) else {
-            return vec![handle];
-        };
-        let form_owner = self.form_control_owner(handle);
         self.collect_matching_elements(tree_root, true, |candidate| {
             self.node(candidate)
                 .and_then(Node::as_element)
