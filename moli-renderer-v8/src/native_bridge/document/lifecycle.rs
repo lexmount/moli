@@ -537,6 +537,7 @@ fn exec_command_insert_text(
             active,
             replacement,
             TextEditInputType::InsertText,
+            false,
         );
     }
     let Some(editing_host) = contenteditable_editing_host(unsafe { &*runtime_ptr }, active) else {

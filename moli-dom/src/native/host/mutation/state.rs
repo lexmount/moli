@@ -172,6 +172,15 @@ impl DomHost {
         did_change
     }
 
+    pub fn mark_text_control_user_validity_pending(&mut self, handle: DomHandle) {
+        if let Some(element) = self
+            .node_mut(handle)
+            .and_then(|node| node.data_mut().as_element_mut())
+        {
+            element.mark_user_validity_pending();
+        }
+    }
+
     pub fn set_user_validity(&mut self, handle: DomHandle, value: bool) -> bool {
         let changed = self
             .node_mut(handle)

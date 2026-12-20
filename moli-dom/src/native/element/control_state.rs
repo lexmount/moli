@@ -143,6 +143,7 @@ pub struct ElementControlState {
     input_value_dirty: bool,
     input_value_user_edited: bool,
     pub(super) user_validity: bool,
+    pub(super) user_validity_pending: bool,
     input_bad_input: bool,
     datalist_text_decoration_initial_value_dirty: Option<bool>,
     autofilled: bool,

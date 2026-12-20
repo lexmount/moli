@@ -32,6 +32,7 @@ impl ScriptVm {
                     handle,
                     text,
                     TextEditInputType::InsertText,
+                    true,
                 ));
             }
             let is_native_control = runtime

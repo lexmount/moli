@@ -635,12 +635,24 @@ impl Element {
         self.control_state().user_validity
     }
 
-    pub(crate) fn set_user_validity(&mut self, value: bool) -> bool {
-        if self.user_validity() == value {
-            return false;
+    pub fn user_validity_pending(&self) -> bool {
+        self.control_state().user_validity_pending
+    }
+
+    pub(crate) fn mark_user_validity_pending(&mut self) {
+        if !self.user_validity() {
+            self.control_state_mut().user_validity_pending = true;
         }
-        self.control_state_mut().user_validity = value;
-        true
+    }
+
+    pub(crate) fn set_user_validity(&mut self, value: bool) -> bool {
+        let changed = self.user_validity() != value;
+        if changed || self.user_validity_pending() {
+            let state = self.control_state_mut();
+            state.user_validity = value;
+            state.user_validity_pending = false;
+        }
+        changed
     }
 
     pub fn input_value_user_edited(&self) -> bool {
