@@ -110,6 +110,88 @@ fn space_key_updates_active_style_between_keydown_and_click() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_summary_clicks_are_trusted_and_cancelable() {
+    let mut vm = new_parsed_test_vm(
+        "https://summary-activation.test/",
+        r#"<!doctype html>
+        <details id="panel">
+          <span>Details</span>
+          <summary id="primary">First</summary>
+          <summary id="other" tabindex="0">Other</summary>
+        </details>"#,
+    );
+    vm.eval(
+        r#"
+        const panel = document.getElementById('panel');
+        const primary = document.getElementById('primary');
+        const other = document.getElementById('other');
+        const clicks = [];
+        panel.onclick = e => clicks.push([e.target.id, e.isTrusted, panel.open]);
+        primary.focus();
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", " ", "Space", " ", 0, false, true)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([primary.matches(':active'), panel.open, clicks])")
+            .unwrap(),
+        "[true,false,[]]"
+    );
+    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([primary.matches(':active'), panel.open, clicks])")
+            .unwrap(),
+        r#"[false,true,[["primary",true,false]]]"#
+    );
+
+    vm.eval("other.focus()").unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "", 0, false, false)
+        .unwrap();
+    vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+        .unwrap();
+    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([document.activeElement.id, clicks.length])")
+            .unwrap(),
+        r#"["other",1]"#
+    );
+
+    vm.eval("primary.focus()").unwrap();
+    vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+        .unwrap();
+    vm.eval("panel.prepend(other)").unwrap();
+    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([panel.open, clicks.length])")
+            .unwrap(),
+        "[true,1]"
+    );
+
+    vm.eval("other.focus(); other.onclick = e => e.preventDefault()")
+        .unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([panel.open, clicks.pop()])")
+            .unwrap(),
+        r#"[true,["other",true,true]]"#
+    );
+    vm.eval("other.onclick = null").unwrap();
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([panel.open, clicks.pop()])")
+            .unwrap(),
+        r#"[false,["other",true,true]]"#
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn space_key_requires_an_uncanceled_press_on_the_same_control() {
     let mut vm = new_parsed_test_vm(
         "https://space-cancel.test/",
@@ -388,73 +470,6 @@ fn keyboard_activation_follows_the_main_summary_on_press_and_release() {
     assert_eq!(
         vm.eval("clicks + ':' + panel.open").unwrap(),
         "one,one,two:false"
-    );
-}
-
-#[cfg(feature = "devtools")]
-#[test]
-fn keyboard_summary_clicks_are_trusted_and_cancelable() {
-    let mut vm = new_parsed_test_vm(
-        "https://summary-activation.test/",
-        r#"<!doctype html>
-        <details id="panel">
-          <span>Details</span>
-          <summary id="primary">First</summary>
-          <summary id="other" tabindex="0">Other</summary>
-        </details>"#,
-    );
-    vm.eval(
-        r#"
-        const panel = document.getElementById('panel');
-        const primary = document.getElementById('primary');
-        const other = document.getElementById('other');
-        const clicks = [];
-        panel.onclick = e => clicks.push([e.target.id, e.isTrusted, panel.open]);
-        primary.focus();
-        "#,
-    )
-    .unwrap();
-    vm.dispatch_key_event("keydown", " ", "Space", " ", 0, false, true)
-        .unwrap();
-    assert_eq!(
-        vm.eval("JSON.stringify([panel.open, clicks])").unwrap(),
-        "[false,[]]"
-    );
-    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
-        .unwrap();
-    assert_eq!(
-        vm.eval("JSON.stringify([panel.open, clicks])").unwrap(),
-        r#"[true,[["primary",true,false]]]"#
-    );
-
-    vm.eval("primary.focus()").unwrap();
-    vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
-        .unwrap();
-    vm.eval("panel.prepend(other)").unwrap();
-    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
-        .unwrap();
-    assert_eq!(
-        vm.eval("JSON.stringify([panel.open, clicks.length])")
-            .unwrap(),
-        "[true,1]"
-    );
-
-    vm.eval("other.focus(); other.onclick = e => e.preventDefault()")
-        .unwrap();
-    vm.dispatch_key_event("keydown", "Enter", "Enter", "", 0, false, false)
-        .unwrap();
-    assert_eq!(
-        vm.eval("JSON.stringify([panel.open, clicks.pop()])")
-            .unwrap(),
-        r#"[true,["other",true,true]]"#
-    );
-    vm.eval("other.onclick = null").unwrap();
-    vm.dispatch_key_event("keydown", "Enter", "Enter", "", 0, false, false)
-        .unwrap();
-    assert_eq!(
-        vm.eval("JSON.stringify([panel.open, clicks.pop()])")
-            .unwrap(),
-        r#"[false,["other",true,true]]"#
     );
 }
 
