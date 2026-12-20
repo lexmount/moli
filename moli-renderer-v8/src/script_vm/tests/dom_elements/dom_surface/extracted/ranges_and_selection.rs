@@ -213,6 +213,31 @@ fn selection_collapses_to_removed_editing_host_position() {
     );
 }
 #[test]
+fn adding_a_range_focuses_its_editor_after_storing_it() {
+    let mut vm = new_storage_html_test_vm("https://selection-add-range-focus.test/");
+    let result = vm.eval(r##"
+        (() => {
+            document.body.innerHTML='<div contenteditable><span>first</span></div><div contenteditable>second</div>';
+            const [first,second]=document.querySelectorAll('div');
+            const selection=getSelection();
+            const range=document.createRange();
+            range.selectNodeContents(first.firstChild.firstChild);
+            let atFocus='';
+            first.onfocus=()=>{atFocus=selection.toString();};
+            selection.removeAllRanges();
+            selection.addRange(range);
+            if (document.activeElement!==first || atFocus!=='first') return 'focus:'+atFocus;
+            const extra=document.createRange();
+            extra.selectNodeContents(second);
+            selection.addRange(extra);
+            if (selection.getRangeAt(0)!==range || document.activeElement!==first) return 'extra';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_collapse_focuses_contenteditable_editing_host() {
     let mut vm = new_storage_test_vm("https://selection-contenteditable-collapse.test/");
 
