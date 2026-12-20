@@ -1966,6 +1966,33 @@ fn html_canvas_rect_path_fill_renders_pixels() {
 }
 
 #[test]
+fn image_data_preserves_linear_spaces_in_constructors_and_structured_clones() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const colorSpace of ['srgb-linear', 'display-p3-linear']) {
+                const opts = {colorSpace};
+                const data = new Uint8ClampedArray([10, 20, 30, 128, 40, 50, 60, 255]);
+                const populated = new ImageData(data, 1, 2, opts);
+                const blank = new ImageData(2, 1, opts);
+                const clone = structuredClone(populated);
+                if (blank.colorSpace !== colorSpace || blank.data.some(v => v !== 0)) return 'blank';
+                if (clone.colorSpace !== colorSpace || populated.colorSpace !== colorSpace ||
+                    clone.data.join() !== data.join() || clone.width !== 1 || clone.height !== 2) return 'cloned';
+                clone.data[0] = 77;
+                if (data[0] !== 10 || populated.data !== data) return 'alias';
+            }
+            for (const colorSpace of ['SRGB-LINEAR', 'linear-srgb', 'display-p3-linear ']) {
+                try { new ImageData(1,1,{colorSpace}); return 'accepted ' + colorSpace; }
+                catch (e) { if (!(e instanceof TypeError)) return e.name; }
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn html_canvas_path_fill_respects_translate() {
     let mut vm = new_storage_test_vm("https://canvas-path-translate.test/");
 
