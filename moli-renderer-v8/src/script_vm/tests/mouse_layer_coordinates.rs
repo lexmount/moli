@@ -496,3 +496,24 @@ fn mouse_layer_coordinates_include_page_scroll_for_platform_input() {
         r#"[["pointerdown",100,600,600],["mousedown",100,600,600]]"#,
     );
 }
+
+#[test]
+fn predispatch_coordinate_reads_do_not_freeze_mouse_offsets() {
+    let mut vm = new_rendered_test_vm(
+        "https://mouse-relative.test/",
+        r#"<!doctype html><div id="target" style="position:absolute;left:45px;top:24px;width:50px;height:60px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        const target=document.getElementById("target");
+        const event=new MouseEvent("mousemove",{clientX:60,clientY:55});
+        const offsets=[event.offsetX,event.offsetY];
+        target.addEventListener("mousemove",e=>offsets.push(e.offsetX,e.offsetY));
+        target.dispatchEvent(event);
+        offsets.join();
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "60,55,15,31");
+}
