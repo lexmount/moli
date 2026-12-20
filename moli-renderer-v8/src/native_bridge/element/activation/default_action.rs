@@ -673,7 +673,7 @@ fn click_handle_internal(
                 None,
             );
         }
-        dispatch_input_and_change_events(scope, runtime_ptr, handle);
+        dispatch_input_and_change_events(scope, runtime_ptr, handle, user_initiated);
         let pending_child_navigations_before_default =
             unsafe { &*runtime_ptr }.pending_live_child_browsing_context_navigation_snapshot();
         let pending_download = perform_click_default_action(
@@ -733,7 +733,7 @@ fn click_handle_internal(
             );
         }
         if !already_checked {
-            dispatch_input_and_change_events(scope, runtime_ptr, handle);
+            dispatch_input_and_change_events(scope, runtime_ptr, handle, user_initiated);
         }
         let pending_child_navigations_before_default =
             unsafe { &*runtime_ptr }.pending_live_child_browsing_context_navigation_snapshot();
@@ -1180,7 +1180,7 @@ pub(crate) fn finish_legacy_activation_for_dispatched_click(
                 );
                 return;
             }
-            dispatch_input_and_change_events(scope, runtime_ptr, handle);
+            dispatch_input_and_change_events(scope, runtime_ptr, handle, false);
         }
         DispatchedClickLegacyActivation::Radio {
             handle,
@@ -1195,7 +1195,7 @@ pub(crate) fn finish_legacy_activation_for_dispatched_click(
                 return;
             }
             if !already_checked {
-                dispatch_input_and_change_events(scope, runtime_ptr, handle);
+                dispatch_input_and_change_events(scope, runtime_ptr, handle, false);
             }
         }
     }
@@ -1205,12 +1205,14 @@ fn dispatch_input_and_change_events(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
+    user_initiated: bool,
 ) {
-    if !unsafe { &*runtime_ptr }
-        .dom_host()
-        .is_connected_to_document(handle)
-    {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if !runtime.dom_host().is_connected_to_document(handle) {
         return;
+    }
+    if user_initiated {
+        runtime.set_user_validity(handle, true);
     }
     for event_type in ["input", "change"] {
         // A click or input listener can adopt the control into another Document.
@@ -1272,7 +1274,7 @@ fn perform_click_default_action(
             pending_child_navigations_before_default,
         );
     }
-    if perform_option_click_default_action(scope, runtime_ptr, handle) {
+    if perform_option_click_default_action(scope, runtime_ptr, handle, user_initiated) {
         return None;
     }
     if perform_summary_click_default_action(scope, runtime_ptr, handle) {
@@ -1365,6 +1367,7 @@ fn perform_option_click_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
+    user_initiated: bool,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     let Some(select_handle) = runtime.dom_host().option_nearest_ancestor_select(handle) else {
@@ -1389,6 +1392,9 @@ fn perform_option_click_default_action(
                 changed |= runtime.set_selected_state(scope, runtime_ptr, option, option == handle);
             }
             let _ = runtime.set_select_explicit_none(scope, runtime_ptr, select_handle, false);
+        }
+        if user_initiated {
+            runtime.set_user_validity(select_handle, true);
         }
     }
     if changed {

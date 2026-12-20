@@ -2977,3 +2977,70 @@ fn form_submission_and_reset_update_user_validity_selectors() {
         r#"[[false,false,false,"rgb(0, 0, 0)"],[false,false,false,"rgb(0, 0, 0)"],[true,false,true,"rgb(255, 0, 0)"],[false,true,true,"rgb(0, 128, 0)"],[false,false,false,"rgb(0, 0, 0)"],false,true]"#,
     );
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn user_validity_marks_only_the_interacted_radio_until_submit() {
+    let mut vm = new_parsed_test_vm(
+        "https://user-validity.test/",
+        r#"<!doctype html>
+<form>
+  <input id="first" type="radio" name="choice">
+  <input id="second" type="radio" name="choice">
+  <input required>
+</form>"#,
+    );
+    vm.eval("document.getElementById('first').focus()")
+        .expect("the first radio should receive focus");
+    vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+        .expect("space keydown should dispatch");
+    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+        .expect("space should activate the focused radio");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const first = document.getElementById('first');
+  const second = document.getElementById('second');
+  const state = () => [first.checked, second.checked,
+    first.matches(':user-valid'), second.matches(':user-valid')];
+  const afterActivation = state();
+  first.form.requestSubmit();
+  return JSON.stringify([afterActivation, state()]);
+})()
+"#,
+        )
+        .expect("radio validation states should be observable");
+    assert_eq!(result, "[[true,false,true,false],[true,false,true,true]]");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn checkbox_user_validity_precedes_input_but_skips_scripted_clicks() {
+    let mut vm = new_parsed_test_vm(
+        "https://checkbox-user-validity.test/",
+        "<!doctype html><form><input type=checkbox required></form>",
+    );
+    vm.eval(
+        r#"
+        const box = document.querySelector('input');
+        const states = [];
+        box.oninput = () => states.push(box.matches(':user-valid'));
+        box.click();
+        box.form.reset();
+        box.focus();
+    "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+        .unwrap();
+    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("JSON.stringify(states)").unwrap(), "[false,true]");
+    assert_eq!(
+        vm.eval("box.form.reset(); box.matches(':user-invalid, :user-valid')")
+            .unwrap(),
+        "false"
+    );
+}
