@@ -89,6 +89,23 @@ impl RendererNavigationInitiator {
         .unwrap_or_default()
     }
 
+    /// A redirect can trim or clear the source irreversibly. An omitted
+    /// referrer on the last hop must never fall back to the original URL.
+    pub fn document_referrer_for_response(
+        &self,
+        destination: &url::Url,
+        redirects: &[moli_fetch::RedirectInfo],
+    ) -> String {
+        let Some(last) = redirects.last() else {
+            return self.document_referrer(destination);
+        };
+        last.dispatched_request
+            .as_ref()
+            .and_then(|request| request.document_referrer.as_deref())
+            .unwrap_or_default()
+            .to_owned()
+    }
+
     pub(crate) fn outgoing_referrer(&self) -> String {
         if self.origin().is_opaque() {
             return String::new();

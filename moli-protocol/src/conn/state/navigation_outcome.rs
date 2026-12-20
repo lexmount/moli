@@ -141,6 +141,7 @@ impl RendererMainDocumentCommitSeed {
     pub(crate) fn resolve(
         &self,
         final_url: &Url,
+        redirects: &[moli_fetch::RedirectInfo],
         network_error_page: Option<&NetworkErrorPageNavigation>,
     ) -> RendererMainDocumentCommit {
         let inherits_initial_origin = moli_url::is_about_blank(final_url);
@@ -171,7 +172,7 @@ impl RendererMainDocumentCommitSeed {
             document_referrer: self
                 .navigation_initiator
                 .as_ref()
-                .map(|initiator| initiator.document_referrer(final_url)),
+                .map(|initiator| initiator.document_referrer_for_response(final_url, redirects)),
             timestamp: self.timestamp,
             session_history_position: None,
             browsing_context_group: self

@@ -1642,3 +1642,22 @@ fn fragment_navigation_snapshots_state_before_navigate_callbacks() {
         .expect("fragment state should be observable before and after navigation");
     assert_eq!(result, "9|9|11");
 }
+
+#[test]
+fn location_navigations_record_a_document_initiator_but_reloads_do_not() {
+    let mut vm = new_storage_test_vm("https://example.com/base");
+    vm.eval("location.href = '/next'; 'queued'").unwrap();
+    let pending = vm.take_pending_location_navigation_with_seed().unwrap();
+    assert_eq!(
+        pending
+            .navigation_initiator
+            .map(|initiator| initiator.url().to_string()),
+        Some("https://example.com/base".to_owned())
+    );
+    vm.eval("location.reload(); 'queued'").unwrap();
+    let pending = vm.take_pending_location_navigation_with_seed().unwrap();
+    assert!(
+        pending.navigation_initiator.is_none(),
+        "a reload keeps the entry's referrer, so it must not record a new initiator"
+    );
+}

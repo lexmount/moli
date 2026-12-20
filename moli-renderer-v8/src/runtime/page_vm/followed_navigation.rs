@@ -181,7 +181,6 @@ async fn load_followed_location_navigation(
         browser_navigation_kind,
     )
     .map_err(|error| anyhow!("failed to build location navigation request: {error}"))?;
-    let referrer_request = initiator.map(|source| (source, request.clone()));
     let file_navigation = (url.scheme() == "file").then(|| {
         NavigationResourceLoader::new_with_cancel_handle(
             loader.clone(),
@@ -260,19 +259,9 @@ async fn load_followed_location_navigation(
             ),
         ));
     }
-    let document_referrer = referrer_request
-        .map(|(source, mut request)| {
-            if response.redirect_chain.is_empty() {
-                return source.document_referrer(&response.final_url);
-            }
-            for redirect in &response.redirect_chain {
-                if !redirect.source.is_internal() {
-                    request.update_referrer_for_redirect(&redirect.from_url, &redirect.headers);
-                }
-            }
-            request
-                .referrer_header_value(&response.final_url)
-                .unwrap_or_default()
+    let document_referrer = initiator
+        .map(|source| {
+            source.document_referrer_for_response(&response.final_url, &response.redirect_chain)
         })
         .unwrap_or_default();
     let file_seed = file_navigation

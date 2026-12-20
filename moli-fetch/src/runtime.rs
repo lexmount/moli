@@ -762,6 +762,7 @@ impl RuntimeOwner {
             &self.config,
             &mut job.request.redirect_chain,
             &prepared_request.request,
+            &job.current_url,
             &outgoing_headers,
             request_cookie_report.as_ref(),
         );
@@ -948,6 +949,7 @@ impl RuntimeOwner {
             &self.config,
             &mut job.request.redirect_chain,
             &prepared_request.request,
+            &job.current_url,
             &outgoing_headers,
             request_cookie_report.as_ref(),
         );
@@ -1160,6 +1162,7 @@ impl RuntimeOwner {
             &self.config,
             &mut job.request.redirect_chain,
             &prepared_request.request,
+            &job.current_url,
             &outgoing_headers,
             request_cookie_report.as_ref(),
         );
@@ -3301,7 +3304,8 @@ fn attach_cached_redirect_request(
     cookie_header: Option<&str>,
 ) {
     if let Some(redirect) = redirect_chain.last_mut() {
-        redirect.dispatched_request = Some(request.capture_dispatched_request(
+        redirect.dispatched_request = Some(request.capture_dispatched_request_for_url(
+            request_url,
             outgoing_request_headers_for_url(config, request, request_url, cookie_header),
         ));
     }
@@ -3311,6 +3315,7 @@ fn prepare_network_request_info(
     config: &FetchConfig,
     redirect_chain: &mut [RedirectInfo],
     request: &Request,
+    request_url: &Url,
     outgoing_headers: &crate::RequestHeaders,
     cookie_report: Option<&StoredCookieQueryReport>,
 ) -> Option<NetworkRequestExtraInfo> {
@@ -3326,10 +3331,12 @@ fn prepare_network_request_info(
         // Redirect handling needs the actual dispatched request independently
         // of whether the caller asked for an HTTP observation.
         if !observe {
-            previous.dispatched_request = Some(request.capture_dispatched_request(headers));
+            previous.dispatched_request =
+                Some(request.capture_dispatched_request_for_url(request_url, headers));
             return None;
         }
-        previous.dispatched_request = Some(request.capture_dispatched_request(headers.clone()));
+        previous.dispatched_request =
+            Some(request.capture_dispatched_request_for_url(request_url, headers.clone()));
     }
     let info = NetworkRequestExtraInfo {
         headers,

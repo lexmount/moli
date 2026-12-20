@@ -43,6 +43,7 @@ fn redirects(exchanges: &[NetworkResponseExtraInfo]) -> Vec<RedirectInfo> {
             network_extra_info_available: true,
             request_extra_info: None,
             dispatched_request: Some(std::sync::Arc::new(moli_fetch::DispatchedRequest {
+                document_referrer: None,
                 load_metadata: None,
                 method: if hop == 0 { "POST" } else { "GET" }.into(),
                 headers: vec![("X-Dispatch-Hop".into(), hop.to_string())],
