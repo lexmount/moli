@@ -1,6 +1,9 @@
 use super::*;
+use crate::dom::forms::normalize_textarea_dom_string_value;
+use crate::dom::native::DomStringValue;
 pub(in crate::native_bridge) use crate::dom_presentation::normalize_textarea_api_value;
 use crate::util::utf16_len;
+use crate::util::v8_string_from_utf16_units;
 
 pub(crate) fn text_control_value(runtime: &PageScriptHost, handle: DomHandle) -> String {
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
@@ -17,6 +20,22 @@ pub(crate) fn text_control_value(runtime: &PageScriptHost, handle: DomHandle) ->
         );
     }
     String::new()
+}
+
+pub(super) fn text_control_value_dom_string(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> DomStringValue {
+    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
+        return DomStringValue::default();
+    };
+    if element.is_html_input() {
+        return element.input_value_dom_string();
+    }
+    if element.is_html_textarea() && element.input_value_dirty() {
+        return normalize_textarea_dom_string_value(&element.input_value_dom_string());
+    }
+    text_control_value(runtime, handle).into()
 }
 
 pub(super) fn clamp_text_control_offset(
@@ -65,8 +84,8 @@ pub(in crate::native_bridge) fn textarea_value_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let value = text_control_value(unsafe { &*runtime_ptr }, handle);
-    let Some(value) = v8_string(scope, &value) else {
+    let value = text_control_value_dom_string(unsafe { &*runtime_ptr }, handle);
+    let Some(value) = v8_string_from_utf16_units(scope, &value.utf16_units()) else {
         rv.set_null();
         return;
     };
@@ -82,18 +101,22 @@ pub(in crate::native_bridge) fn textarea_value_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(next_value) =
-        form_dom_string_property_value(scope, args.get(0), "HTMLTextAreaElement", "value", true)
-    else {
+    let Some(next_value) = form_dom_string_property_utf16_value(
+        scope,
+        args.get(0),
+        "HTMLTextAreaElement",
+        "value",
+        true,
+    ) else {
         return;
     };
-    let next_value = normalize_textarea_api_value(next_value);
-    let previous_value = text_control_value(unsafe { &*runtime_ptr }, handle);
+    let next_value = normalize_textarea_dom_string_value(&next_value);
+    let previous_value = text_control_value_dom_string(unsafe { &*runtime_ptr }, handle);
     let runtime = unsafe { &mut *runtime_ptr };
-    let _ = runtime.set_input_value(handle, &next_value);
-    let current_value = text_control_value(runtime, handle);
+    let _ = runtime.set_input_value(handle, next_value);
+    let current_value = text_control_value_dom_string(runtime, handle);
     if current_value != previous_value {
-        let end = utf16_len(&current_value) as u32;
+        let end = current_value.utf16_units().len() as u32;
         let _ = runtime.set_selection_range(handle, end, end);
     }
     rv.set_undefined();

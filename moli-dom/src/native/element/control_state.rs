@@ -1,7 +1,7 @@
 use super::Attribute;
 use crate::forms::{
     InputValueSanitizationContext, input_type_has_value_sanitization,
-    sanitize_input_value_for_type_with_context,
+    sanitize_input_dom_string_for_type_with_context, sanitize_input_value_for_type_with_context,
 };
 use crate::native::{DomStringValue, NativeNodeId};
 use indexmap::IndexSet;
@@ -139,7 +139,7 @@ struct ExplicitElementReferenceState {
 
 #[derive(Debug, Clone, Default)]
 pub struct ElementControlState {
-    input_value: Option<String>,
+    input_value: Option<DomStringValue>,
     input_value_dirty: bool,
     input_value_user_edited: bool,
     pub(super) user_validity: bool,
@@ -313,17 +313,20 @@ impl ElementControlState {
 
         if local_name == "input" {
             let input_type = InputType::from_attribute_value(attribute("type"));
-            state.input_value = Some(sanitize_input_value_for_type_with_context(
-                input_type,
-                attribute("value").unwrap_or_default(),
-                InputValueSanitizationContext {
-                    multiple: attribute("multiple").is_some(),
-                    min: attribute("min"),
-                    max: attribute("max"),
-                    step: attribute("step"),
-                    value_attribute: attribute("value"),
-                },
-            ));
+            state.input_value = Some(
+                sanitize_input_value_for_type_with_context(
+                    input_type,
+                    attribute("value").unwrap_or_default(),
+                    InputValueSanitizationContext {
+                        multiple: attribute("multiple").is_some(),
+                        min: attribute("min"),
+                        max: attribute("max"),
+                        step: attribute("step"),
+                        value_attribute: attribute("value"),
+                    },
+                )
+                .into(),
+            );
             state.checked = Some(attribute("checked").is_some());
             state.selection_start = Some(0);
             state.selection_end = Some(0);
@@ -351,8 +354,8 @@ impl ElementControlState {
         Some(state)
     }
 
-    pub fn input_value(&self) -> Option<&str> {
-        self.input_value.as_deref()
+    pub fn input_value(&self) -> Option<&DomStringValue> {
+        self.input_value.as_ref()
     }
 
     pub fn input_value_dirty(&self) -> bool {
@@ -568,16 +571,16 @@ impl ElementControlState {
         self.custom_states.contains(state)
     }
 
-    pub fn set_input_value(&mut self, value: &str) -> bool {
+    pub fn set_input_value(&mut self, value: DomStringValue) -> bool {
         self.set_input_value_with_state(value, true, false, false)
     }
 
     pub fn set_input_value_with_dirty(&mut self, value: &str, dirty: bool) -> bool {
-        self.set_input_value_with_state(value, dirty, false, false)
+        self.set_input_value_with_state(value.into(), dirty, false, false)
     }
 
     pub fn set_input_value_from_user_edit(&mut self, value: &str, bad_input: bool) -> bool {
-        self.set_input_value_with_state(value, true, true, bad_input)
+        self.set_input_value_with_state(value.into(), true, true, bad_input)
     }
 
     pub fn prepare_datalist_text_decoration_for_value_mutation(
@@ -609,19 +612,19 @@ impl ElementControlState {
 
     fn set_input_value_with_state(
         &mut self,
-        value: &str,
+        value: DomStringValue,
         dirty: bool,
         user_edited: bool,
         bad_input: bool,
     ) -> bool {
-        if self.input_value.as_deref() == Some(value)
+        if self.input_value.as_ref() == Some(&value)
             && self.input_value_dirty == dirty
             && self.input_value_user_edited == user_edited
             && self.input_bad_input == bad_input
         {
             return false;
         }
-        self.input_value = Some(value.to_owned());
+        self.input_value = Some(value);
         self.input_value_dirty = dirty;
         self.input_value_user_edited = user_edited;
         self.input_bad_input = bad_input;
@@ -1016,39 +1019,42 @@ impl ElementControlState {
         match (local_name, attribute_name) {
             ("input", "value") => {
                 if !self.input_value_dirty {
-                    self.input_value = Some(sanitize_input_value_for_type_with_context(
-                        input_type,
-                        attribute_value.unwrap_or_default(),
-                        input_context,
-                    ));
+                    self.input_value = Some(
+                        sanitize_input_value_for_type_with_context(
+                            input_type,
+                            attribute_value.unwrap_or_default(),
+                            input_context,
+                        )
+                        .into(),
+                    );
                 }
             }
             ("input", "type") => {
                 if input_type_has_value_sanitization(input_type)
                     || matches!(input_type, InputType::Range | InputType::Email)
                 {
-                    let current = self.input_value.as_deref().unwrap_or_default();
-                    self.input_value = Some(sanitize_input_value_for_type_with_context(
+                    let current = self.input_value.clone().unwrap_or_default();
+                    self.input_value = Some(sanitize_input_dom_string_for_type_with_context(
                         input_type,
-                        current,
+                        &current,
                         input_context,
                     ));
                 }
             }
             ("input", "multiple") if input_type == InputType::Email => {
-                let current = self.input_value.as_deref().unwrap_or_default();
-                self.input_value = Some(sanitize_input_value_for_type_with_context(
+                let current = self.input_value.clone().unwrap_or_default();
+                self.input_value = Some(sanitize_input_dom_string_for_type_with_context(
                     input_type,
-                    current,
+                    &current,
                     input_context,
                 ));
                 self.input_bad_input = false;
             }
             ("input", "min" | "max" | "step") if input_type == InputType::Range => {
-                let source = self.input_value.as_deref().unwrap_or_default();
-                self.input_value = Some(sanitize_input_value_for_type_with_context(
+                let source = self.input_value.clone().unwrap_or_default();
+                self.input_value = Some(sanitize_input_dom_string_for_type_with_context(
                     input_type,
-                    source,
+                    &source,
                     input_context,
                 ));
                 self.input_bad_input = false;

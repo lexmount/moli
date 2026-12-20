@@ -1574,7 +1574,11 @@ impl DocumentRuntime {
         }
     }
 
-    pub(crate) fn set_input_value(&mut self, handle: DomHandle, value: &str) -> bool {
+    pub(crate) fn set_input_value(
+        &mut self,
+        handle: DomHandle,
+        value: impl Into<moli_dom::native::DomStringValue>,
+    ) -> bool {
         self.dom_host.set_input_value(handle, value)
     }
 
