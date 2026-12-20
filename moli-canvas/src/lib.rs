@@ -5,6 +5,7 @@ mod pattern;
 mod pixel;
 mod rect;
 mod text;
+pub mod turbulence;
 mod types;
 
 pub use blit::{
