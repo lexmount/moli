@@ -21,6 +21,7 @@ mod paint_view;
 mod scroll;
 mod sticky;
 mod styles;
+pub use styles::ScreenStyleUpdate;
 
 use coordinates::{BoxPlacement, resolve_coordinate_spaces};
 pub(crate) use paint_space::PaintSpace;
@@ -1873,18 +1874,17 @@ where
 #[cfg(test)]
 mod dependency_tests {
     use super::*;
+    use style::{
+        properties::ComputedValues,
+        servo_arc::Arc,
+        values::computed::{Color, Display},
+    };
 
-    #[test]
-    fn repaint_applies_new_paint_with_unchanged_layout_style() {
+    fn repaint_fixture() -> (RetainedLayoutWorld<usize>, Arc<ComputedValues>) {
         use crate::{
             LayoutBoxKind, LayoutElementCategory, LayoutElementSemantics, LayoutNamespace,
-            PaintColor,
         };
-        use style::{
-            properties::{ComputedValues, style_structs::Font},
-            servo_arc::Arc,
-            values::computed::{Color, Display},
-        };
+        use style::properties::style_structs::Font;
 
         let initial = ComputedValues::initial_values_with_font_override(Font::initial_values());
         let mut computed = (*initial).clone();
@@ -1913,13 +1913,22 @@ mod dependency_tests {
         let first = world.root;
         let second = world.boxes.insert(box_for(1));
         world.source_mapping.extend([(0, first), (1, second)]);
-        let mut retained = RetainedLayoutWorld {
+        let retained = RetainedLayoutWorld {
             world,
             viewport: LayoutViewport::new(100, 100, 1.0),
             reusable_layout: true,
             output: None,
             repaint_dependencies: None,
         };
+        (retained, computed)
+    }
+
+    #[test]
+    fn repaint_applies_new_paint_with_unchanged_layout_style() {
+        use crate::PaintColor;
+
+        let (mut retained, computed) = repaint_fixture();
+        let [first, second] = [0, 1].map(|node| retained.world.source_mapping[&node]);
         let mut painted = (*computed).clone();
         painted
             .mutate_background()
@@ -1940,6 +1949,66 @@ mod dependency_tests {
         assert_eq!(
             retained.world.boxes[first].style.display(),
             crate::LayoutDisplay::Block,
+        );
+    }
+
+    #[test]
+    fn sampled_damage_is_used_once_and_only_for_its_publication() {
+        use crate::{ResolvedLayoutElementStyles, ResolvedLayoutStyle};
+        use style::{
+            matching::{StyleChange, StyleDifference},
+            servo::restyle_damage::ServoRestyleDamage as Damage,
+        };
+
+        let (mut retained, computed) = repaint_fixture();
+        let mut tree = OutputProjection::new(&retained.world, retained.viewport).into_frozen_tree(
+            0,
+            LayoutSize::ZERO,
+            vec![],
+            None,
+        );
+        let comparisons = std::cell::Cell::new(0);
+        let compare = |_: &ComputedValues, _: &ComputedValues| {
+            comparisons.set(comparisons.get() + 1);
+            StyleDifference {
+                damage: Damage::REPAINT,
+                change: StyleChange::Changed {
+                    reset_only: true,
+                    custom_properties_changed: false,
+                },
+            }
+        };
+        let sample = |color| {
+            let mut next = (*computed).clone();
+            next.mutate_background().set_background_color(color);
+            let style = ResolvedLayoutStyle::from_stylo(Arc::new(next));
+            let mut update =
+                ScreenStyleUpdate::new(0, ResolvedLayoutElementStyles::from_primary(style));
+            let hint = retained.sample_primary(&mut update, compare).unwrap();
+            assert!(!hint.is_empty());
+            update
+        };
+        // Both samples start from the same publication. Applying the first
+        // invalidates the second sample's assumptions about inheritance.
+        let first = sample(Color::BLACK);
+        let stale = sample(Color::WHITE);
+        let mut refresh = |update| {
+            retained.refresh_styles(
+                &mut tree,
+                [update],
+                None,
+                |old, new| compare(old, new).damage,
+                |_| LayoutPoint::ZERO,
+            )
+        };
+        assert!(!refresh(first).unwrap());
+        assert_eq!(refresh(stale).unwrap_err().to_string(), "stale_sample");
+        assert_eq!(comparisons.get(), 2);
+        assert_eq!(
+            retained.world.boxes[retained.world.root]
+                .style
+                .background_color(),
+            crate::PaintColor::BLACK
         );
     }
 

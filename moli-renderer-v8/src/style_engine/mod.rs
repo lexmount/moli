@@ -83,7 +83,7 @@ pub(crate) use computed::{
     ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind, ElementComputedValues,
     MarkerStyleDecision, StyleObservationSnapshot, StyleResolutionPass, StyloAnonymousBoxKind,
     StyloComputedStyleSnapshot, animation_pseudo_element, hides_contents, marker_style_decision,
-    published_style_damage,
+    published_style_difference,
 };
 use document_world::{DocumentStyleWorld, DocumentStyleWorlds};
 pub(in crate::style_engine) use drain::StyleInvalidationDrainBoundary;

@@ -294,7 +294,7 @@ impl DocumentLayoutState {
 
     pub(super) fn refresh_screen_styles(
         &mut self,
-        styles: Vec<(DomHandle, moli_layout::ResolvedLayoutElementStyles)>,
+        styles: Vec<moli_layout::ScreenStyleUpdate<DomHandle>>,
         resolver: &mut dyn moli_layout::LayoutStyleResolver<DomHandle>,
         scroll_offset: impl Fn(DomHandle) -> LayoutPoint,
     ) -> anyhow::Result<bool> {
@@ -306,7 +306,7 @@ impl DocumentLayoutState {
             &mut member.tree,
             styles,
             Some(resolver),
-            crate::style_engine::published_style_damage,
+            |old, new| crate::style_engine::published_style_difference(old, new).damage,
             scroll_offset,
         )?;
         if reprojected {

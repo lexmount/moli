@@ -86,7 +86,7 @@ pub use pass::{
     prepare_layout_pass_reusing_with_updates,
 };
 pub use print::PrintBreaks;
-pub use projection::{ScreenLayoutPass, ScreenLayoutUpdate};
+pub use projection::{ScreenLayoutPass, ScreenLayoutUpdate, ScreenStyleUpdate};
 pub use scrollbar::{
     LayoutScrollbarAxis, LayoutScrollbarColors, LayoutScrollbarGeometry, LayoutScrollbarHit,
     LayoutScrollbarPart, LayoutScrollbarWidth,

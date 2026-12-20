@@ -1040,10 +1040,11 @@ impl PageScriptHost {
                     .element_styles(node)
                     .context("style_resolution")?
                     .context("missing_style")?;
-                if resample && next.primary().display() != moli_layout::LayoutDisplay::None {
-                    self.extend_sampled_children(document, node, next.primary(), &mut targets)?;
+                let mut update = moli_layout::ScreenStyleUpdate::new(node, next);
+                if resample {
+                    self.extend_sampled_children(document, &mut update, &mut targets)?;
                 }
-                styles.push((node, next));
+                styles.push(update);
             }
             self.document_layout_state
                 .borrow_mut()
@@ -1062,8 +1063,7 @@ impl PageScriptHost {
     fn extend_sampled_children(
         &self,
         document: DomHandle,
-        node: DomHandle,
-        primary: &moli_layout::ResolvedLayoutStyle,
+        update: &mut moli_layout::ScreenStyleUpdate<DomHandle>,
         targets: &mut Vec<DomHandle>,
     ) -> anyhow::Result<()> {
         // Ticking effects can change inherited values without any
@@ -1077,15 +1077,10 @@ impl PageScriptHost {
             .latest_layout
             .work(document)
             .context("missing_work")?;
-        let old = work.published_style(node).context("unmapped_sample")?;
-        let new = primary.stylo_computed_values().context("missing_style")?;
-        let diff = ServoRestyleDamage::compute_style_difference::<moli_selector::StyloElement<'_>>(
-            old, new,
-        );
-        let hint = diff.child_restyle_hint(old, new, false);
+        let hint = work.sample_primary(update, crate::style_engine::published_style_difference)?;
         if !hint.is_empty() {
             let only_reset = RestyleHint::RECASCADE_SELF_IF_INHERIT_RESET_STYLE.contains(hint);
-            targets.extend(host.child_handles(node).filter(|child| {
+            targets.extend(host.child_handles(update.source()).filter(|child| {
                 host.node(*child).is_some_and(|n| n.is_element())
                     && (!only_reset
                         || work.published_style(*child).is_none_or(|style| {
