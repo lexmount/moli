@@ -54,6 +54,8 @@ impl RasterDecodePlan {
     }
 
     /// The output and the intermediate coexist until the box filter finishes.
+    /// Reserve for the full fallback when eligibility for native scaling
+    /// depends on stream features unavailable in the dimension probe.
     pub fn peak_rgba_bytes(self) -> usize {
         let (w, h) = self.intermediate();
         let bytes = |(w, h)| crate::rgba::checked_rgba_len(w, h).unwrap_or(usize::MAX);
@@ -75,10 +77,15 @@ impl RasterDecodePlan {
     }
 
     pub fn decode(self, bytes: &[u8]) -> Result<RgbaImage, RasterDecodeError> {
-        if self.source.format == RasterImageFormat::Png
-            && let Some(thumbnail) = self.png_thumbnail(bytes)?
-        {
-            return Ok(thumbnail);
+        if self.output != (self.source.width, self.source.height) {
+            if self.source.format == RasterImageFormat::WebP {
+                return crate::webp::decode(bytes, self.source, self.output);
+            }
+            if self.source.format == RasterImageFormat::Png
+                && let Some(thumbnail) = self.png_thumbnail(bytes)?
+            {
+                return Ok(thumbnail);
+            }
         }
         let image = if self.jpeg_divisor == 1 {
             decode_raster_image_with_metadata(bytes, self.source)?.image
@@ -201,7 +208,11 @@ fn average(rgb: [u64; 3], alpha: u64, area: u64) -> [u8; 4] {
 /// Area weights in integer units of 1 / output dimension. Split edge
 /// samples proportionally even when an odd input does not divide evenly.
 /// Accumulate premultiplied components and return straight-alpha RGBA.
-fn reduce(image: &RgbaImage, width: u32, height: u32) -> Result<RgbaImage, crate::RgbaImageError> {
+pub(super) fn reduce(
+    image: &RgbaImage,
+    width: u32,
+    height: u32,
+) -> Result<RgbaImage, crate::RgbaImageError> {
     let mut rgba = Vec::with_capacity(crate::rgba::checked_rgba_len(width, height)?);
     let (sw, sh) = (u64::from(image.width), u64::from(image.height));
     let (dw, dh) = (u64::from(width), u64::from(height));
@@ -330,16 +341,12 @@ mod tests {
     }
 
     #[test]
-    fn gif_webp_and_bmp_reduce_the_decoded_first_frame() {
+    fn gif_and_bmp_reduce_the_decoded_first_frame() {
         let pixels = image::RgbaImage::from_fn(4, 4, |x, y| {
             let v = if (x + y) % 2 == 0 { 255 } else { 0 };
             image::Rgba([v, v, v, 255])
         });
-        for format in [
-            image::ImageFormat::Gif,
-            image::ImageFormat::WebP,
-            image::ImageFormat::Bmp,
-        ] {
+        for format in [image::ImageFormat::Gif, image::ImageFormat::Bmp] {
             let mut output = std::io::Cursor::new(Vec::new());
             pixels.write_to(&mut output, format).unwrap();
             let bytes = output.into_inner();

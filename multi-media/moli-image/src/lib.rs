@@ -13,6 +13,7 @@ mod raster;
 mod rgba;
 mod scale;
 mod svg;
+mod webp;
 
 pub use budget::{MAX_DECODED_RGBA_BYTES, MAX_ENCODED_IMAGE_BYTES};
 pub use jpeg::{EncodedJpeg, JpegDecodeError, JpegEncodeError, decode_jpeg, encode_jpeg};

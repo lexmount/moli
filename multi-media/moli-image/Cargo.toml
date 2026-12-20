@@ -5,8 +5,9 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-image = { version = "0.25.10", default-features = false, features = ["gif", "webp", "bmp"] }
+image = { version = "0.25.10", default-features = false, features = ["gif", "bmp"] }
 libjpeg-turbo-rs = { git = "https://github.com/lexmount/libjpeg-turbo-rs", rev = "82a1375407abda75ffc31ee0dad5920bc219d84e" }
+libwebp-sys = "0.14.5"
 png = "0.18"
 thiserror = "2.0.17"
 xmlparser = "0.13.6"
