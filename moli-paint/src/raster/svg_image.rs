@@ -138,7 +138,7 @@ impl RasterCache {
             return false;
         };
         let brush = raster_brush(
-            &raster,
+            raster,
             PaintImageSampling::Nearest,
             Extend::Pad,
             Extend::Pad,

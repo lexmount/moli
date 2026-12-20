@@ -1855,7 +1855,7 @@ fn raster_demand_tracks_device_scale_clips_and_filter_halos() {
         fn pixels_at_scale(
             &self,
             scale: f64,
-        ) -> Result<Option<Arc<moli_image::RgbaImage>>, ImageUnavailable> {
+        ) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
             self.0.send(scale).unwrap();
             let edge = (64. * scale).ceil() as u32;
             Ok(Some(Arc::new(

@@ -894,7 +894,7 @@ impl CanvasImageSource {
     pub(crate) fn pixels(
         self,
         size: super::CanvasImageSize,
-    ) -> Result<Option<(Arc<moli_image::RgbaImage>, (f64, f64), bool)>, moli_layout::ImageUnavailable>
+    ) -> Result<Option<(moli_image::PixelLease, (f64, f64), bool)>, moli_layout::ImageUnavailable>
     {
         let Self {
             source,
@@ -918,11 +918,12 @@ impl CanvasImageSource {
                     moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
                         .map_err(|_| moli_layout::ImageUnavailable)?;
                 let scene = document
+                    .data
                     .layout(moli_layout::LayoutSize::new(viewport.0, viewport.1))
                     .ok_or(moli_layout::ImageUnavailable)?;
                 let image = moli_paint::raster_svg_scene(&scene, raster.width, raster.height)
                     .map_err(|_| moli_layout::ImageUnavailable)?;
-                let pixels = Arc::new(
+                let pixels: moli_image::PixelLease = Arc::new(
                     moli_image::RgbaImage::try_new(image.width, image.height, image.rgba)
                         .map_err(|_| moli_layout::ImageUnavailable)?,
                 );
@@ -995,8 +996,7 @@ mod tests {
             2.0,
         );
         let next = identity(11, 2, 10, 0, "https://example.test/next.png");
-        let pixels = Arc::new(moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap());
-        let weak = Arc::downgrade(&pixels);
+        let pixels = moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap();
         store.begin(first.clone());
         store
             .mark_decode_queued(&first, one_pixel_descriptor())
@@ -1008,6 +1008,22 @@ mod tests {
                 budget.reserve_decoded(4).unwrap(),
             ))
         ));
+        let weak = {
+            let ImageSource::Raster(source) = store
+                .ready(first.element)
+                .unwrap()
+                .render_source()
+                .unwrap()
+                .as_ref()
+            else {
+                unreachable!()
+            };
+            Arc::downgrade(
+                &moli_layout::PaintImageSource::pixels(source.as_ref())
+                    .unwrap()
+                    .unwrap(),
+            )
+        };
         let check_display = |store: &ImageResourceStore| {
             assert!(weak.upgrade().is_some());
             assert_eq!(store.intrinsic_dimensions(first.element), Some((0.5, 0.5)));

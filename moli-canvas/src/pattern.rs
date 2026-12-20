@@ -1,5 +1,6 @@
 //! Sample a pattern and composite it directly into a Canvas 2D scanline.
 
+#[cfg(test)]
 use std::sync::Arc;
 
 use crate::{
@@ -7,6 +8,7 @@ use crate::{
     pixel::{composite_pixel_over, multiply_u8_color},
     types::surface_matches_len,
 };
+#[cfg(test)]
 use moli_image::RgbaImage;
 
 #[derive(Clone, Copy, strum::EnumString)]
@@ -22,13 +24,13 @@ pub enum PatternRepetition {
 /// A pattern retains its source snapshot and repetition mode across draws.
 #[derive(Clone)]
 pub struct PatternTile {
-    image: Arc<RgbaImage>,
+    image: moli_image::PixelLease,
     repeat_x: bool,
     repeat_y: bool,
 }
 
 impl PatternTile {
-    pub fn new(image: Arc<RgbaImage>, repetition: PatternRepetition) -> Option<Self> {
+    pub fn new(image: moli_image::PixelLease, repetition: PatternRepetition) -> Option<Self> {
         if image.rgba.is_empty() || !surface_matches_len(&image.rgba, image.width, image.height) {
             return None;
         }

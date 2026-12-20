@@ -2149,7 +2149,7 @@ fn image_element_for_draw<'s>(
     context: v8::Local<'s, v8::Object>,
     source: v8::Local<'s, v8::Object>,
     canvas: v8::Local<'s, v8::Object>,
-) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
+) -> Option<(moli_image::PixelLease, (f64, f64), bool)> {
     let realm = canvas_context_relevant_context(scope, context)?;
     let default_size = canvas_like_dimensions(scope, canvas)?;
     super::image_source::image_element_pixels(

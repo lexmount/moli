@@ -617,7 +617,7 @@ impl PaintImageId {
 /// thread: a capture may run after the Document and its executor are gone.
 pub trait PaintImageSource: std::fmt::Debug + Send + Sync {
     fn dimensions(&self) -> (u32, u32);
-    fn pixels(&self) -> Result<Option<std::sync::Arc<moli_image::RgbaImage>>, ImageUnavailable> {
+    fn pixels(&self) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
         self.pixels_at_scale(1.)
     }
     /// Border fallback needs a validity decision, not a second surface.
@@ -632,7 +632,7 @@ pub trait PaintImageSource: std::fmt::Debug + Send + Sync {
     fn pixels_at_scale(
         &self,
         scale: f64,
-    ) -> Result<Option<std::sync::Arc<moli_image::RgbaImage>>, ImageUnavailable>;
+    ) -> Result<Option<moli_image::PixelLease>, ImageUnavailable>;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -665,16 +665,14 @@ impl PaintImageResource {
         }
     }
 
-    pub fn pixels(
-        &self,
-    ) -> Result<Option<std::sync::Arc<moli_image::RgbaImage>>, ImageUnavailable> {
+    pub fn pixels(&self) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
         self.pixels_at_scale(1.)
     }
 
     pub fn pixels_at_scale(
         &self,
         scale: f64,
-    ) -> Result<Option<std::sync::Arc<moli_image::RgbaImage>>, ImageUnavailable> {
+    ) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
         match self {
             Self::Pixels(image) => Ok(Some(image.clone())),
             Self::Source(source) => source.pixels_at_scale(scale),
