@@ -957,6 +957,80 @@ async fn webdriver_classic_send_keys_focuses_without_pointer_events() {
 }
 
 #[tokio::test]
+async fn webdriver_classic_send_keys_preserves_modal_focus_for_document_targets() {
+    let app = build_router(test_state());
+    let session = classic_request_json(app.clone(), Method::POST, "/session").await;
+    let session_id = session["value"]["sessionId"].as_str().expect("session id");
+    let page = classic_data_url(
+        r#"<!doctype html><body>
+        <script>
+          function showDialog(shadow) {
+            const events = [];
+            const parent = shadow
+              ? document.body.appendChild(document.createElement('div'))
+                  .attachShadow({mode: 'closed', delegatesFocus: true})
+              : document.body;
+            const dialog = parent.appendChild(document.createElement('dialog'));
+            const input = dialog.appendChild(document.createElement('input'));
+            input.setAttribute('autofocus', '');
+            input.onblur = () => events.push('blur');
+            input.onkeydown = event => {
+              events.push(event.key);
+              event.preventDefault();
+            };
+            dialog.showModal();
+            window.readResult = () => {
+              const result = [dialog.open, input.matches(':focus'), events.slice()];
+              dialog.close();
+              return result;
+            };
+          }
+        </script>"#,
+    );
+    let response = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/url"),
+        json!({ "url": page }),
+    )
+    .await;
+    assert_eq!(response, json!({ "value": null }));
+    for (selector, shadow) in [("body", false), ("html", true)] {
+        let element_id = classic_find_css_element_id(app.clone(), session_id, selector).await;
+        let script = format!("/session/{session_id}/execute/sync");
+        let opened = classic_request_json_with_body(
+            app.clone(),
+            Method::POST,
+            &script,
+            json!({ "script": "showDialog(arguments[0])", "args": [shadow] }),
+        )
+        .await;
+        assert_eq!(opened, json!({ "value": null }));
+        let sent = classic_request_json_with_body(
+            app.clone(),
+            Method::POST,
+            &format!("/session/{session_id}/element/{element_id}/value"),
+            json!({ "text": "\u{e00c}" }),
+        )
+        .await;
+        assert_eq!(sent, json!({ "value": null }), "{selector}");
+        let result = classic_request_json_with_body(
+            app.clone(),
+            Method::POST,
+            &script,
+            json!({ "script": "return readResult()", "args": [] }),
+        )
+        .await;
+        assert_eq!(
+            result["value"],
+            json!([true, true, ["Escape"]]),
+            "{selector}"
+        );
+    }
+    classic_request_json(app, Method::DELETE, &format!("/session/{session_id}")).await;
+}
+
+#[tokio::test]
 async fn webdriver_classic_send_keys_targets_the_focused_editable_descendant() {
     let app = build_router(test_state());
     let session = classic_request_json(app.clone(), Method::POST, "/session").await;

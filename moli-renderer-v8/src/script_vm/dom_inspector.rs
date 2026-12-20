@@ -8,8 +8,10 @@ use std::{
 use super::{InspectorWindowDispatchTarget, ScriptVm, inspector::wrap_remote_object};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{Attribute, NativeDom, Node, NodeType};
-use crate::native_bridge::element::focus_live_element_for_inspector;
 use crate::native_bridge::element::mutate_live_element_attribute_for_inspector;
+use crate::native_bridge::element::{
+    focus_live_element_for_inspector, focus_viewport_for_inspector,
+};
 use crate::native_bridge::{
     PageScriptHost, node_runtime_and_handle_from_object, validate_element_name,
 };
@@ -806,21 +808,23 @@ impl ScriptVm {
         &mut self,
         handle: DomHandle,
     ) -> Result<RendererDomFocusOutcome> {
-        let child_execution_context_id =
-            self.child_execution_context_id_for_live_dom_handle(handle);
-
-        let body = match child_execution_context_id {
-            Some(Some(execution_context_id)) => self.with_child_frame_realm_context_scope(
-                execution_context_id,
-                move |scope, runtime_ptr| {
-                    Ok(focus_live_element_for_inspector(scope, runtime_ptr, handle))
-                },
-            ),
-            Some(None) => Ok(RendererDomFocusOutcome::NodeNotFound),
-            None => self.with_default_context_scope(move |scope, runtime_ptr| {
+        self.with_devtools_live_dom_node_scope(
+            handle,
+            RendererDomFocusOutcome::NodeNotFound,
+            move |scope, runtime_ptr| {
                 Ok(focus_live_element_for_inspector(scope, runtime_ptr, handle))
-            }),
-        };
-        self.finish_devtools_live_dom_command(body)
+            },
+        )
+    }
+
+    pub(crate) fn focus_document_viewport(
+        &mut self,
+        handle: DomHandle,
+    ) -> Result<RendererDomFocusOutcome> {
+        self.with_devtools_live_dom_node_scope(
+            handle,
+            RendererDomFocusOutcome::NodeNotFound,
+            move |scope, runtime_ptr| Ok(focus_viewport_for_inspector(scope, runtime_ptr, handle)),
+        )
     }
 }

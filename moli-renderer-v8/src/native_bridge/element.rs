@@ -302,8 +302,6 @@ pub(crate) use events::{
     construct_mouse_event_with_related_target_for_target, construct_pointer_event,
     construct_wheel_event_for_target,
 };
-#[cfg(feature = "devtools")]
-pub(crate) use focus::focus_live_element_for_inspector;
 pub(crate) use focus::is_disabled_form_control;
 use focus::is_focusable;
 pub(crate) use focus::{
@@ -315,6 +313,8 @@ pub(crate) use focus::{
     process_post_parse_autofocus, reset_focus_from_previous_handle, schedule_focus_blur_if_needed,
     schedule_focused_element_check, update_focus,
 };
+#[cfg(feature = "devtools")]
+pub(crate) use focus::{focus_live_element_for_inspector, focus_viewport_for_inspector};
 pub(super) use focus::{node_blur_callback, node_focus_callback};
 #[cfg(feature = "devtools")]
 pub(crate) use focus::{perform_mouse_focus_default_action, update_focus_preserving_selection};
