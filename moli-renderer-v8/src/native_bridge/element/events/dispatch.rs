@@ -36,15 +36,20 @@ pub(crate) fn dispatch_beforeinput(
     input_type: TextEditInputType,
     data: Option<&str>,
 ) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    if (input_type.deletion_direction().is_some()
+        || matches!(input_type, TextEditInputType::InsertText))
+        && !runtime.text_control_has_selection_editor(target)
+        && let Some(document) = runtime.dom_host().owner_document_handle(target)
+        && runtime.selection_has_select_boundary(document)
+    {
+        return false;
+    }
     let Some(event) = construct_input_event(scope, "beforeinput", input_type, data) else {
         return false;
     };
     crate::context_bootstrap::set_beforeinput_target_range(
-        scope,
-        unsafe { &*runtime_ptr },
-        event,
-        target,
-        input_type,
+        scope, runtime, event, target, input_type,
     );
     dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
 }

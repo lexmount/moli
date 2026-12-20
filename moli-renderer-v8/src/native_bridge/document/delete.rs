@@ -1,7 +1,5 @@
 use super::PageScriptHost;
-use super::insert_text::{
-    EditingInsertionTarget, editing_host_at_boundary, editing_insertion_target,
-};
+use super::insert_text::{EditingInsertionTarget, editing_host_at_boundary, text_editing_target};
 use crate::context_bootstrap::delete_editable_selection;
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
@@ -27,7 +25,7 @@ pub(super) fn exec_command_delete(
     document: DomHandle,
     forward: bool,
 ) -> bool {
-    let Some(target) = editing_insertion_target(unsafe { &*runtime_ptr }, document) else {
+    let Some(target) = text_editing_target(unsafe { &*runtime_ptr }, document) else {
         return false;
     };
     let handle = match target {
@@ -61,6 +59,11 @@ pub(crate) fn delete_in_editing_host(
     input_type: TextEditInputType,
     source: DeletionSource,
 ) -> bool {
+    if source == DeletionSource::Keyboard
+        && unsafe { &*runtime_ptr }.selection_has_select_boundary(document)
+    {
+        return false;
+    }
     let Some(changed) =
         super::editing_history::record_in_host(scope, runtime_ptr, document, host, |scope| {
             delete_editable_selection(

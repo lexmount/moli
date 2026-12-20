@@ -43,6 +43,21 @@ pub(super) fn editing_insertion_target(
         .then_some(EditingInsertionTarget::EditingHost(host))
 }
 
+// Paragraph insertion can project a caret to the outside of a control.
+// Text replacement and deletion instead require editable text boundaries.
+pub(super) fn text_editing_target(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+) -> Option<EditingInsertionTarget> {
+    let target = editing_insertion_target(runtime, document)?;
+    if matches!(target, EditingInsertionTarget::EditingHost(_))
+        && runtime.selection_has_select_boundary(document)
+    {
+        return None;
+    }
+    Some(target)
+}
+
 /// In design mode the key event may be delivered to the body while
 /// the selection belongs to the document element. Only edit a selection
 /// contained in a single host, as for document commands.
@@ -106,7 +121,7 @@ pub(super) fn exec_command_insert_text(
     document: DomHandle,
     replacement: &str,
 ) -> bool {
-    let Some(target) = editing_insertion_target(unsafe { &*runtime_ptr }, document) else {
+    let Some(target) = text_editing_target(unsafe { &*runtime_ptr }, document) else {
         return false;
     };
     let handle = match target {
@@ -178,7 +193,7 @@ fn insert_text_step(
 ) -> Option<bool> {
     // Reactions to DOM mutations can move or retire the editing target.
     if !matches!(
-        editing_insertion_target(unsafe { &*runtime_ptr }, document),
+        text_editing_target(unsafe { &*runtime_ptr }, document),
         Some(EditingInsertionTarget::EditingHost(target)) if target == host
     ) {
         return None;
