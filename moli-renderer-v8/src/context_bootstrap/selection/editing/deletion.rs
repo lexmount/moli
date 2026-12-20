@@ -14,11 +14,12 @@ use super::line_break::{
 };
 use super::list::{EditingListKind, matching_following_list, merge_adjacent_lists};
 use super::{
-    RangeBoundarySide, adjacent_child, boundary_of_node, collapse_editing_selection,
-    create_editing_element, editing_boundary_length, expand_rich_replacement_boundary,
-    is_inline_formatting, is_text, link, lone_editor_break_with, new_editing_range,
-    node_wrapper_from_handle, range, text_boundary, whitespace,
+    RangeBoundarySide, XHTML_NS, adjacent_child, boundary_of_node, boundary_order,
+    collapse_editing_selection, create_editing_element, editing_boundary_length,
+    expand_rich_replacement_boundary, is_inline_formatting, is_text, link, lone_editor_break_with,
+    new_editing_range, node_wrapper_from_handle, range, text_boundary, whitespace,
 };
+use crate::context_bootstrap::range_algorithms::range_delete_contents;
 use crate::context_bootstrap::selection::editing_caret::{
     adjacent_inline_content, is_replaced_element,
 };
@@ -51,6 +52,58 @@ enum AdjacentDeletion {
     },
     List(ListDeletion),
     Backspace(BackspaceEdit),
+}
+
+// A paragraph join can cross an invisible HEAD, or its metadata when
+// the HEAD itself is displayed. Keep these nodes connected while
+// deleting the content on either side.
+fn skipped_head_range(
+    dom: &DomHost,
+    document: DomHandle,
+    host: DomHandle,
+    [from, to]: [Boundary; 2],
+) -> Option<(Boundary, Boundary)> {
+    if from.container == to.container
+        || !(dom.is_html_element_named(host, "html") || dom.is_html_element_named(host, "head"))
+    {
+        return None;
+    }
+    let head = dom.document_head_handle_for_document(document)?;
+    if let (Some(left), Some(right)) = (
+        child_within(dom, head, from.container),
+        child_within(dom, head, to.container),
+    ) {
+        if left == right {
+            return None;
+        }
+        let mut metadata = std::iter::successors(dom.next_sibling(left), |&n| dom.next_sibling(n))
+            .take_while(|&n| n != right)
+            .filter(|&n| {
+                dom.element(n).is_some_and(|element| {
+                    element.namespace() == XHTML_NS
+                        && matches!(
+                            element.local_name(),
+                            "base"
+                                | "link"
+                                | "meta"
+                                | "noscript"
+                                | "script"
+                                | "style"
+                                | "template"
+                                | "title"
+                        )
+                })
+            });
+        let first = metadata.next()?;
+        let last = metadata.last().unwrap_or(first);
+        return Some((
+            boundary_of_node(dom, first, false)?,
+            boundary_of_node(dom, last, true)?,
+        ));
+    }
+    let (before, after) = node_edges(dom, head)?;
+    (boundary_order(dom, from, before)?.is_le() && boundary_order(dom, after, to)?.is_le())
+        .then_some((before, after))
 }
 
 pub(crate) fn delete_editable_selection(
@@ -263,7 +316,15 @@ pub(crate) fn delete_editable_selection(
     }
     let runtime = unsafe { &*runtime_ptr };
     let dom = runtime.dom_host();
-    let siblings = enclosing_sibling_blocks(runtime, host, from.container, to.container);
+    let skipped_head = if order.is_eq() {
+        skipped_head_range(dom, document, host, [from, to])
+    } else {
+        None
+    };
+    // Use the general block join if the two paragraphs will remain
+    // separated by metadata after deleting the edges.
+    let siblings = enclosing_sibling_blocks(runtime, host, from.container, to.container)
+        .filter(|_| skipped_head.is_none());
     // A standalone BR after a list belongs to the deletion range. Joining
     // the item to its parent would also pull in the line after the BR.
     let other_blocks = if siblings.is_none() && !break_after_list {
@@ -347,18 +408,27 @@ pub(crate) fn delete_editable_selection(
     } else {
         to
     };
-    let deletion_range = new_editing_range(scope, document, from, to)?;
-    table::delete_contents(
-        scope,
-        runtime_ptr,
-        document,
-        deletion_range,
-        [from, to],
-        // The caret's cell is padded after its empty wrappers are pruned.
-        // Leave an editable line in every other cleared cell now.
-        true,
-        &is_editable,
-    )?;
+    if let Some((before, after)) = skipped_head {
+        let prefix = new_editing_range(scope, document, from, before)?;
+        let suffix = new_editing_range(scope, document, after, to)?;
+        with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+            range_delete_contents(scope, prefix)?;
+            range_delete_contents(scope, suffix)
+        })?;
+    } else {
+        let deletion_range = new_editing_range(scope, document, from, to)?;
+        table::delete_contents(
+            scope,
+            runtime_ptr,
+            document,
+            deletion_range,
+            [from, to],
+            // The caret's cell is padded after its empty wrappers are pruned.
+            // Leave an editable line in every other cleared cell now.
+            true,
+            &is_editable,
+        )?;
+    }
 
     // The caret's live range follows removals. Each cleanup rechecks native
     // ownership because removing a selected element can run author code.
