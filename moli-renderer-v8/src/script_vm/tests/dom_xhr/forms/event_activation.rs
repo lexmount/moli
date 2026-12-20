@@ -74,6 +74,104 @@ fn command_interfaces_apply_reflection_and_webidl_conversion() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn space_key_updates_active_style_between_keydown_and_click() {
+    let mut vm = new_parsed_test_vm(
+        "https://space-activation.test/",
+        r#"<!doctype html>
+<style>button { --pressed: no } button:active { --pressed: yes }</style>
+<button id="control">Go</button>"#,
+    );
+    vm.eval(
+        r#"
+        const button = document.querySelector('button');
+        const events = [];
+        for (const type of ['keydown', 'keypress', 'keyup', 'click']) {
+          button.addEventListener(type, event => {
+            events.push([type, button.matches(':active'),
+              getComputedStyle(button).getPropertyValue('--pressed').trim(), event.isTrusted]);
+            if (type === 'keypress') event.preventDefault();
+          });
+        }
+        button.focus();
+    "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", " ", "Space", " ", 0, false, true)
+        .unwrap();
+    vm.dispatch_key_event("keydown", " ", "Space", "", 0, true, false)
+        .unwrap();
+    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["keydown",false,"no",true],["keypress",true,"yes",true],["keydown",true,"yes",true],["keyup",true,"yes",true],["click",false,"no",true]]"#
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn space_key_requires_an_uncanceled_press_on_the_same_control() {
+    let mut vm = new_parsed_test_vm(
+        "https://space-cancel.test/",
+        r#"<!doctype html><input type="checkbox" id="a"><input type="radio" id="b">"#,
+    );
+    vm.eval(
+        r#"
+        const first = document.getElementById('a');
+        const second = document.getElementById('b');
+        const clicks = [];
+        document.addEventListener('click', event => clicks.push(event.target.id));
+        first.focus();
+    "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+        .unwrap();
+    for (setup, between, pressed) in [
+        ("first.onkeydown = e => e.preventDefault()", "", false),
+        ("first.onkeydown = () => second.focus()", "", false),
+        ("first.onkeyup = e => e.preventDefault()", "", true),
+        ("", "second.focus()", true),
+        ("", "second.focus(); first.focus()", true),
+        (
+            "",
+            "first.remove(); document.body.append(first); first.focus()",
+            true,
+        ),
+    ] {
+        vm.eval("first.onkeydown = null; first.onkeyup = null; first.focus()")
+            .unwrap();
+        vm.eval(setup).unwrap();
+        vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("String(document.querySelector(':active') === first)")
+                .unwrap(),
+            pressed.to_string(),
+            "{setup}"
+        );
+        vm.eval(between).unwrap();
+        vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("JSON.stringify([!!document.querySelector(':active'), clicks, first.checked, second.checked])").unwrap(),
+            "[false,[],false,false]", "{setup} / {between}"
+        );
+    }
+
+    vm.eval("second.focus()").unwrap();
+    vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+        .unwrap();
+    vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify([clicks, second.checked])").unwrap(),
+        r#"[["b"],true]"#
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn script_control_click_preserves_focus_and_pending_text_commit() {
     for dispatch in [false, true] {
         for target in [

@@ -157,6 +157,7 @@ impl DomHost {
             .is_some_and(|node| plan.membership.contains(&node))
         {
             source.element_focus.set(super::focus::ElementFocus::None);
+            source.space_pressed_control.set(None);
         }
         source
             .hovered_elements

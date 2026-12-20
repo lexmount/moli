@@ -108,6 +108,9 @@ impl<'a> QueryElement<'a> {
         if mask.intersects(S::FOCUS_WITHIN) && self.host.element_matches_focus_within(self.handle) {
             state |= S::FOCUS_WITHIN;
         }
+        if mask.intersects(S::ACTIVE) && self.host.element_matches_active(self.handle) {
+            state |= S::ACTIVE;
+        }
         if mask.intersects(S::HOVER) && self.host.element_matches_hover(self.handle) {
             state |= S::HOVER;
         }
