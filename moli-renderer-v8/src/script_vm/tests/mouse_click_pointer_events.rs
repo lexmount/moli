@@ -224,3 +224,53 @@ fn consecutive_touch_clicks_restart_after_a_triple_tap_or_distant_press() {
         ),
     );
 }
+
+#[test]
+fn label_click_keeps_the_pointer_source_and_click_count() {
+    let mut vm = new_rendered_test_vm(
+        "https://label-pointer.test/",
+        r#"<!doctype html><body style="margin:0">
+<label id="label" for="control"><span id="text" style="display:block;width:200px;height:60px">Toggle</span></label>
+<input id="control" type="checkbox">"#,
+    );
+    vm.eval(
+        r#"
+        window.clicks = [];
+        document.addEventListener('click', event => clicks.push([
+            event.target.id, event.pointerType, event.pointerId, event.isPrimary,
+            event.detail, event.isTrusted, event.clientX, event.clientY
+        ]));
+    "#,
+    )
+    .unwrap();
+    for (event, buttons) in [("mousedown", 1), ("mouseup", 0)] {
+        vm.dispatch_mouse_event_at_point_with_pointer(
+            100.0,
+            30.0,
+            event,
+            0,
+            Some(buttons),
+            2,
+            0.0,
+            0.0,
+            RendererPointerEventProperties {
+                pointer_id: 17,
+                pointer_type: "pen".to_owned(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let rows = vm
+        .eval("document.getElementById('label').click(); JSON.stringify(clicks)")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&rows).unwrap(),
+        serde_json::json!([
+            ["text", "pen", 17, false, 2, true, 100, 30],
+            ["control", "pen", 17, false, 2, true, 100, 30],
+            ["label", "", -1, false, 0, false, 0, 0],
+            ["control", "", -1, false, 0, false, 0, 0],
+        ]),
+    );
+}
