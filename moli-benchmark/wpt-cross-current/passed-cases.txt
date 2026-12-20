@@ -7580,6 +7580,7 @@ html/interaction/focus/focus-after-attach-shadow-crash.html
 html/interaction/focus/focus-file-input.html
 html/interaction/focus/focus-management/focus-event-targets-simple.html
 html/interaction/focus/focus-management/focus-events.html
+html/interaction/focus/focus-selection.html
 html/interaction/focus/focused-element-move-documents-crash.html
 html/interaction/focus/focusgroup/tentative/ax-role-inference-item-elementinternals-nested.html
 html/interaction/focus/focusgroup/tentative/ax-role-inference-item-elementinternals-owner-implied.html
@@ -7587,6 +7588,7 @@ html/interaction/focus/focusgroup/tentative/ax-role-inference-item-elementintern
 html/interaction/focus/focusgroup/tentative/ax-role-inference-owner-elementinternals.html
 html/interaction/focus/focusgroup/tentative/ax-role-inference-owner.html
 html/interaction/focus/focusgroup/tentative/idl-reflection.html
+html/interaction/focus/processing-model/focus-fixup-rule-one-no-dialogs.html
 html/interaction/focus/processing-model/legend-focusable.html
 html/interaction/focus/processing-model/legend.html
 html/interaction/focus/processing-model/preventScroll-nested-scroll-elements.html
@@ -7597,7 +7599,14 @@ html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/ta
 html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/tabindex-getter.html
 html/interaction/focus/tabindex-focus-flag.html
 html/interaction/focus/the-autofocus-attribute/autofocus-area.html
+html/interaction/focus/the-autofocus-attribute/autofocus-dialog.html
 html/interaction/focus/the-autofocus-attribute/autofocus-in-not-fully-active-document.html
+html/interaction/focus/the-autofocus-attribute/autofocus-on-stable-document.html
+html/interaction/focus/the-autofocus-attribute/document-with-fragment-empty.html
+html/interaction/focus/the-autofocus-attribute/document-with-fragment-nonexistent.html
+html/interaction/focus/the-autofocus-attribute/document-with-fragment-top.html
+html/interaction/focus/the-autofocus-attribute/first-reconnected.html
+html/interaction/focus/the-autofocus-attribute/first-when-later-but-before.html
 html/interaction/focus/the-autofocus-attribute/first-when-later.html
 html/interaction/focus/the-autofocus-attribute/first.html
 html/interaction/focus/the-autofocus-attribute/focusable-area-in-top-document.html
@@ -7609,6 +7618,7 @@ html/interaction/focus/the-autofocus-attribute/skip-another-top-level-browsing-c
 html/interaction/focus/the-autofocus-attribute/skip-non-focusable.html
 html/interaction/focus/the-autofocus-attribute/skip-not-fully-active.html
 html/interaction/focus/the-autofocus-attribute/spin-by-blocking-style-sheet.html
+html/interaction/focus/the-autofocus-attribute/supported-elements.html
 html/links/icon/empty-href-crash.html
 html/links/icon/no-load-event.html
 html/links/manifest/link-relationship/link-rel-manifest.html

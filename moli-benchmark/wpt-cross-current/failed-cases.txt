@@ -1896,17 +1896,7 @@ html/editing/dnd/target-origin/202.html
 html/editing/dnd/the-dropzone-attribute/dropzone_attribute.html
 html/infrastructure/safe-passing-of-structured-data/shared-array-buffers/window-serviceworker-failure.https.html
 html/infrastructure/safe-passing-of-structured-data/transfer-mediasourcehandle.html
-html/interaction/focus/focus-selection.html
-html/interaction/focus/processing-model/focus-fixup-rule-one-no-dialogs.html
 html/interaction/focus/processing-model/textarea-scroll-selection.html
-html/interaction/focus/the-autofocus-attribute/autofocus-dialog.html
-html/interaction/focus/the-autofocus-attribute/autofocus-on-stable-document.html
-html/interaction/focus/the-autofocus-attribute/document-with-fragment-empty.html
-html/interaction/focus/the-autofocus-attribute/document-with-fragment-nonexistent.html
-html/interaction/focus/the-autofocus-attribute/document-with-fragment-top.html
-html/interaction/focus/the-autofocus-attribute/first-reconnected.html
-html/interaction/focus/the-autofocus-attribute/first-when-later-but-before.html
-html/interaction/focus/the-autofocus-attribute/supported-elements.html
 html/interaction/focus/the-autofocus-attribute/update-the-rendering.html
 html/semantics/document-metadata/the-link-element/stylesheet-not-removed-until-next-stylesheet-loads.html
 html/semantics/document-metadata/the-style-element/tentative/style-element-basic-import.html
