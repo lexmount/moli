@@ -307,7 +307,9 @@ pub(super) fn close_open_auto_popovers(
         if popover_flat_tree_contains(runtime, candidate, opening)
             || source.is_some_and(|source| popover_flat_tree_contains(runtime, candidate, source))
         {
-            continue;
+            // The first ancestor is the stack endpoint. An older entry may
+            // have opened this ancestor through a source outside its subtree.
+            break;
         }
         let _ = set_popover_open_state(scope, runtime_ptr, candidate, false, None);
     }

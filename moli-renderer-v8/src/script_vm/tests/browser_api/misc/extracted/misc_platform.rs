@@ -1547,3 +1547,38 @@ fn popover_target_action_uses_the_declared_show_and_hide_states() {
         .expect("popover actions should evaluate");
     assert_eq!(result, "[true,true,false,false,true,false]");
 }
+
+#[test]
+fn popover_dismissal_stops_at_the_topmost_source_ancestor() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const make = parent => {
+                const el = parent.appendChild(document.createElement('div'));
+                el.popover = 'auto';
+                return el;
+            };
+            const root = make(document.body);
+            const middle = make(document.body);
+            const outside = make(document.body);
+            const nested = make(middle);
+            const other = make(document.body);
+            const source = middle.appendChild(document.createElement('button'));
+            const stack = () => [root, middle, nested, outside, other]
+                .map(el => Number(el.matches(':popover-open'))).join('');
+            root.showPopover();
+            middle.showPopover({source: root});
+            nested.showPopover();
+            const first = stack();
+            outside.showPopover({source});
+            const second = stack();
+            const closed = [];
+            for (const [el, id] of [[root, 'outer'], [middle, 'middle'], [outside, 'inner']]) {
+                el.addEventListener('beforetoggle', e => { if (e.newState === 'closed') closed.push(id); });
+            }
+            other.showPopover();
+            return [first, second, stack(), closed.join(',')].join('|');
+        })()
+    "#).unwrap();
+    assert_eq!(result, "11100|11010|00001|inner,middle,outer");
+}
