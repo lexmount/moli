@@ -241,7 +241,7 @@ async fn superseding_an_image_with_a_queued_completion_cannot_reclaim_its_succes
 }
 
 #[tokio::test]
-async fn svg_growth_can_reclaim_an_old_display_before_one_bounded_retry() {
+async fn svg_replacement_queues_the_measured_tree_while_waiting_for_the_old_display() {
     use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
@@ -270,9 +270,7 @@ async fn svg_growth_can_reclaim_an_old_display_before_one_bounded_retry() {
     run_next_image_event_task(&mut vm, &loader, "old raster").await;
     vm.publish_layout_for_test().unwrap();
     vm.eval("image.decode()").unwrap();
-    // Keep the source compact so the parsed nodes exceed the initial reservation.
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="17" height="8"><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><rect width="17" height="8"/></svg>"#;
-    let estimate = svg.len() * 8;
     let before = budget.counters().2;
     let measured = moli_svg_dom::SvgImageDocument::parse(
         svg,
@@ -280,9 +278,9 @@ async fn svg_growth_can_reclaim_an_old_display_before_one_bounded_retry() {
     )
     .unwrap()
     .retained_byte_estimate(svg.len());
-    assert!(estimate < measured && measured <= before + estimate);
+    assert!(before > 0 && measured > svg.len());
     let occupied = budget
-        .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - before - estimate)
+        .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - before - (measured - 1))
         .unwrap();
     vm.eval("image.src='new.svg'").unwrap();
     let pending = vm.take_pending_subresource_fetch_infos();
@@ -293,6 +291,15 @@ async fn svg_growth_can_reclaim_an_old_display_before_one_bounded_retry() {
         crate::runtime::RendererSyntheticResponseBody::from_bytes(svg.to_vec()),
     )
     .unwrap();
+    // The parsed tree replaces the input in the queue until the page can
+    // verify the replacement. No blocking worker or new parse is needed.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while budget.counters().1 != measured {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("queued SVG tree should have a measured byte charge");
     run_next_image_event_task(&mut vm, &loader, "measured SVG reservation").await;
     assert_eq!(
         vm.eval("[events.join(),image.width,image.complete].join('|')")

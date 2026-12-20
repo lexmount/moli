@@ -3,11 +3,12 @@
 
 use std::{collections::HashMap, fmt, sync::Arc};
 
+use event_listener::{Event, EventListener, Listener};
 use hashlink::LinkedHashMap;
 use moli_image::{PixelLease, RasterDecodePlan, RasterImageMetadata, RasterRegion};
 use moli_layout::{ImageUnavailable, PaintImageSource};
 use moli_parkable_image::{ImageResidencyBudget, ParkableImage, RetainedImage};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::Mutex;
 
 use super::{
     Resident,
@@ -16,7 +17,7 @@ use super::{
 
 const MAX_ENTRIES: usize = 4096;
 const SOURCE_MEMORY_LIMIT: usize = 256 * 1024 * 1024;
-pub(crate) const IMAGE_DECODE_CONCURRENCY: usize = 4;
+const IMAGE_DECODE_CONCURRENCY: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Content {
@@ -46,7 +47,6 @@ fn levels(dimensions: (u32, u32)) -> impl Iterator<Item = (u32, u32)> {
 }
 
 enum Pixels {
-    Decoding,
     Ready(PixelLease),
     Invalid,
 }
@@ -56,17 +56,42 @@ struct Index {
     users: HashMap<Content, Usage>,
     // Hits move to the back. A producer always runs independently of the page.
     entries: LinkedHashMap<PixelKey, Pixels>,
-    producers: usize,
+    // Keep in-flight keys out of the LRU. A duplicate waits on its own
+    // producer, while unrelated jobs wait only on actual resource pressure.
+    producers: HashMap<PixelKey, Event>,
 }
 
 impl Index {
     fn evict_one(&mut self) -> bool {
         let key = self.entries.iter().find_map(|(&key, entry)| match entry {
-            Pixels::Decoding => None,
             Pixels::Ready(p) if Arc::strong_count(p) > 1 => None,
             _ => Some(key),
         });
         key.is_some_and(|key| self.entries.remove(&key).is_some())
+    }
+
+    fn admit(
+        &mut self,
+        budget: &SharedImageResourceBudget,
+        plan: RasterDecodePlan,
+        full: PixelKey,
+    ) -> Option<(ImageDecodedBytesPermit, Option<PixelLease>)> {
+        if self.producers.len() >= IMAGE_DECODE_CONCURRENCY
+            || (self.entries.len() + self.producers.len() >= MAX_ENTRIES && !self.evict_one())
+        {
+            return None;
+        }
+        // A cached original already pays for its storage. Pin it only if the
+        // new output fits without eviction.
+        if plan.can_reuse_original()
+            && let Some(Pixels::Ready(original)) = self.entries.to_back(&full)
+            && let Ok(permit) = budget.reserve_decoded(plan.output_bytes())
+        {
+            return Some((permit, Some(original.clone())));
+        }
+        self.reserve(budget, plan.peak_rgba_bytes())
+            .ok()
+            .map(|permit| (permit, None))
     }
 
     fn reserve(
@@ -85,11 +110,13 @@ impl Index {
 }
 
 pub(crate) struct RasterCache {
-    budget: SharedImageResourceBudget,
+    pub(crate) budget: SharedImageResourceBudget,
     index: Mutex<Index>,
     sources: Arc<ImageResidencyBudget>,
-    available: Condvar,
-    progress: tokio::sync::Notify,
+    progress: Event,
+    // Limit submissions to Tokio's blocking pool, including disk reads and
+    // SVG parsing. Synchronous readers never wait for queued work.
+    workers: Arc<tokio::sync::Semaphore>,
 }
 
 /// Holds a slot only for work that has started on a thread. Waiting for
@@ -103,7 +130,7 @@ struct Producer<'a> {
 impl Drop for Producer<'_> {
     fn drop(&mut self) {
         let mut index = self.cache.index.lock();
-        index.producers -= 1;
+        let done = index.producers.remove(&self.key).expect("live producer");
         if let Some(result) = self.result.take() {
             let usage = index.users.get_mut(&self.key.0).expect("live producer");
             usage.has_regions |= matches!(self.key.1, Variant::Region(_));
@@ -112,12 +139,10 @@ impl Drop for Producer<'_> {
             usage.drawable =
                 Some(matches!(result, Pixels::Ready(_)) || usage.drawable == Some(true));
             index.entries.insert(self.key, result);
-        } else {
-            index.entries.remove(&self.key);
         }
         drop(index);
-        self.cache.available.notify_all();
-        self.cache.progress.notify_waiters();
+        done.notify(usize::MAX);
+        self.cache.progress.notify(usize::MAX);
     }
 }
 
@@ -127,8 +152,8 @@ impl RasterCache {
             budget,
             index: Mutex::default(),
             sources: ImageResidencyBudget::new(SOURCE_MEMORY_LIMIT),
-            available: Condvar::new(),
-            progress: tokio::sync::Notify::new(),
+            progress: Event::new(),
+            workers: Arc::new(tokio::sync::Semaphore::new(IMAGE_DECODE_CONCURRENCY)),
         })
     }
 
@@ -145,30 +170,52 @@ impl RasterCache {
         evict_idle: bool,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
         loop {
-            let progress = self.progress.notified();
-            {
+            let progress = {
                 let mut index = self.index.lock();
                 let result = if evict_idle {
                     index.reserve(&self.budget, bytes)
                 } else {
                     self.budget.reserve_decoded(bytes)
                 };
-                if result.is_ok() || index.producers == 0 {
+                if result.is_ok() || index.producers.is_empty() {
                     return result;
                 }
-            }
+                self.progress.listen()
+            };
             progress.await;
         }
     }
 
-    pub(crate) fn progress(&self) -> impl Future<Output = ()> + '_ {
-        self.progress.notified()
+    pub(crate) async fn run_blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let concurrency = self
+            .workers
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("the image decoder never closes its semaphore");
+        tokio::task::spawn_blocking(move || {
+            let _concurrency = concurrency;
+            work()
+        })
+        .await
+        .map_err(|error| format!("image decode worker failed: {error}"))?
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn hold_workers(&self) -> tokio::sync::SemaphorePermit<'_> {
+        self.workers
+            .acquire_many(IMAGE_DECODE_CONCURRENCY as u32)
+            .await
+            .unwrap()
     }
 }
 
 #[derive(Debug)]
-pub(crate) enum AcquisitionError {
-    Busy,
+enum AcquisitionError {
+    Busy(EventListener),
     Unavailable(ImageUnavailable),
 }
 
@@ -181,17 +228,17 @@ impl From<ImageUnavailable> for AcquisitionError {
 struct DecodeInput {
     digest: [u8; 32],
     snapshot: moli_parkable_image::ParkableImageSnapshot,
-    _permit: super::image_budget::ImageEncodedBytesPermit,
+    _permit: super::image_budget::ImageQueuedBytesPermit,
 }
 
 type PixelCallback = Box<dyn FnOnce(bool) + Send>;
-pub(crate) type PixelBatch = Mutex<Vec<PixelCallback>>;
+type PixelBatch = Mutex<Vec<PixelCallback>>;
 
 pub(crate) struct RasterSource {
     pub(crate) encoded: RetainedImage,
     metadata: RasterImageMetadata,
     key: Mutex<Option<Content>>,
-    pub(crate) pending_decode: Mutex<std::sync::Weak<PixelBatch>>,
+    pending_decode: Mutex<std::sync::Weak<PixelBatch>>,
     cache: Arc<RasterCache>,
 }
 
@@ -243,7 +290,7 @@ impl RasterSource {
         let permit = self
             .cache
             .budget
-            .reserve_encoded(self.encoded.len())
+            .reserve_queued(self.encoded.len())
             .map_err(|_| ImageUnavailable::Input)?;
         let (snapshot, digest) = self
             .encoded
@@ -310,7 +357,6 @@ impl RasterSource {
         {
             Pixels::Ready(_) => Some(true),
             Pixels::Invalid => Some(false),
-            Pixels::Decoding => None,
         }
     }
 
@@ -323,27 +369,87 @@ impl RasterSource {
         );
     }
 
-    pub(crate) fn warm(&self) -> Result<bool, AcquisitionError> {
-        Ok(self
-            .acquire(RasterDecodePlan::new(self.metadata, 1.), false, |_| ())?
-            .is_some())
+    pub(crate) fn request_pixels(
+        self: &Arc<Self>,
+        runner: crate::network::RendererResourceTaskRunner,
+        complete: impl FnOnce(bool) + Send + 'static,
+    ) -> bool {
+        // A batch owns one admission, regardless of how many callers are
+        // waiting for this source. Each caller still checks its own request
+        // and realm on delivery. Never invoke a completion under the lock.
+        let mut pending = self.pending_decode.lock();
+        if let Some(batch) = pending.upgrade() {
+            batch.lock().push(Box::new(complete));
+            return true;
+        }
+        if let Some(ready) = self.cached_result() {
+            drop(pending);
+            complete(ready);
+            return true;
+        }
+        let Ok(job) = self.cache.budget.admit_job(size_of::<Arc<RasterSource>>()) else {
+            return false;
+        };
+        let batch = Arc::new(PixelBatch::new(vec![Box::new(complete)]));
+        *pending = Arc::downgrade(&batch);
+        drop(pending);
+        let weak = Arc::downgrade(self);
+        runner.spawn(async move {
+            let (_slot, reservation) = job.start().await;
+            drop(reservation);
+            let ready = if let Some(source) = weak.upgrade() {
+                let ready = source.warm_pixels().await;
+                // Close registration before draining. Dropping a cancelled
+                // task also expires the weak registration automatically.
+                *source.pending_decode.lock() = std::sync::Weak::new();
+                ready
+            } else {
+                false
+            };
+            let callbacks = std::mem::take(&mut *batch.lock());
+            for complete in callbacks {
+                complete(ready);
+            }
+        });
+        true
+    }
+
+    async fn warm_pixels(self: &Arc<Self>) -> bool {
+        loop {
+            if let Some(ready) = self.cached_result() {
+                return ready;
+            }
+            let worker = self.clone();
+            match self
+                .cache
+                .run_blocking(move || {
+                    Ok(worker.try_pixels(RasterDecodePlan::new(worker.metadata, 1.), |_| ()))
+                })
+                .await
+            {
+                Ok(Err(AcquisitionError::Busy(progress))) => progress.await,
+                Ok(Ok(ready)) => return ready.is_some(),
+                _ => return false,
+            }
+        }
     }
 
     fn paint_pixels(&self, plan: RasterDecodePlan) -> Result<Option<PixelLease>, ImageUnavailable> {
-        self.acquire(plan, true, Arc::clone)
-            .map_err(|error| match error {
-                AcquisitionError::Unavailable(reason) => reason,
-                AcquisitionError::Busy => unreachable!("blocking acquisition waits for producers"),
-            })
+        loop {
+            match self.try_pixels(plan, Arc::clone) {
+                Ok(pixels) => return Ok(pixels),
+                Err(AcquisitionError::Busy(progress)) => progress.wait(),
+                Err(AcquisitionError::Unavailable(reason)) => return Err(reason),
+            }
+        }
     }
 
-    fn acquire<T>(
+    fn try_pixels<T>(
         &self,
         plan: RasterDecodePlan,
-        blocking: bool,
         consume: impl FnOnce(&PixelLease) -> T,
     ) -> Result<Option<T>, AcquisitionError> {
-        let (content, mut input) = self.content()?;
+        let (content, input) = self.content()?;
         let variant = plan
             .region()
             .map_or_else(|| Variant::Level(plan.dimensions()), Variant::Region);
@@ -351,47 +457,28 @@ impl RasterSource {
         let cache = &self.cache;
         let mut index = cache.index.lock();
         let full = (content, Variant::Level(self.dimensions()));
-        let (permit, original) = loop {
-            if plan.region().is_some()
-                && let Some(Pixels::Ready(original)) = index.entries.to_back(&full)
-            {
-                return Ok(Some(consume(original)));
-            }
-            match index.entries.to_back(&key) {
-                Some(Pixels::Ready(p)) => return Ok(Some(consume(p))),
-                Some(Pixels::Invalid) => return Ok(None),
-                Some(Pixels::Decoding) => {}
-                None => {
-                    if index.producers < IMAGE_DECODE_CONCURRENCY
-                        && (index.entries.len() < MAX_ENTRIES || index.evict_one())
-                    {
-                        // A cached original already pays for its storage. Pin
-                        // it only if the new output fits without eviction.
-                        if plan.can_reuse_original()
-                            && let Some(Pixels::Ready(original)) = index.entries.to_back(&full)
-                            && let Ok(permit) = cache.budget.reserve_decoded(plan.output_bytes())
-                        {
-                            break (permit, Some(original.clone()));
-                        }
-                        if let Ok(permit) = index.reserve(&cache.budget, plan.peak_rgba_bytes()) {
-                            break (permit, None);
-                        }
-                    }
-                }
-            }
+        if plan.region().is_some()
+            && let Some(Pixels::Ready(original)) = index.entries.to_back(&full)
+        {
+            return Ok(Some(consume(original)));
+        }
+        match index.entries.to_back(&key) {
+            Some(Pixels::Ready(p)) => return Ok(Some(consume(p))),
+            Some(Pixels::Invalid) => return Ok(None),
+            None => {}
+        }
+        if let Some(done) = index.producers.get(&key) {
+            return Err(AcquisitionError::Busy(done.listen()));
+        }
+        let Some((permit, original)) = index.admit(&cache.budget, plan, full) else {
             // Pins held by this very scene cannot be waited on. Only other
             // producers can finish independently and free a reservation.
-            if index.producers == 0 {
+            if index.producers.is_empty() {
                 return Err(ImageUnavailable::PixelBudget.into());
             }
-            if !blocking {
-                return Err(AcquisitionError::Busy);
-            }
-            drop(input.take());
-            cache.available.wait(&mut index);
+            return Err(AcquisitionError::Busy(cache.progress.listen()));
         };
-        index.producers += 1;
-        index.entries.insert(key, Pixels::Decoding);
+        index.producers.insert(key, Event::new());
         drop(index);
         let mut producer = Producer {
             cache,
@@ -409,7 +496,6 @@ impl RasterSource {
         let result = match &pixels {
             Pixels::Ready(p) => Some(consume(p)),
             Pixels::Invalid => None,
-            Pixels::Decoding => unreachable!(),
         };
         producer.result = Some(pixels);
         Ok(result)
@@ -585,6 +671,32 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_waits_only_for_its_own_surface_even_if_another_key_finishes() {
+        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let first = source(&cache, 7);
+        let duplicate = source(&cache, 7);
+        let unrelated = source(&cache, 8);
+        let plan = RasterDecodePlan::new(first.metadata, 1.);
+        let subscribe = || match duplicate.try_pixels(plan, |_| ()) {
+            Err(AcquisitionError::Busy(done)) => done,
+            _ => panic!("a duplicate must join the running producer"),
+        };
+        let done = first
+            .try_pixels(plan, |_| {
+                let before = subscribe();
+                drop(unrelated.pixels().unwrap().unwrap());
+                assert!(before.wait_timeout(std::time::Duration::ZERO).is_none());
+                subscribe()
+            })
+            .unwrap()
+            .unwrap();
+        // Completion can race ahead of the actual wait on another thread.
+        assert!(done.wait_timeout(std::time::Duration::ZERO).is_some());
+        assert_eq!(duplicate.pixels().unwrap().unwrap().rgba, [7, 0, 0, 255]);
+        assert_eq!(cache.budget.raster_stats().0, 2);
+    }
+
+    #[test]
     fn blocking_reads_wait_only_for_independent_producers_under_pressure() {
         let cache = RasterCache::new(SharedImageResourceBudget::default());
         let _pressure = cache
@@ -597,7 +709,7 @@ mod tests {
         let (resume, gate) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             let producer = scope.spawn(move || {
-                a.acquire(RasterDecodePlan::new(a.metadata, 1.), true, |_| {
+                a.try_pixels(RasterDecodePlan::new(a.metadata, 1.), |_| {
                     started.send(()).unwrap();
                     gate.recv().unwrap();
                 })
@@ -606,7 +718,10 @@ mod tests {
                 a
             });
             waiting.recv().unwrap();
-            assert!(matches!(b.warm(), Err(AcquisitionError::Busy)));
+            assert!(matches!(
+                b.try_pixels(RasterDecodePlan::new(b.metadata, 1.), |_| ()),
+                Err(AcquisitionError::Busy(_))
+            ));
             let consumer = scope.spawn(|| b.pixels().unwrap().unwrap());
             resume.send(()).unwrap();
             let a = producer.join().unwrap();
@@ -788,7 +903,7 @@ mod tests {
 
     #[test]
     fn shared_backing_and_original_supply_levels_without_reading_encoded_bytes() {
-        use crate::resource::image_budget::MAX_QUEUED_IMAGE_ENCODED_BYTES;
+        use crate::resource::image_budget::MAX_QUEUED_IMAGE_BYTES;
         let cache = RasterCache::new(SharedImageResourceBudget::default());
         let image = RgbaImage::try_new(32, 32, (0..4096).map(|i| (i * 13 + i / 7) as u8).collect())
             .unwrap();
@@ -812,10 +927,7 @@ mod tests {
         assert!(encoded.cached_digest().is_some());
         manager.force_park_images();
         assert_eq!(manager.diagnostics().parked_count, 1);
-        let _pressure = cache
-            .budget
-            .reserve_encoded(MAX_QUEUED_IMAGE_ENCODED_BYTES)
-            .unwrap();
+        let _pressure = cache.budget.reserve_queued(MAX_QUEUED_IMAGE_BYTES).unwrap();
         let window = RasterRegion {
             x: 2,
             y: 1,
