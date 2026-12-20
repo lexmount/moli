@@ -1964,7 +1964,7 @@ fn unavailable_input_is_never_retried_as_pixel_pressure() {
 }
 
 #[test]
-fn pixel_pressure_reuses_a_fitting_step_until_the_next_band() {
+fn pixel_pressure_reuses_a_fitting_step_for_the_remaining_rows() {
     use moli_layout::{ImageUnavailable, PaintImageResource, PaintImageSource};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1994,16 +1994,20 @@ fn pixel_pressure_reuses_a_fitting_step_until_the_next_band() {
     }
 
     let mut frame = snapshot(16, 64, 1.);
+    frame.viewport = PaintViewport::new(16, 8, 1.);
     let windows = Arc::new(Windows::default());
-    let image = frame.add_image(PaintImageResource::Source(windows.clone()));
-    frame.push_fragment(PaintFragment::Image(PaintImage {
-        image,
-        sampling: PaintImageSampling::Linear,
-        destination: PaintRect::new(0., 0., 16., 64.),
-        transform: PaintTransform2D::IDENTITY,
-    }));
+    // Two images and a small viewport must not pre-split the capture.
+    for _ in 0..2 {
+        let image = frame.add_image(PaintImageResource::Source(windows.clone()));
+        frame.push_fragment(PaintFragment::Image(PaintImage {
+            image,
+            sampling: PaintImageSampling::Linear,
+            destination: PaintRect::new(0., 0., 16., 64.),
+            transform: PaintTransform2D::IDENTITY,
+        }));
+    }
     let output = raster_snapshot(&frame).unwrap();
     assert!(output.rgba.iter().all(|&value| value == 255));
-    // Full height, then 32, 16, and 8 rows once in each half.
-    assert_eq!(windows.0.load(Ordering::SeqCst), 7);
+    // Full height, then 32, 16 and 8 rows. All subsequent tiles fit.
+    assert_eq!(windows.0.load(Ordering::SeqCst), 4);
 }

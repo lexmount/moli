@@ -142,7 +142,9 @@ pub(crate) fn paint_fragment(
         }
         PaintFragment::TextShadow(shadow) => paint_text_shadow(scene, snapshot, shadow, scale),
         PaintFragment::GlyphRun(run) => paint_glyph_run(scene, snapshot, run, run.color, scale),
-        PaintFragment::Image(image) => paint_image(scene, snapshot, image, scale, input)?,
+        PaintFragment::Image(image) => {
+            paint_image(scene, snapshot, image, scale, input, resources)?
+        }
         PaintFragment::SvgImage(image) => {
             paint_svg_image(scene, snapshot, image, scale, input, resources)?
         }
