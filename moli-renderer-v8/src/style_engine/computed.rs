@@ -943,9 +943,8 @@ fn record_screen_restyle<E: TElement>(
             if !element.as_node().is_in_document() {
                 return Some(ServoRestyleDamage::empty());
             }
-            // The ancestor effect handles opacity. A leaf's text uses its
-            // parent's refreshed brush, so a decoration flag change only
-            // needs a full recascade when it propagates to child elements.
+            // Descendants are visited by screen_targets_allow_layout_reuse.
+            // Decoration propagation changes their paint, not their shaping.
             let changed_flags = old_primary.zip(new_primary).map_or_else(
                 ComputedValueFlags::empty,
                 |(old, new)| {
@@ -953,14 +952,28 @@ fn record_screen_restyle<E: TElement>(
                         - ComputedValueFlags::IS_IN_OPACITY_ZERO_SUBTREE
                 },
             );
-            if (child_hint.will_recascade_subtree() || !changed_flags.is_empty())
-                && element
-                    .traversal_children()
-                    .any(|child| child.as_element().is_some())
+            let decoration = ComputedValueFlags::HAS_TEXT_DECORATION_LINES;
+            if !(changed_flags - decoration).is_empty()
+                || (child_hint.will_recascade_subtree()
+                    && !changed_flags.contains(decoration)
+                    && element
+                        .traversal_children()
+                        .any(|child| child.as_element().is_some()))
             {
                 return None;
             }
-            let mut damage = screen_primary_damage::<E>(previous, data, changed_flags)?;
+
+            // Stylo reports the combined damage for the principal box and
+            // eager pseudos. Never discount a change in one on account of a
+            // different box's paint inputs.
+            let separate = !ServoRestyleDamage::REPAINT.contains(data.damage)
+                && ServoRestyleDamage::RELAYOUT.contains(data.damage)
+                && (!previous.pseudos.is_empty() || !data.styles.pseudos.is_empty());
+            let mut damage = match old_primary.zip(new_primary) {
+                Some((old, new)) if separate => computed_screen_damage::<E>(old, new),
+                Some((old, new)) => screen_damage::<E>(old, new, data.damage),
+                None => data.damage,
+            };
             damage |= layout_damage_for_style_change(old_primary, new_primary);
             for (old, new) in previous
                 .pseudos
@@ -968,88 +981,116 @@ fn record_screen_restyle<E: TElement>(
                 .iter()
                 .zip(data.styles.pseudos.as_array())
             {
+                if separate && let (Some(a), Some(b)) = (old, new) {
+                    damage |= computed_screen_damage::<E>(a, b);
+                }
                 damage |= layout_damage_for_style_change(old.as_ref(), new.as_ref());
             }
             Some(damage)
         })
 }
 
-fn screen_primary_damage<E: TElement>(
-    previous: &ElementStyles,
-    data: &ElementData,
-    changed_flags: ComputedValueFlags,
-) -> Option<ServoRestyleDamage> {
-    let underline = !changed_flags.is_empty();
-    if !underline && data.damage != ServoRestyleDamage::RELAYOUT {
-        return Some(data.damage);
+/// Compare the values actually presented, including intermediate and final
+/// animation samples, against the values in the retained boxes.
+pub(crate) fn published_style_damage(
+    old: &ComputedValues,
+    new: &ComputedValues,
+) -> ServoRestyleDamage {
+    if old.effective_zoom != new.effective_zoom || old.writing_mode != new.writing_mode {
+        return ServoRestyleDamage::RELAYOUT;
     }
-    let Some((old, new)) = previous
-        .get_primary()
-        .zip(data.styles.get_primary())
-        .filter(|_| previous.pseudos.is_empty() && data.styles.pseudos.is_empty())
-    else {
-        return (!underline).then_some(data.damage);
+    computed_screen_damage::<moli_selector::StyloElement<'_>>(old, new)
+}
+
+fn computed_screen_damage<E: TElement>(
+    old: &ComputedValues,
+    new: &ComputedValues,
+) -> ServoRestyleDamage {
+    let damage = ServoRestyleDamage::compute_style_difference::<E>(old, new).damage;
+    screen_damage::<E>(old, new, damage)
+}
+
+/// Stylo includes ink overflow in some of its layout/stacking hints. Moli
+/// stores text ink on the line and paints box shadows and radii from style.
+/// Exclude only those inputs from the comparison, then diff *all* remaining
+/// properties together so simultaneous geometry or projection changes win.
+fn screen_damage<E: TElement>(
+    old: &ComputedValues,
+    new: &ComputedValues,
+    damage: ServoRestyleDamage,
+) -> ServoRestyleDamage {
+    if ServoRestyleDamage::REPAINT.contains(damage)
+        || !ServoRestyleDamage::RELAYOUT.contains(damage)
+    {
+        return damage;
+    }
+    // Normalize the inputs that have their own update paths. Compare the
+    // rest with Stylo in one pass so e.g. a simultaneous font change still
+    // wins over every paint change. Most restyles never clone a style.
+    let mut baseline = None;
+    macro_rules! projected_inputs {
+        ($read:ident, $edit:ident, $($field:ident),+ $(,)?) => {{
+            let (before, after) = (old.$read(), new.$read());
+            if !std::ptr::eq(before,after) && ($(before.$field != after.$field)||+) {
+                let normalized = baseline.get_or_insert_with(|| old.clone()).$edit();
+                $(normalized.$field.clone_from(&after.$field);)+
+            }
+        }};
+    }
+    // Text brushes and per-line ink bounds.
+    projected_inputs!(
+        get_text,
+        mutate_text,
+        text_decoration_line,
+        text_decoration_color,
+        text_decoration_thickness,
+        text_decoration_style
+    );
+    projected_inputs!(
+        get_inherited_text,
+        mutate_inherited_text,
+        text_underline_offset,
+        _webkit_text_stroke_width,
+        _webkit_text_stroke_color
+    );
+    // Box ink and rounded clips are read from the current style at paint.
+    projected_inputs!(get_effects, mutate_effects, box_shadow);
+    projected_inputs!(
+        get_border,
+        mutate_border,
+        border_top_left_radius,
+        border_top_right_radius,
+        border_bottom_left_radius,
+        border_bottom_right_radius
+    );
+    // Timing declarations select samples. The sampled properties themselves
+    // go through this same comparison against the published box.
+    projected_inputs!(
+        get_ui,
+        mutate_ui,
+        animation_name,
+        animation_delay,
+        animation_duration,
+        animation_direction,
+        animation_iteration_count,
+        animation_fill_mode,
+        animation_play_state,
+        animation_composition,
+        animation_range_start,
+        animation_range_end,
+        animation_timeline,
+        animation_timing_function,
+        transition_property,
+        transition_delay,
+        transition_duration,
+        transition_timing_function,
+        transition_behavior
+    );
+    let Some(baseline) = baseline else {
+        return damage;
     };
-    adjusted_primary_damage::<E>(old, new, data.damage, changed_flags)
-}
-
-/// A timing change can reverse a running transition. Compare the sampled
-/// result with the published one using the same timing rule as the cascade.
-/// Keep the original child hint, including explicit inheritance of duration.
-pub(crate) fn sampled_repaint(
-    old: &ServoArc<ComputedValues>,
-    new: &ServoArc<ComputedValues>,
-) -> Option<(ServoRestyleDamage, RestyleHint)> {
-    let difference =
-        ServoRestyleDamage::compute_style_difference::<moli_selector::StyloElement<'_>>(old, new);
-    let damage = adjusted_primary_damage::<moli_selector::StyloElement<'_>>(
-        old,
-        new,
-        difference.damage,
-        ComputedValueFlags::empty(),
-    )? | layout_damage_for_style_change(Some(old), Some(new));
-    ServoRestyleDamage::REPAINT
-        .contains(damage)
-        .then(|| (damage, difference.child_restyle_hint(old, new, false)))
-}
-
-/// Compare the remaining properties once. Repeating the diff against the
-/// original style for each exception would put the other change back.
-fn adjusted_primary_damage<E: TElement>(
-    old: &ServoArc<ComputedValues>,
-    new: &ServoArc<ComputedValues>,
-    raw: ServoRestyleDamage,
-    changed_flags: ComputedValueFlags,
-) -> Option<ServoRestyleDamage> {
-    use style::values::computed::TextDecorationLine;
-
-    let underline = !changed_flags.is_empty();
-    let timing = raw == ServoRestyleDamage::RELAYOUT && !old.transition_duration_equals(new);
-    if !timing && !underline {
-        return Some(raw);
-    }
-    let mut baseline = (**old).clone();
-    if timing {
-        baseline
-            .mutate_ui()
-            .copy_transition_duration_from(new.get_ui());
-    }
-    if underline {
-        let line = new.clone_text_decoration_line();
-        if changed_flags != ComputedValueFlags::HAS_TEXT_DECORATION_LINES
-            || (!timing && raw != ServoRestyleDamage::RECALCULATE_OVERFLOW)
-            || (old.clone_text_decoration_line() ^ line) != TextDecorationLine::UNDERLINE
-        {
-            return None;
-        }
-        baseline.mutate_text().set_text_decoration_line(line);
-    }
-    let mut damage = ServoRestyleDamage::compute_style_difference::<E>(&baseline, new).damage;
-    if underline {
-        // The retained brush separately checks ink bounds and selection.
-        damage |= ServoRestyleDamage::REPAINT;
-    }
-    Some(damage)
+    ServoRestyleDamage::compute_style_difference::<E>(&baseline, new).damage
+        | ServoRestyleDamage::REPAINT
 }
 
 fn with_lazily_resolved_pseudo_style<R>(

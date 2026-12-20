@@ -20,6 +20,7 @@ mod paint_space;
 mod paint_view;
 mod scroll;
 mod sticky;
+mod styles;
 
 use coordinates::{BoxPlacement, resolve_coordinate_spaces};
 pub(crate) use paint_space::PaintSpace;
@@ -423,6 +424,11 @@ impl RepaintDependencies {
             }
             if let Some(inline) = &item.inline_layout {
                 edges.extend(inline.style_parents.iter().map(|&parent| (parent, id)));
+                // A line-clamp marker can use the root brush even if all
+                // visible runs belong to descendants.
+                if inline.line_clamp.is_some() {
+                    edges.push((inline.root_style, id));
+                }
             }
         }
         edges.sort_unstable();
@@ -430,17 +436,16 @@ impl RepaintDependencies {
         Self(edges.into_boxed_slice())
     }
 
+    fn dependents(&self, parent: LayoutBoxId) -> impl Iterator<Item = LayoutBoxId> + '_ {
+        let start = self.0.partition_point(|&(key, _)| key < parent);
+        self.0[start..]
+            .iter()
+            .take_while(move |&&(key, _)| key == parent)
+            .map(|&(_, id)| id)
+    }
+
     fn affected(&self, parents: impl Iterator<Item = LayoutBoxId>) -> Vec<LayoutBoxId> {
-        let mut affected = Vec::new();
-        for parent in parents {
-            let start = self.0.partition_point(|&(key, _)| key < parent);
-            affected.extend(
-                self.0[start..]
-                    .iter()
-                    .take_while(|&&(key, _)| key == parent)
-                    .map(|&(_, id)| id),
-            );
-        }
+        let mut affected: Vec<_> = parents.flat_map(|parent| self.dependents(parent)).collect();
         // An inline context can reference several changed styles.
         affected.sort_unstable();
         affected.dedup();
@@ -512,289 +517,6 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 .and_then(|item| item.source())
                 .is_some_and(|source| publication.svg_layout_result(source).is_some())
         });
-    }
-
-    /// Last value actually used to paint this principal box. An animation
-    /// sample can differ from both the cascaded style and its last observation.
-    pub fn published_style(
-        &self,
-        source: N,
-    ) -> Option<&style::servo_arc::Arc<style::properties::ComputedValues>> {
-        self.world.boxes[*self.world.source_mapping.get(&source)?]
-            .style
-            .stylo_computed_values()
-    }
-
-    /// Apply canonical REPAINT damage while retaining the published geometry.
-    /// Prepare all replacements before changing the world, so an unsupported
-    /// box or brush can fall back to the regular pass.
-    pub fn update_repaint_styles(
-        &mut self,
-        styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
-    ) -> bool {
-        Self::update_published_styles(
-            &mut self.world,
-            &mut self.repaint_dependencies,
-            styles,
-            None,
-            |_| Some(()),
-        )
-        .is_some()
-    }
-
-    /// Recompute inherited anonymous item styles in the same style environment
-    /// that produced the updated principal styles.
-    pub fn update_repaint_styles_with_resolver(
-        &mut self,
-        styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
-        resolver: &mut dyn crate::LayoutStyleResolver<N>,
-    ) -> bool {
-        Self::update_published_styles(
-            &mut self.world,
-            &mut self.repaint_dependencies,
-            styles,
-            Some(resolver),
-            |_| Some(()),
-        )
-        .is_some()
-    }
-
-    /// Refresh coordinates, overflow, clips, and paint order over the same
-    /// numeric layout. Fall back when the box would change its layout role.
-    pub fn project_screen_styles(
-        &mut self,
-        old: &FrozenLayoutTree<N>,
-        styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
-        scroll_offset: impl Fn(N) -> LayoutPoint,
-    ) -> Option<FrozenLayoutTree<N>> {
-        if old.viewport != self.viewport
-            || old.boxes.len() != self.world.boxes.len()
-            || old.embedded_frames().next().is_some()
-        {
-            return None;
-        }
-        let include_output = self.output.is_some();
-        let viewport = self.viewport;
-        let project = |world: &LayoutWorld<N>| {
-            let overflow = LayoutResults::new(world, viewport);
-            let mut projection = OutputProjection::new(world, viewport);
-            projection.build_boxes(&overflow, scroll_offset);
-            let mut scroll = projection.build_coordinate_spaces(false, true).ok()?;
-            if include_output && let Some(scroll) = &mut scroll {
-                projection.index_screen_output(scroll);
-            }
-            projection.build_fragments();
-            projection.assign_clip_and_paint_order();
-            let size = projection.document_content_size();
-            let metadata = include_output.then(|| std::mem::take(&mut projection.paint_metadata));
-            let diagnostics = include_output.then(|| projection.diagnostics.clone());
-            let mut tree = projection.into_frozen_tree(old.source_root(), size, Vec::new(), scroll);
-            let mut svg = old.published_svg_layouts.clone();
-            for layout in svg.iter_mut().flat_map(|svg| &mut svg.layouts) {
-                let viewport = &mut layout.viewport;
-                viewport.geometry_projected = false;
-                viewport.clips_overflow = !world.boxes[viewport.owner.index()]
-                    .style
-                    .overflow_is_visible_along_both_axes();
-            }
-            tree.install_svg_layouts(svg);
-            tree.validate_retention_budget().ok()?;
-            Some((tree, diagnostics, metadata, overflow))
-        };
-        let (tree, diagnostics, metadata, overflow) = Self::update_published_styles(
-            &mut self.world,
-            &mut self.repaint_dependencies,
-            styles,
-            None,
-            project,
-        )?;
-        if let Some(results) = &mut self.world.layout_results {
-            **results = overflow;
-        }
-        if let Some(paint) = &mut self.output {
-            paint.diagnostics = diagnostics.expect("existing paint diagnostics");
-            paint.paint_metadata = metadata.expect("existing paint metadata");
-        }
-        Some(tree)
-    }
-
-    fn update_published_styles<T>(
-        world: &mut LayoutWorld<N>,
-        dependencies: &mut Option<RepaintDependencies>,
-        styles: impl IntoIterator<Item = (N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
-        mut resolver: Option<&mut dyn crate::LayoutStyleResolver<N>>,
-        project: impl FnOnce(&LayoutWorld<N>) -> Option<T>,
-    ) -> Option<T> {
-        use crate::{LayoutBoxKind, LayoutElementCategory, LayoutTableRole};
-
-        let mut replacements = HashMap::new();
-        for (source, computed) in styles {
-            let &id = world.source_mapping.get(&source)?;
-            let old = &world.boxes[id];
-            let element = old.element_semantics.as_ref()?;
-            if element.namespace != crate::LayoutNamespace::Html {
-                return None;
-            }
-            // Separate-border rows paint from their own style. Collapsed
-            // borders also retain the winning row colors in the table grid.
-            match (element.category, old.kind) {
-                (LayoutElementCategory::Table(LayoutTableRole::Row), LayoutBoxKind::TableRow)
-                    if !old.collapsed_table_border_part => {}
-                (LayoutElementCategory::Generic, kind)
-                    if !crate::table::is_table_root(kind)
-                        && !kind.is_internal_table_box()
-                        && kind != LayoutBoxKind::TableCaption => {}
-                _ => return None,
-            }
-            let next = crate::ResolvedLayoutStyle::from_stylo(computed);
-            if !old.style.can_repaint_with(&next) {
-                return None;
-            }
-            let containing_role = |style: &crate::ResolvedLayoutStyle| {
-                let root = world.is_document_element(id);
-                let css_box = old.is_css_box();
-                let eligible = old.is_eligible_for_paint_or_layout_containment();
-                (
-                    style.establishes_positioned_containing_block(root, css_box, eligible),
-                    style.establishes_fixed_containing_block(root, css_box, eligible),
-                )
-            };
-            if containing_role(&old.style) != containing_role(&next) {
-                return None;
-            }
-            // Bare text in a flex or grid container paints through an anonymous
-            // block. Derive its inherited style just as the box builder does,
-            // before resolving any text or brush that refers to it.
-            if next.display().is_flex_container() || next.display().is_grid_container() {
-                for &child in &old.children {
-                    let item = &world.boxes[child];
-                    if matches!(
-                        item.kind,
-                        LayoutBoxKind::AnonymousFlexItem | LayoutBoxKind::AnonymousGridItem
-                    ) && item.owner == Some(source)
-                    {
-                        let style = resolver
-                            .as_deref_mut()?
-                            .anonymous_style(
-                                crate::LayoutAnonymousStyleContext::new(source, &next),
-                                crate::LayoutDisplay::Block,
-                            )
-                            .ok()?;
-                        if !item.style.can_repaint_with(&style) {
-                            return None;
-                        }
-                        replacements.insert(child, style);
-                    }
-                }
-            }
-            replacements.insert(id, next);
-        }
-
-        let mut brush_updates = Vec::new();
-        let mut text_styles = Vec::new();
-        let dependencies = dependencies.get_or_insert_with(|| RepaintDependencies::new(world));
-        for id in dependencies.affected(replacements.keys().copied()) {
-            let layout_box = &world.boxes[id];
-            if layout_box.kind == LayoutBoxKind::Text
-                && let Some(parent) = layout_box.structural_parent
-                && let Some(style) = replacements.get(&parent)
-            {
-                text_styles.push((id, crate::ResolvedLayoutStyle::text_leaf_from(style)));
-            }
-            if layout_box.source.is_none()
-                && layout_box.kind != LayoutBoxKind::Text
-                && !replacements.contains_key(&id)
-                && layout_box
-                    .owner
-                    .and_then(|node| world.source_mapping.get(&node))
-                    .is_some_and(|owner| replacements.contains_key(owner))
-            {
-                return None;
-            }
-            let Some(inline) = &layout_box.inline_layout else {
-                continue;
-            };
-            let Some(shaped) = inline
-                .laid_out
-                .as_ref()
-                .or(inline.measurement_layout.as_ref())
-            else {
-                continue;
-            };
-            let mut brushes = inline
-                .repaint_brushes
-                .as_deref()
-                .unwrap_or_default()
-                .to_vec();
-            let mut changed = false;
-            let mut check_offset_underlines = false;
-            for (slot, (shaped, parent)) in shaped
-                .styles()
-                .iter()
-                .zip(&inline.style_parents)
-                .enumerate()
-            {
-                let Some(style) = replacements.get(parent) else {
-                    continue;
-                };
-                let original = inline.paint_brush(slot, &shaped.brush);
-                let mut current = style.parley_text_style().brush;
-                current.paint = original.paint;
-                if &current == original {
-                    continue;
-                }
-                let mut repaint = original.clone();
-                repaint.color = current.color;
-                repaint.decoration.color = current.decoration.color;
-                if repaint.decoration.underline != current.decoration.underline
-                    && current.decoration.thickness.is_none()
-                {
-                    check_offset_underlines |= current.decoration.underline_offset.is_some();
-                    repaint.decoration.underline = current.decoration.underline;
-                }
-                if repaint != current || inline.selection.is_some() {
-                    return None;
-                }
-                match brushes.binary_search_by_key(&slot, |(index, _)| *index) {
-                    Ok(index) => brushes[index].1 = current,
-                    Err(index) => brushes.insert(index, (slot, current)),
-                }
-                changed = true;
-            }
-            if check_offset_underlines && !inline.offset_underlines_fit(&brushes) {
-                return None;
-            }
-            if changed {
-                brush_updates.push((id, brushes.into_boxed_slice()));
-            }
-        }
-
-        for (&id, replacement) in &mut replacements {
-            std::mem::swap(&mut world.boxes[id].style, replacement);
-        }
-        let Some(result) = project(world) else {
-            for (id, original) in replacements {
-                world.boxes[id].style = original;
-            }
-            return None;
-        };
-        for (id, _previous) in replacements {
-            world.clear_layout_caches(id);
-            if let Some(numeric) = &mut world.inline_numeric_reuse {
-                numeric.discard_owner(id);
-            }
-        }
-        for (id, replacement) in text_styles {
-            world.boxes[id].style = replacement;
-        }
-        for (id, brushes) in brush_updates {
-            world.boxes[id]
-                .inline_layout
-                .as_mut()
-                .expect("validated inline context")
-                .repaint_brushes = Some(brushes);
-        }
-        Some(result)
     }
 
     /// Projects the viewport of the paired tree, using its latest scroll offsets.

@@ -363,28 +363,12 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
 }
 
 impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
-    /// Update the paired publication in place when only visual placement
-    /// changed. Numeric results, fragment ownership and paint order survive.
-    pub fn refresh_screen_styles(
+    /// The new styles are staged and the stacking roles are unchanged.
+    /// Keep the existing fragments and update only affected coordinates.
+    pub(super) fn try_update_placement(
         &mut self,
         tree: &mut FrozenLayoutTree<N>,
-        styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
-        offset: impl Fn(N) -> LayoutPoint,
-    ) -> bool {
-        if self.try_update_placement(tree, &styles, &offset).is_some() {
-            return true;
-        }
-        let Some(next) = self.project_screen_styles(tree, styles, offset) else {
-            return false;
-        };
-        *tree = next;
-        true
-    }
-
-    fn try_update_placement(
-        &mut self,
-        tree: &mut FrozenLayoutTree<N>,
-        styles: &[(N, style::servo_arc::Arc<style::properties::ComputedValues>)],
+        owners: &[LayoutBoxId],
         offset: &impl Fn(N) -> LayoutPoint,
     ) -> Option<()> {
         let paint = self.output.as_deref_mut()?;
@@ -398,84 +382,55 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         {
             return None;
         }
-        let role = |world: &LayoutWorld<N>, id| {
-            (
-                crate::stacking::role(world, id),
-                world.boxes[id].style.order(),
-            )
-        };
-        let owners = styles
-            .iter()
-            .map(|(node, _)| self.world.source_box(*node))
-            .collect::<Option<Vec<_>>>()?;
-        let before: Vec<_> = owners.iter().map(|&id| role(&self.world, id)).collect();
         let mut results = self.world.layout_results.take()?;
-        let applied = Self::update_published_styles(
-            &mut self.world,
-            &mut self.repaint_dependencies,
-            styles.iter().cloned(),
-            None,
-            |world| {
-                if owners
-                    .iter()
-                    .zip(before)
-                    .any(|(&id, old)| role(world, id) != old)
-                {
-                    return None;
+        let world = &self.world;
+        let applied = (|| {
+            let changed = results.refresh(world, tree.viewport, owners);
+            let mut projection = OutputProjection::allocate(world, tree.viewport, true);
+            let edit =
+                projection.stage_records(tree, &results, offset, paint, world.len(), &changed)?;
+            // No boxes were inserted. Validate the existing clip chains
+            // against the candidate styles without changing their ownership.
+            projection.stage_clips(tree, &mut paint.paint_metadata.boxes)?;
+            let scroll = tree.scroll_projection.as_mut()?;
+            let index = paint.paint_metadata.index.as_mut()?;
+            tree.content_size = projection.document_content_size();
+            tree.viewport_scroll = projection.viewport_scroll;
+            scroll.viewport_translation = edit.viewport_translation;
+            scroll.publication = Some(edit.publication.clone());
+            index.publication = edit.publication;
+            for ((b, placement), origin) in projection
+                .boxes
+                .into_iter()
+                .zip(edit.placements)
+                .zip(edit.origins)
+            {
+                let i = b.id.index();
+                let old = &mut tree.boxes[i];
+                old.scroll_extent = b.scroll_extent;
+                old.coordinate_space = b.coordinate_space;
+                old.geometry.layout_origin_in_document = b.geometry.layout_origin_in_document;
+                old.is_event_layer = b.is_event_layer;
+                scroll.placements[i] = placement;
+                if let Some(base) = scroll.layout_origins.get_mut(i) {
+                    *base = origin;
                 }
-                let changed = results.refresh(world, tree.viewport, &owners);
-                let mut projection = OutputProjection::allocate(world, tree.viewport, true);
-                let edit = projection.stage_records(
-                    tree,
-                    &results,
-                    offset,
-                    paint,
-                    world.len(),
-                    &changed,
-                )?;
-                // No boxes were inserted. Validate the existing clip chains
-                // against the candidate styles without changing their ownership.
-                projection.stage_clips(tree, &mut paint.paint_metadata.boxes)?;
-                let scroll = tree.scroll_projection.as_mut()?;
-                let index = paint.paint_metadata.index.as_mut()?;
-                tree.content_size = projection.document_content_size();
-                tree.viewport_scroll = projection.viewport_scroll;
-                scroll.viewport_translation = edit.viewport_translation;
-                scroll.publication = Some(edit.publication.clone());
-                index.publication = edit.publication;
-                for ((b, placement), origin) in projection
-                    .boxes
-                    .into_iter()
-                    .zip(edit.placements)
-                    .zip(edit.origins)
-                {
-                    let i = b.id.index();
-                    let old = &mut tree.boxes[i];
-                    old.scroll_extent = b.scroll_extent;
-                    old.coordinate_space = b.coordinate_space;
-                    old.geometry.layout_origin_in_document = b.geometry.layout_origin_in_document;
-                    old.is_event_layer = b.is_event_layer;
-                    scroll.placements[i] = placement;
-                    if let Some(base) = scroll.layout_origins.get_mut(i) {
-                        *base = origin;
-                    }
-                }
-                for (control, new) in tree
-                    .scrollbar_controls
-                    .iter_mut()
-                    .zip(projection.scrollbar_controls)
-                {
-                    let order = control.paint_order;
-                    *control = new;
-                    control.paint_order = order;
-                }
-                Some(())
-            },
-        );
-        // A failed attempt rolled back the styles. Recompute the same
-        // owners in that case, before a later solve can consume them.
+            }
+            for (control, new) in tree
+                .scrollbar_controls
+                .iter_mut()
+                .zip(projection.scrollbar_controls)
+            {
+                let order = control.paint_order;
+                *control = new;
+                control.paint_order = order;
+            }
+            Some(())
+        })();
+        // A failed attempt can still roll back the staged styles if a
+        // full projection fails. Revalidate these results before reuse.
         if applied.is_none() {
-            for id in owners {
+            for &id in owners {
                 results.invalidate(id);
             }
         }

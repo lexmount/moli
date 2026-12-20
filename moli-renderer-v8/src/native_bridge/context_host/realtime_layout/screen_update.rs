@@ -3,6 +3,7 @@ use std::{
     time::Instant,
 };
 
+use anyhow::{Context as _, anyhow, bail, ensure};
 use moli_layout::{
     LayoutCssImageReference, LayoutError, LayoutFlushReason, LayoutFrameCoverage,
     LayoutPassMetrics, LayoutPassRequest, LayoutPassResult, LayoutTreeRetentionMetrics,
@@ -43,6 +44,12 @@ fn screen_pass_request(
         .with_scroll_projection(true)
         .with_published_paint(cfg!(feature = "devtools") && visible)
         .with_screen_paint(retain_paint && visible)
+}
+
+enum ScreenReuse {
+    Current,
+    Paint,
+    Projection,
 }
 
 struct ScreenDocument {
@@ -308,9 +315,31 @@ impl PageScriptHost {
         if style_dirty {
             self.drain_pending_style_invalidations_for_computed_style_read_for_document(document);
         }
-        if may_reuse_publication
-            && self.reuse_screen_document(input, viewport, retain_paint, style_dirty)
+        let reuse = if may_reuse_publication {
+            self.reuse_screen_document(input, viewport, retain_paint, style_dirty)
+        } else {
+            Err(anyhow!("measurement_inputs"))
+        };
+        if moli_trace::cpu_profile_enabled()
+            && (style_dirty || !matches!(reuse, Ok(ScreenReuse::Current)))
         {
+            let action = match &reuse {
+                Ok(ScreenReuse::Current) => "current",
+                Ok(ScreenReuse::Paint) => "paint",
+                Ok(ScreenReuse::Projection) => "projection",
+                Err(_) => "layout",
+            };
+            tracing::info!(
+                target: "moli_cpu_profile",
+                stage = "screen_layout_reuse",
+                document = document.index_u32(),
+                action,
+                reason = reuse.as_ref().err().map(ToString::to_string).unwrap_or_default(),
+                style_dirty,
+                numeric_only,
+            );
+        }
+        if reuse.is_ok() {
             return None;
         }
         if !style_dirty {
@@ -853,10 +882,8 @@ impl PageScriptHost {
         viewport: LayoutViewport,
         retain_paint: bool,
         style_dirty: bool,
-    ) -> bool {
-        if !input.revisions.permits_reuse() {
-            return false;
-        }
+    ) -> anyhow::Result<ScreenReuse> {
+        ensure!(input.revisions.permits_reuse(), "untracked_inputs");
         let document = input.document;
         let (old, can_project) = {
             let layout = self.document_layout_state.borrow();
@@ -865,261 +892,210 @@ impl PageScriptHost {
                 .slot(document)
                 .is_some_and(DocumentLayout::has_pending_measurement)
             {
-                return false;
+                bail!("pending_measurement");
             }
-            let Some(member) = layout
+            let member = layout
                 .latest_layout
                 .member(document)
-                .filter(|member| input.matches_member(member, viewport))
-                .filter(|_| {
-                    !retain_paint
-                        || viewport.css_width == 0
-                        || viewport.css_height == 0
-                        || layout
-                            .latest_layout
-                            .work(document)
-                            .is_some_and(|work| work.has_full_paint())
-                })
-            else {
-                return false;
-            };
-            let Some(old) = member.revisions else {
-                return false;
-            };
-            let can_project = (style_dirty
-                || old.animation_sample.is_some()
-                || old.animation_revision != input.revisions.animation_revision)
-                && document == self.document_handle()
+                .context("no_publication")?;
+            ensure!(input.matches_member(member, viewport), "viewport_or_owner");
+            if retain_paint
+                && viewport.css_width != 0
+                && viewport.css_height != 0
+                && !layout
+                    .latest_layout
+                    .work(document)
+                    .is_some_and(|work| work.has_full_paint())
+            {
+                bail!("missing_paint");
+            }
+            let old = member.revisions.context("missing_revisions")?;
+            let can_project = document == self.document_handle()
                 && self.child_browsing_contexts.is_empty()
                 && layout.has_reusable_layout();
             (old, can_project)
         };
-        let resample = old.animation_revision != input.revisions.animation_revision
-            || (old
-                .animation_sample
-                .is_some_and(|time| time != self.animation_time())
-                && old.animation_sample != input.revisions.animation_sample);
+        let resample = old.animation_sample != input.revisions.animation_sample
+            || old.animation_revision != input.revisions.animation_revision;
+        if !style_dirty && old == input.revisions {
+            return Ok(ScreenReuse::Current);
+        }
         let host = self.dom_host();
-        let projectable_update = can_project
-            && old.environment == input.revisions.environment
-            && old.stylesheets == input.revisions.stylesheets
-            && old.resources == input.revisions.resources
-            && (style_dirty || old.dom == input.revisions.dom)
-            && (host.tracked_layout_changes_allow_projection(document)
-                || (resample
-                    && old.dom == input.revisions.dom
-                    && host
-                        .tracked_layout_targets(document)
-                        .is_some_and(|targets| targets.is_empty())));
-        if old != input.revisions && !projectable_update {
-            return false;
+        let tracked_changes = can_project && host.tracked_layout_changes_allow_projection(document);
+        if old != input.revisions {
+            ensure!(can_project && (style_dirty || resample), "document_inputs");
+            ensure!(
+                old.environment == input.revisions.environment,
+                "environment"
+            );
+            ensure!(
+                old.stylesheets == input.revisions.stylesheets,
+                "stylesheets"
+            );
+            ensure!(old.resources == input.revisions.resources, "resources");
+            ensure!(
+                old.dom == input.revisions.dom || (style_dirty && tracked_changes),
+                "dom_changes"
+            );
+            ensure!(
+                tracked_changes
+                    || (resample
+                        && host
+                            .tracked_layout_targets(document)
+                            .is_some_and(|targets| targets.is_empty())),
+                "untracked_changes"
+            );
         }
-        if style_dirty || resample {
-            let first_sample =
-                old.animation_sample.is_none() && input.revisions.animation_sample.is_some();
-            if !self.screen_styles_allow_document_reuse(
-                document,
-                can_project,
-                first_sample,
-                resample,
-            ) {
-                return false;
-            }
-            if let Some(member) = self
-                .document_layout_state
-                .borrow_mut()
-                .latest_layout
-                .member_mut(document)
-            {
-                // Resolving a changed style can itself start a transition.
-                member.revisions = Some(DocumentLayoutRevisions {
-                    animation_sample: self.animation_layout_sample(),
-                    ..input.revisions
-                });
-            }
-            self.style_engine.consume_screen_style_work(document);
-            if projectable_update {
-                self.dom_host().track_layout_changes(Some(document));
-            }
+        let action = self.refresh_screen_document_styles(document, can_project, resample)?;
+        // Resolving a changed style can itself start or finish a transition.
+        let animation_sample = self.animation_layout_sample();
+        if let Some(member) = self
+            .document_layout_state
+            .borrow_mut()
+            .latest_layout
+            .member_mut(document)
+        {
+            member.revisions = Some(DocumentLayoutRevisions {
+                animation_sample,
+                ..input.revisions
+            });
         }
-        true
+        self.style_engine.consume_screen_style_work(document);
+        if tracked_changes {
+            self.dom_host().track_layout_changes(Some(document));
+        }
+        if resample {
+            self.note_realtime_animation_sample();
+        }
+        Ok(action)
     }
 
-    /// A time tick has no cascade damage. Compare against the actual last
-    /// sample, including descendants that inherit animated values. The last
-    /// tick can retire an effect before ticking_targets() sees it.
-    fn collect_animation_styles(
-        &self,
-        document: DomHandle,
-        updates: &mut crate::style_engine::ScreenProjectionStyleUpdates,
-    ) -> bool {
-        let host = self.dom_host();
-        let Some(changes) = host.tracked_layout_targets(document) else {
-            return false;
-        };
-        let mut pending = self.animation_service().ticking_targets();
-        pending.extend(changes.into_iter().filter_map(|(node, change)| {
-            (change != super::LayoutTargetChange::Scroll).then_some(node)
-        }));
-        if pending.is_empty() {
-            return false;
-        }
-        let mut stack: Vec<_> = pending.into_iter().collect();
-        stack.extend(updates.styles.drain(..).map(|(node, _)| node));
-        let mut visited = HashSet::new();
-        let mut observation = crate::layout_renderer::layout_style_read_scope(
-            self,
-            document,
-            self.layout_viewport_for_document(document),
-            None,
-        );
-        while let Some(node) = stack.pop() {
-            if !visited.insert(node) {
-                continue;
-            }
-            if host.containing_shadow_root(node).is_some()
-                || host.shadow_root_handle(node).is_some()
-                || host.assigned_slot_for_node(node).is_some()
-                || host.svg_element(node).is_some()
-            {
-                return false;
-            }
-            let Some(previous) = self
-                .document_layout_state
-                .borrow()
-                .latest_layout
-                .work(document)
-                .and_then(|work| work.published_style(node))
-                .cloned()
-            else {
-                return false;
-            };
-            let Some((sample, None, None)) = observation.read(node).into_element_computed_values()
-            else {
-                return false;
-            };
-            let Some((damage, hint)) = crate::style_engine::sampled_repaint(&previous, &sample)
-            else {
-                return false;
-            };
-            if !hint.is_empty() {
-                // A background transition affects only children explicitly
-                // inheriting reset properties. Color can flow down the tree.
-                let reset_only = style::invalidation::element::restyle_hints::RestyleHint::RECASCADE_SELF_IF_INHERIT_RESET_STYLE.contains(hint);
-                observation.with_resolution_pass(document, |pass| {
-                    stack.extend(host.child_handles(node).filter(|&child| {
-                        host.node(child).is_some_and(|n| n.is_element())
-                            && (!reset_only || pass.may_inherit_reset_style(child))
-                    }));
-                });
-            }
-            updates.damage |= damage;
-            updates.styles.push((node, sample));
-        }
-        true
-    }
-
-    fn screen_styles_allow_document_reuse(
+    fn refresh_screen_document_styles(
         &self,
         document: DomHandle,
         can_project: bool,
-        first_sample: bool,
         resample: bool,
-    ) -> bool {
+    ) -> anyhow::Result<ScreenReuse> {
         let supported_damage = if can_project {
             ServoRestyleDamage::RECALCULATE_OVERFLOW
         } else {
             ServoRestyleDamage::empty()
         };
-        let Some(restyles) =
-            self.style_engine
-                .screen_restyle_targets(self.dom_host(), document, supported_damage)
-        else {
-            return false;
-        };
-        if !restyles.targets.is_empty()
-            && !screen_targets_allow_layout_reuse(
+        let host = self.dom_host();
+        let restyles = self
+            .style_engine
+            .screen_restyle_targets(host, document, supported_damage)
+            .context("restyle_scope")?;
+        if !restyles.targets.is_empty() {
+            screen_targets_allow_layout_reuse(
                 self,
                 document,
                 restyles.targets,
                 restyles.after,
                 supported_damage,
-            )
-        {
-            return false;
+            )?;
         }
         if !can_project {
-            return true;
+            return Ok(ScreenReuse::Current);
         }
-
-        let Some(mut updates) = self
+        let mut targets = self
             .style_engine
-            .screen_projection_style_updates(document, supported_damage)
-        else {
-            return false;
-        };
-        if first_sample {
-            let mut uncovered = self.animation_service().ticking_targets();
-            for (node, _) in &updates.styles {
-                uncovered.remove(node);
-            }
-            if !uncovered.is_empty() {
-                return false;
-            }
-        }
+            .screen_projection_targets(document, supported_damage)?;
         if resample {
-            if !self.collect_animation_styles(document, &mut updates) {
-                return false;
-            }
-        } else if updates.styles.is_empty() {
-            return true;
-        } else {
-            // Stylo damage describes the after-change cascade. Paint the same
-            // sampled values as a fresh pass, including inherited transitions.
-            let mut observation = crate::layout_renderer::layout_style_read_scope(
-                self,
-                document,
-                self.layout_viewport_for_document(document),
-                None,
-            );
-            for (node, style) in &mut updates.styles {
-                if !crate::native_bridge::animation::css::animation_style_may_apply(self, *node) {
-                    continue;
-                }
-                let Some(sample) = observation.read(*node).computed_values() else {
-                    return false;
-                };
-                if !style::servo_arc::Arc::ptr_eq(style, &sample) {
-                    let damage = ServoRestyleDamage::compute_style_difference::<
-                        moli_selector::StyloElement<'_>,
-                    >(style, &sample)
-                    .damage;
-                    if !supported_damage.contains(damage) {
-                        return false;
+            // A final tick can retire an effect, and a hover change can
+            // cancel a transition while resolving styles. In the latter
+            // case only the cascade may still have the affected target.
+            let changes = host
+                .tracked_layout_targets(document)
+                .context("untracked_sample")?;
+            targets.extend(self.animation_service().ticking_targets());
+            targets.extend(changes.into_iter().filter_map(|(node, change)| {
+                (change != super::LayoutTargetChange::Scroll).then_some(node)
+            }));
+        }
+        if targets.is_empty() {
+            ensure!(!resample, "missing_sample");
+            return Ok(ScreenReuse::Current);
+        }
+        let reprojected = crate::layout_renderer::with_screen_styles(self, document, |resolver| {
+            let mut styles = Vec::with_capacity(targets.len());
+            let mut visited = HashSet::new();
+            while let Some(node) = targets.pop() {
+                if resample {
+                    if !visited.insert(node) {
+                        continue;
                     }
-                    updates.damage |= damage;
-                    *style = sample;
+                    if !host.is_connected(node)
+                        || host.owner_document_handle(node) != Some(document)
+                        || host.containing_shadow_root(node).is_some()
+                        || host.shadow_root_handle(node).is_some()
+                        || host.assigned_slot_for_node(node).is_some()
+                        || host.svg_element(node).is_some()
+                        || self.style_engine.screen_uses_lazy_pseudo(document, node)
+                    {
+                        bail!("unsupported_sample");
+                    }
                 }
+                let next = resolver
+                    .element_styles(node)
+                    .context("style_resolution")?
+                    .context("missing_style")?;
+                if resample && next.primary().display() != moli_layout::LayoutDisplay::None {
+                    self.extend_sampled_children(document, node, next.primary(), &mut targets)?;
+                }
+                styles.push((node, next));
             }
-        }
-        if ServoRestyleDamage::REPAINT.contains(updates.damage) {
-            return crate::layout_renderer::with_screen_styles(self, document, |resolver| {
-                self.document_layout_state
-                    .borrow_mut()
-                    .update_repaint_styles(updates.styles, resolver)
-            });
-        }
-
-        let reprojected = self
-            .document_layout_state
-            .borrow_mut()
-            .update_screen_style_projection(updates.styles, |source| {
-                crate::layout_renderer::native_scroll_offset(self.dom_host(), source)
-            });
+            self.document_layout_state
+                .borrow_mut()
+                .refresh_screen_styles(styles, resolver, |source| {
+                    crate::layout_renderer::native_scroll_offset(host, source)
+                })
+        })?;
         if reprojected {
             self.clear_layout_rect_cache();
+            Ok(ScreenReuse::Projection)
+        } else {
+            Ok(ScreenReuse::Paint)
         }
-        reprojected
+    }
+
+    fn extend_sampled_children(
+        &self,
+        document: DomHandle,
+        node: DomHandle,
+        primary: &moli_layout::ResolvedLayoutStyle,
+        targets: &mut Vec<DomHandle>,
+    ) -> anyhow::Result<()> {
+        // Ticking effects can change inherited values without any
+        // selector invalidation. Follow Stylo's child restyle hint
+        // for the sampled values, including explicit inheritance.
+        use style::computed_value_flags::ComputedValueFlags;
+        use style::invalidation::element::restyle_hints::RestyleHint;
+        let host = self.dom_host();
+        let layout = self.document_layout_state.borrow();
+        let work = layout
+            .latest_layout
+            .work(document)
+            .context("missing_work")?;
+        let old = work.published_style(node).context("unmapped_sample")?;
+        let new = primary.stylo_computed_values().context("missing_style")?;
+        let diff = ServoRestyleDamage::compute_style_difference::<moli_selector::StyloElement<'_>>(
+            old, new,
+        );
+        let hint = diff.child_restyle_hint(old, new, false);
+        if !hint.is_empty() {
+            let only_reset = RestyleHint::RECASCADE_SELF_IF_INHERIT_RESET_STYLE.contains(hint);
+            targets.extend(host.child_handles(node).filter(|child| {
+                host.node(*child).is_some_and(|n| n.is_element())
+                    && (!only_reset
+                        || work.published_style(*child).is_none_or(|style| {
+                            style
+                                .flags
+                                .contains(ComputedValueFlags::INHERITS_RESET_STYLE)
+                        }))
+            }));
+        }
+        Ok(())
     }
 
     pub(crate) fn realtime_main_layout_is_current(&self) -> bool {

@@ -1002,6 +1002,10 @@ impl ResolvedLayoutElementStyles {
         Self::new(primary, None, None)
     }
 
+    pub fn primary(&self) -> &ResolvedLayoutStyle {
+        &self.primary
+    }
+
     pub(crate) fn into_parts(
         self,
     ) -> (
