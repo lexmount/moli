@@ -483,6 +483,106 @@ fn design_mode_keyboard_edits_follow_the_selection_outside_the_body() {
 }
 
 #[test]
+fn design_mode_deletion_beside_the_body_leaves_it_connected() {
+    let mut vm = new_parsed_test_vm(
+        "https://design-mode-body-edge.test/",
+        "<!doctype html><body><p>unchanged</p></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    const index = Array.from(root.childNodes).indexOf(body);
+    document.designMode = "on";
+    let inputs = 0;
+    document.addEventListener("input", () => ++inputs);
+    for (const [command, offset] of [["delete", index + 1], ["forwardDelete", index]]) {
+        getSelection().collapse(root, offset);
+        document.execCommand(command);
+        if (document.body !== body || body.innerHTML !== "<p>unchanged</p>" || inputs)
+            return command + " " + root.innerHTML + " inputs " + inputs;
+    }
+    return "ok";
+})()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn design_mode_keyboard_deletion_spans_only_the_joined_body_boundary() {
+    let mut vm = new_parsed_test_vm(
+        "https://design-mode-join.test/",
+        "<!doctype html><title>preserved</title><body>def</body>",
+    );
+    vm.eval(r#"
+        const root = document.documentElement;
+        const body = document.body;
+        const sel = getSelection();
+        document.designMode = "on";
+        body.focus();
+        const events = [];
+        let neighbor, original;
+        document.addEventListener("beforeinput", event => {
+            const [r] = event.getTargetRanges();
+            events.push([event.target, r && body.contains(r.startContainer) !== body.contains(r.endContainer)]);
+        });
+        document.addEventListener("input", event => events.push([event.target, true]));
+        function setup(before, key) {
+            neighbor = document.createElement("div");
+            neighbor.textContent = before ? "abc" : "def";
+            body.innerHTML = before ? "<p>def</p>" : "<p>abc</p>";
+            root.insertBefore(neighbor, before ? body : null);
+            original = root.innerHTML;
+            const inside = (key === "Backspace") === before;
+            const caret = (inside ? body.firstChild : neighbor).firstChild;
+            sel.collapse(caret, key === "Backspace" ? 0 : caret.length);
+            events.length = 0;
+        }
+        function check(before, key) {
+            const target = (key === "Backspace") === before ? body : root;
+            if (events.length !== 2 || !events.every(([node, spans]) => node === target && spans))
+                return "events " + events;
+            if (document.body !== body || body.innerHTML !== "<p>abcdef</p>" || neighbor.isConnected ||
+                !sel.isCollapsed || !body.contains(sel.anchorNode))
+                return "join " + root.innerHTML;
+            if (!document.execCommand("undo") || document.body !== body || root.innerHTML !== original)
+                return "undo " + root.innerHTML;
+            if (!document.execCommand("redo") || document.body !== body || body.innerHTML !== "<p>abcdef</p>")
+                return "redo " + root.innerHTML;
+            return "ok";
+        }
+    "#).unwrap();
+    for before in [true, false] {
+        for key in ["Backspace", "Delete"] {
+            vm.eval(&format!("setup({before}, '{key}')")).unwrap();
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+            assert_eq!(
+                vm.eval(&format!("check({before}, '{key}')")).unwrap(),
+                "ok",
+                "{key} before body: {before}"
+            );
+        }
+    }
+    vm.eval(
+        r#"
+        setup(false, "Delete");
+        neighbor.contentEditable = "false";
+        original = root.innerHTML;
+    "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "Delete", "Delete", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("root.innerHTML === original").unwrap(), "true");
+}
+
+#[test]
 fn selection_in_an_unfocused_frame_does_not_move_keyboard_focus() {
     let mut vm = new_storage_page_task_executor_test_vm("https://selection-frame.test/");
     let result = vm
