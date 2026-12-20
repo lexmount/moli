@@ -122,7 +122,7 @@ impl RasterCache {
         self.index.lock().reserve(&self.budget, bytes)
     }
 
-    pub(crate) async fn reserve_for_document(
+    pub(crate) async fn reserve_for_svg(
         &self,
         bytes: usize,
         evict_idle: bool,
@@ -166,11 +166,14 @@ struct DecodeInput {
     _permit: super::image_budget::ImageEncodedBytesPermit,
 }
 
+type PixelCallback = Box<dyn FnOnce(bool) + Send>;
+pub(crate) type PixelBatch = Mutex<Vec<PixelCallback>>;
+
 pub(crate) struct RasterSource {
     pub(crate) encoded: RetainedImage,
     metadata: RasterImageMetadata,
     key: Mutex<Option<Content>>,
-    pub(crate) warming: tokio::sync::Mutex<()>,
+    pub(crate) pending_decode: Mutex<std::sync::Weak<PixelBatch>>,
     cache: Arc<RasterCache>,
 }
 
@@ -213,7 +216,7 @@ impl RasterSource {
             encoded,
             metadata,
             key: Mutex::default(),
-            warming: tokio::sync::Mutex::default(),
+            pending_decode: Mutex::default(),
             cache,
         })
     }

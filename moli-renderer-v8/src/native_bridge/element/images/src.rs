@@ -746,7 +746,7 @@ fn dispatch_queued_image_load_event(
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let event_type = match kind {
-        RendererPageImageLoadEventKind::DecodeBudget => {
+        RendererPageImageLoadEventKind::SvgDecodeBudget => {
             unreachable!("budget work never dispatches events")
         }
         RendererPageImageLoadEventKind::Load => "load",

@@ -835,14 +835,15 @@ impl super::PageScriptHost {
         {
             return false;
         }
-        if kind == RendererPageImageLoadEventKind::DecodeBudget {
-            // Evict the owner's reusable paint before asking for the same
-            // bytes again. In-flight captures keep their own charge.
-            self.document_layout_state
-                .borrow_mut()
-                .latest_layout
-                .discard_image_paint();
-            return self.image_resources.service_budget_request(&identity);
+        if kind == RendererPageImageLoadEventKind::SvgDecodeBudget {
+            return self
+                .image_resources
+                .service_svg_budget_request(&identity, || {
+                    self.document_layout_state
+                        .borrow_mut()
+                        .latest_layout
+                        .discard_image_paint();
+                });
         }
         let Some(inbox) = self
             .image_resources

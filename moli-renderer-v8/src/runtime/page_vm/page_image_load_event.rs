@@ -19,7 +19,7 @@ impl IntoPageTaskCompletion for PageImageLoadEventTurnAction {
                     PageImageLoadEventStalePayloadEffect::SettledExactPayloadAndProcessedDecodeRequests,
                 ..
             } => PageTaskCompletion::CallbackCompletion,
-            PageImageLoadEventTargetEffect::ServicedDecodeBudget
+            PageImageLoadEventTargetEffect::ServicedSvgDecodeBudget
             | PageImageLoadEventTargetEffect::DiscardedStaleOwner {
                 stale_payload_effect:
                     PageImageLoadEventStalePayloadEffect::ForeignPageVmStatePreserved

@@ -37,7 +37,7 @@ impl RendererPageImageLoadEventTaskId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererPageImageLoadEventKind {
     /// Nonterminal owner work. Does not dispatch JS or settle load delays.
-    DecodeBudget,
+    SvgDecodeBudget,
     Load,
     Error,
 }
@@ -89,7 +89,7 @@ impl RendererPageImageLoadEventSender {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PageImageLoadEventTargetEffect {
-    ServicedDecodeBudget,
+    ServicedSvgDecodeBudget,
     DispatchedToCurrentOwner,
     SettledCurrentOwnerWithoutEvent,
     DiscardedStaleOwner {

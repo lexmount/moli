@@ -71,11 +71,11 @@ impl ScriptVm {
         let owner = task.owner();
         let task_id = task.task_id();
         let kind = task.kind();
-        if kind == RendererPageImageLoadEventKind::DecodeBudget {
+        if kind == RendererPageImageLoadEventKind::SvgDecodeBudget {
             self._context_host
                 .borrow_mut()
                 .commit_image_decode_completion_if_current(task_id, owner.target(), kind);
-            return Ok(PageImageLoadEventTargetEffect::ServicedDecodeBudget);
+            return Ok(PageImageLoadEventTargetEffect::ServicedSvgDecodeBudget);
         }
         let target_effect = self
             .with_default_context_scope(|scope, host_ptr| {
