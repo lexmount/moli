@@ -103,14 +103,25 @@ impl PageScriptHost {
             .collect()
     }
 
+    /// Window exposes the direct child navigables in its document tree.
+    /// Keep shadow frames registered for their own contentWindow and lifecycle.
+    pub(crate) fn window_child_frame_handles(
+        &self,
+        parent: Option<DomHandle>,
+    ) -> impl Iterator<Item = DomHandle> + '_ {
+        // Keep the existing frame-tree parent lookup. An auxiliary window
+        // can own its own document without being an iframe in the opener.
+        self.child_browsing_contexts
+            .keys()
+            .copied()
+            .filter(move |handle| {
+                self.child_browsing_context_parent_handle(*handle) == parent
+                    && self.dom_host().containing_shadow_root(*handle).is_none()
+            })
+    }
+
     pub(crate) fn child_browsing_context_handle_by_index(&self, index: usize) -> Option<DomHandle> {
-        // Window indexed/named interceptors hit this on every miss.
-        if self.child_browsing_contexts.is_empty() {
-            return None;
-        }
-        self.top_level_child_browsing_context_handles_in_frame_tree_order()
-            .into_iter()
-            .nth(index)
+        self.window_child_frame_handles(None).nth(index)
     }
 
     pub(crate) fn child_browsing_context_child_frame_handle_by_index(
@@ -118,9 +129,7 @@ impl PageScriptHost {
         parent: DomHandle,
         index: usize,
     ) -> Option<DomHandle> {
-        self.child_browsing_context_child_frame_handles(parent)
-            .into_iter()
-            .nth(index)
+        self.window_child_frame_handles(Some(parent)).nth(index)
     }
 
     pub(crate) fn child_browsing_context_child_frame_handles(
