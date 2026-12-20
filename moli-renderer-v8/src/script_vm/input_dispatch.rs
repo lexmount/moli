@@ -1641,6 +1641,9 @@ impl ScriptVm {
         modifiers: u8,
     ) -> Result<()> {
         let pressed_buttons = std::mem::take(&mut self.pressed_mouse_buttons);
+        self._context_host
+            .borrow_mut()
+            .set_pointer_active_element_for_input(None);
         let pointer = RendererPointerEventProperties::default();
         let pointer_id = pointer.pointer_id;
         self.mouse_frame_captures.remove(&pointer_id);

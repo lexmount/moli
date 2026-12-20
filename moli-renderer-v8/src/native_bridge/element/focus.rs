@@ -1099,9 +1099,13 @@ pub(crate) fn perform_tab_focus_default_action_for_dispatched_event(
     if event_string_property(scope, event, "key").as_deref() != Some("Tab") {
         return;
     }
-    let runtime = unsafe { &*runtime_ptr };
     let reverse = event_boolean_property(scope, event, "shiftKey");
+    let runtime = unsafe { &mut *runtime_ptr };
     if let Some(target) = sequential_focus_target(runtime, reverse) {
+        // Switching to keyboard navigation retires the pressed appearance
+        // without changing the target of an eventual pointer release.
+        #[cfg(feature = "devtools")]
+        runtime.set_pointer_active_element_for_input(None);
         update_focus(scope, runtime_ptr, Some(target));
     }
 }
