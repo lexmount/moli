@@ -545,6 +545,9 @@ impl MoliStyleEngine {
                     projection.apply(value, sample.kind, &mut context);
                 }
                 if !projection.recascade {
+                    // for_derived_style leaves the rule node empty. SVG paint still
+                    // needs the original declarations for local URLs and attribute overrides.
+                    context.builder.rules = base.rules.clone();
                     return context.builder.build();
                 }
                 // Recompute dependent values and repeat style adjustment from
