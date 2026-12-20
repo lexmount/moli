@@ -1,5 +1,6 @@
 mod first_line;
 
+use super::bookmarks::move_children_preserving_ranges;
 use super::deletion::{
     editing_block, is_editing_block_display, is_only_plain_div_line, prune_empty_boundary,
     trailing_break,
@@ -521,6 +522,32 @@ pub(super) fn blocks_to_join(
         .then_some(blocks)
 }
 
+fn remove_trailing_break(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    left: DomHandle,
+    reference: Option<DomHandle>,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<()> {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if let Some(line_break) = trailing_break(runtime.dom_host(), left, reference) {
+        let parent = runtime.dom_host().parent_node(line_break)?;
+        if !is_editable(runtime, parent) {
+            return None;
+        }
+        runtime
+            .remove_child_appending_to_current_reaction_queue(
+                scope,
+                runtime_ptr,
+                parent,
+                line_break,
+            )
+            .then_some(())?;
+        prune_empty_boundary(scope, runtime_ptr, left, parent, is_editable);
+    }
+    Some(())
+}
+
 pub(super) fn join_blocks(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -535,10 +562,59 @@ pub(super) fn join_blocks(
     if !is_editable(runtime, left) || !is_editable(runtime, right) {
         return Some(());
     }
+    // When the line before BODY joins its first paragraph, move that
+    // line into the document. Pulling the paragraph out can empty and
+    // remove BODY, along with its attributes and event listeners.
+    let prepend = dom.is_html_element_named(host, "html")
+        && dom.parent_node(left) == Some(host)
+        && dom
+            .document_body_handle_for_document(document)
+            .is_some_and(|body| {
+                body != left
+                    && dom.is_html_element_named(body, "body")
+                    && dom.dom().contains(body, right)
+            });
     let reference = child_within(dom, left, right);
     let source_branch = child_within(dom, right, left);
     let nested = reference.is_some() || source_branch.is_some();
     with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
+        if prepend {
+            let runtime = unsafe { &*runtime_ptr };
+            let dom = runtime.dom_host();
+            if dom
+                .child_handles(left)
+                .any(|child| !is_inline(runtime, child))
+            {
+                return Some(());
+            }
+            if dom.first_child(right).is_some() {
+                remove_trailing_break(scope, runtime_ptr, left, None, is_editable)?;
+            }
+            let mut children = unsafe { &*runtime_ptr }
+                .dom_host()
+                .child_handles(left)
+                .collect::<Vec<_>>();
+            preserve_joined_white_space(
+                scope,
+                runtime_ptr,
+                document,
+                [right, left],
+                &mut children,
+                is_editable,
+            )?;
+            let first = unsafe { &*runtime_ptr }.dom_host().first_child(right);
+            move_children_preserving_ranges(
+                scope,
+                runtime_ptr,
+                left,
+                (right, first),
+                &children,
+                true,
+            )?;
+            return unsafe { &mut *runtime_ptr }
+                .remove_child_appending_to_current_reaction_queue(scope, runtime_ptr, host, left)
+                .then_some(());
+        }
         let stop = match join {
             BlockJoin::FirstLine(end) => Some(end.split(scope, runtime_ptr, right)?),
             BlockJoin::All(_) => None,
@@ -589,22 +665,7 @@ pub(super) fn join_blocks(
                     .is_some_and(|&last| dom.next_sibling(last).is_none())
         });
         if !children.is_empty() {
-            let runtime = unsafe { &mut *runtime_ptr };
-            if let Some(line_break) = trailing_break(runtime.dom_host(), left, reference) {
-                let parent = runtime.dom_host().parent_node(line_break)?;
-                if !is_editable(runtime, parent) {
-                    return None;
-                }
-                runtime
-                    .remove_child_appending_to_current_reaction_queue(
-                        scope,
-                        runtime_ptr,
-                        parent,
-                        line_break,
-                    )
-                    .then_some(())?;
-                prune_empty_boundary(scope, runtime_ptr, left, parent, is_editable);
-            }
+            remove_trailing_break(scope, runtime_ptr, left, reference, is_editable)?;
             if source_branch.is_some()
                 && matches!(join, BlockJoin::All(BlockStylePolicy::MoveToContent))
             {
@@ -681,6 +742,8 @@ pub(super) fn join_blocks(
             let runtime = unsafe { &mut *runtime_ptr };
             let dom = runtime.dom_host();
             if dom.first_child(empty).is_some()
+                || (dom.is_html_element_named(empty, "body")
+                    && dom.document_body_handle_for_document(document) == Some(empty))
                 || !can_remove_empty_block(dom, empty)
                 || !is_editable(runtime, empty)
             {

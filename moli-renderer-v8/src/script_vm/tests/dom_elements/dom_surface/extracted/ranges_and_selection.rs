@@ -2633,6 +2633,67 @@ fn keyboard_deletion_joins_paragraphs_without_detaching_document_metadata() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_deletion_prepends_the_preceding_paragraph_to_the_original_body() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-into-body.test/",
+        "<!doctype html><title>preserved</title><body id=original></body>",
+    );
+    vm.eval(r#"
+        const root = document.documentElement;
+        const body = document.body;
+        const sel = getSelection();
+        root.contentEditable = "true";
+        root.focus();
+        const cases = [
+            ["def", "abcdef"],
+            ["<div>def</div>", "<div>abcdef</div>"],
+            ["<br>", "abc"],
+            ["def<br>rest", "abcdef<br>rest"],
+            ["<p>def</p><p>rest</p>", "<p>abcdef</p><p>rest</p>"],
+        ];
+        let before, after, paragraph, range, original;
+        function setup(i, key) {
+            [before, after] = cases[i];
+            body.innerHTML = before;
+            paragraph = document.createElement("div");
+            paragraph.textContent = "abc";
+            root.insertBefore(paragraph, body);
+            original = root.innerHTML;
+            range = document.createRange();
+            range.selectNodeContents(paragraph.firstChild);
+            let start = body;
+            while (start.firstChild && start.firstChild.nodeName !== "BR")
+                start = start.firstChild;
+            if (key === "Backspace") sel.collapse(start, 0);
+            else sel.collapse(paragraph.firstChild, 3);
+        }
+        function check() {
+            if (document.body !== body || body.id !== "original" || body.innerHTML !== after ||
+                paragraph.isConnected || document.title !== "preserved")
+                return "joined " + root.innerHTML;
+            if (!sel.isCollapsed || !body.contains(sel.anchorNode) || range.toString() !== "abc")
+                return "caret " + sel.anchorNode + "@" + sel.anchorOffset + " range " + range;
+            if (!document.execCommand("undo") || document.body !== body || root.innerHTML !== original)
+                return "undo " + root.innerHTML;
+            if (!document.execCommand("redo") || document.body !== body || body.innerHTML !== after)
+                return "redo " + root.innerHTML;
+            document.execCommand("insertText", false, "X");
+            return body.innerHTML === after.replace("abc", "abcX") ? "ok" : "typing " + body.innerHTML;
+        }
+    "#).unwrap();
+    let count: usize = vm.eval("cases.length").unwrap().parse().unwrap();
+    for key in ["Backspace", "Delete"] {
+        for index in 0..count {
+            vm.eval(&format!("setup({index}, '{key}')")).unwrap();
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+            assert_eq!(vm.eval("check()").unwrap(), "ok", "{key} case {index}");
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_joins_only_the_first_line_of_the_next_block() {
     let mut vm = new_parsed_test_vm(
         "https://join-first-line.test/",
