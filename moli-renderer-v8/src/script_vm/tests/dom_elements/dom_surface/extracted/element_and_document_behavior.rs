@@ -409,6 +409,31 @@ fn writing_suggestions_reflects_and_inherits_nearest_ancestor_state() {
     );
 }
 #[test]
+fn insert_text_in_design_mode_uses_the_body_selection() {
+    let mut vm = new_storage_html_test_vm("https://designmode-document-editor.test/");
+    let result = vm.eval(r##"
+        (() => {
+            document.body.innerHTML='<p>aBc</p><p contenteditable="false">fixed</p>';
+            document.designMode='on';
+            const [line,island]=document.querySelectorAll('p');
+            const targets=[];
+            document.addEventListener('input',e=>targets.push(e.target.tagName));
+            const sel=getSelection();
+            sel.collapse(line.firstChild,1);
+            if(!document.execCommand('insertText',false,'X') || line.textContent!=='aXBc')return 'insert';
+            sel.collapse(island.firstChild,2);
+            document.execCommand('insertText',false,'Y');
+            if(island.textContent!=='fixed'||targets.join()!=='BODY')return 'island '+targets;
+            document.designMode='off';
+            sel.collapse(line.firstChild,1);
+            document.execCommand('insertText',false,'Z');
+            return line.textContent==='aXBc' ? 'ok' : line.textContent;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn document_query_command_support_and_enabled_follow_design_mode() {
     let mut vm = new_storage_test_vm("https://query-command-design-mode.test/");
 

@@ -503,7 +503,7 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             let Some(value) = editing_command_value(scope, &args) else {
                 return;
             };
-            let inserted = exec_command_insert_text(scope, runtime_ptr, &value);
+            let inserted = exec_command_insert_text(scope, runtime_ptr, document_handle, &value);
             rv.set(v8::Boolean::new(scope, inserted).into());
             return;
         }
@@ -525,12 +525,16 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
 fn exec_command_insert_text(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
     replacement: &str,
 ) -> bool {
-    let Some(active) = unsafe { &*runtime_ptr }.active_element_handle() else {
-        return false;
-    };
-    if is_text_control(unsafe { &*runtime_ptr }, active) {
+    let runtime = unsafe { &*runtime_ptr };
+    let active = runtime
+        .active_element_handle()
+        .filter(|&node| runtime.dom_host().owner_document_handle(node) == Some(document));
+    if let Some(active) = active
+        && is_text_control(runtime, active)
+    {
         return replace_text_control_selection(
             scope,
             runtime_ptr,
@@ -539,7 +543,17 @@ fn exec_command_insert_text(
             TextEditInputType::InsertText,
         );
     }
-    let Some(editing_host) = contenteditable_editing_host(unsafe { &*runtime_ptr }, active) else {
+    let editing_host = if runtime.document_design_mode_enabled(document) {
+        let Some(selection) = runtime.document_selection_snapshot(document) else {
+            return false;
+        };
+        contenteditable_editing_host(runtime, selection.start.container).filter(|&host| {
+            contenteditable_editing_host(runtime, selection.end.container) == Some(host)
+        })
+    } else {
+        active.and_then(|node| contenteditable_editing_host(runtime, node))
+    };
+    let Some(editing_host) = editing_host else {
         return false;
     };
     replace_contenteditable_selection(
