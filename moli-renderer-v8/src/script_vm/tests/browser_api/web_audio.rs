@@ -1164,3 +1164,40 @@ fn audio_context_rate_option_sets_independent_native_frequency_bounds() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn biquad_response_uses_the_rendered_filter_controls() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const ctx = new OfflineAudioContext(1, 128, 48000);
+            const filter = ctx.createBiquadFilter();
+            const frequencies = new Float32Array([750, 1500, 3000]);
+            const magnitude = new Float32Array(3);
+            const phase = new Float32Array(3);
+            function response() {
+                filter.getFrequencyResponse(frequencies, magnitude, phase);
+                return [...magnitude, ...phase];
+            }
+            filter.type = 'peaking';
+            filter.frequency.value = 750;
+            filter.detune.value = 1200;
+            filter.Q.value = 3;
+            filter.gain.value = 6;
+            const up = response();
+            if (Math.abs(up[1] - 10 ** (6 / 20)) > 1e-5) return 'gain';
+            filter.detune.value = 0;
+            filter.frequency.value = 1500;
+            if (response().some((x, i) => Math.abs(x - up[i]) > 1e-5)) return 'detune';
+            filter.Q.value = 0.5;
+            if (!(response()[0] > up[0])) return 'Q';
+            filter.type = 'notch';
+            return response()[1] < 1e-5;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
