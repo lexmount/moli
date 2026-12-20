@@ -365,7 +365,7 @@ mod tests {
         use crate::resource::image_budget::SharedImageResourceBudget;
         let budget = SharedImageResourceBudget::default();
         Arc::new(ImageSource::for_test(
-            Arc::new(moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap()),
+            moli_image::RgbaImage::try_new(1, 1, vec![255, 0, 0, 255]).unwrap(),
             budget.reserve_decoded(4).unwrap(),
         ))
     }

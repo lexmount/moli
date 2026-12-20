@@ -78,30 +78,30 @@ pub(super) fn paint_image(
     if pixels.width == 0 || pixels.height == 0 {
         return Ok(());
     }
-    let brush = raster_brush(&pixels, image.sampling, Extend::Pad, Extend::Pad);
     let image_to_destination =
         Affine::translate((f64::from(destination.x), f64::from(destination.y)))
             * Affine::scale_non_uniform(
                 f64::from(destination.width) / f64::from(pixels.width),
                 f64::from(destination.height) / f64::from(pixels.height),
             );
+    let brush = raster_brush(pixels, image.sampling, Extend::Pad, Extend::Pad);
     scene.draw_image(brush.as_ref(), transform * image_to_destination);
     Ok(())
 }
 
 pub(crate) fn raster_brush(
-    image: &std::sync::Arc<moli_image::RgbaImage>,
+    image: moli_image::PixelLease,
     sampling: PaintImageSampling,
     x_extend: Extend,
     y_extend: Extend,
 ) -> ImageBrush {
     ImageBrush {
         image: ImageData {
-            data: Blob::new(image.clone()),
             format: ImageFormat::Rgba8,
             alpha_type: ImageAlphaType::Alpha,
             width: image.width,
             height: image.height,
+            data: Blob::new(image),
         },
         sampler: ImageSampler {
             x_extend,

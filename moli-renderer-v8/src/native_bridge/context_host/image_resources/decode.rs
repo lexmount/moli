@@ -535,9 +535,11 @@ fn decode_snapshot(
     }
     permit.shrink_to(measured_bytes);
     Ok(DecodeAttempt::Ready(Arc::new(ImageSource::Svg {
-        document: Arc::new(decoded),
+        document: Arc::new(crate::resource::Resident {
+            data: decoded,
+            permit,
+        }),
         base_url,
-        permit,
     })))
 }
 
@@ -806,13 +808,17 @@ mod tests {
             unreachable!()
         };
         let scene = document
+            .data
             .layout(moli_layout::LayoutSize::new(32., 32.))
             .unwrap();
         let bitmap = moli_paint::raster_svg_scene(&scene, 32, 32).unwrap();
         assert_eq!(&bitmap.rgba[..4], &[255; 4]);
         assert_eq!(coordinator.budget().raster_stats().0, 1);
         assert!(coordinator.budget().counters().2 <= eager);
+        let projected: Arc<dyn moli_layout::svg::SvgImageSource> = document.clone();
         drop((scene, image));
+        assert!(coordinator.budget().counters().2 > 0);
+        drop(projected);
         assert_eq!(coordinator.budget().counters().2, 0);
     }
 

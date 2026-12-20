@@ -1,4 +1,4 @@
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -29,22 +29,6 @@ struct ImageResourceBudgetState {
     peak_decoded_bytes: usize,
     raster_decodes: u64,
     raster_output_bytes: u64,
-    // Layout snapshots and canvas reads can outlive the last request. Keep
-    // accounting for their payload without keeping the payload itself alive.
-    projected: Vec<(Weak<dyn Send + Sync>, usize)>,
-}
-
-impl ImageResourceBudgetState {
-    fn release_dead_projections(&mut self) {
-        self.projected.retain(|(payload, bytes)| {
-            if payload.strong_count() == 0 {
-                self.decoded_bytes -= bytes;
-                false
-            } else {
-                true
-            }
-        });
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,8 +99,7 @@ impl SharedImageResourceBudget {
 
     #[cfg(test)]
     pub(crate) fn counters(&self) -> (usize, usize, usize) {
-        let mut state = self.state.lock();
-        state.release_dead_projections();
+        let state = self.state.lock();
         let jobs = IMAGE_DECODE_SLOTS - self.slots.available_permits();
         (jobs, state.encoded_bytes, state.decoded_bytes)
     }
@@ -199,19 +182,6 @@ impl ImageDecodedBytesPermit {
         );
     }
 
-    pub(super) fn retire_with<T: Send + Sync + 'static>(&mut self, payload: &Arc<T>) {
-        if Arc::strong_count(payload) > 1 {
-            let weak = Arc::downgrade(payload);
-            let mut state = self.budget.state.lock();
-            if state.projected.len() == state.projected.capacity() {
-                state.release_dead_projections();
-            }
-            state
-                .projected
-                .push((weak, std::mem::take(&mut self.decoded_bytes)));
-        }
-    }
-
     pub(crate) fn belongs_to(&self, budget: &SharedImageResourceBudget) -> bool {
         self.budget.shares_domain(budget)
     }
@@ -222,9 +192,6 @@ impl ImageDecodedBytesPermit {
             return Ok(());
         }
         let mut state = self.budget.state.lock();
-        if extra > MAX_RETAINED_IMAGE_DECODED_BYTES - state.decoded_bytes {
-            state.release_dead_projections();
-        }
         let next = state
             .decoded_bytes
             .checked_add(extra)

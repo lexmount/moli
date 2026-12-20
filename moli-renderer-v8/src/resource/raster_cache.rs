@@ -4,13 +4,13 @@
 use std::{collections::HashMap, fmt, sync::Arc};
 
 use hashlink::LinkedHashMap;
-use moli_image::{RasterDecodePlan, RasterImageMetadata, RgbaImage};
+use moli_image::{PixelLease, RasterDecodePlan, RasterImageMetadata};
 use moli_layout::{ImageUnavailable, PaintImageSource};
 use moli_parkable_image::{ImageResidencyBudget, ParkableImage, RetainedImage};
 use parking_lot::{Condvar, Mutex};
 
 use super::{
-    DecodedPixels,
+    Resident,
     image_budget::{ImageDecodedBytesPermit, ImageResourceBudgetError, SharedImageResourceBudget},
 };
 
@@ -36,7 +36,7 @@ fn levels(dimensions: (u32, u32)) -> impl Iterator<Item = (u32, u32)> {
 
 enum Pixels {
     Decoding,
-    Ready(DecodedPixels),
+    Ready(PixelLease),
     Invalid,
 }
 
@@ -52,7 +52,7 @@ impl Index {
     fn evict_one(&mut self) -> bool {
         let key = self.entries.iter().find_map(|(&key, entry)| match entry {
             Pixels::Decoding => None,
-            Pixels::Ready(p) if Arc::strong_count(&p.image) > 1 => None,
+            Pixels::Ready(p) if Arc::strong_count(p) > 1 => None,
             _ => Some(key),
         });
         key.is_some_and(|key| self.entries.remove(&key).is_some())
@@ -281,7 +281,7 @@ impl RasterSource {
     }
 
     #[cfg(test)]
-    pub(crate) fn prime(&self, decoded: DecodedPixels) {
+    pub(crate) fn prime(&self, decoded: PixelLease) {
         let (key, _) = self.content().unwrap();
         self.cache
             .index
@@ -298,7 +298,7 @@ impl RasterSource {
         &self,
         scale: f64,
         blocking: bool,
-        consume: impl FnOnce(&Arc<RgbaImage>) -> T,
+        consume: impl FnOnce(&PixelLease) -> T,
     ) -> Result<Option<T>, AcquisitionError> {
         let (content, mut input) = self.content()?;
         let plan = RasterDecodePlan::new(self.metadata, scale);
@@ -307,7 +307,7 @@ impl RasterSource {
         let mut index = cache.index.lock();
         let permit = loop {
             match index.entries.to_back(&key) {
-                Some(Pixels::Ready(p)) => return Ok(Some(consume(&p.image))),
+                Some(Pixels::Ready(p)) => return Ok(Some(consume(p))),
                 Some(Pixels::Invalid) => return Ok(None),
                 Some(Pixels::Decoding) => {}
                 None => {
@@ -340,7 +340,7 @@ impl RasterSource {
         };
         let pixels = self.decode(input, plan, permit)?;
         let result = match &pixels {
-            Pixels::Ready(p) => Some(consume(&p.image)),
+            Pixels::Ready(p) => Some(consume(p)),
             Pixels::Invalid => None,
             Pixels::Decoding => unreachable!(),
         };
@@ -373,7 +373,7 @@ impl RasterSource {
             }
         };
         let image = match result {
-            Ok(image) => Arc::new(image),
+            Ok(image) => image,
             Err(error) => {
                 tracing::debug!(%error, "invalid image pixel stream");
                 return Ok(Pixels::Invalid);
@@ -381,7 +381,10 @@ impl RasterSource {
         };
         permit.shrink_to(image.rgba.len());
         permit.record_raster(self.metadata, snapshot.len(), &image);
-        Ok(Pixels::Ready(DecodedPixels { image, permit }))
+        Ok(Pixels::Ready(Arc::new(Resident {
+            data: image,
+            permit,
+        })))
     }
 }
 
@@ -407,7 +410,7 @@ impl PaintImageSource for RasterSource {
         Ok(self.pixels()?.is_some())
     }
 
-    fn pixels_at_scale(&self, scale: f64) -> Result<Option<Arc<RgbaImage>>, ImageUnavailable> {
+    fn pixels_at_scale(&self, scale: f64) -> Result<Option<PixelLease>, ImageUnavailable> {
         self.acquire(scale, true, Arc::clone)
             .map_err(|_| ImageUnavailable)
     }
@@ -434,6 +437,7 @@ impl Drop for RasterSource {
 mod tests {
     use super::*;
     use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
+    use moli_image::RgbaImage;
     fn source(cache: &Arc<RasterCache>, red: u8) -> Arc<RasterSource> {
         let image = RgbaImage::try_new(1, 1, vec![red, 0, 0, 255]).unwrap();
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
@@ -476,7 +480,7 @@ mod tests {
         let source =
             RasterSource::new(cache.clone(), manager.from_frozen_bytes(bytes), metadata).unwrap();
         assert_eq!(manager.diagnostics().parked_count, 1);
-        assert_eq!(*source.pixels().unwrap().unwrap(), image);
+        assert_eq!(source.pixels().unwrap().unwrap().image(), &image);
         assert_eq!(manager.diagnostics().parked_count, 1);
     }
 
@@ -532,6 +536,23 @@ mod tests {
             assert!(a.pixels().is_err());
         });
         assert_eq!(cache.budget.raster_stats().0, 2);
+    }
+
+    #[test]
+    fn canvas_patterns_and_byte_views_release_the_charge_on_the_last_drop() {
+        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let image = source(&cache, 7);
+        let pixels = image.pixels().unwrap().unwrap();
+        let brush: Arc<dyn AsRef<[u8]> + Send + Sync> = pixels.clone();
+        let pattern =
+            moli_canvas::PatternTile::new(pixels, moli_canvas::PatternRepetition::Repeat).unwrap();
+        drop(image);
+        assert!(cache.index.lock().entries.is_empty());
+        assert_eq!(brush.as_ref().as_ref(), &[7, 0, 0, 255]);
+        drop(brush);
+        assert_eq!(cache.budget.counters().2, 4);
+        drop(pattern);
+        assert_eq!(cache.budget.counters().2, 0);
     }
 
     #[test]
@@ -627,7 +648,7 @@ mod tests {
         assert!(source.is_drawable().unwrap());
         assert_eq!(cache.budget.raster_stats().0, 1);
         drop(occupied);
-        assert_eq!(*source.pixels().unwrap().unwrap(), image);
+        assert_eq!(source.pixels().unwrap().unwrap().image(), &image);
         assert_eq!(alias.pixels_at_scale(0.125).unwrap().unwrap().width, 1);
         assert_eq!(cache.budget.counters().2, 24 + 60 + 4);
         drop(source);

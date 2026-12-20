@@ -76,21 +76,48 @@ pub(crate) struct SharedImageDecode(Arc<tokio::sync::Mutex<Weak<ImageSource>>>);
 pub(crate) enum ImageSource {
     Raster(Arc<RasterSource>),
     Svg {
-        document: Arc<moli_svg_dom::SvgImageDocument>,
+        document: Arc<Resident<moli_svg_dom::SvgImageDocument>>,
         base_url: Option<Arc<url::Url>>,
-        permit: ImageDecodedBytesPermit,
     },
 }
 
-/// A transient pixel allocation has a separate lifetime from its input.
-pub(crate) struct DecodedPixels {
-    pub(crate) image: Arc<moli_image::RgbaImage>,
+/// All projections share one allocation and return its charge on last drop.
+pub(crate) struct Resident<T> {
+    pub(crate) data: T,
     pub(crate) permit: ImageDecodedBytesPermit,
 }
 
-impl Drop for DecodedPixels {
-    fn drop(&mut self) {
-        self.permit.retire_with(&self.image);
+impl AsRef<[u8]> for Resident<moli_image::RgbaImage> {
+    fn as_ref(&self) -> &[u8] {
+        self.data.as_ref()
+    }
+}
+
+impl moli_image::PixelStorage for Resident<moli_image::RgbaImage> {
+    fn image(&self) -> &moli_image::RgbaImage {
+        &self.data
+    }
+
+    fn into_image(self: Arc<Self>) -> moli_image::RgbaImage {
+        Arc::try_unwrap(self).map_or_else(|shared| shared.data.clone(), |owned| owned.data)
+    }
+}
+
+impl std::fmt::Debug for Resident<moli_svg_dom::SvgImageDocument> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.data, f)
+    }
+}
+
+impl moli_layout::svg::SvgImageSource for Resident<moli_svg_dom::SvgImageDocument> {
+    fn metadata(&self) -> moli_image::SvgImageMetadata {
+        self.data.metadata()
+    }
+    fn layout(
+        &self,
+        size: moli_layout::LayoutSize,
+    ) -> Option<Arc<moli_layout::svg::SvgPaintScene>> {
+        self.data.layout(size)
     }
 }
 
@@ -105,21 +132,15 @@ impl ImageSource {
             (Self::Raster(source), ImageDecodeMetadata::Raster(metadata)) => {
                 source.matches(budget, metadata)
             }
-            (
-                Self::Svg {
-                    base_url, permit, ..
-                },
-                ImageDecodeMetadata::Svg(_),
-            ) => permit.belongs_to(budget) && base_url.as_deref() == svg_base_url,
+            (Self::Svg { base_url, document }, ImageDecodeMetadata::Svg(_)) => {
+                document.permit.belongs_to(budget) && base_url.as_deref() == svg_base_url
+            }
             _ => false,
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test(
-        image: Arc<moli_image::RgbaImage>,
-        permit: ImageDecodedBytesPermit,
-    ) -> Self {
+    pub(crate) fn for_test(image: moli_image::RgbaImage, permit: ImageDecodedBytesPermit) -> Self {
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
         let source = RasterSource::new(
             raster_cache::RasterCache::new(permit.budget.clone()),
@@ -127,23 +148,11 @@ impl ImageSource {
             moli_image::probe_raster_image(&bytes).unwrap(),
         )
         .unwrap();
-        source.prime(DecodedPixels { image, permit });
+        source.prime(Arc::new(Resident {
+            data: image,
+            permit,
+        }));
         Self::Raster(source)
-    }
-}
-
-impl Drop for ImageSource {
-    fn drop(&mut self) {
-        match self {
-            Self::Svg {
-                document, permit, ..
-            } => permit.retire_with(document),
-            Self::Raster(source) => tracing::trace!(
-                encoded_bytes = source.encoded.len(),
-                resident_bytes = source.encoded.retained_memory_bytes(),
-                "released raster source"
-            ),
-        }
     }
 }
 

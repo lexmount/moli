@@ -86,7 +86,7 @@ pub(super) fn paint_tiles(
                 .iter()
                 .all(|axis| axis.step == axis.size)
         {
-            let brush = raster_brush(&image, sampling, Extend::Repeat, Extend::Repeat);
+            let brush = raster_brush(image, sampling, Extend::Repeat, Extend::Repeat);
             let tile = Rect::from_origin_size(
                 (grid.x.axis.start, grid.y.axis.start),
                 (grid.x.axis.size, grid.y.axis.size),
@@ -157,7 +157,7 @@ pub(super) fn paint_tiles(
             resources.svg_pattern(svg, [pitch_x, pitch_y], [width, height], placement)?
         {
             let brush = raster_brush(
-                &image,
+                image,
                 PaintImageSampling::Nearest,
                 Extend::Repeat,
                 Extend::Repeat,

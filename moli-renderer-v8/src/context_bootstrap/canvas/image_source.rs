@@ -26,7 +26,7 @@ pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
         rgba,
         width,
         height,
-    } = Arc::unwrap_or_clone(image);
+    } = image.into_image();
     Some((rgba, width, height))
 }
 
@@ -34,7 +34,7 @@ pub(super) fn image_source_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Object>,
     size: CanvasImageSize,
-) -> Option<(Arc<RgbaImage>, bool)> {
+) -> Option<(moli_image::PixelLease, bool)> {
     // Decoded images are immutable and can be shared. Mutable canvas and
     // media sources need an owned snapshot at the time of this call.
     if web_api_interfaces::HTMLImageElement::is_instance(scope, source)
@@ -82,7 +82,7 @@ pub(super) fn image_element_pixels<'s>(
     source: v8::Local<'s, v8::Object>,
     realm: v8::Local<'s, v8::Context>,
     size: CanvasImageSize,
-) -> Option<(Arc<RgbaImage>, (f64, f64), bool)> {
+) -> Option<(moli_image::PixelLease, (f64, f64), bool)> {
     let (host, handle) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
             .ok()?;

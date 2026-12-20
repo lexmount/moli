@@ -12,6 +12,36 @@ pub struct RgbaImage {
     pub rgba: Vec<u8>,
 }
 
+/// A read-only pixel allocation. Resource caches can attach a byte permit
+/// to the allocation. A brush, pattern or canvas keeps that permit alive by
+/// holding the very same Arc, including after the cache drops its entry.
+pub type PixelLease = std::sync::Arc<dyn PixelStorage>;
+
+pub trait PixelStorage: AsRef<[u8]> + Send + Sync {
+    fn image(&self) -> &RgbaImage;
+
+    fn into_image(self: std::sync::Arc<Self>) -> RgbaImage {
+        self.image().clone()
+    }
+}
+
+impl std::ops::Deref for dyn PixelStorage {
+    type Target = RgbaImage;
+    fn deref(&self) -> &Self::Target {
+        self.image()
+    }
+}
+
+impl PixelStorage for RgbaImage {
+    fn image(&self) -> &RgbaImage {
+        self
+    }
+
+    fn into_image(self: std::sync::Arc<Self>) -> RgbaImage {
+        std::sync::Arc::unwrap_or_clone(self)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RgbaImageError {
     #[error("RGBA byte length overflows the host address space for {width}x{height}")]

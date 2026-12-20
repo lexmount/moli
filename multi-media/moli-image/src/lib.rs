@@ -26,7 +26,10 @@ pub use raster::{
     decode_raster_image, decode_raster_image_with_metadata, probe_raster_image,
     raster_image_dimensions,
 };
-pub use rgba::{GAUSSIAN_BLUR_OUTSET, RgbaImage, RgbaImageError, validate_gaussian_blur};
+pub use rgba::{
+    GAUSSIAN_BLUR_OUTSET, PixelLease, PixelStorage, RgbaImage, RgbaImageError,
+    validate_gaussian_blur,
+};
 pub use scale::RasterDecodePlan;
 pub use svg::{
     MAX_ENCODED_SVG_BYTES, SvgDecodeError, SvgImageMetadata, probe_svg_image,
