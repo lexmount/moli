@@ -1235,6 +1235,10 @@ pub(in crate::native_bridge::element) fn is_dialog_command(command: &str) -> boo
     matches!(command, "close" | "request-close" | "show-modal")
 }
 
+pub(in crate::native_bridge::element) fn is_details_command(command: &str) -> bool {
+    matches!(command, "open" | "close" | "toggle")
+}
+
 pub(in crate::native_bridge::element) fn normalized_button_command(
     value: Option<String>,
 ) -> String {
@@ -1245,7 +1249,10 @@ pub(in crate::native_bridge::element) fn normalized_button_command(
         return value;
     }
     value.make_ascii_lowercase();
-    if popover_command_action(&value).is_some() || is_dialog_command(&value) {
+    if popover_command_action(&value).is_some()
+        || is_dialog_command(&value)
+        || is_details_command(&value)
+    {
         return value;
     }
     String::new()
