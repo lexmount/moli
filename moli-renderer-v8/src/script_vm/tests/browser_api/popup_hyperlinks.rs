@@ -73,7 +73,7 @@ fn accesskey_focus_precedes_activation_and_respects_canceled_keydown() {
         const log = [];
         const read = () => {
           const el = document.activeElement;
-          return [el.id, log.splice(0).join(',')].join('|');
+          return [el.id, el.matches(':focus-visible'), log.splice(0).join(',')].join('|');
         };
         for (const type of ['focus', 'click', 'input', 'change']) {
           document.addEventListener(type, e => log.push(type + ':' + e.target.id), true);
@@ -91,19 +91,19 @@ fn accesskey_focus_precedes_activation_and_respects_canceled_keydown() {
         }
         vm.eval("read()").unwrap()
     };
-    assert_eq!(press(&mut vm, "g"), "start|");
-    assert_eq!(press(&mut vm, "x"), "start|");
-    assert_eq!(press(&mut vm, "s"), "start|click:start");
-    assert_eq!(press(&mut vm, "g"), "go|focus:go,click:go");
-    assert_eq!(press(&mut vm, "d"), "go|");
+    assert_eq!(press(&mut vm, "g"), "start|false|");
+    assert_eq!(press(&mut vm, "x"), "start|false|");
+    assert_eq!(press(&mut vm, "s"), "start|true|click:start");
+    assert_eq!(press(&mut vm, "g"), "go|true|focus:go,click:go");
+    assert_eq!(press(&mut vm, "d"), "go|true|");
     assert_eq!(
         press(&mut vm, "l"),
-        "box|focus:box,click:box,input:box,change:box"
+        "box|true|focus:box,click:box,input:box,change:box"
     );
     vm.eval("box.onclick = e => e.preventDefault()").unwrap();
-    assert_eq!(press(&mut vm, "l"), "box|click:box");
+    assert_eq!(press(&mut vm, "l"), "box|true|click:box");
     assert_eq!(vm.eval("box.checked").unwrap(), "true");
-    assert_eq!(press(&mut vm, "e"), "editor|focus:editor");
+    assert_eq!(press(&mut vm, "e"), "editor|true|focus:editor");
 }
 
 #[test]

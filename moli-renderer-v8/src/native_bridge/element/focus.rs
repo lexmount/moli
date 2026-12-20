@@ -1085,6 +1085,9 @@ pub(crate) fn perform_access_key_default_action_for_dispatched_event(
     let focus_only = element.is_html_textarea()
         || (element.is_html_input() && element.input_type().supports_readonly());
 
+    // Modified keydowns normally preserve pointer modality. A matched
+    // shortcut is a keyboard focus action, even on an already focused node.
+    unsafe { &mut *runtime_ptr }.set_pointer_focus(false);
     focus_element(scope, runtime_ptr, target);
     if !focus_only {
         let _ = super::activation::activate_handle_via_keyboard(scope, runtime_ptr, target, 0);
