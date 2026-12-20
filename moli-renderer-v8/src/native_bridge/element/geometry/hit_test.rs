@@ -163,6 +163,31 @@ pub(crate) fn observable_deep_hit_test(
     Ok(input_surface_hit_test(runtime, document, point, policy, InputHitTestMode::Dom)?.target)
 }
 
+fn modal_backdrop_target(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    policy: InputHitTestPolicy,
+) -> Option<DomHandle> {
+    use style::computed_values::{pointer_events, visibility};
+
+    let dialog = runtime
+        .dom_host()
+        .active_modal_dialog_for_document(document)?;
+    if !is_live_hit_source(runtime, dialog, policy.ignore_inert) {
+        return None;
+    }
+    // The backdrop has its own style even when the dialog is hidden or
+    // ignores pointer events. Read it from the current style observation.
+    let style = runtime
+        .computed_pseudo_style_snapshot_from_current_observation(dialog, "backdrop", document)?
+        .computed_values();
+    (!style.clone_display().is_none()
+        && style.clone_visibility() == visibility::T::Visible
+        && (policy.ignore_pointer_events_none
+            || style.clone_pointer_events() != pointer_events::T::None))
+        .then_some(dialog)
+}
+
 fn input_surface_hit_test_in_tree(
     runtime: &PageScriptHost,
     tree: &FrozenLayoutTree<DomHandle>,
@@ -209,6 +234,18 @@ fn input_surface_hit_test_in_tree(
         // candidates are inert.
         let use_viewport_target = policy.use_viewport_fallback
             && (mode == InputHitTestMode::Wheel || tree.viewport.contains(point));
+        // The modal's backdrop participates only after painted content and
+        // controls in this viewport have had a chance to handle the hit.
+        if use_viewport_target
+            && tree.viewport.contains(point)
+            && let Some(document) = runtime.dom_host().owner_document_handle(tree.source_root())
+            && let Some(dialog) = modal_backdrop_target(runtime, document, policy)
+        {
+            return Ok(InputSurfaceHit {
+                target: Some(dialog),
+                ..InputSurfaceHit::default()
+            });
+        }
         return Ok(InputSurfaceHit {
             target: use_viewport_target.then_some(tree.source_root()),
             control: None,
