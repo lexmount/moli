@@ -923,6 +923,54 @@ fn dialog_form_submission_distinguishes_absent_and_empty_submitter_values() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn modal_backdrop_clicks_target_the_dialog_and_respect_backdrop_style() {
+    let mut vm = new_rendered_test_vm(
+        "https://modal-backdrop.test/",
+        r#"<!doctype html>
+<style>
+  dialog { visibility:hidden; pointer-events:none; }
+  dialog::backdrop { visibility:visible; pointer-events:auto; }
+  dialog.disabled::backdrop { pointer-events:none; }
+  dialog.hidden::backdrop { visibility:hidden; }
+  dialog.absent::backdrop { display:none; }
+</style>
+<body><dialog>Content</dialog>"#,
+    );
+    vm.eval(
+        r#"
+const dialog = document.querySelector('dialog');
+const events = [];
+document.body.addEventListener('pointerdown', e => events.push(e.target.localName));
+dialog.addEventListener('click', () => events.push('click'));
+dialog.showModal();
+"#,
+    )
+    .unwrap();
+    for class_name in ["", "disabled", "hidden", "absent"] {
+        vm.eval(&format!(
+            "dialog.className = '{class_name}'; events.length = 0"
+        ))
+        .unwrap();
+        vm.publish_layout_for_test().unwrap();
+        for event in ["mousedown", "mouseup"] {
+            vm.dispatch_mouse_event_at_point(1.0, 1.0, event, 0, None, 0.0, 0.0)
+                .unwrap();
+        }
+        let expected = if class_name.is_empty() {
+            "dialog,click"
+        } else {
+            ""
+        };
+        assert_eq!(
+            vm.eval("events.join(',')").unwrap(),
+            expected,
+            "{class_name}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn dialog_escape_keydown_light_dismisses_modal_dialog() {
     let mut vm = new_storage_test_vm("https://dialog-escape-modal.test/");
 
