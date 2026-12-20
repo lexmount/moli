@@ -182,7 +182,7 @@ fn scene(values: [f32; 15], settings: &PannerSettings) -> (Vector, f64) {
     )
 }
 
-fn pan_channels(
+pub(super) fn pan_channels(
     value: f64,
     input_width: usize,
     left: &mut [f32],
@@ -211,7 +211,7 @@ fn pan_channels(
     }
 }
 
-fn equal_power_gains(position: f64) -> (f32, f32) {
+pub(super) fn equal_power_gains(position: f64) -> (f32, f32) {
     let (right, left) = (position * FRAC_PI_2).sin_cos();
     (left as f32, right as f32)
 }
