@@ -1249,6 +1249,17 @@ fn adjacent_deletion(
                     });
                 }
                 let line_break = element.is_html_element("br");
+                let horizontal_rule = element.is_html_element("hr");
+                // Forward Delete reaches the padding first. Backspace reaches
+                // the rule first, whereas execCommand("delete") removes just
+                // the preceding object.
+                if ((forward && line_break)
+                    || (!forward && horizontal_rule && source == DeletionSource::Keyboard))
+                    && let Some(bounds) =
+                        padded_rule_bounds(runtime, host, child, forward, is_editable)
+                {
+                    return Some(AdjacentDeletion::Contents(bounds));
+                }
                 let follows_block = forward
                     && adjacent_child(dom, point, false)
                         .is_some_and(|node| is_rendered_block(runtime, node));
@@ -1350,7 +1361,7 @@ fn adjacent_deletion(
                     })
                 };
                 if line_break
-                    || element.is_html_element("hr")
+                    || horizontal_rule
                     || replaced
                     || element.has_attribute("inert")
                     || !is_editable(runtime, child)
@@ -1913,6 +1924,44 @@ fn list_line_separator(
     children
         .any(|node| !ignorable_line_edge(dom, node, collapse))
         .then_some(separator)
+}
+
+// A block rule already ends the preceding line. Its padding BR must not
+// become a visible break after the rule disappears. A BR on an empty line
+// instead represents that line and needs to survive Backspace.
+fn padded_rule_bounds(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    child: DomHandle,
+    forward: bool,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<[Boundary; 2]> {
+    let dom = runtime.dom_host();
+    let (br, rule) = if forward {
+        (child, dom.next_sibling(child)?)
+    } else {
+        (dom.previous_sibling(child)?, child)
+    };
+    if !dom.is_html_element_named(br, "br") || !dom.is_html_element_named(rule, "hr") {
+        return None;
+    }
+    let editable_display = |node| {
+        if !is_editable(runtime, node) || inert_ancestor(dom, node).is_some() {
+            return None;
+        }
+        let style = ComputedStyleRead::new(runtime, node).rendered_style_facts()?;
+        (style.visibility_visible && !style.hides_contents).then_some(style.display)
+    };
+    if !is_inline_container(editable_display(br)?)
+        || !is_editing_block_display(editable_display(rule)?)
+        || super::line_break::starts_line(runtime, host, br)
+    {
+        return None;
+    }
+    Some([
+        boundary_of_node(dom, br, false)?,
+        boundary_of_node(dom, rule, true)?,
+    ])
 }
 
 fn block_after_break(
