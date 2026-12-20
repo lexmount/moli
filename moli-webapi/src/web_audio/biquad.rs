@@ -249,13 +249,14 @@ fn float32_array<'s>(
     )
 }
 
-fn param_value<'s>(
+fn render_type<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> f64 {
-    let param = web_audio_object_slot(scope, node, slot).expect("BiquadFilterNode AudioParam");
-    audio_param::intrinsic_value(scope, param)
+) -> BiquadFilterType {
+    let token = get_private_value(scope, node, TYPE).expect("BiquadFilterNode type");
+    Kind::parse_token(&token.to_rust_string_lossy(scope))
+        .expect("BiquadFilterNode type token")
+        .0
 }
 
 pub(super) fn render_parameters<'s>(
@@ -271,12 +272,9 @@ pub(super) fn render_biquad<'s>(
     node: v8::Local<'s, v8::Object>,
     rate: f64,
 ) -> dsp::Biquad {
-    let token = get_private_value(scope, node, TYPE).expect("BiquadFilterNode type");
-    let kind =
-        Kind::parse_token(&token.to_rust_string_lossy(scope)).expect("BiquadFilterNode type token");
     let parameters = render_parameters(scope, node)
         .map(|parameter| audio_param::render_value(scope, parameter, rate));
-    dsp::Biquad::new(kind.0, parameters)
+    dsp::Biquad::new(render_type(scope, node), parameters)
 }
 
 fn get_frequency_response<'s>(
@@ -297,16 +295,15 @@ fn get_frequency_response<'s>(
     };
     let node = args.this();
     let context = graph::node_context(scope, node).expect("BiquadFilterNode context");
-    let token = get_private_value(scope, node, TYPE).expect("BiquadFilterNode type");
-    let kind =
-        Kind::parse_token(&token.to_rust_string_lossy(scope)).expect("BiquadFilterNode type token");
+    let [frequency, detune, q, gain] =
+        render_parameters(scope, node).map(|param| audio_param::intrinsic_value(scope, param));
     let response = BiquadFrequencyResponse::new(
-        kind.0,
+        render_type(scope, node),
         audio_context_sample_rate(scope, context),
-        param_value(scope, node, FREQUENCY),
-        param_value(scope, node, DETUNE),
-        param_value(scope, node, Q),
-        param_value(scope, node, GAIN),
+        frequency,
+        detune,
+        q,
+        gain,
     );
     arrays.write(|frequency| response.at(frequency));
 }
