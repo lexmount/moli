@@ -867,6 +867,20 @@ fn exec_command_delete_selection<'s>(
         }
         return true;
     }
+    let backward = command == "delete";
+    if let Some(host) =
+        crate::context_bootstrap::atomic_deletion::delete_neighbor(scope, selection, backward)
+    {
+        let kind = if backward {
+            TextEditInputType::DeleteContentBackward
+        } else {
+            TextEditInputType::DeleteContentForward
+        };
+        if let Some(event) = construct_input_event(scope, "input", kind, None) {
+            let _ = dispatch_public_event(scope, runtime_ptr, host, event);
+        }
+        return true;
+    }
     let Some(anchor_node_value) = selection.get(scope, v8str(scope, "anchorNode").into()) else {
         return false;
     };

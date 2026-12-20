@@ -643,6 +643,32 @@ fn selection_contains_node_tracks_slot_assignment_without_changing_dom_ranges() 
 }
 
 #[test]
+fn deletion_treats_adjacent_replaced_controls_as_atomic() {
+    let mut vm = new_storage_html_test_vm("https://delete-adjacent-atomic-controls.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const h=document.body.appendChild(document.createElement('div'));
+            h.contentEditable='true'; h.focus();
+            const s=getSelection();
+            for(const markup of ['<progress>fallback</progress>','<img>','<input>']){
+                for(const forward of [true,false]){
+                    h.innerHTML='abc'+markup+'ghi';
+                    const control=h.firstElementChild, fallback=control.textContent, log=[];
+                    h.oninput=e=>log.push(e.inputType);
+                    if(forward)s.collapse(h.firstChild,3);else s.collapse(h.lastChild,0);
+                    if(!document.execCommand(forward?'forwardDelete':'delete')||h.innerHTML!=='abcghi'||
+                        control.isConnected||control.textContent!==fallback)return 'removed '+markup;
+                    if(!s.isCollapsed||log.join()!==(forward?'deleteContentForward':'deleteContentBackward'))return 'event';
+                    if(!document.execCommand('insertText',false,'X')||h.textContent!=='abcXghi')return 'typing';
+                }
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_methods_validate_node_arguments_before_inspecting_ranges() {
     let mut vm = new_storage_html_test_vm("https://selection-boundary-nodes.test/");
     let result = vm.eval(r##"
