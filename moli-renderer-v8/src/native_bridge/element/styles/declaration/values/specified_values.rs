@@ -11,7 +11,7 @@ impl ComputedStyleRead<'_> {
 
 pub(crate) fn css_animation_effect_keyframes(
     style: &ComputedStyleRead<'_>,
-    name: &str,
+    name: &style::values::computed::AnimationName,
     default_easing: &style::values::computed::TimingFunction,
 ) -> Option<Vec<crate::animation_model::SpecifiedKeyframes>> {
     let selected =

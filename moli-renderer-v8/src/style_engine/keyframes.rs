@@ -6,19 +6,18 @@ use super::MoliStyleEngine;
 use crate::{animation_model::CssTiming, document_runtime::DomHandle, dom::native::DomHost};
 use moli_animation::{CssTime, FillMode};
 use style::{
-    Atom,
     dom::TElement,
     properties::{
         CSSWideKeyword, Importance, LonghandId, PropertyDeclaration, PropertyDeclarationBlock,
         PropertyDeclarationId,
     },
     stylesheets::keyframes_rule::KeyframesStepValue,
-    values::computed::TimingFunction,
+    values::computed::{AnimationName, TimingFunction},
 };
 use style_traits::ToCss;
 
 pub(crate) struct CssAnimationDeclaration {
-    pub(crate) name: String,
+    pub(crate) name: AnimationName,
     pub(crate) timing: CssTiming,
     pub(crate) timeline: CssAnimationTimeline,
 }
@@ -39,7 +38,7 @@ pub(crate) fn css_animation_declarations(
         .enumerate()
         // `none` consumes a timing-list position even though it has no effect.
         .filter_map(|(index, name)| {
-            let name = name.as_atom()?.to_string();
+            name.as_atom()?;
             Some(CssAnimationDeclaration {
                 name,
                 timeline: match ui.animation_timeline_mod(index) {
@@ -87,7 +86,7 @@ impl MoliStyleEngine {
         &self,
         host: &DomHost,
         handle: DomHandle,
-        name: &str,
+        name: &AnimationName,
         default_easing: &TimingFunction,
     ) -> Option<Vec<ResolvedKeyframe>> {
         let document = host.owner_document_handle(handle)?;
@@ -98,9 +97,7 @@ impl MoliStyleEngine {
             let writing_mode = element.borrow_data()?.styles.primary().writing_mode;
             let guard = adapter.shared_lock().read();
             world.document_state.with_retained_style_system(|retained| {
-                let animation = retained
-                    .stylist
-                    .lookup_keyframes(&Atom::from(name), element)?;
+                let animation = retained.stylist.lookup_keyframes(name, element)?;
                 let mut merged: Vec<(f64, TimingFunction, PropertyDeclarationBlock)> = Vec::new();
                 for step in &animation.steps {
                     let KeyframesStepValue::Declarations { block } = &step.value else {

@@ -1998,7 +1998,7 @@ impl PageScriptHost {
     pub(crate) fn resolved_animation_keyframes(
         &self,
         handle: DomHandle,
-        name: &str,
+        name: &style::values::computed::AnimationName,
         default_easing: &style::values::computed::TimingFunction,
     ) -> Option<Vec<crate::style_engine::ResolvedKeyframe>> {
         self.style_engine.resolved_animation_keyframes(
