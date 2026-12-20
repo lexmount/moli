@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 pub struct AutomationEvent {
     pub time: f64,
-    pub value: f32,
+    pub value: f64,
     pub kind: AutomationKind,
 }
 
@@ -110,7 +110,7 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
     let mut segments = Vec::with_capacity(events.len() + 1);
     for (index, event) in events.iter().enumerate() {
         let frame = event.time * rate;
-        let value = f64::from(event.value);
+        let value = event.value;
         if frame > current.start {
             if let AutomationKind::LinearRamp { initial_value }
             | AutomationKind::ExponentialRamp { initial_value } = event.kind
@@ -235,7 +235,7 @@ pub fn cancel_and_hold(value: f32, events: &mut Vec<AutomationEvent>, time: f64)
             .value_at(time);
         AutomationEvent {
             time,
-            value: held_value as f32,
+            value: held_value,
             kind,
         }
     });
@@ -259,7 +259,7 @@ impl Param {
             .into_iter()
             .map(|(frame, value)| AutomationEvent {
                 time: frame as f64,
-                value,
+                value: f64::from(value),
                 kind: AutomationKind::SetValue,
             })
             .collect();
@@ -333,7 +333,7 @@ impl Param {
 mod exponential_tests {
     use super::*;
 
-    fn ramp(initial_value: f64, value: f32) -> AutomationEvent {
+    fn ramp(initial_value: f64, value: f64) -> AutomationEvent {
         AutomationEvent {
             time: 4.0,
             value,
@@ -383,7 +383,7 @@ mod tests {
             from,
             vec![AutomationEvent {
                 time: 2000.0,
-                value: to,
+                value: f64::from(to),
                 kind: AutomationKind::LinearRamp {
                     initial_value: f64::from(from),
                 },
@@ -421,7 +421,21 @@ mod tests {
 mod target_tests {
     use super::*;
 
-    fn target(time: f64, value: f32, time_constant: f32) -> AutomationEvent {
+    #[test]
+    fn holding_a_linear_ramp_keeps_every_sample_before_the_cancel_time() {
+        let mut events = vec![AutomationEvent {
+            time: 6.0,
+            value: 1.0,
+            kind: AutomationKind::LinearRamp { initial_value: 0.0 },
+        }];
+        cancel_and_hold(0.0, &mut events, 5.0);
+        let mut param = Param::with_automation(0.0, events, 1.0, -1.0..=1.0, false);
+        for frame in 0..=7 {
+            assert_eq!(param.at(frame), frame.min(5) as f32 / 6.0, "frame {frame}");
+        }
+    }
+
+    fn target(time: f64, value: f64, time_constant: f32) -> AutomationEvent {
         AutomationEvent {
             time,
             value,

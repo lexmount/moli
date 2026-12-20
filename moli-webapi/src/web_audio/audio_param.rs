@@ -245,7 +245,7 @@ fn read_events<'s>(
             };
             events.push(AutomationEvent {
                 time: read_event_number(scope, event, 0),
-                value: read_event_number(scope, event, 1) as f32,
+                value: read_event_number(scope, event, 1),
                 kind,
             });
         }
@@ -312,7 +312,7 @@ fn schedule_value<'s>(
         param,
         AutomationEvent {
             time,
-            value,
+            value: f64::from(value),
             kind: AutomationKind::SetValue,
         },
     ) && time == 0.0
@@ -359,7 +359,7 @@ fn linear_ramp_to_value_at_time<'s>(
         param,
         AutomationEvent {
             time: parsed.end_time,
-            value: parsed.value,
+            value: f64::from(parsed.value),
             kind: AutomationKind::LinearRamp { initial_value },
         },
     ) {
@@ -399,7 +399,7 @@ fn exponential_ramp_to_value_at_time<'s>(
         param,
         AutomationEvent {
             time: parsed.end_time,
-            value: parsed.value,
+            value: f64::from(parsed.value),
             kind: AutomationKind::ExponentialRamp { initial_value },
         },
     ) {
@@ -439,7 +439,7 @@ fn set_target_at_time<'s>(
         param,
         AutomationEvent {
             time: parsed.start_time,
-            value: parsed.target,
+            value: f64::from(parsed.target),
             kind: AutomationKind::SetTarget {
                 time_constant: parsed.time_constant,
             },
@@ -660,7 +660,7 @@ fn store_event<'s>(
     };
     let fields = [
         v8::Number::new(scope, event.time).into(),
-        v8::Number::new(scope, f64::from(event.value)).into(),
+        v8::Number::new(scope, event.value).into(),
         v8::Integer::new(scope, kind).into(),
         v8::Number::new(scope, detail).into(),
     ];
