@@ -206,6 +206,8 @@ pub(in crate::native_bridge) fn node_replace_with_callback<'s>(
             let records_enabled = unsafe { &*runtime_ptr }
                 .dom_host()
                 .mutation_records_enabled();
+            let checkpoint = records_enabled
+                .then(|| crate::observer_runtime::mutation_record_checkpoint(runtime_ptr));
             if !insert_fragment_with_validation(
                 scope,
                 runtime_ptr,
@@ -227,7 +229,10 @@ pub(in crate::native_bridge) fn node_replace_with_callback<'s>(
                     handle,
                 );
             }
-            if removes_replaced_child && records_enabled && !added_children.is_empty() {
+            if removes_replaced_child
+                && !added_children.is_empty()
+                && let Some(checkpoint) = checkpoint
+            {
                 let previous_sibling = added_children.first().and_then(|child| {
                     unsafe { &*runtime_ptr }
                         .dom_host()
@@ -242,6 +247,7 @@ pub(in crate::native_bridge) fn node_replace_with_callback<'s>(
                 });
                 crate::observer_runtime::coalesce_child_list_replacement_records(
                     runtime_ptr,
+                    checkpoint,
                     parent,
                     &added_children,
                     std::slice::from_ref(&handle),

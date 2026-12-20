@@ -187,3 +187,47 @@ fn node_tree_mutations_preserve_registered_native_proxy_arguments_and_receiver_o
       return true;
     })()"#).unwrap(), "true");
 }
+
+#[test]
+fn child_replacement_keeps_prior_mutations_of_the_same_node() {
+    let mut vm = new_storage_html_test_vm(
+        "https://child-replacement-keeps-prior-mutations-of-the-same-node.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const mode of ["innerHTML", "setHTMLUnsafe", "clear", "replaceChildren", "replaceWith", "outerHTML"]) {
+            const parent = document.createElement("div");
+            parent.innerHTML = "<i></i><b></b><u></u>";
+            const [first, second, third] = parent.childNodes;
+            const observer = new MutationObserver(() => {});
+            observer.observe(parent, { childList: true });
+            first.remove();
+            parent.insertBefore(first, second);
+            if (mode === "innerHTML") parent.innerHTML = "<em></em>";
+            if (mode === "clear") parent.setHTMLUnsafe("");
+            if (mode === "setHTMLUnsafe") parent.setHTMLUnsafe("<em></em>");
+            if (mode === "replaceChildren") parent.replaceChildren(document.createElement("em"));
+            if (mode === "replaceWith") first.replaceWith(document.createElement("em"));
+            if (mode === "outerHTML") first.outerHTML = "<em></em>";
+            const records = observer.takeRecords();
+            observer.disconnect();
+            const [remove, insert, replace] = records;
+            const single = mode === "outerHTML" || mode === "replaceWith";
+            const removed = single ? [first] : [first, second, third];
+            if (records.length !== 3 || records.some(record => record.target !== parent) ||
+                remove.removedNodes.length !== 1 || remove.removedNodes[0] !== first ||
+                remove.addedNodes.length || remove.nextSibling !== second ||
+                insert.addedNodes[0] !== first || insert.removedNodes.length || insert.nextSibling !== second ||
+                replace.removedNodes.length !== removed.length ||
+                removed.some((node, i) => replace.removedNodes[i] !== node) ||
+                replace.addedNodes.length !== (mode === "clear" ? 0 : 1) ||
+                replace.addedNodes.item(0) !== parent.firstChild ||
+                replace.previousSibling !== null || replace.nextSibling !== (single ? second : null)) {
+              return mode;
+            }
+          }
+          return "ok";
+        })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
