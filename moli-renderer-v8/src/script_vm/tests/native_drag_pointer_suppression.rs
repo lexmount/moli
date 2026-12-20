@@ -401,3 +401,26 @@ fn native_drag_source_follows_shadow_including_dom_ancestry() {
         );
     }
 }
+
+#[test]
+fn a_secondary_button_chord_cancels_the_pending_drag_candidate() {
+    let mut vm = new_rendered_test_vm("https://drag-chord.test/", POINTER_DRAG_PAGE);
+    vm.eval(
+        "window.starts=0;document.addEventListener('dragstart',e=>{++starts;e.preventDefault()});",
+    )
+    .unwrap();
+    for (event, x, button, buttons) in [
+        ("mousedown", 10.0, 0, 1),
+        ("mousedown", 10.0, 2, 3),
+        ("mouseup", 10.0, 2, 1),
+        ("mousemove", 30.0, -1, 1),
+        ("mouseup", 30.0, 0, 0),
+    ] {
+        vm.dispatch_mouse_event_at_point(x, 10.0, event, button, Some(buttons), 0.0, 0.0)
+            .unwrap();
+    }
+    assert_eq!(vm.eval("starts").unwrap(), "0");
+    pointer_drag_mouse(&mut vm, "mousedown", 10.0, 10.0);
+    pointer_drag_mouse(&mut vm, "mousemove", 30.0, 10.0);
+    assert_eq!(vm.eval("starts").unwrap(), "1");
+}
