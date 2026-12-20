@@ -7,10 +7,10 @@ use super::selection::{
     boundary_order, selection_anchor_node, selection_anchor_offset, selection_clear,
     selection_composed_boundary_order, selection_composed_end_node, selection_composed_end_offset,
     selection_composed_start_node, selection_composed_start_offset, selection_direction,
-    selection_dispatch_change, selection_focus_node, selection_focus_offset, selection_has_range,
-    selection_is_collapsed_internal, selection_owner_document, selection_range,
-    selection_range_belongs_to_document, selection_set_collapsed, selection_spans_dom_roots,
-    selection_store, selection_store_with_composed_boundaries,
+    selection_dispatch_change, selection_endpoints, selection_focus_node, selection_focus_offset,
+    selection_has_range, selection_is_collapsed_internal, selection_owner_document,
+    selection_range, selection_range_belongs_to_document, selection_set_collapsed,
+    selection_spans_dom_roots, selection_store, selection_store_with_composed_boundaries,
 };
 use super::selection_modify::selection_modify_target;
 use super::*;
