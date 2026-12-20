@@ -19,7 +19,7 @@ pub(crate) enum PaintOrderEvent {
     TableCollapsedBorders(LayoutBoxId),
     BoxContents(LayoutBoxId),
     InlineContents(LayoutBoxId),
-    /// Bulk text for an IFC without atomic items. Mixed IFCs instead emit
+    /// Bulk text for an IFC that paints as a unit. Mixed IFCs instead emit
     /// individual InlineText events at their place in each line.
     BoxText(LayoutBoxId),
     /// A mixed IFC's caret paints after its contents, including glyphless lines.
@@ -98,8 +98,9 @@ struct StackingDescendants {
     positive: Vec<ChildContext>,
 }
 
-/// Only IFCs containing atomic objects need fragment-level interleaving. Keep
-/// the existing single-pass text projection for all other paragraphs.
+/// Keep single-pass text projection when the paragraph can paint as a unit.
+/// Atomic objects, visibility changes and inline stacking contexts need
+/// per-run ordering so glyphs paint inside their own effects.
 struct InlineOrder {
     slots: Option<std::collections::HashMap<LayoutBoxId, usize>>,
     split: Vec<bool>,
@@ -139,11 +140,16 @@ impl InlineOrder {
             let Some(context) = &layout_box.inline_layout else {
                 continue;
             };
-            if !context
-                .objects
-                .iter()
-                .any(|object| object.role == InlineObjectRole::Atomic)
-            {
+            let needs_split = context.objects.iter().any(|object| match object.role {
+                InlineObjectRole::Atomic => true,
+                InlineObjectRole::StartEdge => {
+                    let inline = &world.boxes[object.box_id];
+                    inline.style.is_visible() != layout_box.style.is_visible()
+                        || inline.creates_stacking_context(false, false)
+                }
+                _ => false,
+            });
+            if !needs_split {
                 continue;
             }
             result.split[owner_index] = true;
@@ -203,6 +209,11 @@ impl InlineOrder {
                         .get(source_index)
                         .filter(|source| source.output_range.start < range.end)
                         .map_or(owner, |source| source.box_id);
+                    // Hidden text still contributes to shaping and line geometry.
+                    // Visibility belongs to the source, which can override its parent.
+                    if !world.boxes[target].style.is_visible() {
+                        continue;
+                    }
                     let slot = result.slot(world, target);
                     result.entries[slot].push(PaintOrderEvent::InlineText {
                         owner,

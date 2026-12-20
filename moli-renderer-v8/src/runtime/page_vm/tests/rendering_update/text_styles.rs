@@ -2,6 +2,67 @@
 use super::*;
 
 #[tokio::test(flavor = "current_thread")]
+async fn hidden_inline_pseudo_text_sizes_the_icon_without_painting_over_it() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/suggestions")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.eval(
+            r#"
+            document.body.innerHTML = `
+              <style>
+                body { margin:0; font:20px/32px monospace; color:red }
+                div { display:flex }
+                span { background:lime }
+                span::before { content:"X" }
+                .hidden::before { visibility:hidden }
+                .transparent::before { opacity:0 }
+                .restore { visibility:hidden }
+                .restore::before { visibility:visible }
+              </style>
+              <div><span class="hidden transparent"></span></div>
+              <div><span class="hidden"></span></div>
+              <div><span class="transparent"></span></div>
+              <div><span class="restore"></span></div>
+              <div><span></span></div>`;
+        "#,
+        )?;
+        let snapshot = vm
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 160, 1.0))?
+            .expect("suggestion icons should paint");
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let (pixels, _) = image.rgba.as_chunks::<4>();
+        let rows = pixels
+            .chunks_exact(image.width as usize * 32)
+            .collect::<Vec<_>>();
+        let has_red_ink = |row: &[[u8; 4]]| row.iter().any(|p| p[0] > p[1]);
+        assert!(
+            has_red_ink(rows[4]),
+            "the visible reference must paint text"
+        );
+        assert!(
+            has_red_ink(rows[3]),
+            "the pseudo can override inherited visibility"
+        );
+        for row in &rows[..3] {
+            assert!(
+                row.contains(&[0, 255, 0, 255]),
+                "the pseudo must size its host"
+            );
+            assert!(!has_red_ink(row), "hidden glyphs must not cover the icon");
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("inline pseudo text should respect visibility and opacity");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn legacy_line_clamp_keeps_flex_playlist_titles_in_their_rows() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

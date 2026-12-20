@@ -631,9 +631,6 @@ where
             }
             PaintOrderEvent::InlineText { owner, line, item } => {
                 let layout_box = &projection.world.boxes[owner];
-                if !layout_box.style.is_visible() {
-                    continue;
-                }
                 active_clips.transition_to(
                     projection,
                     projection.metadata.boxes[projection.world.boxes.index_of(owner)].content_clip,
@@ -1347,10 +1344,6 @@ fn project_inline_contents<N>(
 ) where
     N: Copy + Debug + Eq + Hash,
 {
-    let layout_box = &projection.world.boxes[id];
-    if !layout_box.style.is_visible() {
-        return;
-    }
     let space = &projection.paint_spaces[projection.world.boxes.index_of(id) + 1];
     let local_cull = cull.local_rect(space.local_transform());
     let paint_space = space.with_outer_transform(snapshot.viewport_to_surface);
