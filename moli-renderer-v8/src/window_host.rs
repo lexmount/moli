@@ -1398,6 +1398,9 @@ fn mouse_event_relative_coordinates<'s>(
     };
     let values = coordinates.map(|coordinate| v8::Number::new(scope, coordinate).into());
     let cached = v8::Array::new_with_elements(scope, &values);
+    if target.is_none() {
+        return Some(cached);
+    }
     set_event_private_value(
         scope,
         event,
