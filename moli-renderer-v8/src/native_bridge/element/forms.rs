@@ -237,7 +237,7 @@ pub(in crate::native_bridge) use self::simple_controls::{
     progress_value_getter_function, progress_value_setter_function,
 };
 pub(in crate::native_bridge::element) use self::simple_controls::{
-    normalized_button_command, popover_command_action,
+    is_details_command, is_dialog_command, normalized_button_command, popover_command_action,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use self::submission::perform_implicit_submission_from_control;

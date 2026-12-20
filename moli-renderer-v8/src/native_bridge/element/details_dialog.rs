@@ -28,32 +28,12 @@ use super::{
     property_dom_string_value, reflected_attribute, set_reflected_boolean_attribute,
 };
 
-pub(crate) fn queue_details_toggle_event_for_attribute_change(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
-    namespace: Option<&str>,
-    local_name: &str,
-    old_value: Option<&str>,
-    new_value: Option<&str>,
-) {
-    if namespace.is_some()
-        || !local_name.eq_ignore_ascii_case("open")
-        || old_value.is_some() == new_value.is_some()
-        || !unsafe { &*runtime_ptr }
-            .dom_host()
-            .is_html_element_named(handle, "details")
-    {
-        return;
-    }
-    queue_details_toggle_event(scope, runtime_ptr, handle, new_value.is_some());
-}
-
-fn queue_details_toggle_event(
+pub(crate) fn queue_details_toggle_event(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
     open: bool,
+    source: Option<DomHandle>,
 ) {
     let (old_state, new_state) = RendererPageElementToggleEventState::transition(open);
     queue_element_toggle_event(
@@ -63,7 +43,7 @@ fn queue_details_toggle_event(
         handle,
         old_state,
         new_state,
-        None,
+        source,
     );
 }
 
@@ -76,7 +56,7 @@ pub(crate) fn queue_parser_details_toggle_event(
     if runtime.dom_host().is_html_element_named(handle, "details")
         && has_reflected_attribute(runtime, handle, "open")
     {
-        queue_details_toggle_event(scope, runtime_ptr, handle, true);
+        queue_details_toggle_event(scope, runtime_ptr, handle, true, None);
     }
 }
 

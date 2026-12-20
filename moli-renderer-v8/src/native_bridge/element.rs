@@ -291,7 +291,7 @@ pub(crate) use details_dialog::{
     light_dismiss_dialogs_for_pointer_event, request_close_dialog_from_close_watcher,
 };
 pub(crate) use details_dialog::{
-    queue_details_toggle_event_for_attribute_change, queue_parser_details_toggle_event,
+    queue_details_toggle_event, queue_parser_details_toggle_event,
     queue_parser_details_toggle_events_in_subtree,
 };
 use event_handlers::install_global_event_handler_template_bindings as install_global_event_handler_templates_for_owner;

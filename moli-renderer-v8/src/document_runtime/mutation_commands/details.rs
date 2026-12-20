@@ -20,6 +20,27 @@ impl DetailsInsertionPlan {
 }
 
 impl DocumentRuntime {
+    pub(crate) fn set_details_open_from_command(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        open: bool,
+        source: DomHandle,
+    ) {
+        self.set_boolean_attribute_with_options(
+            scope,
+            host_ptr,
+            handle,
+            "open",
+            open,
+            AttributeChangeOptions {
+                reaction_policy: AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+                command_source: Some(source),
+            },
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_details_attribute_change(
         &mut self,
@@ -30,20 +51,33 @@ impl DocumentRuntime {
         local_name: &str,
         old_value: Option<&str>,
         new_value: Option<&str>,
-        reaction_policy: AttributeChangedReactionPolicy,
+        options: AttributeChangeOptions,
     ) {
-        crate::native_bridge::element::queue_details_toggle_event_for_attribute_change(
-            scope, host_ptr, handle, namespace, local_name, old_value, new_value,
-        );
         if namespace.is_some() || !self.dom_host.is_html_element_named(handle, "details") {
             return;
         }
         if local_name.eq_ignore_ascii_case("open") {
-            if old_value.is_none() && new_value.is_some() {
-                self.close_other_open_details_in_group(scope, host_ptr, handle, reaction_policy);
+            if old_value.is_some() == new_value.is_some() {
+                return;
+            }
+            crate::native_bridge::element::queue_details_toggle_event(
+                scope,
+                host_ptr,
+                handle,
+                new_value.is_some(),
+                options.command_source,
+            );
+            if new_value.is_some() {
+                // Only the directly invoked details receives the command source.
+                self.close_other_open_details_in_group(
+                    scope,
+                    host_ptr,
+                    handle,
+                    options.reaction_policy,
+                );
             }
         } else if local_name.eq_ignore_ascii_case("name") && old_value != new_value {
-            self.close_details_if_group_conflict(scope, host_ptr, handle, reaction_policy);
+            self.close_details_if_group_conflict(scope, host_ptr, handle, options.reaction_policy);
         }
     }
 
@@ -95,13 +129,13 @@ impl DocumentRuntime {
         };
         let others = self.other_open_details_in_group(handle, &name);
         for other in others {
-            self.remove_attribute_ns_with_reaction_policy(
+            self.remove_attribute_ns_with_options(
                 scope,
                 host_ptr,
                 other,
                 None,
                 "open",
-                reaction_policy,
+                reaction_policy.into(),
             );
         }
     }
@@ -122,13 +156,13 @@ impl DocumentRuntime {
         if self.other_open_details_in_group(handle, &name).is_empty() {
             return;
         }
-        self.remove_attribute_ns_with_reaction_policy(
+        self.remove_attribute_ns_with_options(
             scope,
             host_ptr,
             handle,
             None,
             "open",
-            reaction_policy,
+            reaction_policy.into(),
         );
     }
 }

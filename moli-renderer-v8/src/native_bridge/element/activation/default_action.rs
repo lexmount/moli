@@ -31,8 +31,8 @@ use crate::{
 use super::super::super::PageScriptHost;
 use super::super::details_dialog::run_dialog_command_steps;
 use super::super::forms::{
-    dispatch_form_reset_event, is_interactive_content, normalized_button_command,
-    popover_command_action, reset_form_default_action,
+    dispatch_form_reset_event, is_details_command, is_dialog_command, is_interactive_content,
+    normalized_button_command, popover_command_action, reset_form_default_action,
 };
 use super::super::url_attributes::parsed_hyperlink_url;
 use super::super::{
@@ -1561,7 +1561,14 @@ fn perform_button_command_default_action(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> bool {
-    let (command, target, popover_action) = {
+    enum Action {
+        Custom,
+        Dialog,
+        Details,
+        Popover(&'static str),
+    }
+
+    let (command, target, action) = {
         let runtime = unsafe { &*runtime_ptr };
         if !runtime.dom_host().is_html_element_named(handle, "button") {
             return false;
@@ -1577,16 +1584,20 @@ fn perform_button_command_default_action(
         else {
             return false;
         };
-        let popover_action = popover_command_action(&command);
-        let compatible = if popover_action.is_some() {
-            target_element.namespace() == "http://www.w3.org/1999/xhtml"
+        let action = if command.starts_with("--") {
+            Action::Custom
+        } else if target_element.is_html_element("dialog") && is_dialog_command(&command) {
+            Action::Dialog
+        } else if target_element.is_html_element("details") && is_details_command(&command) {
+            Action::Details
+        } else if let Some(action) = popover_command_action(&command)
+            && target_element.namespace() == "http://www.w3.org/1999/xhtml"
+        {
+            Action::Popover(action)
         } else {
-            command.starts_with("--") || target_element.is_html_element("dialog")
-        };
-        if !compatible {
             return false;
-        }
-        (command, target, popover_action)
+        };
+        (command, target, action)
     };
     let Some(source) = node_wrapper_from_handle(scope, handle) else {
         return false;
@@ -1602,18 +1613,34 @@ fn perform_button_command_default_action(
     if !runtime.dom_host().is_connected(target) {
         return true;
     }
-    if matches!(command.as_str(), "show-modal" | "close" | "request-close") {
-        run_dialog_command_steps(scope, runtime_ptr, target, handle, &command);
-    } else if let Some(action) = popover_action
-        && super::super::popover::effective_popover_state(runtime, target).is_some()
-    {
-        super::super::popover::apply_popover_invoker_action(
-            scope,
-            runtime_ptr,
-            handle,
-            target,
-            action,
-        );
+    match action {
+        Action::Dialog => run_dialog_command_steps(scope, runtime_ptr, target, handle, &command),
+        Action::Details => {
+            // A command listener may have changed the open state.
+            let is_open = has_reflected_attribute(runtime, target, "open");
+            let open = command == "open" || (command == "toggle" && !is_open);
+            if open != is_open {
+                unsafe { &mut *runtime_ptr }.set_details_open_from_command(
+                    scope,
+                    runtime_ptr,
+                    target,
+                    open,
+                    handle,
+                );
+            }
+        }
+        Action::Popover(action)
+            if super::super::popover::effective_popover_state(runtime, target).is_some() =>
+        {
+            super::super::popover::apply_popover_invoker_action(
+                scope,
+                runtime_ptr,
+                handle,
+                target,
+                action,
+            );
+        }
+        Action::Custom | Action::Popover(_) => {}
     }
     true
 }
