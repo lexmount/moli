@@ -5832,6 +5832,7 @@ dependencies = [
  "data-url",
  "encoding_rs",
  "euclid",
+ "event-listener",
  "fastrand",
  "futures-util",
  "hashlink",

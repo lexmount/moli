@@ -494,11 +494,9 @@ impl super::PageScriptHost {
         let Some(loader) = self.document_resource_loader_for_owner(owner) else {
             return false;
         };
-        self.image_resources
-            .decode
-            .submit_pixels(loader.task_runner(), source, move |ready| {
-                let _ = sender.send_image_decode_ready(id, ready);
-            })
+        source.request_pixels(loader.task_runner(), move |ready| {
+            let _ = sender.send_image_decode_ready(id, ready);
+        })
     }
 
     pub(in crate::native_bridge) fn image_resource_failed(&self, element: DomHandle) -> bool {
