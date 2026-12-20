@@ -85,8 +85,12 @@ pub struct ImageDataClonePayload {
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum ImageDataColorSpace {
     Srgb,
+    #[strum(serialize = "srgb-linear")]
+    SrgbLinear,
     #[strum(serialize = "display-p3")]
     DisplayP3,
+    #[strum(serialize = "display-p3-linear")]
+    DisplayP3Linear,
 }
 
 impl ImageDataColorSpace {
