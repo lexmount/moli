@@ -4022,6 +4022,81 @@ fn deleting_a_line_break_preserves_the_preceding_space_and_trims_the_next_line()
 
 #[cfg(feature = "devtools")]
 #[test]
+fn deletion_target_ranges_include_inline_wrappers_emptied_by_the_key() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-inline-range.test/",
+        "<!doctype html><div contenteditable><p></p></div>",
+    );
+    vm.eval(
+        r#"
+        const editor = document.querySelector("div");
+        const p = editor.firstChild;
+        const sel = getSelection();
+        editor.focus();
+        let cancel, reported, text;
+        function prepare(html, forward, inside) {
+            p.innerHTML = html;
+            text = p.querySelector("span");
+            while (text.firstChild) text = text.firstChild;
+            const node = inside ? text : forward ? p.firstChild : p.lastChild;
+            sel.collapse(node, forward === inside ? 0 : node.length);
+            cancel = true;
+            reported = "";
+        }
+        editor.onbeforeinput = event => {
+            const [r] = event.getTargetRanges();
+            const point = (node, offset) =>
+                (node === text ? "text" : node === p.firstChild ? "left" :
+                 node === p.lastChild ? "right" : node.localName) + offset;
+            reported = point(r.startContainer, r.startOffset) + "-" +
+                       point(r.endContainer, r.endOffset);
+            if (cancel) event.preventDefault();
+        };
+    "#,
+    )
+    .unwrap();
+    let single = "a<span>b</span>c";
+    for (key, inside, html, range, after) in [
+        ("Delete", false, single, "left1-p2", "ac"),
+        ("Delete", true, single, "p1-p2", "ac"),
+        ("Backspace", false, single, "p1-right0", "ac"),
+        ("Backspace", true, single, "p1-p2", "ac"),
+        ("Delete", true, "a<span><b>b</b></span>c", "p1-p2", "ac"),
+        (
+            "Delete",
+            true,
+            "a<span><b>b</b>x</span>c",
+            "span0-span1",
+            "a<span>x</span>c",
+        ),
+        (
+            "Delete",
+            true,
+            "a<span>bc</span>d",
+            "text0-text1",
+            "a<span>c</span>d",
+        ),
+    ] {
+        let case = format!("{key} {html} inside={inside}");
+        vm.eval(&format!(
+            r#"prepare("{html}", {}, {inside})"#,
+            key == "Delete"
+        ))
+        .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("reported").unwrap(), range, "{case}");
+        assert_eq!(vm.eval("p.innerHTML").unwrap(), html, "{case}");
+        vm.eval("cancel = false; reported = ''").unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("reported").unwrap(), range, "{case}");
+        assert_eq!(vm.eval("p.innerHTML").unwrap(), after, "{case}");
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletes_the_padding_break_and_horizontal_rule_together() {
     let mut vm = new_parsed_test_vm(
         "https://delete-horizontal-rule.test/",

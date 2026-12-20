@@ -2304,6 +2304,16 @@ pub(super) fn is_plain_inline_container(runtime: &PageScriptHost, node: DomHandl
     })
 }
 
+fn covers_entire_text(runtime: &PageScriptHost, [from, to]: [Boundary; 2]) -> bool {
+    let dom = runtime.dom_host();
+    from.container == to.container
+        && from.offset == 0
+        && is_text(runtime, from.container)
+        && dom.node(from.container).is_some_and(|node| {
+            to.offset as usize == editing_boundary_length(dom, node, from.container)
+        })
+}
+
 // Plaintext editors cannot recreate a typing style with rich-text overrides.
 // When the selection clears the only run in a block, keep its formatting
 // around the placeholder. A surviving sibling already supplies a caret.
@@ -2314,12 +2324,7 @@ pub(super) fn plaintext_line_wrapper(
     [from, to]: [Boundary; 2],
 ) -> Option<DomHandle> {
     let dom = runtime.dom_host();
-    if from.container != to.container
-        || from.offset != 0
-        || !is_text(runtime, from.container)
-        || to.offset as usize
-            != editing_boundary_length(dom, dom.node(from.container)?, from.container)
-    {
+    if !covers_entire_text(runtime, [from, to]) {
         return None;
     }
     let parent = dom.parent_node(from.container)?;
@@ -2465,6 +2470,68 @@ fn prune_intervening_empty_text(
     }
 }
 
+// A formatting element can be the paragraph that owns the caret, for
+// example a span that is a flex or grid item.
+fn prunable_inline(runtime: &PageScriptHost, node: DomHandle) -> bool {
+    if runtime
+        .dom_host()
+        .node(node)
+        .is_some_and(is_inline_formatting)
+    {
+        is_inline(runtime, node)
+    } else {
+        is_plain_inline_container(runtime, node)
+    }
+}
+
+// Preview the chain of empty wrappers prune_empty_boundary will remove.
+// Keep an adjacent text caret on the near side if it survives the edit.
+pub(super) fn pruned_inline_target(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    [from, to]: [Boundary; 2],
+    caret: Boundary,
+    forward: bool,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<[Boundary; 2]> {
+    let dom = runtime.dom_host();
+    if !covers_entire_text(runtime, [from, to]) {
+        return None;
+    }
+    let mut node = from.container;
+    while let Some(parent) = dom.parent_node(node)
+        && parent != host
+        && dom.first_child(parent) == Some(node)
+        && dom.next_sibling(node).is_none()
+        && is_editable(runtime, parent)
+        && prunable_inline(runtime, parent)
+    {
+        node = parent;
+    }
+    if node == from.container
+        || plaintext_line_wrapper(runtime, dom.owner_document_handle(host)?, host, [from, to])
+            .is_some()
+    {
+        return None;
+    }
+    let (mut start, mut end) = node_edges(dom, node)?;
+    let neighbor = if forward {
+        dom.previous_sibling(node)
+    } else {
+        dom.next_sibling(node)
+    };
+    if let Some(neighbor) = neighbor
+        && super::boundary_at_ancestor_edge(dom, caret, neighbor) == Some(forward)
+    {
+        if forward {
+            start = caret;
+        } else {
+            end = caret;
+        }
+    }
+    Some([start, end])
+}
+
 pub(super) fn prune_empty_boundary(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -2483,14 +2550,7 @@ pub(super) fn prune_empty_boundary(
                 data.character_data_value()
                     .is_some_and(|data| data.is_empty())
             } else {
-                // A formatting element can be the paragraph that owns the
-                // caret, for example a span that is a flex or grid item.
-                dom.first_child(node).is_none()
-                    && if is_inline_formatting(data) {
-                        is_inline(runtime, node)
-                    } else {
-                        is_plain_inline_container(runtime, node)
-                    }
+                dom.first_child(node).is_none() && prunable_inline(runtime, node)
             }
         });
         if !empty
