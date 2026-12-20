@@ -831,7 +831,12 @@ fn detached_specialized_method_brand_checks_accept_standard_prototype_methods() 
   const afterStepUp = input.value;
   HTMLInputElement.prototype.stepDown.call(input, 2);
   const afterStepDown = input.value;
-  HTMLInputElement.prototype.showPicker.call(input);
+  let pickerError;
+  try {
+    HTMLInputElement.prototype.showPicker.call(input);
+  } catch (error) {
+    pickerError = error.name;
+  }
 
   HTMLInputElement.prototype.setCustomValidity.call(input, "bad");
   const invalidCustom = HTMLInputElement.prototype.checkValidity.call(input) === false;
@@ -854,6 +859,7 @@ fn detached_specialized_method_brand_checks_accept_standard_prototype_methods() 
   return JSON.stringify({
     afterStepUp,
     afterStepDown,
+    pickerError,
     invalidCustom,
     invalidForm,
     validControl,
@@ -880,7 +886,7 @@ fn detached_specialized_method_brand_checks_accept_standard_prototype_methods() 
 
     assert_eq!(
         result,
-        r#"{"afterStepUp":"3","afterStepDown":"1","invalidCustom":true,"invalidForm":true,"validControl":true,"validForm":true,"submitEvents":"true","textareaValue":"abXYf","textareaSelection":"0,5","pausedAfterPlay":false,"pausedAfterPause":true,"mediaEvents":"play,pause,emptied","inputOwn":false,"textareaOwn":false,"formOwn":false,"mediaOwn":false}"#
+        r#"{"afterStepUp":"3","afterStepDown":"1","pickerError":"NotAllowedError","invalidCustom":true,"invalidForm":true,"validControl":true,"validForm":true,"submitEvents":"true","textareaValue":"abXYf","textareaSelection":"0,5","pausedAfterPlay":false,"pausedAfterPause":true,"mediaEvents":"play,pause,emptied","inputOwn":false,"textareaOwn":false,"formOwn":false,"mediaOwn":false}"#
     );
 }
 
