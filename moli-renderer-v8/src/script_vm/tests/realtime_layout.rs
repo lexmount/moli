@@ -452,6 +452,42 @@ fn realtime_layout_recovers_after_rejecting_excessive_depth() {
 }
 
 #[test]
+fn realtime_combines_paint_damage_with_pseudo_placement_and_size_changes() {
+    use style::servo::restyle_damage::ServoRestyleDamage as Damage;
+
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            #probe { transition-property:none }
+            div::before { content:"x"; display:block; height:16px; transform:translateX(0) }
+            .ink { box-shadow:1px 2px red; border-radius:4px; transition-duration:80ms }
+            .ink::before { text-decoration:underline 2px; text-underline-offset:3px }
+            .move::before { transform:translateX(10px) }
+            .grow::before { height:32px }
+        </style><div id=probe></div>"#,
+    );
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let probe = vm.document_runtime.get_element_by_id("probe").unwrap();
+    assert_eq!(vm.eval("String(probe.offsetHeight)").unwrap(), "16");
+    for (class, expected, height) in [
+        ("ink", Damage::REPAINT, "16"),
+        ("move", Damage::RECALCULATE_OVERFLOW, "16"),
+        ("ink move grow", Damage::RELAYOUT, "32"),
+    ] {
+        // Resolve the cascade before the geometry read consumes the damage.
+        vm.eval(&format!(
+            "probe.className='{class}'; getComputedStyle(probe).color"
+        ))
+        .unwrap();
+        assert_eq!(
+            host.borrow().screen_style_damage_for_node_for_test(probe),
+            Some(expected),
+            "{class}"
+        );
+        assert_eq!(vm.eval("String(probe.offsetHeight)").unwrap(), height);
+    }
+}
+
+#[test]
 fn realtime_reuses_boxes_after_observed_style_changes_revert() {
     let mut vm = realtime_vm(concat!(
         "<!doctype html><style>html.temporary,#branch.temporary{display:flex}</style>",
