@@ -116,6 +116,7 @@ pub(crate) fn delete_editable_selection(
         return Some(true);
     }
     let mut whitespace_changed = false;
+    let mut preparation = whitespace::Preparation::Trim;
     let mut start = start;
     let action = if order.is_eq() {
         let Some(mut action) =
@@ -123,13 +124,19 @@ pub(crate) fn delete_editable_selection(
         else {
             return Some(false);
         };
+        if source == DeletionSource::Keyboard
+            && let AdjacentDeletion::Contents(bounds) = &action
+            && joins_at_inline_break(runtime, *bounds, &is_editable)
+        {
+            preparation = whitespace::Preparation::JoinAtBreak;
+        }
         let ([normalized_start, _], changed) = whitespace::prepare_boundaries(
             scope,
             runtime_ptr,
             document,
             host,
             [start, start],
-            whitespace::Preparation::Trim,
+            preparation,
             &is_editable,
         )?;
         start = normalized_start;
@@ -247,7 +254,7 @@ pub(crate) fn delete_editable_selection(
         document,
         host,
         [from, to],
-        whitespace::Preparation::Trim,
+        preparation,
         &is_editable,
     )?;
     whitespace_changed |= changed;
@@ -1924,6 +1931,26 @@ fn list_line_separator(
     children
         .any(|node| !ignorable_line_edge(dom, node, collapse))
         .then_some(separator)
+}
+
+// Only a standalone inline BR can join directly to the following text.
+// Keep padding breaks, block joins, and noneditable objects on their own paths.
+pub(super) fn joins_at_inline_break(
+    runtime: &PageScriptHost,
+    [start, end]: [Boundary; 2],
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> bool {
+    let dom = runtime.dom_host();
+    start.container == end.container
+        && start.offset.checked_add(1) == Some(end.offset)
+        && !is_text(runtime, start.container)
+        && adjacent_child(dom, start, true).is_some_and(|node| {
+            dom.is_html_element_named(node, "br")
+                && is_editable(runtime, node)
+                && inert_ancestor(dom, node).is_none()
+                && is_inline(runtime, node)
+                && adjacent_inline_content(runtime, node, true)
+        })
 }
 
 // A block rule already ends the preceding line. Its padding BR must not

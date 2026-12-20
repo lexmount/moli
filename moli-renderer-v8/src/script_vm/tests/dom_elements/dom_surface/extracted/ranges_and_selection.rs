@@ -3938,6 +3938,90 @@ fn deletion_ranges_span_the_preserved_line_break_and_collapsed_spaces() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn deleting_a_line_break_preserves_the_preceding_space_and_trims_the_next_line() {
+    let mut vm = new_parsed_test_vm(
+        "https://delete-break-spaces.test/",
+        "<!doctype html><div contenteditable><p></p></div>",
+    );
+    vm.eval(r#"
+        const editor = document.querySelector("div");
+        const p = editor.firstChild;
+        const sel = getSelection();
+        editor.focus();
+        let cancel, reported;
+        function prepare(mode, html, forward, offset) {
+            editor.style.whiteSpace = mode;
+            p.innerHTML = html;
+            const node = forward ? p.firstChild : p.lastChild;
+            sel.collapse(node, forward ? node.length : offset);
+            cancel = true;
+            reported = "";
+        }
+        editor.onbeforeinput = event => {
+            const [r] = event.getTargetRanges();
+            if (r.startContainer === p && (r.endContainer === p || r.endContainer === p.lastChild)) {
+                reported = r.startOffset + "/" + (r.endContainer === p ? "p" : "text") + "/" + r.endOffset;
+            }
+            if (cancel) event.preventDefault();
+        };
+    "#).unwrap();
+    for (key, mode, html, offset, range, after) in [
+        ("Delete", "normal", "abc <br>def", 0, "1/p/2", "abc def"),
+        ("Backspace", "normal", "abc <br>def", 0, "1/p/2", "abc def"),
+        ("Delete", "normal", "abc<br> def", 0, "1/text/1", "abcdef"),
+        (
+            "Backspace",
+            "normal",
+            "abc<br> def",
+            0,
+            "1/text/1",
+            "abcdef",
+        ),
+        (
+            "Backspace",
+            "normal",
+            "abc<br> def",
+            1,
+            "1/text/1",
+            "abcdef",
+        ),
+        (
+            "Delete",
+            "normal",
+            "abc <br>  def",
+            0,
+            "1/text/2",
+            "abc def",
+        ),
+        (
+            "Backspace",
+            "pre-wrap",
+            "abc <br> def",
+            0,
+            "1/p/2",
+            "abc  def",
+        ),
+    ] {
+        let case = format!("{key} {mode} {html} at {offset}");
+        vm.eval(&format!(
+            r#"prepare("{mode}", "{html}", {}, {offset})"#,
+            key == "Delete"
+        ))
+        .unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("reported").unwrap(), range, "{case}");
+        assert_eq!(vm.eval("p.innerHTML").unwrap(), html, "{case}");
+        vm.eval("cancel = false; reported = ''").unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("reported").unwrap(), range, "{case}");
+        assert_eq!(vm.eval("p.innerHTML").unwrap(), after, "{case}");
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletes_the_padding_break_and_horizontal_rule_together() {
     let mut vm = new_parsed_test_vm(
         "https://delete-horizontal-rule.test/",
