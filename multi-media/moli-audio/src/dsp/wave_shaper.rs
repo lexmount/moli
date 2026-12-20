@@ -86,6 +86,16 @@ impl WaveShaper {
             // Wider, retired channels may still ring. Their DC contribution
             // ends when their input channel is removed.
             let has_input_channel = index < input_width;
+            // A zero input can still carry the previous block's filter tail.
+            // Only a drained channel has a constant response to silence.
+            if state.tail == 0 && channel[..frames].iter().all(|&sample| sample == 0.0) {
+                channel[..frames].fill(if has_input_channel {
+                    self.zero_output as f32
+                } else {
+                    0.0
+                });
+                continue;
+            }
             for sample in &mut channel[..frames] {
                 let input = f64::from(*sample);
                 *sample =
@@ -248,5 +258,37 @@ impl<const N: usize> History<N> {
             .filter(|&(_, weight)| *weight != 0.0)
             .map(|(sample, weight)| sample * weight)
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_wave_shaper_preserves_a_tail_then_returns_to_its_dc_response() {
+        for factor in [Oversampling::Twice, Oversampling::FourTimes] {
+            let mut shaper = WaveShaper::new(Some(Box::new([-0.5, 0.25, 1.0])), factor);
+            let mut channels = [[0.0; 128]; 2];
+            channels[0][64] = 42.0;
+            shaper.render(64, 1, &mut channels);
+            assert_eq!(&channels[0][..64], &[0.25; 64]);
+            assert_eq!(&channels[1][..64], &[0.0; 64]);
+            assert_eq!(channels[0][64], 42.0);
+            channels[0].fill(0.0);
+            channels[0][63] = 1.0;
+            shaper.render(64, 1, &mut channels);
+            channels[0].fill(0.0);
+            shaper.render(64, 1, &mut channels);
+            assert!(
+                channels[0][..TAIL_FRAMES]
+                    .iter()
+                    .any(|&v| (v - 0.25).abs() > 0.05)
+            );
+            assert_eq!(&channels[0][TAIL_FRAMES..64], &[0.25; 64 - TAIL_FRAMES]);
+            channels[0].fill(0.0);
+            shaper.render(64, 0, &mut channels);
+            assert_eq!(&channels[0][..64], &[0.0; 64]);
+        }
     }
 }
