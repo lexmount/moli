@@ -348,22 +348,8 @@ fn linear_ramp_to_value_at_time<'s>(
     let Some(parsed) = webidl::parse_args::<LinearRampArgs>(scope, &args) else {
         return;
     };
-    if parsed.end_time < 0.0 {
-        throw_range_error(scope, "AudioParam end time must not be negative.");
-        return;
-    }
-    let param = args.this();
-    let initial_value = web_audio_number_slot(scope, param, VALUE).expect("AudioParam value");
-    if schedule_event(
-        scope,
-        param,
-        AutomationEvent {
-            time: parsed.end_time,
-            value: f64::from(parsed.value),
-            kind: AutomationKind::LinearRamp { initial_value },
-        },
-    ) {
-        rv.set(param.into());
+    if schedule_ramp(scope, args.this(), parsed.value, parsed.end_time, false) {
+        rv.set(args.this().into());
     }
 }
 
@@ -384,27 +370,41 @@ fn exponential_ramp_to_value_at_time<'s>(
     let Some(parsed) = webidl::parse_args::<ExponentialRampArgs>(scope, &args) else {
         return;
     };
-    if parsed.end_time < 0.0 {
+    if schedule_ramp(scope, args.this(), parsed.value, parsed.end_time, true) {
+        rv.set(args.this().into());
+    }
+}
+
+fn schedule_ramp<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    param: v8::Local<'s, v8::Object>,
+    value: f32,
+    end_time: f64,
+    exponential: bool,
+) -> bool {
+    if end_time < 0.0 {
         throw_range_error(scope, "AudioParam end time must not be negative.");
-        return;
+        return false;
     }
-    if parsed.value == 0.0 {
+    if exponential && value == 0.0 {
         throw_range_error(scope, "An exponential ramp must end at a nonzero value.");
-        return;
+        return false;
     }
-    let param = args.this();
-    let initial_value = web_audio_number_slot(scope, param, VALUE).expect("AudioParam value");
-    if schedule_event(
+    let initial_value = intrinsic_value(scope, param);
+    let kind = if exponential {
+        AutomationKind::ExponentialRamp { initial_value }
+    } else {
+        AutomationKind::LinearRamp { initial_value }
+    };
+    schedule_event(
         scope,
         param,
         AutomationEvent {
-            time: parsed.end_time,
-            value: f64::from(parsed.value),
-            kind: AutomationKind::ExponentialRamp { initial_value },
+            time: end_time,
+            value: f64::from(value),
+            kind,
         },
-    ) {
-        rv.set(param.into());
-    }
+    )
 }
 
 #[derive(webidl::WebIdlArgs)]

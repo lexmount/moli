@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn both_ramp_methods_validate_time_and_keep_the_chainable_param() {
+    let mut vm = new_storage_html_test_vm("https://schedule-audio-ramps.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const param=new OfflineAudioContext(1,128,48000).createGain().gain;
+            for (const name of ['linearRampToValueAtTime','exponentialRampToValueAtTime']) {
+                try {param[name](2,-1);return 'negative';} catch(e) {if(!(e instanceof RangeError)) return e.name;}
+                if(param[name](2,1)!==param) return name;
+            }
+            try {param.exponentialRampToValueAtTime(0,2);return 'zero';} catch(e){if(!(e instanceof RangeError))return e.name;}
+            return param.linearRampToValueAtTime(0,2)===param?'ok':'linear';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn audio_param_native_receivers_reject_forgery_before_conversion_in_the_callee_realm() {
     let mut vm = new_storage_html_test_vm("https://audio-param-native-receivers.test/");
     let result = vm.eval(r#"
