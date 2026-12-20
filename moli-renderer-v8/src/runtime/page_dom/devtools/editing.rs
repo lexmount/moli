@@ -215,6 +215,20 @@ impl PageVm {
         self.vm_mut().focus_document_node(handle)
     }
 
+    pub(crate) fn focus_viewport_for_object_id(
+        &mut self,
+        inspector_session_id: Option<&str>,
+        object_id: &str,
+    ) -> Result<RendererDomFocusOutcome> {
+        let Some(handle) = self
+            .vm_mut()
+            .live_node_handle_for_runtime_object_id(inspector_session_id, object_id)?
+        else {
+            return Ok(RendererDomFocusOutcome::NodeNotFound);
+        };
+        self.vm_mut().focus_document_viewport(handle)
+    }
+
     pub(crate) fn focus_document_node_for_object_id(
         &mut self,
         inspector_session_id: Option<&str>,

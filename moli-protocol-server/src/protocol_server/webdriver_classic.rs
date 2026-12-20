@@ -43,7 +43,8 @@ use moli_protocol_webdriver_classic::{
     clear_element_command, create_initial_target_command, current_url_command,
     delete_session_response, describe_node_command, describe_node_reference_command,
     element_center_from_geometry, element_click_command, element_geometry_prepare_commands,
-    element_screenshot_command, element_scroll_into_view_command, element_send_keys_input_commands,
+    element_screenshot_command, element_scroll_into_view_command,
+    element_send_keys_focus_viewport_command, element_send_keys_input_commands,
     element_send_keys_prepare_target_command, element_send_keys_text, execute_async_command,
     execute_sync_command, find_element_command, find_element_command_with_root,
     get_element_attributes_reference_command, get_element_computed_label_command,
@@ -4384,16 +4385,21 @@ async fn webdriver_classic_prepare_target_for_send_keys(
         .runtime
         .execute_on_page(command, object_id.page_residence.clone())
         .await;
-    release_classic_page_bound_remote_object(
-        binding,
-        context,
-        object_id,
-        "element send keys preflight",
-    )
-    .await;
-    match result {
+    let preflight = match result {
         Ok(AutomationResult::Script(result)) => match *result {
             DevToolsScriptResult::Value(value) => match value.value.as_str() {
+                Some("focus-viewport") => {
+                    let command =
+                        element_send_keys_focus_viewport_command(context, &object_id.object_id);
+                    webdriver_classic_expect_empty_result(
+                        binding
+                            .runtime
+                            .execute_on_page(command, object_id.page_residence.clone())
+                            .await,
+                        "element send keys viewport focus returned an unexpected result",
+                    )
+                    .map(|()| ClassicSendKeysPreflight::DispatchKeys)
+                }
                 Some("dispatch-keys") => Ok(ClassicSendKeysPreflight::DispatchKeys),
                 Some("value-set") => Ok(ClassicSendKeysPreflight::ValueSet),
                 _ => Err(ClassicError::new(
@@ -4410,7 +4416,15 @@ async fn webdriver_classic_prepare_target_for_send_keys(
             "element send keys preflight returned an unexpected result",
         )),
         Err(error) => Err(classic_error_from_devtools_error(error)),
-    }
+    };
+    release_classic_page_bound_remote_object(
+        binding,
+        context,
+        object_id,
+        "element send keys preflight",
+    )
+    .await;
+    preflight
 }
 
 fn classic_error_from_click_preparation(error: RendererElementClickError) -> ClassicError {

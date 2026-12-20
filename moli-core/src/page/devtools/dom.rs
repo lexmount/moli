@@ -419,6 +419,17 @@ impl Page {
         )
     }
 
+    pub fn start_focus_viewport_for_object_id(
+        &self,
+        inspector_session_id: Option<String>,
+        object_id: String,
+    ) -> Result<PendingPageCommand> {
+        self.start_page_command(RendererPageCommand::focus_viewport_for_object_id(
+            inspector_session_id,
+            object_id,
+        ))
+    }
+
     pub fn start_focus_document_node_for_object_id(
         &self,
         inspector_session_id: Option<String>,
