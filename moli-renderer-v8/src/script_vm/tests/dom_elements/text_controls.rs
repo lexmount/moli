@@ -1427,6 +1427,41 @@ fn text_control_edits_obey_only_the_html_readonly_attribute() {
 }
 
 #[test]
+fn editor_text_survives_sanitization_while_form_data_stays_canonical() {
+    let mut vm = new_storage_html_test_vm("https://input-editor-buffer.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const form = document.body.appendChild(document.createElement('form'));
+            const field = form.appendChild(document.createElement('input'));
+            field.name = 'n';
+            const type = text => document.execCommand('insertText', false, text);
+            field.type = 'number';
+            field.focus();
+            type('1'); type('e'); type('-');
+            if (field.value !== '' || !field.validity.badInput || new FormData(form).get('n') !== '') return 'exponent';
+            type('2');
+            if (field.value !== '1e-2' || field.validity.badInput) return 'complete';
+            field.value = '';
+            type('1'); type('.');
+            if (field.value !== '1' || field.validity.badInput) return 'fraction';
+            type('2');
+            if (field.value !== '1.2') return 'decimal';
+            field.value = '';
+            type('9'); type('e'); field.value = ''; type('4');
+            if (field.value !== '4') return 'clear';
+            field.type = 'email';
+            field.value = '';
+            field.focus();
+            type('a@b'); type(' ');
+            if (field.value !== 'a@b' || new FormData(form).get('n') !== 'a@b') return 'trim';
+            type('c');
+            return field.value === 'a@b c' && field.validity.typeMismatch ? 'ok' : 'address';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_insert_text_enforces_maxlength_in_utf16_units() {
     let mut vm = new_storage_test_vm("https://exec-command-insert-text-maxlength.test/");
 

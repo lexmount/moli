@@ -237,7 +237,16 @@ fn replace_text_control_selection_with_events(
     if !is_text_control_user_editable(runtime, handle) {
         return false;
     }
-    let value = text_control_value(runtime, handle);
+    let public_value = text_control_value(runtime, handle);
+    let value = runtime
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .and_then(|element| element.pending_editor_text())
+        .map_or_else(
+            || Cow::Borrowed(public_value.as_str()),
+            |text| Cow::Owned(text.to_owned()),
+        );
     let value_units = utf16_units(&value);
     let (start, end) = runtime
         .dom_host()
@@ -317,7 +326,7 @@ fn replace_text_control_selection_with_events(
     let runtime = unsafe { &mut *runtime_ptr };
     let changed = runtime.set_input_value_from_user_edit(handle, &next_value);
     if changed {
-        runtime.mark_text_control_change_pending(handle, &value);
+        runtime.mark_text_control_change_pending(handle, &public_value);
     }
     let caret_start = match events {
         TextControlEditEvents::InputOnly {
@@ -343,7 +352,7 @@ fn replace_text_control_selection_with_events(
         crate::context_bootstrap::viewport_edit::ControlHistory::record(
             runtime,
             handle,
-            value,
+            value.into_owned(),
             start..end,
             next_value,
             caret as usize,
