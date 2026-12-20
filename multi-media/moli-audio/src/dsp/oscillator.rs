@@ -90,6 +90,10 @@ impl Oscillator {
         &self.waveform
     }
 
+    pub(super) fn playing_frames(&self, length: usize) -> usize {
+        self.end.min(length).saturating_sub(self.first)
+    }
+
     pub(super) fn additional_work_per_frame(&self) -> usize {
         // Custom tables always interpolate both bands with five samples each.
         10 * usize::from(matches!(self.waveform, Waveform::Custom(_)))
@@ -114,6 +118,9 @@ impl Oscillator {
     ) -> Result<(), RenderError> {
         let mut frame = self.first.max(start);
         let end = self.end.min(start + output.len());
+        if frame >= end {
+            return Ok(());
+        }
         let custom = matches!(self.waveform, Waveform::Custom(_));
         let size = tables.size_for(&self.waveform) as f64;
         let inverse_size = size.recip();
