@@ -23,8 +23,6 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiTemplateValue};
 #[cfg(feature = "ace-protocol")]
 pub(crate) mod ace_page_task;
 mod activation;
-#[cfg(feature = "molio")]
-pub(crate) use activation::replace_contenteditable_selection_after_beforeinput;
 mod anchors;
 pub(in crate::native_bridge) use attributes::{SetAttributeArgs, SetAttributeNsArgs};
 mod attributes;
@@ -211,7 +209,8 @@ pub(crate) use activation::{
     finish_legacy_activation_for_dispatched_click,
     perform_click_default_action_for_dispatched_event,
     prepare_legacy_activation_for_dispatched_click, replace_contenteditable_selection,
-    scroll_to_document_fragment_target, scroll_to_url_fragment_or_top,
+    replace_contenteditable_selection_after_beforeinput, scroll_to_document_fragment_target,
+    scroll_to_url_fragment_or_top,
 };
 pub(super) use activation::{
     input_show_picker_callback, node_click_callback, select_show_picker_callback,

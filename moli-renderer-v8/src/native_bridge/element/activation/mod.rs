@@ -1,7 +1,5 @@
 mod click;
 mod default_action;
-#[cfg(feature = "molio")]
-pub(crate) use default_action::replace_contenteditable_selection_after_beforeinput;
 mod targets;
 #[cfg(feature = "molio")]
 pub(super) use targets::hyperlink_download_initiator;
@@ -34,7 +32,8 @@ pub(crate) use default_action::{
     finish_legacy_activation_for_dispatched_click,
     perform_click_default_action_for_dispatched_event,
     prepare_legacy_activation_for_dispatched_click, replace_contenteditable_selection,
-    scroll_to_document_fragment_target, scroll_to_url_fragment_or_top,
+    replace_contenteditable_selection_after_beforeinput, scroll_to_document_fragment_target,
+    scroll_to_url_fragment_or_top,
 };
 pub(crate) use targets::{
     SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
