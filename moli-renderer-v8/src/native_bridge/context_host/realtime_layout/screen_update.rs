@@ -986,21 +986,24 @@ impl PageScriptHost {
             .style_engine
             .screen_restyle_targets(host, document, supported_damage)
             .context("restyle_scope")?;
-        if !restyles.targets.is_empty() {
+        let svg_roots = if restyles.targets.is_empty() {
+            Vec::new()
+        } else {
             screen_targets_allow_layout_reuse(
                 self,
                 document,
                 restyles.targets,
                 restyles.after,
                 supported_damage,
-            )?;
-        }
+            )?
+        };
         if !can_project {
             return Ok(ScreenReuse::Current);
         }
         let mut targets = self
             .style_engine
             .screen_projection_targets(document, supported_damage)?;
+        targets.extend(svg_roots);
         if resample {
             // A final tick can retire an effect, and a hover change can
             // cancel a transition while resolving styles. In the latter
@@ -1020,28 +1023,39 @@ impl PageScriptHost {
         let reprojected = crate::layout_renderer::with_screen_styles(self, document, |resolver| {
             let mut styles = Vec::with_capacity(targets.len());
             let mut visited = HashSet::new();
-            while let Some(node) = targets.pop() {
-                if resample {
-                    if !visited.insert(node) {
-                        continue;
+            while let Some(mut node) = targets.pop() {
+                let svg = host.svg_element(node).is_some();
+                if svg {
+                    // A style read or animation can report an inner SVG element
+                    // directly. Its containing viewport owns the CSS box.
+                    while let Some(parent) = host.parent_node(node)
+                        && host.svg_element(parent).is_some()
+                    {
+                        node = parent;
                     }
-                    if !host.is_connected(node)
+                }
+                if (resample || svg) && !visited.insert(node) {
+                    continue;
+                }
+                if resample
+                    && (!host.is_connected(node)
                         || host.owner_document_handle(node) != Some(document)
                         || host.containing_shadow_root(node).is_some()
                         || host.shadow_root_handle(node).is_some()
                         || host.assigned_slot_for_node(node).is_some()
-                        || host.svg_element(node).is_some()
-                        || self.style_engine.screen_uses_lazy_pseudo(document, node)
-                    {
-                        bail!("unsupported_sample");
-                    }
+                        || self.style_engine.screen_uses_lazy_pseudo(document, node))
+                {
+                    bail!("unsupported_sample");
+                }
+                if svg && self.skip_hidden_screen_svg(document, node, resolver)? {
+                    continue;
                 }
                 let next = resolver
                     .element_styles(node)
                     .context("style_resolution")?
                     .context("missing_style")?;
                 let mut update = moli_layout::ScreenStyleUpdate::new(node, next);
-                if resample {
+                if resample && !svg {
                     self.extend_sampled_children(document, &mut update, &mut targets)?;
                 }
                 styles.push(update);
@@ -1058,6 +1072,42 @@ impl PageScriptHost {
         } else {
             Ok(ScreenReuse::Paint)
         }
+    }
+
+    fn skip_hidden_screen_svg(
+        &self,
+        document: DomHandle,
+        root: DomHandle,
+        resolver: &mut dyn moli_layout::LayoutStyleResolver<DomHandle>,
+    ) -> anyhow::Result<bool> {
+        {
+            let layout = self.document_layout_state.borrow();
+            let work = layout
+                .latest_layout
+                .work(document)
+                .context("missing_work")?;
+            if work.published_style(root).is_some() {
+                return Ok(false);
+            }
+            ensure!(!work.has_svg_consumers(root), "svg_dependencies");
+        }
+        // Only skip a missing viewport if it is still hidden. A newly
+        // displayed SVG needs a CSS box and a measured viewport.
+        let host = self.dom_host();
+        let mut current = Some(root);
+        while let Some(node) = current
+            && node != document
+        {
+            let styles = resolver
+                .element_styles(node)
+                .context("style_resolution")?
+                .context("missing_style")?;
+            if styles.primary().display() == moli_layout::LayoutDisplay::None {
+                return Ok(true);
+            }
+            current = host.parent_node(node);
+        }
+        bail!("unmapped_svg")
     }
 
     fn extend_sampled_children(

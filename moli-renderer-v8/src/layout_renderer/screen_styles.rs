@@ -13,22 +13,23 @@ use crate::{
 use super::style_resolver::layout_style_read_scope;
 
 /// Settle outstanding selector work while the current screen layout may still
-/// be reused. The caller checks canonical paint damage after settling the paths.
+/// be reused. Return the inline SVG viewports to refresh alongside the
+/// canonical paint damage, even when only their descendants changed.
 pub(crate) fn screen_targets_allow_layout_reuse(
     runtime: &PageScriptHost,
     document: DomHandle,
     targets: Vec<(DomHandle, StyleInvalidationScope)>,
     after: u64,
     supported_damage: ServoRestyleDamage,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<DomHandle>> {
     let host = runtime.dom_host();
-    // SVG and its embedded HTML refresh their own style inputs in the
-    // retained layout pass. Slot inheritance also needs that pass.
+    // Targets inside an SVG (including embedded CSS) and slot inheritance
+    // still require the retained layout pass.
     if targets.iter().any(|&(root, _)| {
         !host.is_connected(root)
             || host.owner_document_handle(root) != Some(document)
             || host.containing_shadow_root(root).is_some()
-            || std::iter::successors(Some(root), |&node| host.parent_node(node))
+            || std::iter::successors(host.parent_node(root), |&node| host.parent_node(node))
                 .any(|node| host.svg_element(node).is_some())
     }) {
         bail!("unsupported_style_tree");
@@ -38,6 +39,7 @@ pub(crate) fn screen_targets_allow_layout_reuse(
     let mut visited = HashMap::new();
     let resolved = observation.with_resolution_pass(document, |pass| {
         let mut remaining = targets;
+        let mut svg_roots = Vec::new();
         while let Some((handle, scope)) = remaining.pop() {
             if visited.get(&handle).is_some_and(|&seen| seen >= scope) {
                 continue;
@@ -45,9 +47,17 @@ pub(crate) fn screen_targets_allow_layout_reuse(
             visited.insert(handle, scope);
             if host.shadow_root_handle(handle).is_some()
                 || host.assigned_slot_for_node(handle).is_some()
-                || host.svg_element(handle).is_some()
             {
                 bail!("unsupported_style_tree");
+            }
+            // Only the viewport owns a CSS box. Validate its sampled style
+            // against that box in the batch and let SVG resolve its contents.
+            if host.svg_element(handle).is_some() {
+                if supported_damage.is_empty() {
+                    bail!("unsupported_style_tree");
+                }
+                svg_roots.push(handle);
+                continue;
             }
             let child_hint =
                 pass.resolve_screen_target_for_reuse(handle, after, supported_damage)?;
@@ -68,7 +78,7 @@ pub(crate) fn screen_targets_allow_layout_reuse(
                 }));
             }
         }
-        Ok(())
+        Ok(svg_roots)
     });
     if moli_trace::cpu_profile_enabled() {
         tracing::info!(

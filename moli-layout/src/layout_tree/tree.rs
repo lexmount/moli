@@ -335,6 +335,45 @@ where
         self.published_svg_layouts.is_some()
     }
 
+    /// Return changed SVGs to the measured, unsolved state. Keep the viewport
+    /// slots so the next paint or geometry query can solve them on demand.
+    /// Return whether the publication held any of the discarded results.
+    pub(crate) fn invalidate_svg_layouts(
+        &mut self,
+        owners: impl Iterator<Item = LayoutOutputBoxId>,
+    ) -> bool {
+        let Some(svg) = &mut self.published_svg_layouts else {
+            return false;
+        };
+        let mut projected = false;
+        let mut solved = false;
+        for owner in owners {
+            let Some(id) = self.boxes[owner.index()].svg_layout else {
+                continue;
+            };
+            let layout = &mut svg.layouts[id.index()];
+            projected |= std::mem::take(&mut layout.viewport.geometry_projected);
+            if let Some(result) = layout.result.take() {
+                solved = true;
+                for element in result.elements.iter().skip(1) {
+                    svg.owners.remove(element);
+                }
+                let metrics = result.retention_metrics();
+                svg.payload.box_count -= metrics.box_count;
+                svg.payload.fragment_count -= metrics.fragment_count;
+                svg.payload.estimated_geometry_bytes -= metrics.estimated_geometry_bytes;
+            }
+        }
+        if projected {
+            self.object_geometry.retain(|object| {
+                self.boxes[object.owner.index()]
+                    .svg_layout
+                    .is_none_or(|id| svg.at(id).viewport.geometry_projected)
+            });
+        }
+        projected || solved
+    }
+
     /// Release embedded paint from the geometry publication after its working
     /// set is retired. A future paint must be projected from fresh inputs.
     pub fn discard_embedded_svg_paint(&mut self) {

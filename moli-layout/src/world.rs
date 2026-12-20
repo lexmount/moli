@@ -822,6 +822,22 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgLayouts<N> {
         self.layouts.contains_key(&id)
     }
 
+    /// Embedded CSS and references from other viewports require the layout
+    /// pass to propagate changes beyond this SVG's own rendering.
+    pub(crate) fn can_refresh(&self, id: LayoutBoxId, root: N) -> bool {
+        self.layouts
+            .get(&id)
+            .and_then(|layout| layout.input.as_ref())
+            .is_none_or(|input| input.embedded.is_empty())
+            && !self.has_consumers(root)
+    }
+
+    pub(crate) fn has_consumers(&self, root: N) -> bool {
+        self.references
+            .as_ref()
+            .is_some_and(|index| index.has_consumers(root))
+    }
+
     pub(crate) fn remove(&mut self, id: LayoutBoxId) {
         if let Some(layout) = self.layouts.remove(&id)
             && let Some(index) = &mut self.references

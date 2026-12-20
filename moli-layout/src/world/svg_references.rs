@@ -73,6 +73,12 @@ impl<N: Copy + Debug + Eq + Hash> SvgReferenceIndex<N> {
         }
     }
 
+    pub(super) fn has_consumers(&self, root: N) -> bool {
+        self.targets.contains_key(&root)
+            || self.former_ancestors.contains_key(&root)
+            || !self.document_changes.is_empty()
+    }
+
     pub(super) fn dirty_consumers(
         &self,
         source: &impl LayoutSource<NodeId = N>,

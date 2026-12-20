@@ -55,6 +55,11 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             .map(AsRef::as_ref)
     }
 
+    /// An SVG without a CSS viewport can still supply paint to other SVGs.
+    pub fn has_svg_consumers(&self, root: N) -> bool {
+        self.world.inline_svg_layouts.borrow().has_consumers(root)
+    }
+
     /// Use the same comparison to find inheriting children now and to
     /// validate the principal box when committing the batch.
     pub fn sample_primary(
@@ -83,6 +88,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         self.update_published_styles(
             primary_styles(styles),
             None,
+            None,
             |_, _| Damage::REPAINT,
             |_, _, _| Ok(()),
         )
@@ -97,6 +103,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         self.update_published_styles(
             primary_styles(styles),
             Some(resolver),
+            None,
             |_, _| Damage::REPAINT,
             |_, _, _| Ok(()),
         )
@@ -129,6 +136,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         self.update_published_styles(
             primary_styles(styles),
             None,
+            None,
             |_, _| Damage::RECALCULATE_OVERFLOW,
             |work, _, _| work.rebuild_projection(old, scroll_offset),
         )
@@ -145,19 +153,34 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         compare: impl Fn(&ComputedValues, &ComputedValues) -> Damage,
         scroll_offset: impl Fn(N) -> LayoutPoint,
     ) -> anyhow::Result<bool> {
-        self.update_published_styles(styles, resolver, compare, |work, owners, same_order| {
-            if owners.is_empty() {
-                return Ok(false);
-            }
-            if !same_order
-                || work
-                    .try_update_placement(tree, owners, &scroll_offset)
-                    .is_none()
-            {
-                *tree = work.rebuild_projection(tree, scroll_offset)?;
-            }
-            Ok(true)
-        })
+        let mut svg = Vec::new();
+        let projected = self.update_published_styles(
+            styles,
+            resolver,
+            Some(&mut svg),
+            compare,
+            |work, owners, same_order| {
+                if owners.is_empty() {
+                    return Ok(false);
+                }
+                if !same_order
+                    || work
+                        .try_update_placement(tree, owners, &scroll_offset)
+                        .is_none()
+                {
+                    *tree = work.rebuild_projection(tree, scroll_offset)?;
+                }
+                Ok(true)
+            },
+        )?;
+        // A successful batch keeps the measured CSS viewports. Paint, DOM
+        // geometry and hit testing must all observe the same new SVG scene.
+        for &id in &svg {
+            self.world.inline_svg_layouts.get_mut().remove(id);
+        }
+        let invalidated =
+            tree.invalidate_svg_layouts(svg.into_iter().map(|id| self.world.output_id(id)));
+        Ok(projected || invalidated)
     }
 
     fn rebuild_projection(
@@ -218,6 +241,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         &mut self,
         styles: impl IntoIterator<Item = ScreenStyleUpdate<N>>,
         mut resolver: Option<&mut dyn LayoutStyleResolver<N>>,
+        mut svg: Option<&mut Vec<LayoutBoxId>>,
         compare: impl Fn(&ComputedValues, &ComputedValues) -> Damage,
         project: impl FnOnce(&mut Self, &[LayoutBoxId], bool) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
@@ -262,7 +286,16 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 .element_semantics
                 .as_ref()
                 .context("missing_semantics")?;
-            if old.source != Some(source) || element.namespace != LayoutNamespace::Html {
+            if old.source != Some(source) {
+                bail!("non_principal_box");
+            }
+            if element.replaced == Some(crate::LayoutReplacedKind::Svg) {
+                ensure!(
+                    world.inline_svg_layouts.borrow().can_refresh(id, source),
+                    "svg_dependencies"
+                );
+                svg.as_mut().context("missing_svg_publication")?.push(id);
+            } else if element.namespace != LayoutNamespace::Html {
                 bail!("non_principal_box");
             }
             let (mut next, before, after) = update.styles.into_parts();
