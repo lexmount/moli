@@ -517,3 +517,51 @@ fn button_menu_commands_preserve_command_events_and_control_the_menulist() {
         "toggle-menu,toggle-menu,toggle-menu,show-menu,show-menu,hide-menu"
     );
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn label_activation_delegates_focus_but_clicks_the_form_associated_host() {
+    let mut vm = new_rendered_test_vm(
+        "https://label-delegates-focus.test/",
+        r#"<!doctype html><body style="margin:0">
+<label for="control"><span style="display:block;width:100px;height:40px">Name</span></label>
+<name-field id="control"></name-field>"#,
+    );
+    vm.eval(
+        r#"
+customElements.define('name-field', class extends HTMLElement {
+  static formAssociated = true;
+  constructor() {
+    super();
+    this.attachShadow({mode:'open', delegatesFocus:true}).append(document.createElement('input'));
+  }
+});
+const label = document.querySelector('label');
+const host = label.control;
+const input = host.shadowRoot.firstChild;
+const events = [];
+input.onfocus = () => events.push('focus');
+input.onclick = () => events.push('inner click');
+host.onclick = () => events.push(
+  document.activeElement === host && host.shadowRoot.activeElement === input
+    ? 'host click' : 'missing focus'
+);
+"#,
+    )
+    .unwrap();
+    for event in ["mousedown", "mouseup"] {
+        vm.dispatch_mouse_event_at_point(25.0, 20.0, event, 0, None, 0.0, 0.0)
+            .unwrap();
+    }
+    assert_eq!(vm.eval("events.join(',')").unwrap(), "focus,host click");
+    assert_eq!(
+        vm.eval("input.blur(); host.tabIndex = 0; label.focus(); host.shadowRoot.activeElement === input")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        vm.eval("input.blur(); input.disabled = true; label.focus(); document.activeElement === document.body")
+            .unwrap(),
+        "true"
+    );
+}

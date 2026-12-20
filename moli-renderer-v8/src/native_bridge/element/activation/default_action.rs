@@ -607,12 +607,12 @@ fn click_handle_internal(
     let focus_handle = if focus_behavior == ClickFocusBehavior::Apply
         && (user_initiated || synthetic_click_focuses_element(runtime, handle))
     {
-        if is_focusable(runtime, handle) {
-            Some(handle)
-        } else {
+        // Label activation forwards the click to the control itself, but
+        // a shadow host can delegate the preceding focus step.
+        super::super::focus::element_focus_target(runtime, handle).or_else(|| {
             contenteditable_editing_host(runtime, handle)
                 .filter(|host| is_focusable(runtime, *host))
-        }
+        })
     } else {
         None
     };

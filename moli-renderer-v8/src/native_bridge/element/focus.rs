@@ -1522,6 +1522,19 @@ pub(crate) fn perform_mouse_focus_default_action(
     update_focus(scope, runtime_ptr, None);
 }
 
+pub(super) fn element_focus_target(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<DomHandle> {
+    if let Some(shadow_root) = runtime.dom_host().shadow_root_handle(handle)
+        && runtime.dom_host().shadow_root_delegates_focus(shadow_root) == Some(true)
+    {
+        delegated_focus_target(runtime, handle)
+    } else {
+        is_focusable(runtime, handle).then_some(handle)
+    }
+}
+
 fn focus_element_with_options(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -1532,13 +1545,11 @@ fn focus_element_with_options(
     let target = if runtime.dom_host().is_html_element_named(handle, "label")
         && !label_receives_programmatic_focus(runtime, handle)
     {
-        label_control_handle(runtime, handle).filter(|control| is_focusable(runtime, *control))
-    } else if let Some(shadow_root) = runtime.dom_host().shadow_root_handle(handle)
-        && runtime.dom_host().shadow_root_delegates_focus(shadow_root) == Some(true)
-    {
-        delegated_focus_target(runtime, handle)
+        label_control_handle(runtime, handle)
+            .filter(|control| !is_disabled_form_control(runtime, *control))
+            .and_then(|control| element_focus_target(runtime, control))
     } else {
-        is_focusable(runtime, handle).then_some(handle)
+        element_focus_target(runtime, handle)
     };
     if let Some(target) = target
         && update_focus(scope, runtime_ptr, Some(target))
