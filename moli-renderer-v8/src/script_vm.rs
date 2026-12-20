@@ -2203,6 +2203,11 @@ impl ScriptVmPageRealmBootstrap {
             web_storage,
             storage_bucket_store,
         )));
+        // Realm bootstrap installs the touch handler properties once. The
+        // document-start settings pass runs too late for an eager main world.
+        context_host
+            .borrow_mut()
+            .set_navigator_overrides(&document_settings.navigator_overrides);
         if let Some(domain) = inherited_document_domain {
             context_host
                 .borrow_mut()

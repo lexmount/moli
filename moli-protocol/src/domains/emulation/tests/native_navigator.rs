@@ -154,6 +154,10 @@ async fn native_geolocation_watch_updates_and_clear_cancels_delivery() {
 #[tokio::test(flavor = "multi_thread")]
 async fn native_navigator_overrides_are_installed_before_author_script() {
     let mut ctx = setup().await;
+    assert_eq!(
+        evaluate(&mut ctx, "'ontouchstart' in document").await,
+        json!(false)
+    );
     set_position(&mut ctx, 1.0).await;
     expect_session_command_result(
         &mut ctx,
@@ -163,10 +167,18 @@ async fn native_navigator_overrides_are_installed_before_author_script() {
         json!({"enabled": true}),
     )
     .await;
+    // The existing realm keeps its original interface surface.
+    assert_eq!(
+        evaluate(&mut ctx, "'ontouchstart' in document").await,
+        json!(false)
+    );
     ctx.install_buffered_navigation_fixture_for_session_owner(
         url::Url::parse("https://geolocation.example/next").unwrap(),
         r#"<!doctype html><script>
             globalThis.initialTouch = navigator.maxTouchPoints;
+            globalThis.initialTouchHandlers = ['ontouchstart', 'ontouchmove', 'ontouchend', 'ontouchcancel']
+                .every(name => [window, HTMLElement.prototype, SVGElement.prototype, Document.prototype]
+                    .every(owner => Object.hasOwn(owner, name)));
             globalThis.initialPosition = new Promise((resolve, reject) =>
                 navigator.geolocation.getCurrentPosition(p => resolve(p.coords.latitude), reject));
         </script>"#
@@ -175,6 +187,10 @@ async fn native_navigator_overrides_are_installed_before_author_script() {
     )
     .await;
     assert_eq!(evaluate(&mut ctx, "initialTouch").await, json!(1));
+    assert_eq!(
+        evaluate(&mut ctx, "initialTouchHandlers").await,
+        json!(true)
+    );
     assert_eq!(evaluate(&mut ctx, "initialPosition").await, json!(1));
 }
 
