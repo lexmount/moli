@@ -998,3 +998,15 @@ fn xml_serializer_ordinary_xmlns_preserves_native_attribute_namespace_identity()
     );
     assert_eq!(vm.eval("__ordinaryXmlnsChecks.length").unwrap(), "324");
 }
+
+#[test]
+fn document_type_preserves_utf16_across_clone_and_import() {
+    let mut vm = new_storage_html_test_vm("https://doctype-copy.test/");
+    vm.eval(include_str!("document_type_utf16_complete.js"))
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(__documentTypeCopyChecks.filter(row => !row.passed))")
+            .unwrap(),
+        "[]"
+    );
+}
