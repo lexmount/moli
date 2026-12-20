@@ -484,59 +484,14 @@ impl<'a> QueryElement<'a> {
         match self.element().local_name() {
             "option" => self.element().selected(),
             "input" if self.input_type().is_checkable() => self.element().has_attribute("checked"),
-            "input" if self.input_type().is_submit_button() => {
-                self.is_first_default_submit_button()
-            }
-            "button" => {
-                let ty = self
-                    .element()
-                    .attribute("type")
-                    .unwrap_or("submit")
-                    .trim()
-                    .to_ascii_lowercase();
-                !matches!(ty.as_str(), "button" | "reset") && self.is_first_default_submit_button()
+            "input" | "button" if self.host.is_submit_button(self.handle) => {
+                self.host
+                    .form_control_owner(self.handle)
+                    .and_then(|form| self.host.form_submit_buttons(form).next())
+                    == Some(self.handle)
             }
             _ => false,
         }
-    }
-
-    pub(super) fn is_first_default_submit_button(self) -> bool {
-        let Some(form) = self.nearest_ancestor_form() else {
-            return false;
-        };
-        self.first_default_submit_button_in_subtree(form) == Some(self.handle)
-    }
-
-    pub(super) fn nearest_ancestor_form(self) -> Option<NodeId> {
-        let mut current = self.node().parent_node();
-        while let Some(parent) = current {
-            if self
-                .host
-                .node(parent)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element.local_name() == "form")
-            {
-                return Some(parent);
-            }
-            current = self.host.node(parent).and_then(Node::parent_node);
-        }
-        None
-    }
-
-    pub(super) fn first_default_submit_button_in_subtree(self, root: NodeId) -> Option<NodeId> {
-        let mut stack = self.host.child_handles_reversed(root).collect::<Vec<_>>();
-        while let Some(child) = stack.pop() {
-            if self
-                .host
-                .node(child)
-                .and_then(Node::as_element)
-                .is_some_and(default_submit_button_element)
-            {
-                return Some(child);
-            }
-            stack.extend(self.host.child_handles_reversed(child));
-        }
-        None
     }
 }
 
@@ -668,19 +623,4 @@ fn input_auto_direction(element: &Element) -> Option<CssDirection> {
         .uses_value_for_auto_direction()
         .then(|| first_strong_text_direction(&element.input_value()))
         .flatten()
-}
-
-fn default_submit_button_element(element: &Element) -> bool {
-    match element.local_name() {
-        "button" => {
-            let ty = element
-                .attribute("type")
-                .unwrap_or("submit")
-                .trim()
-                .to_ascii_lowercase();
-            !matches!(ty.as_str(), "button" | "reset")
-        }
-        "input" => element.input_type().is_submit_button(),
-        _ => false,
-    }
 }
