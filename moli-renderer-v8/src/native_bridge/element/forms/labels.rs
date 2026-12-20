@@ -21,21 +21,6 @@ fn is_labelable_handle(runtime: &PageScriptHost, handle: DomHandle, element: &El
     is_labelable_element(element)
 }
 
-fn is_label_interactive_content(element: &Element) -> bool {
-    if element.namespace() != "http://www.w3.org/1999/xhtml" {
-        return false;
-    }
-    match element.local_name() {
-        "button" | "details" | "embed" | "iframe" | "select" | "textarea" => true,
-        "a" | "area" => element.has_attribute("href"),
-        "audio" | "video" => element.has_attribute("controls"),
-        "img" => element.has_attribute("usemap"),
-        "input" => element.input_type() != InputType::Hidden,
-        "label" => true,
-        _ => false,
-    }
-}
-
 fn label_tree_scope_root(runtime: &PageScriptHost, label_handle: DomHandle) -> DomHandle {
     runtime
         .dom_host()
@@ -311,7 +296,7 @@ pub(in crate::native_bridge) fn label_activation_label_handle(
         if element.is_some_and(Element::is_html_label) {
             return (!blocked_by_interactive_content).then_some(handle);
         }
-        if element.is_some_and(is_label_interactive_content) {
+        if element.is_some_and(is_interactive_content) {
             blocked_by_interactive_content = true;
         }
         current = runtime.dom_host().parent_node(handle);
