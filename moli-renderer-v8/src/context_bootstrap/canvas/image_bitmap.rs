@@ -3,6 +3,8 @@ use crate::{
     context_bootstrap::new_dom_exception_value, native_bridge::CanvasImageSize,
     util::throw_type_error, web_api_interfaces, webidl,
 };
+mod crop;
+
 pub(super) use moli_webapi::image_bitmap::{
     build_image_bitmap_object, install_image_bitmap_template_bindings,
 };
@@ -37,6 +39,25 @@ pub(crate) fn window_create_image_bitmap_callback<'s>(
             resolver,
             "Failed to execute 'createImageBitmap' on 'Window': 1 argument required, but only 0 present.",
         );
+        return;
+    }
+    if args.length() > 2 {
+        let result = {
+            v8::tc_scope!(let tc, scope);
+            crop::create_cropped_bitmap(tc, &args).ok_or_else(|| {
+                tc.exception().unwrap_or_else(|| {
+                    new_dom_exception_value(
+                        tc,
+                        "The image source has no usable pixels.",
+                        "InvalidStateError",
+                    )
+                })
+            })
+        };
+        match result {
+            Ok(bitmap) => resolver.resolve(scope, bitmap.into()),
+            Err(error) => resolver.reject(scope, error),
+        };
         return;
     }
     let Ok(source) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
