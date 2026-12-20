@@ -104,6 +104,45 @@ fn set_popover_open_state(
     source: Option<DomHandle>,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
+    if !open
+        && popover_is_open(runtime, handle)
+        && effective_popover_state(runtime, handle) == Some("auto")
+        && let Some(document) = runtime.dom_host().owner_document_handle(handle)
+    {
+        // Source-linked popovers may be siblings in the DOM. Stack order
+        // determines which auto popovers must close before this endpoint.
+        let stack = runtime.open_popovers_topmost_first(document);
+        if let Some(end) = stack.iter().position(|&entry| entry == handle) {
+            for &entry in &stack[..end] {
+                let runtime = unsafe { &*runtime_ptr };
+                if !popover_is_open(runtime, handle)
+                    || runtime.dom_host().owner_document_handle(handle) != Some(document)
+                {
+                    return false;
+                }
+                if runtime.dom_host().owner_document_handle(entry) == Some(document)
+                    && effective_popover_state(runtime, entry) == Some("auto")
+                {
+                    transition_single_popover(scope, runtime_ptr, entry, false, None);
+                }
+            }
+        }
+        let runtime = unsafe { &*runtime_ptr };
+        if runtime.dom_host().owner_document_handle(handle) != Some(document) {
+            return false;
+        }
+    }
+    transition_single_popover(scope, runtime_ptr, handle, open, source)
+}
+
+fn transition_single_popover(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    open: bool,
+    source: Option<DomHandle>,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
     let was_open = popover_is_open(runtime, handle);
     if was_open == open {
         return open;
