@@ -59,14 +59,29 @@ fn selection_modify_target_in_editing_host<'s>(
     let target = {
         let runtime = unsafe { &*host_ptr };
         let editing_host = contenteditable_editing_host(runtime, node_handle)?;
-        native_selection_modify_target_in_editing_host(
-            runtime,
-            editing_host,
-            node_handle,
-            offset,
-            direction,
-            granularity,
-        )
+        if granularity.eq_ignore_ascii_case("lineboundary")
+            && runtime
+                .dom_host()
+                .node(node_handle)
+                .is_some_and(|node| node.node_type() == NodeType::Text)
+        {
+            editable_line_edge(
+                runtime,
+                editing_host,
+                node_handle,
+                offset,
+                direction == "forward",
+            )
+        } else {
+            native_selection_modify_target_in_editing_host(
+                runtime,
+                editing_host,
+                node_handle,
+                offset,
+                direction,
+                granularity,
+            )
+        }
     };
     Some(target.and_then(|(handle, offset)| {
         node_wrapper_from_handle(scope, handle).map(|wrapper| (wrapper, offset))
@@ -435,4 +450,90 @@ fn previous_text_node_before<'s>(
         }
         current = object_property_as_object(scope, current, "parentNode")?;
     }
+}
+
+/// Walk only the requested side of this line. Stay inside the editing host
+/// even if an adjacent block has a text descendant.
+fn editable_line_edge(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    start: DomHandle,
+    offset: u32,
+    forward: bool,
+) -> Option<(DomHandle, u32)> {
+    use crate::native_bridge::element::ComputedStyleRead;
+    use crate::style_engine::{
+        ComputedDisplayKind as Display, ComputedWhiteSpaceCollapseKind as WhiteSpace,
+    };
+
+    let dom = runtime.dom_host();
+    let facts = |node| ComputedStyleRead::new(runtime, node).rendered_style_facts();
+    let inline = |display| matches!(display, Display::Inline | Display::Contents);
+    let mut edge = (start, offset);
+    let mut current = start;
+    loop {
+        let node = dom.node(current)?;
+        if node.node_type() == NodeType::Text {
+            let text = dom.text_content(current).unwrap_or_default();
+            if !text.is_empty() {
+                let mut end = 0;
+                let mut begin = 0;
+                if facts(dom.parent_node(current)?)?.white_space_collapse == WhiteSpace::Collapse {
+                    end = text.encode_utf16().count() as u32;
+                } else {
+                    for unit in text.encode_utf16() {
+                        if unit == u16::from(b'\n') {
+                            let ahead = current != start || end >= offset;
+                            if forward && ahead {
+                                return Some((current, end));
+                            }
+                            if !forward && (current != start || end < offset) {
+                                begin = end + 1;
+                            }
+                        }
+                        end += 1;
+                    }
+                    if !forward && begin > 0 {
+                        return Some((current, begin));
+                    }
+                }
+                edge = (current, if forward { end } else { begin });
+            }
+        } else if let Some(element) = node.as_element() {
+            let style = facts(current)?;
+            if style.display != Display::None && !style.hides_contents {
+                if element.is_html_element("br")
+                    || !inline(style.display)
+                    || !node_belongs_to_editing_host(runtime, host, current)
+                {
+                    break;
+                }
+                let child = if forward {
+                    dom.first_child(current)
+                } else {
+                    dom.child_handles_reversed(current).next()
+                };
+                if let Some(child) = child {
+                    current = child;
+                    continue;
+                }
+            }
+        }
+        loop {
+            let sibling = if forward {
+                dom.next_sibling(current)
+            } else {
+                dom.node(current)?.prev_sibling()
+            };
+            if let Some(sibling) = sibling {
+                current = sibling;
+                break;
+            }
+            current = dom.parent_node(current)?;
+            if current == host || !inline(facts(current)?.display) {
+                return Some(edge);
+            }
+        }
+    }
+    Some(edge)
 }
