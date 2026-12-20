@@ -187,6 +187,48 @@ async fn inline_svg_text_spans_share_paint_and_range_geometry() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_transform_sample_preserves_clip_and_filter_rules() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/animated-svg")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_layout_policy(LayoutPolicy::Realtime);
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `
+              <style>
+                @keyframes slide { from { transform: translateX(0) } to { transform: translateX(20px) } }
+                rect { animation: slide 2s linear -1s paused }
+                #override { filter: none }
+              </style>
+              <svg width="40" height="20">
+                <filter id="offset" filterUnits="userSpaceOnUse" x="0" y="0" width="40" height="20">
+                  <feOffset dx="16"/>
+                </filter>
+                <rect width="8" height="8" fill="blue" clip-path="url(#missing)"/>
+                <rect id="override" y="10" width="8" height="8" fill="lime" filter="url(#offset)"/>
+                <rect y="10" width="8" height="8" fill="red" filter="url(#offset)"/>
+              </svg>`;
+        "##)?;
+        let snapshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(40, 20, 1.0))?
+            .expect("animated SVG should paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize, y: usize| {
+            let at = (y * raster.width as usize + x) * 4;
+            &raster.rgba[at..at + 4]
+        };
+        // A missing clip leaves the transformed shape visible. Only the
+        // rectangle without the CSS override should get the extra offset.
+        assert_eq!(pixel(14, 4), [0, 0, 255, 255]);
+        assert_eq!(pixel(14, 14), [0, 255, 0, 255]);
+        assert_eq!(pixel(30, 14), [255, 0, 0, 255]);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("transform sampling should preserve SVG presentation rules");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_gaussian_blur_uses_the_native_filter_region() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
