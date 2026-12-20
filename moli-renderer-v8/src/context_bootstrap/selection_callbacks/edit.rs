@@ -79,6 +79,22 @@ pub(crate) fn delete_editing_host_selection<'s>(
     delete_selection_range(scope, selection, deletion)
 }
 
+pub(crate) fn fully_selected_block_host<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    selection: v8::Local<'s, v8::Object>,
+) -> Option<DomHandle> {
+    let range = selection_range(scope, selection)?;
+    let bounds = native_range_boundary_handles(scope, range)?;
+    let host = bounds.start.container;
+    if bounds.start.offset != 0 || bounds.end.container != host || bounds.end.offset == 0 {
+        return None;
+    }
+    let runtime = unsafe { &*context_host_ptr_from_global_bridge(scope)? };
+    (crate::native_bridge::element::is_block_editing_host(runtime, host)
+        && runtime.dom_host().child_handles(host).count() == bounds.end.offset as usize)
+        .then_some(host)
+}
+
 fn delete_selection_range<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     selection: v8::Local<'s, v8::Object>,
