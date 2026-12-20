@@ -889,6 +889,50 @@ fn eval_external_svg_fixture(url: &str, expression: &str) -> Result<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_external_svg_use_switches_between_document_and_fragment() -> Result<()> {
+    const ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="10">
+        <rect width="18" height="10"/>
+        <rect id="part" width="7" height="10"/>
+    </svg>"#;
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><svg width="30" height="20">
+                    <use id="icon" href="/icon.svg"/>
+                    <use href="/icon.svg#part"/>
+                    </svg>"#,
+                )
+            }),
+        )
+        .route(
+            "/icon.svg",
+            get(|| async { ([("content-type", "image/svg+xml")], ICON) }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let outcome = eval_external_svg_fixture(
+        &url,
+        r#"(() => {
+            const icon = document.getElementById('icon');
+            const width = () => icon.getBoundingClientRect().width;
+            const whole = width();
+            icon.setAttribute('href', '/icon.svg#p%61rt');
+            const part = width();
+            icon.setAttribute('href', '/icon.svg');
+            const root = width();
+            icon.setAttribute('href', '/icon.svg#');
+            return [whole, part, root, width()];
+        })()"#,
+    )?;
+    server.abort();
+    assert_eq!(outcome, serde_json::json!([18, 7, 18, 18]));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_external_svg_use_keeps_its_resolved_reference_across_history_updates() -> Result<()> {
     use std::sync::Arc;
     use tokio::sync::Notify;
