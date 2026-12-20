@@ -12,12 +12,16 @@ use moli_v8_util::NativeRegExp;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use v8::{self, RegExpCreationFlags};
 
+mod component;
+mod generate;
 mod input;
 mod parser;
 use input::{ConstructorArgs, Input, MatchArgs};
 
 const COMPONENTS: &str = "__moliURLPatternComponents";
 const HAS_GROUPS: &str = "__moliURLPatternHasGroups";
+const HIERARCHICAL_PATH: &str = "__moliURLPatternHierarchicalPath";
+const SPECIAL_SCHEME: &str = "__moliURLPatternSpecialScheme";
 const PATTERN: &str = "__moliURLPatternString";
 const REGEXP: &str = "__moliURLPatternRegExp";
 const NAMES: &str = "__moliURLPatternGroupNames";
@@ -32,6 +36,10 @@ struct PatternState<'s> {
     components: v8::Local<'s, v8::Array>,
     #[webapi(slot = HAS_GROUPS)]
     has_groups: bool,
+    #[webapi(slot = HIERARCHICAL_PATH)]
+    hierarchical_path: bool,
+    #[webapi(slot = SPECIAL_SCHEME)]
+    special_scheme: bool,
 }
 
 #[derive(WebApiObject)]
@@ -73,6 +81,8 @@ struct PatternTemplate {
     test: (),
     #[webapi(method, callback = exec, length = 0)]
     exec: (),
+    #[webapi(method, callback = generate::generate, length = 2)]
+    generate: (),
     #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 0))]
     protocol: (),
     #[webapi(accessor_property, getter = component_getter, data = v8::Integer::new(scope, 1))]
@@ -112,14 +122,20 @@ fn constructor<'s>(
         return;
     };
     let (base, options) = parsed.options;
-    let pattern = match parser::parse(scope, parsed.input, base.as_deref(), options.ignore_case) {
-        Ok(pattern) => pattern,
-        Err(error) => {
-            webidl::throw_type_error(scope, &format!("Invalid URLPattern: {error}"));
-            return;
-        }
-    };
+    let (pattern, special_scheme) =
+        match parser::parse(scope, parsed.input, base.as_deref(), options.ignore_case) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                webidl::throw_type_error(scope, &format!("Invalid URLPattern: {error}"));
+                return;
+            }
+        };
     let has_groups = pattern.has_regexp_groups;
+    // An absolute path uses the hierarchical pattern grammar even when
+    // generation encodes its substitutions as non-special URL data.
+    let hierarchical_path = special_scheme
+        || pattern.protocol.pattern_string.is_empty()
+        || pattern.pathname.pattern_string.starts_with('/');
     let parts = [
         pattern.protocol,
         pattern.username,
@@ -155,7 +171,7 @@ fn constructor<'s>(
         components.push(component.into());
     }
     let components = v8::Array::new_with_elements(scope, &components);
-    if PatternState::new(components, has_groups)
+    if PatternState::new(components, has_groups, hierarchical_path, special_scheme)
         .initialize(scope, args.this())
         .is_ok()
     {
