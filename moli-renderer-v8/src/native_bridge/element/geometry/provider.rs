@@ -7,11 +7,13 @@ use moli_layout::{
     LayoutScrollIntoViewGeometry,
 };
 
+use super::super::styles::StyleObservation;
 use super::client_rect::{ClientRect, union_client_rect, zero_client_rect};
 use super::mock::{answer_queries as answer_mock_queries, answer_query as answer_mock_query};
 use crate::{
     document_runtime::DomHandle,
     native_bridge::{LayoutQueryMode, PageScriptHost},
+    style_engine::AncestorQueries,
 };
 
 fn query_source(
@@ -112,12 +114,23 @@ pub(crate) fn read_client_rects(
 }
 
 pub(crate) fn observable_sources_with_fragments(
-    runtime: &PageScriptHost,
+    styles: &mut StyleObservation<'_>,
     document: DomHandle,
     sources: &[DomHandle],
 ) -> Result<HashSet<DomHandle>, LayoutError> {
     if sources.is_empty() {
         return Ok(HashSet::new());
+    }
+    let runtime = styles.runtime();
+    if !runtime.layout_policy().uses_real_layout() {
+        let mut ancestors = (sources.len() > 1).then(AncestorQueries::default);
+        return Ok(sources
+            .iter()
+            .copied()
+            .filter(|&source| {
+                super::mock::mock_text_has_fragment(styles, ancestors.as_mut(), source)
+            })
+            .collect());
     }
     let queries = sources
         .iter()

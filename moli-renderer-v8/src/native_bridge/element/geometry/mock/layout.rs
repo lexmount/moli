@@ -1,13 +1,17 @@
 use crate::document_runtime::DomHandle;
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 use moli_layout::{FramePlacement, LayoutPoint, LayoutTransform2D};
-use std::time::Instant;
+use std::{ops::ControlFlow, time::Instant};
 
 use super::super::super::super::PageScriptHost;
-use super::super::super::styles::{ComputedStyleRead, iframe_handle_viewport};
+use super::super::super::{
+    rendered_state::ElementRenderedStyle,
+    styles::{ComputedStyleRead, StyleObservation, iframe_handle_viewport},
+};
 use super::super::client_rect::{ClientRect, zero_client_rect};
 use super::super::provider::is_live_hit_source;
 use crate::native_bridge::element::raw_inline_style_property_value;
+use crate::style_engine::{AncestorQueries, ComputedDisplayKind};
 
 const MOCK_FLOW_STEP_PX: f64 = 24.0;
 const CHILD_DOCUMENT_VISIBLE_FLOW_ORIGIN_PX: f64 = 1.0;
@@ -173,10 +177,6 @@ fn element_is_hidden_input(runtime: &PageScriptHost, handle: DomHandle) -> bool 
                     .attribute("type")
                     .is_some_and(|input_type| input_type.eq_ignore_ascii_case("hidden"))
         })
-}
-
-fn element_suppresses_mock_layout_subtree(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    element_is_hidden_input(runtime, handle) || scroll_layout_display(runtime, handle) == "none"
 }
 
 fn scroll_layout_display(runtime: &PageScriptHost, handle: DomHandle) -> String {
@@ -454,29 +454,51 @@ pub(crate) fn compute_mock_client_rect(runtime: &PageScriptHost, handle: DomHand
     rect
 }
 
-fn mock_text_layout_client_rect(runtime: &PageScriptHost, handle: DomHandle) -> Option<ClientRect> {
-    let node = runtime.dom_host().node(handle)?;
+/// Text extraction only needs fragment membership. Share the ancestor
+/// decisions across the batch without building rectangles or computing flow offsets.
+pub(in crate::native_bridge::element::geometry) fn mock_text_has_fragment(
+    styles: &mut StyleObservation<'_>,
+    ancestors: Option<&mut AncestorQueries<bool>>,
+    handle: DomHandle,
+) -> bool {
+    let runtime = styles.runtime();
+    let dom = runtime.dom_host();
+    let Some(node) = dom.node(handle) else {
+        return false;
+    };
     if !node.is_text()
         || node.data_value().is_none_or(str::is_empty)
-        || !runtime.dom_host().is_connected(handle)
+        || !dom.is_connected(handle)
         || !is_geometry_target_in_flat_tree(runtime, handle)
     {
-        return None;
+        return false;
     }
-
-    let mut ancestor = runtime.dom_host().parent_node(handle);
-    while let Some(handle) = ancestor {
-        let node = runtime.dom_host().node(handle)?;
+    let Some(parent) = dom.parent_node(handle) else {
+        return false;
+    };
+    AncestorQueries::resolve_or_walk(ancestors, parent, |handle| {
+        let Some(node) = dom.node(handle) else {
+            return ControlFlow::Break(false);
+        };
         if node.is_element()
-            && (element_suppresses_mock_layout_subtree(runtime, handle)
+            && (element_is_hidden_input(runtime, handle)
                 || matches!(
                     node.local_name(),
                     Some("head" | "title" | "meta" | "link" | "style" | "script" | "template")
-                ))
+                )
+                || ElementRenderedStyle::read_in_scope(styles, handle).display
+                    == ComputedDisplayKind::None)
         {
-            return None;
+            return ControlFlow::Break(false);
         }
-        ancestor = runtime.dom_host().parent_node(handle);
+        dom.parent_node(handle)
+            .map_or(ControlFlow::Break(true), ControlFlow::Continue)
+    })
+}
+
+fn mock_text_layout_client_rect(runtime: &PageScriptHost, handle: DomHandle) -> Option<ClientRect> {
+    if !mock_text_has_fragment(&mut StyleObservation::new(runtime), None, handle) {
+        return None;
     }
 
     let mut rect = default_element_client_rect();

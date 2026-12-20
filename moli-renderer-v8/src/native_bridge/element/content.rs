@@ -757,8 +757,9 @@ fn node_inner_text(
         return Ok(node.text_content(runtime.dom_host().dom()));
     }
     let sources = inner_text_source_handles(runtime, handle);
+    let mut style_scope = StyleObservation::new(runtime);
     let rendered_text_sources = if let Some(document) = runtime.layout_document_for_source(handle) {
-        match observable_sources_with_fragments(runtime, document, &sources) {
+        match observable_sources_with_fragments(&mut style_scope, document, &sources) {
             Ok(sources) => sources,
             Err(moli_layout::LayoutError::NoLayoutSnapshot) => {
                 return Ok(node.text_content(runtime.dom_host().dom()));
@@ -768,7 +769,6 @@ fn node_inner_text(
     } else {
         HashSet::new()
     };
-    let mut style_scope = StyleObservation::new(runtime);
     let rendered_state = ElementRenderedState::read_in_scope(&mut style_scope, handle);
     if rendered_state.has_content_visibility_lock() {
         return Ok(String::new());
