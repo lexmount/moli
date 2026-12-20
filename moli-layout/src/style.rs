@@ -1614,6 +1614,10 @@ impl ResolvedLayoutStyle {
         self.vertical_align
     }
 
+    pub(crate) fn retain_table_geometry(&mut self, previous: &Self) {
+        self.numeric.retain_table_geometry(&previous.numeric);
+    }
+
     /// Some paint damage can still change data baked into our published
     /// geometry or resource references. Preserve those projection inputs.
     pub(crate) fn can_repaint_with(&self, next: &Self) -> bool {
@@ -1631,7 +1635,12 @@ impl ResolvedLayoutStyle {
             && self.scrollbar_colors == next.scrollbar_colors
             && self.scroll_chaining_axes() == next.scroll_chaining_axes()
             && self.generated_content == next.generated_content
-            && old.background_image_equals(new)
+            // Gradients are projected directly from style. Rebuild only
+            // when the set of references collected by the builder can change.
+            && (old.background_image_equals(new)
+                || old.get_background().background_image.0.iter()
+                    .chain(new.get_background().background_image.0.iter())
+                    .all(|image| matches!(image, GenericImage::None | GenericImage::Gradient(_))))
             && old.get_border().border_image_source == new.get_border().border_image_source
     }
 

@@ -4,17 +4,10 @@ use std::sync::Arc as StdArc;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use crate::{document_runtime::DomHandle, dom::native::DomHost};
+use anyhow::{Context as _, ensure};
 use dom::ElementState as StyloElementState;
 use moli_selector::{QueryContainerSizes, StyloDomStyleAdapter};
 use style::servo::restyle_damage::ServoRestyleDamage;
-
-pub(crate) struct ScreenProjectionStyleUpdates {
-    pub(crate) damage: ServoRestyleDamage,
-    pub(crate) styles: Vec<(
-        DomHandle,
-        style::servo_arc::Arc<style::properties::ComputedValues>,
-    )>,
-}
 
 mod active_stylesheets;
 mod animation;
@@ -90,7 +83,7 @@ pub(crate) use computed::{
     ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind, ElementComputedValues,
     MarkerStyleDecision, StyleObservationSnapshot, StyleResolutionPass, StyloAnonymousBoxKind,
     StyloComputedStyleSnapshot, animation_pseudo_element, hides_contents, marker_style_decision,
-    sampled_repaint,
+    published_style_damage,
 };
 use document_world::{DocumentStyleWorld, DocumentStyleWorlds};
 pub(in crate::style_engine) use drain::StyleInvalidationDrainBoundary;
@@ -274,43 +267,34 @@ impl MoliStyleEngine {
         state.screen_restyle_targets(host, document)
     }
 
-    /// Read canonical damage only after settling each affected path.
-    pub(crate) fn screen_projection_style_updates(
+    pub(crate) fn screen_uses_lazy_pseudo(&self, document: DomHandle, handle: DomHandle) -> bool {
+        self.document_worlds
+            .active_world(document)
+            .is_some_and(|world| world.document_state.screen_uses_lazy_pseudo(handle))
+    }
+
+    /// Collect every damaged source once. The normal layout style resolver
+    /// provides primary and eager pseudo styles in one sampled observation.
+    pub(crate) fn screen_projection_targets(
         &self,
         document: DomHandle,
         supported_damage: ServoRestyleDamage,
-    ) -> Option<ScreenProjectionStyleUpdates> {
-        let mut updates = ScreenProjectionStyleUpdates {
-            damage: ServoRestyleDamage::empty(),
-            styles: Vec::new(),
-        };
+    ) -> anyhow::Result<Vec<DomHandle>> {
         let Some(world) = self.document_worlds.active_world(document) else {
-            return Some(updates);
+            return Ok(Vec::new());
         };
         let state = &world.document_state;
         state.finish_screen_style_invalidation();
-        if state.screen_restyle_is_full() {
-            return None;
+        ensure!(!state.screen_restyle_is_full(), "full_restyle");
+        let targets = state.screen_damage_nodes.borrow();
+        for &handle in targets.iter() {
+            let damage = self
+                .dom_adapter
+                .element_restyle_damage(document, handle)
+                .context("missing_damage")?;
+            ensure!(supported_damage.contains(damage), "layout_damage");
         }
-        for &handle in &*state.screen_damage_nodes.borrow() {
-            let damage = self.dom_adapter.element_restyle_damage(document, handle)?;
-            if !supported_damage.contains(damage) {
-                return None;
-            }
-            let styles = self.dom_adapter.clone_clean_element_styles(
-                document,
-                handle,
-                state.style_paths.generation(),
-            )?;
-            let (primary, before, after) = StyloComputedStyleSnapshot::from_element_styles(&styles)
-                .into_element_computed_values();
-            if before.is_some() || after.is_some() {
-                return None;
-            }
-            updates.damage |= damage;
-            updates.styles.push((handle, primary));
-        }
-        Some(updates)
+        Ok(targets.iter().copied().collect())
     }
 
     #[cfg(test)]

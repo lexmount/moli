@@ -100,6 +100,246 @@ async fn realtime_hover_controls_repaint_anonymous_text_and_keep_transition_timi
         .await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_reuses_geometry_across_text_controls_and_generated_boxes() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+            body {margin:0; font:16px/24px monospace}
+            #decor:hover {text-decoration:underline double red 4px; text-underline-offset:50px}
+            #ink:hover {text-shadow:3px 30px 4px orange; -webkit-text-stroke:1px blue}
+            #label::before {content:'Before '}
+            #label::after {content:' After'}
+            #label:hover {color:blue}
+            #label:hover::before {color:red; box-shadow:1px 3px 2px orange}
+            #label:hover::after {background:lime}
+            #move {transform:translateX(1px)}
+            #move::before {content:'item '}
+            #move:hover {transform:translateX(10px)}
+            #move:hover::before {text-shadow:3px 4px 1px red}
+            td:hover, button:hover, input:hover {background-color:lime; color:red}
+            #round:hover {border-radius:8px; box-shadow:1px 3px 2px orange; background:linear-gradient(red,blue)}
+            #round {background:black; height:40px}
+            #geometry:hover {font-size:30px; text-decoration:underline}
+            #generated:hover::before {content:'changed'}
+            #sized::before {content:'size'}
+            #sized:hover {text-decoration:underline}
+            #sized:hover::before {font-size:30px}
+        </style>
+        <div id=decor>outer <span>inner</span></div><div id=ink>ink</div>
+        <div id=label>label</div><div id=move>move</div>
+        <button id=action>Button</button><input id=field value=Text>
+        <table><tr><td id=cell>table</td></tr></table><div id=round></div>
+        <div id=geometry>geometry</div><div id=generated>generated</div><div id=sized>size</div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            let initial = paint(&mut vm, &session);
+            for (id, needs_layout) in [
+                ("decor", false),
+                ("ink", false),
+                ("label", false),
+                ("move", false),
+                ("action", false),
+                ("field", false),
+                ("cell", false),
+                ("round", false),
+                ("geometry", true),
+                ("generated", true),
+                ("sized", true),
+            ] {
+                let node = host.borrow().dom_host().element_handle_by_id(id).unwrap();
+                for target in [Some(node), None] {
+                    let builds = vm.layout_pass_observability_for_test().1;
+                    assert!(host.borrow_mut().set_hovered_element_for_input(target));
+                    let snapshot = paint(&mut vm, &session);
+                    assert_eq!(
+                        vm.layout_pass_observability_for_test().1,
+                        builds + u64::from(needs_layout),
+                        "{id} {target:?}"
+                    );
+                    assert_eq!(snapshot != initial, target.is_some(), "{id} {target:?}");
+                    check_fresh_paint(&vm, &snapshot, id);
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_samples_inherited_transition_and_keyframes_without_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+            #link {color:black;transition:color 100ms linear}
+            #link:hover {color:red}
+            @keyframes paint {from {background-color:blue} to {background-color:lime}}
+            #badge {animation: paint 100ms linear}
+            #badge::before {content:'icon';animation:paint 100ms linear reverse}
+        </style><div id=link><span id=child>Label</span></div><div id=badge>Badge</div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            let start = std::time::Instant::now();
+            let sample = |ms| {
+                host.borrow()
+                    .common
+                    .animation_clock
+                    .enter_script_time(start + std::time::Duration::from_millis(ms))
+            };
+            let initial = sample(0);
+            paint(&mut vm, &session);
+            let node = host
+                .borrow()
+                .dom_host()
+                .element_handle_by_id("link")
+                .unwrap();
+            assert!(host.borrow_mut().set_hovered_element_for_input(Some(node)));
+            drop(initial);
+            for ms in [0, 50, 120, 150, 200, 270] {
+                let _sample = sample(ms);
+                let builds = vm.layout_pass_observability_for_test().1;
+                if ms == 150 {
+                    assert!(host.borrow_mut().set_hovered_element_for_input(None));
+                }
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(vm.layout_pass_observability_for_test().1, builds, "{ms}ms");
+                check_fresh_paint(&vm, &snapshot, &format!("{ms}ms"));
+                let color = vm.eval("getComputedStyle(child).color").unwrap();
+                match ms {
+                    0 | 270 => assert_eq!(color, "rgb(0, 0, 0)", "{ms}ms"),
+                    120 | 150 => assert_eq!(color, "rgb(255, 0, 0)", "{ms}ms"),
+                    _ => assert!(
+                        color != "rgb(0, 0, 0)" && color != "rgb(255, 0, 0)",
+                        "{ms}ms {color}"
+                    ),
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_rechecks_actual_geometry_for_animated_sizes() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+            #box {width:100px;height:20px;transition:width 100ms linear}
+            #box:hover {width:200px}
+        </style><div id=box>Size</div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            let start = std::time::Instant::now();
+            let initial = host
+                .borrow()
+                .common
+                .animation_clock
+                .enter_script_time(start);
+            paint(&mut vm, &session);
+            let node = host
+                .borrow()
+                .dom_host()
+                .element_handle_by_id("box")
+                .unwrap();
+            assert!(host.borrow_mut().set_hovered_element_for_input(Some(node)));
+            paint(&mut vm, &session);
+            drop(initial);
+            for (ms, width) in [(50, 150), (120, 200)] {
+                let _sample = host
+                    .borrow()
+                    .common
+                    .animation_clock
+                    .enter_script_time(start + std::time::Duration::from_millis(ms));
+                let builds = vm.layout_pass_observability_for_test().1;
+                let snapshot = paint(&mut vm, &session);
+                assert!(vm.layout_pass_observability_for_test().1 > builds, "{ms}ms");
+                assert_eq!(vm.eval("box.offsetWidth").unwrap(), width.to_string());
+                check_fresh_paint(&vm, &snapshot, &format!("{ms}ms"));
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_starts_and_removes_effects_on_the_same_visible_boxes() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+            @keyframes paint {from {color:red} to {color:blue}}
+            a {display:flex; background:white}
+            a:hover {transition:background-color 100ms ease-out; background-color:black}
+            span:hover {animation: paint 100ms linear}
+            .hidden {display:none}
+            a:hover .hidden {color:red}
+        </style><a><span id=label>Label</span><span class=hidden>Hidden</span></a>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            let start = std::time::Instant::now();
+            let node = host
+                .borrow()
+                .dom_host()
+                .element_handle_by_id("label")
+                .unwrap();
+            for ms in [0, 10, 60, 70] {
+                let _sample = host
+                    .borrow()
+                    .common
+                    .animation_clock
+                    .enter_script_time(start + std::time::Duration::from_millis(ms));
+                let builds = vm.layout_pass_observability_for_test().1;
+                if ms == 10 || ms == 70 {
+                    assert!(
+                        host.borrow_mut()
+                            .set_hovered_element_for_input((ms == 10).then_some(node))
+                    );
+                }
+                let snapshot = paint(&mut vm, &session);
+                if ms != 0 {
+                    assert_eq!(vm.layout_pass_observability_for_test().1, builds, "{ms}ms");
+                    check_fresh_paint(&vm, &snapshot, &format!("new effect {ms}ms"));
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_refreshes_ink_reaching_into_the_viewport() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+            body {margin:0}
+            div {position:absolute;top:-150px;left:0;font:16px/20px monospace}
+            div:hover {text-decoration:underline solid red 3px;text-underline-offset:160px}
+        </style><div id=offscreen>Text</div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            let initial = paint(&mut vm, &session);
+            let node = host
+                .borrow()
+                .dom_host()
+                .element_handle_by_id("offscreen")
+                .unwrap();
+            for target in [Some(node), None] {
+                let builds = vm.layout_pass_observability_for_test().1;
+                assert!(host.borrow_mut().set_hovered_element_for_input(target));
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(vm.layout_pass_observability_for_test().1, builds);
+                assert_eq!(snapshot != initial, target.is_some());
+                check_fresh_paint(&vm, &snapshot, "offscreen underline");
+            }
+        })
+        .await;
+}
+
 #[test]
 fn realtime_hover_controls_popover_keeps_local_damage_and_refreshes_dependent_siblings() {
     let mut vm = realtime_vm(

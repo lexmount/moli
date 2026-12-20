@@ -16,6 +16,7 @@ use std::{
     ops::Range,
 };
 
+use anyhow::{bail, ensure};
 use parley::{
     BreakReason, InlineBox, InlineBoxBidi, InlineBoxKind, Layout, PositionedLayoutItem, TextStyle,
 };
@@ -523,6 +524,11 @@ struct InlineBoxBlockPlacement {
     height: f32,
 }
 
+pub(crate) struct InlineRepaint {
+    brushes: Option<Box<[(usize, TextBrush)]>>,
+    bounds_changed: bool,
+}
+
 impl InlineFormattingContext {
     pub(crate) fn visible_lines(&self, total: usize) -> usize {
         self.line_clamp
@@ -617,37 +623,158 @@ impl InlineFormattingContext {
             .unwrap_or(original)
     }
 
-    /// Check all changed underlines in one pass. A single style can use
-    /// multiple fallback fonts, each with its own underline thickness.
-    pub(crate) fn offset_underlines_fit(&self, brushes: &[(usize, TextBrush)]) -> bool {
-        // A clamp marker paints from a separate layout with its own metrics.
-        let (Some(layout), None) = (&self.laid_out, &self.line_clamp) else {
-            return false;
+    /// Prepare without modifying any part of the accepted layout. An update
+    /// elsewhere in the document may still require a new layout pass.
+    pub(crate) fn prepare_repaint(
+        &self,
+        replacements: &HashMap<LayoutBoxId, ResolvedLayoutStyle>,
+        root: &ResolvedLayoutStyle,
+    ) -> anyhow::Result<Option<InlineRepaint>> {
+        let Some(shaped) = self.laid_out.as_ref().or(self.measurement_layout.as_ref()) else {
+            return Ok(None);
         };
-        for item in layout.lines().flat_map(|line| line.items()) {
-            let PositionedLayoutItem::GlyphRun(glyphs) = item else {
+        let mut brushes = None;
+        let mut bounds_changed = false;
+        for (slot, (shaped, parent)) in shaped.styles().iter().zip(&self.style_parents).enumerate()
+        {
+            let Some(style) = replacements.get(parent) else {
                 continue;
             };
-            let slot = glyphs.style_index() as usize;
-            let Some(next) = Self::repaint_brush(brushes, slot) else {
-                continue;
-            };
-            let Some(offset) = next.decoration.underline_offset else {
-                continue;
-            };
-            let previous = self.paint_brush(slot, &glyphs.style().brush);
-            if previous.decoration.underline == next.decoration.underline {
+            let original = self.paint_brush(slot, &shaped.brush);
+            let mut current = style.parley_text_style().brush;
+            current.paint = original.paint;
+            if &current == original {
                 continue;
             }
-            let run = glyphs.run();
-            let thickness = run.font_metrics().underline_size.max(1.0);
-            if !offset.is_finite()
-                || decoration_outset(offset, thickness) > glyph_paint_guard(run.font_size())
+            ensure!(self.selection.is_none(), "selection");
+            // The run's shaping and resource bindings must stay valid.
+            if (current.synthetic_bold, current.svg_brushes)
+                != (original.synthetic_bold, original.svg_brushes)
             {
-                return false;
+                bail!("glyph_inputs");
+            }
+            bounds_changed |= TextInk::from_brush(original) != TextInk::from_brush(&current);
+            let updates = brushes.get_or_insert_with(|| {
+                self.repaint_brushes.as_deref().unwrap_or_default().to_vec()
+            });
+            match updates.binary_search_by_key(&slot, |(index, _)| *index) {
+                Ok(index) => updates[index].1 = current,
+                Err(index) => updates.insert(index, (slot, current)),
             }
         }
-        true
+        // A clamped line's marker paints with the root style, even when
+        // all the visible glyph runs belong to descendants.
+        if self.line_clamp.is_some()
+            && let Some(next) = replacements.get(&self.root_style)
+        {
+            bounds_changed |= TextInk::from_brush(&root.parley_text_style().brush)
+                != TextInk::from_brush(&next.parley_text_style().brush);
+        }
+        if bounds_changed
+            && self
+                .laid_out
+                .as_ref()
+                .is_some_and(|layout| layout.len() != self.fragments.lines.len())
+        {
+            bail!("missing_lines");
+        }
+        Ok(
+            (brushes.is_some() || bounds_changed).then(|| InlineRepaint {
+                brushes: brushes.map(Vec::into_boxed_slice),
+                bounds_changed,
+            }),
+        )
+    }
+
+    pub(crate) fn apply_repaint(&mut self, update: InlineRepaint, root: &ResolvedLayoutStyle) {
+        if let Some(brushes) = update.brushes {
+            self.repaint_brushes = Some(brushes);
+        }
+        if update.bounds_changed {
+            let marker = self
+                .line_clamp
+                .is_some()
+                .then(|| root.parley_text_style().brush);
+            self.refresh_paint_bounds(marker.as_ref());
+        }
+    }
+
+    /// Recompute culling bounds from the accepted line breaks and placements.
+    /// No shaping, CSSOM fragments or numeric layout are involved.
+    fn refresh_paint_bounds(&mut self, root_brush: Option<&TextBrush>) {
+        let Some(layout) = &self.laid_out else {
+            return;
+        };
+        let visible = self.visible_lines(layout.len());
+        let outsets = layout
+            .styles()
+            .iter()
+            .enumerate()
+            .map(|(slot, style)| TextInk::from_brush(self.paint_brush(slot, &style.brush)))
+            .collect::<Vec<_>>();
+        for (index, line) in layout.lines().take(visible).enumerate() {
+            let mut bounds = InlinePaintBounds::Empty;
+            if self.selection.is_some() {
+                bounds.include(self.fragments.lines[index].rect);
+            }
+            let placement = self
+                .line_placements
+                .get(index)
+                .filter(|p| p.line_index == index);
+            self.visit_line_clusters(&line, placement, &outsets, &mut bounds, |_, _| {});
+            self.fragments.lines[index].paint_bounds = bounds;
+        }
+        finish_line_paint_bounds(
+            &mut self.fragments.lines,
+            visible,
+            self.line_clamp.as_deref(),
+            layout,
+            &self.line_placements,
+            root_brush,
+        );
+    }
+
+    fn visit_line_clusters(
+        &self,
+        line: &parley::Line<'_, TextBrush>,
+        placement: Option<&InlineLinePlacement>,
+        style_paint_outsets: &[TextInk],
+        bounds: &mut InlinePaintBounds,
+        mut visit: impl FnMut(parley::Cluster<'_, TextBrush>, PaintRect),
+    ) {
+        let metrics = line.metrics();
+        for (cluster, cluster_offset) in line.positioned_visual_clusters() {
+            let run = cluster.run();
+            let run_metrics = run.font_metrics();
+            let style_index = cluster.style_index() as usize;
+            let vertical_offset = placement.map_or(0.0, |placement| {
+                placement.glyph_offset(run.index(), style_index)
+            });
+            // CSSOM text quads use the typographic font box. CSS
+            // `line-height` and its leading enlarge the containing line
+            // box, but not LayoutText/Range geometry. This matches
+            // Blink's InlineBoxState::text_top/text_height contract.
+            let font_metrics = self
+                .font_metrics
+                .get(style_index)
+                .copied()
+                .flatten()
+                .map(|metrics| inline_strut_metrics(metrics, true));
+            let ascent = font_metrics.map_or(run_metrics.ascent, |metrics| metrics.text_ascent);
+            let descent = font_metrics.map_or(run_metrics.descent, |metrics| metrics.text_descent);
+            let rect = PaintRect::new(
+                metrics.inline_min_coord + cluster_offset,
+                metrics.baseline - ascent + vertical_offset,
+                cluster.advance().max(0.0),
+                (ascent + descent).max(0.0),
+            );
+            if let Some(outsets) = style_paint_outsets.get(style_index) {
+                // Typographic boxes need a guard for italic and color glyph overhang.
+                let glyph_guard = glyph_paint_guard(run.font_size());
+                outsets.include(bounds, rect, glyph_guard);
+            }
+            visit(cluster, rect);
+        }
     }
 
     fn style_parent(&self, index: usize) -> LayoutBoxId {
@@ -939,7 +1066,7 @@ pub(crate) fn build_inline_fragments(
     let style_paint_outsets = layout
         .styles()
         .iter()
-        .map(text_style_paint_outsets)
+        .map(|style| TextInk::from_brush(&style.brush))
         .collect::<Vec<_>>();
 
     for (line_index, line) in layout.lines().enumerate() {
@@ -979,83 +1106,49 @@ pub(crate) fn build_inline_fragments(
             }
         }
 
-        for (cluster, cluster_offset) in line.positioned_visual_clusters() {
-            let run = cluster.run();
-            let run_metrics = run.font_metrics();
-            let range = cluster.text_range();
-            let style_index = cluster.style_index() as usize;
-            let vertical_offset = placement.map_or(0.0, |placement| {
-                placement.glyph_offset(run.index(), style_index)
-            });
-            // CSSOM text quads use the typographic font box. CSS
-            // `line-height` and its leading enlarge the containing line
-            // box, but not LayoutText/Range geometry. This matches
-            // Blink's InlineBoxState::text_top/text_height contract.
-            let font_metrics = context
-                .font_metrics
-                .get(style_index)
-                .copied()
-                .flatten()
-                .map(|metrics| inline_strut_metrics(metrics, true));
-            let ascent = font_metrics.map_or(run_metrics.ascent, |metrics| metrics.text_ascent);
-            let descent = font_metrics.map_or(run_metrics.descent, |metrics| metrics.text_descent);
-            let rect = PaintRect::new(
-                metrics.inline_min_coord + cluster_offset,
-                metrics.baseline - ascent + vertical_offset,
-                cluster.advance().max(0.0),
-                (ascent + descent).max(0.0),
-            );
-            if let Some(style) = layout.styles().get(style_index)
-                && style.brush.paint
-            {
-                // Parley exposes typographic cluster boxes rather than
-                // exact outline bounds. A two-em guard is deliberately
-                // conservative for italic/color-glyph overhang, while the
-                // style sidecar adds CSS stroke, shadow, and decoration
-                // ink. This work happens once, alongside final
-                // fragment materialization, not during every paint.
-                let glyph_guard = glyph_paint_guard(run.font_size());
-                let line = &mut fragments.lines[line_index];
-                match style_paint_outsets.get(style_index).copied().flatten() {
-                    Some(outsets) => line.paint_bounds.include(outsets.outset(rect, glyph_guard)),
-                    None => line.paint_bounds = InlinePaintBounds::Unbounded,
+        context.visit_line_clusters(
+            &line,
+            placement,
+            &style_paint_outsets,
+            &mut fragments.lines[line_index].paint_bounds,
+            |cluster, rect| {
+                let range = cluster.text_range();
+                for unit in overlapping_output_ranges(&context.text_spans, &range) {
+                    for ancestor in &unit.ancestors {
+                        box_fragments
+                            .entry((*ancestor, line_index))
+                            .or_default()
+                            .include_inline_axis(rect.x, rect.width);
+                    }
                 }
-            }
-            for unit in overlapping_output_ranges(&context.text_spans, &range) {
-                for ancestor in &unit.ancestors {
-                    box_fragments
-                        .entry((*ancestor, line_index))
-                        .or_default()
-                        .include_inline_axis(rect.x, rect.width);
+                for index in overlapping_output_indices(&context.source_map, &range) {
+                    let source = &context.source_map[index];
+                    let accumulator = source_fragments
+                        .entry(SourceFragmentKey {
+                            box_id: source.box_id,
+                            source_byte_start: source.source_byte_range.start,
+                            source_byte_end: source.source_byte_range.end,
+                            source_utf16_start: source.source_utf16_range.start,
+                            source_utf16_end: source.source_utf16_range.end,
+                            line_index,
+                            rtl: cluster.is_rtl(),
+                        })
+                        .or_insert_with(|| SourceFragmentAccumulator {
+                            bounds: FragmentAccumulator::default(),
+                            output_range: source.output_range.clone(),
+                            first_source_index: index,
+                        });
+                    accumulator.bounds.include(rect);
+                    accumulator.output_range.start = accumulator
+                        .output_range
+                        .start
+                        .min(source.output_range.start);
+                    accumulator.output_range.end =
+                        accumulator.output_range.end.max(source.output_range.end);
+                    accumulator.first_source_index = accumulator.first_source_index.min(index);
                 }
-            }
-            for index in overlapping_output_indices(&context.source_map, &range) {
-                let source = &context.source_map[index];
-                let accumulator = source_fragments
-                    .entry(SourceFragmentKey {
-                        box_id: source.box_id,
-                        source_byte_start: source.source_byte_range.start,
-                        source_byte_end: source.source_byte_range.end,
-                        source_utf16_start: source.source_utf16_range.start,
-                        source_utf16_end: source.source_utf16_range.end,
-                        line_index,
-                        rtl: cluster.is_rtl(),
-                    })
-                    .or_insert_with(|| SourceFragmentAccumulator {
-                        bounds: FragmentAccumulator::default(),
-                        output_range: source.output_range.clone(),
-                        first_source_index: index,
-                    });
-                accumulator.bounds.include(rect);
-                accumulator.output_range.start = accumulator
-                    .output_range
-                    .start
-                    .min(source.output_range.start);
-                accumulator.output_range.end =
-                    accumulator.output_range.end.max(source.output_range.end);
-                accumulator.first_source_index = accumulator.first_source_index.min(index);
-            }
-        }
+            },
+        );
 
         for (item_index, item) in line.items().enumerate() {
             let PositionedLayoutItem::InlineBox(positioned) = item else {
@@ -1100,25 +1193,14 @@ pub(crate) fn build_inline_fragments(
         }
     }
 
-    let visible_lines = context.visible_lines(layout.len());
-    for hidden in &mut fragments.lines[visible_lines..] {
-        hidden.paint_bounds = InlinePaintBounds::Empty;
-    }
-    if let Some((marker, origin)) = context.clamp_marker(layout, line_placements)
-        && let Some(line) = fragments.lines.get_mut(visible_lines.saturating_sub(1))
-        && let Some(style) = marker.styles().first()
-    {
-        let rect = PaintRect::new(origin.x, origin.y, marker.width(), marker.height());
-        if let Some(outsets) = text_style_paint_outsets(style) {
-            let guard = marker
-                .get(0)
-                .and_then(|line| line.runs().next())
-                .map_or(1.0, |run| glyph_paint_guard(run.font_size()));
-            line.paint_bounds.include(outsets.outset(rect, guard));
-        } else {
-            line.paint_bounds = InlinePaintBounds::Unbounded;
-        }
-    }
+    finish_line_paint_bounds(
+        &mut fragments.lines,
+        context.visible_lines(layout.len()),
+        context.line_clamp.as_deref(),
+        layout,
+        line_placements,
+        None,
+    );
 
     let mut box_fragments = box_fragments.into_iter().collect::<Vec<_>>();
     if box_fragments.len() > 1 {
@@ -1180,7 +1262,59 @@ pub(crate) fn build_inline_fragments(
     fragments
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+fn finish_line_paint_bounds(
+    lines: &mut [InlineLineFragment],
+    visible_lines: usize,
+    clamp: Option<&InlineLineClamp>,
+    layout: &Layout<TextBrush>,
+    line_placements: &[InlineLinePlacement],
+    root_brush: Option<&TextBrush>,
+) {
+    for hidden in &mut lines[visible_lines..] {
+        hidden.paint_bounds = InlinePaintBounds::Empty;
+    }
+    if let Some((marker, origin)) = clamp.and_then(|c| c.marker_layout(layout, line_placements))
+        && let Some(line) = lines.get_mut(visible_lines.saturating_sub(1))
+        && let Some(style) = marker.styles().first()
+    {
+        let rect = PaintRect::new(origin.x, origin.y, marker.width(), marker.height());
+        if let Some(outsets) = text_style_paint_outsets(root_brush.unwrap_or(&style.brush)) {
+            let guard = marker
+                .get(0)
+                .and_then(|line| line.runs().next())
+                .map_or(1.0, |run| glyph_paint_guard(run.font_size()));
+            line.paint_bounds.include(outsets.outset(rect, guard));
+        } else {
+            line.paint_bounds = InlinePaintBounds::Unbounded;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TextInk {
+    Hidden,
+    Bounded(TextPaintOutsets),
+    Unbounded,
+}
+
+impl TextInk {
+    fn from_brush(brush: &TextBrush) -> Self {
+        if !brush.paint {
+            return Self::Hidden;
+        }
+        text_style_paint_outsets(brush).map_or(Self::Unbounded, Self::Bounded)
+    }
+
+    fn include(self, bounds: &mut InlinePaintBounds, rect: PaintRect, guard: f32) {
+        match self {
+            Self::Hidden => {}
+            Self::Bounded(outsets) => bounds.include(outsets.outset(rect, guard)),
+            Self::Unbounded => *bounds = InlinePaintBounds::Unbounded,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct TextPaintOutsets {
     top: f32,
     right: f32,
@@ -1211,9 +1345,9 @@ fn decoration_outset(offset: f32, thickness: f32) -> f32 {
     offset.abs() + thickness.max(0.0) * 3.0 + 1.0
 }
 
-fn text_style_paint_outsets(style: &parley::layout::Style<TextBrush>) -> Option<TextPaintOutsets> {
+fn text_style_paint_outsets(brush: &TextBrush) -> Option<TextPaintOutsets> {
     let mut outsets = TextPaintOutsets::default();
-    if let Some(stroke) = &style.brush.stroke {
+    if let Some(stroke) = &brush.stroke {
         if !stroke.width().is_finite() {
             return None;
         }
@@ -1230,8 +1364,7 @@ fn text_style_paint_outsets(style: &parley::layout::Style<TextBrush>) -> Option<
             left: outset,
         };
     }
-    for shadow in style
-        .brush
+    for shadow in brush
         .shadows
         .iter()
         .filter(|shadow| shadow.color.alpha > 0.0)
@@ -1249,7 +1382,7 @@ fn text_style_paint_outsets(style: &parley::layout::Style<TextBrush>) -> Option<
         outsets.bottom = outsets.bottom.max(blur + shadow.offset.y);
     }
 
-    let decoration = style.brush.decoration;
+    let decoration = brush.decoration;
     if decoration.underline || decoration.overline || decoration.line_through {
         // Normal decoration ink remains inside the guarded typographic box.
         // Authored underline offsets can move it arbitrarily far away.

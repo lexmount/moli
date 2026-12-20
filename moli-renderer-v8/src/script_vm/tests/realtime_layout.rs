@@ -2398,8 +2398,8 @@ async fn realtime_table_hover_repaints_rows_and_links_while_scrolling() {
                 (0, 10., "first", false),
                 (0, 270., "first", false),
                 (80, 10., "shift", false),
-                (120, 10., "far", true),
-                (120, 270., "far", true),
+                (120, 10., "far", false),
+                (120, 270., "far", false),
                 (200, 270., "collapsed", true),
                 (160, 270., "resize", true),
             ] {

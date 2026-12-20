@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [dependencies]
+anyhow = "1.0.100"
 brotlic = "0.8.2"
 cssparser = "0.38"
 euclid = "=0.22.14"

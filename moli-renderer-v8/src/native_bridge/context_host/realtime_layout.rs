@@ -749,13 +749,22 @@ impl PageScriptHost {
         // A second layout within one sample only needs the tracked edits.
         // Marking an unchanged animation as a subtree edit can unnecessarily
         // invalidate the formatting context of an unrelated DOM mutation.
-        let resample = self.animation_layout_sample().is_some_and(|time| {
-            self.document_layout_state
-                .borrow()
-                .latest_layout
-                .member(document)
-                .and_then(|member| member.revisions?.animation_sample)
-                != Some(time)
+        let state = self.realtime_layout_state.as_ref()?;
+        // A capture can already own the layout slot. In that case include
+        // all sampled targets while retaining unrelated clean branches.
+        let old = self
+            .document_layout_state
+            .try_borrow()
+            .ok()
+            .and_then(|layout| {
+                layout
+                    .latest_layout
+                    .member(document)
+                    .and_then(|member| member.revisions)
+            });
+        let resample = old.is_none_or(|old| {
+            old.animation_sample != self.animation_layout_sample()
+                || old.animation_revision != state.animation_revision.get()
         });
         host.merge_layout_style_updates(
             document,

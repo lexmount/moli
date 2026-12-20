@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use anyhow::bail;
 use style::{
     invalidation::element::restyle_hints::RestyleHint, servo::restyle_damage::ServoRestyleDamage,
 };
@@ -19,7 +20,7 @@ pub(crate) fn screen_targets_allow_layout_reuse(
     targets: Vec<(DomHandle, StyleInvalidationScope)>,
     after: u64,
     supported_damage: ServoRestyleDamage,
-) -> bool {
+) -> anyhow::Result<()> {
     let host = runtime.dom_host();
     // SVG and its embedded HTML refresh their own style inputs in the
     // retained layout pass. Slot inheritance also needs that pass.
@@ -30,7 +31,7 @@ pub(crate) fn screen_targets_allow_layout_reuse(
             || std::iter::successors(Some(root), |&node| host.parent_node(node))
                 .any(|node| host.svg_element(node).is_some())
     }) {
-        return false;
+        bail!("unsupported_style_tree");
     }
     let viewport = runtime.layout_viewport_for_document(document);
     let mut observation = layout_style_read_scope(runtime, document, viewport, None);
@@ -46,13 +47,10 @@ pub(crate) fn screen_targets_allow_layout_reuse(
                 || host.assigned_slot_for_node(handle).is_some()
                 || host.svg_element(handle).is_some()
             {
-                return false;
+                bail!("unsupported_style_tree");
             }
-            let Some(child_hint) =
-                pass.resolve_screen_target_for_reuse(handle, after, supported_damage)
-            else {
-                return false;
-            };
+            let child_hint =
+                pass.resolve_screen_target_for_reuse(handle, after, supported_damage)?;
             let subtree =
                 scope == StyleInvalidationScope::Subtree || child_hint.will_recascade_subtree();
             if subtree || !child_hint.is_empty() {
@@ -70,7 +68,7 @@ pub(crate) fn screen_targets_allow_layout_reuse(
                 }));
             }
         }
-        true
+        Ok(())
     });
     if moli_trace::cpu_profile_enabled() {
         tracing::info!(
@@ -78,7 +76,7 @@ pub(crate) fn screen_targets_allow_layout_reuse(
             stage = "screen_style_validation",
             document = document.index_u32(),
             visited_nodes = visited.len(),
-            resolved,
+            resolved = resolved.is_ok(),
         );
     }
     resolved

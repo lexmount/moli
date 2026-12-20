@@ -242,6 +242,25 @@ impl std::fmt::Debug for NumericStyle {
 }
 
 impl NumericStyle {
+    /// Rows and cells retain track assignments, alignment and collapsed border
+    /// widths computed by the table algorithm. Only carry them across a change
+    /// to paint with identical authored numeric inputs.
+    pub(super) fn retain_table_geometry(&mut self, previous: &Self) {
+        let Some(old) = previous.computed_values() else {
+            return;
+        };
+        if !self
+            .view()
+            .same_scalar_values(&Self::from_computed(old.clone()).view())
+        {
+            return;
+        }
+        *self.adjustments_mut() = previous.source().box_style().adjustments;
+        if let Some(overrides) = previous.overrides() {
+            *self.overrides_mut() = overrides.clone();
+        }
+    }
+
     pub(super) fn from_computed(computed: ServoArc<ComputedValues>) -> Self {
         let style = BoxStyle::new(BoxAdjustments::computed(&computed));
         Self(StyleStorage::Plain(StyleSource::Computed(computed, style)))

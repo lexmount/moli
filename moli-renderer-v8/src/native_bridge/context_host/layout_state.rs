@@ -1,5 +1,6 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+use anyhow::bail;
 #[cfg(feature = "devtools")]
 use moli_layout::RetainedLayoutWorld;
 use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, LayoutPoint, LayoutViewport};
@@ -291,39 +292,28 @@ impl DocumentLayoutState {
         Some((&member.tree, retained))
     }
 
-    pub(super) fn update_repaint_styles(
+    pub(super) fn refresh_screen_styles(
         &mut self,
-        styles: Vec<(
-            DomHandle,
-            style::servo_arc::Arc<style::properties::ComputedValues>,
-        )>,
+        styles: Vec<(DomHandle, moli_layout::ResolvedLayoutElementStyles)>,
         resolver: &mut dyn moli_layout::LayoutStyleResolver<DomHandle>,
-    ) -> bool {
-        self.latest_layout
-            .main
-            .publication_with_work_mut()
-            .and_then(|(_, work)| work)
-            .is_some_and(|retained| retained.update_repaint_styles_with_resolver(styles, resolver))
-    }
-
-    pub(super) fn update_screen_style_projection(
-        &mut self,
-        styles: Vec<(
-            DomHandle,
-            style::servo_arc::Arc<style::properties::ComputedValues>,
-        )>,
         scroll_offset: impl Fn(DomHandle) -> LayoutPoint,
-    ) -> bool {
+    ) -> anyhow::Result<bool> {
         let slot = &mut self.latest_layout.main;
         let Some((member, Some(work))) = slot.publication_with_work_mut() else {
-            return false;
+            bail!("missing_work");
         };
-        if !work.refresh_screen_styles(&mut member.tree, styles, scroll_offset) {
-            return false;
+        let reprojected = work.refresh_styles(
+            &mut member.tree,
+            styles,
+            Some(resolver),
+            crate::style_engine::published_style_damage,
+            scroll_offset,
+        )?;
+        if reprojected {
+            member.retention = member.tree.retention_metrics();
+            self.mark_visual_state_dirty();
         }
-        member.retention = member.tree.retention_metrics();
-        self.mark_visual_state_dirty();
-        true
+        Ok(reprojected)
     }
 
     pub(super) fn has_reusable_layout(&self) -> bool {

@@ -1,3 +1,4 @@
+use anyhow::{Context as _, bail, ensure};
 use moli_selector::{
     StyloDomHostBinding, StyloElement, StyloLayoutThreadGuard, layout_style_context,
 };
@@ -283,18 +284,20 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         handle: DomHandle,
         after: u64,
         supported_damage: ServoRestyleDamage,
-    ) -> Option<RestyleHint> {
+    ) -> anyhow::Result<RestyleHint> {
         let state = &self.context.world.document_state;
-        if !state.screen_style_dependencies_are_current() || state.screen_uses_lazy_pseudo(handle) {
-            return None;
-        }
-        let element = self.prepare(handle)?;
+        ensure!(
+            state.screen_style_dependencies_are_current(),
+            "style_dependencies"
+        );
+        ensure!(!state.screen_uses_lazy_pseudo(handle), "lazy_pseudo");
+        let element = self.prepare(handle).context("missing_style")?;
         if !supported_damage.is_empty()
             && element
                 .borrow_data()
                 .is_some_and(|data| !supported_damage.contains(data.damage))
         {
-            return None;
+            bail!("layout_damage");
         }
         let invalidation = &state.style_paths;
         // Resolving the target can also restyle ancestors or retire old branch
@@ -303,13 +306,11 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
             || (supported_damage.is_empty() && state.screen_needs_layout())
             || !invalidation.can_compare_after(after)
         {
-            return None;
+            bail!("full_restyle");
         }
-        Some(
-            invalidation
-                .branch_requirements(handle)
-                .child_hint_after(after),
-        )
+        Ok(invalidation
+            .branch_requirements(handle)
+            .child_hint_after(after))
     }
 
     pub(crate) fn may_inherit_reset_style(&self, handle: DomHandle) -> bool {
