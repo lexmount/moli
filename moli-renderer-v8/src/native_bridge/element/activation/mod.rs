@@ -16,7 +16,7 @@ pub(in crate::native_bridge) use click::{
 };
 #[cfg(feature = "ace-protocol")]
 pub(crate) use default_action::activate_handle_via_click_with_detail_and_modifiers;
-pub(crate) use default_action::dispatch_click_event;
+pub(crate) use default_action::activate_handle_via_keyboard;
 pub(in crate::native_bridge) use default_action::navigate_form_target_browsing_context;
 #[cfg(feature = "devtools")]
 pub(crate) use default_action::{
@@ -24,9 +24,7 @@ pub(crate) use default_action::{
     perform_auxiliary_link_default_action, perform_drop_default_action,
 };
 #[cfg(feature = "devtools")]
-pub(crate) use default_action::{
-    activate_handle_after_touch_release, activate_handle_via_keyboard,
-};
+pub(crate) use default_action::{activate_handle_after_touch_release, dispatch_click_event};
 pub(crate) use default_action::{
     activate_handle_via_synthetic_click, dispatched_click_activation_target,
     finish_legacy_activation_for_dispatched_click,
