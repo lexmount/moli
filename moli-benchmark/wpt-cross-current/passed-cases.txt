@@ -8769,6 +8769,7 @@ html/semantics/selectors/pseudo-classes/readwrite-readonly.html
 html/semantics/selectors/pseudo-classes/required-optional-hidden.html
 html/semantics/selectors/pseudo-classes/required-optional.html
 html/semantics/selectors/pseudo-classes/valid-invalid-fieldset-disconnected.html
+html/semantics/selectors/pseudo-classes/valid-invalid.html
 html/semantics/tabular-data/attributes-common-to-td-and-th-elements/cellIndex.html
 html/semantics/tabular-data/historical.html
 html/semantics/tabular-data/processing-model-1/col-span-limits.html
