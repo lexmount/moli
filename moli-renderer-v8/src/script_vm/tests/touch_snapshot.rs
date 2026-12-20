@@ -89,6 +89,36 @@ fn touch_callbacks_reuse_geometry_until_an_explicit_paint() {
 }
 
 #[test]
+fn touch_tap_dismissing_a_modal_does_not_click_the_control_underneath() {
+    let mut vm = new_rendered_test_vm(
+        "https://touch-dialog.test/",
+        r#"<!doctype html>
+<input type="checkbox" style="position:absolute;left:0;top:0;width:100px;height:100px">
+<dialog closedby="any" style="position:absolute;left:150px;top:150px;margin:0">Dialog</dialog>"#,
+    );
+    vm.eval(
+        r#"
+const dialog = document.querySelector('dialog');
+const box = document.querySelector('input');
+const events = [];
+document.addEventListener('click', e => events.push(e.target.localName));
+dialog.addEventListener('cancel', e => e.preventDefault(), {once: true});
+dialog.showModal();
+"#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    let state = "[dialog.open, box.checked, events.join(',')].join('|')";
+    tap(&mut vm, 60.0);
+    assert_eq!(vm.eval(state).unwrap(), "true|false|dialog");
+    tap(&mut vm, 60.0);
+    assert_eq!(vm.eval(state).unwrap(), "false|false|dialog");
+    vm.publish_layout_for_test().unwrap();
+    tap(&mut vm, 60.0);
+    assert_eq!(vm.eval(state).unwrap(), "false|true|dialog,input");
+}
+
+#[test]
 fn touch_frozen_geometry_revalidates_live_activation_targets() {
     for event in ["touchend", "mousemove", "mousedown", "focus", "mouseup"] {
         for mutation in ["remove", "adopt", "disable", "replace-root"] {
