@@ -319,6 +319,10 @@ impl RasterCache {
 
 const TILE_HEIGHT: u32 = 4;
 
+fn half_band(height: u32) -> u32 {
+    (height.div_ceil(TILE_HEIGHT) / 2) * TILE_HEIGHT
+}
+
 // Keep whole tiles together. A long page can drop all brush leases
 // between viewports. Cap the number of planned passes on tiny viewports.
 fn capture_band_height(snapshot: &PaintSnapshot, height: u32) -> u32 {
@@ -343,18 +347,25 @@ fn render_bands(
 ) -> Result<(), PaintError> {
     let mut start = rows.start;
     while start < rows.end {
-        let end = (start + height).min(rows.end);
-        let remaining = resources.remaining_bytes;
-        let result = render_snapshot_band(snapshot, layout, pixels, start..end, resources);
-        resources.remaining_bytes = remaining;
-        match result {
-            Err(PaintError::ImageBudget) if end - start > TILE_HEIGHT => {
-                let smaller = ((end - start).div_ceil(TILE_HEIGHT) / 2) * TILE_HEIGHT;
-                render_bands(snapshot, layout, pixels, start..end, smaller, resources)?;
+        // Reuse a fitting height within this band. Start fresh at the next
+        // viewport so a single dense row cannot slow the rest of the page.
+        let limit = (start + height).min(rows.end);
+        let mut step = height;
+        while start < limit {
+            let end = (start + step).min(limit);
+            let remaining = resources.remaining_bytes;
+            let result = render_snapshot_band(snapshot, layout, pixels, start..end, resources);
+            resources.remaining_bytes = remaining;
+            match result {
+                Err(PaintError::ImageBudget) if end - start > TILE_HEIGHT => {
+                    step = half_band(end - start);
+                }
+                other => {
+                    other?;
+                    start = end;
+                }
             }
-            other => other?,
         }
-        start = end;
     }
     Ok(())
 }
@@ -469,7 +480,7 @@ fn render_snapshot_with_resources(
     {
         drop(renderer);
         resources.remaining_bytes = remaining;
-        let smaller = (dimensions.height.div_ceil(TILE_HEIGHT) / 2) * TILE_HEIGHT;
+        let smaller = half_band(dimensions.height);
         return render_bands(
             snapshot,
             dimensions,

@@ -1,4 +1,4 @@
-//! Power-of-two reductions and original-resolution windows. Source coordinates and intrinsic
+//! Power-of-two reductions and windows on the selected level. Source coordinates and intrinsic
 //! dimensions stay in original pixels throughout layout.
 
 use crate::{
@@ -6,13 +6,33 @@ use crate::{
     decode_raster_image_with_metadata, jpeg,
 };
 
-/// Integer source pixels. The caller includes the sampler's edge footprint.
+/// Integer texels on a power-of-two level, including the sampler's edge
+/// footprint. Each texel covers a square of `divisor` original pixels per side.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct RasterRegion {
+    pub divisor: u32,
     pub x: u32,
     pub y: u32,
     pub width: u32,
     pub height: u32,
+}
+
+impl RasterRegion {
+    /// Only complete, uniform blocks use the scanline path. The limit
+    /// keeps premultiplied channel sums within u32.
+    pub fn level_size((width, height): (u32, u32), divisor: u32) -> Option<(u32, u32)> {
+        (divisor.is_power_of_two()
+            && divisor <= 256
+            && width > 0
+            && height > 0
+            && width.is_multiple_of(divisor)
+            && height.is_multiple_of(divisor))
+        .then(|| (width / divisor, height / divisor))
+    }
+
+    pub fn scale(self) -> f64 {
+        1. / f64::from(self.divisor)
+    }
 }
 
 /// An output size and the largest RGBA allocation needed while producing it.
@@ -54,11 +74,7 @@ impl RasterDecodePlan {
             RasterImageFormat::Jpeg => Method::Jpeg(divisor.min(8)),
             RasterImageFormat::WebP => Method::WebP,
             RasterImageFormat::Png
-                if output.0 > 0
-                    && output.1 > 0
-                    && divisor <= 256
-                    && source.width.is_multiple_of(divisor)
-                    && source.height.is_multiple_of(divisor) =>
+                if RasterRegion::level_size((source.width, source.height), divisor).is_some() =>
             {
                 Method::PngRows
             }
@@ -75,12 +91,13 @@ impl RasterDecodePlan {
     /// Only PNG currently supports a row-streamed subrectangle. Keep other
     /// codecs on the shared whole level until they support equivalent crops.
     pub fn for_region(source: RasterImageMetadata, region: RasterRegion) -> Option<Self> {
+        let level = RasterRegion::level_size((source.width, source.height), region.divisor)?;
         if source.format != RasterImageFormat::Png
             || region.width == 0
             || region.height == 0
-            || region.x.checked_add(region.width)? > source.width
-            || region.y.checked_add(region.height)? > source.height
-            || (region.width, region.height) == (source.width, source.height)
+            || region.x.checked_add(region.width)? > level.0
+            || region.y.checked_add(region.height)? > level.1
+            || (region.width, region.height) == level
         {
             return None;
         }
@@ -99,7 +116,7 @@ impl RasterDecodePlan {
     /// Cached whole pixels are interchangeable with the decoder's input to
     /// area reduction. JPEG IDCT and libwebp have distinct native filters.
     pub fn can_reuse_original(self) -> bool {
-        self.region.is_none()
+        self.region.is_none_or(|r| r.divisor > 1)
             && !matches!(self.method, Method::Jpeg(_) | Method::WebP)
             && self.output != (self.source.width, self.source.height)
     }
@@ -125,7 +142,7 @@ impl RasterDecodePlan {
     /// reservation. PNG also retains four channel sums per output column.
     pub fn peak_rgba_bytes(self) -> usize {
         let bytes = |(w, h)| crate::rgba::checked_rgba_len(w, h).unwrap_or(usize::MAX);
-        if self.region.is_some() {
+        if self.region.is_some_and(|r| r.divisor == 1) {
             // A full retry crops its own buffer in place.
             return bytes(self.intermediate());
         }
@@ -187,6 +204,9 @@ impl RasterDecodePlan {
             return Ok(Some(image));
         }
         if let Some(region) = self.region {
+            if region.divisor > 1 {
+                return Ok(Some(reduce_window(&image, region)?));
+            }
             // Unsupported scanline layouts use the original allocation.
             // Copy forwards: each destination ends before the next source.
             let stride = region.width as usize * 4;
@@ -213,7 +233,10 @@ impl RasterDecodePlan {
             return None;
         }
         image.validate().ok()?;
-        reduce(image, self.output.0, self.output.1).ok()
+        match self.region {
+            Some(region) => reduce_window(image, region).ok(),
+            None => reduce(image, self.output.0, self.output.1).ok(),
+        }
     }
 
     // For complete, uniform blocks, consume each decoded scanline just once.
@@ -221,7 +244,8 @@ impl RasterDecodePlan {
         let (width, height) = self.output;
         let (sw, sh) = (self.source.width, self.source.height);
         // The plan limits each block to 256x256 so the sums fit in u32.
-        let block = sw / width;
+        let block = self.region.map_or_else(|| sw / width, |r| r.divisor);
+        let (x, y) = self.region.map_or((0, 0), |r| (r.x * block, r.y * block));
         crate::raster::check_encoded_budget(bytes)?;
         let mut reader = crate::png::read_png(bytes)?;
         let info = reader.info();
@@ -242,35 +266,33 @@ impl RasterDecodePlan {
             png::ColorType::Rgba => 4,
             _ => return Ok(None),
         };
-        if let Some(region) = self.region {
-            let mut rgba = Vec::with_capacity(self.output_bytes());
-            let start = region.x as usize * stride;
-            let mut y = 0;
-            // Decode through IDAT even after the crop, so a truncated tail
-            // cannot turn into a successful partial image.
-            while let Some(row) = reader.next_row().map_err(crate::PngDecodeError::from)? {
-                if (region.y..region.y + height).contains(&y) {
-                    let bytes = &row.data()[start..start + width as usize * stride];
-                    if stride == 4 {
-                        rgba.extend_from_slice(bytes);
-                    } else {
-                        for &[r, g, b] in bytes.as_chunks::<3>().0 {
-                            rgba.extend_from_slice(&[r, g, b, 255]);
-                        }
+        let mut rgba = Vec::with_capacity(self.output_bytes());
+        let mut sums = vec![[0u32; 4]; if block == 1 { 0 } else { width as usize }];
+        let start = x as usize * stride;
+        let end = start + (width * block) as usize * stride;
+        let rows = y..y + height * block;
+        let mut row_index = 0;
+        // Consume through IDAT, including errors beyond the visible window.
+        while let Some(row) = reader.next_row().map_err(crate::PngDecodeError::from)? {
+            let current = row_index;
+            row_index += 1;
+            if !rows.contains(&current) {
+                continue;
+            }
+            let bytes = &row.data()[start..end];
+            if block == 1 {
+                if stride == 4 {
+                    rgba.extend_from_slice(bytes);
+                } else {
+                    for &[r, g, b] in bytes.as_chunks::<3>().0 {
+                        rgba.extend_from_slice(&[r, g, b, 255]);
                     }
                 }
-                y += 1;
+                continue;
             }
-            return Ok(Some(RgbaImage::try_new(width, height, rgba)?));
-        }
-        let mut sums = vec![[0u32; 4]; width as usize];
-        let mut rgba = Vec::with_capacity(crate::rgba::checked_rgba_len(width, height)?);
-        let mut rows = 0;
-        // Read through the end of IDAT, including errors after the last row.
-        while let Some(row) = reader.next_row().map_err(crate::PngDecodeError::from)? {
             for (sum, chunk) in sums
                 .iter_mut()
-                .zip(row.data().chunks_exact(block as usize * stride))
+                .zip(bytes.chunks_exact(block as usize * stride))
             {
                 let mut local = *sum;
                 if stride == 3 {
@@ -290,8 +312,7 @@ impl RasterDecodePlan {
                 }
                 *sum = local;
             }
-            rows += 1;
-            if rows == block {
+            if row_index.is_multiple_of(block) {
                 let area = block * block;
                 for sum in &mut sums {
                     let [r, g, b, a] = std::mem::take(sum);
@@ -306,7 +327,6 @@ impl RasterDecodePlan {
                         ));
                     }
                 }
-                rows = 0;
             }
         }
         Ok(Some(RgbaImage::try_new(width, height, rgba)?))
@@ -330,9 +350,27 @@ pub(super) fn reduce(
     width: u32,
     height: u32,
 ) -> Result<RgbaImage, crate::RgbaImageError> {
+    reduce_area(image, (width, height), (0, 0), (width, height))
+}
+
+fn reduce_window(image: &RgbaImage, r: RasterRegion) -> Result<RgbaImage, crate::RgbaImageError> {
+    reduce_area(
+        image,
+        (image.width / r.divisor, image.height / r.divisor),
+        (r.x, r.y),
+        (r.width, r.height),
+    )
+}
+
+fn reduce_area(
+    image: &RgbaImage,
+    level: (u32, u32),
+    (x0, y0): (u32, u32),
+    (width, height): (u32, u32),
+) -> Result<RgbaImage, crate::RgbaImageError> {
     let mut rgba = Vec::with_capacity(crate::rgba::checked_rgba_len(width, height)?);
     let (sw, sh) = (u64::from(image.width), u64::from(image.height));
-    let (dw, dh) = (u64::from(width), u64::from(height));
+    let (dw, dh) = (u64::from(level.0), u64::from(level.1));
     let aligned = sw.is_multiple_of(dw) && sh.is_multiple_of(dh);
     let area = if aligned {
         (sw / dw) * (sh / dh)
@@ -340,9 +378,9 @@ pub(super) fn reduce(
         sw * sh
     };
     let pixels = image.rgba.as_chunks::<4>().0;
-    for y in 0..dh {
+    for y in u64::from(y0)..u64::from(y0 + height) {
         let (top, bottom) = (y * sh, (y + 1) * sh);
-        for x in 0..dw {
+        for x in u64::from(x0)..u64::from(x0 + width) {
             let (left, right) = (x * sw, (x + 1) * sw);
             let mut rgb = [0u64; 3];
             let mut alpha = 0u64;
@@ -433,6 +471,7 @@ mod tests {
             let metadata = probe_raster_image(&encoded).unwrap();
             let full = crate::decode_png(&encoded).unwrap();
             let region = RasterRegion {
+                divisor: 1,
                 x: 5,
                 y: 1,
                 width: 7,
@@ -480,10 +519,41 @@ mod tests {
                 assert_eq!(thumbnail, reduce(&full, 32 / level, 16 / level).unwrap());
                 assert_eq!(plan.reduce_original(&full).unwrap(), thumbnail);
             }
+            let reduced_region = RasterRegion {
+                divisor: 2,
+                ..region
+            };
+            let plan = RasterDecodePlan::for_region(metadata, reduced_region).unwrap();
+            let level = reduce(&full, 16, 8).unwrap();
+            let expected = RgbaImage::try_new(
+                7,
+                3,
+                level.rgba.as_chunks::<64>().0[1..4]
+                    .iter()
+                    .flat_map(|row| row[5 * 4..12 * 4].iter().copied())
+                    .collect(),
+            )
+            .unwrap();
+            assert_eq!(plan.peak_rgba_bytes(), 7 * 3 * 4 + 7 * 16);
+            assert_eq!(plan.decode_once(&encoded).unwrap().unwrap(), expected);
+            assert_eq!(plan.reduce_original(&full).unwrap(), expected);
+            let retry = plan.full_decode_fallback().unwrap();
+            assert_eq!(
+                retry.peak_rgba_bytes(),
+                full.rgba.len() + expected.rgba.len()
+            );
+            assert_eq!(retry.decode(&encoded).unwrap(), expected);
+            for divisor in [0, 3, 4, u32::MAX] {
+                assert!(
+                    RasterDecodePlan::for_region(metadata, RasterRegion { divisor, ..region })
+                        .is_none()
+                );
+            }
             let start = encoded.windows(4).position(|w| w == b"IDAT").unwrap();
             let length = u32::from_be_bytes(encoded[start - 4..start].try_into().unwrap()) as usize;
             encoded.truncate(start + 4 + length / 2);
             assert!(crop.decode_once(&encoded).is_err());
+            assert!(plan.decode_once(&encoded).is_err());
             assert!(
                 RasterDecodePlan::new(metadata, 0.25)
                     .decode(&encoded)

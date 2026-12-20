@@ -43,20 +43,28 @@ pub(super) fn raster_scale(
     ((a + d).hypot(b - c) + (a - d).hypot(b + c)) * 0.5
 }
 
-/// A small visible part of an unscaled image can be decoded at native
-/// density. Only integral translations preserve the device pixel grid
-/// exactly. Include a texel on either side for linear sampling.
+/// Restrict windows to levels with exact, integral device placement.
+/// Include a texel on either side for linear sampling.
 fn visible_region(
     to_device: Affine,
     (width, height): (u32, u32),
+    sampling: PaintImageSampling,
     input: peniko::kurbo::Rect,
 ) -> Option<moli_image::RasterRegion> {
-    let [1., 0., 0., 1., x, y] = to_device.as_coeffs() else {
+    let [a, 0., 0., d, x, y] = to_device.as_coeffs() else {
         return None;
     };
-    if x.fract() != 0. || y.fract() != 0. || !input.is_finite() {
+    let divisor = a.recip() as u32;
+    if a != d
+        || a != 1. / f64::from(divisor)
+        || (divisor > 1 && matches!(sampling, PaintImageSampling::Nearest))
+        || x.fract() != 0.
+        || y.fract() != 0.
+        || !input.is_finite()
+    {
         return None;
     }
+    let (width, height) = moli_image::RasterRegion::level_size((width, height), divisor)?;
     let left = ((input.x0 - x).floor() - 1.) as u32;
     let top = ((input.y0 - y).floor() - 1.) as u32;
     let right = (((input.x1 - x).ceil() + 1.) as u32).min(width);
@@ -66,6 +74,7 @@ fn visible_region(
     let area = u64::from(w) * u64::from(h);
     (area > 0 && area <= u64::from(width) * u64::from(height) / 4).then_some(
         moli_image::RasterRegion {
+            divisor,
             x: left,
             y: top,
             width: w,
@@ -107,15 +116,16 @@ pub(super) fn paint_image(
                 ))
     };
     let (pixels, placement) = if let moli_layout::PaintImageResource::Source(source) = resource
-        && let Some(region) = visible_region(place(size), size, input)
+        && let Some(region) = visible_region(place(size), size, image.sampling, input)
     {
         let Some(pixels) = source.pixels_for_region(region)? else {
             return Ok(());
         };
-        let placement = if (pixels.width, pixels.height) == size {
-            place(size)
+        let placement = if (pixels.width, pixels.height) == (region.width, region.height) {
+            let level = (size.0 / region.divisor, size.1 / region.divisor);
+            place(level) * Affine::translate((f64::from(region.x), f64::from(region.y)))
         } else {
-            place(size) * Affine::translate((f64::from(region.x), f64::from(region.y)))
+            place((pixels.width, pixels.height))
         };
         (pixels, placement)
     } else {

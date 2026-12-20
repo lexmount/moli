@@ -620,13 +620,13 @@ pub trait PaintImageSource: std::fmt::Debug + Send + Sync {
     fn pixels(&self) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
         self.pixels_at_scale(1.)
     }
-    /// A source may supply either the exact window at original resolution
-    /// or the existing whole image. Callers must handle both sizes.
+    /// Supply the requested window or the whole level at the same scale.
+    /// The caller handles both without changing intrinsic image geometry.
     fn pixels_for_region(
         &self,
-        _region: moli_image::RasterRegion,
+        region: moli_image::RasterRegion,
     ) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
-        self.pixels()
+        self.pixels_at_scale(region.scale())
     }
 
     /// Border fallback needs a validity decision, not a second surface.
