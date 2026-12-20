@@ -2364,12 +2364,20 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     let font = context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     let baseline = canvas_text_baseline(scope, args.this());
+    let metrics = moli_canvas::measure_text_font_metrics(&font, baseline);
     let (actual_bounding_box_ascent, actual_bounding_box_descent) =
         measure_text_vertical_bounds(&parsed.text, &font, baseline);
     let declaration = CanvasTextMetricsDeclaration {
         width: measure_text_width(&parsed.text, &font),
         actual_bounding_box_ascent,
         actual_bounding_box_descent,
+        font_bounding_box_ascent: metrics.ascent,
+        font_bounding_box_descent: metrics.descent,
+        em_height_ascent: metrics.em_ascent,
+        em_height_descent: metrics.em_descent,
+        hanging_baseline: metrics.hanging,
+        alphabetic_baseline: metrics.alphabetic,
+        ideographic_baseline: metrics.ideographic,
     };
     let relevant_context = canvas_context_relevant_context(scope, args.this())
         .unwrap_or_else(|| scope.get_current_context());

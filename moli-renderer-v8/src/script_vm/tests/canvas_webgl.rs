@@ -30,6 +30,32 @@ async fn run_one_canvas_image_load_event_task(
 }
 
 #[test]
+fn font_metrics_are_independent_of_ink_and_follow_the_current_baseline() {
+    let mut vm = new_storage_html_test_vm("https://canvas-font-baselines.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const ctx=document.createElement('canvas').getContext('2d');
+            ctx.font='24.5px sans-serif';
+            const fractional=ctx.measureText('A');
+            if (fractional.emHeightAscent + fractional.emHeightDescent !== 24.5) return 'em height';
+            ctx.font='16px sans-serif';
+            const empty=ctx.measureText('');
+            const ink=ctx.measureText('g');
+            if (!(empty.fontBoundingBoxAscent>0) || empty.fontBoundingBoxAscent!==ink.fontBoundingBoxAscent ||
+                empty.fontBoundingBoxDescent!==ink.fontBoundingBoxDescent || empty.alphabeticBaseline!==0) return 'bounds';
+            for(const baseline of ['hanging','ideographic','alphabetic']) {
+                ctx.textBaseline=baseline;
+                const m=ctx.measureText('A');
+                if(Math.abs(m[baseline+'Baseline'])>0.001 ||
+                   Math.abs(m.fontBoundingBoxAscent+m.fontBoundingBoxDescent-ink.fontBoundingBoxAscent-ink.fontBoundingBoxDescent)>0.001) return baseline;
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_font_stretch_and_variant_caps_round_trip_with_drawing_state() {
     let mut vm = new_storage_html_test_vm("https://canvas-font-enums.test/");
     let result = vm.eval(r##"
