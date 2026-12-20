@@ -1,6 +1,8 @@
 mod layout;
 mod queries;
 
+pub(super) use layout::mock_text_has_fragment;
+
 #[cfg(any(test, feature = "devtools"))]
 pub(super) use layout::{MockHitTestOptions, mock_hit_test_handle};
 pub(crate) use layout::{

@@ -89,8 +89,9 @@ pub(super) fn range_selection_string_contents_for_boundaries(
     let mut text_sources = Vec::new();
     collect_selection_text_sources(runtime, root, &mut text_sources);
     let document = runtime.layout_document_for_source(start)?;
+    let mut styles = StyleObservation::new(runtime);
     let rendered_text_sources =
-        match observable_sources_with_fragments(runtime, document, &text_sources) {
+        match observable_sources_with_fragments(&mut styles, document, &text_sources) {
             Ok(rendered) => rendered,
             Err(moli_layout::LayoutError::NoLayoutSnapshot) => return Some(String::new()),
             Err(error) => {
@@ -107,7 +108,7 @@ pub(super) fn range_selection_string_contents_for_boundaries(
         ..Default::default()
     };
     let mut out = SelectionText {
-        styles: StyleObservation::new(runtime),
+        styles,
         rendered_text_sources,
         text: String::new(),
         pending_breaks: 0,

@@ -90,6 +90,58 @@ fn dom_parser_inner_text_is_html_only() {
 }
 
 #[test]
+fn mock_inner_text_shares_one_style_observation_across_text_fragments() {
+    let mut vm = new_parsed_test_vm(
+        "https://inner-text.test/ancestors",
+        &format!(
+            "<!doctype html><style>.unused {{ transition: color 1s }}</style>{}<span id=target>{}</span>{}",
+            "<div>".repeat(32),
+            "x<!--split-->".repeat(64),
+            "</div>".repeat(32),
+        ),
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let observations = || {
+        host.borrow()
+            .style_observation_environment_resolutions_for_test()
+    };
+    let before = observations();
+    assert_eq!(
+        vm.eval("document.getElementById('target').innerText")
+            .unwrap(),
+        "x".repeat(64)
+    );
+    assert_eq!(observations() - before, 1);
+}
+
+#[test]
+fn mock_text_fragments_refresh_for_inner_text_and_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://inner-text.test/fragments",
+        r#"<!doctype html><style>.off { display:none }</style><div id=target>a<!--split-->b<span class=off>c</span><span>d</span><script type=text/plain>hidden</script></div>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    let result = vm
+        .eval(
+            r#"
+        const target = document.getElementById('target');
+        const read = () => {
+            const selection = getSelection();
+            selection.selectAllChildren(target);
+            return [target.innerText, selection.toString()].join('/');
+        };
+        const first = read();
+        target.children[0].className = '';
+        target.children[1].className = 'off';
+        [first, read()].join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "abd/abd|abc/abc");
+}
+
+#[test]
 fn live_inner_text_applies_inline_text_transform() {
     let mut vm = new_rendered_test_vm(
         "https://inner-text-transform.test/",
