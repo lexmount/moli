@@ -25,7 +25,8 @@
   <a href="README.de.md">Deutsch</a> |
   <a href="README.fr.md">Français</a> |
   <strong>Español</strong> |
-  <a href="README.ko.md">한국어</a>
+  <a href="README.ko.md">한국어</a> |
+  <a href="README.ar.md">العربية</a>
 </p>
 
 <p align="center">
