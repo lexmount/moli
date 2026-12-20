@@ -43,7 +43,7 @@ use super::{
 pub(in crate::style_engine) struct ResolutionContext<'a, 'dom> {
     world: &'a DocumentStyleWorld,
     adapter: &'dom StyloDomHostBinding<'dom>,
-    shared: &'a SharedStyleContext<'a>,
+    shared: SharedStyleContext<'a>,
     local: Option<ThreadLocalStyleContext<StyloElement<'dom>>>,
     shadow_cascade_installed: bool,
 }
@@ -69,7 +69,7 @@ impl<'dom> ResolutionContext<'_, 'dom> {
             local
         });
         resolve(&mut StyleContext {
-            shared: self.shared,
+            shared: &self.shared,
             thread_local: local,
         })
     }
@@ -128,7 +128,7 @@ pub(in crate::style_engine) fn with_resolution_context_and_snapshots<'dom, R>(
         resolve(ResolutionContext {
             world,
             adapter,
-            shared: &shared,
+            shared,
             local: None,
             shadow_cascade_installed: false,
         })
@@ -145,6 +145,7 @@ pub(crate) struct StyleResolutionPass<'a, 'dom> {
     quirks_mode: QuirksMode,
     context: ResolutionContext<'a, 'dom>,
     pending: Vec<StyloElement<'dom>>,
+    sharing_parent: Option<DomHandle>,
     validations: u64,
     resolutions: u64,
 }
@@ -178,6 +179,7 @@ pub(super) fn with_style_resolution_pass_in_world<R>(
                 quirks_mode,
                 context,
                 pending: Vec::new(),
+                sharing_parent: None,
                 validations: 0,
                 resolutions: 0,
             };
@@ -195,7 +197,7 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         &mut self,
         margins: [f32; 4],
     ) -> Option<ServoArc<ComputedValues>> {
-        let shared = self.context.shared;
+        let shared = &self.context.shared;
         let stylist = shared.stylist;
         let mut rules = Vec::new();
         for (extra, origin) in stylist.iter_extra_data_origins() {
@@ -245,7 +247,7 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
             stylist.device(),
             None,
             &node,
-            &shared.guards,
+            &self.context.shared.guards,
             root.as_deref(),
             root.as_deref(),
             FirstLineReparenting::No,
@@ -265,14 +267,22 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         scope: crate::style_engine::AnimationRestyleScope,
     ) -> Vec<DomHandle> {
         let world = self.context.world;
-        world.document_state.animation_restyles.targets(
+        let targets = world.document_state.animation_restyles.targets(
             self.host,
             world.document,
             scope,
             |handle| {
                 self.prepare(handle);
             },
-        )
+        );
+        // On a tick every target will be read in this style world. Resolve
+        // them in one pass so Stylo can validate and share sibling styles.
+        if matches!(scope, crate::style_engine::AnimationRestyleScope::Tick) {
+            self.context.shared.options.disable_style_sharing_cache = false;
+            self.prepare_targets(&targets);
+            self.context.shared.options.disable_style_sharing_cache = true;
+        }
+        targets
     }
 
     pub(crate) fn screen_style_coverage(&self) -> crate::style_engine::ScreenStyleCoverage {
@@ -559,6 +569,15 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
                 let previous = data.styles.clone();
                 let pending_damage = std::mem::take(&mut data.damage);
                 let child_hint = self.context.with_stylo(|context| {
+                    // A demand-driven walk may skip parents, so it cannot
+                    // vouch for Stylo's cousin-sharing eligibility flags.
+                    if !context.shared.options.disable_style_sharing_cache {
+                        let parent = parent.map(|(handle, _)| handle);
+                        if self.sharing_parent != parent {
+                            context.thread_local.sharing_cache.clear();
+                            self.sharing_parent = parent;
+                        }
+                    }
                     context.thread_local.current_dom_depth = depth;
                     let mut child_hint =
                         data.restyle_kind(context.shared)

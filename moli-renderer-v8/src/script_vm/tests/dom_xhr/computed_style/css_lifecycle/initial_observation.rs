@@ -1,5 +1,44 @@
 use super::*;
 
+#[test]
+fn newly_matching_transition_uses_the_unobserved_siblings_own_baseline() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-lifecycle.test/sibling-transition",
+        r#"<!doctype html><style>
+          i { opacity: 0 }
+          .active { opacity: 1; transition: opacity 60s linear }
+        </style><main><i></i><i></i><i></i></main>"#,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, host| {
+        let runtime = unsafe { &*host };
+        let owner = runtime
+            .current_window_document_task_target(scope)
+            .unwrap()
+            .owner();
+        crate::native_bridge::animation::service::dispatch_animation_update(
+            scope,
+            host,
+            runtime.document_handle(),
+            owner,
+            true,
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+          const siblings = [...document.querySelectorAll('i')];
+          siblings[1].className = 'active';
+          siblings.map(el => el.getAnimations().length).join(',')
+        "#
+        )
+        .unwrap(),
+        "0,1,0"
+    );
+}
+
 #[tokio::test]
 async fn observed_style_seeds_transition_without_listener_or_lifecycle_prescan() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
