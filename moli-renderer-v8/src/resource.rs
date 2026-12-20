@@ -55,16 +55,6 @@ pub(crate) enum ImageDecodeMetadata {
     Svg(moli_image::SvgImageMetadata),
 }
 
-impl ImageDecodeMetadata {
-    pub(crate) fn retained_byte_len(self, encoded_len: usize) -> Option<usize> {
-        match self {
-            Self::Raster(metadata) => Some(metadata.decoded_byte_len()),
-            // Reserve a conservative amount before the decoded tree can be measured.
-            Self::Svg(_) => encoded_len.checked_mul(8),
-        }
-    }
-}
-
 /// One in-flight decode or weak result. The memory cache scopes its slot to
 /// a response version. A coordinator can also key a slot by verified input
 /// after all consumers have passed their own Fetch checks.

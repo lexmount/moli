@@ -23,7 +23,9 @@ use crate::{
             IMAGE_DECODE_SLOTS, ImageDecodedBytesPermit, ImageEncodedBytesPermit,
             ImageResourceBudgetError, SharedImageResourceBudget,
         },
-        raster_cache::{AcquisitionError, IMAGE_DECODE_CONCURRENCY, RasterCache, RasterSource},
+        raster_cache::{
+            AcquisitionError, IMAGE_DECODE_CONCURRENCY, PixelBatch, RasterCache, RasterSource,
+        },
     },
 };
 
@@ -36,14 +38,13 @@ struct ImageDecodeCoordinatorInner {
     cache: Arc<RasterCache>,
     budget: SharedImageResourceBudget,
     concurrency: Arc<tokio::sync::Semaphore>,
-    inputs: Mutex<VecDeque<DecodeInput>>,
+    inputs: Mutex<VecDeque<SvgInput>>,
 }
 
 // Independent responses still go through Fetch and retain independent
 // permissions and density. Only the immutable decode is shared.
-struct DecodeInput {
+struct SvgInput {
     digest: [u8; 32],
-    metadata: ImageDecodeMetadata,
     svg_base_url: Option<Arc<url::Url>>,
     shared: SharedImageDecode,
 }
@@ -54,7 +55,7 @@ struct DecodeInput {
 pub(super) type DecodeInbox = Mutex<Option<DecodeMessage>>;
 
 pub(super) enum DecodeMessage {
-    Reserve(DecodeBudgetRequest),
+    ReserveSvg(SvgDecodeBudgetRequest),
     Complete {
         result: ImageDecodeResult,
         _permit: OwnedSemaphorePermit,
@@ -64,7 +65,7 @@ pub(super) enum DecodeMessage {
 impl DecodeMessage {
     pub(super) fn kind(&self) -> RendererPageImageLoadEventKind {
         match self {
-            Self::Reserve(_) => RendererPageImageLoadEventKind::DecodeBudget,
+            Self::ReserveSvg(_) => RendererPageImageLoadEventKind::SvgDecodeBudget,
             Self::Complete {
                 result: ImageDecodeResult::Ready(_),
                 ..
@@ -77,13 +78,13 @@ impl DecodeMessage {
     }
 }
 
-pub(super) struct DecodeBudgetRequest {
+pub(super) struct SvgDecodeBudgetRequest {
     pub(super) bytes: usize,
     pub(super) reply:
         tokio::sync::oneshot::Sender<Result<ImageDecodedBytesPermit, ImageResourceBudgetError>>,
 }
 
-impl DecodeBudgetRequest {
+impl SvgDecodeBudgetRequest {
     pub(super) fn fulfill(self, budget: &RasterCache, reclaim: impl FnOnce()) {
         if self.reply.is_closed() {
             return;
@@ -123,7 +124,10 @@ impl DecodeRoute {
         bytes: usize,
     ) -> Result<ImageDecodedBytesPermit, ImageResourceBudgetError> {
         let (reply, result) = tokio::sync::oneshot::channel();
-        self.post(DecodeMessage::Reserve(DecodeBudgetRequest { bytes, reply }));
+        self.post(DecodeMessage::ReserveSvg(SvgDecodeBudgetRequest {
+            bytes,
+            reply,
+        }));
         result
             .await
             .unwrap_or(Err(ImageResourceBudgetError::DecodedByteLimit))
@@ -164,17 +168,16 @@ impl ImageDecodeCoordinator {
         &self.inner.cache
     }
 
-    fn shared_input(
+    fn shared_svg(
         &self,
         digest: [u8; 32],
         descriptor: &ImageResponseDescriptor,
     ) -> SharedImageDecode {
         let mut inputs = self.inner.inputs.lock();
-        if let Some(input) = inputs.iter().find(|input| {
-            input.digest == digest
-                && input.metadata == descriptor.decode_metadata
-                && input.svg_base_url == descriptor.svg_base_url
-        }) {
+        if let Some(input) = inputs
+            .iter()
+            .find(|input| input.digest == digest && input.svg_base_url == descriptor.svg_base_url)
+        {
             return input.shared.clone();
         }
         if inputs.len() == IMAGE_DECODE_SLOTS {
@@ -187,9 +190,8 @@ impl ImageDecodeCoordinator {
             }
         }
         let shared = SharedImageDecode::default();
-        inputs.push_back(DecodeInput {
+        inputs.push_back(SvgInput {
             digest,
-            metadata: descriptor.decode_metadata,
             svg_base_url: descriptor.svg_base_url.clone(),
             shared: shared.clone(),
         });
@@ -267,42 +269,62 @@ impl ImageDecodeCoordinator {
         source: Arc<RasterSource>,
         complete: impl FnOnce(bool) + Send + 'static,
     ) -> bool {
-        // A warm hit still goes through the request/realm check on delivery.
+        // A batch owns one admission, regardless of how many callers are
+        // waiting for this source. Each caller still checks its own request
+        // and realm on delivery. Never invoke a completion under the lock.
+        let mut pending = source.pending_decode.lock();
+        if let Some(batch) = pending.upgrade() {
+            batch.lock().push(Box::new(complete));
+            return true;
+        }
         if let Some(ready) = source.cached_result() {
+            drop(pending);
             complete(ready);
             return true;
         }
-        // A waiter owns a bounded job, but no reader lease, RGBA
-        // reservation or blocking thread. Only upgrade once admitted.
         let Ok(job) = self.budget().admit_job(size_of::<Arc<RasterSource>>()) else {
             return false;
         };
+        let batch = Arc::new(PixelBatch::new(vec![Box::new(complete)]));
+        *pending = Arc::downgrade(&batch);
+        drop(pending);
         let coordinator = self.clone();
         let weak = Arc::downgrade(&source);
         runner.spawn(async move {
             let (_slot, reservation) = job.start().await;
             drop(reservation);
-            let Some(source) = weak.upgrade() else {
-                return complete(false);
+            let ready = if let Some(source) = weak.upgrade() {
+                let ready = coordinator.warm_pixels(&source).await;
+                // Close registration before draining. Dropping a cancelled
+                // task also expires the weak registration automatically.
+                *source.pending_decode.lock() = Weak::new();
+                ready
+            } else {
+                false
             };
-            let _warm = source.warming.lock().await;
-            loop {
-                // Register before trying admission so a completion racing with
-                // the worker cannot be lost. Never park a blocking thread.
-                let progress = coordinator.cache().progress();
-                if let Some(ready) = source.cached_result() {
-                    return complete(ready);
-                }
-                let worker = source.clone();
-                let result = coordinator.run_blocking(move || Ok(worker.warm())).await;
-                match result {
-                    Ok(Err(AcquisitionError::Busy)) => progress.await,
-                    Ok(Ok(ready)) => return complete(ready),
-                    _ => return complete(false),
-                }
+            let callbacks = std::mem::take(&mut *batch.lock());
+            for complete in callbacks {
+                complete(ready);
             }
         });
         true
+    }
+
+    async fn warm_pixels(&self, source: &Arc<RasterSource>) -> bool {
+        loop {
+            // Sleep outside the worker pool when a different producer is
+            // using the pixels or their budget. Subscribe before checking.
+            let progress = self.cache().progress();
+            if let Some(ready) = source.cached_result() {
+                return ready;
+            }
+            let worker = source.clone();
+            match self.run_blocking(move || Ok(worker.warm())).await {
+                Ok(Err(AcquisitionError::Busy)) => progress.await,
+                Ok(Ok(ready)) => return ready,
+                _ => return false,
+            }
+        }
     }
 
     pub(super) fn submit_preload(
@@ -383,7 +405,10 @@ impl ImageDecodeCoordinator {
         let cache = self.inner.cache.clone();
         if let ImageDecodeMetadata::Raster(metadata) = descriptor.decode_metadata {
             // The complete response and validated header make this request
-            // available. No snapshot, digest or pixel allocation until use.
+            // available. Only parking under memory pressure needs a worker.
+            if let Some(source) = RasterSource::try_resident(&cache, &encoded, metadata) {
+                return Ok(Arc::new(ImageSource::Raster(source)));
+            }
             return self
                 .run_blocking(move || {
                     let source = RasterSource::new(cache, encoded, metadata)?;
@@ -406,20 +431,20 @@ impl ImageDecodeCoordinator {
             .run_blocking(move || {
                 let snapshot = encoded.snapshot().map_err(|error| error.to_string())?;
                 let digest = moli_crypto::sha256_digest(&snapshot);
-                Ok(DecodeSnapshot {
+                Ok(SvgSnapshot {
                     snapshot,
                     cache,
                     digest,
                 })
             })
             .await?;
-        let shared = self.shared_input(input.digest, descriptor);
+        let shared = self.shared_svg(input.digest, descriptor);
         let result = shared
             .get_or_decode(
                 self.budget(),
                 descriptor.decode_metadata,
                 descriptor.svg_base_url.as_deref(),
-                self.decode_input(descriptor, input, route),
+                self.decode_svg(descriptor, input, route),
             )
             .await;
         drop(encoded_permit);
@@ -445,24 +470,24 @@ impl ImageDecodeCoordinator {
         .map_err(|error| format!("image decode worker failed: {error}"))?
     }
 
-    async fn decode_input(
+    async fn decode_svg(
         &self,
         descriptor: &ImageResponseDescriptor,
-        input: DecodeSnapshot,
+        input: SvgSnapshot,
         route: Option<DecodeRoute>,
     ) -> Result<Arc<ImageSource>, String> {
-        let metadata = descriptor.decode_metadata;
-        let estimate = metadata
-            .retained_byte_len(input.snapshot.len())
+        // Reserve conservatively until the SVG tree can be measured.
+        let estimate = input
+            .snapshot
+            .len()
+            .checked_mul(8)
             .ok_or_else(|| "decoded image byte estimate overflowed".to_owned())?;
         let route = route.as_ref();
         let reserve = |bytes| async move {
-            // The page route evicts idle pixels after checking the request
-            // is still current. CSS and preloads have no page to ask.
+            // HTML replacements must recheck the request on the page
+            // before reclaiming anything. CSS and preloads have no route.
             let result = match (
-                self.cache()
-                    .reserve_for_document(bytes, route.is_none())
-                    .await,
+                self.cache().reserve_for_svg(bytes, route.is_none()).await,
                 route,
             ) {
                 (Err(ImageResourceBudgetError::DecodedByteLimit), Some(route)) => {
@@ -475,44 +500,42 @@ impl ImageDecodeCoordinator {
         let permit = reserve(estimate).await?;
         let base = descriptor.svg_base_url.clone();
         let attempt = self
-            .run_blocking(move || decode_snapshot(input, metadata, base, permit))
+            .run_blocking(move || parse_svg(input, base, permit))
             .await?;
         let (input, bytes) = match attempt {
-            DecodeAttempt::Ready(image) => return Ok(image),
-            DecodeAttempt::NeedBudget(snapshot, bytes) => (snapshot, bytes),
+            SvgAttempt::Ready(image) => return Ok(image),
+            SvgAttempt::NeedBudget(snapshot, bytes) => (snapshot, bytes),
         };
         // SVG retained size is known only after parsing. Release the tree and
         // the estimate before asking the owner. Retry once within the same job.
         let permit = reserve(bytes).await?;
         let base = descriptor.svg_base_url.clone();
         match self
-            .run_blocking(move || decode_snapshot(input, metadata, base, permit))
+            .run_blocking(move || parse_svg(input, base, permit))
             .await?
         {
-            DecodeAttempt::Ready(image) => Ok(image),
-            DecodeAttempt::NeedBudget(..) => Err("SVG decode exceeded its measured budget".into()),
+            SvgAttempt::Ready(image) => Ok(image),
+            SvgAttempt::NeedBudget(..) => Err("SVG decode exceeded its measured budget".into()),
         }
     }
 }
 
-struct DecodeSnapshot {
+struct SvgSnapshot {
     cache: Arc<RasterCache>,
     digest: [u8; 32],
     snapshot: moli_parkable_image::ParkableImageSnapshot,
 }
 
-enum DecodeAttempt {
+enum SvgAttempt {
     Ready(Arc<ImageSource>),
-    NeedBudget(DecodeSnapshot, usize),
+    NeedBudget(SvgSnapshot, usize),
 }
 
-fn decode_snapshot(
-    input: DecodeSnapshot,
-    metadata: ImageDecodeMetadata,
+fn parse_svg(
+    input: SvgSnapshot,
     base_url: Option<Arc<url::Url>>,
     mut permit: ImageDecodedBytesPermit,
-) -> Result<DecodeAttempt, String> {
-    debug_assert!(matches!(metadata, ImageDecodeMetadata::Svg(_)));
+) -> Result<SvgAttempt, String> {
     let base = base_url
         .as_deref()
         .cloned()
@@ -531,10 +554,10 @@ fn decode_snapshot(
     .map_err(|error| error.to_string())?;
     let measured_bytes = decoded.retained_byte_estimate(input.snapshot.len());
     if permit.grow_to(measured_bytes).is_err() {
-        return Ok(DecodeAttempt::NeedBudget(input, measured_bytes));
+        return Ok(SvgAttempt::NeedBudget(input, measured_bytes));
     }
     permit.shrink_to(measured_bytes);
-    Ok(DecodeAttempt::Ready(Arc::new(ImageSource::Svg {
+    Ok(SvgAttempt::Ready(Arc::new(ImageSource::Svg {
         document: Arc::new(crate::resource::Resident {
             data: decoded,
             permit,
@@ -619,6 +642,14 @@ mod tests {
         // Leave no room for a second reservation of the same encoded input.
         let rest = budget
             .reserve_encoded(MAX_QUEUED_IMAGE_ENCODED_BYTES - queued)
+            .unwrap();
+        // Publishing a resident raster must also progress when every
+        // blocking worker is busy.
+        let _workers = coordinator
+            .inner
+            .concurrency
+            .acquire_many(IMAGE_DECODE_CONCURRENCY as u32)
+            .await
             .unwrap();
         drop(occupied.pop());
         let result = tokio::time::timeout(Duration::from_secs(5), rx)
@@ -729,6 +760,39 @@ mod tests {
         assert!(!Arc::ptr_eq(&fresh, &separate));
         warm(&separate);
         assert_eq!(other.inner.budget.counters().2, 4);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn repeated_pixel_requests_share_one_job_even_when_the_source_retires() {
+        let coordinator = ImageDecodeCoordinator::default();
+        let runner = RendererResourceTaskRunner::from_current_tokio().unwrap();
+        for retired in [false, true] {
+            let pixel = moli_image::RgbaImage::try_new(1, 1, vec![127; 4]).unwrap();
+            let bytes = moli_image::encode_png(&pixel).unwrap().bytes;
+            let metadata = moli_image::probe_raster_image(&bytes).unwrap();
+            let source = RasterSource::new(
+                coordinator.cache().clone(),
+                ParkableImageManager::default().from_frozen_bytes(bytes),
+                metadata,
+            )
+            .unwrap();
+            let mut replies = Vec::new();
+            for _ in 0..IMAGE_DECODE_SLOTS * 2 {
+                let (send, receive) = tokio::sync::oneshot::channel();
+                assert!(
+                    coordinator.submit_pixels(runner.clone(), source.clone(), move |ok| send
+                        .send(ok)
+                        .unwrap())
+                );
+                replies.push(receive);
+            }
+            assert_eq!(coordinator.budget().counters(), (1, 0, 0));
+            let _live = (!retired).then_some(source);
+            for reply in replies {
+                assert_eq!(reply.await.unwrap(), !retired);
+            }
+        }
+        assert_eq!(coordinator.budget().raster_stats().0, 1);
     }
 
     #[tokio::test]

@@ -359,19 +359,22 @@ impl ImageResourceStore {
         }
     }
 
-    pub(super) fn service_budget_request(
+    pub(super) fn service_svg_budget_request(
         &mut self,
         identity: &ImageResourceRequestIdentity,
+        discard_paint: impl FnOnce(),
     ) -> bool {
         let Some(inbox) = self.decode_inbox(identity.element, identity.sequence) else {
             return false;
         };
-        let Some(DecodeMessage::Reserve(request)) = inbox.lock().take() else {
+        let Some(DecodeMessage::ReserveSvg(request)) = inbox.lock().take() else {
             return false;
         };
         request.fulfill(self.decode.cache(), || {
-            // Only pressure warrants scanning the bindings. A live request or
-            // CSS consumer still holding this decode protects every display.
+            // A raster binding retains recoverable input. Its idle pixels
+            // have already been reclaimed by the cache. Only a replaced SVG
+            // tree can release more decoded bytes by dropping the binding.
+            discard_paint();
             let bindings = self.bindings.get_mut();
             let Some(decoded) = bindings
                 .get(&identity.element)
@@ -379,6 +382,9 @@ impl ImageResourceStore {
             else {
                 return;
             };
+            if !matches!(decoded.as_ref(), ImageSource::Svg { .. }) {
+                return;
+            }
             let matching: Vec<_> = bindings
                 .iter()
                 .filter_map(|(&element, binding)| {
@@ -981,7 +987,7 @@ mod tests {
 
     #[test]
     fn replacement_keeps_the_displayed_decode_charged_until_it_is_discarded() {
-        use super::super::decode::DecodeBudgetRequest;
+        use super::super::decode::SvgDecodeBudgetRequest;
         use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
 
         let mut store = ImageResourceStore::default();
@@ -1052,14 +1058,15 @@ mod tests {
             .unwrap();
         let post = || {
             let (reply, result) = tokio::sync::oneshot::channel();
-            *route.upgrade().unwrap().lock() = Some(DecodeMessage::Reserve(DecodeBudgetRequest {
-                bytes: 4,
-                reply,
-            }));
+            *route.upgrade().unwrap().lock() =
+                Some(DecodeMessage::ReserveSvg(SvgDecodeBudgetRequest {
+                    bytes: 4,
+                    reply,
+                }));
             result
         };
         let mut active = post();
-        assert!(store.service_budget_request(&next));
+        assert!(store.service_svg_budget_request(&next, || {}));
         assert!(
             active.try_recv().unwrap().is_err(),
             "a live consumer protects the decode"
@@ -1067,13 +1074,18 @@ mod tests {
         assert!(store.ready_for_layout(next.element).is_some());
         drop(shared);
         check_display(&store);
+        let mut raster = post();
+        assert!(store.service_svg_budget_request(&next, || {}));
+        assert!(raster.try_recv().unwrap().is_err());
+        assert!(store.ready_for_layout(next.element).is_some());
+        check_display(&store);
         let mut stale = post();
         store.retire_request(next.element);
         check_display(&store);
         let last = identity(11, 3, 10, 0, "https://example.test/last.png");
         store.begin(last.clone());
         let generation = store.visual_generation();
-        assert!(!store.service_budget_request(&next));
+        assert!(!store.service_svg_budget_request(&next, || {}));
         assert!(matches!(
             stale.try_recv(),
             Err(tokio::sync::oneshot::error::TryRecvError::Closed)
