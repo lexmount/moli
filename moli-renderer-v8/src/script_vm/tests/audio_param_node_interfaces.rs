@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn spatial_position_setters_do_not_partly_apply_a_rejected_tuple() {
+    let mut vm = new_storage_html_test_vm("https://atomic-spatial-audio.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const ctx=new OfflineAudioContext(1,128,48000);
+            for (const node of [ctx.createPanner(),ctx.listener]) {
+                const xyz=()=>[node.positionX.value,node.positionY.value,node.positionZ.value].join();
+                node.positionY.setValueCurveAtTime([1,2],0,1);
+                let error='';
+                try {node.setPosition(3,4,5);} catch(e) {error=e.name;}
+                if(error!=='NotSupportedError' || xyz()!=='0,0,0') return error+' '+xyz();
+                node.positionY.cancelScheduledValues(0);
+                // A later position must be accepted after the curve is removed.
+                node.setPosition(3,4,5);
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn audio_param_nodes_use_native_interfaces_options_and_receiver_checks() {
     let mut vm = new_storage_page_task_executor_test_vm("https://audio-param-nodes.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")
