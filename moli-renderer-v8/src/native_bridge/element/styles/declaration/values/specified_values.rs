@@ -327,53 +327,34 @@ pub(super) fn normalized_stylo_computed_style_value_with_inputs(
         read_document,
         context.viewport,
     )?;
-    normalize_stylo_computed_style_value(runtime, handle, property, &value, context)
-}
-
-fn normalize_stylo_computed_style_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    value: &str,
-    context: StyleComputationContext,
-) -> Option<String> {
-    normalize_stylo_computed_style_value_with_resolution(
+    Some(normalize_stylo_computed_style_value(
         runtime,
         handle,
         property,
         value,
         StyleResolutionContext::independent(context),
-    )
+    ))
 }
 
-pub(super) fn normalize_stylo_computed_style_value_with_resolution(
+pub(super) fn normalize_stylo_computed_style_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
-    value: &str,
+    value: String,
     resolution: StyleResolutionContext<'_>,
-) -> Option<String> {
+) -> String {
     if property == "text-size-adjust" {
-        return computed_text_size_adjust_specified_value(runtime, handle, value)
-            .or_else(|| Some(value.to_owned()));
+        return computed_text_size_adjust_specified_value(runtime, handle, &value).unwrap_or(value);
     }
-    if property == "touch-action" {
-        return Some(normalize_touch_action_serialization(property, value));
+    if property == "touch-action" && value == "pan-x pan-y pinch-zoom" {
+        return "manipulation".to_owned();
     }
     if color_property_is_resolved_color(property) {
-        return Some(resolve_computed_color_property_value(
-            runtime, handle, property, value, resolution,
-        ));
+        return resolve_computed_color_property_value(
+            runtime, handle, property, &value, resolution,
+        );
     }
-    Some(value.to_owned())
-}
-
-fn normalize_touch_action_serialization(property: &str, value: &str) -> String {
-    if property == "touch-action" && value == "pan-x pan-y pinch-zoom" {
-        "manipulation".to_owned()
-    } else {
-        value.to_owned()
-    }
+    value
 }
 
 pub(super) fn normalized_stylo_computed_pseudo_style_value(
@@ -385,7 +366,13 @@ pub(super) fn normalized_stylo_computed_pseudo_style_value(
 ) -> Option<String> {
     let value =
         stylo_computed_pseudo_style_value(runtime, handle, pseudo_element, property, context)?;
-    normalize_stylo_computed_style_value(runtime, handle, property, &value, context)
+    Some(normalize_stylo_computed_style_value(
+        runtime,
+        handle,
+        property,
+        value,
+        StyleResolutionContext::independent(context),
+    ))
 }
 
 pub(super) fn inline_style_entry_for_inline_style(

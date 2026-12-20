@@ -125,6 +125,39 @@ impl<'a> StyleResolutionContext<'a> {
     }
 }
 
+/// A document snapshot requests the same properties in order for every
+/// element. Keep unsupported names in place so column indices stay stable.
+pub(in crate::native_bridge::element::styles) struct SnapshotProperties(Vec<Option<String>>);
+
+impl SnapshotProperties {
+    pub(in crate::native_bridge::element::styles) fn new(properties: &[String]) -> Self {
+        Self(
+            properties
+                .iter()
+                .map(|name| canonical_computed_cssom_query_property_name(name))
+                .collect(),
+        )
+    }
+
+    pub(in crate::native_bridge::element::styles) fn values_for(
+        &self,
+        read: &ComputedStyleRead<'_>,
+    ) -> Vec<String> {
+        if self.0.iter().all(Option::is_none) {
+            return vec![String::new(); self.0.len()];
+        }
+        let (measured, style) = read.cssom_sample(None);
+        let read = measured.as_ref().unwrap_or(read);
+        self.0
+            .iter()
+            .map(|name| match name {
+                Some(name) => read.serialize_property(name, style.as_ref()),
+                None => String::new(),
+            })
+            .collect()
+    }
+}
+
 impl<'a> ComputedStyleRead<'a> {
     pub(in crate::native_bridge) fn handle_for_animation(&self) -> DomHandle {
         self.handle

@@ -312,6 +312,15 @@ impl StyloDomStyleAdapter {
             .map(|data| data.damage)
     }
 
+    /// Read the last resolved display without creating traversal wrappers.
+    pub fn stored_element_display(&self, document: NodeId, handle: NodeId) -> Option<Display> {
+        let data = self
+            .state
+            .element_data
+            .borrow_for_document(document, handle)?;
+        Some(data.styles.get_primary()?.clone_display())
+    }
+
     pub fn consume_restyle_damage(
         &self,
         document: NodeId,

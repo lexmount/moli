@@ -122,6 +122,7 @@ pub(super) struct StyleObservationInputs<'a> {
     environment: StyloStyleEnvironment,
     #[cfg(debug_assertions)]
     tracks_persistent_world: bool,
+    css_lifecycle_style_sources: OnceCell<bool>,
     animation_samples: OnceCell<Rc<AnimationStyleSamples>>,
     prepared_update: RefCell<Option<Rc<PreparedStyleWorldUpdate>>>,
     stylesheet_query_snapshot: RefCell<Option<Rc<FullStyleWorldSnapshot>>>,
@@ -146,6 +147,7 @@ impl<'a> StyleObservationInputs<'a> {
             environment,
             #[cfg(debug_assertions)]
             tracks_persistent_world: _tracks_persistent_world,
+            css_lifecycle_style_sources: OnceCell::new(),
             animation_samples: OnceCell::new(),
             prepared_update: RefCell::new(None),
             stylesheet_query_snapshot: RefCell::new(None),
@@ -620,7 +622,7 @@ impl<'a> StyleObservation<'a> {
             self.runtime
                 .complete_computed_style_observation(document, &input_epochs);
         }
-        let read = ComputedStyleRead {
+        let mut read = ComputedStyleRead {
             runtime: self.runtime,
             handle,
             context,
@@ -628,13 +630,15 @@ impl<'a> StyleObservation<'a> {
             observation_inputs,
             stylo_style,
             sampled_at: self.sampled_at,
-            sample_animations: !reconciling && css::animation_style_may_apply(self.runtime, handle),
+            sample_animations: false,
             sampled_values: std::cell::OnceCell::new(),
         };
+        read.sample_animations =
+            !reconciling && css::animation_style_may_apply(self.runtime, &read);
         if self.tracks_persistent_world
             && let Some(style) = read.stylo_style.as_ref()
         {
-            if !reconciling {
+            if read.sample_animations {
                 css::observe_animation_style(self.runtime, &read);
             }
             self.runtime
@@ -732,6 +736,18 @@ pub(crate) struct ComputedStyleRead<'a> {
 }
 
 impl ComputedStyleRead<'_> {
+    /// Stylesheet sources are fixed for one synchronous observation of a
+    /// Document. Inline declarations and live effects still vary per element.
+    pub(in crate::native_bridge) fn has_css_lifecycle_style_sources(&self) -> bool {
+        let inputs = &self.observation_inputs;
+        *inputs.css_lifecycle_style_sources.get_or_init(|| {
+            inputs.source_document().is_some_and(|document| {
+                self.runtime
+                    .document_has_css_lifecycle_style_sources(document)
+            })
+        })
+    }
+
     pub(super) fn animation_samples(&self) -> &Rc<AnimationStyleSamples> {
         self.isolated_animation_samples
             .as_ref()

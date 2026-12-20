@@ -150,10 +150,8 @@ pub(super) fn computed_style_property_value_after_style_update(
     }
 
     let raw_value = if let Some(style) = prepared_style {
-        style.resolved_property_value(property).and_then(|value| {
-            normalize_stylo_computed_style_value_with_resolution(
-                runtime, handle, property, &value, resolution,
-            )
+        style.resolved_property_value(property).map(|value| {
+            normalize_stylo_computed_style_value(runtime, handle, property, value, resolution)
         })
     } else if let Some(inputs) = inputs {
         normalized_stylo_computed_style_value_with_inputs(
@@ -177,7 +175,7 @@ pub(super) fn computed_style_property_value_after_style_update(
             )
         })
         .unwrap_or(value);
-    resolve_moli_computed_style_value(runtime, handle, property, &value, context, resolution)
+    resolve_moli_computed_style_value(runtime, handle, property, value, context, resolution)
 }
 
 /// Some inline compatibility serializers preserve authored syntax. Apply
