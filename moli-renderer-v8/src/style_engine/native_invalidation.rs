@@ -73,6 +73,27 @@ impl PendingNativeInvalidation {
         effects: &[StyleMutationEffect],
         defer_structural_cleanup: bool,
     ) {
+        // A control can change the default of another form, even when
+        // that form is outside the subtree being edited.
+        if effects.iter().any(may_reassociate_submit_buttons)
+            && world
+                .document_state
+                .try_with_retained_style_system(|retained| {
+                    retained
+                        .stylist
+                        .iter_origins()
+                        .any(|(data, _)| data.has_state_dependency(ElementState::DEFAULT))
+                        || retained
+                            .shadow_cascade_data
+                            .iter()
+                            .any(|(_, data)| data.has_state_dependency(ElementState::DEFAULT))
+                })
+                == Some(true)
+        {
+            for button in reassociated_submit_buttons(host, world.document, effects) {
+                self.record_state_without_snapshot(host, button, ElementState::DEFAULT);
+            }
+        }
         let mut snapshots = StyleMutationSnapshots::default();
         for effect in effects {
             if defer_structural_cleanup {
@@ -351,6 +372,111 @@ impl PendingNativeInvalidation {
         subtrees.extend(self.connected_roots);
         cleanup.invalidate_subtrees(host, subtrees);
     }
+}
+
+fn may_reassociate_submit_buttons(effect: &StyleMutationEffect) -> bool {
+    match effect {
+        StyleMutationEffect::Attribute {
+            namespace: None,
+            name,
+            ..
+        } => matches!(name.as_str(), "form" | "id"),
+        StyleMutationEffect::ChildList { .. } => true,
+        _ => false,
+    }
+}
+
+fn reassociated_submit_buttons(
+    host: &DomHost,
+    document: DomHandle,
+    effects: &[StyleMutationEffect],
+) -> IndexSet<DomHandle> {
+    let mut changed = IndexSet::new();
+    let mut owners = IndexSet::new();
+    let mut form_ids = IndexSet::new();
+    for effect in effects {
+        match effect {
+            StyleMutationEffect::Attribute {
+                element,
+                namespace: None,
+                name,
+                old_value,
+                ..
+            } if name == "form" && host.is_submit_button(*element) => {
+                if let Some(parent) = host.parent_node(*element) {
+                    owners.extend(host.form_owner_at(parent, old_value.as_deref()));
+                }
+                owners.extend(host.form_control_owner(*element));
+                changed.insert(*element);
+            }
+            StyleMutationEffect::Attribute {
+                element,
+                namespace: None,
+                name,
+                old_value,
+                new_value,
+            } if name == "id" && host.is_html_element_named(*element, "form") => {
+                form_ids.extend(old_value.as_deref());
+                form_ids.extend(new_value.as_deref());
+                owners.insert(*element);
+            }
+            StyleMutationEffect::ChildList {
+                parent,
+                added_nodes,
+                removed_nodes,
+                ..
+            } => {
+                let removed = removed_nodes.iter().map(|root| (root, false));
+                let added = added_nodes.iter().map(|root| (root, true));
+                for (&root, added) in removed.chain(added) {
+                    for node in host.shadow_including_subtree(root) {
+                        let Some(element) = host.element(node) else {
+                            continue;
+                        };
+                        if element.is_html_element("form") {
+                            form_ids.extend(element.id());
+                        } else if added {
+                            if host.is_submit_button(node) {
+                                owners.extend(host.form_control_owner(node));
+                                changed.insert(node);
+                            }
+                        } else if element.is_html_button() || host.is_submit_button(node) {
+                            // A removed Auto button may already be inside a select.
+                            owners.extend(
+                                host.form_owner_at(*parent, element.attribute_ns("", "form")),
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // A renamed or moved form can gain or lose controls outside its subtree.
+    if !form_ids.is_empty() {
+        for tag in ["button", "input"] {
+            for node in host.html_elements_by_local_name_in_shadow_including_subtree(document, tag)
+            {
+                if let Some(id) = host.element(node).and_then(|e| e.attribute_ns("", "form"))
+                    && !id.is_empty()
+                    && form_ids.contains(id)
+                    && host.is_submit_button(node)
+                {
+                    changed.insert(node);
+                    owners.extend(host.form_control_owner(node));
+                }
+            }
+        }
+    }
+    // Only the first unaffected submitter in each old or new form can
+    // gain or lose :default when these controls move.
+    for form in owners {
+        let peer = host
+            .form_submit_buttons(form)
+            .find(|node| !changed.contains(node));
+        changed.extend(peer);
+    }
+    changed
 }
 
 fn slots_with_changed_flattened_assignments(

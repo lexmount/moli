@@ -6831,6 +6831,157 @@ document.getElementById('query').focus();
     );
 }
 
+#[test]
+fn default_submit_button_tracks_form_ownership_and_submission_type() {
+    let mut vm = new_parsed_test_vm(
+        "https://default-submit-button.test/",
+        r#"<!doctype html>
+        <input id="image" type="image" form="other">
+        <form id="owner">
+          <select><button id="picker">Choose</button><option>Item</option></select>
+          <button id="command" command="--run"></button>
+          <button id="target" commandfor="owner"></button>
+          <button id="submit" disabled></button>
+          <input id="next" type="submit">
+        </form>
+        <form id="other"><button id="last"></button></form>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+      const defaults = () => [...document.querySelectorAll('button:default, input:default')]
+        .map(button => button.id).join(',');
+      const submit = document.querySelector('#submit');
+      const picker = document.querySelector('#picker');
+      const image = document.querySelector('#image');
+      const states = [defaults()];
+      image.setAttribute('form', 'owner');
+      states.push(defaults());
+      image.removeAttribute('form');
+      submit.setAttribute('form', 'other');
+      states.push(defaults());
+      submit.setAttribute('form', '');
+      states.push(defaults());
+      document.querySelector('#command').type = 'submit';
+      states.push(defaults());
+      document.querySelector('#command').before(picker);
+      states.push(defaults());
+      document.querySelector('select').prepend(picker);
+      document.querySelector('#command').type = 'reset';
+      document.querySelector('#target').removeAttribute('commandfor');
+      states.push(defaults());
+      states.join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "image,submit|image,last|submit,next|next,last|command,last|picker,last|target,last"
+    );
+}
+
+#[test]
+fn default_submit_button_tracks_reassociated_controls_in_stylesheets() {
+    let mut vm = new_parsed_test_vm(
+        "https://default-submit-button-owner.test/",
+        r#"<!doctype html>
+        <style>button { color: red } button:default { color: green }</style>
+        <form id="a"><button id="first"></button><button id="second"></button></form>
+        <form id="b"><button id="third"></button></form>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+      const buttons = Array.from(document.querySelectorAll('button'));
+      const [first, second, third] = buttons;
+      const check = () => buttons.filter(b => getComputedStyle(b).color === 'rgb(0, 128, 0)')
+        .map(b => b.id).join(',');
+      const states = [check()];
+      const other = third.form;
+      first.setAttribute('form', 'b');
+      states.push(check());
+      other.id = 'renamed';
+      states.push(check());
+      other.id = 'b';
+      states.push(check());
+      other.remove();
+      states.push(check());
+      document.body.append(other);
+      states.push(check());
+      first.setAttribute('form', '');
+      states.push(check());
+      first.removeAttribute('form');
+      states.push(check());
+      second.before(third);
+      states.push(check());
+      first.remove();
+      states.push(check());
+      third.before(first);
+      states.push(check());
+      states.join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        concat!(
+            "first,third|first,second|second,third|first,second|second|first,second|",
+            "second,third|first,third|first|third|first"
+        )
+    );
+}
+
+#[test]
+fn default_submit_button_tracks_style_changes_on_both_controls() {
+    let mut vm = new_parsed_test_vm(
+        "https://default-submit-button-style.test/",
+        r#"<!doctype html>
+        <style>
+          button, input { color: red }
+          :default { color: green }
+          form:has(button:default) { color: blue }
+        </style>
+        <form><button>Go</button><input type="submit"></form>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+      const button = document.querySelector('button');
+      const input = document.querySelector('input');
+      const form = document.querySelector('form');
+      const check = () => [
+        button.matches(':default'), input.matches(':default'),
+        getComputedStyle(button).color === 'rgb(0, 128, 0)',
+        getComputedStyle(input).color === 'rgb(0, 128, 0)',
+        getComputedStyle(form).color === 'rgb(0, 0, 255)'
+      ].map(Number).join('');
+      const states = [check()];
+      button.setAttribute('command', '--run');
+      states.push(check());
+      button.type = 'submit';
+      states.push(check());
+      button.removeAttribute('type');
+      states.push(check());
+      button.removeAttribute('command');
+      states.push(check());
+      button.setAttribute('commandfor', '');
+      states.push(check());
+      button.removeAttribute('commandfor');
+      states.push(check());
+      button.type = 'reset';
+      states.push(check());
+      button.type = ' reset ';
+      states.push(check());
+      states.join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "10101|01010|10101|01010|10101|01010|10101|01010|10101"
+    );
+}
+
 #[cfg(feature = "devtools")]
 #[tokio::test]
 async fn enter_implicitly_clicks_the_default_submit_button() {

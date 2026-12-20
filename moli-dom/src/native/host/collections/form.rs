@@ -111,6 +111,26 @@ impl DomHost {
         }
     }
 
+    pub fn is_submit_button(&self, handle: DomHandle) -> bool {
+        self.element(handle).is_some_and(|element| {
+            if element.is_html_input() {
+                element.input_type().is_submit_button()
+            } else {
+                element.is_html_button() && self.button_is_submit_button(handle)
+            }
+        })
+    }
+
+    /// Use the same order as implicit submission. The form's descendants
+    /// miss external controls, and form.elements omits image inputs.
+    pub fn form_submit_buttons(&self, form: DomHandle) -> impl Iterator<Item = DomHandle> + '_ {
+        let root = self.shadow_including_root_handle(form).unwrap_or(form);
+        self.shadow_including_subtree(root)
+            .filter(move |&candidate| {
+                self.is_submit_button(candidate) && self.form_control_owner(candidate) == Some(form)
+            })
+    }
+
     pub fn button_is_submit_button(&self, handle: DomHandle) -> bool {
         let Some(element) = self.node(handle).and_then(Node::as_element) else {
             return false;
@@ -167,8 +187,21 @@ impl DomHost {
                 .explicit_form_owner(handle, form_id)
                 .map(|(_, form)| form);
         }
-
         self.parser_or_ancestor_form_owner(handle)
+    }
+
+    /// Resolve a control's form using its position and content attribute.
+    /// This also works for the former position of a removed control.
+    pub fn form_owner_at(&self, parent: DomHandle, form_id: Option<&str>) -> Option<DomHandle> {
+        if let Some(form_id) = form_id
+            && self.is_connected_to_document(parent)
+        {
+            return self
+                .explicit_form_owner(parent, form_id)
+                .map(|(_, form)| form);
+        }
+        std::iter::successors(Some(parent), |&node| self.parent_node(node))
+            .find(|&node| self.is_html_element_named(node, "form"))
     }
 
     /// Return the element exposed by form reflection and the form used for
@@ -199,14 +232,7 @@ impl DomHost {
             return Some(owner);
         }
 
-        let mut current = self.parent_node(handle);
-        while let Some(parent) = current {
-            if self.is_html_element_named(parent, "form") {
-                return Some(parent);
-            }
-            current = self.parent_node(parent);
-        }
-        None
+        self.form_owner_at(self.parent_node(handle)?, None)
     }
 
     pub fn option_nearest_ancestor_select(&self, handle: DomHandle) -> Option<DomHandle> {
