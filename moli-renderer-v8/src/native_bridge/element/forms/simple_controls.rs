@@ -1143,6 +1143,10 @@ pub(in crate::native_bridge::element) fn is_dialog_command(command: &str) -> boo
     matches!(command, "close" | "request-close" | "show-modal")
 }
 
+pub(in crate::native_bridge::element) fn is_details_command(command: &str) -> bool {
+    matches!(command, "open" | "close" | "toggle")
+}
+
 pub(in crate::native_bridge::element) fn number_step_direction(
     command: &str,
 ) -> Option<InputStepDirection> {
@@ -1166,6 +1170,7 @@ pub(in crate::native_bridge::element) fn normalized_button_command(
     value.make_ascii_lowercase();
     if popover_command_action(&value).is_some()
         || is_dialog_command(&value)
+        || is_details_command(&value)
         || number_step_direction(&value).is_some()
         || super::super::media::MediaCommand::from_keyword(&value).is_some()
     {

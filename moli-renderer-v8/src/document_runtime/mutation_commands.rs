@@ -45,6 +45,21 @@ enum NamespacedAttributeWrite<'a> {
 }
 
 #[derive(Clone, Copy)]
+struct AttributeChangeOptions {
+    reaction_policy: AttributeChangedReactionPolicy,
+    command_source: Option<DomHandle>,
+}
+
+impl From<AttributeChangedReactionPolicy> for AttributeChangeOptions {
+    fn from(reaction_policy: AttributeChangedReactionPolicy) -> Self {
+        Self {
+            reaction_policy,
+            command_source: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum TextContentReactionPolicy {
     DispatchNow,
     AppendToCurrentQueue,
@@ -286,20 +301,13 @@ impl DocumentRuntime {
         local_name: &str,
         old_value: Option<&str>,
         new_value: Option<&str>,
-        reaction_policy: AttributeChangedReactionPolicy,
+        options: AttributeChangeOptions,
     ) {
         if namespace.is_none_or(str::is_empty) && local_name == "blocking" {
             self.remove_explicit_render_blocker_if_token_removed(handle);
         }
         self.handle_details_attribute_change(
-            scope,
-            host_ptr,
-            handle,
-            namespace,
-            local_name,
-            old_value,
-            new_value,
-            reaction_policy,
+            scope, host_ptr, handle, namespace, local_name, old_value, new_value, options,
         );
         crate::native_bridge::element::handle_popover_attribute_change(
             scope, host_ptr, handle, namespace, local_name, old_value, new_value,
@@ -530,7 +538,7 @@ impl DocumentRuntime {
         } else {
             (None, None, name.local_name)
         };
-        Ok(self.set_attribute_ns_with_reaction_policy(
+        Ok(self.set_attribute_ns_with_options(
             scope,
             host_ptr,
             handle,
@@ -539,7 +547,7 @@ impl DocumentRuntime {
             name.local_name,
             qualified_name,
             NamespacedAttributeWrite::Svg(write),
-            AttributeChangedReactionPolicy::DispatchNow,
+            AttributeChangedReactionPolicy::DispatchNow.into(),
         ))
     }
 
@@ -717,7 +725,7 @@ impl DocumentRuntime {
                 name,
                 old_value_text,
                 Some(value),
-                reaction_policy,
+                reaction_policy.into(),
             );
             self.note_attribute_state_style_activity_if_needed(
                 host_ptr,
@@ -843,7 +851,7 @@ impl DocumentRuntime {
                 name,
                 old_value_text,
                 Some(value),
-                reaction_policy,
+                reaction_policy.into(),
             );
             self.note_attribute_state_style_activity_if_needed(
                 host_ptr,
@@ -1053,7 +1061,7 @@ impl DocumentRuntime {
                 name,
                 old_value_text,
                 None,
-                reaction_policy,
+                reaction_policy.into(),
             );
             self.note_attribute_state_style_activity_if_needed(
                 host_ptr,
@@ -1125,25 +1133,26 @@ impl DocumentRuntime {
         namespace: Option<&str>,
         local_name: &str,
     ) -> bool {
-        self.remove_attribute_ns_with_reaction_policy(
+        self.remove_attribute_ns_with_options(
             scope,
             host_ptr,
             handle,
             namespace,
             local_name,
-            AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+            AttributeChangedReactionPolicy::EnqueueInCurrentQueue.into(),
         )
     }
 
-    fn remove_attribute_ns_with_reaction_policy(
+    fn remove_attribute_ns_with_options(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
         namespace: Option<&str>,
         local_name: &str,
-        reaction_policy: AttributeChangedReactionPolicy,
+        options: AttributeChangeOptions,
     ) -> bool {
+        let reaction_policy = options.reaction_policy;
         let started = dom_binding_timing_started();
         if self
             .dom_host
@@ -1193,7 +1202,7 @@ impl DocumentRuntime {
                 local_name,
                 old_value_text,
                 None,
-                reaction_policy,
+                options,
             );
             self.note_attribute_state_style_activity_if_needed(
                 host_ptr,
@@ -1249,7 +1258,7 @@ impl DocumentRuntime {
         qualified_name: &str,
         value: &str,
     ) -> bool {
-        self.set_attribute_ns_with_reaction_policy(
+        self.set_attribute_ns_with_options(
             scope,
             host_ptr,
             handle,
@@ -1258,7 +1267,7 @@ impl DocumentRuntime {
             local_name,
             qualified_name,
             NamespacedAttributeWrite::Text(value),
-            AttributeChangedReactionPolicy::DispatchNow,
+            AttributeChangedReactionPolicy::DispatchNow.into(),
         )
     }
 
@@ -1273,7 +1282,7 @@ impl DocumentRuntime {
         qualified_name: &str,
         value: &str,
     ) -> bool {
-        self.set_attribute_ns_with_reaction_policy(
+        self.set_attribute_ns_with_options(
             scope,
             host_ptr,
             handle,
@@ -1282,7 +1291,7 @@ impl DocumentRuntime {
             local_name,
             qualified_name,
             NamespacedAttributeWrite::Text(value),
-            AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+            AttributeChangedReactionPolicy::EnqueueInCurrentQueue.into(),
         )
     }
 
@@ -1299,7 +1308,7 @@ impl DocumentRuntime {
         units: Vec<u16>,
         replace_existing_prefix: bool,
     ) -> bool {
-        self.set_attribute_ns_with_reaction_policy(
+        self.set_attribute_ns_with_options(
             scope,
             host_ptr,
             handle,
@@ -1308,11 +1317,11 @@ impl DocumentRuntime {
             local_name,
             qualified_name,
             NamespacedAttributeWrite::Utf16(value, units, replace_existing_prefix),
-            AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+            AttributeChangedReactionPolicy::EnqueueInCurrentQueue.into(),
         )
     }
 
-    fn set_attribute_ns_with_reaction_policy(
+    fn set_attribute_ns_with_options(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
@@ -1322,8 +1331,9 @@ impl DocumentRuntime {
         local_name: &str,
         qualified_name: &str,
         write: NamespacedAttributeWrite<'_>,
-        reaction_policy: AttributeChangedReactionPolicy,
+        options: AttributeChangeOptions,
     ) -> bool {
+        let reaction_policy = options.reaction_policy;
         let value = match write {
             NamespacedAttributeWrite::Text(value) | NamespacedAttributeWrite::Utf16(value, ..) => {
                 value
@@ -1388,7 +1398,7 @@ impl DocumentRuntime {
                 local_name,
                 old_value_text,
                 Some(value),
-                reaction_policy,
+                options,
             );
             self.note_attribute_state_style_activity_if_needed(
                 host_ptr,
@@ -1467,7 +1477,7 @@ impl DocumentRuntime {
             )
         } else {
             let qualified_name = attribute.name();
-            self.set_attribute_ns_with_reaction_policy(
+            self.set_attribute_ns_with_options(
                 scope,
                 host_ptr,
                 handle,
@@ -1476,7 +1486,7 @@ impl DocumentRuntime {
                 attribute.local_name(),
                 &qualified_name,
                 NamespacedAttributeWrite::Text(attribute.value()),
-                AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+                AttributeChangedReactionPolicy::EnqueueInCurrentQueue.into(),
             )
         }
     }
@@ -1489,13 +1499,13 @@ impl DocumentRuntime {
         name: &str,
         enabled: bool,
     ) -> bool {
-        self.set_boolean_attribute_with_reaction_policy(
+        self.set_boolean_attribute_with_options(
             scope,
             host_ptr,
             handle,
             name,
             enabled,
-            AttributeChangedReactionPolicy::DispatchNow,
+            AttributeChangedReactionPolicy::DispatchNow.into(),
         )
     }
 
@@ -1507,27 +1517,27 @@ impl DocumentRuntime {
         name: &str,
         enabled: bool,
     ) {
-        self.set_boolean_attribute_with_reaction_policy(
+        self.set_boolean_attribute_with_options(
             scope,
             host_ptr,
             handle,
             name,
             enabled,
-            AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+            AttributeChangedReactionPolicy::EnqueueInCurrentQueue.into(),
         );
     }
 
-    fn set_boolean_attribute_with_reaction_policy(
+    fn set_boolean_attribute_with_options(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
         name: &str,
         enabled: bool,
-        reaction_policy: AttributeChangedReactionPolicy,
+        options: AttributeChangeOptions,
     ) -> bool {
         if enabled {
-            self.set_attribute_ns_with_reaction_policy(
+            self.set_attribute_ns_with_options(
                 scope,
                 host_ptr,
                 handle,
@@ -1535,20 +1545,11 @@ impl DocumentRuntime {
                 None,
                 name,
                 name,
-                "",
-                None,
-                reaction_policy,
-                false,
+                NamespacedAttributeWrite::Text(""),
+                options,
             )
         } else {
-            self.remove_attribute_ns_with_reaction_policy(
-                scope,
-                host_ptr,
-                handle,
-                None,
-                name,
-                reaction_policy,
-            )
+            self.remove_attribute_ns_with_options(scope, host_ptr, handle, None, name, options)
         }
     }
 
