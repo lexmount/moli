@@ -820,7 +820,12 @@ async fn detached_specialized_method_brand_checks_accept_standard_prototype_meth
   const afterStepUp = input.value;
   HTMLInputElement.prototype.stepDown.call(input, 2);
   const afterStepDown = input.value;
-  HTMLInputElement.prototype.showPicker.call(input);
+  let pickerError;
+  try {
+    HTMLInputElement.prototype.showPicker.call(input);
+  } catch (error) {
+    pickerError = error.name;
+  }
 
   HTMLInputElement.prototype.setCustomValidity.call(input, "bad");
   const invalidCustom = HTMLInputElement.prototype.checkValidity.call(input) === false;
@@ -845,6 +850,7 @@ async fn detached_specialized_method_brand_checks_accept_standard_prototype_meth
   return JSON.stringify({
     afterStepUp,
     afterStepDown,
+    pickerError,
     invalidCustom,
     invalidForm,
     validControl,
@@ -871,7 +877,7 @@ async fn detached_specialized_method_brand_checks_accept_standard_prototype_meth
 
     assert_eq!(
         result,
-        r#"{"afterStepUp":"3","afterStepDown":"1","invalidCustom":true,"invalidForm":true,"validControl":true,"validForm":true,"submitEvents":"true","textareaValue":"abXYf","textareaSelection":"0,5","pausedAfterPlay":false,"pausedAfterPause":true,"mediaEvents":"","inputOwn":false,"textareaOwn":false,"formOwn":false,"mediaOwn":false}"#
+        r#"{"afterStepUp":"3","afterStepDown":"1","pickerError":"NotAllowedError","invalidCustom":true,"invalidForm":true,"validControl":true,"validForm":true,"submitEvents":"true","textareaValue":"abXYf","textareaSelection":"0,5","pausedAfterPlay":false,"pausedAfterPause":true,"mediaEvents":"","inputOwn":false,"textareaOwn":false,"formOwn":false,"mediaOwn":false}"#
     );
     // load() discards the queued play/pause events, settles their requests, and
     // delivers emptied asynchronously through the media element task source.
