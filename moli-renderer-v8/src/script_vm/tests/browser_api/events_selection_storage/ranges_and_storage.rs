@@ -1079,6 +1079,60 @@ fn element_append_child_rejects_document_type_without_mutating_selection_range()
 }
 
 #[tokio::test]
+async fn replacing_the_range_only_queues_selectionchange_when_endpoints_move() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://selectionchange-endpoints.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const target = document.createElement('div');
+        target.innerHTML = 'test <span>nested</span>';
+        (document.body || document.documentElement || document).appendChild(target);
+        const sel = getSelection();
+        let changes = 0;
+        document.addEventListener('selectionchange', () => ++changes);
+    "#,
+    )
+    .unwrap();
+
+    for (i, update) in [
+        "sel.setBaseAndExtent(target, 0, target, 1)",
+        "sel.setBaseAndExtent(target, 1, target, 0)",
+        "sel.extend(target, 2)",
+        "sel.collapseToStart()",
+        "sel.selectAllChildren(target)",
+        "sel.collapseToEnd()",
+        "sel.collapse(target, 0)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        vm.eval(update).unwrap();
+        assert_eq!(vm.eval("changes").unwrap(), i.to_string(), "{update}");
+        assert!(
+            vm.run_one_user_interaction_executor_turn(&loader)
+                .await
+                .unwrap(),
+            "{update}"
+        );
+        assert_eq!(vm.eval("changes").unwrap(), (i + 1).to_string(), "{update}");
+        assert_eq!(
+            vm.eval(&format!("(() => {{ const prior = sel.getRangeAt(0); {update}; return prior !== sel.getRangeAt(0); }})()")).unwrap(),
+            "true",
+            "{update}"
+        );
+        assert!(
+            !vm.run_one_user_interaction_executor_turn(&loader)
+                .await
+                .unwrap(),
+            "redundant event for {update}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn selectionchange_is_queued_and_coalesced_per_task() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
