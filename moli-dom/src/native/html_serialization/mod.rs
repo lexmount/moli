@@ -139,9 +139,7 @@ impl NativeDom {
 
     fn html_serialization_children_root(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
         let element = self.element(node_id);
-        if element.is_some_and(|element| {
-            engine::is_void_html_element(element.namespace(), element.local_name())
-        }) {
+        if element.is_some_and(|element| element.is_html_void_element()) {
             None
         } else {
             Some(

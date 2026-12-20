@@ -255,6 +255,9 @@ fn replace_selected_dom_range<'s>(
     if call_object_method(scope, range, "deleteContents", &[]).is_none() {
         return false;
     }
+    if mode == TextRangeInsertionMode::Typing {
+        crate::context_bootstrap::adjust_typing_range_for_void_element(scope, range);
+    }
     if mode == TextRangeInsertionMode::Typing
         && let Some((target, offset)) = text_insertion_target_at_range_start(scope, range)
     {
