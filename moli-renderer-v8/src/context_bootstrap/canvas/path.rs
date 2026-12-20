@@ -407,6 +407,58 @@ impl Canvas2dPathState {
         })
     }
 
+    /// Fill coverage is sampled in bitmap space. The rasterizer's quarter-pixel
+    /// curve tolerance can cut into fully covered pixels along shallow curves.
+    /// Refine only the fill snapshot so strokes and hit tests keep their curves.
+    pub(super) fn refined_fill_path(&self, transform: LayoutTransform2D) -> Option<PaintPath> {
+        use kurbo::PathEl;
+        const TOLERANCE: f64 = 1.0 / 32.0;
+
+        if !self.elements.iter().any(|e| {
+            matches!(
+                e,
+                PaintPathElement::QuadTo(..) | PaintPathElement::CubicTo(..)
+            )
+        }) {
+            return None;
+        }
+        // Keep the subdivision work bounded for large author coordinates.
+        // Leave paths beyond the rasterizer's dimension range to the backend.
+        let affine = kurbo::Affine::new(transform.coefficients);
+        let map = |p: LayoutPoint| affine * kurbo::Point::new(f64::from(p.x), f64::from(p.y));
+        let path = kurbo::BezPath::from_vec(
+            self.elements
+                .iter()
+                .map(|el| match *el {
+                    PaintPathElement::MoveTo(p) => PathEl::MoveTo(map(p)),
+                    PaintPathElement::LineTo(p) => PathEl::LineTo(map(p)),
+                    PaintPathElement::QuadTo(a, p) => PathEl::QuadTo(map(a), map(p)),
+                    PaintPathElement::CubicTo(a, b, p) => PathEl::CurveTo(map(a), map(b), map(p)),
+                    PaintPathElement::Close => PathEl::ClosePath,
+                })
+                .collect(),
+        );
+        let limit = f64::from(u16::MAX);
+        let domain = kurbo::Rect::new(-limit, -limit, limit, limit);
+        if !path.is_finite() || !domain.contains_rect(path.control_box()) {
+            return None;
+        }
+        let mut elements = Vec::with_capacity(self.elements.len());
+        let point = |p: kurbo::Point| LayoutPoint::new(p.x as f32, p.y as f32);
+        kurbo::flatten(path, TOLERANCE, |el| {
+            elements.push(match el {
+                PathEl::MoveTo(p) => PaintPathElement::MoveTo(point(p)),
+                PathEl::LineTo(p) => PaintPathElement::LineTo(point(p)),
+                PathEl::ClosePath => PaintPathElement::Close,
+                _ => unreachable!("flatten only emits lines and subpath boundaries"),
+            });
+        });
+        Some(PaintPath {
+            bounds: path_bounds(&elements),
+            elements,
+        })
+    }
+
     /// Builds an owned `PaintPath` with conservative local bounds.
     pub(super) fn paint_path(&self) -> PaintPath {
         PaintPath {

@@ -1285,13 +1285,16 @@ pub(crate) fn canvas_context_fill_callback<'s>(
         Some(path) => (canvas_path_state(scope, path), transform),
         None => (current_path, PaintTransform2D::IDENTITY),
     };
-    let path = {
+    let (path, transform) = {
         let path = path.borrow();
         if path.is_empty() {
             return;
         }
         // Canvas dimension reads during rasterization can run script.
-        path.paint_path()
+        match path.refined_fill_path(transform) {
+            Some(path) => (path, PaintTransform2D::IDENTITY),
+            None => (path.paint_path(), transform),
+        }
     };
     let fragment = PaintFragment::Fill {
         fill_rule: fill_rule.into(),
