@@ -71,11 +71,10 @@ pub(crate) fn window_length_value<'s>(
                     .child_browsing_context_document_handle(handle)
                     .is_some() =>
             {
-                host.child_browsing_context_child_frame_handles(handle)
-                    .len()
+                host.window_child_frame_handles(Some(handle)).count()
             }
             Some(handle) => host.child_browsing_context_child_frame_count(handle),
-            None => host.child_browsing_context_count(),
+            None => host.window_child_frame_handles(None).count(),
         }
     } else {
         0

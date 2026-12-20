@@ -966,7 +966,7 @@ frame.name = 'target';
     assert_eq!(result, "[object Window]|true|object");
 }
 #[test]
-fn iframe_in_shadow_tree_is_not_a_named_window_property() {
+fn iframe_in_shadow_tree_is_not_a_window_child_property() {
     let mut vm = new_storage_test_vm("https://shadow-iframe-named-property.test/");
 
     let result = vm
@@ -982,6 +982,10 @@ const lightFrame = document.createElement('iframe');
 lightFrame.name = 'lightTarget';
 (document.body || document.documentElement || document).appendChild(lightFrame);
 [
+  window.length,
+  window.frames.length,
+  window[0] === lightFrame.contentWindow,
+  window[1] === undefined,
   'shadowTarget' in window,
   window.shadowTarget === undefined,
   shadowFrame.contentWindow !== null,
@@ -990,9 +994,9 @@ lightFrame.name = 'lightTarget';
 ].join('|')
 "#,
         )
-        .expect("shadow iframe named property probe should evaluate");
+        .expect("shadow iframe property probe should evaluate");
 
-    assert_eq!(result, "false|true|true|true|true");
+    assert_eq!(result, "1|1|true|true|false|true|true|true|true");
 }
 #[test]
 fn child_webassembly_native_values_use_public_intrinsic_prototypes() {
@@ -2036,4 +2040,49 @@ fn window_named_properties_numeric_names_respect_prototype_shadowing() {
 
     let checks: Vec<Vec<bool>> = serde_json::from_str(&result).expect("visibility probe results");
     assert_eq!(checks, vec![vec![true; 22]; 2]);
+}
+
+#[test]
+fn nested_window_frame_indexes_skip_shadow_owners() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r#"
+        (() => {
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            const doc = frame.contentDocument;
+            const body = doc.body || doc.documentElement.appendChild(doc.createElement('body'));
+            const first = body.appendChild(doc.createElement('iframe'));
+            const shadow = body.appendChild(doc.createElement('div')).attachShadow({mode:'closed'});
+            const nested = shadow.appendChild(doc.createElement('iframe'));
+            const last = body.appendChild(doc.createElement('iframe'));
+            const child = frame.contentWindow;
+            return nested.contentWindow !== null && child.length === 2 &&
+                child[0] === first.contentWindow && child[1] === last.contentWindow &&
+                !(2 in child) && Object.keys(child).filter(key => /^\d+$/.test(key)).join() === '0,1';
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn popup_frame_indexes_keep_light_children_when_shadow_frames_are_present() {
+    let mut vm = new_storage_test_vm("https://window-closed.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const popup = open();
+            const doc = popup.document;
+            const host = doc.body.appendChild(doc.createElement('div'));
+            const root = host.attachShadow({mode: 'open'});
+            const hidden = root.appendChild(doc.createElement('iframe'));
+            const light = doc.body.appendChild(doc.createElement('iframe'));
+            const visible = popup.length === 1 && popup[0] === light.contentWindow &&
+                popup[1] === undefined && hidden.contentWindow !== null;
+            popup.close();
+            return visible;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
 }

@@ -118,12 +118,9 @@ pub(in crate::context_bootstrap) fn window_indexed_property_enumerator<'s>(
         rv.set(v8::Array::new(scope, 0));
         return;
     };
-    let count = if let Some(parent) = owner.child_window() {
-        host.child_browsing_context_child_frame_handles(parent)
-            .len()
-    } else {
-        host.child_browsing_context_count()
-    };
+    let count = host
+        .window_child_frame_handles(owner.child_window())
+        .count();
     let array = serialize_v8_iter_array(scope, (0..count).map(|index| index as u32))
         .unwrap_or_else(|| v8::Array::new(scope, 0));
     rv.set(array);
