@@ -12,7 +12,15 @@ use crate::{
 pub struct RasterDecodePlan {
     source: RasterImageMetadata,
     output: (u32, u32),
-    jpeg_divisor: u32,
+    method: Method,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Method {
+    Full,
+    Jpeg(u32),
+    PngRows,
+    WebP,
 }
 
 impl RasterDecodePlan {
@@ -31,14 +39,25 @@ impl RasterDecodePlan {
             source.width.div_ceil(divisor),
             source.height.div_ceil(divisor),
         );
+        let method = match source.format {
+            _ if output == (source.width, source.height) => Method::Full,
+            RasterImageFormat::Jpeg => Method::Jpeg(divisor.min(8)),
+            RasterImageFormat::WebP => Method::WebP,
+            RasterImageFormat::Png
+                if output.0 > 0
+                    && output.1 > 0
+                    && divisor <= 256
+                    && source.width.is_multiple_of(divisor)
+                    && source.height.is_multiple_of(divisor) =>
+            {
+                Method::PngRows
+            }
+            _ => Method::Full,
+        };
         Self {
             source,
             output,
-            jpeg_divisor: if source.format == RasterImageFormat::Jpeg {
-                divisor.min(8)
-            } else {
-                1
-            },
+            method,
         }
     }
 
@@ -47,55 +66,62 @@ impl RasterDecodePlan {
     }
 
     fn intermediate(self) -> (u32, u32) {
-        (
-            self.source.width.div_ceil(self.jpeg_divisor),
-            self.source.height.div_ceil(self.jpeg_divisor),
-        )
-    }
-
-    /// The output and the intermediate coexist until the box filter finishes.
-    /// Reserve for the full fallback when eligibility for native scaling
-    /// depends on stream features unavailable in the dimension probe.
-    pub fn peak_rgba_bytes(self) -> usize {
-        let (w, h) = self.intermediate();
-        let bytes = |(w, h)| crate::rgba::checked_rgba_len(w, h).unwrap_or(usize::MAX);
-        let working = bytes((w, h));
-        if (w, h) == self.output {
-            working
-        } else {
-            working.saturating_add(bytes(self.output))
+        let (w, h) = (self.source.width, self.source.height);
+        match self.method {
+            Method::Full => (w, h),
+            Method::Jpeg(d) => (w.div_ceil(d), h.div_ceil(d)),
+            Method::PngRows | Method::WebP => self.output,
         }
     }
 
-    /// Some JPEG codings do not support reduced IDCT. A caller that wants to
-    /// retry must first budget the larger intermediate.
+    /// Peak pixel storage for one attempt. A full-size retry needs its own
+    /// reservation. PNG also retains four channel sums per output column.
+    pub fn peak_rgba_bytes(self) -> usize {
+        let bytes = |(w, h)| crate::rgba::checked_rgba_len(w, h).unwrap_or(usize::MAX);
+        let scratch = match self.method {
+            Method::PngRows => (self.output.0 as usize).saturating_mul(size_of::<[u32; 4]>()),
+            _ if self.intermediate() != self.output => bytes(self.intermediate()),
+            _ => 0,
+        };
+        bytes(self.output).saturating_add(scratch)
+    }
+
     pub fn full_decode_fallback(self) -> Option<Self> {
-        (self.jpeg_divisor > 1).then_some(Self {
-            jpeg_divisor: 1,
+        (!matches!(self.method, Method::Full)).then_some(Self {
+            method: Method::Full,
             ..self
         })
     }
 
+    /// Convenience for callers without a shared pixel budget.
     pub fn decode(self, bytes: &[u8]) -> Result<RgbaImage, RasterDecodeError> {
-        if self.output != (self.source.width, self.source.height) {
-            if self.source.format == RasterImageFormat::WebP {
-                return crate::webp::decode(bytes, self.source, self.output);
-            }
-            if self.source.format == RasterImageFormat::Png
-                && let Some(thumbnail) = self.png_thumbnail(bytes)?
-            {
-                return Ok(thumbnail);
-            }
+        match self.decode_once(bytes)? {
+            Some(image) => Ok(image),
+            None => self
+                .full_decode_fallback()
+                .expect("only scaled decodes can request a retry")
+                .decode(bytes),
         }
-        let image = if self.jpeg_divisor == 1 {
-            decode_raster_image_with_metadata(bytes, self.source)?.image
-        } else {
-            crate::raster::check_encoded_budget(bytes)?;
-            jpeg::decode_scaled(
-                bytes,
-                Some((self.source.width, self.source.height)),
-                self.jpeg_divisor,
-            )?
+    }
+
+    /// None means that this encoding requires the full-size plan. Never
+    /// allocate a full surface on a thumbnail reservation.
+    pub fn decode_once(self, bytes: &[u8]) -> Result<Option<RgbaImage>, RasterDecodeError> {
+        let image = match self.method {
+            Method::PngRows => return self.png_thumbnail(bytes),
+            Method::WebP => return crate::webp::decode(bytes, self.source, self.output),
+            Method::Full => decode_raster_image_with_metadata(bytes, self.source)?.image,
+            Method::Jpeg(divisor) => {
+                crate::raster::check_encoded_budget(bytes)?;
+                let Ok(image) = jpeg::decode_scaled(
+                    bytes,
+                    Some((self.source.width, self.source.height)),
+                    divisor,
+                ) else {
+                    return Ok(None);
+                };
+                image
+            }
         };
         let (width, height) = self.intermediate();
         if (image.width, image.height) != (width, height) {
@@ -107,25 +133,17 @@ impl RasterDecodePlan {
             });
         }
         if self.output == (width, height) {
-            return Ok(image);
+            return Ok(Some(image));
         }
-        Ok(reduce(&image, self.output.0, self.output.1)?)
+        Ok(Some(reduce(&image, self.output.0, self.output.1)?))
     }
 
     // For complete, uniform blocks, consume each decoded scanline just once.
-    // The full-image reservation remains sufficient if we need the generic
-    // path for an interlaced PNG, animated subframe or fractional boundary.
     fn png_thumbnail(self, bytes: &[u8]) -> Result<Option<RgbaImage>, RasterDecodeError> {
         let (width, height) = self.output;
         let (sw, sh) = (self.source.width, self.source.height);
-        if width == 0 || height == 0 || !sw.is_multiple_of(width) || !sh.is_multiple_of(height) {
-            return Ok(None);
-        }
+        // The plan limits each block to 256x256 so the sums fit in u32.
         let block = sw / width;
-        // A 256 x 256 block of opaque white fits in four u32 sums.
-        if !(2..=256).contains(&block) || sh / height != block {
-            return Ok(None);
-        }
         crate::raster::check_encoded_budget(bytes)?;
         let mut reader = crate::png::read_png(bytes)?;
         let info = reader.info();
@@ -317,7 +335,11 @@ mod tests {
             let full = crate::decode_png(&encoded).unwrap();
             for level in [2, 4, 8, 16] {
                 let plan = RasterDecodePlan::new(metadata, 1. / f64::from(level));
-                let thumbnail = plan.png_thumbnail(&encoded).unwrap().unwrap();
+                let thumbnail = plan.decode_once(&encoded).unwrap().unwrap();
+                assert_eq!(
+                    plan.peak_rgba_bytes(),
+                    thumbnail.rgba.len() + thumbnail.width as usize * 16
+                );
                 assert_eq!(thumbnail, reduce(&full, 32 / level, 16 / level).unwrap());
             }
             let start = encoded.windows(4).position(|w| w == b"IDAT").unwrap();

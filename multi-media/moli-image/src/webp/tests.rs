@@ -34,7 +34,8 @@ fn lossy_thumbnails_use_native_scaling_even_for_odd_dimensions() {
     for (scale, size) in [(0.5, (9, 5)), (0.25, (5, 3)), (0.01, (1, 1))] {
         let plan = RasterDecodePlan::new(source, scale);
         assert_eq!(plan.dimensions(), size);
-        let native = plan.decode(PHOTO).unwrap();
+        let native = plan.decode_once(PHOTO).unwrap().unwrap();
+        assert_eq!(plan.peak_rgba_bytes(), native.rgba.len());
         assert_eq!((native.width, native.height), size);
         assert!(native.rgba.as_chunks::<4>().0.iter().all(|&[r, g, b, a]| {
             r.abs_diff(40) <= 5 && g.abs_diff(90) <= 5 && b.abs_diff(160) <= 5 && a == 255
@@ -123,7 +124,14 @@ fn animated_thumbnails_keep_the_first_composited_frame() {
     partial[52] = 1;
     partial[55] = 1;
     let source = probe_raster_image(&partial).unwrap();
-    let thumbnail = RasterDecodePlan::new(source, 0.5).decode(&partial).unwrap();
+    let plan = RasterDecodePlan::new(source, 0.5);
+    assert_eq!(plan.peak_rgba_bytes(), 36);
+    assert!(plan.decode_once(&partial).unwrap().is_none());
+    assert_eq!(
+        plan.full_decode_fallback().unwrap().peak_rgba_bytes(),
+        144 + 36
+    );
+    let thumbnail = plan.decode(&partial).unwrap();
     let mut expected = [0; 3 * 3 * 4];
     for pixel in [4, 5, 7, 8] {
         expected[4 * pixel..4 * pixel + 4].copy_from_slice(&[255, 0, 0, 255]);

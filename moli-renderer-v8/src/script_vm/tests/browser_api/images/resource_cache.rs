@@ -833,7 +833,8 @@ async fn thumbnail_wall_only_decodes_the_requested_level_and_canvas_can_upgrade_
             assert_eq!(rgba[y * 640 + x], [i as u8, 30, 40, 255]);
         }
         assert_eq!(budget.counters().2, WALL);
-        assert_eq!(budget.raster_stats(), (80, WALL as u64, WALL + ORIGINAL));
+        // One row of accumulators is live alongside the thumbnail wall.
+        assert_eq!(budget.raster_stats(), (80, WALL as u64, WALL + 64 * 16));
     }
 
     assert_eq!(
