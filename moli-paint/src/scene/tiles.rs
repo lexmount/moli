@@ -69,10 +69,7 @@ pub(super) fn paint_tiles(
         } else {
             1.
         };
-        let Some(image) = resource
-            .pixels_at_scale(stretch)
-            .map_err(|_| PaintError::ImageUnavailable)?
-        else {
+        let Some(image) = resource.pixels_at_scale(stretch)? else {
             return Ok(());
         };
         if image.width == 0 || image.height == 0 {

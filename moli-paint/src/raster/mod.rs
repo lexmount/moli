@@ -96,10 +96,16 @@ pub fn raster_snapshot(snapshot: &PaintSnapshot) -> Result<RasterImage, PaintErr
 impl RasterCache {
     /// Rasterize a frame, reusing pixels from immutable resources at the same scale.
     pub fn raster_snapshot(&mut self, snapshot: &PaintSnapshot) -> Result<RasterImage, PaintError> {
-        let (dimensions, _) = validated_snapshot_layout(snapshot)?;
+        let (dimensions, filter_depth) = validated_snapshot_layout(snapshot)?;
         let mut rgba = vec![0; dimensions.byte_len];
         let mut resources = self.resources(dimensions.byte_len);
-        render_snapshot_with_resources(snapshot, dimensions, &mut rgba, &mut resources)?;
+        render_snapshot_with_resources(
+            snapshot,
+            dimensions,
+            filter_depth,
+            &mut rgba,
+            &mut resources,
+        )?;
         unpremultiply::<false>(&mut rgba);
         Ok(RasterImage {
             width: dimensions.width,
@@ -151,14 +157,14 @@ pub fn raster_snapshot_into(
     pixels: &mut [u8],
     format: RasterPixelFormat,
 ) -> Result<RasterBufferLayout, PaintError> {
-    let (dimensions, _) = validated_snapshot_layout(snapshot)?;
+    let (dimensions, filter_depth) = validated_snapshot_layout(snapshot)?;
     if pixels.len() != dimensions.byte_len {
         return Err(PaintError::UnexpectedBufferLength {
             expected: dimensions.byte_len,
             actual: pixels.len(),
         });
     }
-    render_snapshot(snapshot, dimensions, pixels)?;
+    render_snapshot(snapshot, dimensions, filter_depth, pixels)?;
     convert_raster_output(pixels, format);
     Ok(dimensions)
 }
@@ -292,10 +298,19 @@ impl RasterCache {
         let end = (end.div_ceil(TILE_HEIGHT) * TILE_HEIGHT).min(layout.height);
         let mut resources = self.resources(layout.byte_len);
         let target = if (start == 0 && end == layout.height) || filter_depth > 0 {
-            render_snapshot_with_resources(snapshot, layout, pixels, &mut resources)?;
+            render_snapshot_with_resources(snapshot, layout, filter_depth, pixels, &mut resources)?;
             pixels
         } else {
-            render_snapshot_band(snapshot, layout, pixels, start..end, &mut resources)?
+            render_bands(
+                snapshot,
+                layout,
+                pixels,
+                start..end,
+                end - start,
+                &mut resources,
+            )?;
+            let stride = layout.width as usize * 4;
+            &mut pixels[start as usize * stride..end as usize * stride]
         };
         convert_raster_output(target, format);
         Ok(layout)
@@ -304,43 +319,53 @@ impl RasterCache {
 
 const TILE_HEIGHT: u32 = 4;
 
-// An overcommitted scene can release its brushes between aligned bands.
-// Retry only spatially independent output. Never wait for pins this same
-// frame holds. Overlapping inputs that cannot fit still fail explicitly.
-fn render_split(
+// Keep whole tiles together. A long page can drop all brush leases
+// between viewports. Cap the number of planned passes on tiny viewports.
+fn capture_band_height(snapshot: &PaintSnapshot, height: u32) -> u32 {
+    let viewport = (snapshot.viewport.css_height as f64 * f64::from(snapshot.surface.device_scale))
+        .ceil() as u32;
+    viewport
+        .min(height)
+        .max(height.div_ceil(16))
+        .next_multiple_of(TILE_HEIGHT)
+}
+
+// Only pixel pressure can be relieved by painting less at a time. Stop at
+// one tile if overlapping inputs still do not fit. A read error propagates
+// immediately, even when the first band has already been painted.
+fn render_bands(
+    snapshot: &PaintSnapshot,
+    layout: RasterBufferLayout,
+    pixels: &mut [u8],
+    rows: Range<u32>,
+    height: u32,
+    resources: &mut RasterPaintResources,
+) -> Result<(), PaintError> {
+    let mut start = rows.start;
+    while start < rows.end {
+        let end = (start + height).min(rows.end);
+        let remaining = resources.remaining_bytes;
+        let result = render_snapshot_band(snapshot, layout, pixels, start..end, resources);
+        resources.remaining_bytes = remaining;
+        match result {
+            Err(PaintError::ImageBudget) if end - start > TILE_HEIGHT => {
+                let smaller = ((end - start).div_ceil(TILE_HEIGHT) / 2) * TILE_HEIGHT;
+                render_bands(snapshot, layout, pixels, start..end, smaller, resources)?;
+            }
+            other => other?,
+        }
+        start = end;
+    }
+    Ok(())
+}
+
+fn render_snapshot_band(
     snapshot: &PaintSnapshot,
     layout: RasterBufferLayout,
     pixels: &mut [u8],
     rows: Range<u32>,
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
-    let count = (rows.end - rows.start).div_ceil(TILE_HEIGHT);
-    if count < 2 {
-        return Err(PaintError::ImageUnavailable);
-    }
-    let middle = rows.start + (count / 2) * TILE_HEIGHT;
-    for band in [rows.start..middle, middle..rows.end] {
-        let remaining = resources.remaining_bytes;
-        let result =
-            render_snapshot_band(snapshot, layout, pixels, band.clone(), resources).map(|_| ());
-        resources.remaining_bytes = remaining;
-        match result {
-            Err(PaintError::ImageUnavailable) => {
-                render_split(snapshot, layout, pixels, band, resources)?
-            }
-            other => other?,
-        }
-    }
-    Ok(())
-}
-
-fn render_snapshot_band<'a>(
-    snapshot: &PaintSnapshot,
-    layout: RasterBufferLayout,
-    pixels: &'a mut [u8],
-    rows: Range<u32>,
-    resources: &mut RasterPaintResources,
-) -> Result<&'a mut [u8], PaintError> {
     let row_bytes = layout.width as usize * 4;
     let target = &mut pixels[rows.start as usize * row_bytes..rows.end as usize * row_bytes];
     let region = RasterBufferLayout {
@@ -370,7 +395,7 @@ fn render_snapshot_band<'a>(
         },
         target,
     );
-    Ok(target)
+    Ok(())
 }
 
 fn convert_raster_output(pixels: &mut [u8], format: RasterPixelFormat) {
@@ -393,19 +418,39 @@ fn validated_snapshot_layout(
 fn render_snapshot(
     snapshot: &PaintSnapshot,
     dimensions: RasterBufferLayout,
+    filter_depth: usize,
     pixels: &mut [u8],
 ) -> Result<(), PaintError> {
     let mut cache = RasterCache::default();
     let mut resources = cache.resources(dimensions.byte_len);
-    render_snapshot_with_resources(snapshot, dimensions, pixels, &mut resources)
+    render_snapshot_with_resources(snapshot, dimensions, filter_depth, pixels, &mut resources)
 }
 
 fn render_snapshot_with_resources(
     snapshot: &PaintSnapshot,
     dimensions: RasterBufferLayout,
+    filter_depth: usize,
     pixels: &mut [u8],
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
+    let height = capture_band_height(snapshot, dimensions.height);
+    if filter_depth == 0
+        && height < dimensions.height
+        && snapshot.images.len() > 1
+        && snapshot
+            .images
+            .iter()
+            .any(|resource| matches!(resource, moli_layout::PaintImageResource::Source(_)))
+    {
+        return render_bands(
+            snapshot,
+            dimensions,
+            pixels,
+            0..dimensions.height,
+            height,
+            resources,
+        );
+    }
     let remaining = resources.remaining_bytes;
     let mut result = Ok(());
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
@@ -418,16 +463,19 @@ fn render_snapshot_with_resources(
         },
         pixels,
     );
-    if matches!(result, Err(PaintError::ImageUnavailable))
-        && validate_fragment_stream(snapshot)? == 0
+    if matches!(result, Err(PaintError::ImageBudget))
+        && dimensions.height > TILE_HEIGHT
+        && filter_depth == 0
     {
         drop(renderer);
         resources.remaining_bytes = remaining;
-        return render_split(
+        let smaller = (dimensions.height.div_ceil(TILE_HEIGHT) / 2) * TILE_HEIGHT;
+        return render_bands(
             snapshot,
             dimensions,
             pixels,
             0..dimensions.height,
+            smaller,
             resources,
         );
     }

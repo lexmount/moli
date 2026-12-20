@@ -386,9 +386,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
                     let key = (image.image.index(), interpolate);
                     if let std::collections::hash_map::Entry::Vacant(entry) = self.images.entry(key)
                     {
-                        let Some(pixels) = resource
-                            .pixels()
-                            .map_err(|_| crate::PaintError::ImageUnavailable)?
+                        let Some(pixels) = resource.pixels().map_err(crate::PaintError::from)?
                         else {
                             continue;
                         };

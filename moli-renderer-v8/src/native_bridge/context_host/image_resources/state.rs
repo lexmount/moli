@@ -922,16 +922,16 @@ impl CanvasImageSource {
                 };
                 let raster =
                     moli_paint::raster_buffer_layout(bitmap.0.round(), bitmap.1.round(), 1.0)
-                        .map_err(|_| moli_layout::ImageUnavailable)?;
+                        .map_err(|_| moli_layout::ImageUnavailable::Input)?;
                 let scene = document
                     .data
                     .layout(moli_layout::LayoutSize::new(viewport.0, viewport.1))
-                    .ok_or(moli_layout::ImageUnavailable)?;
+                    .ok_or(moli_layout::ImageUnavailable::Input)?;
                 let image = moli_paint::raster_svg_scene(&scene, raster.width, raster.height)
-                    .map_err(|_| moli_layout::ImageUnavailable)?;
+                    .map_err(|_| moli_layout::ImageUnavailable::Input)?;
                 let pixels: moli_image::PixelLease = Arc::new(
                     moli_image::RgbaImage::try_new(image.width, image.height, image.rgba)
-                        .map_err(|_| moli_layout::ImageUnavailable)?,
+                        .map_err(|_| moli_layout::ImageUnavailable::Input)?,
                 );
                 (Some(pixels), (f64::from(bitmap.0), f64::from(bitmap.1)))
             }

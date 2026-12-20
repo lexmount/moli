@@ -1,7 +1,7 @@
 use std::{
     fmt, io,
     ops::Deref,
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -24,6 +24,7 @@ pub(crate) struct WeakParkableImage {
 }
 
 struct ParkableImageInner {
+    digest: OnceLock<[u8; 32]>,
     // Keep registration last: the storage (and any disk extent it owns) must
     // be dropped before unregistering wakes a capacity-waiting scheduler.
     state: Mutex<FrozenImageState>,
@@ -138,6 +139,7 @@ impl ParkableImage {
             .expect("parkable image parking delay should fit Instant");
         Self {
             inner: Arc::new(ParkableImageInner {
+                digest: OnceLock::new(),
                 state: Mutex::new(FrozenImageState {
                     len: bytes.len(),
                     storage: FrozenImageStorage::Resident {
@@ -169,6 +171,22 @@ impl ParkableImage {
     /// Returns whether two handles refer to the same encoded image backing.
     pub fn shares_storage_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// A known digest is usable even after parking, without a disk read.
+    pub fn cached_digest(&self) -> Option<[u8; 32]> {
+        self.inner.digest.get().copied()
+    }
+
+    /// The backing is immutable. Compute its identity at most once and keep
+    /// the first snapshot available for a decoder on a cache miss.
+    pub fn decode_input(&self) -> io::Result<(ParkableImageSnapshot, [u8; 32])> {
+        let input = self.decode_snapshot()?;
+        let digest = self
+            .inner
+            .digest
+            .get_or_init(|| moli_crypto::sha256_digest(&input));
+        Ok((input, *digest))
     }
 
     /// Do not restore a parked input to persistent storage for a decode.

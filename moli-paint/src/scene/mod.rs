@@ -118,10 +118,7 @@ pub(crate) fn paint_fragment(
                 let resource = snapshot
                     .image(*id)
                     .ok_or(crate::PaintError::MissingImageResource { index: id.index() })?;
-                if resource
-                    .is_drawable()
-                    .map_err(|_| crate::PaintError::ImageUnavailable)?
-                {
+                if resource.is_drawable()? {
                     return Ok(());
                 }
             }

@@ -7,6 +7,7 @@ The renderer shares this backing between image consumers and network records.
 ## What it does
 
 - `from_frozen_bytes(Vec<u8>)` takes ownership of a completed buffer. Snapshots provide read-only access and prevent its memory from being discarded while readers are active.
+- `decode_input()` computes a shared content digest once. Later cache lookups can use `cached_digest()` without reading a parked file. A decoder that only needs the bytes can use `decode_snapshot()` without hashing them. Both decode paths leave parked input on disk after the last reader releases it.
 - Parking writes one extent per image. Reading a parked image restores its bytes; the disk backup remains, so parking again needs no additional write.
 - A manager tracks deadlines and separates resident from parked images. Defaults are a 1 KiB minimum size, a 30-second initial delay, and a 2-second delay after the last snapshot is released.
 - `park_images()` respects those delays; `force_park_images()` bypasses them and immediately retries parking. Neither waits for a deadline or discards bytes held by live snapshots.

@@ -775,7 +775,7 @@ fn svg_pattern_repeats_a_single_clipped_period_with_transparent_spacing() {
             },
             transform,
         })));
-        let (layout, _) = validated_snapshot_layout(&snapshot).unwrap();
+        let (layout, filter_depth) = validated_snapshot_layout(&snapshot).unwrap();
         let mut scene = anyrender::Scene::new();
         paint_fragment_stream(
             &mut scene,
@@ -793,7 +793,7 @@ fn svg_pattern_repeats_a_single_clipped_period_with_transparent_spacing() {
             "{dpr}x {x:?} {source_rect:?} {transform:?}"
         );
         let mut pixels = vec![0; layout.byte_len];
-        render_snapshot(&snapshot, layout, &mut pixels).unwrap();
+        render_snapshot(&snapshot, layout, filter_depth, &mut pixels).unwrap();
         assert!(
             pixels == raster_with_vector_resources(&snapshot),
             "{dpr}x {x:?} {source_rect:?} {transform:?}"
@@ -1255,11 +1255,12 @@ fn clipped_large_rounded_borders_match_strokes() {
 }
 
 fn raster_with_vector_resources(snapshot: &PaintSnapshot) -> Vec<u8> {
-    let (layout, _) = validated_snapshot_layout(snapshot).unwrap();
+    let (layout, filter_depth) = validated_snapshot_layout(snapshot).unwrap();
     let mut pixels = vec![0; layout.byte_len];
     render_snapshot_with_resources(
         snapshot,
         layout,
+        filter_depth,
         &mut pixels,
         &mut RasterPaintResources::new(layout.byte_len),
     )
@@ -1924,4 +1925,40 @@ fn raster_demand_tracks_device_scale_clips_and_filter_halos() {
             .iter()
             .all(|px| *px == [80, 70, 60, 255])
     );
+}
+
+#[test]
+fn unavailable_input_is_never_retried_as_pixel_pressure() {
+    use moli_layout::{ImageUnavailable, PaintImageResource, PaintImageSource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug, Default)]
+    struct Missing(AtomicUsize);
+    impl PaintImageSource for Missing {
+        fn dimensions(&self) -> (u32, u32) {
+            (16, 32)
+        }
+        fn pixels_at_scale(
+            &self,
+            _: f64,
+        ) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(ImageUnavailable::Input)
+        }
+    }
+
+    let mut frame = snapshot(16, 32, 1.);
+    let missing = Arc::new(Missing::default());
+    let image = frame.add_image(PaintImageResource::Source(missing.clone()));
+    frame.push_fragment(PaintFragment::Image(PaintImage {
+        image,
+        sampling: PaintImageSampling::Linear,
+        destination: PaintRect::new(0., 0., 16., 32.),
+        transform: PaintTransform2D::IDENTITY,
+    }));
+    assert!(matches!(
+        raster_snapshot(&frame),
+        Err(PaintError::ImageUnavailable)
+    ));
+    assert_eq!(missing.0.load(Ordering::SeqCst), 1);
 }
