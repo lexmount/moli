@@ -20,6 +20,7 @@ pub(super) struct ContextEffects {
     pub(super) filters: ProjectedFilters,
     mask: CssMaskPlan,
     backdrop_root: bool,
+    isolate_panel_contents: bool,
     group: bool,
 }
 
@@ -79,6 +80,7 @@ impl ContextEffects {
             || style.blend_mode() != PaintBlendMode::Normal;
         Self {
             backdrop_root,
+            isolate_panel_contents: backdrop && has_reader,
             filters,
             mask,
             group,
@@ -221,7 +223,7 @@ impl ContextEffects {
             });
         }
 
-        let source_layers = filters.effects.len() + usize::from(clip_path_layer);
+        let mut source_layers = filters.effects.len() + usize::from(clip_path_layer);
         let prior_backdrop_depth = active_clips.backdrop_depth;
         let ancestor_layers =
             prior_backdrop_depth + source_layers + usize::from(self.group) + filter_output_clips;
@@ -274,6 +276,20 @@ impl ContextEffects {
                     ancestor_layers: ancestor_layers + active_clips.nodes.len(),
                 });
                 active_clips.clear(snapshot);
+                // A nested reader sees this panel's own background and earlier
+                // children. Keep the image imported from outside its root
+                // below that source, or nested invert() will undo the parent.
+                if self.isolate_panel_contents {
+                    snapshot.push_fragment(PaintFragment::PushLayer {
+                        opacity: 1.0,
+                        blend_mode: PaintBlendMode::Normal,
+                        composite: PaintCompositeMode::SrcOver,
+                        clip: PaintShape::Rect(effect_clip),
+                        transform,
+                        filter: None,
+                    });
+                    source_layers += 1;
+                }
             }
         }
         active_clips.backdrop_depth = if self.backdrop_root || clip_path_layer {

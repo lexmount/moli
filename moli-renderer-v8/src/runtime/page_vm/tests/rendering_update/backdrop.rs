@@ -92,6 +92,11 @@ globalThis.panel = box.firstElementChild;
                 ("box.style.opacity='1'", cyan),
                 ("panel.remove()", red),
                 ("box.append(panel)", cyan),
+                // The inner panel can invert local ink, but cannot sample
+                // the red page again through the parent's filtered image.
+                ("box.style.backdropFilter='invert(1)'", cyan),
+                ("box.style.backgroundColor='lime'", [255, 0, 255, 255]),
+                ("box.style.cssText=''", cyan),
                 ("panel.style.backdropFilter='none'", red),
             ] {
                 page.vm_mut().eval(script)?;
