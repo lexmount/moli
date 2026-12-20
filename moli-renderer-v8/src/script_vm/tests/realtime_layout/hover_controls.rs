@@ -222,6 +222,120 @@ async fn realtime_hover_samples_inherited_transition_and_keyframes_without_layou
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_repaints_inherited_svg_color_without_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    summary {display:inline-block;width:100%;color:black;transition:color 80ms linear}
+                    summary:hover {color:blue}
+                </style><details open><summary>
+                    <span id=label>Activity</span>
+                    <span style="float:right">
+                        <svg width="16" height="16" fill="currentColor"><path id=icon d="M0 0H16V16H0Z"/></svg>
+                        <span hidden><svg width="16" height="16" fill="currentColor"><path d="M0 0H8V8H0Z"/></svg></span>
+                    </span>
+                </summary></details>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            let clock = host.borrow().common.clone();
+            let start = std::time::Instant::now();
+            let label = host.borrow().dom_host().element_handle_by_id("label").unwrap();
+            for ms in [0, 10, 50, 100, 120, 160, 210] {
+                let time = start + std::time::Duration::from_millis(ms);
+                let _time = clock.animation_clock.enter_script_time(time);
+                let builds = vm.layout_pass_observability_for_test().1;
+                if ms == 10 || ms == 120 {
+                    let hovered = (ms == 10).then_some(label);
+                    assert!(host.borrow_mut().set_hovered_element_for_input(hovered));
+                }
+                // Observing a path can put it in Stylo's damage set directly.
+                let fill = vm.eval("getComputedStyle(icon).fill").unwrap();
+                let snapshot = paint(&mut vm, &session);
+                assert_eq!(fill, vm.eval("getComputedStyle(label).color").unwrap(), "{ms}ms");
+                assert_eq!(vm.eval("icon.getBoundingClientRect().width").unwrap(), "16");
+                if ms > 0 {
+                    assert_eq!(vm.layout_pass_observability_for_test().1, builds, "{ms}ms");
+                }
+                check_fresh_paint(&vm, &snapshot, &format!("{ms}ms"));
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_refreshes_svg_hit_geometry_and_rechecks_viewport_size() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body {margin:0} svg {display:block}
+                    #row:hover path {transform:translateX(10px);fill:red}
+                    #resize:hover svg {width:40px}
+                </style><div id=row><svg width="20" height="10"><path id=shape d="M0 0H10V10H0Z"/></svg></div>
+                <div id=resize><svg id=other width="20" height="10"><rect width="100%" height="10"/></svg></div>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            let read = "JSON.stringify([shape.getBoundingClientRect().x,
+                document.elementFromPoint(5,5)===shape,document.elementFromPoint(15,5)===shape,
+                other.getBoundingClientRect().width])";
+            assert_eq!(vm.eval(read).unwrap(), "[0,true,false,20]");
+            let other = vm.retained_inline_svg_for_test("other").unwrap();
+            let row = host.borrow().dom_host().element_handle_by_id("row").unwrap();
+            let resize = host.borrow().dom_host().element_handle_by_id("resize").unwrap();
+            for (target, expected) in [
+                (Some(row), "[10,false,true,20]"),
+                (None, "[0,true,false,20]"),
+                (Some(resize), "[0,true,false,40]"),
+            ] {
+                let builds = vm.layout_pass_observability_for_test().1;
+                assert!(host.borrow_mut().set_hovered_element_for_input(target));
+                assert_eq!(vm.eval(read).unwrap(), expected);
+                let snapshot = paint(&mut vm, &session);
+                if target == Some(resize) {
+                    assert!(vm.layout_pass_observability_for_test().1 > builds);
+                } else {
+                    let current = vm.retained_inline_svg_for_test("other").unwrap();
+                    assert!(std::sync::Arc::ptr_eq(&other, &current));
+                }
+                check_fresh_paint(&vm, &snapshot, expected);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_refreshes_paint_referencing_a_hidden_svg() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    stop {stop-color:red} #row:hover stop {stop-color:blue}
+                </style><div id=row>Label<span hidden><svg>
+                    <linearGradient id=ink><stop/><stop offset="1"/></linearGradient>
+                </svg></span></div>
+                <svg width="20" height="10"><rect width="20" height="10" fill="url(#ink)"/></svg>"#,
+            );
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let session = RendererScreencastPaintSession::default();
+            let initial = paint(&mut vm, &session);
+            let row = host
+                .borrow()
+                .dom_host()
+                .element_handle_by_id("row")
+                .unwrap();
+            assert!(host.borrow_mut().set_hovered_element_for_input(Some(row)));
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, "external gradient");
+            assert_ne!(initial, snapshot);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_rechecks_actual_geometry_for_animated_sizes() {
     tokio::task::LocalSet::new()
         .run_until(async {
