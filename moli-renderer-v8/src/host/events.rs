@@ -776,6 +776,9 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
     };
     let post_dispatch_target =
         post_dispatch_retargeted_target(host_ptr, original_target, propagation_path);
+    if post_dispatch_target.is_some_and(|target| target != original_target) {
+        crate::context_bootstrap::bind_input_event_range_target(scope, event, target_object);
+    }
     let post_dispatch_related_target = original_related_target.map(|original_related_target| {
         post_dispatch_retargeted_target(host_ptr, original_related_target, propagation_path)
     });
