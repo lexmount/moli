@@ -1621,3 +1621,38 @@ fn cleared_select_recovers_only_on_dropdown_state_changes() {
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn custom_command_consumes_button_activation_before_popover_fallback() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const button = document.body.appendChild(document.createElement('button'));
+            const target = document.body.appendChild(document.createElement('div'));
+            const fallback = document.body.appendChild(document.createElement('div'));
+            fallback.id = 'fallback';
+            fallback.setAttribute('popover', 'manual');
+            button.setAttribute('popovertarget', fallback.id);
+            button.setAttribute('command', '--inspect');
+            target.id = 'command-target';
+            const calls = [];
+            target.addEventListener('command', e => calls.push([e.command, e.source === button]));
+            button.setAttribute('commandfor', target.id);
+            button.click();
+            if (fallback.matches(':popover-open')) return 'uncanceled command';
+            button.commandForElement = target;
+            target.addEventListener('command', e => e.preventDefault(), {once: true});
+            button.click();
+            if (fallback.matches(':popover-open')) return 'canceled command';
+            button.commandForElement = null;
+            button.click();
+            return fallback.matches(':popover-open') &&
+                JSON.stringify(calls) === '[["--inspect",true],["--inspect",true]]';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}

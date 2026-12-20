@@ -1472,7 +1472,9 @@ fn dispatch_button_command_event_if_needed(
             );
         }
     }
-    popover_action.is_some()
+    // Dispatch consumed this activation even when the command was custom
+    // or canceled. Do not run a second action through popovertarget.
+    true
 }
 
 fn apply_button_popover_action_if_needed(
