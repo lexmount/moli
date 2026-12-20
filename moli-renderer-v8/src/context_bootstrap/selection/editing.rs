@@ -41,7 +41,7 @@ pub(crate) use alignment::{
     EditingAlignment, EditingAlignmentState, align_editable_selection,
     editable_selection_alignment_state,
 };
-pub(crate) use deletion::delete_editable_selection;
+pub(crate) use deletion::{DeletionScope, delete_editable_selection};
 pub(crate) use format_block::{
     FormatBlockState, editable_selection_format_block_state, format_block_host_allows_children,
     format_editable_selection,
@@ -1363,8 +1363,20 @@ pub(in crate::context_bootstrap) fn beforeinput_target_range<'s>(
     let dom = runtime.dom_host();
     let document = dom.owner_document_handle(host)?;
     let selection = runtime.document_editing_selection(document)?;
+    let hosts = DeletionScope::for_input(
+        runtime,
+        document,
+        host,
+        input_type,
+        DeletionSource::Keyboard,
+    );
+    let host = hosts.root;
     let is_editable = |runtime: &PageScriptHost, node| {
-        runtime.dom_host().dom().contenteditable_editing_host(node) == Some(host)
+        runtime
+            .dom_host()
+            .dom()
+            .contenteditable_editing_host(node)
+            .is_some_and(|host| hosts.contains(host))
     };
     let (a, b) = (selection.start, selection.end);
     if !is_editable(runtime, a.container) || !is_editable(runtime, b.container) {

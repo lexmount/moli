@@ -1,6 +1,6 @@
 use super::PageScriptHost;
 use super::insert_text::{EditingInsertionTarget, editing_host_at_boundary, text_editing_target};
-use crate::context_bootstrap::delete_editable_selection;
+use crate::context_bootstrap::{DeletionScope, delete_editable_selection};
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
     element::{
@@ -64,18 +64,21 @@ pub(crate) fn delete_in_editing_host(
     {
         return false;
     }
+    let hosts =
+        DeletionScope::for_input(unsafe { &*runtime_ptr }, document, host, input_type, source);
     let Some(changed) =
-        super::editing_history::record_in_host(scope, runtime_ptr, document, host, |scope| {
+        super::editing_history::record_in_host(scope, runtime_ptr, document, hosts.root, |scope| {
             delete_editable_selection(
                 scope,
                 runtime_ptr,
                 document,
-                host,
+                hosts.root,
                 input_type,
                 source,
                 |runtime, node| {
                     runtime.document_is_fully_active(document)
-                        && editing_host_at_boundary(runtime, document, node) == Some(host)
+                        && editing_host_at_boundary(runtime, document, node)
+                            .is_some_and(|actual| hosts.contains(actual))
                 },
             )
         })

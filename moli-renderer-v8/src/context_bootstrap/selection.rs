@@ -13,10 +13,10 @@ pub(super) use dispatch::{boundary_order, selection_dispatch_change};
 #[cfg(feature = "devtools")]
 pub(crate) use editing::keyboard_editing_caret;
 pub(crate) use editing::{
-    EditingAlignment, EditingAlignmentState, EditingInlineProperty, EditingInlineStyle,
-    EditingInlineStyleOverrides, EditingInlineStyleState, EditingInlineValueState, EditingListKind,
-    EditingListState, FormatBlockState, TextInsertion, align_editable_selection,
-    delete_editable_selection, editable_selection_alignment_state,
+    DeletionScope, EditingAlignment, EditingAlignmentState, EditingInlineProperty,
+    EditingInlineStyle, EditingInlineStyleOverrides, EditingInlineStyleState,
+    EditingInlineValueState, EditingListKind, EditingListState, FormatBlockState, TextInsertion,
+    align_editable_selection, delete_editable_selection, editable_selection_alignment_state,
     editable_selection_format_block_state, editable_selection_inline_style_state,
     editable_selection_inline_value_state, editable_selection_list_state,
     format_block_host_allows_children, format_editable_selection, indent_editable_selection,

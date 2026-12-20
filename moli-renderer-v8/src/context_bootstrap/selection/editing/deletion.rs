@@ -43,6 +43,94 @@ use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter, options::WordBreakI
 
 type Boundary = SelectionBoundarySnapshot;
 
+#[derive(Clone, Copy)]
+pub(crate) struct DeletionScope {
+    pub(crate) root: DomHandle,
+    body: Option<DomHandle>,
+}
+
+impl DeletionScope {
+    pub(crate) fn contains(self, host: DomHandle) -> bool {
+        host == self.root || Some(host) == self.body
+    }
+
+    pub(crate) fn for_input(
+        runtime: &PageScriptHost,
+        document: DomHandle,
+        host: DomHandle,
+        input_type: TextEditInputType,
+        source: DeletionSource,
+    ) -> Self {
+        let local = Self {
+            root: host,
+            body: None,
+        };
+        let Some(forward) = input_type.deletion_direction() else {
+            return local;
+        };
+        if input_type.deletes_word() || !runtime.document_design_mode_enabled(document) {
+            return local;
+        }
+        Self::body_join(runtime, document, host, forward, source).unwrap_or(local)
+    }
+
+    // designMode normally edits the body and the rest of the document
+    // separately. Share their scope only for a caret joining two lines
+    // across the body boundary. This also scopes undo to both paragraphs.
+    fn body_join(
+        runtime: &PageScriptHost,
+        document: DomHandle,
+        host: DomHandle,
+        forward: bool,
+        source: DeletionSource,
+    ) -> Option<Self> {
+        let dom = runtime.dom_host();
+        let body = dom.document_body_handle_for_document(document)?;
+        let root = dom.parent_node(body)?;
+        let scope = Self {
+            root,
+            body: Some(body),
+        };
+        if !scope.contains(host) || !dom.is_html_element_named(body, "body") {
+            return None;
+        }
+        let selection = runtime.document_editing_selection(document)?;
+        let caret = selection.start;
+        if caret != selection.end
+            || dom.dom().contenteditable_editing_host(caret.container) != Some(host)
+        {
+            return None;
+        }
+        let neighbor = if forward == (host == body) {
+            dom.next_sibling(body)?
+        } else {
+            dom.previous_sibling(body)?
+        };
+        let editable = |runtime: &PageScriptHost, node| {
+            runtime
+                .dom_host()
+                .dom()
+                .contenteditable_editing_host(node)
+                .is_some_and(|host| scope.contains(host))
+        };
+        if !editable(runtime, neighbor) || dom.is_html_element_named(neighbor, "head") {
+            return None;
+        }
+        let AdjacentDeletion::Contents(bounds) =
+            adjacent_deletion(runtime, root, caret, forward, source, &editable)?
+        else {
+            return None;
+        };
+        let [left, right] = blocks_to_join(runtime, root, bounds)?;
+        let (inside, outside) = if dom.dom().contains(body, left) {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        (dom.dom().contains(body, inside) && dom.dom().contains(neighbor, outside)).then_some(scope)
+    }
+}
+
 enum AdjacentDeletion {
     Contents([Boundary; 2]),
     BreakAfterList([Boundary; 2]),
@@ -1302,6 +1390,15 @@ fn adjacent_deletion(
             let candidate = dom.node(child)?;
             let exit = boundary_of_node(dom, child, forward)?;
             if let Some(element) = candidate.as_element() {
+                // Outside a paragraph join the body is a separate editor
+                // in designMode. Deleting beside it must not treat it as
+                // one non-editable object.
+                if element.is_html_element("body")
+                    && dom.is_html_element_named(point.container, "html")
+                    && !is_editable(runtime, child)
+                {
+                    return None;
+                }
                 let computed = ComputedStyleRead::new(runtime, child);
                 let style = computed.rendered_style_facts()?;
                 let no_box = style.display == ComputedDisplayKind::None
