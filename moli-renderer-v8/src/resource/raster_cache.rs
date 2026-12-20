@@ -31,13 +31,20 @@ enum Variant {
     Region(RasterRegion),
 }
 
+impl From<RasterDecodePlan> for Variant {
+    fn from(plan: RasterDecodePlan) -> Self {
+        plan.region()
+            .map_or_else(|| Self::Level(plan.dimensions()), Self::Region)
+    }
+}
+
 type PixelKey = (Content, Variant);
 
 #[derive(Default)]
 struct Usage {
     sources: usize,
     drawable: Option<bool>,
-    has_regions: bool,
+    last_region: Option<RasterRegion>,
 }
 
 fn levels(dimensions: (u32, u32)) -> impl Iterator<Item = (u32, u32)> {
@@ -75,7 +82,11 @@ impl Index {
         budget: &SharedImageResourceBudget,
         plan: RasterDecodePlan,
         full: PixelKey,
-    ) -> Option<(ImageDecodedBytesPermit, Option<PixelLease>)> {
+    ) -> Option<(
+        RasterDecodePlan,
+        ImageDecodedBytesPermit,
+        Option<PixelLease>,
+    )> {
         if self.producers.len() >= IMAGE_DECODE_CONCURRENCY
             || (self.entries.len() + self.producers.len() >= MAX_ENTRIES && !self.evict_one())
         {
@@ -87,11 +98,25 @@ impl Index {
             && let Some(Pixels::Ready(original)) = self.entries.to_back(&full)
             && let Ok(permit) = budget.reserve_decoded(plan.output_bytes())
         {
-            return Some((permit, Some(original.clone())));
+            return Some((plan, permit, Some(original.clone())));
+        }
+        // An immediate renderer releases each brush before the next sprite.
+        // Use the previous window's cache residency, not its reference count.
+        // Only share the level if it fits without evicting another surface.
+        let content = full.0;
+        if let Some(region) = plan.region()
+            && let Some(previous) = self.users.get(&content)?.last_region
+            && previous.divisor == region.divisor
+            && let Some(Pixels::Ready(_)) = self.entries.get(&(content, Variant::Region(previous)))
+        {
+            let level = RasterDecodePlan::new(content.metadata, region.scale());
+            if let Ok(permit) = budget.reserve_decoded(level.peak_rgba_bytes()) {
+                return Some((level, permit, None));
+            }
         }
         self.reserve(budget, plan.peak_rgba_bytes())
             .ok()
-            .map(|permit| (permit, None))
+            .map(|permit| (plan, permit, None))
     }
 
     fn reserve(
@@ -133,7 +158,9 @@ impl Drop for Producer<'_> {
         let done = index.producers.remove(&self.key).expect("live producer");
         if let Some(result) = self.result.take() {
             let usage = index.users.get_mut(&self.key.0).expect("live producer");
-            usage.has_regions |= matches!(self.key.1, Variant::Region(_));
+            if let Variant::Region(region) = self.key.1 {
+                usage.last_region = Some(region);
+            }
             // An evicted surface need not be decoded again to resolve a
             // border fallback. Temporary errors never reach this branch.
             usage.drawable =
@@ -450,27 +477,27 @@ impl RasterSource {
         consume: impl FnOnce(&PixelLease) -> T,
     ) -> Result<Option<T>, AcquisitionError> {
         let (content, input) = self.content()?;
-        let variant = plan
-            .region()
-            .map_or_else(|| Variant::Level(plan.dimensions()), Variant::Region);
-        let key = (content, variant);
         let cache = &self.cache;
         let mut index = cache.index.lock();
         let full = (content, Variant::Level(self.dimensions()));
-        if plan.region().is_some()
-            && let Some(Pixels::Ready(original)) = index.entries.to_back(&full)
-        {
-            return Ok(Some(consume(original)));
+        let level = plan.region().map(|region| {
+            Variant::Level((
+                self.metadata.width / region.divisor,
+                self.metadata.height / region.divisor,
+            ))
+        });
+        for variant in std::iter::once(Variant::from(plan)).chain(level) {
+            let key = (content, variant);
+            match index.entries.to_back(&key) {
+                Some(Pixels::Ready(p)) => return Ok(Some(consume(p))),
+                Some(Pixels::Invalid) => return Ok(None),
+                None => {}
+            }
+            if let Some(done) = index.producers.get(&key) {
+                return Err(AcquisitionError::Busy(done.listen()));
+            }
         }
-        match index.entries.to_back(&key) {
-            Some(Pixels::Ready(p)) => return Ok(Some(consume(p))),
-            Some(Pixels::Invalid) => return Ok(None),
-            None => {}
-        }
-        if let Some(done) = index.producers.get(&key) {
-            return Err(AcquisitionError::Busy(done.listen()));
-        }
-        let Some((permit, original)) = index.admit(&cache.budget, plan, full) else {
+        let Some((plan, permit, original)) = index.admit(&cache.budget, plan, full) else {
             // Pins held by this very scene cannot be waited on. Only other
             // producers can finish independently and free a reservation.
             if index.producers.is_empty() {
@@ -478,6 +505,7 @@ impl RasterSource {
             }
             return Err(AcquisitionError::Busy(cache.progress.listen()));
         };
+        let key = (content, Variant::from(plan));
         index.producers.insert(key, Event::new());
         drop(index);
         let mut producer = Producer {
@@ -570,10 +598,36 @@ impl PaintImageSource for RasterSource {
         &self,
         region: RasterRegion,
     ) -> Result<Option<PixelLease>, ImageUnavailable> {
-        match RasterDecodePlan::for_region(self.metadata, region) {
-            Some(plan) => self.paint_pixels(plan),
-            _ => self.pixels(),
+        let Some(plan) = RasterDecodePlan::for_region(self.metadata, region) else {
+            return self.pixels_at_scale(region.scale());
+        };
+        let Some(pixels) = self.paint_pixels(plan)? else {
+            return Ok(None);
+        };
+        if (pixels.width, pixels.height) == plan.dimensions() {
+            return Ok(Some(pixels));
         }
+        // Vello converts the entire brush to premultiplied pixels at each
+        // draw. Copy just the visible rows from the shared level when there
+        // is room. This temporary brush never enters the cache.
+        let Ok(permit) = self.cache.budget.reserve_decoded(plan.output_bytes()) else {
+            return Ok(Some(pixels));
+        };
+        let mut rgba = Vec::with_capacity(plan.output_bytes());
+        let stride = pixels.width as usize * 4;
+        let x = region.x as usize * 4;
+        let end = x + region.width as usize * 4;
+        for row in pixels
+            .rgba
+            .chunks_exact(stride)
+            .skip(region.y as usize)
+            .take(region.height as usize)
+        {
+            rgba.extend_from_slice(&row[x..end]);
+        }
+        let data = moli_image::RgbaImage::try_new(region.width, region.height, rgba)
+            .map_err(|_| ImageUnavailable::Input)?;
+        Ok(Some(Arc::new(Resident { data, permit })))
     }
 }
 
@@ -586,7 +640,7 @@ impl Drop for RasterSource {
         let users = index.users.get_mut(&key).expect("live raster source");
         users.sources -= 1;
         if users.sources == 0 {
-            let regions = users.has_regions;
+            let regions = users.last_region.is_some();
             index.users.remove(&key);
             if regions {
                 index.entries.retain(|(content, _), _| *content != key);
@@ -929,21 +983,51 @@ mod tests {
         assert_eq!(manager.diagnostics().parked_count, 1);
         let _pressure = cache.budget.reserve_queued(MAX_QUEUED_IMAGE_BYTES).unwrap();
         let window = RasterRegion {
+            divisor: 1,
             x: 2,
             y: 1,
             width: 3,
             height: 7,
         };
+        let free = MAX_RETAINED_IMAGE_DECODED_BYTES - cache.budget.counters().2;
+        let tight = cache.budget.reserve_decoded(free).unwrap();
         assert!(Arc::ptr_eq(
             &full,
             &alias.pixels_for_region(window).unwrap().unwrap()
         ));
+        drop(tight);
         assert!(Arc::ptr_eq(&full, &alias.pixels().unwrap().unwrap()));
         assert_eq!(
             alias.pixels_at_scale(0.25).unwrap().unwrap().image(),
             &expected
         );
+        let thumb = alias.pixels_at_scale(0.25).unwrap().unwrap();
+        let reduced = RasterRegion {
+            divisor: 4,
+            x: 1,
+            y: 1,
+            width: 3,
+            height: 4,
+        };
+        let cropped = source.pixels_for_region(reduced).unwrap().unwrap();
+        assert_eq!((cropped.width, cropped.height), (3, 4));
+        for row in 0..4 {
+            let start = (8 * (row + 1) + 1) * 4;
+            assert_eq!(
+                &cropped.rgba[row * 12..(row + 1) * 12],
+                &expected.rgba[start..start + 12]
+            );
+        }
+        drop(cropped);
+        let free = MAX_RETAINED_IMAGE_DECODED_BYTES - cache.budget.counters().2;
+        let tight = cache.budget.reserve_decoded(free).unwrap();
+        assert!(Arc::ptr_eq(
+            &thumb,
+            &source.pixels_for_region(reduced).unwrap().unwrap()
+        ));
+        drop(tight);
         assert_eq!(cache.budget.raster_stats().0, 1);
+        drop(thumb);
         drop(full);
         while cache.index.lock().evict_one() {}
         assert!(source.is_drawable().unwrap());
@@ -951,7 +1035,7 @@ mod tests {
     }
 
     #[test]
-    fn clipped_native_png_matches_the_full_image_with_a_window_only_budget() {
+    fn clipped_png_matches_its_level_with_a_window_only_budget() {
         use moli_layout::{
             PaintColor, PaintFragment, PaintImage, PaintImageResource, PaintImageSampling,
             PaintRect, PaintSnapshot, PaintTransform2D, PaintViewport,
@@ -965,36 +1049,89 @@ mod tests {
         .unwrap();
         let bytes = moli_image::encode_png(&image).unwrap().bytes;
         let metadata = moli_image::probe_raster_image(&bytes).unwrap();
+        let half = RasterDecodePlan::new(metadata, 0.5).decode(&bytes).unwrap();
         let encoded = moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes);
         let source = RasterSource::new(cache.clone(), encoded, metadata).unwrap();
         const WINDOW: usize = 18 * 18 * 4;
-        let _pressure = cache
-            .budget
-            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - WINDOW)
-            .unwrap();
-        for sampling in [PaintImageSampling::Linear, PaintImageSampling::Nearest] {
-            for x in [9., 67.] {
+        for (reference, sampling, scratch, y) in [
+            (&image, PaintImageSampling::Linear, 0, 81.),
+            (&image, PaintImageSampling::Nearest, 0, 81.),
+            (&half, PaintImageSampling::Linear, 18 * 16, 25.),
+        ] {
+            while cache.index.lock().evict_one() {}
+            let _pressure = cache
+                .budget
+                .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - WINDOW - scratch)
+                .unwrap();
+            let size = reference.width as f32;
+            for x in [9., size - 37.] {
                 let mut frame =
                     PaintSnapshot::new(PaintViewport::new(16, 16, 1.), PaintColor::WHITE);
                 let id = frame.add_image(PaintImageResource::Source(source.clone()));
                 frame.push_fragment(PaintFragment::Image(PaintImage {
                     image: id,
-                    destination: PaintRect::new(-x, -81., 128., 128.),
+                    destination: PaintRect::new(-x, -y, size, size),
                     sampling,
                     transform: PaintTransform2D::IDENTITY,
                 }));
                 let cropped = moli_paint::raster_snapshot(&frame).unwrap();
-                frame.images[0] = PaintImageResource::Pixels(Arc::new(image.clone()));
+                frame.images[0] = PaintImageResource::Pixels(Arc::new(reference.clone()));
                 assert_eq!(
                     cropped.rgba,
                     moli_paint::raster_snapshot(&frame).unwrap().rgba
                 );
-                assert_eq!(cache.budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
+                assert_eq!(
+                    cache.budget.counters().2,
+                    MAX_RETAINED_IMAGE_DECODED_BYTES - scratch
+                );
             }
         }
-        assert_eq!(cache.budget.raster_stats().1, 4 * WINDOW as u64);
+        assert_eq!(cache.budget.raster_stats().1, 6 * WINDOW as u64);
         drop(source);
         assert!(cache.index.lock().entries.is_empty());
+    }
+
+    #[test]
+    fn successive_sprite_windows_share_one_level_when_it_fits() {
+        let image = RgbaImage::try_new(128, 128, vec![111; 128 * 128 * 4]).unwrap();
+        let bytes = moli_image::encode_png(&image).unwrap().bytes;
+        let metadata = moli_image::probe_raster_image(&bytes).unwrap();
+        let encoded = moli_parkable_image::ParkableImageManager::default().from_frozen_bytes(bytes);
+        let window = |x| RasterRegion {
+            divisor: 2,
+            x,
+            y: 1,
+            width: 8,
+            height: 8,
+        };
+        for tight in [false, true] {
+            let cache = RasterCache::new(SharedImageResourceBudget::default());
+            let _pressure = tight.then(|| {
+                cache
+                    .budget
+                    .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - (2 * 8 * 8 * 4 + 8 * 16))
+                    .unwrap()
+            });
+            let source = RasterSource::new(cache.clone(), encoded.clone(), metadata).unwrap();
+            let read = |x| source.pixels_for_region(window(x)).unwrap().unwrap();
+            let first = read(0);
+            assert_eq!(first.width, 8);
+            assert!(Arc::ptr_eq(&first, &read(0)));
+            // The CPU renderer consumes the first brush before the next draw.
+            drop(first);
+            let second = read(8);
+            assert_eq!(second.width, 8);
+            if !tight {
+                let retained = cache.budget.counters().2;
+                for x in 9..45 {
+                    assert_eq!(read(x).image(), second.image());
+                }
+                assert_eq!(cache.budget.counters().2, retained);
+            }
+            assert_eq!(cache.budget.raster_stats().0, 2);
+            drop((second, source));
+            assert!(cache.index.lock().entries.is_empty());
+        }
     }
 
     #[test]

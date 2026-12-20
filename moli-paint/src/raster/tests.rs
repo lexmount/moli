@@ -1962,3 +1962,48 @@ fn unavailable_input_is_never_retried_as_pixel_pressure() {
     ));
     assert_eq!(missing.0.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn pixel_pressure_reuses_a_fitting_step_until_the_next_band() {
+    use moli_layout::{ImageUnavailable, PaintImageResource, PaintImageSource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug, Default)]
+    struct Windows(AtomicUsize);
+    impl PaintImageSource for Windows {
+        fn dimensions(&self) -> (u32, u32) {
+            (16, 64)
+        }
+        fn pixels_for_region(
+            &self,
+            region: moli_image::RasterRegion,
+        ) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
+            // One 4-row tile and its sampling fringe fit at a time.
+            if region.height <= 6 {
+                return Ok(None);
+            }
+            self.pixels()
+        }
+        fn pixels_at_scale(
+            &self,
+            _: f64,
+        ) -> Result<Option<moli_image::PixelLease>, ImageUnavailable> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(ImageUnavailable::PixelBudget)
+        }
+    }
+
+    let mut frame = snapshot(16, 64, 1.);
+    let windows = Arc::new(Windows::default());
+    let image = frame.add_image(PaintImageResource::Source(windows.clone()));
+    frame.push_fragment(PaintFragment::Image(PaintImage {
+        image,
+        sampling: PaintImageSampling::Linear,
+        destination: PaintRect::new(0., 0., 16., 64.),
+        transform: PaintTransform2D::IDENTITY,
+    }));
+    let output = raster_snapshot(&frame).unwrap();
+    assert!(output.rgba.iter().all(|&value| value == 255));
+    // Full height, then 32, 16, and 8 rows once in each half.
+    assert_eq!(windows.0.load(Ordering::SeqCst), 7);
+}
