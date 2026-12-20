@@ -88,6 +88,22 @@ impl ViewportBuffers {
         let damage = previous.map_or(0..self.layout.height, |previous| {
             raster_damage_rows(previous, snapshot, self.layout)
         });
+        // A reader may still pin the latest slot. With no damage we can
+        // publish those immutable pixels again instead of repainting an older
+        // writable slot. Keep advancing frame and snapshot identity.
+        if damage.is_empty()
+            && let Some(slot) = self.storage.iter().find(|slot| {
+                slot.versions
+                    .as_ref()
+                    .is_some_and(|v| Arc::ptr_eq(v, &self.band_versions))
+            })
+        {
+            self.last_frame = Some(frame.clone());
+            return Ok(Some(ViewportPixels {
+                bytes: Arc::clone(&slot.bytes),
+                band_versions: Arc::clone(&self.band_versions),
+            }));
+        }
         let mut versions = Arc::clone(&self.band_versions);
         if !damage.is_empty() {
             self.version = self
@@ -557,6 +573,50 @@ mod tests {
         output.unbind(binding);
         assert!(changes.has_changed().unwrap());
         assert_ne!(output.visual_revision(), frame_revision);
+    }
+
+    #[tokio::test]
+    async fn unchanged_viewport_reuses_pinned_pixels_only_for_the_same_publication() -> Result<()> {
+        use crate::runtime::{Browser, BrowserConfig};
+
+        let browser = Browser::new(
+            BrowserConfig::default().with_layout_policy(crate::LayoutPolicy::Realtime),
+        )?;
+        let mut page = browser.fetch("data:text/html,Hello").await?;
+        let surface = ViewportSurface {
+            inner_width: 40,
+            inner_height: 30,
+            ..Default::default()
+        };
+        let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+        let mut frame = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            frames
+                .updates
+                .wait_for(|f| f.as_ref().is_some_and(|f| f.snapshot.is_some())),
+        )
+        .await??
+        .clone()
+        .unwrap();
+        let layout = ViewportBuffers::layout_for(surface)?;
+        let mut buffers = ViewportBuffers::new(
+            layout,
+            std::array::from_fn(|_| Vec::with_capacity(layout.byte_len)),
+        )?;
+        let mut cache = RasterCache::default();
+        let first = buffers.paint(&frame, &mut cache)?.unwrap();
+        frame.sequence += 1;
+        let next = buffers.paint(&frame, &mut cache)?.unwrap();
+        assert!(Arc::ptr_eq(&first.bytes, &next.bytes));
+        assert_eq!(
+            buffers.last_frame.as_ref().unwrap().sequence,
+            frame.sequence
+        );
+        frame.viewport_revision += 1;
+        let resized = buffers.paint(&frame, &mut cache)?.unwrap();
+        assert!(!Arc::ptr_eq(&first.bytes, &resized.bytes));
+        assert_eq!(first.bytes, resized.bytes);
+        Ok(())
     }
 
     #[test]
