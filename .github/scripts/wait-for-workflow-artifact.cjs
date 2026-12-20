@@ -1,7 +1,7 @@
 'use strict';
 
-const DEFAULT_POLL_INTERVAL_MS = 30_000;
-const DEFAULT_TIMEOUT_MS = 110 * 60_000;
+const POLL_INTERVAL_MS = 30_000;
+const EARLY_REPORT_WINDOW_MS = 110 * 60_000;
 const MAX_ARTIFACT_NAMES = 20;
 
 function normalizeArtifactNames(artifactNames) {
@@ -24,184 +24,64 @@ function normalizeArtifactNames(artifactNames) {
   return names;
 }
 
-async function pollWorkflowArtifacts({
-  artifactNames,
-  listArtifacts,
-  getWorkflowRun,
-  now = Date.now,
-  sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
-  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-}) {
-  const names = normalizeArtifactNames(artifactNames);
-  const deadline = now() + timeoutMs;
-
-  while (true) {
-    const artifacts = await listArtifacts();
-    const availableNames = new Set(
-      artifacts
-        .filter((artifact) => artifact.expired !== true)
-        .map((artifact) => artifact.name)
-    );
-    const availableArtifacts = names.filter((name) => availableNames.has(name));
-    const missingArtifacts = names.filter((name) => !availableNames.has(name));
-    if (missingArtifacts.length === 0) {
-      return {
-        availableArtifacts,
-        missingArtifacts,
-        conclusion: '',
-      };
-    }
-
-    const workflowRun = await getWorkflowRun();
-    if (workflowRun.status === 'completed') {
-      return {
-        availableArtifacts,
-        missingArtifacts,
-        conclusion: workflowRun.conclusion || 'failure',
-      };
-    }
-
-    const remainingMs = deadline - now();
-    if (remainingMs <= 0) {
-      return {
-        availableArtifacts,
-        missingArtifacts,
-        conclusion: 'timed_out',
-      };
-    }
-    await sleep(Math.min(pollIntervalMs, remainingMs));
-  }
-}
-
-async function pollWorkflowArtifact({
-  artifactName,
-  listArtifacts,
-  getWorkflowRun,
-  now = Date.now,
-  sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
-  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-}) {
-  const result = await pollWorkflowArtifacts({
-    artifactNames: [artifactName],
-    listArtifacts,
-    getWorkflowRun,
-    now,
-    sleep,
-    pollIntervalMs,
-    timeoutMs,
-  });
-  return {
-    artifactAvailable: result.availableArtifacts.includes(artifactName),
-    conclusion: result.conclusion,
-  };
-}
-
-async function waitForWorkflowArtifact({
-  github,
-  context,
-  core,
-  artifactName,
-  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-}) {
-  const run = context.payload.workflow_run;
-  if (!run?.id) {
-    throw new Error('workflow_run.id is required');
-  }
-  if (!artifactName) {
-    throw new Error('artifactName is required');
-  }
-
-  const owner = context.repo.owner;
-  const repo = context.repo.repo;
-  const runId = run.id;
-  const result = await pollWorkflowArtifact({
-    artifactName,
-    pollIntervalMs,
-    timeoutMs,
-    listArtifacts: async () => {
-      const response = await github.rest.actions.listWorkflowRunArtifacts({
-        owner,
-        repo,
-        run_id: runId,
-        per_page: 100,
-      });
-      return response.data.artifacts;
-    },
-    getWorkflowRun: async () => {
-      const response = await github.rest.actions.getWorkflowRun({
-        owner,
-        repo,
-        run_id: runId,
-      });
-      return response.data;
-    },
-  });
-
-  core.setOutput('artifact_available', String(result.artifactAvailable));
-  core.setOutput('conclusion', result.conclusion);
-
-  if (!result.artifactAvailable) {
-    core.notice(
-      `Workflow run ${runId} finished or the wait timed out before ${artifactName} was uploaded.`
-    );
-  }
-}
-
+// The in_progress event can publish evidence early. Only CI itself can
+// declare a terminal result, and its completed event gets a fresh lookup.
 async function waitForWorkflowArtifacts({
   github,
   context,
   core,
   artifactNames,
-  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
+  now = Date.now,
+  sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
 }) {
   const run = context.payload.workflow_run;
   if (!run?.id) {
     throw new Error('workflow_run.id is required');
   }
   const names = normalizeArtifactNames(artifactNames);
-  const owner = context.repo.owner;
-  const repo = context.repo.repo;
-  const runId = run.id;
-  const result = await pollWorkflowArtifacts({
-    artifactNames: names,
-    pollIntervalMs,
-    timeoutMs,
-    listArtifacts: async () => {
-      const response = await github.rest.actions.listWorkflowRunArtifacts({
-        owner,
-        repo,
-        run_id: runId,
-        per_page: 100,
-      });
-      return response.data.artifacts;
-    },
-    getWorkflowRun: async () => {
-      const response = await github.rest.actions.getWorkflowRun({
-        owner,
-        repo,
-        run_id: runId,
-      });
-      return response.data;
-    },
-  });
+  const params = { ...context.repo, run_id: run.id };
+  const { actions } = github.rest;
+  const deadline = now() + EARLY_REPORT_WINDOW_MS;
 
-  core.setOutput('available_artifacts', JSON.stringify(result.availableArtifacts));
-  core.setOutput('missing_artifacts', JSON.stringify(result.missingArtifacts));
-  core.setOutput('all_available', String(result.missingArtifacts.length === 0));
-  core.setOutput('conclusion', result.conclusion);
+  while (true) {
+    const current = run.status === 'completed'
+      ? run
+      : (await actions.getWorkflowRun(params)).data;
+    if (current.conclusion === 'cancelled') {
+      break;
+    }
 
-  if (result.missingArtifacts.length !== 0) {
-    core.notice(
-      `Workflow run ${runId} finished or the wait timed out before these artifacts were uploaded: ${result.missingArtifacts.join(', ')}.`
+    const { data } = await actions.listWorkflowRunArtifacts({ ...params, per_page: 100 });
+    const uploaded = new Set(
+      data.artifacts.filter((artifact) => !artifact.expired).map((artifact) => artifact.name)
     );
+    const available = names.filter((name) => uploaded.has(name));
+    const missing = names.filter((name) => !uploaded.has(name));
+    if (current.status === 'completed' || missing.length === 0) {
+      core.setOutput('publish', 'true');
+      core.setOutput('available_artifacts', JSON.stringify(available));
+      core.setOutput('all_available', String(missing.length === 0));
+      core.setOutput('conclusion', current.conclusion || 'in_progress');
+      if (missing.length) {
+        core.notice(
+          `Workflow run ${run.id} completed without these artifacts: ${missing.join(', ')}.`
+        );
+      }
+      return;
+    }
+
+    const remainingMs = deadline - now();
+    if (current.status !== 'in_progress' || remainingMs <= 0) {
+      core.notice(`Deferring the report until workflow run ${run.id} completes.`);
+      break;
+    }
+    await sleep(Math.min(POLL_INTERVAL_MS, remainingMs));
   }
+
+  // The aggregate workflow parses this output even when publication is deferred.
+  core.setOutput('publish', 'false');
+  core.setOutput('available_artifacts', '[]');
+  core.setOutput('all_available', 'false');
 }
 
-module.exports = waitForWorkflowArtifact;
-module.exports.pollWorkflowArtifact = pollWorkflowArtifact;
-module.exports.pollWorkflowArtifacts = pollWorkflowArtifacts;
-module.exports.waitForWorkflowArtifacts = waitForWorkflowArtifacts;
+module.exports = waitForWorkflowArtifacts;
