@@ -49,6 +49,38 @@ fn computed_style_is_published_on_canonical_element_data_and_reused() {
 }
 
 #[test]
+fn rendered_check_reads_observed_ancestor_styles_without_rebinding() {
+    let mut host = test_host();
+    let root = host.create_element("main");
+    let visible = host.create_element("p");
+    let hidden = host.create_element("section");
+    let child = host.create_element("p");
+    let unresolved = host.create_element("p");
+    assert!(host.append_child(host.document_handle(), root));
+    assert!(host.append_child(root, visible));
+    assert!(host.append_child(root, hidden));
+    assert!(host.append_child(hidden, child));
+    assert!(host.append_child(root, unresolved));
+    assert!(host.set_attribute(hidden, "style", "display: none"));
+
+    let engine = MoliStyleEngine::new();
+    let url = url::Url::parse("https://example.test/").unwrap();
+    let inputs = FullStyleWorldSnapshot::default();
+    for target in [visible, child] {
+        computed_style_snapshot_for_test(&engine, &host, &url, target, &inputs);
+    }
+
+    // Holding the binding catches a fresh traversal per element without timing the export.
+    engine.dom_adapter.with_bound_host(&host, |binding| {
+        assert!(engine.is_rendered_after_style_observation(&host, visible));
+        assert!(!engine.is_rendered_after_style_observation(&host, hidden));
+        assert!(!engine.is_rendered_after_style_observation(&host, child));
+        assert!(!engine.is_rendered_after_style_observation(&host, unresolved));
+        assert_eq!(binding.bound_node_count(), 0);
+    });
+}
+
+#[test]
 fn presentational_hint_restyles_self_and_recascades_inherited_values() {
     let mut host = test_host();
     let document = host.document_handle();

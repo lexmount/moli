@@ -151,18 +151,16 @@ pub(crate) fn note_style_mutations(
 
 /// Ordinary style updates reconcile declarations into the same instances that
 /// getters and script methods observe. They collect values, never author callbacks.
-pub(crate) fn animation_style_may_apply(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    if runtime.animation_service().has_effects()
-        || runtime
-            .dom_host()
-            .owner_document_handle(handle)
-            .is_some_and(|d| runtime.document_has_css_lifecycle_style_sources(d))
-    {
+pub(crate) fn animation_style_may_apply(
+    runtime: &PageScriptHost,
+    style: &ComputedStyleRead<'_>,
+) -> bool {
+    if runtime.animation_service().has_effects() || style.has_css_lifecycle_style_sources() {
         return true;
     }
     // Inline effects on a flat-tree ancestor may be first observed through
     // its descendant. No full Document scan is needed for this admission.
-    let mut current = Some(handle);
+    let mut current = Some(style.handle_for_animation());
     while let Some(node) = current {
         if element_has_inline_css_lifecycle(runtime, node) {
             return true;
@@ -176,11 +174,7 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
     let handle = style.handle_for_animation();
     let state = runtime.animation_service();
     let may_have_declarations = || {
-        runtime
-            .dom_host()
-            .owner_document_handle(handle)
-            .is_some_and(|document| runtime.document_has_css_lifecycle_style_sources(document))
-            || element_has_inline_css_lifecycle(runtime, handle)
+        style.has_css_lifecycle_style_sources() || element_has_inline_css_lifecycle(runtime, handle)
     };
     let possible = (!state.has_effects()).then(may_have_declarations);
     if possible == Some(false) {

@@ -3,10 +3,11 @@ pub(super) fn resolve_moli_computed_style_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
-    value: &str,
+    serialized: String,
     context: StyleComputationContext,
     resolution: StyleResolutionContext<'_>,
 ) -> String {
+    let value = serialized.as_str();
     if property == "accent-color" && value.eq_ignore_ascii_case("auto") {
         return "auto".to_owned();
     }
@@ -32,7 +33,7 @@ pub(super) fn resolve_moli_computed_style_value(
         return zoom;
     }
     if property == "font-family" {
-        return normalize_cssom_font_family_value(value).unwrap_or_else(|| value.to_owned());
+        return normalize_cssom_font_family_value(value).unwrap_or(serialized);
     }
     if context.boxless_document
         && (matches!(
@@ -51,7 +52,7 @@ pub(super) fn resolve_moli_computed_style_value(
             .iter()
             .any(|prefix| property.starts_with(prefix)))
     {
-        return value.to_owned();
+        return serialized;
     }
     if matches!(property, "grid-template-columns" | "grid-template-rows")
         && let Some(tracks) = resolved_grid_template_tracks(runtime, handle, property)
@@ -116,7 +117,7 @@ pub(super) fn resolve_moli_computed_style_value(
     if matches!(property, "min-width" | "min-height") && (value.is_empty() || value == "auto") {
         return resolve_computed_auto_min_size(runtime, handle, resolution);
     }
-    value.to_owned()
+    serialized
 }
 
 fn resolved_grid_template_tracks(

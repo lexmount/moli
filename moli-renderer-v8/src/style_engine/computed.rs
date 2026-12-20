@@ -85,26 +85,25 @@ impl MoliStyleEngine {
         let Some(document) = host.owner_document_handle(handle) else {
             return false;
         };
-        self.dom_adapter.with_bound_host(host, |adapter| {
-            let mut current = handle;
-            loop {
-                let Some(element) = adapter.element(host, current) else {
-                    return false;
-                };
-                if element.borrow_data().is_none_or(|data| {
-                    !data.has_styles() || data.styles.primary().clone_display().is_none()
-                }) {
-                    return false;
-                }
-                let Some(parent) = host.flat_tree_parent(current) else {
-                    return false;
-                };
-                if parent == document {
-                    return true;
-                }
-                current = parent;
+        // A fresh binding per element would repeatedly clear the node table
+        // sized by the preceding document-wide style pass.
+        let mut current = handle;
+        loop {
+            if self
+                .dom_adapter
+                .stored_element_display(document, current)
+                .is_none_or(|display| display.is_none())
+            {
+                return false;
             }
-        })
+            let Some(parent) = host.flat_tree_parent(current) else {
+                return false;
+            };
+            if parent == document {
+                return true;
+            }
+            current = parent;
+        }
     }
 }
 

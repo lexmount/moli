@@ -324,6 +324,46 @@ fn export_values(
         .collect()
 }
 
+#[test]
+fn document_export_preserves_property_columns_and_refreshes_animation_sources() {
+    let mut vm = fixture(
+        "<style id=rules></style><p id=first style='--Token:one'></p><p id=second style='--Token:two'></p>",
+    );
+    let nodes = {
+        let host = vm.context_host_weak_for_test().upgrade().unwrap();
+        let host = host.borrow();
+        ["first", "second"].map(|id| host.dom_host().element_handle_by_id(id).unwrap())
+    };
+    let properties = [
+        "OPACITY",
+        "unknown-property",
+        "--Token",
+        "cssFloat",
+        "opacity",
+    ]
+    .map(str::to_owned);
+    for (css, opacity) in [
+        ("", "1"),
+        (
+            "@keyframes dim { from, to { opacity: .25 } } #second { animation: dim 10s both paused }",
+            "0.25",
+        ),
+        ("", "1"),
+    ] {
+        vm.eval(&format!(
+            "document.getElementById('rules').textContent = '{css}'"
+        ))
+        .unwrap();
+        assert_eq!(
+            export_values(&vm, nodes, &properties),
+            [
+                ["1", "", "one", "none", "1"],
+                [opacity, "", "two", "none", opacity],
+            ]
+        );
+    }
+}
+
 // Observable values below were calibrated against Chromium 145.0.7632.6.
 #[test]
 fn cold_document_export_matches_single_reads_across_contents_and_selector_branches() {

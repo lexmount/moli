@@ -676,13 +676,11 @@ pub(crate) fn computed_style_export_values_for_document_snapshot(
         values.push(value);
     }
     observation.prepare_targets(available.iter().map(|&(_, handle)| handle));
+    let properties = declaration::SnapshotProperties::new(properties);
     for (index, handle) in available {
         let style = observation.read(handle);
         values[index] = ComputedStyleExportValues {
-            values: properties
-                .iter()
-                .map(|property| style.property(property))
-                .collect(),
+            values: properties.values_for(&style),
             own_visibility: style.computed_style_has_own_visibility_value(),
             original_display: style.computed_style_original_display(),
             hides_contents: style.computed_style_hides_contents(),
