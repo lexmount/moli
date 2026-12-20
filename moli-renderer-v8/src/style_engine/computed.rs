@@ -980,14 +980,16 @@ fn record_screen_restyle<E: TElement>(
 
 /// Compare the values actually presented, including intermediate and final
 /// animation samples, against the values in the retained boxes.
-pub(crate) fn published_style_damage(
+pub(crate) fn published_style_difference(
     old: &ComputedValues,
     new: &ComputedValues,
-) -> ServoRestyleDamage {
+) -> style::matching::StyleDifference {
+    let mut difference =
+        ServoRestyleDamage::compute_style_difference::<moli_selector::StyloElement<'_>>(old, new);
     if old.effective_zoom != new.effective_zoom || old.writing_mode != new.writing_mode {
-        return ServoRestyleDamage::RELAYOUT;
+        difference.damage |= ServoRestyleDamage::RELAYOUT;
     }
-    ServoRestyleDamage::compute_style_difference::<moli_selector::StyloElement<'_>>(old, new).damage
+    difference
 }
 
 fn with_lazily_resolved_pseudo_style<R>(

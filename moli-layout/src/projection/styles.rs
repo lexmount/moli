@@ -7,14 +7,38 @@ use crate::{
 };
 use anyhow::{Context as _, bail, ensure};
 use style::{
-    properties::ComputedValues, servo::restyle_damage::ServoRestyleDamage as Damage, servo_arc::Arc,
+    invalidation::element::restyle_hints::RestyleHint, matching::StyleDifference,
+    properties::ComputedValues, servo::restyle_damage::ServoRestyleDamage as Damage,
+    servo_arc::Arc,
 };
 
-fn primary_styles<N>(
+/// One pending element update. Only animation sampling needs the primary
+/// comparison before layout checks the other boxes.
+pub struct ScreenStyleUpdate<N> {
+    source: N,
+    styles: ResolvedLayoutElementStyles,
+    sampled: Option<(Arc<ComputedValues>, Damage)>,
+}
+
+impl<N: Copy> ScreenStyleUpdate<N> {
+    pub fn new(source: N, styles: ResolvedLayoutElementStyles) -> Self {
+        Self {
+            source,
+            styles,
+            sampled: None,
+        }
+    }
+
+    pub fn source(&self) -> N {
+        self.source
+    }
+}
+
+fn primary_styles<N: Copy>(
     styles: Vec<(N, Arc<ComputedValues>)>,
-) -> impl Iterator<Item = (N, ResolvedLayoutElementStyles)> {
+) -> impl Iterator<Item = ScreenStyleUpdate<N>> {
     styles.into_iter().map(|(node, style)| {
-        (
+        ScreenStyleUpdate::new(
             node,
             ResolvedLayoutElementStyles::from_primary(ResolvedLayoutStyle::from_stylo(style)),
         )
@@ -24,11 +48,35 @@ fn primary_styles<N>(
 impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
     /// The last sampled style, which can differ from the after-change cascade.
     pub fn published_style(&self, source: N) -> Option<&ComputedValues> {
+        self.published_primary(source).map(AsRef::as_ref)
+    }
+
+    fn published_primary(&self, source: N) -> Option<&Arc<ComputedValues>> {
         let id = *self.world.source_mapping.get(&source)?;
-        self.world.boxes[id]
-            .style
+        self.world.boxes[id].style.stylo_computed_values()
+    }
+
+    /// Use the same comparison to find inheriting children now and to
+    /// validate the principal box when committing the batch.
+    pub fn sample_primary(
+        &self,
+        update: &mut ScreenStyleUpdate<N>,
+        compare: impl FnOnce(&ComputedValues, &ComputedValues) -> StyleDifference,
+    ) -> anyhow::Result<RestyleHint> {
+        if update.styles.primary().display() == crate::LayoutDisplay::None {
+            return Ok(RestyleHint::empty());
+        }
+        let old = self
+            .published_primary(update.source)
+            .context("unmapped_sample")?;
+        let new = update
+            .styles
+            .primary()
             .stylo_computed_values()
-            .map(AsRef::as_ref)
+            .context("missing_style")?;
+        let diff = compare(old, new);
+        update.sampled = Some((old.clone(), diff.damage));
+        Ok(diff.child_restyle_hint(old, new, false))
     }
 
     /// Apply canonical repaint damage to principal boxes.
@@ -93,7 +141,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
     pub fn refresh_styles(
         &mut self,
         tree: &mut FrozenLayoutTree<N>,
-        styles: impl IntoIterator<Item = (N, ResolvedLayoutElementStyles)>,
+        styles: impl IntoIterator<Item = ScreenStyleUpdate<N>>,
         resolver: Option<&mut dyn LayoutStyleResolver<N>>,
         compare: impl Fn(&ComputedValues, &ComputedValues) -> Damage,
         scroll_offset: impl Fn(N) -> LayoutPoint,
@@ -169,7 +217,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
 
     fn update_published_styles<T>(
         &mut self,
-        styles: impl IntoIterator<Item = (N, ResolvedLayoutElementStyles)>,
+        styles: impl IntoIterator<Item = ScreenStyleUpdate<N>>,
         mut resolver: Option<&mut dyn LayoutStyleResolver<N>>,
         compare: impl Fn(&ComputedValues, &ComputedValues) -> Damage,
         project: impl FnOnce(&mut Self, &[LayoutBoxId], bool) -> anyhow::Result<T>,
@@ -177,12 +225,37 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let world = &mut self.world;
         let mut replacements = HashMap::new();
         let mut pseudos = HashMap::new();
-        for (source, styles) in styles {
+        let mut reproject = false;
+        let mut check_damage = |id: LayoutBoxId, next: &ResolvedLayoutStyle, sampled: Option<_>| {
+            let previous = world.boxes[id]
+                .style
+                .stylo_computed_values()
+                .context("missing_previous_style")?;
+            let damage = if let Some((old, damage)) = sampled {
+                // Inheritance was resolved against this exact publication.
+                ensure!(Arc::ptr_eq(previous, &old), "stale_sample");
+                damage
+            } else {
+                compare(
+                    previous,
+                    next.stylo_computed_values()
+                        .context("missing_current_style")?,
+                )
+            };
+            ensure!(
+                Damage::RECALCULATE_OVERFLOW.contains(damage),
+                "layout_style"
+            );
+            reproject |= !Damage::REPAINT.contains(damage);
+            Ok(())
+        };
+        for update in styles {
+            let source = update.source;
             let Some(&id) = world.source_mapping.get(&source) else {
                 // A hidden sibling can share a selector or an inherited
                 // animation with a visible element. It had and still has no
                 // boxes. A flattened display:contents subtree is different.
-                if styles.primary().display() == crate::LayoutDisplay::None
+                if update.styles.primary().display() == crate::LayoutDisplay::None
                     && !world.display_contents_mapping.contains_key(&source)
                 {
                     continue;
@@ -197,13 +270,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             if old.source != Some(source) || element.namespace != LayoutNamespace::Html {
                 bail!("non_principal_box");
             }
-            let (mut next, before, after) = styles.into_parts();
+            let (mut next, before, after) = update.styles.into_parts();
             // The same used-display and intrinsic sizing adjustments are applied
             // when the principal box is built (including buttons and inputs).
             next.apply_principal_box_semantics(element);
             if matches!(element.category, LayoutElementCategory::Table(_)) {
                 next.retain_table_geometry(&old.style);
             }
+            check_damage(id, &next, update.sampled)?;
             replacements.insert(id, next);
             for (pseudo, style) in [(LayoutPseudo::Before, before), (LayoutPseudo::After, after)] {
                 if let Some(style) = style {
@@ -237,6 +311,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     ) && let (Some(owner), Some(pseudo)) = (item.owner, item.pseudo)
                         && let Some(next) = pseudos.remove(&(owner, pseudo))
                     {
+                        check_damage(child, &next, None)?;
                         generated.push((child, next));
                     }
                 }
@@ -264,12 +339,12 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                             crate::LayoutDisplay::Block,
                         )
                         .context("anonymous_style")?;
+                    check_damage(child, &style, None)?;
                     anonymous.push((child, style));
                 }
             }
         }
         replacements.extend(anonymous);
-        let mut reproject = false;
         let role = |world: &LayoutWorld<N>, id: LayoutBoxId| {
             (
                 crate::stacking::role(world, id),
@@ -278,19 +353,6 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         };
         for (&id, next) in &replacements {
             let old = &world.boxes[id];
-            let previous = old
-                .style
-                .stylo_computed_values()
-                .context("missing_previous_style")?;
-            let computed = next
-                .stylo_computed_values()
-                .context("missing_current_style")?;
-            let damage = compare(previous, computed);
-            ensure!(
-                Damage::RECALCULATE_OVERFLOW.contains(damage),
-                "layout_style"
-            );
-            reproject |= !Damage::REPAINT.contains(damage);
             ensure!(old.style.can_repaint_with(next), "box_inputs");
             // The winning border colors live in the collapsed table grid.
             if old.collapsed_table_border_part
