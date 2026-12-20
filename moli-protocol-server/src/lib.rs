@@ -8,6 +8,7 @@ mod cdp_frontend_router;
 mod cdp_scheduler;
 mod cdp_writer;
 mod config;
+pub mod control_auth;
 pub mod protocol_server;
 pub mod runtime_thread_budget;
 

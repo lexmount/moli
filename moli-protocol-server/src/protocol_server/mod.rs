@@ -25,6 +25,7 @@ use tracing::info;
 use uuid::Uuid;
 
 pub use crate::config::ServerConfig;
+use crate::control_auth::{self, ControlToken};
 pub use instance_control::{BrowserInstanceControl, InstanceCommand};
 
 #[cfg(feature = "ace-protocol")]
@@ -141,6 +142,24 @@ impl ProtocolServer {
     pub async fn serve_with_control(&self, control: BrowserInstanceControl) -> Result<()> {
         let mut control = control;
         control.expose_command_line = self.config.enable_automation;
+        // Decide before opening a socket, so a refused exposure never listens.
+        let exposure = control_auth::check_exposure(
+            &self.config.host,
+            self.config.control_token.is_some(),
+            self.config.allow_unauthenticated_remote,
+        )?;
+        if exposure == control_auth::Exposure::UnauthenticatedRemote {
+            // Printed directly so log-level filters cannot hide it.
+            eprintln!(
+                "WARNING: serving the control port on non-loopback host {} without authentication \
+                 ({}). Anyone who can reach this port can control the browser and read local files. \
+                 Set {} or {} to require a bearer token.",
+                self.config.host,
+                control_auth::ALLOW_UNAUTHENTICATED_REMOTE_FLAG,
+                control_auth::CDP_TOKEN_ENV,
+                control_auth::CDP_TOKEN_FILE_FLAG,
+            );
+        }
         let listener = TcpListener::bind(self.config.bind_target())
             .await
             .with_context(|| {
@@ -164,6 +183,7 @@ impl ProtocolServer {
             control,
         )?;
         app_state.remote_allow_origins = self.config.remote_allow_origins.clone();
+        app_state.control_token = self.config.control_token.clone();
 
         #[cfg(feature = "ace-protocol")]
         self.notify_runtime_ready(&app_state);
@@ -503,13 +523,14 @@ fn guard_routes(router: Router<AppState>, app_state: AppState) -> ProtocolRouter
     let addr = app_state.addr;
     let control = app_state.control.clone();
     let remote_allow_origins = app_state.remote_allow_origins.clone();
+    let control_token = app_state.control_token.clone();
     let router = router
         .with_state(app_state)
         .layer(middleware::from_fn_with_state(control, instance_admission));
     // The outer make-service wrapper bypasses Router's own eager finalization.
     let router = router.with_state(());
     let router = trailing_slash::TrailingSlashLayer::new(&[JSON_DISCOVERY_PATH]).layer(router);
-    RequestGuard::new(router, addr, &remote_allow_origins)
+    RequestGuard::new(router, addr, &remote_allow_origins, control_token)
 }
 
 async fn instance_admission(
@@ -577,6 +598,7 @@ struct AppState {
     remote_allow_origins: Vec<String>,
     #[cfg(feature = "molio")]
     devtools_frontend: Arc<str>,
+    control_token: Option<ControlToken>,
     browser_id: Uuid,
     navigation_runtime_config: NavigationRuntimeConfig,
     browser_ws_url: String,
@@ -633,6 +655,7 @@ impl AppState {
             remote_allow_origins: Vec::new(),
             #[cfg(feature = "molio")]
             devtools_frontend: cdp::DEFAULT_FRONTEND.into(),
+            control_token: None,
             browser_id,
             browser_ws_url: format!("ws://{addr}/devtools/browser/{browser_id}"),
             bidi_ws_url: format!("ws://{addr}/session"),

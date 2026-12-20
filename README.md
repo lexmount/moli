@@ -181,6 +181,13 @@ moli serve --layout
 moli serve --layout --resource
 ```
 
+`moli serve` binds `127.0.0.1` by default. To require a bearer token on the
+control port (all `/json/*` endpoints, CDP WebSockets, WebDriver Classic and
+BiDi), set `MOLI_CDP_TOKEN` or pass `--cdp-token-file FILE` (the file wins when
+both are set; at least 32 bytes). Clients then send
+`Authorization: Bearer <token>`. A non-loopback `--host` without a token is
+refused unless `--allow-unauthenticated-remote` is given.
+
 The same endpoint serves all three protocols: CDP, WebDriver Classic, and
 WebDriver BiDi. Playwright can connect directly over CDP:
 

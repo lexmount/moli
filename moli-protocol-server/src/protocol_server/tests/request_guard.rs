@@ -403,3 +403,160 @@ async fn request_guard_allows_native_and_same_origin_websocket_clients_for_all_p
     }
     server.abort();
 }
+
+const CONTROL_TOKEN: &str = "integration-token-0123456789abcdef";
+
+fn control_token() -> crate::control_auth::ControlToken {
+    crate::control_auth::ControlToken::parse(
+        CONTROL_TOKEN.as_bytes(),
+        crate::control_auth::CDP_TOKEN_ENV,
+    )
+    .unwrap()
+}
+
+async fn spawn_token_protected_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test protocol server");
+    let addr = listener.local_addr().expect("test protocol server addr");
+    let mut state = protocol_server_test_state(
+        addr,
+        FetchConfig::default(),
+        OptionalResourceFetchMask::NONE,
+    );
+    state.control_token = Some(control_token());
+    let server = tokio::spawn(async move {
+        let service = axum::ServiceExt::<Request<Body>>::into_make_service(build_router(state));
+        axum::serve(listener, service)
+            .await
+            .expect("test protocol server should serve");
+    });
+    (addr, server)
+}
+
+#[tokio::test]
+async fn request_guard_control_token_protects_every_http_endpoint() {
+    let mut state = test_state();
+    state.control_token = Some(control_token());
+    let router = build_router(state);
+    let bearer = format!("Bearer {CONTROL_TOKEN}");
+    for (method, path) in [
+        (Method::GET, "/json"),
+        (Method::GET, "/json/list"),
+        (Method::GET, "/json/version"),
+        (Method::GET, "/json/protocol"),
+        (Method::PUT, "/json/new?about:blank"),
+        (Method::GET, "/status"),
+        (Method::GET, "/unknown/"),
+    ] {
+        for authorization in [None, Some("Bearer wrong"), Some("Basic Zm9vOmJhcg==")] {
+            let mut request = Request::builder()
+                .method(method.clone())
+                .uri(path)
+                .header(header::HOST, "127.0.0.1:9222");
+            if let Some(value) = authorization {
+                request = request.header(header::AUTHORIZATION, value);
+            }
+            let response = router
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {path} {authorization:?}"
+            );
+            assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
+            let body: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            assert!(
+                body["error"].as_str().unwrap().starts_with("cdp_auth_"),
+                "{body}"
+            );
+            assert!(!body.to_string().contains(CONTROL_TOKEN));
+        }
+    }
+    // The token is never read from the query string.
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/json/version?token={CONTROL_TOKEN}"))
+                .header(header::HOST, "127.0.0.1:9222")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    for path in ["/json/version", "/json/list", "/status"] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::HOST, "127.0.0.1:9222")
+                    .header(header::AUTHORIZATION, &bearer)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+    }
+    // Host validation still answers 403 first, even with the right token.
+    let response = router
+        .oneshot(
+            Request::builder()
+                .uri("/json/version")
+                .header(header::HOST, "rebinding.attacker.example")
+                .header(header::AUTHORIZATION, &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn request_guard_control_token_protects_websocket_upgrades_for_all_protocols() {
+    let (addr, server) = spawn_token_protected_server().await;
+    // The guard runs before routing, so even unknown target ids must get 401
+    // rather than 404: an unauthenticated client learns nothing about targets.
+    for endpoint in [
+        format!("ws://{addr}/devtools/browser/unknown"),
+        format!("ws://{addr}/devtools/page/unknown"),
+        format!("ws://{addr}/session"),
+    ] {
+        for authorization in [None, Some("Bearer wrong")] {
+            let mut request = endpoint.as_str().into_client_request().unwrap();
+            if let Some(value) = authorization {
+                request
+                    .headers_mut()
+                    .insert(header::AUTHORIZATION, value.parse().unwrap());
+            }
+            match connect_async(request).await.expect_err("unauthenticated") {
+                Error::Http(response) => assert_eq!(
+                    response.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{endpoint} {authorization:?}"
+                ),
+                error => panic!("expected HTTP 401 for {endpoint}, got {error:?}"),
+            }
+        }
+    }
+    let mut request = format!("ws://{addr}/session")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {CONTROL_TOKEN}").parse().unwrap(),
+    );
+    let (mut socket, response) = connect_async(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    socket.close(None).await.unwrap();
+    server.abort();
+}

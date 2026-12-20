@@ -535,6 +535,22 @@ pub struct ServeArgs {
     #[arg(long, value_name = "ORIGINS", value_delimiter = ',')]
     pub remote_allow_origins: Vec<String>,
 
+    /// Require `Authorization: Bearer <token>` on every request to the control
+    /// port: CDP `/json/*` and WebSocket upgrades, WebDriver Classic and BiDi.
+    /// Reads the token from FILE, trimming surrounding whitespace; it must be
+    /// at least 32 visible ASCII bytes. Without this flag the token comes from
+    /// the MOLI_CDP_TOKEN environment variable; if both are set, the file wins.
+    /// There is deliberately no flag that takes the token itself, because
+    /// command lines are visible to other local users. The token travels in
+    /// plain HTTP, so tunnel or TLS-proxy remote connections.
+    #[arg(long, value_name = "FILE")]
+    pub cdp_token_file: Option<String>,
+
+    /// Start on a non-loopback --host without a control token. By default that
+    /// is refused, because anyone who can reach the port controls the browser.
+    #[arg(long)]
+    pub allow_unauthenticated_remote: bool,
+
     /// Set the screencast interval in milliseconds (default: 1000).
     /// Requires --lazy or --realtime.
     #[arg(

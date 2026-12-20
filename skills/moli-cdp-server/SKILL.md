@@ -59,6 +59,9 @@ await browser.close();
 
 - Bind to `127.0.0.1` by default. Expose another host only when the user
   explicitly needs remote access and has addressed network access controls.
+  A non-loopback `--host` requires a control token (`MOLI_CDP_TOKEN` or
+  `--cdp-token-file`, at least 32 bytes); clients then send
+  `Authorization: Bearer <token>` on HTTP and WebSocket requests.
 - Treat Moli as a remote endpoint. Avoid Chrome launch flags and assumptions
   that require a local Chromium executable.
 - Expect selected CDP coverage, not complete Chrome protocol parity. Preserve
