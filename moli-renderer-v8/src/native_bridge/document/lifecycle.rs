@@ -15,6 +15,7 @@ use super::insert_image::exec_command_insert_image;
 use super::insert_list::{exec_command_insert_list, list_command_state};
 use super::insert_text::{
     editing_insertion_target, exec_command_insert_text, rich_editing_host_for_selection,
+    text_editing_target,
 };
 use super::link::{create_link_command_target, exec_command_link};
 use super::remove_format::exec_command_remove_format;
@@ -1077,15 +1078,15 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
             document_handle,
             super::editing_history::Direction::Redo,
         ),
-        Ok(
-            EditingCommand::InsertLineBreak
-            | EditingCommand::InsertParagraph
-            | EditingCommand::InsertText,
-        ) => editing_insertion_target(runtime, document_handle).is_some(),
-        Ok(EditingCommand::Delete | EditingCommand::ForwardDelete) => {
+        Ok(EditingCommand::InsertLineBreak | EditingCommand::InsertParagraph) => {
             editing_insertion_target(runtime, document_handle).is_some()
+        }
+        Ok(EditingCommand::InsertText) => text_editing_target(runtime, document_handle).is_some(),
+        Ok(EditingCommand::Delete | EditingCommand::ForwardDelete) => {
+            text_editing_target(runtime, document_handle).is_some()
                 || (runtime.document_is_fully_active(document_handle)
-                    && runtime.document_design_mode_enabled(document_handle))
+                    && runtime.document_design_mode_enabled(document_handle)
+                    && !runtime.selection_has_select_boundary(document_handle))
         }
         Ok(EditingCommand::InsertHtml) => {
             insert_html_command_target(runtime, document_handle).is_some()

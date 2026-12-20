@@ -422,6 +422,9 @@ pub(crate) fn replace_contenteditable_selection_after_beforeinput(
     let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
         return false;
     };
+    if runtime.selection_has_select_boundary(document) {
+        return false;
+    }
     let typing = matches!(input_type, TextEditInputType::InsertText);
     // Plaintext hosts still need the same placeholder and visible-space
     // handling as insertText. Keep non-typing actions on their own path.

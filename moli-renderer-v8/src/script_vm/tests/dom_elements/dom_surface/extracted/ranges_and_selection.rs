@@ -1782,6 +1782,99 @@ fn keyboard_enter_at_table_boundaries_breaks_in_the_next_editable_cell() {
     }
 }
 
+#[test]
+fn text_commands_treat_select_as_a_single_editable_object() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-edit.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+      (() => {
+        const host = document.querySelector("div");
+        const sel = getSelection();
+        host.focus();
+        let inputs = 0;
+        host.oninput = () => ++inputs;
+        for (const command of ["delete", "forwardDelete", "insertText"]) {
+          host.innerHTML = "<p>before</p><select multiple><optgroup><option>one</option>" +
+                           "<option selected>two</option></optgroup></select><p>after</p>";
+          const control = host.children[1];
+          const [a, b] = control.options;
+          const before = host.innerHTML;
+          inputs = 0;
+          for (const args of [
+            [a.firstChild, 1, a.firstChild, 1],
+            [host.firstChild.firstChild, 3, a.firstChild, 2],
+            [host.lastChild.firstChild, 2, b, 0],
+            [a, 0, b, 1],
+            [control.firstChild, 0, control.firstChild, 2],
+            [control, 0, control, 1],
+          ]) {
+            sel.setBaseAndExtent(...args);
+            const range = sel.getRangeAt(0);
+            if (document.queryCommandEnabled(command) || document.execCommand(command, false, "X") ||
+                inputs || host.innerHTML !== before || control.options[1] !== b || !b.selected ||
+                sel.getRangeAt(0) !== range) return command + " edited the options";
+          }
+          sel.setBaseAndExtent(host, 1, host, 2);
+          if (!document.queryCommandEnabled(command) || !document.execCommand(command, false, "X") ||
+              inputs !== 1 || host.contains(control) || control.options[1] !== b ||
+              host.textContent !== (command === "insertText" ? "beforeXafter" : "beforeafter"))
+            return command + " did not replace the control";
+        }
+        return "ok";
+      })()
+    "#).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_text_edits_recheck_select_boundaries_after_beforeinput() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-key.test/",
+        "<!doctype html><div contenteditable>abc<select><option>def</option></select></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        const option = host.querySelector("option").firstChild;
+        const sel = getSelection();
+        host.focus();
+        let events = [];
+        host.onbeforeinput = () => {
+          events.push("beforeinput");
+          sel.collapse(option, 1);
+        };
+        host.oninput = () => events.push("input");
+    "#,
+    )
+    .unwrap();
+    for (key, code, text) in [
+        ("Delete", "Delete", ""),
+        ("Backspace", "Backspace", ""),
+        ("x", "KeyX", "x"),
+    ] {
+        vm.eval("events = []; sel.collapse(host.firstChild, 1)")
+            .unwrap();
+        vm.dispatch_key_event("keydown", key, code, text, 0, false, !text.is_empty())
+            .unwrap();
+        assert_eq!(
+            vm.eval("events.join() + ':' + host.textContent").unwrap(),
+            "beforeinput:abcdef",
+            "{key}"
+        );
+        vm.eval("events = []; sel.collapse(option, 1)").unwrap();
+        vm.dispatch_key_event("keydown", key, code, text, 0, false, !text.is_empty())
+            .unwrap();
+        assert_eq!(
+            vm.eval("events.join() + ':' + host.textContent").unwrap(),
+            ":abcdef",
+            "{key}"
+        );
+    }
+}
+
 #[cfg(feature = "devtools")]
 #[test]
 fn keyboard_enter_moves_outside_the_selected_control() {
