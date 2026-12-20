@@ -1,6 +1,8 @@
 use super::*;
 use crate::native_bridge::callback_value_dom_handle;
-use crate::native_bridge::element::{contenteditable_editing_host, focus_element};
+use crate::native_bridge::element::{
+    contenteditable_editing_host, focus_element_preserving_selection,
+};
 use crate::native_bridge::throw_dom_exception;
 use crate::webidl;
 
@@ -133,7 +135,7 @@ pub(in crate::context_bootstrap) fn selection_collapse_callback<'s>(
         return;
     }
     if selection_set_collapsed(scope, selection, node, parsed.offset) {
-        selection_focus_editing_host_for_boundary(scope, node);
+        focus_editing_host_for_anchor(scope, node);
         selection_dispatch_change(scope);
     }
 }
@@ -160,7 +162,10 @@ fn node_is_in_selection_document<'s>(
     root.strict_equals(document.into())
 }
 
-pub(super) fn selection_focus_editing_host_for_boundary<'s>(
+// Selection APIs focus the editor containing the anchor, even for a
+// backward range. Install the range first so focus listeners see it and
+// can replace it without the caller restoring a stale selection.
+pub(super) fn focus_editing_host_for_anchor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) {
@@ -170,10 +175,18 @@ pub(super) fn selection_focus_editing_host_for_boundary<'s>(
     let Some(handle) = callback_value_dom_handle(scope, node.into()) else {
         return;
     };
-    let Some(editing_host) = contenteditable_editing_host(unsafe { &*runtime_ptr }, handle) else {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(editing_host) = contenteditable_editing_host(runtime, handle) else {
         return;
     };
-    focus_element(scope, runtime_ptr, editing_host);
+    // A script may update the selection of an unfocused frame. That does
+    // not transfer keyboard focus between browsing contexts.
+    if runtime.active_element_handle() != Some(editing_host)
+        && runtime.window_endpoint_for_focus_target(editing_host)
+            == Some(runtime.focused_window_endpoint())
+    {
+        focus_element_preserving_selection(scope, runtime_ptr, editing_host);
+    }
 }
 
 fn selection_shadow_including_tree_root<'s>(
@@ -215,6 +228,7 @@ pub(in crate::context_bootstrap) fn selection_collapse_to_start_callback<'s>(
     };
     let start_offset = range_boundary_offset(scope, range, RangeBoundarySide::Start) as u32;
     if selection_set_collapsed(scope, selection, start_node, start_offset) {
+        focus_editing_host_for_anchor(scope, start_node);
         selection_dispatch_change(scope);
     }
 }
@@ -236,6 +250,7 @@ pub(in crate::context_bootstrap) fn selection_collapse_to_end_callback<'s>(
     };
     let end_offset = range_boundary_offset(scope, range, RangeBoundarySide::End) as u32;
     if selection_set_collapsed(scope, selection, end_node, end_offset) {
+        focus_editing_host_for_anchor(scope, end_node);
         selection_dispatch_change(scope);
     }
 }
@@ -314,6 +329,7 @@ pub(in crate::context_bootstrap) fn selection_extend_callback<'s>(
         parsed.focus_offset,
         direction,
     );
+    focus_editing_host_for_anchor(scope, anchor_node);
     selection_dispatch_change(scope);
 }
 
@@ -357,7 +373,9 @@ pub(in crate::context_bootstrap) fn selection_select_all_children_callback<'s>(
             object_number_property(scope, child_nodes, "length").map(|len| len as u32)
         })
         .unwrap_or(0);
-    select_all_children(scope, selection, document, parsed.node, end_offset);
+    if select_all_children(scope, selection, document, parsed.node, end_offset) {
+        focus_editing_host_for_anchor(scope, parsed.node);
+    }
 }
 
 pub(crate) fn select_all_children<'s>(
@@ -418,13 +436,17 @@ pub(in crate::context_bootstrap) fn selection_set_base_and_extent_callback<'s>(
     let Some(document) = node_owner_document_or_self(scope, parsed.anchor_node) else {
         return;
     };
-    set_selection_boundaries(
+    if set_selection_boundaries(
         scope,
-        args.this(),
+        selection,
         document,
         (parsed.anchor_node, parsed.anchor_offset),
         (parsed.focus_node, parsed.focus_offset),
-    );
+    )
+    .is_some()
+    {
+        focus_editing_host_for_anchor(scope, parsed.anchor_node);
+    }
 }
 
 pub(in crate::context_bootstrap) fn set_selection_boundaries<'s>(
