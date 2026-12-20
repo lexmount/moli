@@ -359,17 +359,19 @@ impl RasterSource {
             None => self.read_input()?,
         };
         let snapshot = &input.snapshot;
-        let mut result = plan.decode(snapshot);
-        if result.is_err()
-            && let Some(fallback) = plan.full_decode_fallback()
-        {
-            drop(permit);
-            permit = self
-                .cache
-                .reserve(fallback.peak_rgba_bytes())
-                .map_err(|_| ImageUnavailable)?;
-            result = fallback.decode(snapshot);
-        }
+        let result = match plan.decode_once(snapshot) {
+            Ok(Some(image)) => Ok(image),
+            Err(error) => Err(error),
+            Ok(None) => {
+                drop(permit);
+                let fallback = plan.full_decode_fallback().expect("scaled decode");
+                permit = self
+                    .cache
+                    .reserve(fallback.peak_rgba_bytes())
+                    .map_err(|_| ImageUnavailable)?;
+                fallback.decode(snapshot)
+            }
+        };
         let image = match result {
             Ok(image) => Arc::new(image),
             Err(error) => {
@@ -558,6 +560,40 @@ mod tests {
             cache.budget.counters().2,
             MAX_RETAINED_IMAGE_DECODED_BYTES - 4
         );
+    }
+
+    #[test]
+    fn a_thumbnail_only_expands_its_reservation_for_a_full_frame_fallback() {
+        let cache = RasterCache::new(SharedImageResourceBudget::default());
+        let manager = moli_parkable_image::ParkableImageManager::default();
+        let source = |bytes: Vec<u8>| {
+            let metadata = moli_image::probe_raster_image(&bytes).unwrap();
+            RasterSource::new(cache.clone(), manager.from_frozen_bytes(bytes), metadata).unwrap()
+        };
+        let rgba = RgbaImage::try_new(64, 64, vec![255; 64 * 64 * 4]).unwrap();
+        let direct = source(moli_image::encode_png(&rgba).unwrap().bytes);
+        let mut bytes = vec![];
+        let mut encoder = png::Encoder::new(&mut bytes, 64, 64);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[77; 64 * 64])
+            .unwrap();
+        let full = source(bytes);
+        let thumb = 8 * 8 * 4;
+        let pressure = cache
+            .budget
+            .reserve_decoded(MAX_RETAINED_IMAGE_DECODED_BYTES - 2 * thumb - 8 * 16)
+            .unwrap();
+        let first = direct.pixels_at_scale(0.125).unwrap().unwrap();
+        assert_eq!(first.rgba.len(), thumb);
+        assert!(full.pixels_at_scale(0.125).is_err());
+        assert_eq!(cache.budget.raster_stats().0, 1);
+        drop(pressure);
+        let gray = full.pixels_at_scale(0.125).unwrap().unwrap();
+        assert_eq!(&gray.rgba[..4], &[77, 77, 77, 255]);
+        assert_eq!(cache.budget.counters().2, 2 * thumb);
     }
 
     #[test]

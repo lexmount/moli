@@ -113,7 +113,7 @@ pub(super) fn decode(
     bytes: &[u8],
     source: RasterImageMetadata,
     output: (u32, u32),
-) -> Result<RgbaImage, RasterDecodeError> {
+) -> Result<Option<RgbaImage>, RasterDecodeError> {
     crate::raster::check_encoded_budget(bytes)?;
     let demux = Demux::new(bytes)?;
     let canvas = demux.dimensions();
@@ -138,7 +138,10 @@ pub(super) fn decode(
     // separately, so filter those images after decoding like partial frames.
     let scale =
         output != canvas && frame.size == canvas && (!frame.has_alpha || data.starts_with(b"VP8L"));
-    let (width, height) = if scale { output } else { canvas };
+    if output != canvas && !scale {
+        return Ok(None);
+    }
+    let (width, height) = output;
     let mut rgba = vec![0; checked_rgba_len(width, height)?];
     let stride = width as usize * 4;
     let offset = y as usize * stride + x as usize * 4;
@@ -167,11 +170,7 @@ pub(super) fn decode(
     if status != webp::VP8StatusCode::VP8_STATUS_OK {
         return Err(RasterDecodeError::WebP("invalid frame data"));
     }
-    let image = RgbaImage::try_new(width, height, rgba)?;
-    if (width, height) == output {
-        return Ok(image);
-    }
-    Ok(crate::scale::reduce(&image, output.0, output.1)?)
+    Ok(Some(RgbaImage::try_new(width, height, rgba)?))
 }
 
 #[cfg(test)]

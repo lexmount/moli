@@ -162,6 +162,7 @@ pub fn decode_raster_image_with_metadata(
         RasterImageFormat::Jpeg => decode_jpeg(bytes)?,
         RasterImageFormat::WebP => {
             crate::webp::decode(bytes, metadata, (metadata.width, metadata.height))?
+                .expect("full WebP canvas needs no fallback")
         }
         format @ (RasterImageFormat::Gif | RasterImageFormat::Bmp) => {
             let decoded = decode_gif_or_bmp(bytes, format)
