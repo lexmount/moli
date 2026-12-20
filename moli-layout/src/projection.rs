@@ -1953,7 +1953,7 @@ mod dependency_tests {
     }
 
     #[test]
-    fn sampled_damage_is_used_once_and_only_for_its_publication() {
+    fn refresh_reuses_sampled_primary_damage() {
         use crate::{ResolvedLayoutElementStyles, ResolvedLayoutStyle};
         use style::{
             matching::{StyleChange, StyleDifference},
@@ -1967,43 +1967,31 @@ mod dependency_tests {
             vec![],
             None,
         );
-        let comparisons = std::cell::Cell::new(0);
-        let compare = |_: &ComputedValues, _: &ComputedValues| {
-            comparisons.set(comparisons.get() + 1);
-            StyleDifference {
+        let mut next = (*computed).clone();
+        next.mutate_background().set_background_color(Color::BLACK);
+        let style = ResolvedLayoutStyle::from_stylo(Arc::new(next));
+        let mut update =
+            ScreenStyleUpdate::new(0, ResolvedLayoutElementStyles::from_primary(style));
+        let hint = retained
+            .sample_primary(&mut update, |_, _| StyleDifference {
                 damage: Damage::REPAINT,
                 change: StyleChange::Changed {
                     reset_only: true,
                     custom_properties_changed: false,
                 },
-            }
-        };
-        let sample = |color| {
-            let mut next = (*computed).clone();
-            next.mutate_background().set_background_color(color);
-            let style = ResolvedLayoutStyle::from_stylo(Arc::new(next));
-            let mut update =
-                ScreenStyleUpdate::new(0, ResolvedLayoutElementStyles::from_primary(style));
-            let hint = retained.sample_primary(&mut update, compare).unwrap();
-            assert!(!hint.is_empty());
-            update
-        };
-        // Both samples start from the same publication. Applying the first
-        // invalidates the second sample's assumptions about inheritance.
-        let first = sample(Color::BLACK);
-        let stale = sample(Color::WHITE);
-        let mut refresh = |update| {
-            retained.refresh_styles(
+            })
+            .unwrap();
+        assert!(!hint.is_empty());
+        let reprojected = retained
+            .refresh_styles(
                 &mut tree,
                 [update],
                 None,
-                |old, new| compare(old, new).damage,
+                |_, _| panic!("sampled primary style was compared twice"),
                 |_| LayoutPoint::ZERO,
             )
-        };
-        assert!(!refresh(first).unwrap());
-        assert_eq!(refresh(stale).unwrap_err().to_string(), "stale_sample");
-        assert_eq!(comparisons.get(), 2);
+            .unwrap();
+        assert!(!reprojected);
         assert_eq!(
             retained.world.boxes[retained.world.root]
                 .style

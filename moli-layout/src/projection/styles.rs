@@ -12,12 +12,12 @@ use style::{
     servo_arc::Arc,
 };
 
-/// One pending element update. Only animation sampling needs the primary
-/// comparison before layout checks the other boxes.
+/// One element update for the current synchronous refresh. Animation
+/// sampling computes the primary damage while resolving inheritance.
 pub struct ScreenStyleUpdate<N> {
     source: N,
     styles: ResolvedLayoutElementStyles,
-    sampled: Option<(Arc<ComputedValues>, Damage)>,
+    sampled_damage: Option<Damage>,
 }
 
 impl<N: Copy> ScreenStyleUpdate<N> {
@@ -25,7 +25,7 @@ impl<N: Copy> ScreenStyleUpdate<N> {
         Self {
             source,
             styles,
-            sampled: None,
+            sampled_damage: None,
         }
     }
 
@@ -48,12 +48,11 @@ fn primary_styles<N: Copy>(
 impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
     /// The last sampled style, which can differ from the after-change cascade.
     pub fn published_style(&self, source: N) -> Option<&ComputedValues> {
-        self.published_primary(source).map(AsRef::as_ref)
-    }
-
-    fn published_primary(&self, source: N) -> Option<&Arc<ComputedValues>> {
         let id = *self.world.source_mapping.get(&source)?;
-        self.world.boxes[id].style.stylo_computed_values()
+        self.world.boxes[id]
+            .style
+            .stylo_computed_values()
+            .map(AsRef::as_ref)
     }
 
     /// Use the same comparison to find inheriting children now and to
@@ -67,7 +66,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             return Ok(RestyleHint::empty());
         }
         let old = self
-            .published_primary(update.source)
+            .published_style(update.source)
             .context("unmapped_sample")?;
         let new = update
             .styles
@@ -75,7 +74,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             .stylo_computed_values()
             .context("missing_style")?;
         let diff = compare(old, new);
-        update.sampled = Some((old.clone(), diff.damage));
+        update.sampled_damage = Some(diff.damage);
         Ok(diff.child_restyle_hint(old, new, false))
     }
 
@@ -227,20 +226,16 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let mut pseudos = HashMap::new();
         let mut reproject = false;
         let mut check_damage = |id: LayoutBoxId, next: &ResolvedLayoutStyle, sampled: Option<_>| {
-            let previous = world.boxes[id]
-                .style
-                .stylo_computed_values()
-                .context("missing_previous_style")?;
-            let damage = if let Some((old, damage)) = sampled {
-                // Inheritance was resolved against this exact publication.
-                ensure!(Arc::ptr_eq(previous, &old), "stale_sample");
-                damage
-            } else {
-                compare(
-                    previous,
+            let damage = match sampled {
+                Some(damage) => damage,
+                None => compare(
+                    world.boxes[id]
+                        .style
+                        .stylo_computed_values()
+                        .context("missing_previous_style")?,
                     next.stylo_computed_values()
                         .context("missing_current_style")?,
-                )
+                ),
             };
             ensure!(
                 Damage::RECALCULATE_OVERFLOW.contains(damage),
@@ -277,7 +272,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             if matches!(element.category, LayoutElementCategory::Table(_)) {
                 next.retain_table_geometry(&old.style);
             }
-            check_damage(id, &next, update.sampled)?;
+            check_damage(id, &next, update.sampled_damage)?;
             replacements.insert(id, next);
             for (pseudo, style) in [(LayoutPseudo::Before, before), (LayoutPseudo::After, after)] {
                 if let Some(style) = style {
