@@ -98,31 +98,21 @@ impl PageScriptHost {
             return true;
         }
         if image_source_can_decode(self, request.element, request.request_key.url()) {
-            if let Some((sequence, source)) = self.raster_request(request.element) {
-                // A tiny resident input is safe to consume in the initial
-                // microtask. Parked or large inputs use the blocking pool.
-                if source.needs_worker() {
-                    if self.submit_decode_promise(request.element_owner, id, source) {
+            // Only a cached result can settle on this microtask. Even
+            // tiny cold images can be waiting on an independent producer.
+            let result = match self.raster_request(request.element) {
+                None => ImageDecodeCompletion::Resolve,
+                Some((sequence, source)) => match source.cached_result() {
+                    Some(true) => ImageDecodeCompletion::Resolve,
+                    None if self.submit_decode_promise(request.element_owner, id, source) => {
                         request.state = PendingImageDecodeRequestState::Decoding(sequence);
                         self.pending_image_decode_requests.insert(id, request);
-                    } else {
-                        self.settle_image_decode_request(
-                            scope,
-                            request,
-                            ImageDecodeCompletion::Reject,
-                        );
+                        return true;
                     }
-                    return true;
-                }
-                if !matches!(
-                    moli_layout::PaintImageSource::pixels(source.as_ref()),
-                    Ok(Some(_))
-                ) {
-                    self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Reject);
-                    return true;
-                }
-            }
-            self.settle_image_decode_request(scope, request, ImageDecodeCompletion::Resolve);
+                    _ => ImageDecodeCompletion::Reject,
+                },
+            };
+            self.settle_image_decode_request(scope, request, result);
             return true;
         }
         let waits_for_current_load =
@@ -302,6 +292,13 @@ impl PageScriptHost {
             self.pending_image_decode_requests.remove(&id);
         }
         retired_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_pixel_decode_in_flight(&self) -> bool {
+        self.pending_image_decode_requests
+            .values()
+            .any(|request| matches!(request.state, PendingImageDecodeRequestState::Decoding(_)))
     }
 
     #[cfg(test)]

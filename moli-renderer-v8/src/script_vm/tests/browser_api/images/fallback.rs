@@ -678,6 +678,7 @@ async fn first_layout_during_replacement_does_not_show_an_undisplayed_decode() {
             )
             .unwrap();
             run_next_image_event_task(&mut page, &loader, "preloaded image").await;
+            finish_image_decodes(&mut page, &loader).await;
             assert_eq!(page.eval("image.naturalWidth").unwrap(), "1");
             assert_eq!(budget.counters().2, 4);
             page.publish_layout_for_test().unwrap();
@@ -754,6 +755,7 @@ async fn numeric_layout_can_attach_and_detach_an_image_before_geometry_publicati
     .unwrap();
     run_next_image_event_task(&mut page, &loader, "preloaded").await;
     page.eval("image.decode()").unwrap();
+    finish_image_decodes(&mut page, &loader).await;
     let publications = page.layout_pass_observability_for_test().1;
     page.eval("document.body.append(image)").unwrap();
     page._context_host.borrow().accept_numeric_layout_for_test();
@@ -924,6 +926,7 @@ async fn losing_the_image_box_drops_only_the_old_display_during_replacement() {
             .unwrap();
             run_next_image_event_task(&mut page, &loader, "first image").await;
             page.eval("image.decode()").unwrap();
+            finish_image_decodes(&mut page, &loader).await;
             page.publish_layout_for_test().unwrap();
             page.eval(
                 "globalThis.events = []; image.onload = image.onerror = e => events.push(e.type);

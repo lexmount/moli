@@ -236,6 +236,7 @@ async fn superseding_an_image_with_a_queued_completion_cannot_reclaim_its_succes
         assert_eq!(vm.eval("events.join()").unwrap(), "load,load");
         assert_eq!(budget.counters().2, 0);
         vm.eval("image.decode()").unwrap();
+        finish_image_decodes(&mut vm, &loader).await;
         assert_eq!(budget.counters().2, 4);
     }
 }
@@ -270,6 +271,7 @@ async fn svg_replacement_queues_the_measured_tree_while_waiting_for_the_old_disp
     run_next_image_event_task(&mut vm, &loader, "old raster").await;
     vm.publish_layout_for_test().unwrap();
     vm.eval("image.decode()").unwrap();
+    finish_image_decodes(&mut vm, &loader).await;
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="17" height="8"><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><g/><rect width="17" height="8"/></svg>"#;
     let before = budget.counters().2;
     let measured = moli_svg_dom::SvgImageDocument::parse(
@@ -366,6 +368,7 @@ async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
         );
         assert_eq!(budget.raster_stats().0, 0);
         vm.eval("a.decode(); b.decode()").unwrap();
+        finish_image_decodes(&mut vm, &loader).await;
         assert_eq!(budget.raster_stats().0, 1);
         assert_eq!(budget.counters().2, MAX_RETAINED_IMAGE_DECODED_BYTES);
         // A transient capture at a different viewport cannot establish a
@@ -406,6 +409,7 @@ async fn simultaneous_replacements_can_reclaim_their_shared_display_decode() {
         }
         assert_eq!(vm.eval("events.join()").unwrap(), "load,load", "{second}");
         vm.eval("a.decode(); b.decode()").unwrap();
+        finish_image_decodes(&mut vm, &loader).await;
         drop(occupied);
         assert_eq!(budget.counters().2, width * 4);
     }
@@ -727,6 +731,7 @@ async fn pixel_stream_failure_rejects_decode_without_refiring_load_or_error() {
     run_next_image_event_task(&mut vm, &loader, "valid metadata").await;
     vm.eval("image.decode().then(() => events.push('decoded'), e => events.push(e.name))")
         .unwrap();
+    finish_image_decodes(&mut vm, &loader).await;
     assert_eq!(
         vm.eval("[...events,image.complete,image.naturalWidth].join()")
             .unwrap(),
@@ -735,17 +740,17 @@ async fn pixel_stream_failure_rejects_decode_without_refiring_load_or_error() {
 }
 
 #[tokio::test]
-async fn detached_large_image_decode_fulfills_and_rechecks_the_request_before_publishing() {
+async fn cold_image_decode_fulfills_and_rechecks_the_request_before_publishing() {
     use PageDomManipulationTestFamily::ImageDecode;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);
-    for replace in [false, true] {
+    for (size, replace) in [(1, false), (1, true), (256, false), (256, true)] {
         let mut vm = new_storage_page_task_executor_test_vm_with_loader(
             "https://decode-worker.test/",
             &loader,
         );
         vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
-        let url = solid_image_url(256, 13, false);
+        let url = solid_image_url(size, 13, false);
         vm.eval(&format!(
             "globalThis.image = new Image(); image.src = '{url}'"
         ))
@@ -753,13 +758,7 @@ async fn detached_large_image_decode_fulfills_and_rechecks_the_request_before_pu
         run_next_image_event_task(&mut vm, &loader, "decode source").await;
         vm.eval("globalThis.result = 'pending'; image.decode().then(()=> result = 'done', e=>result=e.name)").unwrap();
         assert_eq!(vm.eval("result").unwrap(), "pending");
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            while !vm.has_ready_dom_manipulation_family_for_test(ImageDecode) {
-                assert!(vm.wait_for_task_executor_work_arrival().await);
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_image_task(&mut vm, ImageDecode, "cold image decode").await;
         if replace {
             vm.eval("image.removeAttribute('src')").unwrap();
         }

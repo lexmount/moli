@@ -158,26 +158,40 @@ async fn wait_for_image_event_task(
     page: &mut crate::runtime::PageVmTaskExecutorTestHarness,
     label: &str,
 ) {
-    assert!(
-        {
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-            loop {
-                if page.has_ready_dom_manipulation_family_for_test(
-                    PageDomManipulationTestFamily::ImageLoadEvent,
-                ) {
-                    break true;
-                }
-                let arrived =
-                    tokio::time::timeout_at(deadline, page.wait_for_task_executor_work_arrival())
-                        .await
-                        .unwrap_or_else(|_| panic!("{label}: image event task did not arrive"));
-                if !arrived {
-                    break false;
-                }
-            }
-        },
-        "{label}: image event task route closed before publishing its task"
-    );
+    wait_for_image_task(page, PageDomManipulationTestFamily::ImageLoadEvent, label).await;
+}
+
+async fn wait_for_image_task(
+    page: &mut crate::runtime::PageVmTaskExecutorTestHarness,
+    family: PageDomManipulationTestFamily,
+    label: &str,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !page.has_ready_dom_manipulation_family_for_test(family) {
+            assert!(
+                page.wait_for_task_executor_work_arrival().await,
+                "{label}: task route closed"
+            );
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{label}: task did not arrive"));
+}
+
+// Drain only pixel completions. A second image can still be waiting on its network response.
+async fn finish_image_decodes(
+    page: &mut crate::runtime::PageVmTaskExecutorTestHarness,
+    loader: &ResourceRequestClient,
+) {
+    use PageDomManipulationTestFamily::ImageDecode;
+    while page._context_host.borrow().has_pixel_decode_in_flight() {
+        wait_for_image_task(page, ImageDecode, "pixel decode").await;
+        assert!(
+            page.run_one_dom_manipulation_task_executor_turn(ImageDecode, loader)
+                .await
+                .unwrap()
+        );
+    }
 }
 
 #[tokio::test]
@@ -1130,6 +1144,7 @@ async fn image_decode_waits_for_in_flight_pixels_and_reuses_the_ready_resource()
     )
     .expect("in-flight image response should fulfill");
     run_next_image_event_task(&mut vm, &loader, "in-flight image load event").await;
+    finish_image_decodes(&mut vm, &loader).await;
     assert_eq!(
         vm.eval("globalThis.__firstSharedDecode")
             .expect("first image decode result should evaluate"),
@@ -1548,6 +1563,7 @@ async fn svg_image_decode_preserves_href_precedence_and_mutation_cancellation() 
     )
     .unwrap();
     run_next_image_event_task(&mut vm, &loader, "preferred SVG image decode").await;
+    finish_image_decodes(&mut vm, &loader).await;
     assert_eq!(vm.eval("__svgPreferredDecode").unwrap(), "fulfilled");
 
     vm.eval(
@@ -1579,6 +1595,7 @@ async fn svg_image_decode_preserves_href_precedence_and_mutation_cancellation() 
     )
     .unwrap();
     run_next_image_event_task(&mut vm, &loader, "fallback SVG image decode").await;
+    finish_image_decodes(&mut vm, &loader).await;
     assert_eq!(vm.eval("__svgFallbackDecode").unwrap(), "fulfilled");
     assert_eq!(vm.eval("__svgReplacedDecode").unwrap(), "EncodingError");
     assert_eq!(
@@ -1850,6 +1867,7 @@ async fn image_decode_cross_realm_loads_settle_in_the_receiver_realm() {
             )
             .unwrap();
             run_next_image_event_task(&mut vm, &loader, "cross-realm image decode load").await;
+            finish_image_decodes(&mut vm, &loader).await;
             assert_eq!(vm.eval("__decodeLoadOutcome").unwrap(), "fulfilled:true");
             assert!(vm.take_pending_subresource_fetch_infos().is_empty());
         }
@@ -2244,6 +2262,7 @@ async fn image_decode_does_not_wait_for_another_elements_request() {
         )
         .unwrap();
         run_next_image_event_task(&mut vm, &loader, "independent pending image decode").await;
+        finish_image_decodes(&mut vm, &loader).await;
         assert_eq!(vm.eval("__pendingDecode").unwrap(), "fulfilled");
         assert_eq!(vm.eval("__pendingDecodeEvents.join('|')").unwrap(), "load");
         assert_eq!(vm.eval("__blockedDecode").unwrap(), "EncodingError");
@@ -2299,6 +2318,7 @@ async fn image_decode_observes_insertions_after_its_initial_microtask() {
         )
         .unwrap();
         run_next_image_event_task(&mut vm, &loader, "initial image decode microtask").await;
+        finish_image_decodes(&mut vm, &loader).await;
         assert_eq!(vm.eval("__initialDecode").unwrap(), "fulfilled");
 
         vm.eval(
@@ -2385,6 +2405,7 @@ async fn image_decode_keeps_owning_a_request_after_in_flight_picture_reuse() {
             )
             .unwrap();
             run_next_image_event_task(&mut vm, &loader, "second image in-flight reuse").await;
+            finish_image_decodes(&mut vm, &loader).await;
             let (decode, event) = if second_fails {
                 ("EncodingError", "error")
             } else {
@@ -2401,6 +2422,7 @@ async fn image_decode_keeps_owning_a_request_after_in_flight_picture_reuse() {
             )
             .unwrap();
             run_next_image_event_task(&mut vm, &loader, "first image in-flight reuse").await;
+            finish_image_decodes(&mut vm, &loader).await;
             assert_eq!(vm.eval("__reuseFirstDecode").unwrap(), "fulfilled");
             assert_eq!(vm.eval("__reuseSecondDecode").unwrap(), decode);
             assert!(vm.take_pending_subresource_fetch_infos().is_empty());

@@ -83,12 +83,43 @@ fn visible_region(
     )
 }
 
+// Vello converts the entire brush to premultiplied pixels at each draw.
+// Keep this optional copy local to paint and within the scene's scratch budget.
+fn window_pixels(
+    pixels: moli_image::PixelLease,
+    region: moli_image::RasterRegion,
+    resources: &mut crate::raster::RasterPaintResources,
+) -> moli_image::PixelLease {
+    let stride = pixels.width as usize * 4;
+    let x = region.x as usize * 4;
+    let width = region.width as usize * 4;
+    let bytes = width * region.height as usize;
+    if resources.reserve(bytes).is_err() {
+        return pixels;
+    }
+    let mut rgba = Vec::with_capacity(bytes);
+    for row in pixels
+        .rgba
+        .chunks_exact(stride)
+        .skip(region.y as usize)
+        .take(region.height as usize)
+    {
+        rgba.extend_from_slice(&row[x..x + width]);
+    }
+    std::sync::Arc::new(moli_image::RgbaImage {
+        width: region.width,
+        height: region.height,
+        rgba,
+    })
+}
+
 pub(super) fn paint_image(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
     image: &PaintImage,
     scale: f64,
     input: peniko::kurbo::Rect,
+    resources: &mut crate::raster::RasterPaintResources,
 ) -> Result<(), crate::PaintError> {
     let Some(resource) = snapshot.image(image.image) else {
         return Ok(());
@@ -121,8 +152,13 @@ pub(super) fn paint_image(
         let Some(pixels) = source.pixels_for_region(region)? else {
             return Ok(());
         };
+        let level = (size.0 / region.divisor, size.1 / region.divisor);
+        let pixels = if (pixels.width, pixels.height) == level {
+            window_pixels(pixels, region, resources)
+        } else {
+            pixels
+        };
         let placement = if (pixels.width, pixels.height) == (region.width, region.height) {
-            let level = (size.0 / region.divisor, size.1 / region.divisor);
             place(level) * Affine::translate((f64::from(region.x), f64::from(region.y)))
         } else {
             place((pixels.width, pixels.height))

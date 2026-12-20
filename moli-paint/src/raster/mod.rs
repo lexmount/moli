@@ -323,17 +323,6 @@ fn half_band(height: u32) -> u32 {
     (height.div_ceil(TILE_HEIGHT) / 2) * TILE_HEIGHT
 }
 
-// Keep whole tiles together. A long page can drop all brush leases
-// between viewports. Cap the number of planned passes on tiny viewports.
-fn capture_band_height(snapshot: &PaintSnapshot, height: u32) -> u32 {
-    let viewport = (snapshot.viewport.css_height as f64 * f64::from(snapshot.surface.device_scale))
-        .ceil() as u32;
-    viewport
-        .min(height)
-        .max(height.div_ceil(16))
-        .next_multiple_of(TILE_HEIGHT)
-}
-
 // Only pixel pressure can be relieved by painting less at a time. Stop at
 // one tile if overlapping inputs still do not fit. A read error propagates
 // immediately, even when the first band has already been painted.
@@ -346,24 +335,19 @@ fn render_bands(
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
     let mut start = rows.start;
+    let mut step = height;
     while start < rows.end {
-        // Reuse a fitting height within this band. Start fresh at the next
-        // viewport so a single dense row cannot slow the rest of the page.
-        let limit = (start + height).min(rows.end);
-        let mut step = height;
-        while start < limit {
-            let end = (start + step).min(limit);
-            let remaining = resources.remaining_bytes;
-            let result = render_snapshot_band(snapshot, layout, pixels, start..end, resources);
-            resources.remaining_bytes = remaining;
-            match result {
-                Err(PaintError::ImageBudget) if end - start > TILE_HEIGHT => {
-                    step = half_band(end - start);
-                }
-                other => {
-                    other?;
-                    start = end;
-                }
+        let end = (start + step).min(rows.end);
+        let remaining = resources.remaining_bytes;
+        let result = render_snapshot_band(snapshot, layout, pixels, start..end, resources);
+        resources.remaining_bytes = remaining;
+        match result {
+            Err(PaintError::ImageBudget) if end - start > TILE_HEIGHT => {
+                step = half_band(end - start);
+            }
+            other => {
+                other?;
+                start = end;
             }
         }
     }
@@ -444,24 +428,6 @@ fn render_snapshot_with_resources(
     pixels: &mut [u8],
     resources: &mut RasterPaintResources,
 ) -> Result<(), PaintError> {
-    let height = capture_band_height(snapshot, dimensions.height);
-    if filter_depth == 0
-        && height < dimensions.height
-        && snapshot.images.len() > 1
-        && snapshot
-            .images
-            .iter()
-            .any(|resource| matches!(resource, moli_layout::PaintImageResource::Source(_)))
-    {
-        return render_bands(
-            snapshot,
-            dimensions,
-            pixels,
-            0..dimensions.height,
-            height,
-            resources,
-        );
-    }
     let remaining = resources.remaining_bytes;
     let mut result = Ok(());
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
@@ -638,7 +604,7 @@ impl RasterPaintResources<'_> {
         remaining_raster_bytes(self.remaining_bytes, bytes).map(|_| ())
     }
 
-    fn reserve(&mut self, bytes: usize) -> Result<(), PaintError> {
+    pub(crate) fn reserve(&mut self, bytes: usize) -> Result<(), PaintError> {
         self.remaining_bytes = remaining_raster_bytes(self.remaining_bytes, bytes)?;
         Ok(())
     }
