@@ -1382,3 +1382,42 @@ fn opening_a_dialog_dismisses_unrelated_auto_popovers() {
     "#).unwrap();
     assert_eq!(result, "[[true,false,true],[true,false,true]]");
 }
+
+#[test]
+fn hiding_auto_popover_closes_newer_entries_inside_out() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const make = (name, parent, mode = 'auto') => {
+                const pop = parent.appendChild(document.createElement('div'));
+                pop.popover = mode;
+                pop.addEventListener('beforetoggle', e => {
+                    if (e.target === pop && e.newState === 'closed') closed.push(name);
+                });
+                return pop;
+            };
+            const closed = [];
+            const outer = make('outer', document.body);
+            const middle = make('middle', outer);
+            const sibling = make('sibling', document.body);
+            const independent = make('manual', document.body, 'manual');
+            const nested = make('nested', middle);
+            outer.showPopover();
+            middle.showPopover();
+            nested.showPopover();
+            independent.showPopover();
+            middle.hidePopover();
+            if (closed.join() !== 'nested,middle') return closed.join();
+            sibling.showPopover({source: outer});
+            outer.togglePopover(false);
+            if (closed.join() !== 'nested,middle,sibling,outer') return closed.join();
+            return independent.matches(':popover-open') &&
+                [outer, middle, nested, sibling].every(el => !el.matches(':popover-open'));
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
