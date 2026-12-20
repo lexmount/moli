@@ -1322,6 +1322,7 @@ fn default_sequential_tab_index(runtime: &PageScriptHost, handle: DomHandle) -> 
     }
     match element.local_name() {
         "a" | "button" | "input" | "select" | "textarea" => 0,
+        _ if runtime.dom_host().dom().is_contenteditable_host(handle) => 0,
         _ if element_is_scrollable(runtime, handle) => 0,
         _ => -1,
     }

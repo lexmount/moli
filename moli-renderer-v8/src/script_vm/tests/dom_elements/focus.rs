@@ -902,3 +902,33 @@ fn focus_within_tracks_modal_dialog_top_layer_membership() {
         r#"[[true,false,true,true,"rgb(255, 0, 0)"],[true,true,true,false,"rgb(0, 0, 0)"],[true,false,true,true,"rgb(255, 0, 0)"],[true,false,true,true,"rgb(255, 0, 0)"]]"#
     );
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn tab_navigation_includes_editable_dialog_hosts() {
+    let mut vm = new_parsed_test_vm(
+        "https://dialog-tab.test/",
+        r#"<!doctype html>
+        <button id="start"></button>
+        <dialog open><button id="inner"></button></dialog>
+        <dialog open contenteditable id="editor"><span contenteditable>text</span><button id="child"></button></dialog>
+        <dialog open contenteditable="plaintext-only" id="plain"></dialog>
+        <dialog open contenteditable tabindex="-1"></dialog>
+        <dialog open tabindex="0" id="explicit"></dialog>
+        <button id="end"></button>"#,
+    );
+    vm.eval("document.getElementById('start').focus()").unwrap();
+    let stops = [
+        "start", "inner", "editor", "child", "plain", "explicit", "end",
+    ];
+    for (modifiers, expected) in stops
+        .iter()
+        .skip(1)
+        .map(|id| (0, id))
+        .chain(stops.iter().rev().skip(1).map(|id| (8, id)))
+    {
+        vm.dispatch_key_event("keydown", "Tab", "Tab", "", modifiers, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("document.activeElement.id").unwrap(), *expected);
+    }
+}
