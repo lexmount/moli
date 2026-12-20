@@ -2162,7 +2162,19 @@ pub(super) fn adjacent_text_span(
                 .count();
         let before = from != 0 || adjacent_inline_content(runtime, node, false);
         let after = to != units.len() || adjacent_inline_content(runtime, node, true);
+        // A preserved newline makes the adjacent space run invisible. The
+        // edit trims that run before stepping to the next deletion unit.
+        // Include that unit in the original coordinates for beforeinput.
+        let at_line_edge = collapse == ComputedWhiteSpaceCollapseKind::PreserveBreaks
+            && (matches!(units[..from].last(), Some(0x0a | 0x0d))
+                || matches!(units.get(to), Some(0x0a | 0x0d)));
         match (before, after, forward) {
+            (_, _, true) if at_line_edge && step == TextStep::Forward => {
+                (from, grapheme_span(units, to, step)?.1)
+            }
+            (_, _, false) if at_line_edge && step == TextStep::Backspace => {
+                (grapheme_span(units, from.checked_sub(1)?, step)?.0, to)
+            }
             // The first space owns the visible advance. A second caret step
             // skips the remaining collapsed spaces, even at an inline edge.
             // Forward deletion still consumes the complete run.
