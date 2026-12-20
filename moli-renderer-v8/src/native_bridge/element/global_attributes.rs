@@ -16,7 +16,6 @@ use super::super::{
     throw_dom_exception,
 };
 
-use super::details_dialog::main_summary_child;
 use super::reflection::{
     DomStringReflection, ElementReflectionInterface, NullToEmptyDomStringReflection,
     UnsignedLongReflection, UsvStringReflection, element_reflection_receiver_or_throw,
@@ -2707,8 +2706,9 @@ fn default_tab_index_for(runtime: &PageScriptHost, handle: DomHandle) -> i32 {
         (XHTML_NS, "summary")
             if runtime
                 .dom_host()
-                .parent_node(handle)
-                .is_some_and(|parent| main_summary_child(runtime, parent) == Some(handle)) =>
+                .dom()
+                .details_for_main_summary(handle)
+                .is_some() =>
         {
             0
         }

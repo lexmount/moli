@@ -103,13 +103,6 @@ struct DialogCloseArgs {
     return_value: Option<String>,
 }
 
-pub(super) fn main_summary_child(
-    runtime: &PageScriptHost,
-    details: DomHandle,
-) -> Option<DomHandle> {
-    runtime.dom_host().dom().main_summary_child(details)
-}
-
 pub(super) fn details_child_participates(
     scope: &mut super::StyleObservation<'_>,
     details: DomHandle,
@@ -189,18 +182,6 @@ fn details_reveal_flat_tree_parent(
     Some(parent)
 }
 
-fn main_summary_details_handle(runtime: &PageScriptHost, summary: DomHandle) -> Option<DomHandle> {
-    let summary_element = runtime
-        .dom_host()
-        .node(summary)
-        .and_then(|node| node.as_element())?;
-    if !summary_element.is_html_element("summary") {
-        return None;
-    }
-    let details = runtime.dom_host().parent_node(summary)?;
-    (main_summary_child(runtime, details) == Some(summary)).then_some(details)
-}
-
 pub(super) fn perform_summary_click_default_action(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -215,7 +196,7 @@ pub(super) fn perform_summary_click_default_action(
     if !is_summary {
         return false;
     }
-    let Some(details) = main_summary_details_handle(runtime, handle) else {
+    let Some(details) = runtime.dom_host().dom().details_for_main_summary(handle) else {
         return true;
     };
     let was_open = runtime.dom_host().has_attribute(details, "open");

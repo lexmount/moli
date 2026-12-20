@@ -138,6 +138,12 @@ impl NativeDom {
                 .is_none_or(|parent| !self.is_content_editable(parent))
     }
 
+    /// Only the first summary child activates its parent details element.
+    pub fn details_for_main_summary(&self, summary: NativeNodeId) -> Option<NativeNodeId> {
+        self.parent_node(summary)
+            .filter(|&parent| self.main_summary_child(parent) == Some(summary))
+    }
+
     pub fn focus_support(&self, node_id: NativeNodeId) -> FocusSupport {
         let Some(element) = self.node(node_id).and_then(Node::as_element) else {
             return FocusSupport::Blocked;
@@ -156,11 +162,7 @@ impl NativeDom {
                     "body" | "button" | "input" | "select" | "textarea" | "frame" | "iframe"
                 )
             )
-            || (element.is_html_element("summary")
-                && self
-                    .parent_node(node_id)
-                    .and_then(|parent| self.main_summary_child(parent))
-                    == Some(node_id))
+            || self.details_for_main_summary(node_id).is_some()
             || self.is_contenteditable_host(node_id)
         {
             return FocusSupport::Supported;
