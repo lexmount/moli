@@ -410,8 +410,12 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             .collect::<Option<Vec<_>>>()?;
         let before: Vec<_> = owners.iter().map(|&id| role(&self.world, id)).collect();
         let mut results = self.world.layout_results.take()?;
-        let applied =
-            Self::update_published_styles(&mut self.world, styles.iter().cloned(), None, |world| {
+        let applied = Self::update_published_styles(
+            &mut self.world,
+            &mut self.repaint_dependencies,
+            styles.iter().cloned(),
+            None,
+            |world| {
                 if owners
                     .iter()
                     .zip(before)
@@ -466,7 +470,8 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     control.paint_order = order;
                 }
                 Some(())
-            });
+            },
+        );
         // A failed attempt rolled back the styles. Recompute the same
         // owners in that case, before a later solve can consume them.
         if applied.is_none() {

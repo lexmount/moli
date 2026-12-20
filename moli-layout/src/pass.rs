@@ -406,6 +406,7 @@ where
     pub(crate) viewport: LayoutViewport,
     pub(crate) reusable_layout: bool,
     pub(crate) output: Option<Box<RetainedOutput>>,
+    pub(crate) repaint_dependencies: Option<crate::projection::RepaintDependencies>,
 }
 
 impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
@@ -433,6 +434,7 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
             viewport,
             reusable_layout,
             output: None,
+            repaint_dependencies: None,
         }
     }
 
