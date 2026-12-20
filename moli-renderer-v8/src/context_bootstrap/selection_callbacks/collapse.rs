@@ -1,5 +1,6 @@
 use super::super::selection::selection_endpoints;
 use super::*;
+use crate::dom::native::ContentEditableState;
 use crate::native_bridge::callback_value_dom_handle;
 use crate::native_bridge::element::{
     contenteditable_editing_host, focus_element_preserving_selection,
@@ -194,9 +195,31 @@ pub(super) fn focus_editing_host_for_anchor<'s>(
     let Some(editing_host) = contenteditable_editing_host(runtime, handle) else {
         return;
     };
+    // A focused editor already owns its selection. In particular, keep
+    // an explicitly focused body when a script moves its caret in designMode.
+    let active = runtime.active_element_handle();
+    if active == Some(editing_host) {
+        return;
+    }
+    // The body bounds text edits. When focus is needed, use the document
+    // element for an implicit designMode editor on both sides of the body.
+    let dom = runtime.dom_host();
+    let editing_host = if dom.is_html_element_named(editing_host, "body")
+        && let Some(document) = dom.owner_document_handle(editing_host)
+        && runtime.document_design_mode_enabled(document)
+        && dom.document_body_handle_for_document(document) == Some(editing_host)
+        && dom
+            .element(editing_host)
+            .is_some_and(|body| body.content_editable_state() == ContentEditableState::Inherit)
+        && let Some(root) = dom.parent_node(editing_host)
+    {
+        root
+    } else {
+        editing_host
+    };
     // A script may update the selection of an unfocused frame. That does
     // not transfer keyboard focus between browsing contexts.
-    if runtime.active_element_handle() != Some(editing_host)
+    if active != Some(editing_host)
         && runtime.window_endpoint_for_focus_target(editing_host)
             == Some(runtime.focused_window_endpoint())
     {
