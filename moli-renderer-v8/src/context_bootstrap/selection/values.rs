@@ -97,6 +97,25 @@ pub(in crate::context_bootstrap) fn selection_focus_offset<'s>(
     selection_record_boundary_offset(scope, selection, SelectionBoundaryRole::Focus).unwrap_or(0)
 }
 
+// Compare composed endpoints in anchor/focus order. Two ranges may have the
+// same projection onto a shadow host, or differ only in selection direction.
+pub(in crate::context_bootstrap) fn selection_endpoints<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    selection: v8::Local<'s, v8::Object>,
+) -> Option<[SelectionBoundarySnapshot; 2]> {
+    let handle = selection_record_handle(scope, selection)?;
+    let host = unsafe { &mut *context_host_ptr_from_global_bridge(scope)? };
+    let start = host.selection_record_boundary(handle, SelectionBoundaryRole::ComposedStart)?;
+    let end = host.selection_record_boundary(handle, SelectionBoundaryRole::ComposedEnd)?;
+    Some(
+        if host.selection_record_direction(handle) == Some("backward") {
+            [end, start]
+        } else {
+            [start, end]
+        },
+    )
+}
+
 pub(in crate::context_bootstrap) fn selection_direction<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     selection: v8::Local<'s, v8::Object>,

@@ -1,3 +1,4 @@
+use super::super::selection::selection_endpoints;
 use super::*;
 use crate::native_bridge::callback_value_dom_handle;
 use crate::native_bridge::element::{
@@ -134,9 +135,23 @@ pub(in crate::context_bootstrap) fn selection_collapse_callback<'s>(
     if !node_is_in_selection_document(scope, selection, node) {
         return;
     }
-    if selection_set_collapsed(scope, selection, node, parsed.offset) {
+    collapse_and_focus(scope, selection, node, parsed.offset);
+}
+
+fn collapse_and_focus<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    selection: v8::Local<'s, v8::Object>,
+    node: v8::Local<'s, v8::Object>,
+    offset: u32,
+) {
+    // Replacing an associated Range is observable even if the endpoints stay
+    // put. In that case only the selectionchange notification is redundant.
+    let before = selection_endpoints(scope, selection);
+    if selection_set_collapsed(scope, selection, node, offset) {
         focus_editing_host_for_anchor(scope, node);
-        selection_dispatch_change(scope);
+        if selection_endpoints(scope, selection) != before {
+            selection_dispatch_change(scope);
+        }
     }
 }
 
@@ -227,10 +242,7 @@ pub(in crate::context_bootstrap) fn selection_collapse_to_start_callback<'s>(
         return;
     };
     let start_offset = range_boundary_offset(scope, range, RangeBoundarySide::Start) as u32;
-    if selection_set_collapsed(scope, selection, start_node, start_offset) {
-        focus_editing_host_for_anchor(scope, start_node);
-        selection_dispatch_change(scope);
-    }
+    collapse_and_focus(scope, selection, start_node, start_offset);
 }
 
 pub(in crate::context_bootstrap) fn selection_collapse_to_end_callback<'s>(
@@ -249,10 +261,7 @@ pub(in crate::context_bootstrap) fn selection_collapse_to_end_callback<'s>(
         return;
     };
     let end_offset = range_boundary_offset(scope, range, RangeBoundarySide::End) as u32;
-    if selection_set_collapsed(scope, selection, end_node, end_offset) {
-        focus_editing_host_for_anchor(scope, end_node);
-        selection_dispatch_change(scope);
-    }
+    collapse_and_focus(scope, selection, end_node, end_offset);
 }
 
 pub(in crate::context_bootstrap) fn selection_extend_callback<'s>(
@@ -319,6 +328,7 @@ pub(in crate::context_bootstrap) fn selection_extend_callback<'s>(
     let Some(range) = new_range_for_document(scope, document) else {
         return;
     };
+    let before = selection_endpoints(scope, selection);
     selection_store(
         scope,
         selection,
@@ -330,7 +340,9 @@ pub(in crate::context_bootstrap) fn selection_extend_callback<'s>(
         direction,
     );
     focus_editing_host_for_anchor(scope, anchor_node);
-    selection_dispatch_change(scope);
+    if selection_endpoints(scope, selection) != before {
+        selection_dispatch_change(scope);
+    }
 }
 
 pub(in crate::context_bootstrap) fn selection_select_all_children_callback<'s>(
@@ -388,11 +400,14 @@ pub(crate) fn select_all_children<'s>(
     let Some(range) = new_range_for_document(scope, document) else {
         return false;
     };
+    let before = selection_endpoints(scope, selection);
     let direction = if end_offset == 0 { "none" } else { "forward" };
     selection_store(
         scope, selection, range, target, 0, target, end_offset, direction,
     );
-    selection_dispatch_change(scope);
+    if selection_endpoints(scope, selection) != before {
+        selection_dispatch_change(scope);
+    }
     true
 }
 
@@ -458,6 +473,7 @@ pub(in crate::context_bootstrap) fn set_selection_boundaries<'s>(
 ) -> Option<()> {
     let (anchor_node, anchor_offset) = anchor;
     let (focus_node, focus_offset) = focus;
+    let before = selection_endpoints(scope, selection);
     let range = new_range_for_document(scope, document)?;
     if nodes_share_dom_tree_root(scope, anchor_node, focus_node) {
         let direction =
@@ -519,6 +535,8 @@ pub(in crate::context_bootstrap) fn set_selection_boundaries<'s>(
             composed_end_offset,
         );
     }
-    selection_dispatch_change(scope);
+    if selection_endpoints(scope, selection) != before {
+        selection_dispatch_change(scope);
+    }
     Some(())
 }
