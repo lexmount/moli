@@ -31,7 +31,7 @@ use crate::{
 use super::super::super::PageScriptHost;
 use super::super::details_dialog::run_dialog_command_steps;
 use super::super::forms::{
-    apply_input_step, dispatch_form_reset_event,
+    apply_input_step, dispatch_form_reset_event, is_interactive_content,
     normalized_button_command, number_step_direction, popover_command_action,
     reset_form_default_action,
 };
@@ -956,7 +956,8 @@ fn click_activation_default_action_handle(
             return None;
         }
         if element_has_click_activation_behavior(runtime, handle) {
-            return Some(ClickActivationDefaultAction::Element(handle));
+            return (!summary_activation_blocked(runtime, target, handle))
+                .then_some(ClickActivationDefaultAction::Element(handle));
         }
         current = runtime.dom_host().parent_node(handle);
     }
@@ -966,6 +967,23 @@ fn click_activation_default_action_handle(
 enum ClickActivationDefaultAction {
     Element(DomHandle),
     Label(DomHandle),
+}
+
+// Choose the activation target before listeners can change the target's ancestry
+// or remove the attributes that make a descendant interactive.
+fn summary_activation_blocked(
+    runtime: &PageScriptHost,
+    target: DomHandle,
+    candidate: DomHandle,
+) -> bool {
+    let dom = runtime.dom_host();
+    if target == candidate || !dom.is_html_element_named(candidate, "summary") {
+        return false;
+    }
+    std::iter::successors(Some(target), |node| dom.flat_tree_parent(*node))
+        .take_while(|node| *node != candidate)
+        .filter_map(|node| dom.node(node).and_then(Node::as_element))
+        .any(is_interactive_content)
 }
 
 fn element_has_click_activation_behavior(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -1011,6 +1029,7 @@ pub(crate) fn dispatched_click_activation_target(
             | EventTargetHandle::PopupWindow(_)
             | EventTargetHandle::Node(_) => None,
         })
+        .filter(|handle| !summary_activation_blocked(runtime, target, *handle))
 }
 
 fn synthetic_click_focuses_element(runtime: &PageScriptHost, handle: DomHandle) -> bool {
