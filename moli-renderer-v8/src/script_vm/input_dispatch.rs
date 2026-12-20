@@ -702,6 +702,9 @@ fn buttons_for_touch_pointer_event(event_name: &str) -> i32 {
 fn touch_tap_is_live(runtime: &crate::native_bridge::PageScriptHost, tap: PendingTouchTap) -> bool {
     runtime.dom_host().is_connected(tap.target)
         && runtime.dom_host().owner_document_handle(tap.target) == Some(tap.document)
+        // Compatibility mouse events hit-test again after pointerup. A tap
+        // that dismissed a modal must not activate the page it uncovered.
+        && runtime.dom_host().active_modal_dialog_for_document(tap.document) == tap.modal_dialog
         && runtime
             .document_execution_context_for_node(tap.target)
             .is_some()
@@ -2587,6 +2590,11 @@ impl ScriptVm {
                 id: point.id,
                 target: *target,
                 document,
+                modal_dialog: self
+                    ._context_host
+                    .borrow()
+                    .dom_host()
+                    .active_modal_dialog_for_document(document),
                 start_x: point.x,
                 start_y: point.y,
                 suppress_mouse: false,

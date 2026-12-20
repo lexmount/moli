@@ -124,3 +124,34 @@ fn touch_frozen_geometry_revalidates_live_activation_targets() {
         }
     }
 }
+
+#[test]
+fn touch_release_closing_a_modal_does_not_activate_the_underlying_page() {
+    let mut vm = new_rendered_test_vm(
+        "https://touch-modal-change.test/",
+        r#"<!doctype html>
+        <style>
+          input, dialog { position:absolute; inset:0 auto auto 0; width:120px; height:120px;
+                          margin:0; border:0; padding:0 }
+        </style>
+        <input type=checkbox><dialog>Close</dialog>"#,
+    );
+    vm.eval(
+        r#"
+        const dialog = document.querySelector('dialog');
+        const box = document.querySelector('input');
+        const events = [];
+        document.addEventListener('click', e => events.push(e.target.localName));
+        dialog.addEventListener('pointerup', () => { events.push('up'); dialog.close(); });
+        dialog.showModal();
+    "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    let state = "[dialog.open, box.checked, events.join(',')].join('|')";
+    tap(&mut vm, 60.0);
+    assert_eq!(vm.eval(state).unwrap(), "false|false|up");
+    vm.publish_layout_for_test().unwrap();
+    tap(&mut vm, 60.0);
+    assert_eq!(vm.eval(state).unwrap(), "false|true|up,input");
+}

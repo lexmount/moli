@@ -1096,6 +1096,7 @@ pub(super) struct PendingTouchTap {
     pub id: i32,
     pub target: DomHandle,
     pub document: DomHandle,
+    pub modal_dialog: Option<DomHandle>,
     pub start_x: f64,
     pub start_y: f64,
     pub suppress_mouse: bool,
