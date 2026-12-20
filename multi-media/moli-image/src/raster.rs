@@ -1,6 +1,9 @@
-use std::io::{BufReader, Cursor};
+use std::io::Cursor;
 
-use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{
+    DynamicImage, ImageDecoder, ImageFormat, Limits,
+    codecs::{bmp::BmpDecoder, gif::GifDecoder},
+};
 
 use crate::{
     JpegDecodeError, MAX_DECODED_RGBA_BYTES, MAX_ENCODED_IMAGE_BYTES, PngDecodeError, RgbaImage,
@@ -92,6 +95,8 @@ pub enum RasterDecodeError {
     Png(#[from] PngDecodeError),
     #[error("JPEG image could not be decoded: {0}")]
     Jpeg(#[from] JpegDecodeError),
+    #[error("WebP image could not be decoded: {0}")]
+    WebP(&'static str),
     #[error("{format:?} image could not be decoded: {source}")]
     Image {
         format: RasterImageFormat,
@@ -119,15 +124,10 @@ pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDec
     let metadata = match admitted {
         RasterImageFormat::Png => png_metadata(bytes)?,
         RasterImageFormat::Jpeg => jpeg_metadata(bytes)?,
-        RasterImageFormat::Gif | RasterImageFormat::WebP | RasterImageFormat::Bmp => {
-            let mut reader = ImageReader::with_format(BufReader::new(Cursor::new(bytes)), format);
-            reader.limits(decode_limits());
-            let mut decoder = reader.into_decoder().map_err(RasterDecodeError::Metadata)?;
-            let dimensions = decoder.dimensions();
-            let exif = decoder
-                .exif_metadata()
-                .map_err(RasterDecodeError::Metadata)?;
-            RasterImageMetadata::from_codec(admitted, dimensions, exif.as_deref())
+        RasterImageFormat::WebP => crate::webp::metadata(bytes)?,
+        RasterImageFormat::Gif | RasterImageFormat::Bmp => {
+            let decoder = gif_or_bmp(bytes, admitted).map_err(RasterDecodeError::Metadata)?;
+            RasterImageMetadata::from_codec(admitted, decoder.dimensions(), None)
         }
     };
     crate::rgba::checked_rgba_len(metadata.width, metadata.height)?;
@@ -160,18 +160,11 @@ pub fn decode_raster_image_with_metadata(
     let image = match metadata.format {
         RasterImageFormat::Png => decode_png(bytes)?,
         RasterImageFormat::Jpeg => decode_jpeg(bytes)?,
-        format @ (RasterImageFormat::Gif | RasterImageFormat::WebP | RasterImageFormat::Bmp) => {
-            let image_format = match format {
-                RasterImageFormat::Gif => ImageFormat::Gif,
-                RasterImageFormat::WebP => ImageFormat::WebP,
-                RasterImageFormat::Bmp => ImageFormat::Bmp,
-                RasterImageFormat::Png | RasterImageFormat::Jpeg => unreachable!(),
-            };
-            let mut reader =
-                ImageReader::with_format(BufReader::new(Cursor::new(bytes)), image_format);
-            reader.limits(decode_limits());
-            let decoded = reader
-                .decode()
+        RasterImageFormat::WebP => {
+            crate::webp::decode(bytes, metadata, (metadata.width, metadata.height))?
+        }
+        format @ (RasterImageFormat::Gif | RasterImageFormat::Bmp) => {
+            let decoded = decode_gif_or_bmp(bytes, format)
                 .map_err(|source| RasterDecodeError::Image { format, source })?;
             let rgba = decoded.into_rgba8();
             RgbaImage::try_new(rgba.width(), rgba.height(), rgba.into_raw())?
@@ -198,18 +191,35 @@ pub(super) fn check_encoded_budget(bytes: &[u8]) -> Result<(), RasterDecodeError
     Ok(())
 }
 
-fn decode_limits() -> Limits {
+// A generic ImageReader would pull every decoder enabled by other workspace
+// dependencies (including a second WebP implementation) into this path.
+fn gif_or_bmp(
+    bytes: &[u8],
+    format: RasterImageFormat,
+) -> image::ImageResult<Box<dyn ImageDecoder + '_>> {
+    let reader = Cursor::new(bytes);
+    match format {
+        RasterImageFormat::Gif => Ok(Box::new(GifDecoder::new(reader)?)),
+        RasterImageFormat::Bmp => Ok(Box::new(BmpDecoder::new(reader)?)),
+        _ => unreachable!(),
+    }
+}
+
+fn decode_gif_or_bmp(bytes: &[u8], format: RasterImageFormat) -> image::ImageResult<DynamicImage> {
+    let mut decoder = gif_or_bmp(bytes, format)?;
+    // Match ImageReader's combined destination and decoder allocation limit.
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_DECODED_RGBA_BYTES as u64);
-    limits
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    DynamicImage::from_decoder(decoder)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn png_exif_density_changes_presentation_dimensions() {
+    fn density_exif() -> Vec<u8> {
         let mut exif = b"II\x2a\x00\x08\x00\x00\x00".to_vec();
         exif.extend_from_slice(&4_u16.to_le_bytes());
         for (tag, field_type, value) in [
@@ -237,9 +247,14 @@ mod tests {
         }
         exif.extend_from_slice(&0_u32.to_le_bytes());
 
+        exif
+    }
+
+    #[test]
+    fn png_exif_density_changes_presentation_dimensions() {
         let mut info = ::png::Info::with_size(4, 6);
         info.color_type = ::png::ColorType::Rgba;
-        info.exif_metadata = Some(exif.into());
+        info.exif_metadata = Some(density_exif().into());
         let mut bytes = Vec::new();
         let mut encoder = ::png::Encoder::with_info(&mut bytes, info)
             .unwrap()
@@ -252,6 +267,25 @@ mod tests {
         assert_eq!(decoded.metadata.presentation_dimensions(), (2, 3));
         assert_eq!((decoded.image.width, decoded.image.height), (4, 6));
     }
+
+    #[test]
+    fn webp_exif_density_changes_presentation_dimensions() {
+        let image = RgbaImage::try_new(4, 6, vec![255; 4 * 6 * 4]).unwrap();
+        let encoded = crate::webp::tests::encode_lossless(&image);
+        let mut bytes = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x08\0\0\0\x03\0\0\x05\0\0".to_vec();
+        bytes.extend_from_slice(&encoded[12..]);
+        let exif = density_exif();
+        bytes.extend_from_slice(b"EXIF");
+        bytes.extend_from_slice(&(exif.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&exif);
+        let size = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+
+        let decoded = decode_raster_image(&bytes).unwrap();
+        assert_eq!(decoded.metadata.presentation_dimensions(), (2, 3));
+        assert_eq!(decoded.image, image);
+    }
+
     use crate::{PngEncodeOptions, encode_jpeg, encode_png_with_options};
 
     fn sample() -> RgbaImage {
@@ -463,10 +497,7 @@ mod tests {
         let decoded_gif = decode_raster_image(gif).unwrap();
         assert_eq!((decoded_gif.image.width, decoded_gif.image.height), (1, 1));
 
-        let mut webp = Vec::new();
-        image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
-            .encode(sample().as_ref(), 2, 2, image::ExtendedColorType::Rgba8)
-            .unwrap();
+        let webp = crate::webp::tests::encode_lossless(&sample());
         assert_eq!(
             probe_raster_image(&webp).unwrap(),
             RasterImageMetadata {

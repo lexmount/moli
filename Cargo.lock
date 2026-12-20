@@ -4520,6 +4520,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "libwebp-sys"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9f5fb44f18054c7f3ceaab5c75ee33077edc79a25de3420eb8d7efda7b3de0e"
+dependencies = [
+ "cc",
+ "glob",
+ "pkg-config",
+]
+
+[[package]]
 name = "libz-sys"
 version = "1.1.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5423,6 +5434,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "libjpeg-turbo-rs",
+ "libwebp-sys",
  "png",
  "thiserror 2.0.21",
  "xmlparser",
