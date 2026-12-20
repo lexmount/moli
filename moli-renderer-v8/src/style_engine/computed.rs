@@ -938,7 +938,7 @@ fn record_screen_restyle<E: TElement>(
         .document_state
         .record_screen_style_damage(handle, old_primary.is_some(), || {
             if !element.as_node().is_in_document() {
-                return Some(ServoRestyleDamage::empty());
+                return ServoRestyleDamage::empty();
             }
             // Descendants are visited by screen_targets_allow_layout_reuse.
             // Decoration propagation changes their paint, not their shaping.
@@ -957,7 +957,9 @@ fn record_screen_restyle<E: TElement>(
                         .traversal_children()
                         .any(|child| child.as_element().is_some()))
             {
-                return None;
+                // This subtree still needs layout. Record its root so
+                // construction can keep the unaffected branches.
+                return ServoRestyleDamage::RELAYOUT;
             }
 
             // Stylo already combined the property changes of the primary
@@ -971,7 +973,7 @@ fn record_screen_restyle<E: TElement>(
             {
                 damage |= layout_damage_for_style_change(old.as_ref(), new.as_ref());
             }
-            Some(damage)
+            damage
         })
 }
 
