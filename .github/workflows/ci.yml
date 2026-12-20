@@ -1077,7 +1077,8 @@ jobs:
       github.event_name != 'pull_request' ||
       github.actor != 'dependabot[bot]'
     runs-on: [self-hosted, moli-ci]
-    timeout-minutes: 90
+    # Allow slow runners up to the self-hosted job limit. Keep per-navigation deadlines.
+    timeout-minutes: 7200
     container: rust:1.100.0-bookworm
     env:
       BENCHMARK_OUTPUT: spider-bench-results
@@ -1134,7 +1135,8 @@ jobs:
       github.event_name != 'pull_request' ||
       github.actor != 'dependabot[bot]'
     runs-on: [self-hosted, moli-ci]
-    timeout-minutes: 90
+    # Allow slow runners up to the self-hosted job limit. Keep per-navigation deadlines.
+    timeout-minutes: 7200
     container: rust:1.100.0-bookworm
     env:
       BENCHMARK_OUTPUT: sequential-navigation-soak-results

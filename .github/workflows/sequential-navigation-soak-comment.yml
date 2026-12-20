@@ -3,15 +3,15 @@ name: Sequential Navigation Soak Report
 on:
   workflow_run:
     workflows: [CI]
-    types: [in_progress]
+    # Publish early when possible. A slow or queued run gets another chance at completion.
+    types: [in_progress, completed]
 
 concurrency:
-  group: sequential-navigation-soak-report-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
+  group: sequential-navigation-soak-report-${{ github.event.workflow_run.id }}
   cancel-in-progress: true
 
-# This trusted workflow starts with CI, then waits only for the immutable v4
-# artifact. It runs from the default branch, never executes PR code, and renders
-# only bounded numeric fields into an Actions summary and an upserted PR comment.
+# This trusted default-branch workflow never executes PR code. It renders only
+# bounded numeric fields into an Actions summary and an upserted PR comment.
 permissions:
   actions: read
   contents: read
@@ -22,6 +22,7 @@ jobs:
     name: Publish soak report
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
       github.event.workflow_run.pull_requests[0].head.repo.id == github.event.repository.id &&
       github.event.workflow_run.actor.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
@@ -41,18 +42,18 @@ jobs:
         with:
           retries: 3
           script: |
-            const waitForWorkflowArtifact = require(
+            const waitForWorkflowArtifacts = require(
               './.github/scripts/wait-for-workflow-artifact.cjs'
             );
-            await waitForWorkflowArtifact({
+            await waitForWorkflowArtifacts({
               github,
               context,
               core,
-              artifactName: process.env.ARTIFACT_NAME,
+              artifactNames: [process.env.ARTIFACT_NAME],
             });
 
       - name: Download soak evidence
-        if: steps.wait.outputs.artifact_available == 'true'
+        if: steps.wait.outputs.all_available == 'true'
         id: evidence
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -63,12 +64,12 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
 
       - name: Render trusted PR comment
-        if: steps.wait.outputs.conclusion != 'cancelled'
+        if: steps.wait.outputs.publish == 'true'
         id: render
         env:
           PYTHONPATH: moli-benchmark
           RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
-          CONCLUSION: ${{ steps.wait.outputs.conclusion || 'failure' }}
+          CONCLUSION: ${{ steps.wait.outputs.conclusion }}
           EVIDENCE_OUTCOME: ${{ steps.evidence.outcome }}
         run: |
           if [[ "$EVIDENCE_OUTCOME" == success && -f sequential-navigation-soak-results/comparison.json ]]; then
@@ -84,7 +85,7 @@ jobs:
               --conclusion "$benchmark_conclusion" \
               --output sequential-navigation-soak-comment.md
             echo "has_comparison=true" >> "$GITHUB_OUTPUT"
-          else
+          elif [[ "$CONCLUSION" != in_progress ]]; then
             python3 -m moli_benchmark.sequential_navigate_ci infrastructure-comment \
               --run-url "$RUN_URL" \
               --conclusion "$CONCLUSION" \
@@ -93,11 +94,11 @@ jobs:
           fi
 
       - name: Publish Actions report
-        if: steps.wait.outputs.conclusion != 'cancelled'
+        if: steps.render.outputs.has_comparison != ''
         run: cat sequential-navigation-soak-comment.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post PR soak comment
-        if: steps.wait.outputs.conclusion != 'cancelled'
+        if: steps.render.outputs.has_comparison != ''
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           COMMENT_PATH: sequential-navigation-soak-comment.md
@@ -161,6 +162,9 @@ jobs:
                 comment.user?.login === 'github-actions[bot]' &&
                 comment.body?.includes(marker)
             );
+            if (existing?.body === body) {
+              return;
+            }
             if (existing) {
               await github.rest.issues.updateComment({
                 owner: context.repo.owner,
