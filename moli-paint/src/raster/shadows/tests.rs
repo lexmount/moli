@@ -263,14 +263,21 @@ fn compact_box_shadow_keeps_pixels_under_budget_and_row_repainting() {
     caster.radii.bottom_left = PaintCornerRadius::new(30.5, 6.25);
     snapshot.push_fragment(PaintFragment::BoxShadow(caster));
 
-    let (layout, _) = validated_snapshot_layout(&snapshot).unwrap();
+    let (layout, filter_depth) = validated_snapshot_layout(&snapshot).unwrap();
     let mut limited = vec![0; layout.byte_len];
     let mut cache = crate::RasterCache::default();
     let mut resources = cache.resources(layout.byte_len);
     resources.remaining_bytes = 1024 * 1024;
-    render_snapshot_with_resources(&snapshot, layout, &mut limited, &mut resources).unwrap();
+    render_snapshot_with_resources(
+        &snapshot,
+        layout,
+        filter_depth,
+        &mut limited,
+        &mut resources,
+    )
+    .unwrap();
     let mut full = vec![0; layout.byte_len];
-    render_snapshot(&snapshot, layout, &mut full).unwrap();
+    render_snapshot(&snapshot, layout, filter_depth, &mut full).unwrap();
     assert!(
         full == limited,
         "a smaller budget changed the shadow pixels"
@@ -367,13 +374,19 @@ fn drop_shadow_filter_keeps_box_shadow_ink_outside_the_output() {
     // The filter brings the left edge of the source shadow into view.
     assert!(filtered.rgba[(35 * 100 + 48) * 4] < 220);
 
-    let (layout, _) = super::super::validated_snapshot_layout(&snapshot).unwrap();
+    let (layout, filter_depth) = super::super::validated_snapshot_layout(&snapshot).unwrap();
     let mut limited = vec![0; layout.byte_len];
     let mut cache = crate::RasterCache::default();
     let mut resources = cache.resources(layout.byte_len);
     resources.remaining_bytes = 1024 * 1024;
-    super::super::render_snapshot_with_resources(&snapshot, layout, &mut limited, &mut resources)
-        .unwrap();
+    super::super::render_snapshot_with_resources(
+        &snapshot,
+        layout,
+        filter_depth,
+        &mut limited,
+        &mut resources,
+    )
+    .unwrap();
     super::super::unpremultiply::<false>(&mut limited);
     assert!(
         filtered.rgba == limited,

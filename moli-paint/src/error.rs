@@ -14,8 +14,10 @@ use std::{error::Error, fmt};
 /// Failure while validating or rendering a paint snapshot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaintError {
-    /// An encoded source could not be restored or decoded within the budget.
+    /// An encoded source could not be restored.
     ImageUnavailable,
+    /// A scene could not acquire all its pixel leases at once.
+    ImageBudget,
     /// At least one capture-surface dimension was non-finite or not positive.
     InvalidCaptureSurfaceDimensions {
         /// Width in CSS pixels.
@@ -86,6 +88,7 @@ pub enum PaintError {
 impl fmt::Display for PaintError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ImageBudget => formatter.write_str("image pixel budget exhausted"),
             Self::ImageUnavailable => {
                 formatter.write_str("image pixels are temporarily unavailable")
             }
@@ -152,3 +155,12 @@ impl fmt::Display for PaintError {
 }
 
 impl Error for PaintError {}
+
+impl From<moli_layout::ImageUnavailable> for PaintError {
+    fn from(error: moli_layout::ImageUnavailable) -> Self {
+        match error {
+            moli_layout::ImageUnavailable::Input => Self::ImageUnavailable,
+            moli_layout::ImageUnavailable::PixelBudget => Self::ImageBudget,
+        }
+    }
+}

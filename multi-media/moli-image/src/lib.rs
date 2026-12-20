@@ -30,7 +30,7 @@ pub use rgba::{
     GAUSSIAN_BLUR_OUTSET, PixelLease, PixelStorage, RgbaImage, RgbaImageError,
     validate_gaussian_blur,
 };
-pub use scale::RasterDecodePlan;
+pub use scale::{RasterDecodePlan, RasterRegion};
 pub use svg::{
     MAX_ENCODED_SVG_BYTES, SvgDecodeError, SvgImageMetadata, probe_svg_image,
     svg_image_metadata_from_root_attributes,

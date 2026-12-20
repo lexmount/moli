@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+moli-crypto = { path = "../../moli-crypto" }
 moli-disk-pool = { path = "../../moli-disk-pool" }
 parking_lot = "0.13.0"
 

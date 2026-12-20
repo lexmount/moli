@@ -43,6 +43,37 @@ pub(super) fn raster_scale(
     ((a + d).hypot(b - c) + (a - d).hypot(b + c)) * 0.5
 }
 
+/// A small visible part of an unscaled image can be decoded at native
+/// density. Only integral translations preserve the device pixel grid
+/// exactly. Include a texel on either side for linear sampling.
+fn visible_region(
+    to_device: Affine,
+    (width, height): (u32, u32),
+    input: peniko::kurbo::Rect,
+) -> Option<moli_image::RasterRegion> {
+    let [1., 0., 0., 1., x, y] = to_device.as_coeffs() else {
+        return None;
+    };
+    if x.fract() != 0. || y.fract() != 0. || !input.is_finite() {
+        return None;
+    }
+    let left = ((input.x0 - x).floor() - 1.) as u32;
+    let top = ((input.y0 - y).floor() - 1.) as u32;
+    let right = (((input.x1 - x).ceil() + 1.) as u32).min(width);
+    let bottom = (((input.y1 - y).ceil() + 1.) as u32).min(height);
+    let w = right.checked_sub(left)?;
+    let h = bottom.checked_sub(top)?;
+    let area = u64::from(w) * u64::from(h);
+    (area > 0 && area <= u64::from(width) * u64::from(height) / 4).then_some(
+        moli_image::RasterRegion {
+            x: left,
+            y: top,
+            width: w,
+            height: h,
+        },
+    )
+}
+
 pub(super) fn paint_image(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
@@ -63,29 +94,48 @@ pub(super) fn paint_image(
             return Ok(());
         }
     }
-    let stretch = raster_scale(
-        transform,
-        resource.dimensions(),
-        (f64::from(destination.width), f64::from(destination.height)),
-        image.sampling,
-    );
-    let Some(pixels) = resource
-        .pixels_at_scale(stretch)
-        .map_err(|_| crate::PaintError::ImageUnavailable)?
-    else {
-        return Ok(());
-    };
-    if pixels.width == 0 || pixels.height == 0 {
+    let size = resource.dimensions();
+    if size.0 == 0 || size.1 == 0 {
         return Ok(());
     }
-    let image_to_destination =
-        Affine::translate((f64::from(destination.x), f64::from(destination.y)))
-            * Affine::scale_non_uniform(
-                f64::from(destination.width) / f64::from(pixels.width),
-                f64::from(destination.height) / f64::from(pixels.height),
-            );
+    let place = |(w, h): (u32, u32)| {
+        transform
+            * (Affine::translate((f64::from(destination.x), f64::from(destination.y)))
+                * Affine::scale_non_uniform(
+                    f64::from(destination.width) / f64::from(w),
+                    f64::from(destination.height) / f64::from(h),
+                ))
+    };
+    let (pixels, placement) = if let moli_layout::PaintImageResource::Source(source) = resource
+        && let Some(region) = visible_region(place(size), size, input)
+    {
+        let Some(pixels) = source.pixels_for_region(region)? else {
+            return Ok(());
+        };
+        let placement = if (pixels.width, pixels.height) == size {
+            place(size)
+        } else {
+            place(size) * Affine::translate((f64::from(region.x), f64::from(region.y)))
+        };
+        (pixels, placement)
+    } else {
+        let stretch = raster_scale(
+            transform,
+            size,
+            (f64::from(destination.width), f64::from(destination.height)),
+            image.sampling,
+        );
+        let Some(pixels) = resource.pixels_at_scale(stretch)? else {
+            return Ok(());
+        };
+        if pixels.width == 0 || pixels.height == 0 {
+            return Ok(());
+        }
+        let placement = place((pixels.width, pixels.height));
+        (pixels, placement)
+    };
     let brush = raster_brush(pixels, image.sampling, Extend::Pad, Extend::Pad);
-    scene.draw_image(brush.as_ref(), transform * image_to_destination);
+    scene.draw_image(brush.as_ref(), placement);
     Ok(())
 }
 

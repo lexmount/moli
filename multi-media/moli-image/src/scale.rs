@@ -1,10 +1,19 @@
-//! Power-of-two whole-image reductions. Source coordinates and intrinsic
+//! Power-of-two reductions and original-resolution windows. Source coordinates and intrinsic
 //! dimensions stay in original pixels throughout layout.
 
 use crate::{
     RasterDecodeError, RasterImageFormat, RasterImageMetadata, RgbaImage,
     decode_raster_image_with_metadata, jpeg,
 };
+
+/// Integer source pixels. The caller includes the sampler's edge footprint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct RasterRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
 
 /// An output size and the largest RGBA allocation needed while producing it.
 /// Construct this from the metadata probed on the same immutable input.
@@ -13,6 +22,7 @@ pub struct RasterDecodePlan {
     source: RasterImageMetadata,
     output: (u32, u32),
     method: Method,
+    region: Option<RasterRegion>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,7 +68,44 @@ impl RasterDecodePlan {
             source,
             output,
             method,
+            region: None,
         }
+    }
+
+    /// Only PNG currently supports a row-streamed subrectangle. Keep other
+    /// codecs on the shared whole level until they support equivalent crops.
+    pub fn for_region(source: RasterImageMetadata, region: RasterRegion) -> Option<Self> {
+        if source.format != RasterImageFormat::Png
+            || region.width == 0
+            || region.height == 0
+            || region.x.checked_add(region.width)? > source.width
+            || region.y.checked_add(region.height)? > source.height
+            || (region.width, region.height) == (source.width, source.height)
+        {
+            return None;
+        }
+        Some(Self {
+            source,
+            output: (region.width, region.height),
+            method: Method::PngRows,
+            region: Some(region),
+        })
+    }
+
+    pub fn region(self) -> Option<RasterRegion> {
+        self.region
+    }
+
+    /// Cached whole pixels are interchangeable with the decoder's input to
+    /// area reduction. JPEG IDCT and libwebp have distinct native filters.
+    pub fn can_reuse_original(self) -> bool {
+        self.region.is_none()
+            && !matches!(self.method, Method::Jpeg(_) | Method::WebP)
+            && self.output != (self.source.width, self.source.height)
+    }
+
+    pub fn output_bytes(self) -> usize {
+        crate::rgba::checked_rgba_len(self.output.0, self.output.1).unwrap_or(usize::MAX)
     }
 
     pub fn dimensions(self) -> (u32, u32) {
@@ -78,12 +125,16 @@ impl RasterDecodePlan {
     /// reservation. PNG also retains four channel sums per output column.
     pub fn peak_rgba_bytes(self) -> usize {
         let bytes = |(w, h)| crate::rgba::checked_rgba_len(w, h).unwrap_or(usize::MAX);
+        if self.region.is_some() {
+            // A full retry crops its own buffer in place.
+            return bytes(self.intermediate());
+        }
         let scratch = match self.method {
             Method::PngRows => (self.output.0 as usize).saturating_mul(size_of::<[u32; 4]>()),
             _ if self.intermediate() != self.output => bytes(self.intermediate()),
             _ => 0,
         };
-        bytes(self.output).saturating_add(scratch)
+        self.output_bytes().saturating_add(scratch)
     }
 
     pub fn full_decode_fallback(self) -> Option<Self> {
@@ -107,8 +158,8 @@ impl RasterDecodePlan {
     /// None means that this encoding requires the full-size plan. Never
     /// allocate a full surface on a thumbnail reservation.
     pub fn decode_once(self, bytes: &[u8]) -> Result<Option<RgbaImage>, RasterDecodeError> {
-        let image = match self.method {
-            Method::PngRows => return self.png_thumbnail(bytes),
+        let mut image = match self.method {
+            Method::PngRows => return self.png_rows(bytes),
             Method::WebP => return crate::webp::decode(bytes, self.source, self.output),
             Method::Full => decode_raster_image_with_metadata(bytes, self.source)?.image,
             Method::Jpeg(divisor) => {
@@ -135,11 +186,38 @@ impl RasterDecodePlan {
         if self.output == (width, height) {
             return Ok(Some(image));
         }
+        if let Some(region) = self.region {
+            // Unsupported scanline layouts use the original allocation.
+            // Copy forwards: each destination ends before the next source.
+            let stride = region.width as usize * 4;
+            for y in 0..region.height as usize {
+                let start = ((region.y as usize + y) * width as usize + region.x as usize) * 4;
+                image.rgba.copy_within(start..start + stride, y * stride);
+            }
+            image.rgba.truncate(self.output_bytes());
+            image.rgba.shrink_to_fit();
+            return Ok(Some(RgbaImage::try_new(
+                region.width,
+                region.height,
+                image.rgba,
+            )?));
+        }
         Ok(Some(reduce(&image, self.output.0, self.output.1)?))
     }
 
+    /// Apply the same area filter as the decode path to a cached original.
+    pub fn reduce_original(self, image: &RgbaImage) -> Option<RgbaImage> {
+        if !self.can_reuse_original()
+            || (image.width, image.height) != (self.source.width, self.source.height)
+        {
+            return None;
+        }
+        image.validate().ok()?;
+        reduce(image, self.output.0, self.output.1).ok()
+    }
+
     // For complete, uniform blocks, consume each decoded scanline just once.
-    fn png_thumbnail(self, bytes: &[u8]) -> Result<Option<RgbaImage>, RasterDecodeError> {
+    fn png_rows(self, bytes: &[u8]) -> Result<Option<RgbaImage>, RasterDecodeError> {
         let (width, height) = self.output;
         let (sw, sh) = (self.source.width, self.source.height);
         // The plan limits each block to 256x256 so the sums fit in u32.
@@ -164,6 +242,27 @@ impl RasterDecodePlan {
             png::ColorType::Rgba => 4,
             _ => return Ok(None),
         };
+        if let Some(region) = self.region {
+            let mut rgba = Vec::with_capacity(self.output_bytes());
+            let start = region.x as usize * stride;
+            let mut y = 0;
+            // Decode through IDAT even after the crop, so a truncated tail
+            // cannot turn into a successful partial image.
+            while let Some(row) = reader.next_row().map_err(crate::PngDecodeError::from)? {
+                if (region.y..region.y + height).contains(&y) {
+                    let bytes = &row.data()[start..start + width as usize * stride];
+                    if stride == 4 {
+                        rgba.extend_from_slice(bytes);
+                    } else {
+                        for &[r, g, b] in bytes.as_chunks::<3>().0 {
+                            rgba.extend_from_slice(&[r, g, b, 255]);
+                        }
+                    }
+                }
+                y += 1;
+            }
+            return Ok(Some(RgbaImage::try_new(width, height, rgba)?));
+        }
         let mut sums = vec![[0u32; 4]; width as usize];
         let mut rgba = Vec::with_capacity(crate::rgba::checked_rgba_len(width, height)?);
         let mut rows = 0;
@@ -333,6 +432,44 @@ mod tests {
                 .unwrap();
             let metadata = probe_raster_image(&encoded).unwrap();
             let full = crate::decode_png(&encoded).unwrap();
+            let region = RasterRegion {
+                x: 5,
+                y: 1,
+                width: 7,
+                height: 3,
+            };
+            let crop = RasterDecodePlan::for_region(metadata, region).unwrap();
+            let rows = full.rgba.as_chunks::<{ 32 * 4 }>().0.iter().skip(1).take(3);
+            let original = RgbaImage::try_new(
+                7,
+                3,
+                rows.flat_map(|r| r[5 * 4..12 * 4].iter().copied())
+                    .collect(),
+            )
+            .unwrap();
+            assert_eq!(
+                crop.full_decode_fallback().unwrap().peak_rgba_bytes(),
+                full.rgba.len()
+            );
+            assert_eq!(crop.peak_rgba_bytes(), 7 * 3 * 4);
+            assert_eq!(crop.decode_once(&encoded).unwrap().unwrap(), original);
+            assert_eq!(
+                crop.full_decode_fallback()
+                    .unwrap()
+                    .decode(&encoded)
+                    .unwrap(),
+                original
+            );
+            assert!(
+                RasterDecodePlan::for_region(
+                    metadata,
+                    RasterRegion {
+                        x: u32::MAX,
+                        ..region
+                    }
+                )
+                .is_none()
+            );
             for level in [2, 4, 8, 16] {
                 let plan = RasterDecodePlan::new(metadata, 1. / f64::from(level));
                 let thumbnail = plan.decode_once(&encoded).unwrap().unwrap();
@@ -341,10 +478,12 @@ mod tests {
                     thumbnail.rgba.len() + thumbnail.width as usize * 16
                 );
                 assert_eq!(thumbnail, reduce(&full, 32 / level, 16 / level).unwrap());
+                assert_eq!(plan.reduce_original(&full).unwrap(), thumbnail);
             }
             let start = encoded.windows(4).position(|w| w == b"IDAT").unwrap();
             let length = u32::from_be_bytes(encoded[start - 4..start].try_into().unwrap()) as usize;
             encoded.truncate(start + 4 + length / 2);
+            assert!(crop.decode_once(&encoded).is_err());
             assert!(
                 RasterDecodePlan::new(metadata, 0.25)
                     .decode(&encoded)
