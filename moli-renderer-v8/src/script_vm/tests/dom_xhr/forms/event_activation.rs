@@ -173,6 +173,54 @@ origin.focus();"#
     }
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_activation_follows_the_main_summary_on_press_and_release() {
+    let mut vm = new_parsed_test_vm(
+        "https://summary.test/",
+        r#"<!doctype html>
+ <details id="panel" open><summary id="one">A</summary><summary id="two" tabindex="0">B</summary></details>"#,
+    );
+    vm.eval(
+        r#"const panel = document.getElementById('panel');
+ const one = document.getElementById('one');
+ const two = document.getElementById('two');
+ const clicks = [];
+ panel.onclick = e => clicks.push(e.target.id);
+ two.focus();"#,
+    )
+    .unwrap();
+    let send = |vm: &mut ScriptVm, event, key, code| {
+        vm.dispatch_key_event(event, key, code, "", 0, false, false)
+            .unwrap();
+    };
+    send(&mut vm, "keydown", "Enter", "Enter");
+    assert_eq!(
+        vm.eval("clicks.length + ':' + panel.open").unwrap(),
+        "0:true"
+    );
+    vm.eval("one.focus()").unwrap();
+    send(&mut vm, "keydown", "Enter", "Enter");
+    assert_eq!(vm.eval("clicks + ':' + panel.open").unwrap(), "one:false");
+    send(&mut vm, "keydown", " ", "Space");
+    assert_eq!(vm.eval("String(panel.open)").unwrap(), "false");
+    send(&mut vm, "keyup", " ", "Space");
+    assert_eq!(
+        vm.eval("clicks + ':' + panel.open").unwrap(),
+        "one,one:true"
+    );
+    vm.eval("panel.prepend(two); two.focus(); two.onkeydown = e => e.preventDefault()")
+        .unwrap();
+    send(&mut vm, "keydown", "Enter", "Enter");
+    assert_eq!(vm.eval("clicks.length").unwrap(), "2");
+    vm.eval("two.onkeydown = null").unwrap();
+    send(&mut vm, "keydown", "Enter", "Enter");
+    assert_eq!(
+        vm.eval("clicks + ':' + panel.open").unwrap(),
+        "one,one,two:false"
+    );
+}
+
 #[test]
 fn button_command_activation_dispatches_normalized_commands() {
     let mut vm = new_parsed_test_vm("https://command-activation.test/", "<!doctype html><body>");
