@@ -129,6 +129,15 @@ impl NativeDom {
         None
     }
 
+    pub fn is_contenteditable_host(&self, node_id: NativeNodeId) -> bool {
+        self.node(node_id)
+            .and_then(Node::as_element)
+            .is_some_and(|element| element.content_editable_state().is_editable())
+            && self
+                .parent_node(node_id)
+                .is_none_or(|parent| !self.is_content_editable(parent))
+    }
+
     pub fn focus_support(&self, node_id: NativeNodeId) -> FocusSupport {
         let Some(element) = self.node(node_id).and_then(Node::as_element) else {
             return FocusSupport::Blocked;
@@ -152,10 +161,7 @@ impl NativeDom {
                     .parent_node(node_id)
                     .and_then(|parent| self.main_summary_child(parent))
                     == Some(node_id))
-            || (element.content_editable_state().is_editable()
-                && self
-                    .parent_node(node_id)
-                    .is_none_or(|parent| !self.is_content_editable(parent)))
+            || self.is_contenteditable_host(node_id)
         {
             return FocusSupport::Supported;
         }
