@@ -1721,3 +1721,49 @@ fn translate_inherits_invalid_tokens_and_tracks_reparenting() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn input_show_picker_checks_mutability_before_consuming_activation() {
+    let mut vm = new_storage_html_test_vm("https://input-show-picker.test/");
+    let inactive = vm
+        .eval(
+            r#"
+        const fieldset = document.createElement('fieldset');
+        const input = document.createElement('input');
+        fieldset.append(input);
+        document.body.append(fieldset);
+        const show = () => {
+            try { input.showPicker(); return 'ok'; } catch (error) { return error.name; }
+        };
+        input.type = 'date';
+        input.readOnly = true;
+        const readonly = show();
+        input.readOnly = false;
+        fieldset.disabled = true;
+        const disabled = show();
+        fieldset.disabled = false;
+        [readonly, disabled, show()].join();
+        "#,
+        )
+        .unwrap();
+    assert_eq!(
+        inactive,
+        "InvalidStateError,InvalidStateError,NotAllowedError"
+    );
+
+    vm._context_host
+        .borrow_mut()
+        .notify_user_activation(crate::native_bridge::OwnerDispatchScope::Top);
+    let active = vm
+        .eval(
+            r#"
+        input.readOnly = true;
+        const rejected = show();
+        const retained = navigator.userActivation.isActive;
+        input.type = 'checkbox';
+        [rejected, retained, show(), navigator.userActivation.isActive, show()].join();
+        "#,
+        )
+        .unwrap();
+    assert_eq!(active, "InvalidStateError,true,ok,false,NotAllowedError");
+}
