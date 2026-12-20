@@ -78,10 +78,15 @@ impl PageScriptHost {
 
     pub(crate) fn begin_mouse_press(&mut self, handle: DomHandle, button: i32) {
         self.mouse_input.presses.insert(button, handle);
+        if button == 0 {
+            self.set_pointer_active_element_for_input(Some(handle));
+        }
     }
 
     pub(crate) fn clear_mouse_button_press(&mut self, button: i32) {
-        self.mouse_input.presses.remove(&button);
+        if self.mouse_input.presses.remove(&button).is_some() && button == 0 {
+            self.set_pointer_active_element_for_input(None);
+        }
     }
 
     #[cfg(feature = "devtools")]
@@ -90,6 +95,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn clear_mouse_presses(&mut self) {
+        self.set_pointer_active_element_for_input(None);
         self.mouse_input.presses.clear();
     }
 
@@ -127,10 +133,12 @@ impl PageScriptHost {
     }
 
     pub(crate) fn clear_mouse_input_state(&mut self) {
+        self.set_pointer_active_element_for_input(None);
         self.mouse_input = MouseInputState::default();
     }
 
     pub(crate) fn cancel_mouse_presses(&mut self) {
+        self.set_pointer_active_element_for_input(None);
         self.mouse_input = MouseInputState {
             origin: self.mouse_input.origin,
             ..Default::default()

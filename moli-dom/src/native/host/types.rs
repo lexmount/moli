@@ -185,6 +185,7 @@ pub struct DomHost {
     pub(super) shadow_disabled_custom_element_definitions: RefCell<HashSet<String>>,
     pub(super) element_focus: Cell<super::focus::ElementFocus>,
     pub(super) hovered_elements: RefCell<IndexSet<DomHandle>>,
+    pub(super) pointer_active_elements: RefCell<IndexSet<DomHandle>>,
     pub(super) mutation_observer_records_enabled: Cell<bool>,
     pub(super) devtools_mutation_records_enabled: Cell<bool>,
 }
