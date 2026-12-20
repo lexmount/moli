@@ -57,6 +57,13 @@ struct Segment {
 }
 
 impl Segment {
+    fn step(start: f64, value: f64) -> Self {
+        Self {
+            start,
+            curve: Curve::Constant(value),
+        }
+    }
+
     fn value_at(&self, frame: f64) -> f64 {
         let elapsed = frame - self.start;
         match self.curve {
@@ -102,11 +109,7 @@ impl Segment {
 }
 
 fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec<Segment> {
-    let initial_segment = Segment {
-        start: 0.0,
-        curve: Curve::Constant(f64::from(value)),
-    };
-    let mut current = initial_segment;
+    let mut current = Segment::step(0.0, f64::from(value));
     let mut segments = Vec::with_capacity(events.len() + 1);
     for (index, event) in events.iter().enumerate() {
         let frame = event.time * rate;
@@ -159,10 +162,7 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
                 };
                 segments.push(curve);
                 // Subsequent events start from the final sample of the curve.
-                current = Segment {
-                    start: end,
-                    curve: Curve::Constant(held),
-                };
+                current = Segment::step(end, held);
                 continue;
             }
             AutomationKind::SetTarget { time_constant } if time_constant > 0.0 => Curve::Target {
@@ -273,16 +273,17 @@ impl Param {
         limits: RangeInclusive<f64>,
         k_rate: bool,
     ) -> Self {
-        sort_events(&mut events);
-        let segments = automation_segments(value, &events, rate);
+        let segments = if events.is_empty() {
+            Vec::new()
+        } else {
+            sort_events(&mut events);
+            automation_segments(value, &events, rate)
+        };
         Self {
             value,
             current_value: value,
             frame: 0,
-            segment: Segment {
-                start: 0.0,
-                curve: Curve::Constant(f64::from(value)),
-            },
+            segment: Segment::step(0.0, f64::from(value)),
             segments: segments.into_iter().peekable(),
             limits,
             k_rate,
@@ -332,6 +333,28 @@ impl Param {
 #[cfg(test)]
 mod exponential_tests {
     use super::*;
+
+    #[test]
+    fn unscheduled_parameters_clamp_without_pending_segments() {
+        for k_rate in [false, true] {
+            let mut parameter =
+                Param::with_automation(4.0, Vec::new(), 48_000.0, -2.0..=2.0, k_rate);
+            assert_eq!(parameter.segments.len(), 0);
+            for frame in [0, 128, 256] {
+                parameter.begin_quantum(frame);
+                assert_eq!(parameter.at(frame + 64), 2.0);
+                assert_eq!(parameter.current_value(), 2.0);
+                assert_eq!(parameter.next_change(), None);
+            }
+        }
+        let mut scheduled = Param::new(0.25, vec![(128, 0.75)], false);
+        scheduled.begin_quantum(0);
+        assert_eq!(scheduled.at(127), 0.25);
+        assert_eq!(scheduled.next_change(), Some(128));
+        scheduled.begin_quantum(128);
+        assert_eq!(scheduled.current_value(), 0.75);
+        assert_eq!(scheduled.next_change(), None);
+    }
 
     fn ramp(initial_value: f64, value: f64) -> AutomationEvent {
         AutomationEvent {
