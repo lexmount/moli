@@ -1476,8 +1476,7 @@ where
         })
     }
 
-    /// A closed construction edit already knows every retired owner. Its source
-    /// entries have been replaced, and all outside numeric links are unchanged.
+    /// A closed construction edit already knows every retired owner.
     pub(crate) fn retire_scoped_box(&mut self, id: LayoutBoxId) {
         if let Some(results) = &mut self.layout_results {
             results.retire(id);
@@ -1492,6 +1491,13 @@ where
         self.inline_containing_edges.remove(&id);
         self.grid_layout_outputs.remove(&id);
         let item = self.boxes.remove(id);
+        // Normalization can discard a freshly mapped box, e.g. whitespace
+        // between flex items. Keep any replacement for the same source.
+        if let Some(source) = item.source
+            && self.source_mapping.get(&source) == Some(&id)
+        {
+            self.source_mapping.remove(&source);
+        }
         if let Some(slot) = item.cache_slot {
             self.box_caches[(slot.get() - 1) as usize].clear();
             self.vacant_caches.push(slot);
