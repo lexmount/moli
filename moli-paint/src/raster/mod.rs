@@ -25,7 +25,7 @@ use crate::{PaintError, RasterImage};
 use anyrender::ImageRenderer;
 use anyrender::PaintScene;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use filters::{apply_software_color_filter, filter_input_bounds, is_software_color_filter};
+use filters::{apply_software_color_filter, filter_input_bounds};
 use moli_layout::{
     PaintCaptureSurface, PaintColor, PaintFilter, PaintFragment, PaintSnapshot, PaintSvgImage,
 };
@@ -205,7 +205,8 @@ pub fn raster_damage_rows(
     let mut bottom = 0;
     for fragment in &current.fragments {
         let (id, rect, transform) = match fragment {
-            PaintFragment::PushLayer {
+            PaintFragment::Backdrop { .. }
+            | PaintFragment::PushLayer {
                 filter: Some(_), ..
             } => return full,
             PaintFragment::Border {
@@ -433,7 +434,8 @@ fn render_snapshot_with_resources(
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
     renderer.render(
         |scene| {
-            result = paint_snapshot_contents(scene, snapshot, dimensions.bounds(), resources);
+            result = paint_snapshot_contents(scene, snapshot, dimensions.bounds(), resources)
+                .and_then(|()| resources.check_budget(scene.render_ctx.filter_memory_bytes()));
             if result.is_err() {
                 scene.reset();
             }
@@ -647,12 +649,60 @@ pub(crate) fn paint_svg_image(
     }
     Ok(())
 }
-
 struct PaintScope {
     start: usize,
     input: Rect,
     // A clip narrows pixel demand without shrinking the filter input.
     images: Rect,
+    folded_clips: usize,
+}
+
+// Clip a blend once at the group boundary. A clip path on every drawing
+// operation would multiply edge coverage, and a surrounding clip layer
+// would hide the backdrop. Multiple antialiased edges need separate masks.
+fn blend_output_clip(
+    group: &PaintFragment,
+    clips: &[PaintScope],
+    fragments: &[PaintFragment],
+    scale: f64,
+) -> Option<Rect> {
+    let PaintFragment::PushLayer {
+        clip,
+        transform,
+        filter: None,
+        composite: moli_layout::PaintCompositeMode::SrcOver,
+        ..
+    } = group
+    else {
+        return None;
+    };
+    let mut fractional = false;
+    let mut rectangle = |shape: &moli_layout::PaintShape, transform| {
+        let moli_layout::PaintShape::Rect(rect) = shape else {
+            return None;
+        };
+        let device = device_transform(transform, scale);
+        let [_, b, c, _, _, _] = device.as_coeffs();
+        if b != 0. || c != 0. {
+            return None;
+        }
+        let bounds = device.transform_rect_bbox(crate::geometry::to_backend_rect(*rect)?);
+        if bounds != bounds.round() {
+            if fractional {
+                return None;
+            }
+            fractional = true;
+        }
+        Some(bounds)
+    };
+    let mut bounds = rectangle(clip, *transform)?;
+    for scope in clips {
+        let PaintFragment::PushClip { shape, transform } = &fragments[scope.start] else {
+            return None;
+        };
+        bounds = bounds.intersect(rectangle(shape, *transform)?);
+    }
+    Some(bounds)
 }
 
 pub(crate) fn paint_fragment_stream(
@@ -672,23 +722,26 @@ pub(crate) fn paint_fragment_stream(
         let (input, images) = layers
             .last()
             .map_or((output, output), |scope| (scope.input, scope.images));
+        let mut backend = None;
         let isolated_filter = match fragment {
             PaintFragment::PushLayer {
                 filter: Some(filter),
                 ..
-            } if is_software_color_filter(filter) => Some(filter),
+            } => {
+                backend = crate::scene::backend_filter(filter);
+                backend.is_none().then_some(filter)
+            }
             _ => None,
         };
         let Some(filter) = isolated_filter else {
             // Vello's clip *layer* isolates its children. At either edge of
             // a blending group, move just the enclosing clips to the source
             // side so they constrain coverage without hiding the backdrop.
-            let boundary = if matches!(fragment, PaintFragment::PopLayer) {
-                let scope = layers.pop().expect("validated paint scope");
-                &fragments[scope.start]
-            } else {
-                fragment
-            };
+            let pop = matches!(fragment, PaintFragment::PopLayer)
+                .then(|| layers.pop().expect("validated paint scope"));
+            let boundary = pop
+                .as_ref()
+                .map_or(fragment, |scope| &fragments[scope.start]);
             let mut first_clip = layers.len();
             if matches!(boundary, PaintFragment::PushLayer { blend_mode, .. }
                 if *blend_mode != moli_layout::PaintBlendMode::Normal)
@@ -699,24 +752,94 @@ pub(crate) fn paint_fragment_stream(
                         PaintFragment::PushClip { .. }
                     )
                 {
-                    scene.pop_layer();
+                    if pop.as_ref().is_none_or(|scope| scope.folded_clips == 0) {
+                        scene.pop_layer();
+                    }
                     first_clip -= 1;
                 }
             }
-            let region = match fragment {
-                PaintFragment::Image(_)
-                | PaintFragment::Border {
-                    fallback_for: Some(_),
+            let mut folded_clips = 0;
+            if first_clip < layers.len()
+                && let PaintFragment::PushLayer {
+                    opacity,
+                    blend_mode,
+                    composite,
                     ..
-                } => images,
-                PaintFragment::Tiles(tiles)
-                    if matches!(tiles.source, moli_layout::PaintTileSource::Image(..)) =>
-                {
-                    images
-                }
-                _ => input,
-            };
-            paint_fragment(scene, snapshot, fragment, scale, output, region, resources)?;
+                } = fragment
+                && let Some(bounds) =
+                    blend_output_clip(fragment, &layers[first_clip..], fragments, scale)
+            {
+                scene.push_layer(
+                    to_backend_blend_mode(*blend_mode, *composite),
+                    sanitize_unit(*opacity),
+                    Affine::IDENTITY,
+                    &bounds,
+                    None,
+                    None,
+                );
+                folded_clips = layers.len() - first_clip;
+                first_clip = layers.len();
+            } else if let PaintFragment::PushLayer {
+                opacity,
+                blend_mode,
+                composite,
+                clip,
+                transform,
+                ..
+            } = fragment
+            {
+                scene.push_layer(
+                    to_backend_blend_mode(*blend_mode, *composite),
+                    sanitize_unit(*opacity),
+                    device_transform(*transform, scale),
+                    &to_backend_shape(clip),
+                    backend.map(Arc::new),
+                    None,
+                );
+            } else if let PaintFragment::Backdrop {
+                filters,
+                transform,
+                clip,
+                ancestor_layers,
+            } = fragment
+            {
+                // Logical clip scopes folded into a blend are no longer
+                // physical layers. Never sample beyond the specified root.
+                let folded: usize = layers
+                    .iter()
+                    .rev()
+                    .take(*ancestor_layers)
+                    .map(|scope| scope.folded_clips)
+                    .sum();
+                let graph =
+                    crate::scene::backdrop_filter(filters, ancestor_layers.saturating_sub(folded))
+                        .ok_or(PaintError::UnsupportedBackdropFilter)?;
+                // Only the sampled image is clipped to the rounded border.
+                scene.push_layer(
+                    peniko::BlendMode::default(),
+                    1.0,
+                    device_transform(*transform, scale),
+                    &to_backend_shape(clip),
+                    None,
+                    Some(Arc::new(graph)),
+                );
+                scene.pop_layer();
+            } else {
+                let region = match fragment {
+                    PaintFragment::Image(_)
+                    | PaintFragment::Border {
+                        fallback_for: Some(_),
+                        ..
+                    } => images,
+                    PaintFragment::Tiles(tiles)
+                        if matches!(tiles.source, moli_layout::PaintTileSource::Image(..)) =>
+                    {
+                        images
+                    }
+                    _ => input,
+                };
+                paint_fragment(scene, snapshot, fragment, scale, output, region, resources)?;
+            }
             for clip in &layers[first_clip..] {
                 paint_fragment(
                     scene,
@@ -739,6 +862,7 @@ pub(crate) fn paint_fragment_stream(
                         start: index,
                         input: filter_input_bounds(input, filter, transform),
                         images: filter_input_bounds(images, filter, transform),
+                        folded_clips,
                     });
                 }
                 PaintFragment::PushLayer {
@@ -755,6 +879,7 @@ pub(crate) fn paint_fragment_stream(
                         start: index,
                         input,
                         images: visible,
+                        folded_clips,
                     });
                 }
                 _ => {}
@@ -875,8 +1000,14 @@ fn raster_filter_source(
             );
             if result.is_err() {
                 scene.reset();
-            } else if clip.is_some() {
-                scene.pop_layer();
+            } else {
+                if clip.is_some() {
+                    scene.pop_layer();
+                }
+                result = resources.check_budget(scene.render_ctx.filter_memory_bytes());
+                if result.is_err() {
+                    scene.reset();
+                }
             }
         },
         &mut rgba,

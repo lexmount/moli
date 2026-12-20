@@ -2257,3 +2257,46 @@ fn root_blending_replays_only_the_affected_page_region_with_its_backdrop() {
         })
     }));
 }
+
+#[test]
+fn backdrop_reads_the_page_behind_the_panel_and_keeps_other_content_native() {
+    let mut snapshot = snapshot();
+    snapshot.canvas_color = PaintColor::new(1.0, 0.0, 0.0, 1.0);
+    let rect = PaintRect::new(10.0, 20.0, 30.0, 10.0);
+    snapshot.fragments = vec![
+        PaintFragment::solid_rect(PaintRect::new(20.0, 20.0, 10.0, 10.0), PaintColor::BLACK),
+        PaintFragment::PushLayer {
+            opacity: 1.0,
+            blend_mode: moli_layout::PaintBlendMode::Normal,
+            composite: moli_layout::PaintCompositeMode::SrcOver,
+            clip: PaintShape::Rect(PaintRect::new(0.0, 0.0, 300.0, 600.0)),
+            transform: PaintTransform2D::IDENTITY,
+            filter: None,
+        },
+        PaintFragment::Backdrop {
+            filters: Box::new([moli_layout::PaintFilter::Invert(1.)]),
+            clip: PaintShape::Rect(rect),
+            transform: PaintTransform2D::IDENTITY,
+            ancestor_layers: 1,
+        },
+        PaintFragment::solid_rect(PaintRect::new(30.0, 20.0, 10.0, 10.0), PaintColor::BLACK),
+        PaintFragment::PopLayer,
+    ];
+    let run = text(&mut snapshot, "Native", 60.0, false);
+    snapshot.push_fragment(PaintFragment::GlyphRun(run));
+    let doc = document(&snapshot, &options());
+    assert_eq!(extracted(&doc, &[1, 2]), "Native");
+    let images: Vec<_> = doc
+        .objects
+        .values()
+        .filter_map(|obj| obj.as_stream().ok())
+        .filter(|s| s.dict.get(b"Subtype").and_then(|v| v.as_name()).ok() == Some(b"Image"))
+        .collect();
+    assert_eq!(images.len(), 1);
+    let rgb = images[0].decompressed_content().unwrap();
+    assert_eq!(rgb.len(), 60 * 20 * 3);
+    for (x, expected) in [(10, [0, 255, 255]), (30, [255; 3]), (50, [0; 3])] {
+        let start = (60 * 10 + x) * 3;
+        assert_eq!(&rgb[start..start + 3], expected);
+    }
+}

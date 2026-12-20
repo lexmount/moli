@@ -116,6 +116,7 @@ struct ContextAccumulator {
     id: LayoutBoxId,
     bounds: PaintCullBounds,
     has_blending_child: bool,
+    has_reader: bool,
 }
 
 pub(super) struct ContextPlan {
@@ -127,6 +128,7 @@ pub(super) struct ContextPlan {
 pub(super) struct PaintCullPlan {
     entries: Vec<PaintCullPlanEntry>,
     plans: Vec<ContextPlan>,
+    reads: Vec<(usize, LayoutRect)>,
 }
 
 impl PaintCullPlan {
@@ -140,6 +142,7 @@ impl PaintCullPlan {
         let mut entries = vec![PaintCullPlanEntry::default(); projection.metadata.event_count()];
         let mut contexts = Vec::<ContextAccumulator>::new();
         let mut plans = Vec::new();
+        let mut reads = Vec::new();
 
         for (index, event) in projection.metadata.ordered_events().enumerate() {
             match event {
@@ -149,6 +152,7 @@ impl PaintCullPlan {
                         id,
                         bounds: PaintCullBounds::Empty,
                         has_blending_child: false,
+                        has_reader: false,
                     });
                 }
                 PaintOrderEvent::PopStackingContext(id) => {
@@ -159,11 +163,26 @@ impl PaintCullPlan {
                     let effects = ContextEffects::plan(
                         &projection.world.boxes[id].style,
                         id != projection.world.root && context.has_blending_child,
+                        context.has_reader,
                     );
+                    let mut source_bounds = context.bounds;
+                    let reads_backdrop = !effects.filters.backdrop.is_empty();
+                    if reads_backdrop {
+                        let rect = projection
+                            .geometry(projection.world.boxes.index_of(id))
+                            .border_box;
+                        let panel = map_snapped_box_rect(projection, id, rect);
+                        source_bounds.include(panel);
+                        if effects.filters.backdrop.iter().any(filter_moves_pixels)
+                            && let PaintCullBounds::Bounded(bounds) = panel
+                        {
+                            reads.push((context.push_index, bounds));
+                        }
+                    }
                     let (bounds, disables_descendant_culling) = context_output_bounds(
                         projection,
                         id,
-                        context.bounds,
+                        source_bounds,
                         &effects.filters.effects,
                     );
                     let push = &mut entries[context.push_index];
@@ -177,6 +196,7 @@ impl PaintCullPlan {
                     entries[index].bounds = bounds;
                     if let Some(parent) = contexts.last_mut() {
                         parent.bounds.include(bounds);
+                        parent.has_reader |= reads_backdrop || context.has_reader;
                         // Only the enclosing stacking context supplies this child's
                         // backdrop. Blending inside the child stays local to it.
                         if projection.world.boxes[id].style.blend_mode() != PaintBlendMode::Normal {
@@ -195,7 +215,38 @@ impl PaintCullPlan {
         }
 
         debug_assert!(contexts.is_empty(), "paint-order contexts must be balanced");
-        Self { entries, plans }
+        reads.sort_unstable_by_key(|&(push, _)| std::cmp::Reverse(push));
+        Self {
+            entries,
+            plans,
+            reads,
+        }
+    }
+
+    // Work back from the requested output. An earlier backdrop can feed a
+    // later one. Keep each intersecting panel whole so mirror extension and
+    // blur downsampling use the same boundary and phase as a full capture.
+    pub(super) fn expand_capture(
+        &self,
+        capture: &mut crate::capture::ResolvedPaintCapture,
+    ) -> Result<(), crate::LayoutError> {
+        let Some(limit) = capture.clip_source_bounds else {
+            return Ok(());
+        };
+        if self.reads.is_empty() {
+            return Ok(());
+        }
+        let mut required = capture.viewport_rect;
+        for &(_, panel) in &self.reads {
+            if rects_intersect(required, panel) {
+                required = required.union(panel);
+            }
+        }
+        let PaintCullRegion::Bounded(bounds) = PaintCullRegion::Bounded(required).intersect(limit)
+        else {
+            return Ok(());
+        };
+        capture.outset_filter_raster(bounds, bounds.width.max(bounds.height))
     }
 
     pub(super) fn event_misses(&self, index: usize, region: PaintCullRegion) -> bool {

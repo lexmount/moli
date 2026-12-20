@@ -22,7 +22,9 @@ use crate::raster::{RasterPaintResources, paint_box_shadow, paint_svg_image};
 use anyrender::PaintScene;
 use border::paint_border;
 use brush::{paint_fill, paint_stroke};
-pub(crate) use effects::backend_filter;
+#[cfg(test)]
+pub(crate) use effects::FORCE_SOFTWARE;
+pub(crate) use effects::{backdrop_filter, backend_filter, color_matrix};
 use image::paint_image;
 pub(crate) use image::{
     positioned_svg_image, raster_brush, svg_image_snapshot, svg_scene_snapshot,
@@ -30,7 +32,6 @@ pub(crate) use image::{
 use moli_layout::{PaintBlendMode, PaintColor, PaintCompositeMode, PaintFragment, PaintSnapshot};
 use peniko::kurbo::Rect;
 use peniko::{BlendMode, Color, Compose, Mix};
-use std::sync::Arc;
 #[cfg(feature = "pdf")]
 pub(crate) use text::text_decoration_bounds;
 use text::{paint_glyph_run, paint_text_decoration, paint_text_shadow};
@@ -45,29 +46,8 @@ pub(crate) fn paint_fragment(
     resources: &mut RasterPaintResources,
 ) -> Result<(), crate::PaintError> {
     match fragment {
-        PaintFragment::PushLayer {
-            opacity,
-            blend_mode,
-            composite,
-            clip,
-            transform,
-            filter,
-        } => {
-            let clip = to_backend_shape(clip);
-            let blend = to_backend_blend_mode(*blend_mode, *composite);
-            let filter = filter.as_ref().and_then(backend_filter).map(Arc::new);
-            let opacity = sanitize_unit(*opacity);
-            // Vello CPU records a real group for push_layer, including a
-            // neutral SrcOver group. Preserve the exact authored opacity.
-            scene.push_layer(
-                blend,
-                opacity,
-                device_transform(*transform, scale),
-                &clip,
-                filter,
-                None,
-            );
-        }
+        PaintFragment::PushLayer { .. } => unreachable!("layers are resolved before drawing"),
+        PaintFragment::Backdrop { .. } => unreachable!("backdrops are resolved with layer depth"),
         PaintFragment::PushClip { shape, transform } => {
             let shape = to_backend_shape(shape);
             scene.push_clip_layer(device_transform(*transform, scale), &shape);

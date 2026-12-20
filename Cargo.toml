@@ -122,13 +122,14 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 v8 = "=158.1.0"
-anyrender = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005" }
-anyrender_vello_cpu = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005", default-features = false, features = ["bitmap-glyphs", "filters"] }
+anyrender = { git = "https://github.com/lexmount/anyrender", rev = "c7f37c311678f7c1f7a70d779de7ee2a5e7929a5" }
+anyrender_vello_cpu = { git = "https://github.com/lexmount/anyrender", rev = "c7f37c311678f7c1f7a70d779de7ee2a5e7929a5", default-features = false, features = ["bitmap-glyphs", "filters"] }
 
 [patch.crates-io]
-# Share glyph preparation between CPU rendering and PDF ink measurement.
-glifo = { git = "https://github.com/ldm0/vello", rev = "1f3376b102ca9a0950221f3df09316c4ef1299ba" }
-vello_common = { git = "https://github.com/ldm0/vello", rev = "1f3376b102ca9a0950221f3df09316c4ef1299ba" }
+# Keep CPU filters, scene recording and PDF glyph measurement on one revision.
+glifo = { git = "https://github.com/lexmount/vello", rev = "ca03791fb49aea697c305433f0342028245bbecd" }
+vello_cpu = { git = "https://github.com/lexmount/vello", rev = "ca03791fb49aea697c305433f0342028245bbecd" }
+vello_common = { git = "https://github.com/lexmount/vello", rev = "ca03791fb49aea697c305433f0342028245bbecd" }
 # Share AWS-LC 0.46 with aws-lc-rs until upstream openssl-sys updates its backend.
 openssl-sys = { git = "https://github.com/lexmount/rust-openssl", rev = "4497b245b09660f838dd00750616929b4cfe52ba" }
 parley = { git = "https://github.com/lexmount/parley", rev = "4d65ba4b8de4c7bb815b683d3dd66e78ddd46731" }

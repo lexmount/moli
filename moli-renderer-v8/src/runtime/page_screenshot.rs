@@ -23,6 +23,7 @@ mod vision;
 #[derive(Default)]
 struct PaintFragmentProfile {
     push_layer: usize,
+    backdrop: usize,
     push_clip: usize,
     pop_layer: usize,
     fill: usize,
@@ -42,6 +43,7 @@ impl PaintFragmentProfile {
         let mut profile = Self::default();
         for fragment in &snapshot.fragments {
             match fragment {
+                moli_layout::PaintFragment::Backdrop { .. } => profile.backdrop += 1,
                 moli_layout::PaintFragment::PushLayer { .. } => profile.push_layer += 1,
                 moli_layout::PaintFragment::PushClip { .. } => profile.push_clip += 1,
                 moli_layout::PaintFragment::PopLayer => profile.pop_layer += 1,
@@ -521,6 +523,7 @@ impl PageVm {
                 target: "moli_cpu_profile",
                 stage = "paint_fragment_profile",
                 push_layer = profile.push_layer,
+                backdrop = profile.backdrop,
                 push_clip = profile.push_clip,
                 pop_layer = profile.pop_layer,
                 fill = profile.fill,

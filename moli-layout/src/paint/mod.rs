@@ -63,6 +63,8 @@ pub(crate) struct PaintProjectionResult {
 #[derive(Default)]
 struct ActivePaintClipChain {
     nodes: Vec<LayoutClipChainId>,
+    // Open layout effects between this source and the nearest backdrop root.
+    backdrop_depth: usize,
     filter_output_clips: Vec<LayoutOutputBoxId>,
 }
 
@@ -173,7 +175,7 @@ pub(crate) use links::LinkProjection;
 
 pub(crate) fn project_paint_snapshot<N>(
     projection: &PaintProjection<'_, N>,
-    capture: ResolvedPaintCapture,
+    mut capture: ResolvedPaintCapture,
     content_size: crate::LayoutSize,
     links: Option<LinkProjection>,
     parent_cull_rect: Option<crate::LayoutRect>,
@@ -191,6 +193,9 @@ where
     } else {
         (capture.base_background_color, None)
     };
+    let inline_images = inline_border_images(projection);
+    let cull_plan = PaintCullPlan::build(projection, &inline_images);
+    cull_plan.expand_capture(&mut capture)?;
     let mut snapshot = PaintSnapshot::new(projection.viewport, canvas_color);
     snapshot.retain_text_semantics = links.is_some();
     snapshot.surface = capture.surface;
@@ -200,8 +205,6 @@ where
     snapshot
         .diagnostics
         .extend_from_slice(projection.diagnostics);
-    let inline_images = inline_border_images(projection);
-    let cull_plan = PaintCullPlan::build(projection, &inline_images);
     let mut metrics = PaintProjectionMetrics {
         event_count: projection.metadata.event_count(),
         ..PaintProjectionMetrics::default()
@@ -256,7 +259,11 @@ where
         project_background_layers(
             &projection.world.boxes[background],
             BoxAreas::for_rect(canvas),
-            capture.print_document.then_some(capture.viewport_rect),
+            // A crop changes coverage only. Anchor gradients and repeated
+            // images to the same canvas as the uncropped capture.
+            capture
+                .clip_source_bounds
+                .or_else(|| capture.print_document.then_some(capture.viewport_rect)),
             paint_space,
             projection.css_images,
             &mut snapshot,
@@ -269,7 +276,11 @@ where
 
     let mut context_cull_regions = Vec::new();
     let mut context_layers = Vec::new();
-    let mut active_clips = ActivePaintClipChain::default();
+    let mut active_clips = ActivePaintClipChain {
+        // The viewport clip sits between the canvas fill and document content.
+        backdrop_depth: usize::from(capture.clip_to_viewport),
+        ..Default::default()
+    };
     let mut events = projection.metadata.ordered_events().enumerate();
     let mut inline_text = HashMap::new();
     while let Some((event_index, event)) = events.next() {

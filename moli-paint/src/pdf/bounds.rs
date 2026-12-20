@@ -234,6 +234,7 @@ pub(super) struct RasterGroup {
     /// Full allocation extent, before restricting it to a page's required input.
     pub extent: Option<Rect>,
     pub input_padding: f64,
+    pub reads_page: bool,
     can_cull: bool,
 }
 
@@ -247,6 +248,8 @@ impl RasterGroup {
         let mut bounded = true;
         let mut input_padding = 0.0;
         let mut can_cull = true;
+        let mut depth = 0usize;
+        let mut reads_page = false;
         for fragment in fragments {
             let local = match fragment {
                 PaintFragment::PushLayer {
@@ -256,6 +259,7 @@ impl RasterGroup {
                     blend_mode,
                     ..
                 } => {
+                    depth += 1;
                     if *composite != PaintCompositeMode::SrcOver
                         || *blend_mode == PaintBlendMode::PlusLighter
                     {
@@ -276,7 +280,27 @@ impl RasterGroup {
                     }
                     to_backend_transform(*transform).transform_rect_bbox(output)
                 }
-                PaintFragment::PushClip { .. } | PaintFragment::PopLayer => continue,
+                PaintFragment::PushClip { .. } => {
+                    depth += 1;
+                    continue;
+                }
+                PaintFragment::PopLayer => {
+                    depth -= 1;
+                    continue;
+                }
+                PaintFragment::Backdrop {
+                    ancestor_layers,
+                    clip,
+                    transform,
+                    filters,
+                } => {
+                    reads_page |= *ancestor_layers >= depth;
+                    input_padding += filters
+                        .iter()
+                        .map(|filter| filter_padding(filter, *transform))
+                        .sum::<f64>();
+                    to_backend_transform(*transform).transform_rect_bbox(super::rect(clip.bounds()))
+                }
                 _ if !bounded => continue,
                 _ => {
                     let Some(bounds) = raster_fragment_bounds(snapshot, fragment, glyphs)? else {
@@ -298,6 +322,7 @@ impl RasterGroup {
         Ok(Self {
             extent,
             input_padding,
+            reads_page,
             can_cull,
         })
     }

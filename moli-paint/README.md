@@ -39,9 +39,26 @@ The dependency update preserves the subsetting algorithm, variable fonts and
 CFF2 support.
 
 Synthetic weight is expressed in local CSS pixels. The pinned AnyRender CPU
-adapter passes it to both fill and stroke; the Glifo patch converts it when
-absorbing transforms and preparing cached outlines. Its `vello_common` source
-matches the published 0.2.0 crate and is pinned alongside Glifo to share types.
+adapter passes it to both fill and stroke. The Glifo patch converts it when
+absorbing transforms and preparing cached outlines. The workspace pins Glifo,
+`vello_common` and `vello_cpu` together so the CPU renderer and AnyRender share
+the same types and filter capabilities.
+
+The CPU adapter checks the whole filter operation before recording it. CSS
+color matrices that preserve transparent black run on the filter surface.
+Each step unpremultiplies, computes in straight RGBA and writes premultiplied
+pixels. Unsupported foreground operations keep their bounded software path.
+Rectangular clips can constrain a blend group's output directly when the
+intersection preserves edge coverage. Other clips retain their replay order.
+
+For `backdrop-filter`, layout records a read of the already painted content
+up to the nearest backdrop root. The single-threaded CPU backend advances
+each participating layer to that point and filters the sampled rectangle.
+The rounded border clips only the sampled result. The panel and its children
+then paint normally. Cropped captures include earlier panels needed as inputs,
+and viewport damage uses a full frame for scenes with backdrop reads.
+URL filters and spatial operations under unsupported transforms emit layout
+diagnostics. Filter storage is checked against the raster budget before replay.
 
 The AnyRender CPU adapter exposes a cached glyph measurer backed by Glifo's
 prepared-glyph ink query. Native PDF culling and filter image allocation consume
@@ -93,9 +110,9 @@ coverage probe at two samples per CSS pixel to exclude invisible clusters; the
 actual glyphs remain native PDF text. Destination masks that leave some visible
 ink and contain body text currently return an explicit error: their per-cluster
 semantic visibility is not inferred from the result image's bounding box.
-For page-level `plus-lighter`, PDF output replays the affected rectangle with
+For page-level `plus-lighter` and backdrop reads, PDF output replays the affected rectangle with
 its actual canvas and overlapping content at up to 192 dpi. Each page uses the
-union of the visible blend bounds. Unknown bounds fall back to the page band.
+union of the visible effect bounds. Unknown bounds fall back to the page band.
 A complementary clip keeps this patch from being painted twice. Text and link
 annotations keep their page ownership. Other destination-dependent operators
 still require a containing isolated layer. Shadow and clip-mask glyphs never

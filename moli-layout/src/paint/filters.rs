@@ -1,8 +1,7 @@
 //! Computed CSS filter projection.
 //!
-//! Conversion follows `blitz-paint/src/filters.rs` at Blitz d788124a. A list
-//! is retained as individual owned effects because the selected Vello CPU
-//! backend currently executes only one node from an AnyRender filter graph.
+//! Conversion follows `blitz-paint/src/filters.rs` at Blitz d788124a.
+//! Preserve CSS order for both nested foreground layers and backdrop chains.
 
 use style::computed_values::filter::single_value::T as StyloFilter;
 
@@ -14,7 +13,8 @@ pub(crate) struct ProjectedFilters {
     pub(crate) effects: Vec<PaintFilter>,
     pub(super) has_identity_effect: bool,
     pub(super) skipped_url: bool,
-    pub(super) has_backdrop_filter: bool,
+    pub(super) backdrop: Vec<PaintFilter>,
+    pub(super) backdrop_url: bool,
 }
 
 pub(crate) fn project_filters(style: &ResolvedLayoutStyle) -> ProjectedFilters {
@@ -29,39 +29,49 @@ pub(crate) fn project_computed_filters(
             effects: Vec::new(),
             has_identity_effect: false,
             skipped_url: false,
-            has_backdrop_filter: false,
+            backdrop: Vec::new(),
+            backdrop_url: false,
         };
     };
     let current_color = computed.clone_color();
     let mut has_identity_effect = false;
     let mut skipped_url = false;
+    let project = |filter: &StyloFilter, skipped_url: &mut bool| {
+        Some(match filter {
+            StyloFilter::Blur(radius) => PaintFilter::Blur(radius.px().max(0.0)),
+            StyloFilter::Brightness(amount) => PaintFilter::Brightness(amount.0),
+            StyloFilter::Contrast(amount) => PaintFilter::Contrast(amount.0),
+            StyloFilter::Grayscale(amount) => PaintFilter::Grayscale(amount.0),
+            StyloFilter::HueRotate(angle) => PaintFilter::HueRotate(angle.radians()),
+            StyloFilter::Invert(amount) => PaintFilter::Invert(amount.0),
+            StyloFilter::Opacity(amount) => PaintFilter::Opacity(amount.0),
+            StyloFilter::Saturate(amount) => PaintFilter::Saturate(amount.0),
+            StyloFilter::Sepia(amount) => PaintFilter::Sepia(amount.0),
+            StyloFilter::DropShadow(shadow) => PaintFilter::DropShadow {
+                offset: LayoutPoint::new(shadow.horizontal.px(), shadow.vertical.px()),
+                blur_radius: shadow.blur.px().max(0.0),
+                color: absolute_paint_color(shadow.color.resolve_to_absolute(&current_color)),
+            },
+            StyloFilter::Url(_) => {
+                *skipped_url = true;
+                return None;
+            }
+        })
+    };
+    let mut backdrop_url = false;
+    let backdrop = computed
+        .get_effects()
+        .backdrop_filter
+        .0
+        .iter()
+        .filter_map(|filter| project(filter, &mut backdrop_url))
+        .collect();
     let effects = computed
         .get_effects()
         .filter
         .0
         .iter()
-        .filter_map(|filter| {
-            Some(match filter {
-                StyloFilter::Blur(radius) => PaintFilter::Blur(radius.px().max(0.0)),
-                StyloFilter::Brightness(amount) => PaintFilter::Brightness(amount.0),
-                StyloFilter::Contrast(amount) => PaintFilter::Contrast(amount.0),
-                StyloFilter::Grayscale(amount) => PaintFilter::Grayscale(amount.0),
-                StyloFilter::HueRotate(angle) => PaintFilter::HueRotate(angle.radians()),
-                StyloFilter::Invert(amount) => PaintFilter::Invert(amount.0),
-                StyloFilter::Opacity(amount) => PaintFilter::Opacity(amount.0),
-                StyloFilter::Saturate(amount) => PaintFilter::Saturate(amount.0),
-                StyloFilter::Sepia(amount) => PaintFilter::Sepia(amount.0),
-                StyloFilter::DropShadow(shadow) => PaintFilter::DropShadow {
-                    offset: LayoutPoint::new(shadow.horizontal.px(), shadow.vertical.px()),
-                    blur_radius: shadow.blur.px().max(0.0),
-                    color: absolute_paint_color(shadow.color.resolve_to_absolute(&current_color)),
-                },
-                StyloFilter::Url(_) => {
-                    skipped_url = true;
-                    return None;
-                }
-            })
-        })
+        .filter_map(|filter| project(filter, &mut skipped_url))
         .filter(|effect| {
             let identity = is_identity_color_filter(effect);
             has_identity_effect |= identity;
@@ -72,7 +82,8 @@ pub(crate) fn project_computed_filters(
         effects,
         has_identity_effect,
         skipped_url,
-        has_backdrop_filter: !computed.get_effects().backdrop_filter.0.is_empty(),
+        backdrop,
+        backdrop_url,
     }
 }
 

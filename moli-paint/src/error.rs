@@ -18,6 +18,8 @@ pub enum PaintError {
     ImageUnavailable,
     /// A scene could not acquire all its pixel leases at once.
     ImageBudget,
+    /// A backdrop chain cannot be executed as a whole by this backend.
+    UnsupportedBackdropFilter,
     /// At least one capture-surface dimension was non-finite or not positive.
     InvalidCaptureSurfaceDimensions {
         /// Width in CSS pixels.
@@ -91,6 +93,9 @@ impl fmt::Display for PaintError {
             Self::ImageBudget => formatter.write_str("image pixel budget exhausted"),
             Self::ImageUnavailable => {
                 formatter.write_str("image pixels are temporarily unavailable")
+            }
+            Self::UnsupportedBackdropFilter => {
+                formatter.write_str("unsupported backdrop filter chain")
             }
             Self::InvalidCaptureSurfaceDimensions { width, height } => {
                 write!(

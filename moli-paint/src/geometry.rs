@@ -243,7 +243,8 @@ pub(crate) fn to_backend_transform(transform: PaintTransform2D) -> Affine {
 
 pub(crate) fn translate_fragment(fragment: &mut PaintFragment, translation: Affine) {
     let matrix = match fragment {
-        PaintFragment::PushLayer { transform, .. }
+        PaintFragment::Backdrop { transform, .. }
+        | PaintFragment::PushLayer { transform, .. }
         | PaintFragment::PushClip { transform, .. }
         | PaintFragment::Fill { transform, .. }
         | PaintFragment::Border { transform, .. } => transform,

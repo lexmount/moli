@@ -1,0 +1,165 @@
+use super::*;
+use moli_layout::{PaintCaptureRequest, PaintRect, PaintViewport};
+use moli_page_types::LayoutPolicy;
+
+#[tokio::test(flavor = "current_thread")]
+async fn backdrop_sampling_respects_roots_paint_order_and_dynamic_changes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            let mut page = test_page_vm_with_loader_and_document_url(
+                &loader,
+                Vec::new(),
+                Url::parse("https://example.com/panels")?,
+            );
+            page.vm_mut().set_layout_policy(policy);
+            page.vm_mut().eval(
+                r#"
+document.head.innerHTML = `<style>
+body { margin: 0; width: 576px; background: red }
+section { position: relative; float: left; width: 96px; height: 80px }
+div { position: absolute; inset: 0 }
+i { position: absolute; inset: 8px 16px; backdrop-filter: invert(1) }
+b { position: absolute; top: 24px; left: 24px; width: 16px; height: 16px; background: blue }
+.split { background: linear-gradient(to right, black 50%, white 50%) }
+.split i, .edge i { backdrop-filter: blur(6px) }
+.edge div { inset: 8px 16px; background: lime; border-left: 2px solid black }
+.overlap i:first-child { left: 8px; right: 32px }
+.overlap i:last-child { left: 32px; right: 8px }
+.round i { border-radius: 24px }
+.round b { left: -12px }
+</style>`;
+document.body.innerHTML = `
+<section><div id=parentBox><i><b></b></i></div></section>
+<section><div style="transform: translateX(4px)"><i></i></div></section>
+<section><div style="z-index: 0"><i></i></div></section>
+<section><div style="isolation: isolate"><i></i></div></section>
+<section><div style="opacity: .5"><i></i></div></section>
+<section><div style="filter: brightness(1)"><i></i></div></section>
+<section class="split"><i><b></b></i></section>
+<section class="edge"><div></div><i></i></section>
+<section class="overlap"><i></i><i></i></section>
+<section class="round"><i><b></b></i></section>
+<section><i style="backdrop-filter: invert(1) brightness(.5)"></i></section>
+<section><i style="opacity: .5"></i></section>`;
+globalThis.box = document.getElementById('parentBox');
+globalThis.panel = box.firstElementChild;
+"#,
+            )?;
+            let capture = |page: &mut PageVm, dpr| {
+                let snapshot = page
+                    .vm_mut()
+                    .screenshot_layout_snapshot(PaintViewport::new(576, 160, dpr))?
+                    .expect("panels");
+                Ok::<_, anyhow::Error>(moli_paint::raster_snapshot(&snapshot)?)
+            };
+            let red = [255, 0, 0, 255];
+            let cyan = [0, 255, 255, 255];
+            let blue = [0, 0, 255, 255];
+            for dpr in [1., 1.5, 2.] {
+                let image = capture(&mut page, dpr)?;
+                let pixel = |x: usize, y: usize| {
+                    let scaled = |v| (v as f32 * dpr) as usize;
+                    let at = (scaled(y) * image.width as usize + scaled(x)) * 4;
+                    <[u8; 4]>::try_from(&image.rgba[at..at + 4]).unwrap()
+                };
+                for i in 0..6 {
+                    assert_eq!(
+                        pixel(96 * i + 26, 40),
+                        if i < 4 { cyan } else { red },
+                        "{policy:?} {dpr} root {i}"
+                    );
+                }
+                let left = pixel(47, 96)[0];
+                let right = pixel(48, 96)[0];
+                assert!(left > 80 && left < right && right < 180);
+                assert_eq!(pixel(48, 120), blue);
+                assert_eq!(pixel(111, 120), red);
+                let edge = pixel(112, 120);
+                assert_eq!((edge[0], edge[2]), (0, 0));
+                assert!((140..=230).contains(&edge[1]));
+                assert_eq!(pixel(218, 120), cyan);
+                assert_eq!(pixel(240, 120), red);
+                assert_eq!(pixel(260, 120), cyan);
+                assert_eq!(pixel(305, 89), red);
+                assert_eq!(pixel(314, 120), cyan);
+                assert_eq!(pixel(298, 120), blue);
+                assert_eq!(pixel(410, 120), [0, 128, 128, 255]);
+                assert_eq!(pixel(506, 120), [127, 128, 128, 255]);
+            }
+            for (script, expected) in [
+                ("box.style.opacity='.5'", red),
+                ("box.style.opacity='1'", cyan),
+                ("panel.remove()", red),
+                ("box.append(panel)", cyan),
+                ("panel.style.backdropFilter='none'", red),
+            ] {
+                page.vm_mut().eval(script)?;
+                let image = capture(&mut page, 1.)?;
+                let at = (40 * image.width as usize + 26) * 4;
+                assert_eq!(image.rgba[at..at + 4], expected, "{policy:?} {script}");
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("backdrop sampling");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cropped_backdrop_keeps_earlier_panel_inputs_and_ancestor_overflow_clips() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            let mut page = test_page_vm_with_loader_and_document_url(
+                &loader,
+                Vec::new(),
+                Url::parse("https://example.com/crop")?,
+            );
+            page.vm_mut().set_layout_policy(policy);
+            page.vm_mut().eval(
+                r#"
+document.head.innerHTML = `<style>
+body { margin: 0; background: linear-gradient(to right, black 45%, white 45%); height: 80px }
+section { position: relative; width: 92px; height: 40px; overflow: hidden }
+i { position:absolute; width: 52px; height: 60px; left: 16px; backdrop-filter: blur(6px) }
+i+i { left: 52px; backdrop-filter: blur(4px) invert(1) }
+</style>`;
+document.body.innerHTML = '<section><i></i><i></i></section>';
+"#,
+            )?;
+            let capture = |page: &mut PageVm, request| {
+                page.vm_mut()
+                    .paint_layout_snapshot_with_capture(
+                        PaintViewport::new(120, 80, 1.),
+                        moli_layout::LayoutFlushReason::Screenshot,
+                        request,
+                        crate::native_bridge::LayoutPublicationRequest::Screen,
+                        None,
+                    )
+                    .map(|result| result.expect("clipped panels"))
+            };
+            let full =
+                moli_paint::raster_snapshot(&capture(&mut page, PaintCaptureRequest::viewport())?)?;
+            let part = capture(
+                &mut page,
+                PaintCaptureRequest::page_clip(PaintRect::new(69., 10., 6., 10.), 1.),
+            )?;
+            let crop = part
+                .raster_crop
+                .expect("a panel outside the requested slice feeds the blur");
+            assert!(crop.x >= 53);
+            let image = moli_paint::raster_snapshot(&part)?;
+            for y in 0..10 {
+                let src = ((crop.y + y) * image.width + crop.x) as usize * 4;
+                let dst = ((10 + y) * full.width + 69) as usize * 4;
+                assert_eq!(&image.rgba[src..src + 24], &full.rgba[dst..dst + 24]);
+            }
+            let at = (45 * full.width as usize + 80) * 4;
+            assert_eq!(full.rgba[at..at + 4], [255; 4]);
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("backdrop crop");
+}
