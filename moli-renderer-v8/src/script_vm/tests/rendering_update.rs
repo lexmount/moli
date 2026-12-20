@@ -4,6 +4,34 @@ use super::{
 use crate::network::ResourceRequestClient;
 
 #[tokio::test(flavor = "current_thread")]
+async fn hidden_content_remembers_inner_size_only_at_rendering_updates() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm("https://remembered-size.test/");
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(r#"
+        document.body.innerHTML = '<div id="target" style="contain-intrinsic-size:auto 1px;padding:3px;border:2px solid"><div style="height:50px"></div></div>';
+        requestAnimationFrame(() => {});
+    "#).unwrap();
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
+    // Forced layout between rendering updates must not replace the sample.
+    assert_eq!(
+        vm.eval("target.firstChild.style.height='80px'; String(target.offsetHeight)")
+            .unwrap(),
+        "90"
+    );
+    assert_eq!(
+        vm.eval("target.style.contain='size'; String(target.offsetHeight)")
+            .unwrap(),
+        "11"
+    );
+    assert_eq!(
+        vm.eval("target.style.contentVisibility='hidden'; String(target.offsetHeight)")
+            .unwrap(),
+        "60"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn window_scroll_coalesces_into_one_rendering_update_without_a_timer() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm("https://scroll-rendering-update.test/");

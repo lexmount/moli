@@ -270,6 +270,10 @@ impl NativeLayoutStyleResolver<'_, '_, '_> {
         }
         let phase_started = self.profile.as_ref().map(|_| Instant::now());
         let mut resolved = ResolvedLayoutStyle::from_stylo(computed);
+        if self.screen_style_coverage.is_some() {
+            self.runtime
+                .apply_remembered_intrinsic_size(self.document, node, &mut resolved);
+        }
         if let Some(profile) = self.profile.as_mut() {
             profile.primary_projection_ns = profile.primary_projection_ns.saturating_add(
                 phase_started
