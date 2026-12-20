@@ -1085,6 +1085,41 @@ async fn realtime_hover_controls_replace_a_paragraph_without_renumbering_its_nei
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_repaint_tracks_shared_inline_styles_across_text_replacement() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    .hot { color: red } .hot span { color: blue }
+                </style><div id=para>first <span>middle</span> last</div>
+                <div id=other>unchanged</div>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for text in ["middle", "replaced"] {
+                if text == "replaced" {
+                    vm.eval("para.innerHTML = '<span>replaced</span> trailing'")
+                        .unwrap();
+                    paint(&mut vm, &session);
+                }
+                for class in ["hot", ""] {
+                    // The fresh reference below records a layout pass of its own.
+                    let builds = vm.layout_pass_observability_for_test().1;
+                    vm.eval(&format!("para.className = '{class}'")).unwrap();
+                    let snapshot = paint(&mut vm, &session);
+                    assert_eq!(
+                        builds,
+                        vm.layout_pass_observability_for_test().1,
+                        "{text} {class}"
+                    );
+                    check_fresh_paint(&vm, &snapshot, text);
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_retain_paint_across_transition_samples() {
     tokio::task::LocalSet::new()
         .run_until(async {

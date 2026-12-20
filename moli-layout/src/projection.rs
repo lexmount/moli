@@ -403,6 +403,51 @@ impl RetainedOutput {
     }
 }
 
+/// Only style-only updates share this index. A numeric pass consumes the
+/// retained world, so even a local rebuild drops the old brush dependencies.
+pub(crate) struct RepaintDependencies(Box<[(LayoutBoxId, LayoutBoxId)]>);
+
+impl RepaintDependencies {
+    fn new<N: Copy + Debug + Eq + Hash>(world: &LayoutWorld<N>) -> Self {
+        let mut edges = Vec::new();
+        for (id, item) in world.boxes.keyed() {
+            if item.kind == crate::LayoutBoxKind::Text {
+                if let Some(parent) = item.structural_parent {
+                    edges.push((parent, id));
+                }
+            } else if item.source.is_none()
+                && let Some(owner) = item.owner.and_then(|node| world.source_mapping.get(&node))
+            {
+                // Anonymous boxes must be validated even if they have no text.
+                edges.push((*owner, id));
+            }
+            if let Some(inline) = &item.inline_layout {
+                edges.extend(inline.style_parents.iter().map(|&parent| (parent, id)));
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        Self(edges.into_boxed_slice())
+    }
+
+    fn affected(&self, parents: impl Iterator<Item = LayoutBoxId>) -> Vec<LayoutBoxId> {
+        let mut affected = Vec::new();
+        for parent in parents {
+            let start = self.0.partition_point(|&(key, _)| key < parent);
+            affected.extend(
+                self.0[start..]
+                    .iter()
+                    .take_while(|&&(key, _)| key == parent)
+                    .map(|&(_, id)| id),
+            );
+        }
+        // An inline context can reference several changed styles.
+        affected.sort_unstable();
+        affected.dedup();
+        affected
+    }
+}
+
 impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
     pub fn clear_inline_svg_layouts(&mut self) {
         self.world.inline_svg_layouts.get_mut().clear();
@@ -487,7 +532,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         &mut self,
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
     ) -> bool {
-        Self::update_published_styles(&mut self.world, styles, None, |_| Some(())).is_some()
+        Self::update_published_styles(
+            &mut self.world,
+            &mut self.repaint_dependencies,
+            styles,
+            None,
+            |_| Some(()),
+        )
+        .is_some()
     }
 
     /// Recompute inherited anonymous item styles in the same style environment
@@ -497,8 +549,14 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         styles: Vec<(N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
         resolver: &mut dyn crate::LayoutStyleResolver<N>,
     ) -> bool {
-        Self::update_published_styles(&mut self.world, styles, Some(resolver), |_| Some(()))
-            .is_some()
+        Self::update_published_styles(
+            &mut self.world,
+            &mut self.repaint_dependencies,
+            styles,
+            Some(resolver),
+            |_| Some(()),
+        )
+        .is_some()
     }
 
     /// Refresh coordinates, overflow, clips, and paint order over the same
@@ -543,8 +601,13 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             tree.validate_retention_budget().ok()?;
             Some((tree, diagnostics, metadata, overflow))
         };
-        let (tree, diagnostics, metadata, overflow) =
-            Self::update_published_styles(&mut self.world, styles, None, project)?;
+        let (tree, diagnostics, metadata, overflow) = Self::update_published_styles(
+            &mut self.world,
+            &mut self.repaint_dependencies,
+            styles,
+            None,
+            project,
+        )?;
         if let Some(results) = &mut self.world.layout_results {
             **results = overflow;
         }
@@ -557,6 +620,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
 
     fn update_published_styles<T>(
         world: &mut LayoutWorld<N>,
+        dependencies: &mut Option<RepaintDependencies>,
         styles: impl IntoIterator<Item = (N, style::servo_arc::Arc<style::properties::ComputedValues>)>,
         mut resolver: Option<&mut dyn crate::LayoutStyleResolver<N>>,
         project: impl FnOnce(&LayoutWorld<N>) -> Option<T>,
@@ -628,16 +692,18 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
 
         let mut brush_updates = Vec::new();
         let mut text_styles = Vec::new();
-        for (index, layout_box) in world.boxes.values().enumerate() {
+        let dependencies = dependencies.get_or_insert_with(|| RepaintDependencies::new(world));
+        for id in dependencies.affected(replacements.keys().copied()) {
+            let layout_box = &world.boxes[id];
             if layout_box.kind == LayoutBoxKind::Text
                 && let Some(parent) = layout_box.structural_parent
                 && let Some(style) = replacements.get(&parent)
             {
-                text_styles.push((index, crate::ResolvedLayoutStyle::text_leaf_from(style)));
+                text_styles.push((id, crate::ResolvedLayoutStyle::text_leaf_from(style)));
             }
             if layout_box.source.is_none()
                 && layout_box.kind != LayoutBoxKind::Text
-                && !replacements.contains_key(&world.boxes.id_at(index))
+                && !replacements.contains_key(&id)
                 && layout_box
                     .owner
                     .and_then(|node| world.source_mapping.get(&node))
@@ -699,7 +765,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 return None;
             }
             if changed {
-                brush_updates.push((index, brushes.into_boxed_slice()));
+                brush_updates.push((id, brushes.into_boxed_slice()));
             }
         }
 
@@ -718,11 +784,11 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 numeric.discard_owner(id);
             }
         }
-        for (index, replacement) in text_styles {
-            world.boxes[index].style = replacement;
+        for (id, replacement) in text_styles {
+            world.boxes[id].style = replacement;
         }
-        for (index, brushes) in brush_updates {
-            world.boxes[index]
+        for (id, brushes) in brush_updates {
+            world.boxes[id]
                 .inline_layout
                 .as_mut()
                 .expect("validated inline context")
@@ -2130,6 +2196,7 @@ mod dependency_tests {
             viewport: LayoutViewport::new(100, 100, 1.0),
             reusable_layout: true,
             output: None,
+            repaint_dependencies: None,
         };
         let mut painted = (*computed).clone();
         painted
