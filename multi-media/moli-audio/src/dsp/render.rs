@@ -1,3 +1,4 @@
+use super::panner::{equal_power_gains, pan_channels};
 use super::{Compressor, MAX_FFT_SIZE, Oscillator, Param, oscillator::WaveTables};
 
 const BLOCK: usize = 128;
@@ -562,7 +563,7 @@ fn mix(source: &[Block], target: &mut [Block], frames: usize, speakers: bool) {
 }
 
 fn apply_stereo_pan(
-    pan: &mut super::Param,
+    pan: &mut Param,
     start: usize,
     end: usize,
     input_width: usize,
@@ -576,36 +577,23 @@ fn apply_stereo_pan(
         let value = f64::from(pan.at(frame));
         let span_end = end.min(pan.next_change().unwrap_or(end));
         let range = frame - start..span_end - start;
-        let samples = left[range.clone()].iter_mut().zip(&mut right[range]);
-        if input_width == 1 {
-            let (left_gain, right_gain) = pan_gains((value + 1.0) / 2.0);
-            for (left, right) in samples {
-                *right = *left * right_gain;
-                *left *= left_gain;
-            }
-        } else if value < 0.0 {
-            let (left_gain, right_gain) = pan_gains(value + 1.0);
-            for (left, right) in samples {
-                *left += *right * left_gain;
-                *right *= right_gain;
-            }
-        } else if value > 0.0 {
-            let (left_gain, right_gain) = pan_gains(value);
-            for (left, right) in samples {
-                *right += *left * right_gain;
-                *left *= left_gain;
-            }
+        if input_width == 1 || value != 0.0 {
+            pan_channels(
+                value,
+                input_width,
+                &mut left[range.clone()],
+                &mut right[range],
+                |position| {
+                    if position == 1.0 {
+                        (0.0, 1.0)
+                    } else {
+                        equal_power_gains(position)
+                    }
+                },
+            );
         }
         frame = span_end;
     }
-}
-
-fn pan_gains(position: f64) -> (f32, f32) {
-    if position == 1.0 {
-        return (0.0, 1.0);
-    }
-    let (right, left) = (position * std::f64::consts::FRAC_PI_2).sin_cos();
-    (left as f32, right as f32)
 }
 
 fn add(source: &Block, target: &mut Block, frames: usize, gain: f32) {
@@ -618,6 +606,22 @@ fn add(source: &Block, target: &mut Block, frames: usize, gain: f32) {
 mod tests {
     use super::*;
     use crate::dsp::{Param, Waveform};
+
+    #[test]
+    fn stereo_pan_shares_channel_mixing_and_preserves_exact_endpoints() {
+        for (channels, position, expected) in [
+            (1, 1.0, [0.0, 2.0]),
+            (2, 0.0, [2.0, 3.0]),
+            (2, -1.0, [5.0, 0.0]),
+            (2, 1.0, [0.0, 5.0]),
+        ] {
+            let mut pan = Param::new(position, Vec::new(), false);
+            let mut output = [[2.0; BLOCK], [3.0; BLOCK]];
+            apply_stereo_pan(&mut pan, 0, 1, channels, &mut output);
+            assert_eq!([output[0][0], output[1][0]], expected);
+            assert_eq!([output[0][1], output[1][1]], [2.0, 3.0]);
+        }
+    }
 
     #[test]
     fn rendered_time_includes_the_last_partial_quantum() {
