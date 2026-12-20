@@ -530,7 +530,10 @@ fn relayout_scope_retains_outside_geometry_across_child_insertion() {
     before.set_size(5, 20.007, 20.011);
     before.set_size(7, 20.007, 20.011);
     let mut after = before.clone();
-    after.children.get_mut(&4).unwrap().push(6);
+    // Whitespace between flex items is built and then discarded during
+    // normalization. A later refresh must not pick up its retired box.
+    after.children.get_mut(&4).unwrap().extend([8, 6]);
+    after.text.insert(8, " ");
     after.set_size(6, 20.007, 20.011);
 
     for retain_paint in [false, true] {
@@ -562,6 +565,7 @@ fn relayout_scope_retains_outside_geometry_across_child_insertion() {
             matches!(&prepared.numeric_plan, NumericLayoutPlan::Subtree(scope, _) if scope.root == root)
         );
         assert_eq!(prepared.world.source_box(2), Some(outside));
+        assert_eq!(prepared.world.source_box(8), None);
         let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
         assert_eq!(measured.numeric_metrics.relayout_root, Some(root));
         assert_eq!(measured.numeric_metrics.pass_count, 1);

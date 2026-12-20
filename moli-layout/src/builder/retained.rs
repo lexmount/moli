@@ -251,6 +251,7 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
             {
                 return Ok(None);
             }
+            let pruned = self.sources.len();
             self.sources.extend(sources);
             sources = self.sources;
             previous_contents.extend(std::mem::take(&mut world.display_contents_mapping));
@@ -274,7 +275,6 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
                 let count = world.boxes.len()
                     - tree.static_placeholder_count()
                     - self.rebuilt_in_place.len();
-                let pruned = sources.len() - rebuilt_sources;
                 world.source_mapping = sources;
                 return Ok(Some((count, pruned, false)));
             }
@@ -328,11 +328,7 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
                     world.retire_scoped_box(id);
                 }
                 world.validate_scope(edit.root, edit.new)?;
-                return Ok(Some((
-                    count,
-                    world.source_mapping.len() - rebuilt_sources,
-                    false,
-                )));
+                return Ok(Some((count, pruned, false)));
             }
             world.numeric_tree = None;
         } else {
