@@ -324,6 +324,35 @@ struct FrameHitTest {
     descend_child_frames: bool,
 }
 
+fn modal_backdrop_target(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    policy: InputHitTestPolicy,
+) -> Option<DomHandle> {
+    use style::computed_values::{pointer_events, visibility};
+
+    let dialog = runtime
+        .dom_host()
+        .active_modal_dialog_for_document(document)?;
+    if !is_live_hit_source(runtime, dialog, policy.ignore_inert) {
+        return None;
+    }
+    // The backdrop has its own style even when the dialog is hidden or
+    // ignores pointer events. Read it from the current style observation.
+    let style = runtime
+        .computed_pseudo_style_snapshot_from_current_observation(
+            dialog,
+            &style::selector_parser::PseudoElement::Backdrop,
+            document,
+        )?
+        .computed_values();
+    (!style.clone_display().is_none()
+        && style.clone_visibility() == visibility::T::Visible
+        && (policy.ignore_pointer_events_none
+            || style.clone_pointer_events() != pointer_events::T::None))
+        .then_some(dialog)
+}
+
 fn input_surface_hit_test_in_tree(
     runtime: &PageScriptHost,
     tree: &FrozenLayoutTree<DomHandle>,
@@ -376,6 +405,14 @@ fn input_surface_hit_test_in_tree(
             && (mode == InputHitTestMode::Wheel || tree.viewport.contains(point));
         if !use_viewport_target {
             return Ok(InputSurfaceHit::default());
+        }
+        // A modal leaves the rest of the document inert. Route a viewport
+        // hit on its backdrop to the originating dialog before falling back
+        // to the document root. Descendant hits and scrollbars won above.
+        if tree.viewport.contains(point)
+            && let Some(dialog) = modal_backdrop_target(runtime, document, policy)
+        {
+            return Ok(InputSurfaceHit::target(dialog, root_to_frame));
         }
         let root = runtime
             .dom_host()
@@ -498,7 +535,7 @@ pub(crate) fn draggable_source_at_point(
                     .and_then(|id| tree.fragments.get(id.index()))
                     .or_else(|| {
                         // Inline SVG hits share the CSS viewport fragment's paint order.
-                        let order = hit.paint_order?;
+                        let order = std::num::NonZeroU64::new(hit.paint_order?)?;
                         tree.fragments
                             .iter()
                             .find(|fragment| fragment.paint_order == Some(order))
