@@ -400,6 +400,7 @@ pub(in crate::context_bootstrap) fn selection_add_range_callback<'s>(
         end_offset,
         direction,
     );
+    super::collapse::selection_focus_editing_host_for_boundary(scope, start_node);
     selection_dispatch_change(scope);
 }
 

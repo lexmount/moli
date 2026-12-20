@@ -165,7 +165,7 @@ fn node_is_in_selection_document<'s>(
     root.strict_equals(document.into())
 }
 
-fn selection_focus_editing_host_for_boundary<'s>(
+pub(super) fn selection_focus_editing_host_for_boundary<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
 ) {
