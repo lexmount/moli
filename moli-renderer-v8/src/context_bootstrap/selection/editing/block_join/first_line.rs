@@ -1,4 +1,4 @@
-use super::super::bookmarks::split_bookmarked_element;
+use super::super::bookmarks::{move_children_preserving_ranges, split_bookmarked_element};
 use super::super::deletion::{ignorable_line_edge, is_editing_block_display};
 use super::super::line_break::{is_inline_container, preserves_newlines, white_space};
 use super::super::{
@@ -12,6 +12,7 @@ use crate::native_bridge::element::ComputedStyleRead;
 #[derive(Clone, Copy)]
 pub(in super::super) enum LineEnd {
     BeforeBlock(DomHandle),
+    HiddenTail(DomHandle),
     Break(DomHandle),
     Newline {
         text: DomHandle,
@@ -43,26 +44,41 @@ pub(in super::super) fn first_line_end(
                 .is_some_and(|parent| !ignorable_line_edge(dom, n, white_space(runtime, parent)))
         })
     };
-    let mut node = first;
-    loop {
+    let mut hidden_tail = None;
+    let mut next = Some(first);
+    while let Some(node) = next {
         let current = dom.node(node)?;
         if current.is_element() {
-            let display = ComputedStyleRead::new(runtime, node)
-                .rendered_style_facts()?
-                .display;
-            if is_editing_block_display(display) {
+            let style = ComputedStyleRead::new(runtime, node).rendered_style_facts()?;
+            if is_editing_block_display(style.display) {
                 return (node != first).then_some(LineEnd::BeforeBlock(node));
             }
-            if !is_inline_container(display) {
-                node = following(node)?;
+            if !is_inline_container(style.display) {
+                next = following(node);
                 continue;
             }
             if dom.is_html_element_named(node, "br") {
                 return (is_editable(runtime, node) && has_tail(node))
                     .then_some(LineEnd::Break(node));
             }
+            // A join stops after the last visible run. Invisible inline
+            // content between two visible runs still moves with the line.
+            if style.visibility_visible {
+                hidden_tail = None;
+            } else {
+                hidden_tail.get_or_insert(node);
+            }
         }
         if is_text(runtime, node) {
+            if hidden_tail.is_some()
+                && let Some(parent) = dom.parent_node(node)
+                && !ignorable_line_edge(dom, node, white_space(runtime, parent))
+                && ComputedStyleRead::new(runtime, parent)
+                    .rendered_style_facts()?
+                    .visibility_visible
+            {
+                hidden_tail = None;
+            }
             let data = current.character_data_value()?;
             if data.as_str_lossy().contains(['\r', '\n'])
                 && preserves_newlines(runtime, dom.parent_node(node)?)
@@ -89,17 +105,78 @@ pub(in super::super) fn first_line_end(
             && is_editable(runtime, node)
             && let Some(child) = dom.first_child(node)
         {
-            node = child;
+            next = Some(child);
             continue;
         }
-        node = following(node)?;
+        next = following(node);
+    }
+    hidden_tail
+        .filter(|&node| node != first)
+        .map(LineEnd::HiddenTail)
+}
+
+// Keep the original ancestors (including their IDs) around the hidden
+// content. Split off only the visible prefix, retaining its formatting.
+fn expose_hidden_tail(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    right: DomHandle,
+    mut tail: DomHandle,
+) -> Option<DomHandle> {
+    loop {
+        let runtime = unsafe { &mut *runtime_ptr };
+        let dom = runtime.dom_host();
+        let wrapper = dom.parent_node(tail)?;
+        if wrapper == right {
+            return Some(tail);
+        }
+        let prefix: Vec<_> = dom
+            .child_handles(wrapper)
+            .take_while(|&child| child != tail)
+            .collect();
+        if !prefix.is_empty() {
+            let parent = dom.parent_node(wrapper)?;
+            let element = dom.element(wrapper)?;
+            let destination = if element.is_html_element("span")
+                && element
+                    .attributes()
+                    .iter()
+                    .all(|attr| attr.namespace().is_empty() && attr.local_name() == "id")
+            {
+                (parent, Some(wrapper))
+            } else {
+                let clone = runtime.clone_node(scope, runtime_ptr, wrapper, false)?;
+                runtime
+                    .dom_host_mut()
+                    .remove_attribute_ns(clone, None, "id");
+                runtime
+                    .insert_before_appending_to_current_reaction_queue(
+                        scope,
+                        runtime_ptr,
+                        parent,
+                        clone,
+                        Some(wrapper),
+                    )
+                    .then_some(())?;
+                (clone, None)
+            };
+            move_children_preserving_ranges(
+                scope,
+                runtime_ptr,
+                wrapper,
+                destination,
+                &prefix,
+                false,
+            )?;
+        }
+        tail = wrapper;
     }
 }
 
 impl LineEnd {
     // Expose the first retained child without flattening inline formatting.
-    // The original wrappers move with the first line. Only their suffixes
-    // need clones, and those must not duplicate IDs.
+    // At a hard break the original wrappers move with the first line.
+    // A hidden suffix keeps its original wrappers in place instead.
     pub(super) fn split(
         self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -108,6 +185,7 @@ impl LineEnd {
     ) -> Option<DomHandle> {
         let runtime = unsafe { &mut *runtime_ptr };
         let mut point = match self {
+            Self::HiddenTail(node) => return expose_hidden_tail(scope, runtime_ptr, right, node),
             Self::BeforeBlock(block) => boundary_of_node(runtime.dom_host(), block, false)?,
             Self::Break(mut node) => {
                 // Formatting around just the separator belongs to neither line.

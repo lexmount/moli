@@ -2636,6 +2636,68 @@ fn keyboard_deletion_joins_only_the_first_line_of_the_next_block() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_paragraph_joins_leave_only_the_hidden_tail_in_its_original_wrapper() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-hidden-tail.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(r#"
+        const host = document.querySelector("div");
+        const sel = getSelection();
+        host.focus();
+        const control = '<select style="visibility:hidden"><option>one</option><option selected="">two</option></select>';
+        const cases = [
+            ["div", "B" + control, "B", control],
+            ["span", "B" + control, "B", control],
+            ["span", 'B<input style="visibility:hidden">' + control, "B", '<input style="visibility:hidden">' + control],
+            ["div", '<b id="bold">B' + control + '</b>', "<b>B</b>", '<b id="bold">' + control + '</b>'],
+            ["div", "B" + control + "C", "B" + control + "C", null],
+            ["div", "B<select></select>", "B<select></select>", null],
+        ];
+        let before, first, second, select, option;
+        function prepare(i, key) {
+            const [tag, markup] = cases[i];
+            host.innerHTML = '<div id="a">A</div>' + "\n" + '<' + tag + ' id="b">' + markup + '</' + tag + '>';
+            before = host.innerHTML;
+            first = host.firstChild;
+            second = host.lastChild;
+            select = second.querySelector("select");
+            option = select.options[1];
+            let text = second.firstChild;
+            while (text.firstChild) text = text.firstChild;
+            if (key === "Delete") sel.collapse(first.firstChild, 1);
+            else sel.collapse(text, 0);
+        }
+        function check(i) {
+            const [, , moved, tail] = cases[i];
+            if (host.firstChild !== first || first.innerHTML !== "A" + moved ||
+                (tail === null ? host.childNodes.length !== 1 :
+                  host.childNodes.length !== 2 || host.lastChild !== second || second.innerHTML !== tail) ||
+                host.querySelector("select") !== select || option && (select.options[1] !== option || !option.selected))
+                return host.innerHTML;
+            const after = host.innerHTML;
+            if (!document.execCommand("undo") || host.innerHTML !== before) return "undo " + host.innerHTML;
+            if (!document.execCommand("redo") || host.innerHTML !== after) return "redo " + host.innerHTML;
+            return "ok";
+        }
+    "#).unwrap();
+    let count = vm.eval("cases.length").unwrap().parse::<usize>().unwrap();
+    for key in ["Backspace", "Delete"] {
+        for index in 0..count {
+            vm.eval(&format!("prepare({index}, '{key}')")).unwrap();
+            vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+                .unwrap();
+            assert_eq!(
+                vm.eval(&format!("check({index})")).unwrap(),
+                "ok",
+                "{key} case {index}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_deletion_preserves_inherited_white_space_when_joining_blocks() {
     for key in ["Backspace", "Delete"] {
         let mut vm = new_parsed_test_vm(
