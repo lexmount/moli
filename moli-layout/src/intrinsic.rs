@@ -43,14 +43,16 @@ where
             width: computed.clone_contain_intrinsic_width(),
             height: computed.clone_contain_intrinsic_height(),
         }
-        .zip_map(axes, |size, contained| match size {
-            ContainIntrinsicSize::Length(length) | ContainIntrinsicSize::AutoLength(length)
-                if contained =>
-            {
-                Some(length.0.px())
-            }
-            _ => None,
-        });
+        .zip_map(
+            style.numeric.remembered_size(),
+            |size, remembered| match size {
+                ContainIntrinsicSize::None => None,
+                ContainIntrinsicSize::Length(length) => Some(length.0.px()),
+                ContainIntrinsicSize::AutoLength(length) => remembered.or(Some(length.0.px())),
+                ContainIntrinsicSize::AutoNone => remembered,
+            },
+        )
+        .zip_map(axes, |size, contained| size.filter(|_| contained));
         let context = LeafLayoutContext::new(
             style.writing_mode(),
             layout_box.resolved_aspect_ratio(),

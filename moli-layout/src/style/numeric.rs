@@ -42,6 +42,7 @@ pub(super) fn same_grid_tracks(old: &ComputedValues, new: &ComputedValues) -> bo
 
 #[derive(Clone, Default, PartialEq)]
 struct BoxOverrides {
+    remembered_size: Size<Option<f32>>,
     size: Option<Size<Dimension>>,
     box_sizing: Option<BoxSizing>,
     min_size: Option<Size<LengthPercentageAuto>>,
@@ -372,6 +373,14 @@ impl NumericStyle {
 
     pub(crate) fn set_size(&mut self, size: Size<Dimension>) {
         self.overrides_mut().size = Some(size);
+    }
+
+    pub(super) fn set_remembered_size(&mut self, size: Size<Option<f32>>) {
+        self.overrides_mut().remembered_size = size;
+    }
+
+    pub(crate) fn remembered_size(&self) -> Size<Option<f32>> {
+        self.overrides().map_or(Size::NONE, |o| o.remembered_size)
     }
 
     pub(super) fn set_box_sizing(&mut self, box_sizing: BoxSizing) {

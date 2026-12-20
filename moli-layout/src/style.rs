@@ -1103,6 +1103,12 @@ impl ResolvedLayoutStyle {
         self.numeric.computed_values()
     }
 
+    /// Physical content-box dimensions from an earlier rendering update.
+    pub fn set_remembered_intrinsic_size(&mut self, [width, height]: [Option<f32>; 2]) {
+        self.numeric
+            .set_remembered_size(taffy::Size { width, height });
+    }
+
     pub fn background_color(&self) -> PaintColor {
         self.background_color
     }

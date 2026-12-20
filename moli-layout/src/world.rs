@@ -440,7 +440,15 @@ impl<N> LayoutBox<N> {
     }
 
     pub(crate) fn size_containment_axes(&self) -> Option<Size<bool>> {
-        self.size_axes(self.style.stylo_computed_values()?.clone_contain())
+        use style::computed_values::content_visibility::T as ContentVisibility;
+
+        let computed = self.style.stylo_computed_values()?;
+        let contain = if computed.clone_content_visibility() == ContentVisibility::Hidden {
+            Contain::SIZE
+        } else {
+            computed.clone_contain()
+        };
+        self.size_axes(contain)
     }
 
     fn size_axes(&self, contain: Contain) -> Option<Size<bool>> {

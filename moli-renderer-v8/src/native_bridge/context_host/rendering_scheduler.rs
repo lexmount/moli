@@ -695,6 +695,7 @@ impl PageScriptHost {
         // The shared freshness gate also publishes an empty result when the
         // root was removed, retiring the previous geometry and computation.
         self.ensure_current_screen_layout(LayoutFlushReason::RenderingOpportunity)?;
+        self.remember_intrinsic_sizes();
         #[cfg(test)]
         if let Some(completed) = self.rendering.frame.borrow_mut().completed_for_test.take() {
             let _ = completed.send(());

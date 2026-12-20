@@ -30,6 +30,7 @@ use crate::{
     style_engine::StyleInvalidationScope,
 };
 
+mod intrinsic_size;
 mod screen_update;
 #[cfg(test)]
 mod test_support;
@@ -90,6 +91,7 @@ impl PreparedLayoutPublication {
 /// The validity and lifecycle state for one Realtime screen publication.
 /// Screen paint consumers request optional data on the document's publication.
 pub(super) struct RealtimeLayoutState {
+    intrinsic_sizes: RefCell<std::collections::HashMap<DomHandle, intrinsic_size::IntrinsicSize>>,
     non_dom_revision: Cell<Option<u64>>,
     animation_revision: Cell<u64>,
     dirty_scroll_documents: RefCell<HashSet<DomHandle>>,
@@ -120,6 +122,7 @@ pub(super) struct RealtimeLayoutState {
 impl Default for RealtimeLayoutState {
     fn default() -> Self {
         Self {
+            intrinsic_sizes: RefCell::default(),
             non_dom_revision: Cell::new(Some(0)),
             animation_revision: Cell::new(0),
             dirty_scroll_documents: RefCell::default(),
@@ -188,6 +191,7 @@ impl RealtimeLayoutState {
 
     pub(super) fn reset(&self) {
         self.clear_publication();
+        self.intrinsic_sizes.take();
         self.non_dom_revision.set(Some(0));
     }
 }
@@ -593,6 +597,10 @@ impl PageScriptHost {
             self.dom_host().track_layout_changes(None);
         }
         if let Some(state) = &self.realtime_layout_state {
+            state
+                .intrinsic_sizes
+                .borrow_mut()
+                .retain(|_, entry| entry.document != document);
             if retires_main {
                 state.clear_publication();
             } else {
