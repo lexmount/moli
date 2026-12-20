@@ -49,6 +49,29 @@ fn css_keyframe_names_resolve_from_the_declaring_tree_and_its_ancestors() {
 }
 
 #[test]
+fn css_keyframe_random_ranges_are_typed_and_stable_across_samples() {
+    assert_eq!(
+        sample(
+            r#"@keyframes slide {
+                from { translate: 0px; translate: random(2px, 200px); opacity: random(fixed .25, 0, 1) }
+                to { translate: 0px; opacity: 1 }
+            }
+            #box { animation: slide 10s step-end paused }"#,
+            r#"(() => {
+                const animation = box.getAnimations()[0];
+                const style = getComputedStyle(box);
+                const first = parseFloat(style.translate);
+                animation.currentTime = 5000;
+                const second = parseFloat(getComputedStyle(box).translate);
+                return [first >= 2 && first <= 200, first === second,
+                        getComputedStyle(box).opacity, CSS.supports('translate', 'random(1s, 2px)')].join(',');
+            })()"#,
+        ),
+        "true,true,0.25,false",
+    );
+}
+
+#[test]
 fn css_keyframes_use_effective_conditions_and_case_sensitive_names() {
     for (extra, expected) in [
         ("@media print{@keyframes fade{from,to{opacity:.8}}}", "0.2"),
