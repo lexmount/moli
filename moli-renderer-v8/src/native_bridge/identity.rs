@@ -684,14 +684,11 @@ impl BridgeIdentityStore {
             .map(|caches| (caches.len(), caches.capacity()))
     }
 
-    pub(super) fn reflector_id(&mut self, handle: &BridgeHandle) -> ReflectorId {
-        if let Some(id) = self.existing_reflector_id(handle) {
-            return id;
-        }
-
+    /// Return the stable ID and whether this handle is new to the entire bridge.
+    /// Existing reflectors can still be uncached in the current world.
+    pub(super) fn intern_reflector(&mut self, handle: &BridgeHandle) -> (ReflectorId, bool) {
         let (index, inserted) = self.reflector_handles.insert_full(handle.clone());
-        debug_assert!(inserted);
-        ReflectorId::from_index(index)
+        (ReflectorId::from_index(index), inserted)
     }
 
     pub(super) fn existing_reflector_id(&self, handle: &BridgeHandle) -> Option<ReflectorId> {
@@ -898,8 +895,10 @@ mod tests {
     fn bridge_identity_store_reuses_and_resolves_reflector_ids() {
         let mut identities = BridgeIdentityStore::default();
 
-        let first = identities.reflector_id(&BridgeHandle::Window);
-        let second = identities.reflector_id(&BridgeHandle::Window);
+        let (first, created) = identities.intern_reflector(&BridgeHandle::Window);
+        assert!(created);
+        let (second, created) = identities.intern_reflector(&BridgeHandle::Window);
+        assert!(!created);
 
         assert_eq!(first, second);
         assert_eq!(first.raw(), 1);

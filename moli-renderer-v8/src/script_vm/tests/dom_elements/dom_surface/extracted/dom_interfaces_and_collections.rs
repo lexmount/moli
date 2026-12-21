@@ -1391,6 +1391,31 @@ fn tag_name_live_collection_freezes_document_htmlness() {
     assert_eq!(result, "xhtml:a,A|xhtml:A,A|false|xhtml:A,A");
 }
 #[test]
+fn indexed_collection_reads_keep_node_identity_across_replacement() {
+    let mut vm = new_storage_test_vm("https://collection-wrapper.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const root = document.createElement('div');
+          const items = root.getElementsByTagName('*');
+          root.innerHTML = '<p><i></i></p><b></b>';
+          const original = items[1];
+          original.marker = 'original';
+          const same = items.item(1) === original && root.querySelector('i') === original;
+          root.innerHTML = '<p><i></i></p>';
+          const replacement = items[1];
+          root.appendChild(original);
+          return [same, original !== replacement, replacement.marker === undefined,
+                  items[2] === original, items.item(2).marker].join('|');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|true|original");
+}
+
+#[test]
 fn tag_name_live_collections_track_create_clone_import_and_adopt_identities() {
     let mut vm = new_storage_test_vm("https://tag-name-query-identities.test/");
 

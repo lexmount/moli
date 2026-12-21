@@ -121,8 +121,11 @@ impl NativeDomBridge {
         };
         // A reflector describes the native read source. NewObject declarations
         // can share that descriptor while their JS objects remain independent.
-        let reflector_id = self.identity.reflector_id(&handle);
+        let (reflector_id, inserted) = self.identity.intern_reflector(&handle);
+        // A new ID has no wrapper in any world. Window is stored separately
+        // in a context slot and can be installed before it gets an ID.
         if identity == BridgeWrapperIdentity::Canonical
+            && (!inserted || matches!(handle, BridgeHandle::Window))
             && let Some(wrapper) = self.identity.cached_wrapper(scope, reflector_id)
         {
             return Some(wrapper);
