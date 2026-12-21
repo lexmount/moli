@@ -468,6 +468,17 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
     }
     // Validate before muting feedback. In particular a cycle containing an
     // unsupported delay could carry signal and must still reject rendering.
+    validate_processors(nodes, &outputs, signals, &mut seen)?;
+    let cyclic = cyclic_nodes(&order, &outputs, &mut seen);
+    Ok((order, cyclic))
+}
+
+fn validate_processors(
+    nodes: &[Node],
+    outputs: &[Vec<usize>],
+    mut signals: Vec<usize>,
+    seen: &mut [bool],
+) -> Result<(), RenderError> {
     seen.fill(false);
     while let Some(id) = signals.pop() {
         if !std::mem::replace(&mut seen[id], true) {
@@ -477,8 +488,12 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
             signals.extend_from_slice(&outputs[id]);
         }
     }
+    Ok(())
+}
+
+fn cyclic_nodes(order: &[usize], outputs: &[Vec<usize>], seen: &mut [bool]) -> Vec<bool> {
     seen.fill(false);
-    let mut cyclic = vec![false; nodes.len()];
+    let mut cyclic = vec![false; order.len()];
     let mut component = Vec::new();
     for &root in order.iter().rev() {
         if std::mem::replace(&mut seen[root], true) {
@@ -496,13 +511,13 @@ fn dependency_order(nodes: &[Node]) -> Result<(Vec<usize>, Vec<bool>), RenderErr
             );
             cursor += 1;
         }
-        if component.len() > 1 || nodes[root].inputs.contains(&root) {
+        if component.len() > 1 || outputs[root].contains(&root) {
             for &id in &component {
                 cyclic[id] = true;
             }
         }
     }
-    Ok((order, cyclic))
+    cyclic
 }
 
 pub(super) type Block = [f32; BLOCK];
@@ -634,6 +649,47 @@ mod tests {
             assert_eq!([output[0][0], output[1][0]], expected);
             assert_eq!([output[0][1], output[1][1]], [2.0, 3.0]);
         }
+    }
+
+    #[test]
+    fn offline_feedback_marks_only_members_and_self_loops_in_deep_graphs() {
+        let mut nodes: Vec<_> = (0usize..8192)
+            .map(|id| Node {
+                inputs: ((id + 1 < 8192).then_some(id + 1)).into_iter().collect(),
+                channels: Channels {
+                    count: 1,
+                    mode: ChannelMode::Max,
+                    speakers: false,
+                },
+                processor: Processor::Analyser,
+            })
+            .collect();
+        nodes[4].inputs.push(2);
+        nodes[8].inputs.push(8);
+        let (order, cyclic) = dependency_order(&nodes).ok().unwrap();
+        assert_eq!(order.len(), nodes.len());
+        let muted: Vec<_> = cyclic
+            .iter()
+            .enumerate()
+            .filter_map(|(id, &cycle)| cycle.then_some(id))
+            .collect();
+        assert_eq!(muted, [2, 3, 4, 8]);
+        nodes[3].processor = Processor::Unsupported {
+            generates_signal: false,
+        };
+        assert!(dependency_order(&nodes).is_ok());
+        nodes[6].processor = Processor::Oscillator(Box::new(Oscillator::new(
+            Waveform::Sine,
+            Param::new(440.0, Vec::new(), false),
+            Param::new(0.0, Vec::new(), false),
+            0.0,
+            f64::INFINITY,
+            8192.0,
+        )));
+        assert!(matches!(
+            dependency_order(&nodes),
+            Err(RenderError::Unsupported)
+        ));
     }
 
     #[test]
