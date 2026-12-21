@@ -565,3 +565,28 @@ host.onclick = () => events.push(
         "true"
     );
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn select_arrows_skip_disabled_choices_from_implicit_and_empty_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-arrows.test/",
+        "<!doctype html><select><option disabled>A<option>B<optgroup disabled><option>C</optgroup><option>D</select>",
+    );
+    vm.eval("const el = document.querySelector('select'); el.focus(); const events = []; for (const name of ['input', 'change']) el.addEventListener(name, () => events.push(name + el.selectedIndex));").unwrap();
+    assert_eq!(vm.eval("el.selectedIndex").unwrap(), "1");
+    for key in ["ArrowDown", "ArrowDown", "ArrowUp"] {
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("events.join(',')").unwrap(),
+        "input3,change3,input1,change1"
+    );
+    for (key, expected) in [("ArrowDown", "1"), ("ArrowUp", "3")] {
+        vm.eval("el.selectedIndex = -1").unwrap();
+        vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("el.selectedIndex").unwrap(), expected);
+    }
+}
