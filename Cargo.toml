@@ -87,6 +87,7 @@ members = [
     "moli-webapi",
     "moli-webapi-declare",
     "moli-webapi-declare-derive",
+    "moli-webgl",
     "moli-webidl",
     "moli-webidl-callback",
     "moli-webidl-derive",

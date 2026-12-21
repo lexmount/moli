@@ -25,6 +25,11 @@ use tokio::sync::oneshot;
 use crate::{browser::BrowserWindow, cli::Cli, host::BrowserHost};
 
 fn main() -> anyhow::Result<()> {
+    // Graphics helpers must not open a window or acquire the browser profile.
+    if let Some(ok) = moli_webgl::initialize_executable() {
+        anyhow::ensure!(ok, "WebGL helper initialization failed");
+        return Ok(());
+    }
     let cli = Cli::parse();
     let local_file_policy = cli.local_file_policy()?;
     let (quit_on_signal, quit_requested) = oneshot::channel();

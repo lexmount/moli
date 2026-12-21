@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
+webgl = ["dep:moli-webgl"]
 default = ["devtools"]
 devtools = ["moli-command-types/devtools", "dep:moli-protocol-cdp"]
 media-ext = ["dep:moli-video", "moli-video?/media-ext", "moli-webapi/media-ext"]
@@ -24,6 +25,7 @@ wpt-extensions = []
 moli-video = { path = "../multi-media/moli-video", optional = true }
 
 [dependencies]
+moli-webgl = { path = "../moli-webgl", optional = true }
 moli-command-types = { path = "../moli-types/moli-command-types", default-features = false }
 moli-inspector-json = { path = "../moli-inspector-json" }
 moli-fetch-types = { path = "../moli-types/moli-fetch-types" }

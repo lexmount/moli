@@ -70,6 +70,14 @@ fn take_inherited_pipe_descriptors() -> Result<(std::os::fd::OwnedFd, std::os::f
 }
 
 fn main() -> ExitCode {
+    #[cfg(feature = "webgl")]
+    if let Some(ok) = moli_webgl::initialize_executable() {
+        return if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

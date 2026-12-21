@@ -9,12 +9,14 @@ name = "moli"
 path = "src/main.rs"
 
 [features]
+webgl = ["moli-core/webgl", "dep:moli-webgl"]
 default = ["jemalloc"]
 ace-protocol = ["moli-protocol-server/ace-protocol"]
 jemalloc = ["dep:tikv-jemalloc-sys", "dep:tikv-jemallocator"]
 media-ext = ["moli-core/media-ext"]
 
 [dependencies]
+moli-webgl = { path = "../moli-webgl", optional = true }
 anyhow = "1.0.100"
 axum = { version = "0.8.6", features = ["ws"] }
 moli-base64 = { path = "../moli-base64" }

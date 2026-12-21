@@ -7,8 +7,34 @@ use crate::native_bridge::context_host::visual_resource_generation::VisualResour
 
 const MAX_RETAINED_CANVAS_PAINT_BYTES: usize = 256 * 1024 * 1024;
 
+enum Storage {
+    Canvas(CanvasPixels),
+    #[cfg(feature = "webgl")]
+    WebGl(
+        u32,
+        u32,
+        std::rc::Weak<crate::context_bootstrap::native_webgl::State>,
+    ),
+}
+impl Storage {
+    fn len(&self) -> usize {
+        match self {
+            Self::Canvas(p) => p.len(),
+            #[cfg(feature = "webgl")]
+            Self::WebGl(w, h, _) => moli_canvas::byte_len(*w, *h).unwrap_or(usize::MAX),
+        }
+    }
+    fn image(&self) -> Option<moli_image::RgbaImage> {
+        let (w, h, pixels) = match self {
+            Self::Canvas(p) => (p.width, p.height, p.pixels_copy()),
+            #[cfg(feature = "webgl")]
+            Self::WebGl(w, h, state) => (*w, *h, state.upgrade()?.display()?),
+        };
+        moli_image::RgbaImage::try_new(w, h, pixels).ok()
+    }
+}
 struct CanvasResource {
-    storage: CanvasPixels,
+    storage: Storage,
     snapshot: RefCell<Option<Arc<moli_image::RgbaImage>>>,
 }
 
@@ -28,8 +54,12 @@ impl CanvasResourceStore {
     }
 
     fn replace(&mut self, element: DomHandle, storage: CanvasPixels) -> bool {
+        self.set(element, Storage::Canvas(storage))
+    }
+
+    fn set(&mut self, element: DomHandle, storage: Storage) -> bool {
         if let Some(resource) = self.pixels_by_element.get_mut(&element)
-            && resource.storage.same_storage(&storage)
+            && matches!((&resource.storage,&storage),(Storage::Canvas(old),Storage::Canvas(new)) if old.same_storage(new))
         {
             resource.snapshot.get_mut().take();
             self.visual_generation.bump();
@@ -74,13 +104,7 @@ impl CanvasResourceStore {
         let resource = self.pixels_by_element.get(&element)?;
         let mut snapshot = resource.snapshot.borrow_mut();
         if snapshot.is_none() {
-            let storage = &resource.storage;
-            let pixels = moli_image::RgbaImage::try_new(
-                storage.width,
-                storage.height,
-                storage.pixels_copy(),
-            )
-            .ok()?;
+            let pixels = resource.storage.image()?;
             *snapshot = Some(Arc::new(pixels));
         }
         snapshot.clone()
@@ -112,6 +136,21 @@ impl super::PageScriptHost {
         false
     }
 
+    #[cfg(feature = "webgl")]
+    pub(crate) fn replace_webgl_pixels(
+        &mut self,
+        element: DomHandle,
+        w: u32,
+        h: u32,
+        state: std::rc::Weak<crate::context_bootstrap::native_webgl::State>,
+    ) {
+        if !self
+            .canvas_resources
+            .set(element, Storage::WebGl(w, h, state))
+        {
+            self.canvas_resources.remove(element);
+        }
+    }
     pub(crate) fn remove_canvas_pixels(&mut self, element: DomHandle) -> bool {
         self.canvas_resources.remove(element)
     }

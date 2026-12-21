@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>body { margin: 0 } canvas { display: block }</style>
+<script>
+  window.done = new Promise((resolve, reject) => {
+    window.complete = resolve;
+    window.onerror = message => reject(Error(message));
+  });
+</script>
+<script type="module">
+import * as THREE from "./three.module.js";
+
+// Exercise the defaults, particularly preserveDrawingBuffer: false.
+const renderer = new THREE.WebGLRenderer();
+const gl = renderer.getContext();
+renderer.setSize(240, 240);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(42, 1, .1, 100);
+camera.position.z = 5;
+const cube = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshNormalMaterial());
+scene.add(cube);
+const colors = [];
+function animate() {
+    cube.rotation.y += .14;
+    renderer.render(scene, camera);
+    const pixel = new Uint8Array(4);
+    gl.readPixels(120, 120, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    colors.push([...pixel]);
+    if (colors.length < 6) requestAnimationFrame(animate);
+    else complete({colors, error: gl.getError(), drawCalls: renderer.info.render.calls});
+}
+requestAnimationFrame(animate);
+</script>

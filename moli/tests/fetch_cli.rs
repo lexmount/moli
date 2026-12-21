@@ -75,6 +75,8 @@ mod timing;
 mod viewport;
 #[path = "fetch_cli/web_security.rs"]
 mod web_security;
+#[path = "fetch_cli/webgl.rs"]
+mod webgl;
 
 struct Output {
     status: OutputStatus,

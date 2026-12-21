@@ -4958,6 +4958,7 @@ dependencies = [
  "moli-robots",
  "moli-system-locale",
  "moli-test-support",
+ "moli-webgl",
  "parking_lot 0.13.0",
  "regex",
  "serde_json",
@@ -5947,6 +5948,7 @@ dependencies = [
  "moli-webapi",
  "moli-webapi-declare",
  "moli-webcrypto",
+ "moli-webgl",
  "moli-webidl",
  "moli-webidl-callback",
  "moli-webmcp",
@@ -6394,6 +6396,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "moli-webgl"
+version = "0.1.0"
+dependencies = [
+ "gl_generator",
+ "khronos_api",
+ "libloading",
+ "postcard",
+ "serde",
+ "serde_bytes",
+]
+
+[[package]]
 name = "moli-webidl"
 version = "0.1.0"
 dependencies = [
@@ -6522,6 +6536,7 @@ dependencies = [
  "moli-protocol-server",
  "moli-svg-dom",
  "moli-web-mime",
+ "moli-webgl",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "parking_lot 0.13.0",

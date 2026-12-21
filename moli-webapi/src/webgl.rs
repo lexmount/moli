@@ -8,6 +8,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiValue};
 use moli_webidl as webidl;
 
 mod texture_upload;
+pub use texture_upload::is_tex_image_source;
 
 const WEBGL_SUPPORTED_EXTENSIONS: &[&str] = &[
     "ANGLE_instanced_arrays",
@@ -826,7 +827,7 @@ pub fn webgl2_get_internalformat_parameter_callback<'s>(
     rv.set(webgl_int32_array(scope, samples));
 }
 
-fn webgl_int32_array<'s>(
+pub fn webgl_int32_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: &[i32],
 ) -> v8::Local<'s, v8::Value> {
@@ -841,7 +842,7 @@ fn webgl_int32_array<'s>(
         .into()
 }
 
-fn webgl_uint32_array<'s>(
+pub fn webgl_uint32_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: &[u32],
 ) -> v8::Local<'s, v8::Value> {
@@ -856,7 +857,7 @@ fn webgl_uint32_array<'s>(
         .into()
 }
 
-fn webgl_float32_array<'s>(
+pub fn webgl_float32_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     values: &[f32],
 ) -> v8::Local<'s, v8::Value> {

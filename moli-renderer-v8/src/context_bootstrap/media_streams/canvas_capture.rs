@@ -3,9 +3,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::LazyLock, time::Ins
 use base64::Engine as _;
 
 use super::*;
-use crate::context_bootstrap::canvas::{
-    CanvasPixels, canvas_like_dimensions, canvas_like_origin_clean,
-};
+use crate::context_bootstrap::canvas::{canvas_like_dimensions, canvas_like_origin_clean};
 use crate::native_bridge::node_relevant_context;
 
 const CANVAS: &str = "__moliMediaCaptureCanvas";
@@ -338,19 +336,6 @@ pub(super) struct Frame<'s> {
 }
 
 impl<'s> Frame<'s> {
-    fn from_pixels(scope: &mut v8::PinScope<'s, '_>, pixels: &CanvasPixels) -> Option<Self> {
-        if pixels.width == 0 || pixels.height == 0 {
-            return None;
-        }
-        let backing =
-            v8::ArrayBuffer::new_backing_store_from_vec(pixels.pixels_copy()).make_shared();
-        Some(Self {
-            buffer: v8::ArrayBuffer::with_backing_store(scope, &backing),
-            width: pixels.width,
-            height: pixels.height,
-        })
-    }
-
     pub(super) fn as_value(&self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
         let width = v8::Integer::new_from_unsigned(scope, self.width);
         let height = v8::Integer::new_from_unsigned(scope, self.height);
@@ -413,7 +398,9 @@ fn sample_source<'s>(
 pub(crate) fn note_canvas_write<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
-    pixels: &CanvasPixels,
+    width: u32,
+    height: u32,
+    read: impl Fn() -> Option<Vec<u8>>,
 ) {
     let Some(id) = canvas_id(scope, canvas) else {
         return;
@@ -452,10 +439,17 @@ pub(crate) fn note_canvas_write<'s>(
         let next = get_private_value(scope, source, NEXT_FRAME)
             .and_then(|value| value.number_value(scope))
             .unwrap_or(0.0);
-        if (was_muted || requested || time >= next) && pixels.width != 0 && pixels.height != 0 {
-            let frame = frame.get_or_insert_with(|| {
-                Frame::from_pixels(scope, pixels).expect("nonempty captured canvas")
-            });
+        if (was_muted || requested || time >= next) && width != 0 && height != 0 {
+            let Some(frame) = frame.get_or_insert_with(|| {
+                let backing = v8::ArrayBuffer::new_backing_store_from_vec(read()?).make_shared();
+                Some(Frame {
+                    buffer: v8::ArrayBuffer::with_backing_store(scope, &backing),
+                    width,
+                    height,
+                })
+            }) else {
+                return;
+            };
             sample_source(scope, source, frame, time);
         }
         let has_waiters = !observer.waiters.borrow().is_empty();

@@ -8,9 +8,9 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 pub const PRECISION: &str = "__moliWebGlPrecision";
 pub const RANGE_MIN: &str = "__moliWebGlRangeMin";
 pub const RANGE_MAX: &str = "__moliWebGlRangeMax";
-const ACTIVE_SIZE: &str = "__moliWebGlActiveSize";
-const ACTIVE_TYPE: &str = "__moliWebGlActiveType";
-const ACTIVE_NAME: &str = "__moliWebGlActiveName";
+pub const ACTIVE_SIZE: &str = "__moliWebGlActiveSize";
+pub const ACTIVE_TYPE: &str = "__moliWebGlActiveType";
+pub const ACTIVE_NAME: &str = "__moliWebGlActiveName";
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WebGLShaderPrecisionFormat, enumerable)]

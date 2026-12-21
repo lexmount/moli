@@ -446,6 +446,7 @@ fn webgl2_context_matches_the_chromium_interface_and_canvas_acquisition_shape() 
     );
 }
 
+#[cfg(not(feature = "webgl"))]
 #[test]
 fn webgl2_exposes_query_and_framebuffer_compatibility_without_a_rendering_backend() {
     let mut vm = new_storage_test_vm("https://webgl2-query-surface.test/");
@@ -517,9 +518,28 @@ fn webgl2_exposes_query_and_framebuffer_compatibility_without_a_rendering_backen
     );
 }
 
+// A real uniform location requires a linked program with active uniforms.
+const TEST_WEBGL_PROGRAM: &str = r#"
+function testProgram(gl) {
+    const program = gl.createProgram();
+    function attach(type, source) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        gl.attachShader(program, shader);
+    }
+    attach(gl.VERTEX_SHADER, 'uniform vec3 vector; uniform vec4 color; void main() { gl_Position = color + vec4(vector,1.); }');
+    attach(gl.FRAGMENT_SHADER, 'precision mediump float; void main() { gl_FragColor = vec4(1.); }');
+    gl.linkProgram(program);
+    gl.useProgram(program);
+    return program;
+}
+"#;
+
 #[test]
 fn webgl_handle_objects_use_chromium_illegal_constructors_and_prototype_hierarchy() {
     let mut vm = new_storage_test_vm("https://webgl-handle-constructors.test/");
+    vm.eval(TEST_WEBGL_PROGRAM).unwrap();
 
     let result = vm
         .eval(
@@ -533,7 +553,7 @@ fn webgl_handle_objects_use_chromium_illegal_constructors_and_prototype_hierarch
     ['WebGLProgram', gl.createProgram(), 'WebGLObject'],
     ['WebGLRenderbuffer', gl2.createRenderbuffer(), 'WebGLObject'],
     ['WebGLShader', gl.createShader(gl.VERTEX_SHADER), 'WebGLObject'],
-    ['WebGLUniformLocation', gl.getUniformLocation(gl.createProgram(), 'value'), 'Object'],
+    ['WebGLUniformLocation', gl.getUniformLocation(testProgram(gl), 'color'), 'Object'],
   ];
   const caughtName = callback => {
     try {
@@ -705,6 +725,7 @@ fn canvas_factories_use_the_receivers_realm_after_constructor_replacement() {
     assert_eq!(result, "true");
 }
 
+#[cfg(not(feature = "webgl"))]
 #[test]
 fn webgl_fingerprint_pipeline_methods_are_available() {
     let mut vm = new_storage_test_vm("https://webgl-fingerprint-pipeline.test/");
@@ -820,6 +841,7 @@ fn webgl_state_queries_track_setters_on_html_and_offscreen_contexts() {
     );
 }
 
+#[cfg(not(feature = "webgl"))]
 #[test]
 fn webgl_program_reflection_returns_counts_and_empty_active_info() {
     let mut vm = new_storage_test_vm("https://webgl-program-reflection.test/");
@@ -862,6 +884,7 @@ fn webgl_program_reflection_returns_counts_and_empty_active_info() {
 #[test]
 fn webgl_renderer_initialization_uses_native_resource_handles() {
     let mut vm = new_storage_test_vm("https://webgl-renderer-initialization.test/");
+    vm.eval(TEST_WEBGL_PROGRAM).unwrap();
     let result = vm
         .eval(
             r#"(() => {
@@ -896,11 +919,15 @@ fn webgl_renderer_initialization_uses_native_resource_handles() {
                   gl.stencilMask(0xFFFFFFFF);
                   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
                   if (kind === 'webgl2') {
+                    gl.bindTexture(gl.TEXTURE_3D, gl.createTexture());
                     gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
                     const vao = gl.createVertexArray();
                     check(vao instanceof WebGLVertexArrayObject && vao instanceof WebGLObject, 'vertex array brand');
                     gl.bindVertexArray(vao);
-                    gl.drawElements(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0);
+                    testProgram(gl);
+                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+                    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2]), gl.STATIC_DRAW);
+                    gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0);
                     gl.bindVertexArray(null);
                     gl.deleteVertexArray(vao);
                   } else {
@@ -987,6 +1014,7 @@ fn webgl_shader_pipeline_cleanup_and_uniform_methods_are_available() {
 #[test]
 fn webgl_vector_uniforms_and_buffer_cleanup_share_webidl_bindings() {
     let mut vm = new_storage_test_vm("https://webgl-vector-uniforms.test/");
+    vm.eval(TEST_WEBGL_PROGRAM).unwrap();
     let result = vm
         .eval(
             r#"(() => {
@@ -998,7 +1026,9 @@ fn webgl_vector_uniforms_and_buffer_cleanup_share_webidl_bindings() {
                 for (const makeCanvas of [() => document.createElement('canvas'), () => new OffscreenCanvas(1, 1)]) {
                     for (const kind of ['webgl', 'webgl2']) {
                         const gl = makeCanvas().getContext(kind);
-                        const location = gl.getUniformLocation(gl.createProgram(), 'color');
+                        const program = testProgram(gl);
+                        const location = gl.getUniformLocation(program, 'color');
+                        const vector = gl.getUniformLocation(program, 'vector');
                         const prototype = Object.getPrototypeOf(gl);
                         let conversions = 0;
                         const component = { valueOf() { conversions++; return 0.5; } };
@@ -1006,7 +1036,7 @@ fn webgl_vector_uniforms_and_buffer_cleanup_share_webidl_bindings() {
                             Object.hasOwn(prototype, 'uniform3f') && gl.uniform3f.length === 4,
                             Object.hasOwn(prototype, 'uniform4f') && gl.uniform4f.length === 5,
                             Object.hasOwn(prototype, 'deleteBuffer') && gl.deleteBuffer.length === 1,
-                            gl.uniform3f(location, NaN, Infinity, 1) === undefined,
+                            gl.uniform3f(vector, NaN, Infinity, 1) === undefined,
                             gl.uniform4f(location, component, 0, 0, 1) === undefined,
                             gl.uniform4f(null, component, 0, 0, 1) === undefined,
                             conversions === 2,
@@ -1031,6 +1061,7 @@ fn webgl_vector_uniforms_and_buffer_cleanup_share_webidl_bindings() {
 #[test]
 fn webgl_handle_placeholders_use_declared_private_state() {
     let mut vm = new_storage_test_vm("https://webgl-handle-placeholders.test/");
+    vm.eval(TEST_WEBGL_PROGRAM).unwrap();
 
     let result = vm
         .eval(
@@ -1041,7 +1072,7 @@ fn webgl_handle_placeholders_use_declared_private_state() {
   const buffer = gl.createBuffer();
   const program = gl.createProgram();
   const shader = gl.createShader(gl.VERTEX_SHADER);
-  const uniform = gl.getUniformLocation(program, 'uniformOffset');
+  const uniform = gl.getUniformLocation(testProgram(gl), 'color');
   const handles = [buffer, program, shader, uniform];
 
   const internalNames = value => Object.getOwnPropertyNames(value)
