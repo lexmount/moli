@@ -536,6 +536,21 @@ pub fn new_dom_exception_value<'s>(
     exception.into()
 }
 
+#[cfg(feature = "webgpu")]
+pub fn new_gpu_pipeline_error<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    message: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let error = crate::webgpu::GPUPipelineError::DESCRIPTOR
+        .new_instance(scope)
+        .ok()?;
+    dom_exception_declaration(scope, message, "GPUPipelineError")
+        .initialize(scope, error)
+        .ok()?;
+    capture_dom_exception_stack(scope, error);
+    Some(error)
+}
+
 pub fn throw_dom_exception_value(scope: &mut v8::PinScope<'_, '_>, message: &str, name: &str) {
     let exception = new_dom_exception_value(scope, message, name);
     scope.throw_exception(exception);

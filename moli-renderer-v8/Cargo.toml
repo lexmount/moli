@@ -6,6 +6,7 @@ edition = "2024"
 
 [features]
 webgl = ["dep:moli-webgl"]
+webgpu = ["moli-webapi/webgpu", "dep:moli-webgpu", "moli-webgpu/webgpu"]
 default = ["devtools"]
 devtools = ["moli-command-types/devtools", "dep:moli-protocol-cdp"]
 media-ext = ["dep:moli-video", "moli-video?/media-ext", "moli-webapi/media-ext"]
@@ -26,6 +27,7 @@ moli-video = { path = "../multi-media/moli-video", optional = true }
 
 [dependencies]
 moli-webgl = { path = "../moli-webgl", optional = true }
+moli-webgpu = { path = "../moli-webgpu", optional = true, default-features = false }
 moli-command-types = { path = "../moli-types/moli-command-types", default-features = false }
 moli-inspector-json = { path = "../moli-inspector-json" }
 moli-fetch-types = { path = "../moli-types/moli-fetch-types" }

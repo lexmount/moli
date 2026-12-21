@@ -14,6 +14,8 @@ macro_rules! interfaces {
         pub fn descriptor(name: &str) -> std::option::Option<WebApiInterfaceDescriptor> {
             match name {
                 $(<$name>::NAME => Some(<$name>::DESCRIPTOR),)+
+                #[cfg(feature = "webgpu")]
+                name if name.starts_with("GPU") => crate::webgpu::descriptor(name),
                 _ => None,
             }
         }

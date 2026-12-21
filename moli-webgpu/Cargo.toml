@@ -1,0 +1,29 @@
+[package]
+name = "moli-webgpu"
+version = "0.1.0"
+license.workspace = true
+edition = "2024"
+publish = false
+
+[features]
+default = []
+webgpu = ["dep:wgpu-core", "dep:wgpu-core-remote", "dep:wgpu-core-remote-types", "dep:wgpu-types", "dep:parking_lot"]
+
+[dependencies]
+parking_lot = { version = "0.13.0", optional = true }
+wgpu-core-remote = { version = "=31.0.1", optional = true }
+wgpu-core-remote-types = { version = "=31.0.1", optional = true }
+wgpu-types = { version = "=31.0.1", optional = true }
+wgpu-core = { version = "=31.0.1", optional = true, default-features = false, features = ["std", "wgsl"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
+wgpu-core = { version = "=31.0.1", optional = true, default-features = false, features = ["vulkan"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+wgpu-core = { version = "=31.0.1", optional = true, default-features = false, features = ["metal"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu-core = { version = "=31.0.1", optional = true, default-features = false, features = ["dx12"] }
+
+[lints]
+workspace = true
