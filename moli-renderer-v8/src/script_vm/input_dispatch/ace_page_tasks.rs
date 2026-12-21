@@ -41,8 +41,12 @@ impl ScriptVm {
                 .is_some_and(|element| element.is_html_input() || element.is_html_textarea());
             if is_native_control {
                 let runtime = unsafe { &mut *runtime_ptr };
-                let changed = runtime.set_input_value(handle, text);
-                if changed {
+                let previous = text_control_value(runtime, handle);
+                // Setting the dirty flag alone is not a user-visible change.
+                if runtime.set_input_value(handle, text)
+                    && text_control_value(runtime, handle) != previous
+                {
+                    runtime.set_user_validity(handle, true);
                     if let Some(event) = construct_simple_event(scope, "input", true, false, false)
                     {
                         let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
