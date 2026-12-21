@@ -233,6 +233,40 @@ fn canvas_html_and_offscreen_draw_with_modern_fill_and_stroke_colors() {
 }
 
 #[test]
+fn canvas_language_preserves_dom_strings_and_drawing_state() {
+    let mut vm = new_storage_html_test_vm("https://canvas-lang-state.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const c of [document.createElement('canvas'), new OffscreenCanvas(48,24)]) {
+              const ctx = c.getContext('2d');
+              if (ctx.lang !== 'inherit') return 'default';
+              const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx),'lang');
+              let converted = 0;
+              const tag = {toString(){ ++converted; return 'tr-TR'; }};
+              try { descriptor.set.call({}, tag); return 'receiver'; }
+              catch(e) { if (!(e instanceof TypeError) || converted) return 'conversion order'; }
+              ctx.lang = tag;
+              if (converted !== 1 || ctx.lang !== 'tr-TR') return 'convert';
+              ctx.save();
+              for (const name of ['', 'inherit', 'not-a-real-lang', '\ud800', null, undefined]) {
+                ctx.lang = name;
+                if (ctx.lang !== String(name)) return 'string';
+              }
+              ctx.restore();
+              try { ctx.lang = Symbol(); return 'symbol'; } catch(e) { if (!(e instanceof TypeError)) throw e; }
+              if (ctx.lang !== 'tr-TR') return 'restored';
+              ctx.reset();
+              if (ctx.lang !== 'inherit') return 'reset';
+              ctx.lang = 'en'; c.width += 1;
+              if (ctx.lang !== 'inherit') return 'resize';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_style_getters_keep_modern_color_spaces_and_precision() {
     let mut vm = new_storage_test_vm("https://canvas-color-serialization.test/");
     let result = vm

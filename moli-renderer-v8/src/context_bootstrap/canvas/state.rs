@@ -365,7 +365,7 @@ pub(super) fn set_canvas_text_baseline<'s>(
 // Keep JS objects (including pattern wrappers) reachable only through the
 // context. Each private frame links to its predecessor via the final slot.
 const SAVED_STATE: &str = "__moliCanvasSavedState";
-const DRAWING_SLOTS: [&str; 14] = [
+const DRAWING_SLOTS: [&str; 15] = [
     super::CANVAS_CONTEXT_FONT_SLOT,
     super::CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
     super::CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
@@ -376,6 +376,7 @@ const DRAWING_SLOTS: [&str; 14] = [
     super::CANVAS_CONTEXT_LINE_JOIN_SLOT,
     super::CANVAS_CONTEXT_MITER_LIMIT_SLOT,
     super::CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT,
+    moli_webapi::canvas_context_values::CANVAS_CONTEXT_LANG_SLOT,
     super::context2d::CANVAS_CONTEXT_LINE_DASH_SLOT,
     StyleSlot::Fill.pattern_key(),
     StyleSlot::Stroke.pattern_key(),
