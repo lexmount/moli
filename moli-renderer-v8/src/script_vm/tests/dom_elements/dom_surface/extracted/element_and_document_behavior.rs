@@ -1729,6 +1729,29 @@ fn generic_boolean_reflection() {
 }
 
 #[test]
+fn token_list_contains_compares_code_units_after_conversion() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const el = document.createElement('a');
+            for (const [attribute, tokens] of [['class', el.classList], ['rel', el.relList]]) {
+                el.setAttribute(attribute, '\uFFFD\t📚  x\nx');
+                if (!tokens.contains('📚') || !tokens.contains('x') || !tokens.contains('\uFFFD')) return false;
+                if (tokens.contains('\ud800') || tokens.contains('\udfff') || tokens.contains('') || tokens.contains(' x')) return false;
+                let calls = 0;
+                if (!tokens.contains({toString() {
+                    calls++;
+                    el.setAttribute(attribute, 'new');
+                    return 'new';
+                }}) || calls !== 1 || tokens.contains('x')) return false;
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn specialized_html_getters_ignore_same_named_foreign_attributes() {
     let mut vm = new_storage_html_test_vm(
         "https://specialized-html-getters-ignore-same-named-foreign-attributes.test/",

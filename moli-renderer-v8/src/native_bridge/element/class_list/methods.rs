@@ -22,6 +22,13 @@ struct ClassListTokenArgs {
 }
 
 #[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "DOMTokenList.contains")]
+struct ClassListContainsArgs {
+    #[webidl(required, converter = "dom_string16")]
+    token: Vec<u16>,
+}
+
+#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DOMTokenList.add")]
 struct ClassListAddArgs {
     #[webidl(variadic)]
@@ -130,15 +137,20 @@ pub(super) fn class_list_contains_callback<'s>(
         rv.set_bool(false);
         return;
     };
-    let Some(parsed) = webidl::parse_args::<ClassListTokenArgs>(scope, &args) else {
+    let Some(parsed) = webidl::parse_args::<ClassListContainsArgs>(scope, &args) else {
         rv.set_bool(false);
         return;
     };
-    let token = parsed.token;
+    // Conversion can mutate the attribute. Read it now and compare code
+    // units directly without materializing the ordered set for a lookup.
+    let dom = unsafe { &*runtime_ptr }.dom_host();
     rv.set_bool(
-        class_list_tokens(unsafe { &*runtime_ptr }, handle, kind)
-            .iter()
-            .any(|value| value == &token),
+        dom.get_attribute(handle, token_list_attribute_name(kind))
+            .is_some_and(|value| {
+                value
+                    .split_ascii_whitespace()
+                    .any(|token| token.encode_utf16().eq(parsed.token.iter().copied()))
+            }),
     );
 }
 
