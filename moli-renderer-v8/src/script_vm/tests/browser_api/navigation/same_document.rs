@@ -439,6 +439,52 @@ result.finished.then(
 }
 
 #[test]
+fn fragment_navigation_focus_uses_the_same_anchor_as_target() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/anchors",
+        r#"<!doctype html>
+        <button id="initial">go</button>
+        <a name="dest" tabindex="0">named</a><button id="dest">id</button>
+        <a name="legacy" tabindex="0" id="named">legacy</a>
+        <button id="a b"></button><button id="a%20b"></button>
+        <button id="top"></button><div id="host" tabindex="0"></div>"#,
+    );
+    vm.eval(
+        r#"
+        const shadow = host.attachShadow({ mode: "open", delegatesFocus: true });
+        const inner = shadow.appendChild(document.createElement('input'));
+        const log = [];
+        document.addEventListener('focusin', e => log.push(e.target.id));
+        function navigateTo(hash) {
+            initial.focus();
+            log.length = 0;
+            const link = document.body.appendChild(document.createElement('a'));
+            link.href = '#' + hash;
+            link.click();
+            return [document.activeElement.id, document.querySelector(':target')?.id,
+                    log.join(','), shadow.activeElement === inner].join('|');
+        }
+    "#,
+    )
+    .unwrap();
+    for (fragment, expected) in [
+        ("dest", "dest|dest|dest|false"),
+        ("legacy", "named|named|named|false"),
+        ("a%20b", "a%20b|a%20b|a%20b|false"),
+        ("%74op", "top|top|top|false"),
+        ("host", "host|host|host|true"),
+        ("missing", "initial|||false"),
+        ("", "initial|||false"),
+    ] {
+        assert_eq!(
+            vm.eval(&format!("navigateTo({fragment:?})")).unwrap(),
+            expected,
+            "{fragment}"
+        );
+    }
+}
+
+#[test]
 fn same_document_intercept_rejects_finished_and_dispatches_navigateerror() {
     let mut vm = new_storage_test_vm("https://example.com/base");
 

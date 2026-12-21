@@ -2010,14 +2010,23 @@ pub(crate) fn scroll_to_document_fragment_target(
     let Some(fragment) = target_url.fragment() else {
         return Ok(false);
     };
-    let fragment = percent_encoding::percent_decode_str(fragment)
-        .decode_utf8_lossy()
-        .into_owned();
-    let Some(target) = document_tree_fragment_target(unsafe { &*runtime_ptr }, &fragment) else {
+    let runtime = unsafe { &*runtime_ptr };
+    let document = runtime.document_handle();
+    let Some(target) = runtime
+        .dom_host()
+        .find_document_fragment_target(document, fragment)
+    else {
         return Ok(false);
     };
     reveal_details_ancestors_for_fragment_target(scope, runtime_ptr, target);
     let _ = scroll_node_into_view_at_start(scope, runtime_ptr, target)?;
+    let runtime = unsafe { &*runtime_ptr };
+    if runtime.dom_host().is_connected(target)
+        && runtime.dom_host().owner_document_handle(target) == Some(document)
+        && let Some(focus) = super::super::focus::element_focus_target(runtime, target)
+    {
+        update_focus(scope, runtime_ptr, Some(focus));
+    }
     Ok(true)
 }
 
@@ -2036,39 +2045,6 @@ fn reveal_details_ancestors_for_fragment_target(
         }
         set_reflected_boolean_attribute(scope, runtime_ptr, details, "open", true);
     }
-}
-
-fn document_tree_fragment_target(runtime: &PageScriptHost, fragment: &str) -> Option<DomHandle> {
-    let mut stack = Vec::new();
-    let mut current = Some(runtime.dom_host().document_handle());
-    while let Some(handle) = current {
-        if !runtime.dom_host().is_shadow_root(handle)
-            && runtime
-                .dom_host()
-                .node(handle)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element_matches_fragment_target(element, fragment))
-        {
-            return Some(handle);
-        }
-        if let Some(sibling) = runtime.dom_host().next_sibling(handle) {
-            stack.push(sibling);
-        }
-        current = runtime
-            .dom_host()
-            .first_child(handle)
-            .filter(|child| !runtime.dom_host().is_shadow_root(*child))
-            .or_else(|| stack.pop());
-    }
-    None
-}
-
-fn element_matches_fragment_target(element: &Element, fragment: &str) -> bool {
-    element.id().is_some_and(|id| id == fragment)
-        || (element.is_html_element("a")
-            && element
-                .attribute("name")
-                .is_some_and(|name| name == fragment))
 }
 
 pub(in crate::native_bridge) fn navigate_form_target_browsing_context(
