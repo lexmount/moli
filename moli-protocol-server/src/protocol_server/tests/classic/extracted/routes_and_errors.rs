@@ -446,6 +446,11 @@ async fn webdriver_classic_computed_label_and_role_cases_ported_from_chromium_wp
         <h1 id="heading">Level 1 Header</h1>
         <a id="link" href="/target">Accessible Link</a>
         <img id="logo" alt="Logo Alt">
+        <img id="empty-source" src="" srcset="">
+        <picture><source srcset="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs="><img id="picture-image"></picture>
+        <img id="decoration" alt="" title="Tooltip">
+        <img id="named-image" alt="" aria-label="Profile">
+        <figure><img id="illustration"><figcaption>Example</figcaption></figure>
         <label for="textarea">Biography</label><textarea id="textarea"></textarea>
         <label for="select">Favorite Food</label><select id="select"><option>Pizza</option></select>
         <input id="submit" type="submit" value="Send Form">
@@ -499,6 +504,9 @@ async fn webdriver_classic_computed_label_and_role_cases_ported_from_chromium_wp
         ("#heading", "Level 1 Header"),
         ("#link", "Accessible Link"),
         ("#logo", "Logo Alt"),
+        ("#decoration", ""),
+        ("#named-image", "Profile"),
+        ("#illustration", "Example"),
         ("#textarea", "Biography"),
         ("#select", "Favorite Food"),
         ("#submit", "Send Form"),
@@ -523,7 +531,12 @@ async fn webdriver_classic_computed_label_and_role_cases_ported_from_chromium_wp
         ("#article", "article"),
         ("#heading", "heading"),
         ("#link", "link"),
-        ("#logo", "img"),
+        ("#logo", "image"),
+        ("#empty-source", "none"),
+        ("#picture-image", "image"),
+        ("#decoration", "none"),
+        ("#named-image", "image"),
+        ("#illustration", "image"),
         ("#textarea", "textbox"),
         ("#select", "combobox"),
         ("#submit", "button"),

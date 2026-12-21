@@ -100,6 +100,24 @@ fn node_by_id(nodes: &[Value], node_id: NodeId) -> &Value {
         .unwrap_or_else(|| panic!("missing AX node for {node_id:?}: {nodes:?}"))
 }
 
+fn check_role_and_name(document: &DomHost, id: NodeId, expected: &str, name: &str) {
+    let mut styles = FixtureStyles::visible(document);
+    let mut input = AccessibilityInput::new(&mut styles, AccessibilityFrameState::Active);
+    assert_eq!(
+        computed_accessible_role(document, &mut input, id),
+        Some(expected)
+    );
+    assert_eq!(
+        computed_accessible_name(document, &mut input, id).as_deref(),
+        Some(name)
+    );
+    let nodes = tree(document);
+    let node = node_by_id(&nodes, id);
+    assert_eq!(node["role"]["value"], expected);
+    assert_eq!(node["ignored"], expected == "none");
+    assert_eq!(node["name"]["value"].as_str().unwrap_or_default(), name);
+}
+
 fn button_names(nodes: &[Value]) -> Vec<&str> {
     nodes
         .iter()
@@ -1044,4 +1062,5 @@ fn an_image_uses_only_preceding_sources_in_an_html_picture() {
 }
 
 mod focusgroup;
+mod images;
 mod landmarks;
