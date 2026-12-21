@@ -98,26 +98,9 @@ pub(in crate::context_bootstrap::web_mcp) fn start(
                         (option, selected)
                     })
                     .collect::<Vec<_>>();
-                let before = unsafe { &*host_ptr }
-                    .dom_host()
-                    .select_selected_option_elements(handle);
-                let any_selected = options.iter().any(|(_, selected)| *selected);
-                for (option, selected) in options {
-                    unsafe { &mut *host_ptr }.set_selected_state(scope, host_ptr, option, selected);
-                }
-                unsafe { &mut *host_ptr }.set_select_explicit_none(
-                    scope,
-                    host_ptr,
-                    handle,
-                    !any_selected,
-                );
-                (
-                    handle,
-                    before
-                        != unsafe { &*host_ptr }
-                            .dom_host()
-                            .select_selected_option_elements(handle),
-                )
+                let changed = unsafe { &mut *host_ptr }
+                    .apply_select_option_states(scope, host_ptr, handle, options);
+                (handle, changed)
             }
         };
         let checkable = unsafe { &*host_ptr }

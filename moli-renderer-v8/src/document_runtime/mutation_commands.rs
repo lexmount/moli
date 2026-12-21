@@ -1742,6 +1742,26 @@ impl DocumentRuntime {
         !changed_handles.is_empty()
     }
 
+    /// Apply a complete set of option states before notifying a select's listeners.
+    /// Compare effective selection, since a single select can implicitly select
+    /// its first option without an explicit selected state.
+    pub(crate) fn apply_select_option_states(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        select: DomHandle,
+        states: impl IntoIterator<Item = (DomHandle, bool)>,
+    ) -> bool {
+        let before = self.dom_host.select_selected_option_elements(select);
+        let mut any_selected = false;
+        for (option, selected) in states {
+            any_selected |= selected;
+            self.set_selected_state(scope, host_ptr, option, selected);
+        }
+        self.set_select_explicit_none(scope, host_ptr, select, !any_selected);
+        before != self.dom_host.select_selected_option_elements(select)
+    }
+
     pub(crate) fn set_selected_state(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

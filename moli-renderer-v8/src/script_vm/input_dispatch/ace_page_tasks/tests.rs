@@ -271,3 +271,35 @@ fn new_parsed_test_vm(url: &str, markup: &str) -> StandaloneScriptVmHarness {
     })
     .expect("script vm finish should succeed")
 }
+
+#[test]
+fn bulk_selection_notifies_only_after_the_effective_choice_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://select.test/",
+        "<!doctype html><select id=s><option value=a>A<option value=a>Another<option value=b>B</select>",
+    );
+    let select = handle(&vm, "s");
+    vm.eval(
+        r#"
+        const select = document.getElementById('s');
+        const changes = [];
+        for (const type of ['input', 'change']) {
+            select.addEventListener(type, () => changes.push(type + ':' + select.selectedIndex));
+        }
+    "#,
+    )
+    .unwrap();
+    for values in [
+        vec!["a".into()],
+        vec![],
+        vec![],
+        vec!["a".into()],
+        vec!["b".into()],
+    ] {
+        assert!(vm.select_control_values(select, &values).unwrap());
+    }
+    assert_eq!(
+        vm.eval("changes.join(',')").unwrap(),
+        "input:-1,change:-1,input:0,change:0,input:2,change:2"
+    );
+}
