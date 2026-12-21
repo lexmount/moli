@@ -874,7 +874,15 @@ fn selected_srcset_candidate(
             candidate
                 .descriptor
                 .width
-                .map(|width| f64::from(width) / source_size)
+                .map(|width| {
+                    // CSS zero, including negative zero, gives positive infinite
+                    // density. Do not let the floating-point sign reach division.
+                    if source_size == 0.0 {
+                        f64::INFINITY
+                    } else {
+                        f64::from(width) / source_size
+                    }
+                })
                 .unwrap_or(1.0),
         );
     }
@@ -995,6 +1003,11 @@ fn parse_source_size_component(component: &str, viewport: ImageSelectionViewport
 
 fn parse_source_size_length(length: &str, viewport: ImageSelectionViewport) -> Option<f64> {
     let length = length.trim();
+    // A unitless CSS number is a length only when it is zero.
+    let mut parser = cssparser::Parser::new(length);
+    if parser.expect_number() == Ok(0.0) && parser.expect_exhausted().is_ok() {
+        return Some(0.0);
+    }
     if let Some(value) = length.strip_suffix("px") {
         return value.trim().parse::<f64>().ok();
     }
@@ -1413,6 +1426,30 @@ mod tests {
 
         assert_eq!(selected.url, "retina.png");
         assert_eq!(selected.density, 2.0);
+    }
+
+    #[test]
+    fn srcset_zero_lengths_keep_positive_density_and_valid_request_keys() {
+        assert_eq!(parse_source_size_length("5", TEST_VIEWPORT), None);
+        assert_eq!(parse_source_size_length("0garbage", TEST_VIEWPORT), None);
+        for sizes in ["0", "-0", "+0", "-0px", "-0e-0px", "-0vw", "-0vh"] {
+            let selected = selected_srcset_candidate(
+                "image.png 256w",
+                None,
+                Some(sizes),
+                || None,
+                false,
+                TEST_VIEWPORT,
+            )
+            .expect("zero is a valid source size");
+            assert_eq!(selected.density, f64::INFINITY, "{sizes}");
+            let key = ImageRequestKey::with_density(
+                selected.url,
+                ImageRequestCorsMode::NoCors,
+                selected.density,
+            );
+            assert_eq!(key.density(), f64::INFINITY);
+        }
     }
 
     #[test]
