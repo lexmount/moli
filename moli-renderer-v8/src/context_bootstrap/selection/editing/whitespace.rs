@@ -1,6 +1,6 @@
 use super::super::editing_caret::{is_collapsible_space, is_replaced_element};
 use super::deletion::is_editing_block_display;
-use super::line_break::{collapses_white_space, white_space};
+use super::line_break::{InsertionKind, collapses_white_space, white_space};
 use super::{
     adjacent_child, boundary_of_node, editing_boundary_length, is_text,
     live_ranges_character_data_edit, new_editing_range, range,
@@ -390,6 +390,7 @@ pub(super) fn preserve_line_start(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     node: DomHandle,
+    kind: InsertionKind,
 ) -> Option<()> {
     let runtime = unsafe { &*runtime_ptr };
     let mut text = runtime.character_data_utf16_units(node)?;
@@ -407,17 +408,28 @@ pub(super) fn preserve_line_start(
         .iter()
         .take_while(|&&unit| collapses_white_space(collapse, unit))
         .count();
+    // Splitting a paragraph leaves an existing NBSP run intact. Only
+    // preserve a word separator that would collapse against the new edge.
+    if kind == InsertionKind::Paragraph && (prefix == 0 || prefix == text.len()) {
+        return Some(());
+    }
     if prefix != 0 {
         text[0] = NBSP;
         text.drain(1..prefix);
     }
+    // At a paragraph split, stop at the next collapsible space. Changing
+    // the NBSP before it into another space would collapse the pair.
     let end = text
         .iter()
-        .take_while(|&&unit| matches!(unit, SPACE | NBSP))
+        .take_while(|&&unit| unit == NBSP || (kind == InsertionKind::LineBreak && unit == SPACE))
         .count();
-    let terminal = text
-        .get(end)
-        .is_none_or(|&unit| matches!(unit, 0x0a | 0x0d) && !collapses_white_space(collapse, unit));
+    let terminal = text.get(end).is_none_or(|&unit| {
+        if kind == InsertionKind::Paragraph {
+            is_collapsible_space(unit)
+        } else {
+            matches!(unit, 0x0a | 0x0d) && !collapses_white_space(collapse, unit)
+        }
+    });
     if rebalance_spaces(&mut text[..end], true, terminal) || prefix != 0 {
         unsafe { &mut *runtime_ptr }.set_character_data_utf16_units_for_edit(
             scope,
