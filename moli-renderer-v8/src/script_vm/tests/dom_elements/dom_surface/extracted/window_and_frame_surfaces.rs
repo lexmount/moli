@@ -519,6 +519,53 @@ fn detached_native_xml_text_content_queues_child_list_record() {
 
     assert_eq!(result, "4|foo|3|foo");
 }
+
+#[tokio::test]
+async fn borrowed_matches_uses_the_receivers_tree_without_calling_document_hooks() {
+    let mut vm = new_storage_test_vm("https://borrowed-matches.test/");
+    vm.exec(
+        r#"
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<!doctype html><ul><li><button id="child"></button></li></ul>';
+        (document.body || document.documentElement || document).appendChild(frame);
+        "#,
+        None,
+    )
+    .unwrap();
+    run_child_navigation_commit_and_host_load_for_test(&mut vm, "borrowed matches").await;
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const child = frame.contentDocument;
+          const button = child.getElementById('child');
+          const matches = Element.prototype.matches;
+          const childMatches = frame.contentWindow.Element.prototype.matches;
+          let queries = 0;
+          child.querySelectorAll = () => { ++queries; return [button]; };
+          const results = [
+            matches.call(button, 'li > button'),
+            matches.call(button, 'li'),
+            button.matches('li'),
+            matches.call(button, ':scope'),
+          ];
+          button.remove();
+          results.push(matches.call(button, 'li > button'));
+          document.adoptNode(button);
+          results.push(childMatches.call(button, '#child'));
+          let reads = 0;
+          Object.defineProperty(button, 'ownerDocument', {
+            get() { ++reads; return child; }
+          });
+          results.push(matches.call(button, 'li'), queries, reads);
+          return results.join('|');
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|false|false|true|false|true|false|0|0");
+}
+
 #[tokio::test]
 async fn child_parser_css_preserves_document_and_result_realms() {
     for head in [

@@ -10,12 +10,7 @@ use super::super::{
 };
 use super::forms::control_matches_validity_pseudo;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
-use crate::{
-    util::{
-        call_object_method, object_number_property, object_property_as_object, v8_string, v8str,
-    },
-    webidl,
-};
+use crate::webidl;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Element.querySelector")]
@@ -234,70 +229,13 @@ pub(in crate::native_bridge) fn node_matches_callback<'s>(
         rv.set_bool(is_match);
         return;
     }
-    let runtime = unsafe { &*runtime_ptr };
-    match runtime.matches(handle, &parsed.selectors) {
-        Ok(true) => rv.set_bool(true),
-        Ok(false) if node_matches_needs_owner_document_query(scope, args.this()) => rv.set_bool(
-            node_matches_owner_document_query(scope, args.this(), &parsed.selectors),
-        ),
-        Ok(false) => rv.set_bool(false),
+    // The selector engine uses the receiver's native element and its document,
+    // including for borrowed methods. A document query would change :scope
+    // and invoke author-supplied JS on a negative match.
+    match unsafe { &*runtime_ptr }.matches(handle, &parsed.selectors) {
+        Ok(matches) => rv.set_bool(matches),
         Err(error) => throw_native_selector_error_for_selector(scope, &parsed.selectors, &error),
     }
-}
-
-fn node_matches_needs_owner_document_query<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-) -> bool {
-    let Some(owner_document) = object_property_as_object(scope, node, "ownerDocument") else {
-        return false;
-    };
-    let current_document = scope
-        .get_current_context()
-        .global(scope)
-        .get(scope, v8str(scope, "document").into())
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
-    current_document.is_none_or(|document| !owner_document.strict_equals(document.into()))
-}
-
-fn node_matches_owner_document_query<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    node: v8::Local<'s, v8::Object>,
-    selector: &str,
-) -> bool {
-    let Some(document) = object_property_as_object(scope, node, "ownerDocument") else {
-        return false;
-    };
-    let Some(selector) = v8_string(scope, selector) else {
-        return false;
-    };
-    let Some(list) = call_object_method(scope, document, "querySelectorAll", &[selector.into()])
-    else {
-        return false;
-    };
-    let Ok(list) = v8::Local::<v8::Object>::try_from(list) else {
-        return false;
-    };
-    let Some(length) = object_number_property(scope, list, "length") else {
-        return false;
-    };
-    for index in 0..length as u32 {
-        let Some(candidate) = list.get_index(scope, index) else {
-            continue;
-        };
-        let Ok(candidate) = v8::Local::<v8::Object>::try_from(candidate) else {
-            continue;
-        };
-        if candidate.strict_equals(node.into())
-            || call_object_method(scope, candidate, "isSameNode", &[node.into()])
-                .is_some_and(|value| value.boolean_value(scope))
-            || call_object_method(scope, node, "isSameNode", &[candidate.into()])
-                .is_some_and(|value| value.boolean_value(scope))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 pub(in crate::native_bridge) fn node_closest_callback<'s>(
