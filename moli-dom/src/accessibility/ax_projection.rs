@@ -9,6 +9,7 @@ use crate::{
 use super::{
     AccessibilityFrameState, AccessibilityInput, AccessibilityStyleSource,
     ax_dom::{ax_child_ids, ax_child_ids_reversed},
+    ax_properties::ax_name,
     ax_roles::{AxRole, ax_role},
 };
 
@@ -237,10 +238,24 @@ impl<'dom, 'styles> AxTreeProjection<'dom, 'styles> {
         &mut self,
         node_id: NodeId,
     ) -> Result<Option<AxProjectedNode>, AxUnavailable> {
-        Ok(match self.entry(node_id)? {
-            AxProjectionEntry::Included(node) => Some(node),
-            _ => None,
-        })
+        let AxProjectionEntry::Included(mut projected) = self.entry(node_id)? else {
+            return Ok(None);
+        };
+        // A presentation fallback affects which children consume tree depth.
+        // Resolve just this case when the node itself is requested, keeping
+        // ancestor and child enumeration independent of name traversal.
+        if projected.ignored_reason.is_none() && matches!(projected.role, AxRole::DecorativeImage) {
+            let node = self.document.node(node_id).ok_or(AxUnavailable)?;
+            if ax_name(self.document, self, node)?.is_empty() {
+                projected.role = AxRole::Presentational;
+                projected.ignored_reason = Some(AxIgnoredReason::PresentationalRole);
+            } else {
+                projected.role = AxRole::Fixed("image");
+            }
+            self.entries
+                .insert(node_id, AxProjectionEntry::Included(projected));
+        }
+        Ok(Some(projected))
     }
 
     pub(super) fn is_rendered(&mut self, node_id: NodeId) -> Result<bool, AxUnavailable> {
