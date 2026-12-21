@@ -8,6 +8,7 @@ use crate::{
 pub(in crate::script_vm) struct KeyTargetInfo {
     pub(in crate::script_vm) is_checkbox: bool,
     pub(in crate::script_vm) is_radio: bool,
+    pub(in crate::script_vm) is_number: bool,
     pub(in crate::script_vm) is_button_like: bool,
     pub(in crate::script_vm) is_anchor_like: bool,
     pub(in crate::script_vm) is_textarea: bool,
@@ -23,6 +24,7 @@ pub(in crate::script_vm) fn key_target_info(
         return KeyTargetInfo {
             is_checkbox: false,
             is_radio: false,
+            is_number: false,
             is_button_like: false,
             is_anchor_like: false,
             is_textarea: false,
@@ -66,6 +68,7 @@ pub(in crate::script_vm) fn key_target_info(
     KeyTargetInfo {
         is_checkbox,
         is_radio,
+        is_number: element.is_html_input() && input_type == InputType::Number,
         is_button_like,
         is_anchor_like,
         is_textarea,

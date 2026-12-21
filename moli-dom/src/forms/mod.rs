@@ -32,7 +32,7 @@ pub use numeric::{
     input_range_underflow, input_step, input_step_base, is_valid_number_input_value,
     meter_element_values, number_aligns_to_step, number_step_mismatch,
     parse_html_floating_point_prefix, parse_input_numeric_value, progress_element_values,
-    step_input_value,
+    step_input_value, step_number_from_user_input,
 };
 pub use option::{
     OptionDisabledAncestorStep, OptionNearestSelectStep, OptionNearestSelectTraversal,

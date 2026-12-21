@@ -779,20 +779,6 @@ impl Element {
         ButtonTypeState::from_attribute_value(self.attribute_ns("", "type"))
     }
 
-    pub fn input_step_state(&self) -> InputStepState<'_> {
-        InputStepState {
-            input_type: self.input_type(),
-            value: self
-                .control_state()
-                .input_value()
-                .map_or("", DomStringValue::as_str_lossy),
-            min: self.attribute("min"),
-            max: self.attribute("max"),
-            step: self.attribute("step"),
-            value_attribute: self.attribute("value"),
-        }
-    }
-
     pub fn input_value_str(&self) -> &str {
         if self.is_html_input() {
             match self.input_type().value_mode() {
@@ -811,6 +797,20 @@ impl Element {
 
     pub fn input_value(&self) -> String {
         self.input_value_str().to_owned()
+    }
+
+    pub fn input_step_state(&self) -> InputStepState<'_> {
+        InputStepState {
+            input_type: self.input_type(),
+            value: self
+                .control_state()
+                .input_value()
+                .map_or("", DomStringValue::as_str_lossy),
+            min: self.attribute("min"),
+            max: self.attribute("max"),
+            step: self.attribute("step"),
+            value_attribute: self.attribute("value"),
+        }
     }
 
     pub fn input_editor_value_dom_string(&self) -> DomStringValue {
