@@ -438,6 +438,10 @@ pub(in crate::native_bridge) fn control_labels_getter_function<'s>(
         return;
     }
 
+    let Some(context) = crate::native_bridge::node_relevant_context(scope, args.this()) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let labels = collections::build_live_collection_for_node(
         scope,
         runtime_ptr,

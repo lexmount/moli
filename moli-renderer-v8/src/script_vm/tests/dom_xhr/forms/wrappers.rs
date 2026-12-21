@@ -43,6 +43,48 @@ fn form_wrappers_preserve_own_properties_and_identity_across_adoption() {
 }
 
 #[test]
+fn borrowed_form_collections_stay_live_in_the_control_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://borrowed-form-collections-stay-live-in-the-control-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          document.body.innerHTML = '<iframe></iframe>';
+          const frame = document.querySelector('iframe').contentWindow;
+          for (const [caller, owner] of [[window, frame], [frame, window]]) {
+            const doc = owner.document;
+            const get = (iface, prop, el) =>
+              Object.getOwnPropertyDescriptor(caller[iface].prototype, prop).get.call(el);
+            const select = doc.createElement('select');
+            const options = get('HTMLSelectElement', 'options', select);
+            const selected = get('HTMLSelectElement', 'selectedOptions', select);
+            if (!(options instanceof owner.HTMLOptionsCollection) ||
+                !(selected instanceof owner.HTMLCollection) || options !== select.options ||
+                selected !== select.selectedOptions) return false;
+            select.append(doc.createElement('option'), doc.createElement('option'));
+            select.selectedIndex = 1;
+            if (options.length !== 2 || selected[0] !== options[1]) return false;
+            const datalist = doc.createElement('datalist');
+            const entries = get('HTMLDataListElement', 'options', datalist);
+            datalist.append(doc.createElement('option'));
+            if (!(entries instanceof owner.HTMLCollection) || entries !== datalist.options ||
+                entries[0] !== datalist.firstChild) return false;
+            const label = doc.createElement('label');
+            const input = doc.createElement('input');
+            label.append(input);
+            doc.body.append(label);
+            const labels = get('HTMLInputElement', 'labels', input);
+            if (!(labels instanceof owner.NodeList) || labels !== input.labels || labels[0] !== label) return false;
+            input.remove();
+            if (labels.length !== 0) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn form_wrappers_return_collections_in_receiver_realm_for_borrowed_accessors() {
     let mut vm = new_parsed_test_vm(
         "https://form-wrapper-realms.test/",
