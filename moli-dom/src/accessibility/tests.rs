@@ -199,6 +199,42 @@ fn ax_tree_queries_shadow_roots_from_hosts() {
 }
 
 #[test]
+fn caption_names_the_only_image_after_alt_and_title() {
+    let (mut document, host) = document_with_host();
+    let figure = append_element(&mut document, host, "figure");
+    let caption = append_element(&mut document, figure, "figcaption");
+    let emphasis = append_element(&mut document, caption, "em");
+    append_text(&mut document, emphasis, " Figure 1 ");
+    append_text(&mut document, figure, " \n");
+    let image = append_element(&mut document, figure, "img");
+    let image_name = |document: &DomHost| {
+        node_by_id(&tree(document), image)["name"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(image_name(&document), "Figure 1");
+    document.set_attribute(caption, "aria-label", "Chart");
+    assert_eq!(image_name(&document), "Chart");
+    document.set_attribute(image, "title", "");
+    assert_eq!(image_name(&document), "");
+    document.set_attribute(image, "title", "Tooltip");
+    assert_eq!(image_name(&document), "Tooltip");
+    document.set_attribute(image, "alt", "Photo");
+    assert_eq!(image_name(&document), "Photo");
+    document.remove_attribute(image, "title");
+    document.set_attribute(image, "alt", "");
+    assert_eq!(image_name(&document), "");
+    document.remove_attribute(image, "alt");
+    let other = append_element(&mut document, figure, "img");
+    assert_eq!(image_name(&document), "");
+    assert!(document.append_child(host, other));
+    assert_eq!(image_name(&document), "Chart");
+    append_text(&mut document, figure, "Other content");
+    assert_eq!(image_name(&document), "");
+}
+
+#[test]
 fn ax_tree_names_shadow_hosts_from_composed_contents() {
     for mode in ["open", "closed"] {
         let (mut document, host) = document_with_host();
