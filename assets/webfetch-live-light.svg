@@ -24,7 +24,7 @@
   <circle cx="427.84" cy="90" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="421.87" cy="110" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="362.13" cy="100" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="148" y="150" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Static</text>
+  <text x="148" y="150" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Static webpages</text>
   <text x="687" y="150" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">89.2%</text>
   <path d="M481.02 145H561.14" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
   <circle cx="570.04" cy="145" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
@@ -32,7 +32,7 @@
   <circle cx="534.43" cy="145" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="552.24" cy="145" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="481.02" cy="145" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="148" y="195" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Dynamic</text>
+  <text x="148" y="195" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Dynamic webpages</text>
   <text x="687" y="195" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">80.0%</text>
   <path d="M301.2 190H487.34" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
   <circle cx="528.2" cy="190" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
@@ -40,7 +40,7 @@
   <circle cx="423.78" cy="190" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="364.76" cy="190" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="301.2" cy="190" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="148" y="240" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Popular</text>
+  <text x="148" y="240" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Popular websites</text>
   <text x="687" y="240" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">53.0%</text>
   <path d="M264.88 235H423.78" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
   <circle cx="405.62" cy="235" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
@@ -48,7 +48,8 @@
   <circle cx="414.7" cy="225" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="419.24" cy="245" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="264.88" cy="235" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="148" y="285" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Anti-bot</text>
+  <text x="148" y="277" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Access-restricted</text>
+  <text x="148" y="293" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">websites</text>
   <text x="687" y="285" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">72.0%</text>
   <path d="M233.1 280H273.96" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
   <circle cx="491.88" cy="280" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
