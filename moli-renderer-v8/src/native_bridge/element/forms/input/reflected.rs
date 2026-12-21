@@ -93,48 +93,6 @@ fn set_input_boolean_attribute_on_receiver<'s>(
     );
 }
 
-pub(in crate::native_bridge) fn input_src_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    input_src_getter_from_receiver(scope, args.this(), &mut rv);
-}
-
-fn input_src_getter_from_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    rv: &mut v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some((runtime_ptr, handle)) = input_getter_receiver(scope, receiver, "src") else {
-        rv.set_null();
-        return;
-    };
-    let value = resolve_url_like_attribute(unsafe { &*runtime_ptr }, handle, "src");
-    let Some(value) = v8_string(scope, &value) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(value.into());
-}
-
-pub(in crate::native_bridge) fn input_src_setter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some((runtime_ptr, handle)) = input_setter_receiver(scope, args.this(), "src") else {
-        rv.set_undefined();
-        return;
-    };
-    let Some(value) = property_usv_string_value(scope, args.get(0), "HTMLInputElement", "src")
-    else {
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, "src", &value);
-    rv.set_undefined();
-}
-
 pub(in crate::native_bridge) fn input_accept_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
