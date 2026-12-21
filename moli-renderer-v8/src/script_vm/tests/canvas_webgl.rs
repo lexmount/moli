@@ -5234,6 +5234,52 @@ async fn html_image_below_viewport_lazy_waits_until_scroll_reveal() {
 }
 
 #[tokio::test]
+async fn lazy_image_reveal_includes_shadow_trees_and_preserves_admission_order() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm("https://image-lazy-shadow.test/");
+    vm.eval(
+        r#"
+        if (!document.documentElement) document.appendChild(document.createElement('html'));
+        if (!document.body) document.documentElement.appendChild(document.createElement('body'));
+        document.body.innerHTML = '<div id="host"></div>';
+        globalThis.loads = [];
+        "#,
+    )
+    .unwrap();
+    let viewport = moli_layout::LayoutViewport::new(800, 600, 1.0);
+    // Materialize the tag index before adding any images.
+    assert!(vm.refresh_layout_snapshot_for_test(viewport).unwrap());
+    vm.eval(
+        r#"
+        (() => {
+            const shadow = document.getElementById('host').attachShadow({ mode: 'closed' });
+            const image = (name) => {
+                const img = new Image(10, 10);
+                img.loading = 'lazy';
+                img.onload = () => loads.push(name);
+                img.src = 'resources/image.png?' + name;
+                return img;
+            };
+            const first = image('shadow');
+            const second = image('light');
+            const removed = image('removed');
+            document.body.prepend(second);
+            shadow.append(first, removed);
+            removed.remove();
+        })();
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        drain_canvas_image_load_event_tasks(&mut vm, &loader).await,
+        0
+    );
+    assert!(vm.refresh_layout_snapshot_for_test(viewport).unwrap());
+    drain_canvas_image_load_event_tasks(&mut vm, &loader).await;
+    assert_eq!(vm.eval("loads.join(',')").unwrap(), "shadow,light");
+}
+
+#[tokio::test]
 async fn html_image_loading_change_to_eager_reveals_deferred_lazy_image() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm("https://image-lazy-eager.test/page.html");
