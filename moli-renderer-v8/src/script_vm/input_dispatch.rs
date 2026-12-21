@@ -1446,6 +1446,13 @@ impl ScriptVm {
             runtime.set_compat_mouse_press_owner(button, None);
         }
         let primary_release = event_name == "mouseup" && button == 0;
+        // Preserve the click target for activation, but update selectors
+        // before pointerup and mouseup are dispatched.
+        if (primary_release || buttons & 1 == 0) && previous_pressed_buttons & 1 != 0 {
+            self._context_host
+                .borrow_mut()
+                .set_pointer_active_element_for_input(None);
+        }
         if (event_name == "mousedown" && button == 0) || (buttons & 1 == 0 && !primary_release) {
             self.primary_mouse_gesture = None;
         }

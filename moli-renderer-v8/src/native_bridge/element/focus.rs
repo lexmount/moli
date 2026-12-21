@@ -887,6 +887,8 @@ pub(crate) fn perform_tab_focus_default_action_for_dispatched_event(
             active.and_then(|active| negative_shadow_scope_tab_target(runtime, active, reverse))
         })
         .unwrap_or_else(|| order[if reverse { order.len() - 1 } else { 0 }]);
+    #[cfg(feature = "devtools")]
+    unsafe { &mut *runtime_ptr }.set_pointer_active_element_for_input(None);
     update_focus(scope, runtime_ptr, Some(next_handle));
 }
 

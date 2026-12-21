@@ -39,8 +39,8 @@ fn push_unique_handle(handles: &mut Vec<DomHandle>, handle: DomHandle) {
 }
 
 #[cfg(feature = "devtools")]
-fn hover_chain_for_input_hit(runtime: &PageScriptHost, hit: Option<DomHandle>) -> Vec<DomHandle> {
-    let mut hovered = Vec::new();
+fn pointer_chain_for_input_hit(runtime: &PageScriptHost, hit: Option<DomHandle>) -> Vec<DomHandle> {
+    let mut chain = Vec::new();
     let mut visited = HashSet::new();
     let mut current = hit;
     while let Some(handle) = current {
@@ -51,9 +51,9 @@ fn hover_chain_for_input_hit(runtime: &PageScriptHost, hit: Option<DomHandle>) -
             break;
         };
         if node.is_element() {
-            push_unique_handle(&mut hovered, handle);
+            push_unique_handle(&mut chain, handle);
             if let Some(control) = label_control_handle(runtime, handle) {
-                push_unique_handle(&mut hovered, control);
+                push_unique_handle(&mut chain, control);
             }
         }
         if let Some(slot) = runtime.dom_host().assigned_slot_for_node(handle) {
@@ -73,7 +73,7 @@ fn hover_chain_for_input_hit(runtime: &PageScriptHost, hit: Option<DomHandle>) -
             .then(|| runtime.child_browsing_context_host_for_document_handle(handle))
             .flatten();
     }
-    hovered
+    chain
 }
 
 impl PageScriptHost {
@@ -2228,7 +2228,10 @@ impl PageScriptHost {
 
     #[cfg(feature = "devtools")]
     pub(crate) fn set_hovered_element_for_input(&mut self, hit: Option<DomHandle>) -> bool {
-        if self.update_hover_chain(hit).is_none() {
+        if self
+            .update_pointer_chain(hit, StyloElementState::HOVER)
+            .is_none()
+        {
             return false;
         }
         self.request_realtime_rendering_opportunity();
@@ -2237,7 +2240,7 @@ impl PageScriptHost {
 
     #[cfg(feature = "devtools")]
     pub(crate) fn set_stationary_hover(&mut self, hit: Option<DomHandle>) {
-        let Some(changed) = self.update_hover_chain(hit) else {
+        let Some(changed) = self.update_pointer_chain(hit, StyloElementState::HOVER) else {
             return;
         };
         // The frame already published the new geometry. A different row
@@ -2256,9 +2259,29 @@ impl PageScriptHost {
     }
 
     #[cfg(feature = "devtools")]
-    fn update_hover_chain(&mut self, hit: Option<DomHandle>) -> Option<Vec<DomHandle>> {
-        let next = hover_chain_for_input_hit(self, hit);
-        let previous = self.dom_host().hovered_element_handles();
+    pub(crate) fn set_pointer_active_element_for_input(&mut self, hit: Option<DomHandle>) {
+        if self
+            .update_pointer_chain(hit, StyloElementState::ACTIVE)
+            .is_some()
+        {
+            self.request_realtime_rendering_opportunity();
+        }
+    }
+
+    #[cfg(feature = "devtools")]
+    fn update_pointer_chain(
+        &mut self,
+        hit: Option<DomHandle>,
+        state: StyloElementState,
+    ) -> Option<Vec<DomHandle>> {
+        // The original press and the current hover use the same composed
+        // ancestors and label associations, but have independent lifetimes.
+        let next = pointer_chain_for_input_hit(self, hit);
+        let previous = if state == StyloElementState::ACTIVE {
+            self.dom_host().pointer_active_element_handles()
+        } else {
+            self.dom_host().hovered_element_handles()
+        };
         if previous == next {
             return None;
         }
@@ -2272,18 +2295,19 @@ impl PageScriptHost {
             .iter()
             .map(|handle| (*handle, self.retained_current_element_state(*handle)))
             .collect::<Vec<_>>();
-        if !self.dom_host().set_hovered_element_handles(next) {
+        let updated = if state == StyloElementState::ACTIVE {
+            self.dom_host().set_pointer_active_element_handles(next)
+        } else {
+            self.dom_host().set_hovered_element_handles(next)
+        };
+        if !updated {
             return None;
         }
         for (handle, old_state) in old_states {
-            self.invalidate_style_for_element_state_change(
-                handle,
-                StyloElementState::HOVER,
-                old_state,
-            );
+            self.invalidate_style_for_element_state_change(handle, state, old_state);
         }
         // Keep the published layout available while Stylo classifies the
-        // hover damage. Repaint-only changes can reuse its numeric geometry.
+        // state change. Repaint-only changes can reuse its numeric geometry.
         self.invalidate_layout_projection();
         Some(changed)
     }

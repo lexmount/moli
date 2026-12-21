@@ -47,6 +47,105 @@ fn click_rows(vm: &mut StandaloneScriptVmHarness) -> serde_json::Value {
 }
 
 #[test]
+fn pointer_active_tracks_the_primary_press_and_label_control_until_release() {
+    let mut vm = new_rendered_test_vm(
+        "https://pointer-active.test/",
+        r#"<!doctype html><style>
+          #label, #inner { display: block; width: 180px; height: 45px }
+          #control { --pressed: no } #control:active { --pressed: yes }
+        </style>
+        <body style="margin:0">
+        <label id="label" for="control"><span id="inner">Toggle</span></label>
+        <input id="control" type="checkbox"><button>Next</button>"#,
+    );
+    vm.eval(
+        r#"
+        const control = document.getElementById('control');
+        const states = [];
+        for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+          document.addEventListener(type, event => {
+            if (event.target === control) return;
+            states.push([type, [...document.querySelectorAll('[id]:active')].map(e => e.id),
+              getComputedStyle(control).getPropertyValue('--pressed').trim()]);
+          });
+        }
+    "#,
+    )
+    .unwrap();
+    vm.dispatch_mouse_event_at_point(40.0, 20.0, "mousedown", 0, Some(1), 0.0, 0.0)
+        .unwrap();
+    vm.dispatch_mouse_event_at_point(40.0, 20.0, "mouseup", 0, Some(0), 0.0, 0.0)
+        .unwrap();
+    let rows = vm.eval("JSON.stringify(states)").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&rows).unwrap(),
+        serde_json::json!([
+            ["pointerdown", ["label", "inner", "control"], "yes"],
+            ["mousedown", ["label", "inner", "control"], "yes"],
+            ["pointerup", [], "no"],
+            ["mouseup", [], "no"],
+            ["click", [], "no"],
+        ]),
+    );
+    assert_eq!(
+        vm.eval("control.checked && control.matches(':hover')")
+            .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn pointer_active_is_cleared_on_tab_cancellation_and_removal() {
+    let mut vm = new_rendered_test_vm(
+        "https://pointer-active-reset.test/",
+        r#"<!doctype html><body style="margin:0">
+        <button id="button" style="position:absolute;left:0;top:0;width:200px;height:60px">First</button>
+        <button style="margin-left:220px">Second</button>"#,
+    );
+    vm.dispatch_mouse_event_at_point(40.0, 20.0, "mousedown", 2, Some(2), 0.0, 0.0)
+        .unwrap();
+    assert_eq!(
+        vm.eval("!document.querySelector(':active')").unwrap(),
+        "true"
+    );
+    vm.dispatch_mouse_event_at_point(40.0, 20.0, "mouseup", 2, Some(0), 0.0, 0.0)
+        .unwrap();
+
+    for reason in ["tab", "lost", "removal"] {
+        vm.dispatch_mouse_event_at_point(40.0, 20.0, "mousedown", 0, Some(1), 0.0, 0.0)
+            .unwrap();
+        assert_eq!(
+            vm.eval("document.getElementById('button').matches(':active')")
+                .unwrap(),
+            "true",
+            "{reason}"
+        );
+        match reason {
+            "tab" => {
+                vm.dispatch_key_event("keydown", "Tab", "Tab", "", 0, false, false)
+                    .unwrap();
+                vm.dispatch_key_event("keyup", "Tab", "Tab", "", 0, false, false)
+                    .unwrap();
+            }
+            "lost" => {
+                vm.dispatch_mouse_event_at_point(40.0, 20.0, "mousemove", -1, Some(0), 0.0, 0.0)
+                    .unwrap();
+            }
+            _ => {
+                vm.eval("const target = document.getElementById('button'); target.remove(); document.body.append(target)").unwrap();
+            }
+        }
+        assert_eq!(
+            vm.eval("!document.querySelector(':active')").unwrap(),
+            "true",
+            "{reason}"
+        );
+        vm.dispatch_mouse_event_at_point(40.0, 20.0, "mouseup", 0, Some(0), 0.0, 0.0)
+            .unwrap();
+    }
+}
+
+#[test]
 fn mouse_clicks_and_contextmenu_use_pointer_event_defaults() {
     let mut vm = click_test_vm();
     for (button, pressed) in [(0, 1), (1, 4), (2, 2)] {

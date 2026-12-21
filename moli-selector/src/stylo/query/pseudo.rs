@@ -88,6 +88,9 @@ impl<'a> QueryElement<'a> {
         if self.host.element_matches_focus_within(self.handle) {
             state |= ElementState::FOCUS_WITHIN;
         }
+        if self.host.element_matches_active(self.handle) {
+            state |= ElementState::ACTIVE;
+        }
         if self.host.element_matches_hover(self.handle) {
             state |= ElementState::HOVER;
         }

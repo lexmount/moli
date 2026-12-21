@@ -74,6 +74,7 @@ impl DomHost {
             shadow_disabled_custom_element_definitions: RefCell::new(HashSet::new()),
             element_focus: Cell::default(),
             hovered_elements: RefCell::new(IndexSet::new()),
+            pointer_active_elements: RefCell::new(IndexSet::new()),
             mutation_observer_records_enabled: Cell::new(false),
             devtools_mutation_records_enabled: Cell::new(false),
         };
@@ -688,6 +689,22 @@ impl DomHost {
             .is_some_and(Node::is_document)
     }
 
+    pub fn element_matches_active(&self, handle: DomHandle) -> bool {
+        self.is_connected(handle) && self.pointer_active_elements.borrow().contains(&handle)
+    }
+
+    pub fn pointer_active_element_handles(&self) -> Vec<DomHandle> {
+        self.pointer_active_elements
+            .borrow()
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    pub fn set_pointer_active_element_handles(&self, handles: Vec<DomHandle>) -> bool {
+        self.set_pointer_state_handles(&self.pointer_active_elements, handles)
+    }
+
     pub fn hovered_element_handles(&self) -> Vec<DomHandle> {
         self.hovered_elements
             .borrow()
@@ -701,6 +718,14 @@ impl DomHost {
     }
 
     pub fn set_hovered_element_handles(&self, handles: Vec<DomHandle>) -> bool {
+        self.set_pointer_state_handles(&self.hovered_elements, handles)
+    }
+
+    fn set_pointer_state_handles(
+        &self,
+        state: &RefCell<IndexSet<DomHandle>>,
+        handles: Vec<DomHandle>,
+    ) -> bool {
         let next = handles
             .into_iter()
             .filter(|handle| {
@@ -708,12 +733,12 @@ impl DomHost {
                     .is_some_and(|node| node.is_element() && node.is_connected())
             })
             .collect::<IndexSet<_>>();
-        let mut hovered = self.hovered_elements.borrow_mut();
-        if *hovered == next {
+        let mut current = state.borrow_mut();
+        if *current == next {
             return false;
         }
-        *hovered = next;
-        // Hover is a selector input. The renderer invalidates the affected
+        *current = next;
+        // Pointer state is a selector input. The renderer invalidates the affected
         // styles and determines whether their damage requires layout.
         self.record_mutation(MutationScope::QueryState, []);
         true
@@ -1864,6 +1889,7 @@ impl DomHost {
     /// fresh main Document into the same LocalWindow's DOM arena.
     pub fn replace_main_document(&mut self, document: &Document) -> DomHandle {
         self.element_focus.set(Default::default());
+        self.pointer_active_elements.borrow_mut().clear();
         self.hovered_elements.borrow_mut().clear();
         let handle = self.dom.replace_main_document(document);
         self.record_mutation(MutationScope::QueryState, [handle]);
