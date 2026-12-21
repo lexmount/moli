@@ -1,7 +1,10 @@
 use crate::{
     NodeData, NodeId,
     forms::InputType,
-    native::{Element, FocusSupport, NativeDom, Node, select_display_size},
+    native::{
+        DomHost, Element, FocusGroup, FocusSupport, LinearFocusGroupBehavior, NativeDom, Node,
+        select_display_size,
+    },
 };
 
 /// Chromium's ui::IsLink classification for computed AX roles.
@@ -43,7 +46,7 @@ impl AxRole {
 }
 
 /// Resolve native and ARIA semantics before traversing the accessible name.
-pub(super) fn ax_role(document: &NativeDom, node: &Node) -> AxRole {
+pub(super) fn ax_role(document: &DomHost, node: &Node) -> AxRole {
     AxRole::Fixed(match node.kind() {
         NodeData::Document(_) => "RootWebArea",
         NodeData::DocumentType(_) => "none",
@@ -51,7 +54,10 @@ pub(super) fn ax_role(document: &NativeDom, node: &Node) -> AxRole {
             let role = match explicit_aria_role(document, node, element) {
                 Some("none") => return AxRole::Presentational,
                 Some(role) => role,
-                None => native_ax_role(element),
+                None => {
+                    let native = native_ax_role(element);
+                    focusgroup_role(document, node.id(), element, native).unwrap_or(native)
+                }
             };
             // HTML-AAM maps an unnamed section to generic. Core-AAM also
             // falls back to the host role for an explicit unnamed region.
@@ -64,6 +70,58 @@ pub(super) fn ax_role(document: &NativeDom, node: &Node) -> AxRole {
         NodeData::Comment(_) | NodeData::ProcessingInstruction(_) => "none",
         NodeData::DocumentFragment(_) => "generic",
     })
+}
+
+// Only a generic owner without author semantics supplies an implied role.
+// A native list or an explicit role still enables keyboard navigation but
+// does not implicitly change its descendants' roles.
+fn focusgroup_role(
+    document: &DomHost,
+    id: NodeId,
+    element: &Element,
+    native: &str,
+) -> Option<&'static str> {
+    use LinearFocusGroupBehavior::*;
+
+    let button = element.is_html_element("button");
+    if (native != "generic" && !button) || element.has_attribute("role") {
+        return None;
+    }
+    if !button && let Some(FocusGroup::Linear { behavior, .. }) = element.focusgroup() {
+        return Some(match behavior {
+            Toolbar => "toolbar",
+            TabList => "tablist",
+            RadioGroup => "radiogroup",
+            ListBox => "listbox",
+            Menu => "menu",
+            MenuBar => "menubar",
+            Feed => "feed",
+        });
+    }
+
+    // Negative tabindex still makes an item focusable. Non-focusable
+    // wrappers between an item and its owner keep their own semantics.
+    if document.focus_support(id) != FocusSupport::Supported {
+        return None;
+    }
+    let (owner, FocusGroup::Linear { behavior, .. }) = document.focusgroup_owner(id)? else {
+        return None;
+    };
+    let container = document.element(owner)?;
+    if container.has_attribute("role")
+        || native_ax_role(container) != "generic"
+        || document.is_inert_in_document(id)
+    {
+        return None;
+    }
+    match behavior {
+        TabList => Some("tab"),
+        RadioGroup => Some("radio"),
+        ListBox => Some("option"),
+        Menu | MenuBar => Some("menuitem"),
+        Feed if !button => Some("article"),
+        Feed | Toolbar => None,
+    }
 }
 
 fn native_ax_role(element: &Element) -> &'static str {
@@ -410,6 +468,12 @@ mod tests {
     use super::*;
     use url::Url;
 
+    fn example_document() -> DomHost {
+        DomHost::from_dom(NativeDom::new_html(
+            Url::parse("https://example.test/").unwrap(),
+        ))
+    }
+
     #[test]
     fn presentation_conflicts_follow_standard_global_aria_properties() {
         // WAI-ARIA 1.2 section 6.5, including deprecated globals. Preserve the
@@ -440,7 +504,7 @@ mod tests {
             "aria-brailleroledescription",
             "aria-description",
         ];
-        let mut document = NativeDom::new_html(Url::parse("https://example.test/").unwrap());
+        let mut document = example_document();
         let root = document.create_element("main");
         assert!(document.append_child(document.document_node_id(), root));
         for role in ["none", "presentation"] {
@@ -493,7 +557,7 @@ mod tests {
 
     #[test]
     fn presentation_focus_conflicts_distinguish_html_spaces_from_vertical_tab() {
-        let mut document = NativeDom::new_html(Url::parse("https://example.test/").unwrap());
+        let mut document = example_document();
         for role in ["none", "presentation"] {
             for (tabindex, expected) in [
                 (" 0", "heading"),
@@ -537,7 +601,7 @@ mod tests {
             ("img", vec![("aria-disabled", "true")], "image"),
             ("div", vec![("contenteditable", "true")], "generic"),
         ];
-        let mut document = NativeDom::new_html(Url::parse("https://example.test/").unwrap());
+        let mut document = example_document();
         let root = document.create_element("main");
         assert!(document.append_child(document.document_node_id(), root));
         for role in ["presentation", "none"] {
@@ -559,7 +623,7 @@ mod tests {
 
     #[test]
     fn presentation_conflicts_respect_disabled_fieldsets_and_the_first_legend() {
-        let mut document = NativeDom::new_html(Url::parse("https://example.test/").unwrap());
+        let mut document = example_document();
         let fieldset = document.create_element("fieldset");
         document.append_child(document.document_node_id(), fieldset);
         document.set_attribute(fieldset, "disabled", "");
@@ -578,8 +642,7 @@ mod tests {
 
     #[test]
     fn explicit_aria_role_uses_chromium_fallback_token_order() {
-        let mut document =
-            NativeDom::new_html(Url::parse("https://example.test/").expect("valid URL"));
+        let mut document = example_document();
         let element = document.create_element("div");
         assert!(document.append_child(document.document_node_id(), element));
 
@@ -598,8 +661,7 @@ mod tests {
 
     #[test]
     fn password_input_is_a_textbox_and_hidden_input_is_not_exposed() {
-        let mut document =
-            NativeDom::new_html(Url::parse("https://example.test/").expect("valid URL"));
+        let mut document = example_document();
         let password = document.create_element("input");
         assert!(document.append_child(document.document_node_id(), password));
         assert!(document.set_attribute(password, "type", "password"));

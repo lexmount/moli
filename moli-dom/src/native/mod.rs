@@ -3,6 +3,8 @@ mod string_value;
 pub use string_value::DomStringValue;
 mod document;
 mod element;
+mod focusgroup;
+pub use focusgroup::{FocusGroup, LinearFocusGroupBehavior};
 mod host;
 mod html_serialization;
 pub mod inline_style;
