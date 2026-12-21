@@ -807,6 +807,8 @@ fn input_element_accessors_live_on_owner_prototype() {
     ["multiple", true],
     ["pattern", true],
     ["placeholder", true],
+    ["popoverTargetElement", true],
+    ["popoverTargetAction", true],
     ["readOnly", true],
     ["required", true],
     ["size", true],
@@ -852,6 +854,8 @@ fn input_element_accessors_live_on_owner_prototype() {
   input.multiple = true;
   input.pattern = "[a-z]+";
   input.placeholder = "hint";
+  input.popoverTargetElement = datalist;
+  input.popoverTargetAction = "ShOw";
   input.readOnly = true;
   input.required = true;
   input.size = 7;
@@ -885,6 +889,8 @@ fn input_element_accessors_live_on_owner_prototype() {
   assert(input.multiple === true && input.hasAttribute("multiple"), "multiple");
   assert(input.pattern === "[a-z]+", "pattern");
   assert(input.placeholder === "hint", "placeholder");
+  assert(input.popoverTargetElement === datalist, "popoverTargetElement");
+  assert(input.popoverTargetAction === "show", "popoverTargetAction");
   assert(input.readOnly === true && input.hasAttribute("readonly"), "readOnly");
   assert(input.required === true && input.hasAttribute("required"), "required");
   assert(input.size === 7, "size");
@@ -918,6 +924,8 @@ fn input_element_accessors_live_on_owner_prototype() {
   assert(input.defaultValue === "seed", "defaultValue after delete");
   assert(input.disabled === true, "disabled after delete");
   assert(input.list === datalist, "list after delete");
+  assert(input.popoverTargetElement === datalist, "popoverTargetElement after delete");
+  assert(input.popoverTargetAction === "show", "popoverTargetAction after delete");
   assert(input.value === "2020-01-02", "value after delete");
   assert(input.width === 0 && input.getAttribute("width") === "20", "width after delete");
   assert(input.checked === true, "checked after delete");
@@ -1081,6 +1089,8 @@ fn input_reflected_accessors_reject_incompatible_receivers() {
     ["multiple", true, value => value === true],
     ["pattern", "[a-z]+", value => value === "[a-z]+"],
     ["placeholder", "hint", value => value === "hint"],
+    ["popoverTargetElement", null, value => value === null],
+    ["popoverTargetAction", "HiDe", value => value === "hide"],
     ["readOnly", true, value => value === true],
     ["required", true, value => value === true],
     ["src", "/button.png", value => typeof value === "string" && value.endsWith("/button.png")],
@@ -1485,6 +1495,79 @@ fn button_and_textarea_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn input_popover_target_tracks_explicit_references_and_content_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-popover-target.test/",
+        r#"<!doctype html><input id="control" popovertarget="panel"><div id="panel" popover></div>"#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const check = (condition, message) => { if (!condition) throw new Error(message); };
+  const input = document.getElementById("control");
+  const panel = document.getElementById("panel");
+  const explicit = document.createElement("div");
+  check(input.popoverTargetElement === panel, "content attribute lookup");
+  input.popoverTargetElement = explicit;
+  check(input.getAttribute("popovertarget") === "", "explicit target writes an empty string");
+  check(input.popoverTargetElement === null, "target outside the tree");
+  document.body.append(explicit);
+  check(input.popoverTargetElement === explicit, "explicit target enters the tree");
+  let error;
+  try { input.popoverTargetElement = document.createTextNode("x"); } catch (e) { error = e; }
+  check(error instanceof TypeError && input.popoverTargetElement === explicit, "conversion before mutation");
+  input.setAttribute("popovertarget", "");
+  check(input.popoverTargetElement === null, "same-value write clears the explicit reference");
+  input.setAttribute("popovertarget", "panel");
+  check(input.popoverTargetElement === panel, "back to ID lookup");
+  input.popoverTargetElement = null;
+  check(!input.hasAttribute("popovertarget") && input.popoverTargetElement === null, "null removes attribute");
+  for (const control of [input, document.createElement("button")]) {
+    for (const value of [null, undefined, "ShOw", "HiDe", "unknown", "\ud800"]) {
+      control.popoverTargetAction = value;
+      check(control.getAttribute("popovertargetaction") === String(value), "preserve DOMString");
+      const expected = value === "ShOw" ? "show" : value === "HiDe" ? "hide" : "toggle";
+      check(control.popoverTargetAction === expected, "canonical action");
+    }
+  }
+  return "ok";
+})()
+"#).expect("input popover attributes should follow reflected element and action semantics");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn input_popover_target_reflection_is_independent_of_activation_type() {
+    let mut vm = new_parsed_test_vm(
+        "https://input-popover-click.test/",
+        "<!doctype html><input><div popover></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.querySelector("input");
+  const panel = document.querySelector("[popover]");
+  input.popoverTargetElement = panel;
+  for (const type of ["text", "button", "reset", "submit", "image", "number"]) {
+    input.type = type;
+    if (input.popoverTargetElement !== panel) return "lost target: " + type;
+    input.popoverTargetAction = "ShOw";
+    input.click();
+    const invokes = !["text", "number"].includes(type);
+    if (panel.matches(":popover-open") !== invokes) return "show: " + type;
+    input.popoverTargetAction = "hide";
+    input.click();
+    if (panel.matches(":popover-open")) return "hide: " + type;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .expect("only button-like input types can invoke a reflected popover target");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn button_element_reflections_track_content_attribute_mutations() {
     let mut vm = new_parsed_test_vm(
         "https://button-element-reflection.test/",
@@ -1627,6 +1710,10 @@ fn button_reflected_accessors_reject_incompatible_receivers() {
   const badReceivers = [{}, text, div, input];
   const cases = [
     ["disabled", true, value => value === true],
+    ["popoverTargetElement", null, value => value === null],
+    ["popoverTargetAction", "HiDe", value => value === "hide"],
+    ["commandForElement", null, value => value === null],
+    ["interestForElement", null, value => value === null],
     ["type", "reset", value => value === "reset"],
     ["value", "go", value => value === "go"]
   ];

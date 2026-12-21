@@ -1593,11 +1593,11 @@ fn popover_actions_use_the_same_unqualified_attribute_on_click() {
             button.setAttribute('popovertarget', target.id);
             document.body.append(button);
             button.setAttributeNS('urn:other', 'popovertargetaction', 'hide');
-            if (tag === 'button' && button.popoverTargetAction !== 'toggle') return false;
+            if (button.popoverTargetAction !== 'toggle') return false;
             button.click();
             if (!target.matches(':popover-open')) return false;
             button.setAttributeNS(null, 'popovertargetaction', 'ShOw');
-            if (tag === 'button' && button.popoverTargetAction !== 'show') return false;
+            if (button.popoverTargetAction !== 'show') return false;
             button.click();
             if (!target.matches(':popover-open')) return false;
             button.setAttributeNS(null, 'popovertargetaction', 'hide');
