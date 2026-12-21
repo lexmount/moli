@@ -34,7 +34,7 @@ pub(crate) fn bind_isolated_window_selection_owner<'s>(
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Selection, enumerable)]
-struct SelectionPrototypeMethodsDeclaration {
+struct SelectionPrototypeDeclaration {
     #[webapi(method, length = 1, callback = selection_get_range_at_callback)]
     get_range_at: (),
     #[webapi(method, length = 1, callback = selection_add_range_callback)]
@@ -69,66 +69,53 @@ struct SelectionPrototypeMethodsDeclaration {
     get_composed_ranges: (),
     #[webapi(method, length = 0, callback = selection_to_string_callback)]
     to_string: (),
-}
 
-#[derive(WebApiFunctionTemplate)]
-// These getters return empty selection values when no native selection is present.
-#[webapi(interface = web_api_interfaces::Selection, receiver = false)]
-struct SelectionPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
         getter = selection_attribute_getter_callback,
-        data = callback_data_index_value(scope, 0),
-        enumerable
+        data = callback_data_index_value(scope, 0)
     )]
     anchor_node: (),
     #[webapi(
         accessor_property,
         getter = selection_attribute_getter_callback,
-        data = callback_data_index_value(scope, 1),
-        enumerable
+        data = callback_data_index_value(scope, 1)
     )]
     anchor_offset: (),
     #[webapi(
         accessor_property,
         getter = selection_attribute_getter_callback,
-        data = callback_data_index_value(scope, 2),
-        enumerable
+        data = callback_data_index_value(scope, 2)
     )]
     focus_node: (),
     #[webapi(
         accessor_property,
         getter = selection_attribute_getter_callback,
-        data = callback_data_index_value(scope, 3),
-        enumerable
+        data = callback_data_index_value(scope, 3)
     )]
     focus_offset: (),
     #[webapi(
         accessor_property,
         getter = selection_attribute_getter_callback,
-        data = callback_data_index_value(scope, 4),
-        enumerable
+        data = callback_data_index_value(scope, 4)
     )]
     is_collapsed: (),
     #[webapi(
         accessor_property,
         getter = selection_attribute_getter_callback,
-        data = callback_data_index_value(scope, 5),
-        enumerable
+        data = callback_data_index_value(scope, 5)
     )]
     range_count: (),
     #[webapi(
         accessor_property = "type",
         getter = selection_attribute_getter_callback,
-        data = callback_data_index_value(scope, 6),
-        enumerable
+        data = callback_data_index_value(scope, 6)
     )]
     type_: (),
     #[webapi(
         accessor_property,
         getter = selection_attribute_getter_callback,
-        data = callback_data_index_value(scope, 7),
-        enumerable
+        data = callback_data_index_value(scope, 7)
     )]
     direction: (),
 }
@@ -142,8 +129,7 @@ pub(super) fn install_selection_template_bindings<'s>(
         return;
     }
     let prototype = template.prototype_template(scope);
-    SelectionPrototypeMethodsDeclaration::initialize_prototype_template(scope, prototype);
-    SelectionPrototypeAccessorsDeclaration::initialize_prototype_template(scope, prototype);
+    SelectionPrototypeDeclaration::initialize_prototype_template(scope, prototype);
 }
 
 fn selection_to_string_callback<'s>(

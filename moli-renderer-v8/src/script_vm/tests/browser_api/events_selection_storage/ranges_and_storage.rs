@@ -360,8 +360,6 @@ fn selection_prototype_methods_are_declared_operations() {
                 "type",
                 "direction"
               ];
-              const stringify = (value) =>
-                value === undefined ? "undefined" : String(value);
               const selection = getSelection();
               const descriptors = methods.map(([name, length]) => {
                 const descriptor = Object.getOwnPropertyDescriptor(Selection.prototype, name);
@@ -445,17 +443,6 @@ const behavior = [
                 selection.type,
                 selection.direction
               ].join(":");
-              const fake = Object.create(Selection.prototype);
-              const fakeValues = [
-                fake.anchorNode,
-                fake.anchorOffset,
-                fake.focusNode,
-                fake.focusOffset,
-                fake.isCollapsed,
-                fake.rangeCount,
-                fake.type,
-                fake.direction
-              ].map(stringify).join(":");
               selection.empty();
               return JSON.stringify({
                 descriptors,
@@ -464,12 +451,16 @@ const behavior = [
                 enumerableAccessors,
                 behavior,
                 attributeValues,
-                fakeValues,
                 ownSlots,
                 afterEmpty: [
-                  selection.rangeCount,
                   selection.anchorNode === null,
-                  selection.focusNode === null
+                  selection.anchorOffset,
+                  selection.focusNode === null,
+                  selection.focusOffset,
+                  selection.isCollapsed,
+                  selection.rangeCount,
+                  selection.type,
+                  selection.direction
                 ].join(":")
               });
             })()
@@ -479,8 +470,46 @@ const behavior = [
 
     assert_eq!(
         result,
-        r#"{"descriptors":["getRangeAt:true:function:getRangeAt:1:true:true:true:false:true:true","addRange:true:function:addRange:1:true:true:true:false:true:true","removeRange:true:function:removeRange:1:true:true:true:false:true:true","removeAllRanges:true:function:removeAllRanges:0:true:true:true:false:true:true","empty:true:function:empty:0:true:true:true:false:true:true","collapse:true:function:collapse:1:true:true:true:false:true:true","setPosition:true:function:setPosition:1:true:true:true:false:true:true","collapseToStart:true:function:collapseToStart:0:true:true:true:false:true:true","collapseToEnd:true:function:collapseToEnd:0:true:true:true:false:true:true","extend:true:function:extend:1:true:true:true:false:true:true","selectAllChildren:true:function:selectAllChildren:1:true:true:true:false:true:true","setBaseAndExtent:true:function:setBaseAndExtent:4:true:true:true:false:true:true","containsNode:true:function:containsNode:1:true:true:true:false:true:true","deleteFromDocument:true:function:deleteFromDocument:0:true:true:true:false:true:true","modify:true:function:modify:0:true:true:true:false:true:true","toString:true:function:toString:0:true:true:true:false:true:true"],"accessorDescriptors":["anchorNode:true:function:get anchorNode:0:undefined:true:true:false","anchorOffset:true:function:get anchorOffset:0:undefined:true:true:false","focusNode:true:function:get focusNode:0:undefined:true:true:false","focusOffset:true:function:get focusOffset:0:undefined:true:true:false","isCollapsed:true:function:get isCollapsed:0:undefined:true:true:false","rangeCount:true:function:get rangeCount:0:undefined:true:true:false","type:true:function:get type:0:undefined:true:true:false","direction:true:function:get direction:0:undefined:true:true:false"],"enumerableMethods":"getRangeAt,addRange,removeRange,removeAllRanges,empty,collapse,setPosition,collapseToStart,collapseToEnd,extend,selectAllChildren,setBaseAndExtent,containsNode,deleteFromDocument,modify,toString","enumerableAccessors":"anchorNode,anchorOffset,focusNode,focusOffset,isCollapsed,rangeCount,type,direction","behavior":"true:bcd:true:1","attributeValues":"true:1:true:4:false:1:Range:forward","fakeValues":"null:0:null:0:true:0:None:undefined","ownSlots":[],"afterEmpty":"0:true:true"}"#
+        r#"{"descriptors":["getRangeAt:true:function:getRangeAt:1:true:true:true:false:true:true","addRange:true:function:addRange:1:true:true:true:false:true:true","removeRange:true:function:removeRange:1:true:true:true:false:true:true","removeAllRanges:true:function:removeAllRanges:0:true:true:true:false:true:true","empty:true:function:empty:0:true:true:true:false:true:true","collapse:true:function:collapse:1:true:true:true:false:true:true","setPosition:true:function:setPosition:1:true:true:true:false:true:true","collapseToStart:true:function:collapseToStart:0:true:true:true:false:true:true","collapseToEnd:true:function:collapseToEnd:0:true:true:true:false:true:true","extend:true:function:extend:1:true:true:true:false:true:true","selectAllChildren:true:function:selectAllChildren:1:true:true:true:false:true:true","setBaseAndExtent:true:function:setBaseAndExtent:4:true:true:true:false:true:true","containsNode:true:function:containsNode:1:true:true:true:false:true:true","deleteFromDocument:true:function:deleteFromDocument:0:true:true:true:false:true:true","modify:true:function:modify:0:true:true:true:false:true:true","toString:true:function:toString:0:true:true:true:false:true:true"],"accessorDescriptors":["anchorNode:true:function:get anchorNode:0:undefined:true:true:false","anchorOffset:true:function:get anchorOffset:0:undefined:true:true:false","focusNode:true:function:get focusNode:0:undefined:true:true:false","focusOffset:true:function:get focusOffset:0:undefined:true:true:false","isCollapsed:true:function:get isCollapsed:0:undefined:true:true:false","rangeCount:true:function:get rangeCount:0:undefined:true:true:false","type:true:function:get type:0:undefined:true:true:false","direction:true:function:get direction:0:undefined:true:true:false"],"enumerableMethods":"getRangeAt,addRange,removeRange,removeAllRanges,empty,collapse,setPosition,collapseToStart,collapseToEnd,extend,selectAllChildren,setBaseAndExtent,containsNode,deleteFromDocument,modify,toString","enumerableAccessors":"anchorNode,anchorOffset,focusNode,focusOffset,isCollapsed,rangeCount,type,direction","behavior":"true:bcd:true:1","attributeValues":"true:1:true:4:false:1:Range:forward","ownSlots":[],"afterEmpty":"true:0:true:0:true:0:None:none"}"#
     );
+}
+
+#[test]
+fn selection_getters_check_the_receiver_across_realms() {
+    let mut vm = new_storage_test_vm("https://selection-getter-receivers.test/");
+    vm.eval(
+        r#"
+        (() => {
+          const frame = document.createElement("iframe");
+          (document.body || document.documentElement || document).appendChild(frame);
+          const child = frame.contentWindow;
+          const text = child.document.body.appendChild(child.document.createTextNode("abcdef"));
+          const selection = child.getSelection();
+          selection.setBaseAndExtent(text, 4, text, 1);
+          const expected = {
+            anchorNode: text, anchorOffset: 4, focusNode: text, focusOffset: 1,
+            isCollapsed: false, rangeCount: 1, type: "Range", direction: "backward"
+          };
+          const proto = Selection.prototype;
+          const invalid = [proto, Object.create(proto), Object.create(selection), document.createRange()];
+          for (const [name, value] of Object.entries(expected)) {
+            const { get } = Object.getOwnPropertyDescriptor(proto, name);
+            if (get.call(selection) !== value)
+              throw new Error(name + " failed on the child Selection");
+            for (const receiver of invalid) {
+              try {
+                get.call(receiver);
+              } catch (error) {
+                if (error instanceof TypeError) continue;
+                throw error;
+              }
+              throw new Error(name + " accepted an invalid receiver");
+            }
+          }
+        })()
+        "#,
+    )
+    .expect("Selection getters should accept only genuine Selection receivers");
 }
 
 #[test]
