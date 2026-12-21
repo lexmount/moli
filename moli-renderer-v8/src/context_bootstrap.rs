@@ -159,6 +159,7 @@ mod reporting_observer;
 pub(crate) use reporting_observer::notify_report as notify_reporting_observers;
 mod performance_runtime;
 mod range;
+pub(crate) use range::text_insertion_target_at_range_start;
 mod range_algorithms;
 #[cfg(feature = "devtools")]
 pub(crate) use range_algorithms::selection_text_element_is_hidden;
