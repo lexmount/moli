@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn svg_root_value_factories_create_fresh_native_values_in_the_callee_realm() {
+fn svg_root_value_factories_create_fresh_native_values_in_the_receiver_realm() {
     let mut vm = new_parsed_test_vm(
         "https://svg-value-factories.test/",
         "<!doctype html><html><body><iframe></iframe></body></html>",
@@ -40,7 +40,7 @@ fn svg_root_value_factories_create_fresh_native_values_in_the_callee_realm() {
       const otherSvg = child.document.createElementNS(ns, 'svg');
       for (const [method, type] of [['createSVGNumber', 'SVGNumber'], ['createSVGLength', 'SVGLength']]) {
         const value = SVGSVGElement.prototype[method].call(otherSvg);
-        check(value instanceof window[type] && !(value instanceof child[type]), 'callee realm allocation');
+        check(value instanceof child[type] && !(value instanceof window[type]), 'receiver realm allocation');
       }
       return true;
     })()"#).unwrap(), "true");

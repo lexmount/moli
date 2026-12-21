@@ -546,6 +546,40 @@ fn svg_value_list_insertions_copy_attached_items_and_preserve_units() {
 }
 
 #[test]
+fn svg_factories_create_objects_in_the_elements_realm() {
+    let mut vm = new_storage_html_test_vm(
+        "https://svg-factories-create-objects-in-the-elements-realm.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          const frame = document.createElement('iframe');
+          document.body.append(frame);
+          function check(owner, caller) {
+            const svg = owner.document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            const proto = caller.SVGSVGElement.prototype;
+            const matrix = svg.createSVGMatrix();
+            matrix.e = 4;
+            for (const kind of ['Number', 'Length', 'Point', 'Angle', 'Rect', 'Matrix', 'Transform', 'TransformFromMatrix']) {
+              const create = proto['createSVG' + kind];
+              const value = create.call(svg, matrix);
+              if (!(value instanceof owner.Object) || value instanceof caller.Object) return false;
+              if (kind === 'TransformFromMatrix' && value.matrix.e !== 4) return false;
+            }
+            let read = false;
+            try {
+              proto.createSVGTransformFromMatrix.call({}, {get e() { read = true; }});
+              return false;
+            } catch (e) {
+              return e instanceof caller.TypeError && !read;
+            }
+          }
+          return check(window, frame.contentWindow) && check(frame.contentWindow, window);
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_owner_svg_element_tracks_the_nearest_svg_fragment_root() {
     let mut vm = new_parsed_test_vm(
         "https://svg-owner-element.test/",
