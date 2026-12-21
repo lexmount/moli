@@ -932,3 +932,89 @@ fn tab_navigation_includes_editable_dialog_hosts() {
         assert_eq!(vm.eval("document.activeElement.id").unwrap(), *expected);
     }
 }
+
+#[test]
+fn focus_on_the_already_focused_element_does_not_scroll_it_back_into_view() {
+    let mut vm = new_rendered_test_vm(
+        "https://focus-refocus-no-scroll.test/",
+        r#"<!doctype html>
+<div id="target" tabindex="-1" style="margin-top: 5000px; width: 100px; height: 100px"></div>"#,
+    );
+    // The first focus() moves focus and reveals the target; without it the
+    // re-focus check below would verify nothing.
+    vm.eval("target.focus()").unwrap();
+    assert_eq!(vm.eval("window.scrollY > 0").unwrap(), "true");
+    vm.eval("window.scrollTo(0, 0)").unwrap();
+    assert_eq!(vm.eval("String(window.scrollY)").unwrap(), "0");
+    // The target already has focus: the focusing steps report that no focus
+    // update ran, so focus() must not scroll it back into view.
+    vm.eval("target.focus()").unwrap();
+    assert_eq!(vm.eval("String(window.scrollY)").unwrap(), "0");
+}
+
+#[test]
+fn focus_after_preventscroll_focus_on_the_same_element_does_not_scroll() {
+    let mut vm = new_rendered_test_vm(
+        "https://focus-preventscroll-refocus.test/",
+        r#"<!doctype html>
+<div id="control" tabindex="-1" style="margin-top: 5000px; width: 100px; height: 100px"></div>
+<div id="target" tabindex="-1" style="margin-top: 9000px; width: 100px; height: 100px"></div>"#,
+    );
+    // Focus moves to the control and scrolls it into view.
+    vm.eval("control.focus()").unwrap();
+    assert_eq!(vm.eval("window.scrollY > 0").unwrap(), "true");
+    vm.eval("window.scrollTo(0, 0)").unwrap();
+    // focus({ preventScroll: true }) moves focus without scrolling.
+    vm.eval("target.focus({ preventScroll: true })").unwrap();
+    assert_eq!(
+        vm.eval("String(document.activeElement === target)")
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(vm.eval("String(window.scrollY)").unwrap(), "0");
+    // The target now has focus without being revealed; a plain focus() on it
+    // must not scroll.
+    vm.eval("target.focus()").unwrap();
+    assert_eq!(vm.eval("String(window.scrollY)").unwrap(), "0");
+}
+
+#[test]
+fn focus_on_a_delegates_focus_host_with_a_focused_descendant_does_not_move_focus_or_scroll() {
+    let mut vm = new_rendered_test_vm(
+        "https://focus-delegates-descendant.test/",
+        r#"<!doctype html>
+<div id="host"></div>"#,
+    );
+    vm.eval(
+        r#"(() => {
+  const host = document.getElementById("host");
+  const shadowRoot = host.attachShadow({ mode: "open", delegatesFocus: true });
+  shadowRoot.innerHTML =
+    '<div id="delegate" tabindex="-1" style="width: 100px; height: 100px"></div>' +
+    '<div id="focused" tabindex="-1" style="margin-top: 5000px; width: 100px; height: 100px"></div>';
+})()"#,
+    )
+    .unwrap();
+    publish_layout_for_test(&mut vm);
+    let result = vm
+        .eval(
+            r#"(() => {
+  const host = document.getElementById("host");
+  const shadowRoot = host.shadowRoot;
+  shadowRoot.getElementById("focused").focus();
+  const revealed = window.scrollY > 0;
+  window.scrollTo(0, 0);
+  host.focus();
+  return JSON.stringify({
+    revealed,
+    active: shadowRoot.activeElement ? shadowRoot.activeElement.id : null,
+    scrollY: window.scrollY,
+  });
+})()"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"{"revealed":true,"active":"focused","scrollY":0}"#
+    );
+}
