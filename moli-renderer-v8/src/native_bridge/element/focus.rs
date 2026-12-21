@@ -1395,8 +1395,10 @@ fn sequential_focus_order_for_children(
     };
     let mut traversal = navigation::FocusTraversal::new(runtime, first, active);
     let order = focus_scope_order(runtime, children, &mut traversal);
+    let groups = std::mem::take(&mut traversal.groups);
     let mut candidates = traversal.flatten(order);
     navigation::retain_radio_tab_stops(runtime, &mut candidates);
+    group::retain_tab_stops(runtime, &groups, active, &mut candidates);
     candidates
 }
 
@@ -1456,6 +1458,9 @@ fn collect_focus_subtree(
         append_child_entries(runtime, handle, traversal, entries, order);
         return;
     };
+    if element.has_attribute("focusgroup") {
+        traversal.groups.push(handle);
+    }
 
     if element.is_html_element("details") {
         let Some(index) = focus_scope_tab_index(runtime, handle) else {
@@ -1515,9 +1520,16 @@ fn collect_focus_subtree(
     }
 
     if let Some(shadow_root) = runtime.dom_host().shadow_root_handle(handle) {
-        if explicit_negative_tab_index(runtime, handle) {
-            return;
-        }
+        // A negative shadow host still exposes the enclosing group's
+        // own items to entry selection, including distributed children.
+        let restricted = if explicit_negative_tab_index(runtime, handle) {
+            let Some(owner) = group::linear_owner(runtime, FocusTarget::Element(handle)) else {
+                return;
+            };
+            Some(owner)
+        } else {
+            None
+        };
         let mut targets = Vec::new();
         let tab_index = sequential_tab_index(runtime, handle, traversal.active);
         let delegates_focus =
@@ -1539,6 +1551,9 @@ fn collect_focus_subtree(
             ));
         } else {
             targets.extend(focus_scope_order(runtime, shadow_children, traversal));
+        }
+        if let Some(owner) = restricted {
+            targets.retain(|&target| group::linear_owner(runtime, target) == Some(owner));
         }
         push_focus_entry_with_tab_index(tab_index.unwrap_or(0), targets, entries, order);
         return;

@@ -11,6 +11,7 @@ struct PopoverScope {
 
 pub(super) struct FocusTraversal {
     pub active: Option<DomHandle>,
+    pub groups: Vec<DomHandle>,
     triggers: HashMap<DomHandle, DomHandle>,
     scopes: HashMap<DomHandle, PopoverScope>,
 }
@@ -19,6 +20,7 @@ impl FocusTraversal {
     pub fn new(runtime: &PageScriptHost, child: DomHandle, active: Option<DomHandle>) -> Self {
         let mut traversal = Self {
             active,
+            groups: Vec::new(),
             triggers: HashMap::new(),
             scopes: HashMap::new(),
         };
