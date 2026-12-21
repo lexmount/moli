@@ -62,14 +62,16 @@ pub(super) fn revealed_lazy_image_handles(
     document: DomHandle,
     output: &FrozenLayoutTree<DomHandle>,
 ) -> Vec<DomHandle> {
-    runtime
+    let mut candidates = runtime
         .dom_host()
-        .dom()
-        .nodes()
-        .map(Node::id)
-        .filter(|handle| is_unadmitted_lazy_image(runtime, document, *handle))
-        .filter(|handle| image_is_near_live_viewport(runtime, document, output, *handle))
-        .collect()
+        .html_elements_by_local_name_in_shadow_including_subtree(document, "img");
+    candidates.retain(|&handle| {
+        is_unadmitted_lazy_image(runtime, document, handle)
+            && image_is_near_live_viewport(runtime, document, output, handle)
+    });
+    // The tag index is unordered. Keep the arena order used for request admission.
+    candidates.sort_unstable_by_key(|handle| handle.index());
+    candidates
 }
 
 pub(super) fn lazy_image_is_revealed(
