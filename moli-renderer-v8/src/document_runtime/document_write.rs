@@ -703,7 +703,7 @@ impl DocumentRuntime {
             if source_root != fragment
                 && !self
                     .dom_host_mut()
-                    .append_child_without_mutation_effects(fragment, child)
+                    .append_detached_parser_child(fragment, child)
             {
                 return None;
             }

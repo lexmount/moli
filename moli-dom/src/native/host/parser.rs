@@ -1,6 +1,54 @@
 use super::*;
 
 impl DomHost {
+    /// Append to a parser staging tree. Creation and parser attribute repair
+    /// already register these nodes in the host's materialized query indexes.
+    pub fn append_detached_parser_child(&mut self, parent: DomHandle, child: DomHandle) -> bool {
+        if !self.can_link_detached_parser_child(parent, child) {
+            return self.append_child_without_mutation_effects(parent, child);
+        }
+        if let Some(source) = self.parent_node(child) {
+            self.dom.unlink_child(source, child);
+        }
+        self.dom.link_child_before(parent, child, None);
+        true
+    }
+
+    fn can_link_detached_parser_child(&self, parent: DomHandle, child: DomHandle) -> bool {
+        let (Some(target), Some(node)) = (self.node(parent), self.node(child)) else {
+            return false;
+        };
+        if target.is_connected()
+            || node.is_connected()
+            || target.owner_document() != node.owner_document()
+            || self
+                .dom
+                .stylesheet_candidate_tree_scope_for_node(parent)
+                .is_some()
+        {
+            return false;
+        }
+        let plain_fragment = target
+            .data()
+            .as_document_fragment()
+            .is_some_and(|f| f.host().is_none());
+        if let Some(source) = node.parent_node() {
+            // Fragment normalization lifts children out of the synthetic html
+            // element into its parent. The entire subtree stays in one scope.
+            return plain_fragment
+                && self.parent_node(source) == Some(parent)
+                && self.is_html_element_named(source, "html");
+        }
+        // A parser leaf cannot contain its proposed parent, even through
+        // template contents or a shadow root.
+        parent != child
+            && (target.is_element() || plain_fragment)
+            && (node.is_text() || (node.is_element() && node.flags().parser_created()))
+            && node.first_child().is_none()
+            && self.shadow_root_handle(child).is_none()
+            && self.parser_template_contents_handle(child).is_none()
+    }
+
     pub fn push_parse_error(&mut self, error: String) {
         self.dom.push_parse_error(error);
     }
@@ -269,6 +317,45 @@ mod tests {
         DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://parser-element.test/").expect("test url"),
         ))
+    }
+
+    #[test]
+    fn parser_fragment_links_keep_order_and_materialized_indexes() {
+        let mut host = test_host();
+        let fragment = host.create_document_fragment();
+        let html = host.create_element("html");
+        let ns = "http://www.w3.org/1999/xhtml";
+        assert!(
+            host.elements_by_tag_name_ns(fragment, Some(ns), "b", false)
+                .is_empty()
+        );
+        assert!(host.append_child_without_mutation_effects(fragment, html));
+        let b = host.create_parser_element_without_attributes("b".into(), ns.into(), None);
+        let text = host.create_text_node("hello");
+        let tail = host.create_text_node("tail");
+        assert!(host.append_detached_parser_child(html, b));
+        assert!(host.append_detached_parser_child(b, text));
+        assert!(host.append_detached_parser_child(html, tail));
+        assert!(host.append_detached_parser_child(fragment, b));
+        assert!(host.append_detached_parser_child(fragment, tail));
+        assert!(host.remove_child(fragment, html));
+        assert_eq!(host.child_handles(fragment).collect::<Vec<_>>(), [b, tail]);
+        assert_eq!(
+            host.child_handles_reversed(fragment).collect::<Vec<_>>(),
+            [tail, b]
+        );
+        assert!(host.child_handles(html).next().is_none());
+        assert_eq!(host.parent_node(text), Some(b));
+        assert_eq!(
+            host.elements_by_tag_name_ns(fragment, Some(ns), "b", false),
+            [b]
+        );
+        assert!(!host.append_detached_parser_child(b, fragment));
+
+        let other = host.create_detached_html_document();
+        let target = host.create_document_fragment_for_document(other);
+        assert!(host.append_detached_parser_child(target, b));
+        assert_eq!(host.owner_document_handle(text), Some(other));
     }
 
     #[test]

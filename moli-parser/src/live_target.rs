@@ -586,9 +586,7 @@ impl ParserDomMutation {
     /// for every tokenizer splice before then is redundant and expensive.
     pub fn apply_to_detached_dom_host(self, host: &mut DomHost) -> bool {
         match self {
-            Self::AppendChild { parent, child } => {
-                host.append_child_without_mutation_effects(parent, child)
-            }
+            Self::AppendChild { parent, child } => host.append_detached_parser_child(parent, child),
             Self::InsertBefore {
                 parent,
                 child,
