@@ -1,21 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 549" font-family="Arial, sans-serif" fill="#1d1d1f">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 459" font-family="Arial, sans-serif" fill="#1d1d1f">
   <title>5 headless browsers on LexBench-Web-Fetch</title>
-  <rect width="720" height="549" fill="#ffffff"/>
+  <rect width="720" height="459" fill="#ffffff"/>
   <text x="25" y="40" font-size="22" font-weight="700" text-anchor="start" fill="#1d1d1f">5 headless browsers on LexBench-Web-Fetch</text>
   <text x="25" y="65" font-size="14" font-weight="400" text-anchor="start" fill="#6e6e73">Live-site Web Fetch · 532 tasks · pass rate by task family</text>
   <text x="687" y="82" font-size="11" font-weight="400" text-anchor="end" fill="#6e6e73">MOLI</text>
-  <path d="M165 76V481" stroke="#e7e6e2"/>
-  <text x="165" y="498" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">0%</text>
-  <path d="M255.8 76V481" stroke="#e7e6e2"/>
-  <text x="255.8" y="498" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">20%</text>
-  <path d="M346.6 76V481" stroke="#e7e6e2"/>
-  <text x="346.6" y="498" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">40%</text>
-  <path d="M437.4 76V481" stroke="#e7e6e2"/>
-  <text x="437.4" y="498" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">60%</text>
-  <path d="M528.2 76V481" stroke="#e7e6e2"/>
-  <text x="528.2" y="498" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">80%</text>
-  <path d="M619 76V481" stroke="#e7e6e2"/>
-  <text x="619" y="498" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">100%</text>
+  <path d="M165 76V391" stroke="#e7e6e2"/>
+  <text x="165" y="408" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">0%</text>
+  <path d="M255.8 76V391" stroke="#e7e6e2"/>
+  <text x="255.8" y="408" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">20%</text>
+  <path d="M346.6 76V391" stroke="#e7e6e2"/>
+  <text x="346.6" y="408" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">40%</text>
+  <path d="M437.4 76V391" stroke="#e7e6e2"/>
+  <text x="437.4" y="408" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">60%</text>
+  <path d="M528.2 76V391" stroke="#e7e6e2"/>
+  <text x="528.2" y="408" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">80%</text>
+  <path d="M619 76V391" stroke="#e7e6e2"/>
+  <text x="619" y="408" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">100%</text>
   <text x="148" y="105" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">Overall</text>
   <text x="687" y="105" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">75.6%</text>
   <path d="M362.13 100H431.26" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
@@ -48,54 +48,38 @@
   <circle cx="273.96" cy="235" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="237.64" cy="225" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="246.72" cy="235" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="148" y="285" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Documents</text>
-  <text x="687" y="285" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">0.0%</text>
-  <path d="M165 280H210.4" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
-  <circle cx="165" cy="262.75" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="165" cy="274.25" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="165" cy="285.75" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="165" cy="297.25" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="210.4" cy="280" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="148" y="330" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Embedded media</text>
-  <text x="687" y="330" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">76.5%</text>
-  <path d="M405.35 325H458.76" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
-  <circle cx="512.18" cy="325" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="432.06" cy="325" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="405.35" cy="325" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="458.76" cy="325" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="458.76" cy="315" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="148" y="375" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Direct media</text>
-  <text x="687" y="375" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">100.0%</text>
-  <path d="M316.33 370H619" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
-  <circle cx="619" cy="370" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="316.33" cy="370" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="619" cy="355" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="619" cy="385" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="316.33" cy="360" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="148" y="420" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Popular</text>
-  <text x="687" y="420" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">53.0%</text>
-  <path d="M264.88 415H423.78" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
-  <circle cx="405.62" cy="415" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="423.78" cy="415" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="414.7" cy="405" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="419.24" cy="425" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="264.88" cy="415" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="148" y="465" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Articles</text>
-  <text x="687" y="465" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">90.0%</text>
-  <path d="M478.26 460H546.36" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
-  <circle cx="573.6" cy="460" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="478.26" cy="460" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="514.58" cy="460" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="546.36" cy="460" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="514.58" cy="450" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="130" cy="526" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="146" y="531" font-size="14" font-weight="400" text-anchor="start" fill="#1d1d1f">Moli</text>
-  <circle cx="213" cy="526" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="229" y="531" font-size="14" font-weight="400" text-anchor="start" fill="#1d1d1f">Chromium</text>
-  <circle cx="344" cy="526" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="360" y="531" font-size="14" font-weight="400" text-anchor="start" fill="#1d1d1f">Lightpanda</text>
-  <circle cx="477" cy="526" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="493" y="531" font-size="14" font-weight="400" text-anchor="start" fill="#1d1d1f">Obscura</text>
-  <circle cx="587" cy="526" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
-  <text x="603" y="531" font-size="14" font-weight="400" text-anchor="start" fill="#1d1d1f">Kitesurf</text>
+  <text x="148" y="285" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Popular</text>
+  <text x="687" y="285" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">53.0%</text>
+  <path d="M264.88 280H423.78" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="405.62" cy="280" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="423.78" cy="280" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="414.7" cy="270" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="419.24" cy="290" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="264.88" cy="280" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
+  <text x="148" y="330" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Articles</text>
+  <text x="687" y="330" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">90.0%</text>
+  <path d="M478.26 325H546.36" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="573.6" cy="325" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="478.26" cy="325" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="514.58" cy="325" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="546.36" cy="325" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="514.58" cy="315" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
+  <text x="148" y="375" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Documents &amp; media</text>
+  <text x="687" y="375" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">53.3%</text>
+  <path d="M331.47 370H376.87" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="407.13" cy="370" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="331.47" cy="370" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="346.6" cy="370" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="376.87" cy="370" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="361.73" cy="370" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="130" cy="436" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
+  <text x="146" y="441" font-size="14" font-weight="400" text-anchor="start" fill="#1d1d1f">Moli</text>
+  <circle cx="213" cy="436" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
+  <text x="229" y="441" font-size="14" font-weight="400" text-anchor="start" fill="#1d1d1f">Chromium</text>
+  <circle cx="344" cy="436" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
+  <text x="360" y="441" font-size="14" font-weight="400" text-anchor="start" fill="#1d1d1f">Lightpanda</text>
+  <circle cx="477" cy="436" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
+  <text x="493" y="441" font-size="14" font-weight="400" text-anchor="start" fill="#1d1d1f">Obscura</text>
+  <circle cx="587" cy="436" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
+  <text x="603" y="441" font-size="14" font-weight="400" text-anchor="start" fill="#1d1d1f">Kitesurf</text>
 </svg>
