@@ -1207,6 +1207,36 @@ fn text_split_preserves_dom_string_utf16() {
 }
 
 #[test]
+fn selection_character_crosses_a_break_without_skipping_neighboring_text() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const pre = document.body.appendChild(document.createElement('pre'));
+            const sel = getSelection();
+            for (const markup of ['foo<br>bar','😀\n<br>\nbar']) {
+                pre.innerHTML = markup;
+                const [left,br,right] = pre.childNodes;
+                for (const [from,start,dir,to,end] of [
+                    [left,left.length,'forward',right,0],
+                    [right,0,'backward',left,left.length],
+                    [pre,1,'forward',right,0],
+                    [pre,2,'backward',left,left.length]
+                ]) {
+                    for (const action of ['move','extend']) {
+                        sel.collapse(from,start);
+                        sel.modify(action,dir,'character');
+                        if (sel.focusNode !== to || sel.focusOffset !== end) return action+dir;
+                        if (action === 'extend' && (sel.anchorNode !== from || sel.anchorOffset !== start)) return 'anchor';
+                    }
+                }
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn range_insert_node_preserves_split_text_utf16() {
     let mut vm = new_storage_html_test_vm("https://range-insert-split-utf16.test/");
     let result = vm

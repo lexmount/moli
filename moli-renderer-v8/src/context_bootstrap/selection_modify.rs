@@ -19,6 +19,11 @@ pub(super) fn selection_modify_target<'s>(
     {
         return result;
     }
+    if granularity == "character"
+        && let Some(target) = across_line_break(scope, node, offset, direction == "forward")
+    {
+        return Some(target);
+    }
     let node_type = object_number_property(scope, node, "nodeType")? as u32;
     if node_type == 3 {
         let text = object_string_property(scope, node, "textContent").unwrap_or_default();
@@ -37,6 +42,57 @@ pub(super) fn selection_modify_target<'s>(
         return Some((node, next_offset.min(len)));
     }
     selection_modify_target_from_element_boundary(scope, node, offset, direction)
+}
+
+// A BR consumes the movement step itself. The ordinary text fallback
+// would also consume a character on the other side of the break.
+fn across_line_break<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    offset: u32,
+    forward: bool,
+) -> Option<(v8::Local<'s, v8::Object>, u32)> {
+    let ptr = context_host_ptr_from_global_bridge(scope)?;
+    let handle = callback_value_dom_handle(scope, node.into())?;
+    let runtime = unsafe { &*ptr };
+    let dom = runtime.dom_host();
+    let adjacent = |id| {
+        if forward {
+            dom.next_sibling(id)
+        } else {
+            dom.node(id)?.prev_sibling()
+        }
+    };
+    let br = if dom.node(handle)?.node_type() == NodeType::Text {
+        if forward {
+            if offset as usize != runtime.character_data_utf16_units(handle)?.len() {
+                return None;
+            }
+        } else if offset != 0 {
+            return None;
+        }
+        adjacent(handle)?
+    } else {
+        let index = if forward {
+            offset
+        } else {
+            offset.checked_sub(1)?
+        };
+        child_handle_at_offset(runtime, handle, index)?
+    };
+    if !dom.is_html_element_named(br, "br") {
+        return None;
+    }
+    let target = adjacent(br)?;
+    if dom.node(target)?.node_type() != NodeType::Text {
+        return None;
+    }
+    let end = if forward {
+        0
+    } else {
+        runtime.character_data_utf16_units(target)?.len() as u32
+    };
+    node_wrapper_from_handle(scope, target).map(|wrapper| (wrapper, end))
 }
 
 fn normalized_modify_direction(direction: &str) -> Option<&'static str> {
