@@ -2958,9 +2958,25 @@ fn vtt_cue_accessors_follow_webidl_and_resort_track_cues() {
 
     assert_eq!(
         result,
-        "null:true|false|throw:TypeError|throw:TypeError|2|throw:TypeError|25|auto|true|true|true|true|true"
+        "null:true|false|throw:TypeError|ok|Infinity|throw:TypeError|25|auto|true|true|true|true|true"
     );
 }
+#[test]
+fn cue_end_time_validation_preserves_the_previous_value() {
+    let mut vm = new_storage_test_vm("https://cue-attributes.test/");
+    assert_eq!(vm.eval(r#"(() => {
+        const cue = new VTTCue(0, Infinity, 'caption');
+        for (const invalid of [-Infinity, NaN]) {
+            let error;
+            try { cue.endTime = invalid; } catch (e) { error = e; }
+            if (!(error instanceof TypeError) || cue.endTime !== Infinity) throw Error('invalid end');
+        }
+        cue.endTime = 3.5;
+        if (cue.endTime !== 3.5) throw Error('finite end');
+        return true;
+    })()"#).unwrap(), "true");
+}
+
 #[test]
 fn text_track_id_and_cue_order_follow_wpt_edges() {
     let mut vm = new_storage_test_vm("https://text-track-order.test/");

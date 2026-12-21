@@ -249,6 +249,13 @@ fn text_track_cue_end_time_getter<'s>(
     rv.set(v8::Number::new(scope, value).into());
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "TextTrackCue.endTime")]
+struct EndTimeSetterArgs {
+    #[webidl(required, converter = "unrestricted_double")]
+    end_time: f64,
+}
+
 fn text_track_cue_end_time_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -257,10 +264,18 @@ fn text_track_cue_end_time_setter<'s>(
     let Some(receiver) = text_track_cue_receiver(scope, &args) else {
         return;
     };
-    let Some(value) = finite_double_property(scope, args.get(0), "TextTrackCue", "endTime") else {
+    let Some(parsed) = webidl::parse_args::<EndTimeSetterArgs>(scope, &args) else {
         return;
     };
-    set_private_number(scope, receiver, TEXT_TRACK_CUE_END_TIME_SLOT, value);
+    if !moli_webapi::media_cue_values::validate_cue_end_time(scope, parsed.end_time) {
+        return;
+    }
+    set_private_number(
+        scope,
+        receiver,
+        TEXT_TRACK_CUE_END_TIME_SLOT,
+        parsed.end_time,
+    );
     crate::native_bridge::element::resort_text_track_cues_for_cue(scope, receiver);
 }
 

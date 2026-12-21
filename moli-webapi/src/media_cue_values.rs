@@ -37,7 +37,7 @@ pub const TEXT_TRACK_CUE_TEXT_SLOT: &str = "__moliTextTrackCueText";
 struct VttCueConstructorArgs {
     #[webidl(required, name = "startTime", converter = "double")]
     start_time: f64,
-    #[webidl(required, name = "endTime", converter = "double")]
+    #[webidl(required, name = "endTime", converter = "unrestricted_double")]
     end_time: f64,
     #[webidl(required)]
     text: String,
@@ -89,6 +89,17 @@ struct VttCuePrivateStateDeclaration {
     text: String,
 }
 
+pub fn validate_cue_end_time(scope: &mut v8::PinScope<'_, '_>, value: f64) -> bool {
+    if value.is_nan() || value == f64::NEG_INFINITY {
+        throw_type_error(
+            scope,
+            "A cue end time must not be NaN or negative Infinity.",
+        );
+        return false;
+    }
+    true
+}
+
 pub fn vtt_cue_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -106,6 +117,9 @@ pub fn vtt_cue_constructor_callback<'s>(
         return;
     };
 
+    if !validate_cue_end_time(scope, parsed.end_time) {
+        return;
+    }
     initialize_simple_event_target(scope, args.this());
     VttCuePrivateStateDeclaration::new(parsed.start_time, parsed.end_time, parsed.text)
         .initialize(scope, args.this())
