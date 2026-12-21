@@ -134,10 +134,19 @@ pub(in crate::context_bootstrap) fn selection_collapse_callback<'s>(
     // element / foreign-doc element). WPT explicitly asserts that
     // anchorNode/anchorOffset stay at their pre-call values, so we must
     // NOT mutate state here.
-    if !node_is_in_selection_document(scope, args.this(), node) {
+    collapse_selection_to(scope, args.this(), node, parsed.offset);
+}
+
+pub(crate) fn collapse_selection_to<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    selection: v8::Local<'s, v8::Object>,
+    node: v8::Local<'s, v8::Object>,
+    offset: u32,
+) {
+    if !node_is_in_selection_document(scope, selection, node) {
         return;
     }
-    if selection_set_collapsed(scope, args.this(), node, parsed.offset) {
+    if selection_set_collapsed(scope, selection, node, offset) {
         selection_focus_editing_host_for_boundary(scope, node);
         selection_dispatch_change(scope);
     }
