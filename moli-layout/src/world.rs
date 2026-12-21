@@ -1318,6 +1318,17 @@ where
         self.source_mapping.get(&source).copied()
     }
 
+    /// A transparent source contributes the boxes of its children directly.
+    pub(crate) fn source_boxes(&self, source: N) -> &[LayoutBoxId] {
+        match self.source_mapping.get(&source) {
+            Some(id) => std::slice::from_ref(id),
+            None => self
+                .display_contents_mapping
+                .get(&source)
+                .map_or(&[], Vec::as_slice),
+        }
+    }
+
     pub(crate) fn box_by_id_mut(&mut self, id: LayoutBoxId) -> Option<&mut LayoutBox<N>> {
         self.boxes.get_mut(id)
     }
