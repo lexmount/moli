@@ -27,7 +27,8 @@ pub use rect::{
 };
 pub use text::{
     TextBaseline, draw_text, draw_text_composited, draw_text_with_baseline,
-    measure_text_vertical_bounds, measure_text_width, visit_text_rects,
+    measure_text_horizontal_bounds, measure_text_vertical_bounds, measure_text_width,
+    visit_text_rects,
 };
 pub use types::{
     CanvasRect, DEFAULT_FONT, DrawImageBlit, ImageDataRect, MAX_RGBA8_BYTE_LENGTH, Rgba8Rect,

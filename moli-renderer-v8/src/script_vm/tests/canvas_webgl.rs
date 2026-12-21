@@ -5702,3 +5702,40 @@ fn create_image_data_resolves_the_source_overload_only_for_one_argument() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn canvas_horizontal_ink_bounds_follow_painted_glyphs() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(160, 40)]) {
+                const ctx = canvas.getContext('2d');
+                ctx.font = '16px sans-serif';
+                const blank = ctx.measureText('   ');
+                if (blank.width <= 0 || blank.actualBoundingBoxLeft !== 0 ||
+                    blank.actualBoundingBoxRight !== 0) return 'blank';
+                const text = '  Hi ';
+                const metrics = ctx.measureText(text);
+                ctx.fillText(text, 0, 24);
+                const pixels = ctx.getImageData(0, 0, 160, 40).data;
+                let left = 160, right = 0;
+                for (let i = 3; i < pixels.length; i += 4) {
+                    if (!pixels[i]) continue;
+                    const x = (i >> 2) % 160;
+                    left = Math.min(left, x);
+                    right = Math.max(right, x + 1);
+                }
+                ctx.font = '8px sans-serif';
+                if (left <= 0 || right <= left || right >= metrics.width ||
+                    metrics.actualBoundingBoxLeft !== -left ||
+                    metrics.actualBoundingBoxRight !== right) return 'bounds';
+            }
+            return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
