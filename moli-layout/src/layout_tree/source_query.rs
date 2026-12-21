@@ -40,26 +40,22 @@ where
     /// Ordinary sources need only the box's provenance. Split inline geometry
     /// also follows the recorded construction order for that source.
     pub fn source_output(&self, source: N) -> Option<LayoutNodeOutput> {
-        let mut found = false;
-        let mut output = LayoutNodeOutput::default();
-        let split_inline = self.split_inline_boxes.get(&source);
-        for layout_box in &self.boxes {
-            #[cfg(test)]
-            SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(count.get() + 1));
-            if layout_box.principal_source == Some(source) {
-                output.principal_box = Some(layout_box.id);
-                found = true;
-            }
-            if split_inline.is_none() && layout_box.geometry_source == Some(source) {
-                self.extend_source_fragments(layout_box, &mut output);
-                found = true;
-            }
-        }
-        if let Some(boxes) = split_inline {
+        // Source-backed boxes are unique. Only split inline continuations
+        // share geometry with a principal, and their group already includes
+        // the principal and any promoted blocks in construction order.
+        let principal = self.local_principal_box_for_source(source);
+        let mut output = LayoutNodeOutput {
+            principal_box: principal.map(|layout_box| layout_box.id),
+            ..Default::default()
+        };
+        let mut found = principal.is_some();
+        if let Some(boxes) = self.split_inline_boxes.get(&source) {
             for id in boxes {
                 self.extend_source_fragments(&self.boxes[id.index()], &mut output);
             }
             found = true;
+        } else if let Some(layout_box) = principal {
+            self.extend_source_fragments(layout_box, &mut output);
         }
         for (proxy_source, box_id) in &self.scroll_proxy_links {
             if *proxy_source == source {
@@ -157,9 +153,11 @@ where
     }
 
     pub(super) fn local_principal_box_for_source(&self, source: N) -> Option<&FrozenLayoutBox<N>> {
-        self.boxes
-            .iter()
-            .find(|layout_box| layout_box.principal_source == Some(source))
+        self.boxes.iter().find(|layout_box| {
+            #[cfg(test)]
+            SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(count.get() + 1));
+            layout_box.principal_source == Some(source)
+        })
     }
 
     pub fn scroll_input_for_source(&self, source: N) -> Option<LayoutScrollInput<N>> {
@@ -1513,9 +1511,17 @@ mod tests {
             .iter()
             .map(|query| tree.answer_query(query))
             .collect::<Vec<_>>();
+        // Each direct query stops at its principal. Only missing and
+        // proxy-only sources need to search the entire tree.
+        let visits_per_kind = (0..=128)
+            .map(|source| match source {
+                1..=64 => source,
+                _ => tree.boxes.len(),
+            })
+            .sum::<usize>();
         assert_eq!(
             SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get),
-            tree.boxes.len() * queries.queries.len()
+            4 * visits_per_kind
         );
         SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(0));
         // The metrics are pass diagnostics, copied unchanged by query batches.
@@ -1561,9 +1567,6 @@ mod tests {
         SOURCE_OUTPUT_BOX_VISITS.with(|count| count.set(0));
         let one = LayoutQueryBatch::new(vec![LayoutQuery::ClientRects { source: 1 }]);
         tree.answer_queries(&one, metrics);
-        assert_eq!(
-            SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get),
-            tree.boxes.len()
-        );
+        assert_eq!(SOURCE_OUTPUT_BOX_VISITS.with(std::cell::Cell::get), 1);
     }
 }
