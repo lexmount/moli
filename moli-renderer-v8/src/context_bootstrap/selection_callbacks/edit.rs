@@ -50,6 +50,36 @@ pub(crate) fn delete_editing_host_selection<'s>(
         return None;
     }
     if bounds.start.container != bounds.end.container || bounds.start.offset != bounds.end.offset {
+        // Selecting all children of a nested line includes its padding.
+        // Leave that final break as the typing position for the empty line.
+        let line = bounds.start.container;
+        if line == bounds.end.container
+            && line != editing_host
+            && bounds.start.offset == 0
+            && bounds.end.offset > 0
+            && host.dom_host().is_html_element_named(line, "div")
+            && let Some(last) = host
+                .dom_host()
+                .nth_child(line, bounds.end.offset as usize - 1)
+            && host.dom_host().next_sibling(last).is_none()
+            && dom
+                .node(last)
+                .and_then(|node| node.as_element())
+                .is_some_and(|element| element.is_html_element("br") && !element.has_attributes())
+        {
+            let node = range_boundary_container_object(scope, range, RangeBoundarySide::Start)?;
+            let document = selection_owner_document(scope, selection)?;
+            let deletion = new_range_for_document(scope, document)?;
+            set_range_boundary(scope, deletion, RangeBoundarySide::Start, node, 0);
+            set_range_boundary(
+                scope,
+                deletion,
+                RangeBoundarySide::End,
+                node,
+                bounds.end.offset - 1,
+            );
+            return delete_selection_range(scope, selection, deletion);
+        }
         return delete_selection_range(scope, selection, range);
     }
 
