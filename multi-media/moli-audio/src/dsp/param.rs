@@ -26,18 +26,24 @@ pub enum AutomationKind {
     },
 }
 
+impl AutomationKind {
+    fn ramp(&self) -> Option<(f64, bool)> {
+        match *self {
+            Self::LinearRamp { initial_value } => Some((initial_value, false)),
+            Self::ExponentialRamp { initial_value } => Some((initial_value, true)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Curve {
     Constant(f64),
-    Linear {
+    Ramp {
         from: f64,
         to: f64,
         end: f64,
-    },
-    Exponential {
-        from: f64,
-        to: f64,
-        end: f64,
+        exponential: bool,
     },
     Target {
         from: f64,
@@ -66,12 +72,21 @@ impl Segment {
 
     fn value_at(&self, frame: f64) -> f64 {
         let elapsed = frame - self.start;
-        match self.curve {
-            Curve::Exponential { from, to, end } => {
-                if from == 0.0 || from.is_sign_negative() != to.is_sign_negative() {
-                    from
+        match &self.curve {
+            Curve::Constant(value) => *value,
+            Curve::Ramp {
+                from,
+                to,
+                end,
+                exponential,
+            } => {
+                let fraction = elapsed / (end - self.start);
+                if !exponential {
+                    from + (to - from) * fraction
+                } else if *from == 0.0 || from.is_sign_negative() != to.is_sign_negative() {
+                    *from
                 } else {
-                    from * (to / from).powf(elapsed / (end - self.start))
+                    from * (to / from).powf(fraction)
                 }
             }
             Curve::Target {
@@ -79,10 +94,7 @@ impl Segment {
                 to,
                 time_constant,
             } => to + (from - to) * (-elapsed / time_constant).exp(),
-            Curve::Values {
-                ref values,
-                duration,
-            } => {
+            Curve::Values { values, duration } => {
                 let last = values.len() - 1;
                 let position = (elapsed / duration).clamp(0.0, 1.0) * last as f64;
                 let index = position as usize;
@@ -90,14 +102,19 @@ impl Segment {
                 let to = f64::from(values[(index + 1).min(last)]);
                 from + (to - from) * (position - index as f64)
             }
-            Curve::Constant(value) => value,
-            Curve::Linear { from, to, end } => from + (to - from) * (elapsed / (end - self.start)),
         }
     }
 
     fn sample_at(&self, frame: f64) -> f64 {
-        if let Curve::Linear { from, to, end } = self.curve {
-            // A ramp supplied as a PCM input rounds before the offset is added.
+        if let Curve::Ramp {
+            from,
+            to,
+            end,
+            exponential: false,
+        } = self.curve
+        {
+            // Use the precision of PCM samples for the increment so an
+            // equivalent ramp supplied through an input rounds the same way.
             let fraction = (frame - self.start) / (end - self.start);
             let increment = ((to - from) * fraction) as f32;
             if increment.is_finite() {
@@ -115,9 +132,7 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
         let frame = event.time * rate;
         let value = event.value;
         if frame > current.start {
-            if let AutomationKind::LinearRamp { initial_value }
-            | AutomationKind::ExponentialRamp { initial_value } = event.kind
-            {
+            if let Some((initial_value, exponential)) = event.kind.ramp() {
                 // A ramp without a predecessor starts with the value at
                 // scheduling time. Each offline timeline begins at time zero.
                 let from = if index == 0 {
@@ -125,18 +140,11 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
                 } else {
                     current.value_at(current.start)
                 };
-                current.curve = if matches!(event.kind, AutomationKind::ExponentialRamp { .. }) {
-                    Curve::Exponential {
-                        from,
-                        to: value,
-                        end: frame,
-                    }
-                } else {
-                    Curve::Linear {
-                        from,
-                        to: value,
-                        end: frame,
-                    }
+                current.curve = Curve::Ramp {
+                    from,
+                    to: value,
+                    end: frame,
+                    exponential,
                 };
             }
             segments.push(current.clone());
@@ -215,17 +223,12 @@ pub fn cancel_and_hold(value: f32, events: &mut Vec<AutomationEvent>, time: f64)
         }
         return;
     }
-    let kind = match events.get(keep).map(|event| event.kind.clone()) {
-        Some(
-            kind @ (AutomationKind::LinearRamp { .. } | AutomationKind::ExponentialRamp { .. }),
-        ) => Some(kind),
-        _ if events[..keep]
-            .last()
-            .is_some_and(|event| matches!(event.kind, AutomationKind::SetTarget { .. })) =>
-        {
-            Some(AutomationKind::SetValue)
-        }
-        _ => None,
+    let kind = if let Some(next) = events.get(keep).filter(|event| event.kind.ramp().is_some()) {
+        Some(next.kind.clone())
+    } else if previous.is_some_and(|event| matches!(event.kind, AutomationKind::SetTarget { .. })) {
+        Some(AutomationKind::SetValue)
+    } else {
+        None
     };
     let hold = kind.map(|kind| {
         let held_value = automation_segments(value, events, 1.0)
@@ -528,6 +531,24 @@ mod target_tests {
 #[cfg(test)]
 mod value_curve_tests {
     use super::*;
+    #[test]
+    fn held_exponential_ramp_keeps_its_shape_and_anchors_the_next_ramp() {
+        let mut events = vec![AutomationEvent {
+            time: 4.0,
+            value: 16.0,
+            kind: AutomationKind::ExponentialRamp { initial_value: 1.0 },
+        }];
+        cancel_and_hold(1.0, &mut events, 2.0);
+        events.push(AutomationEvent {
+            time: 4.0,
+            value: 12.0,
+            kind: AutomationKind::LinearRamp { initial_value: 1.0 },
+        });
+        let mut param = Param::with_automation(1.0, events, 1.0, -16.0..=16.0, false);
+        let values: Vec<_> = (0..5).map(|frame| param.at(frame)).collect();
+        assert_eq!(values, [1.0, 2.0, 4.0, 8.0, 12.0]);
+    }
+
     #[test]
     fn shortened_value_curve_retains_sample_spacing() {
         let mut events = vec![AutomationEvent {
