@@ -2510,8 +2510,8 @@ fn non_finite_backdrop_blur_is_ignored() {
 }
 
 #[test]
-fn backdrop_blur_is_bounded_in_device_pixels_and_by_the_sampling_region() {
-    for (width, dpr, limit) in [(320, 1.0, 128.0), (160, 2.0, 64.0), (40, 1.5, 40.0)] {
+fn backdrop_blur_reaches_the_chromium_limit_in_device_pixels() {
+    for (width, dpr, limit) in [(2048, 1.0, 532.0), (1024, 2.0, 266.0)] {
         let render = |radius| {
             let mut scene = snapshot(width, 32, dpr);
             scene.push_fragment(PaintFragment::solid_rect(
@@ -2524,10 +2524,35 @@ fn backdrop_blur_is_bounded_in_device_pixels_and_by_the_sampling_region() {
             ));
             raster_snapshot(&scene).unwrap()
         };
+        let at_limit = render(limit);
+        assert!(render(128.).rgba != at_limit.rgba, "early clamp at {dpr}x");
         assert!(
-            render(1.0e9).rgba == render(limit).rgba,
-            "{width} at {dpr}x"
+            render(1.0e9).rgba == at_limit.rgba,
+            "missing clamp at {dpr}x"
         );
+    }
+}
+
+#[test]
+fn backdrop_shadow_preserves_uniform_alpha_at_panel_edges() {
+    let mut scene = snapshot(128, 64, 1.);
+    let rect = PaintRect::new(0., 0., 128., 64.);
+    scene.push_fragment(PaintFragment::solid_rect(rect, PaintColor::BLACK));
+    scene.push_fragment(backdrop(
+        rect,
+        vec![
+            PaintFilter::Opacity(0.5),
+            PaintFilter::DropShadow {
+                offset: PaintPoint::new(0., 0.),
+                blur_radius: 532.,
+                color: PaintColor::new(1., 0., 0., 1.),
+            },
+        ],
+    ));
+    let image = raster_snapshot(&scene).unwrap();
+    // The half-opaque black backdrop covers half of its half-opaque red shadow.
+    for (x, y) in [(0, 0), (64, 32), (127, 63)] {
+        assert_near(pixel(&image, x, y), [64, 0, 0, 255], 2);
     }
 }
 
@@ -2537,7 +2562,7 @@ fn backdrop_blur_and_shadow_respect_their_device_scales() {
 
     let graph = crate::scene::backdrop_filter(
         &[
-            PaintFilter::Blur(1e9),
+            PaintFilter::Blur(256.),
             PaintFilter::DropShadow {
                 offset: PaintPoint::new(0., 0.),
                 blur_radius: 1e9,
@@ -2555,10 +2580,14 @@ fn backdrop_blur_and_shadow_respect_their_device_scales() {
     let FilterEffect::DropShadow(shadow) = &graph.nodes()[1].effect else {
         unreachable!()
     };
-    // A uniform CSS blur must fit both axes. Shadows use the mean scale.
+    // Only the vertical blur exceeds the limit. The 100px panel is smaller
+    // than both radii. Vello uses the mean scale for a single shadow kernel.
     assert_eq!(
         (blur.std_deviation_x, blur.std_deviation_y),
-        (128. / 3., 128. / 3.)
+        (256., 532. / 3.)
     );
-    assert_eq!((shadow.std_deviation_x, shadow.std_deviation_y), (64., 64.));
+    assert_eq!(
+        (shadow.std_deviation_x, shadow.std_deviation_y),
+        (266., 266.)
+    );
 }

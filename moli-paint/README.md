@@ -61,9 +61,11 @@ each participating layer to that point and filters the sampled rectangle.
 The rounded border clips only the sampled result. The panel and its children
 then paint normally. Cropped captures include earlier panels needed as inputs,
 and viewport damage uses a full frame for scenes with backdrop reads.
-The backdrop blur standard deviation is capped at the smaller of 128 device
-pixels and the longest side of the transformed sampling rectangle. A viewport
-crop leaves this limit unchanged. Unsupported spatial transforms emit layout
+Backdrop blur follows [Chromium 145’s Skia limit](https://github.com/google/skia/blob/2ab8add5be2c46eb6238f4c217f6d6dbc9bccd23/src/effects/imagefilters/SkBlurImageFilter.cpp#L178-L182)
+of 532 pixels per axis in layer space. The panel size and screenshot crop
+do not affect the limit. Both blur and drop shadows mirror the backdrop
+at the sampling edges. Shadows use Vello's single kernel at the mean scale
+of the two axes. Unsupported spatial transforms emit layout
 diagnostics. With warnings enabled, URL filters rejected by the CSS parser
 are reported at parse time.
 

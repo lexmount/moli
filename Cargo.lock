@@ -248,7 +248,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "anyrender"
 version = "0.16.0"
-source = "git+https://github.com/lexmount/anyrender?rev=0244191c9f10c4b2e23038aa224896373ffb4161#0244191c9f10c4b2e23038aa224896373ffb4161"
+source = "git+https://github.com/lexmount/anyrender?rev=633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd#633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd"
 dependencies = [
  "image_filters_types",
  "kurbo",
@@ -260,7 +260,7 @@ dependencies = [
 [[package]]
 name = "anyrender_vello_cpu"
 version = "0.20.0"
-source = "git+https://github.com/lexmount/anyrender?rev=0244191c9f10c4b2e23038aa224896373ffb4161#0244191c9f10c4b2e23038aa224896373ffb4161"
+source = "git+https://github.com/lexmount/anyrender?rev=633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd#633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd"
 dependencies = [
  "anyrender",
  "bytemuck",
@@ -3065,7 +3065,7 @@ checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
 [[package]]
 name = "glifo"
 version = "0.6.0"
-source = "git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5#3a4f7661c0b009704234cc1399c465f9b52f2da5"
+source = "git+https://github.com/lexmount/vello?rev=34e7dcdbf7fc0c219c46c242b42f3447fdef2036#34e7dcdbf7fc0c219c46c242b42f3447fdef2036"
 dependencies = [
  "bytemuck",
  "foldhash 0.2.0",
@@ -4147,7 +4147,7 @@ dependencies = [
 [[package]]
 name = "image_filters_types"
 version = "0.1.0"
-source = "git+https://github.com/lexmount/anyrender?rev=0244191c9f10c4b2e23038aa224896373ffb4161#0244191c9f10c4b2e23038aa224896373ffb4161"
+source = "git+https://github.com/lexmount/anyrender?rev=633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd#633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd"
 dependencies = [
  "kurbo",
  "peniko",
@@ -10887,7 +10887,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "vello_common"
 version = "0.5.0"
-source = "git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5#3a4f7661c0b009704234cc1399c465f9b52f2da5"
+source = "git+https://github.com/lexmount/vello?rev=34e7dcdbf7fc0c219c46c242b42f3447fdef2036#34e7dcdbf7fc0c219c46c242b42f3447fdef2036"
 dependencies = [
  "bytemuck",
  "etagere 0.3.1",
@@ -10904,7 +10904,7 @@ dependencies = [
 [[package]]
 name = "vello_cpu"
 version = "0.5.0"
-source = "git+https://github.com/lexmount/vello?rev=3a4f7661c0b009704234cc1399c465f9b52f2da5#3a4f7661c0b009704234cc1399c465f9b52f2da5"
+source = "git+https://github.com/lexmount/vello?rev=34e7dcdbf7fc0c219c46c242b42f3447fdef2036#34e7dcdbf7fc0c219c46c242b42f3447fdef2036"
 dependencies = [
  "bytemuck",
  "fearless_simd",

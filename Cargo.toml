@@ -122,10 +122,10 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 v8 = "=158.1.0"
-anyrender = { git = "https://github.com/lexmount/anyrender", rev = "0244191c9f10c4b2e23038aa224896373ffb4161" }
-anyrender_vello_cpu = { git = "https://github.com/lexmount/anyrender", rev = "0244191c9f10c4b2e23038aa224896373ffb4161", default-features = false, features = ["filters"] }
+anyrender = { git = "https://github.com/lexmount/anyrender", rev = "633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd" }
+anyrender_vello_cpu = { git = "https://github.com/lexmount/anyrender", rev = "633f2bdeca018ad672ca0c5c5dc4ff18e0fa13fd", default-features = false, features = ["filters"] }
 
-glifo = { git = "https://github.com/lexmount/vello", rev = "3a4f7661c0b009704234cc1399c465f9b52f2da5", default-features = false }
+glifo = { git = "https://github.com/lexmount/vello", rev = "34e7dcdbf7fc0c219c46c242b42f3447fdef2036", default-features = false }
 
 [patch.crates-io]
 # Share AWS-LC 0.46 with aws-lc-rs until upstream openssl-sys updates its backend.
