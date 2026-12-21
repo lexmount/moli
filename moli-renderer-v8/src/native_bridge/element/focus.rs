@@ -422,6 +422,28 @@ fn focus_document_viewport(
     true
 }
 
+pub(super) fn run_popover_focusing_steps(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    popover: DomHandle,
+) {
+    let runtime = unsafe { &*runtime_ptr };
+    if runtime.dom_host().is_html_element_named(popover, "dialog") {
+        run_dialog_focusing_steps(scope, runtime_ptr, popover);
+        return;
+    }
+
+    // Only dialogs fall back to the first focusable control or to themselves.
+    let target = if has_reflected_attribute(runtime, popover, "autofocus") {
+        popover
+    } else if let Some(delegate) = first_autofocus_delegate(runtime, popover) {
+        delegate
+    } else {
+        return;
+    };
+    apply_initial_focus(scope, runtime_ptr, target);
+}
+
 pub(super) fn run_dialog_focusing_steps(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -435,6 +457,14 @@ pub(super) fn run_dialog_focusing_steps(
             first_dialog_focus_target(runtime, dialog).unwrap_or(dialog)
         }
     };
+    apply_initial_focus(scope, runtime_ptr, target);
+}
+
+fn apply_initial_focus(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+) {
     focus_element(scope, runtime_ptr, target);
 
     let top_document = {
