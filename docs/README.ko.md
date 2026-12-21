@@ -298,7 +298,7 @@ Chromium/WPT 동작 검사, 대규모 nextest 회귀 테스트 모음을 다룹�
 
 | 주제 | 테스트 | Moli |
 | --- | --- | --- |
-| [웹 크롤링과 Web Fetch](#웹-크롤링과-web-fetch) | 혼합 공개 웹 크롤(URL 192개), Web Fetch(실제 사이트 과제 430개, 저장된 페이지 545개) | 유효 페이지 103개(53.6%), 통과율 89.8%·추출 점수 39.27%로 브라우저 5개 중 1위 |
+| [웹 크롤링과 Web Fetch](#웹-크롤링과-web-fetch) | 혼합 공개 웹 크롤(URL 192개), Web Fetch(실제 사이트 과제 532개, 저장된 페이지 545개) | 유효 페이지 103개(53.6%), 실제 사이트 과제 통과율 75.6%, 저장된 페이지 추출 점수 55.53점 |
 | [브라우저 자동화](#브라우저-자동화) | Lexbench-Headless-Browser, 비교 가능한 작업 1,308개 | 성공률 81.9%, Chrome 99.8% |
 | [리소스 사용량](#리소스-사용량) | 로컬 엔진 네 개가 모두 완료한 작업 557개, 에이전트 에피소드 예시 1회 | Chrome 대비 CPU 시간 15%, 최대 메모리 13% |
 | [웹 표준](#웹-표준) | 선별한 WPT 테스트 | 테스트 161만 2천 개 통과 |
@@ -320,30 +320,32 @@ Chromium/WPT 동작 검사, 대규모 nextest 회귀 테스트 모음을 다룹�
 
 #### Web Fetch
 
-Moli를 실제 사이트와 저장된 페이지에서 다른 브라우저 네 개와 비교합니다. 제목을 클릭하면 차트가 바뀌며, 각 행은 Moli(초록색)를 나머지 네 개의 범위와 비교합니다. [전체 보고서](https://browser.lexmount.com/blog/webfetch-benchmark) · [Webstone](https://github.com/lexmount/webstone)으로 재현할 수 있습니다([가이드](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/README.md)).
+제목을 누르면 차트가 바뀝니다. 녹색 점은 Moli 1.1.31의 점수이고 회색 막대는 나머지 네 브라우저의 점수 범위입니다.
 
 <details name="web-fetch-chart" open>
-<summary><strong>실제 사이트 · LexBench-Web-Fetch, 과제 430개</strong></summary>
+<summary><strong>실제 사이트 · LexBench-Web-Fetch, 과제 532개</strong></summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/webfetch-live-dark.svg">
-  <img alt="실제 사이트 과제 430개의 통과율. 종합: Moli 386/430(89.8%), Chromium 234, Lightpanda 228, Obscura 223, Kitesurf 192. 봇 차단: Moli 88/100, 나머지 중 최고 37. 인기 사이트: Moli 91, 나머지 중 최고 58. 동적 사이트: Moli 90, 나머지 중 최고 58. 정적 페이지: Moli 97, Chromium 99. 문서 및 미디어: Moli 20/30, 나머지 중 최고 17." src="../assets/webfetch-live-light.svg" width="100%">
+  <img alt="통과 건수 (532) · Moli 402/532 (75.6%), Chromium 312, Lightpanda 308, Obscura 301, Kitesurf 231" src="../assets/webfetch-live-light.svg" width="100%">
 </picture>
 
-통과하려면 사이트 접근과 정확한 콘텐츠가 모두 필요합니다([데이터셋, v1.0.0 버전](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch/tree/v1.0.0)).
+대상 페이지에 접속해 올바른 내용을 가져와야 통과합니다.
+
+[Webstone 순위표](https://webstone.lexmount.io/?benchmark=lexbench-webfetch&version=v5.0.0) · [재현 방법](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/HEADLESS.md) · [데이터셋](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch/tree/v5.0.0)
 
 <details>
 <summary>정확한 수치</summary>
 
-| 방법 | 종합 | 정적 페이지 /100 | 봇 차단 /100 | 인기 사이트 /100 | 동적 사이트 /100 | 문서 및 미디어 /30 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | **386/430 · 89.8%** | 97 | **88** | **91** | **90** | **20** |
-| Chromium | 234/430 · 54.4% | **99** | 5 | 58 | 58 | 14 |
-| Lightpanda | 228/430 · 53.0% | 92 | 37 | 38 | 44 | 17 |
-| Obscura | 223/430 · 51.9% | 94 | 16 | 53 | 43 | 17 |
-| Kitesurf | 192/430 · 44.7% | 90 | 10 | 40 | 41 | 11 |
+| 브라우저 | 종합 | 정적 /102 | 동적 /100 | 인기 /100 | 접근 제한 /100 | 기사 /100 | 문서 및 미디어 /30 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **402/532 · 75.6%** | **91** | **80** | 53 | **72** | **90** | **16** |
+| Chromium | 312/532 · 58.6% | 89 | 71 | **57** | 15 | 69 | 11 |
+| Lightpanda | 308/532 · 57.9% | 83 | 57 | 55 | 24 | 77 | 12 |
+| Obscura | 301/532 · 56.6% | 87 | 44 | 56 | 16 | 84 | 14 |
+| Kitesurf | 231/532 · 43.4% | 71 | 30 | 22 | 18 | 77 | 13 |
 
-각 셀은 통과한 과제 수입니다. 마지막 열은 문서 내용, 직접 미디어 파일, 웹페이지에 삽입된 미디어를 합친 값입니다.
+마지막 열은 문서 10건, 내장 미디어 17건, 직접 링크 미디어 3건을 합산한 값입니다. 브라우저마다 측정 시점이 다르고 Obscura는 채점 도구 버전도 다릅니다.
 
 </details>
 
@@ -354,21 +356,25 @@ Moli를 실제 사이트와 저장된 페이지에서 다른 브라우저 네 �
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/webmainbench-dark.svg">
-  <img alt="저장된 페이지 545개의 추출 품질. 종합: Moli 39.27%, Lightpanda 35.00%, Kitesurf 33.43%, Obscura 31.03%, Chromium 27.02%. 코드: Moli 91.06%, 나머지 중 최고 84.71%. 본문, 수식, 표 내용, 표 구조에서는 Moli가 나머지 방법 중 최고 점수보다 낮습니다." src="../assets/webmainbench-light.svg" width="100%">
+  <img alt="추출 점수 (545) · Moli 55.53, Chromium 49.86, Lightpanda 47.27, Kitesurf 46.19, Obscura 39.04" src="../assets/webmainbench-light.svg" width="100%">
 </picture>
 
-사람이 표시한 정답을 기준으로 본문 추출을 평가하며, 실제 사이트에는 접근하지 않습니다([데이터셋](https://github.com/lexmount/WebMainBench/tree/lex-main)).
+WebMainBench는 저장된 HTML에서 추출한 Markdown을 사람이 작성한 정답과 비교합니다.
+
+[Webstone 순위표](https://webstone.lexmount.io/?benchmark=webmainbench&version=v3.3.0) · [재현 방법](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/WEBMAINBENCH.md) · [데이터셋](https://huggingface.co/datasets/Lexmount/LexBench-WebMainBench/tree/7b1c20438cf9c2fb9d17dc81fbaa86fb9c4fec25)
 
 <details>
 <summary>정확한 수치</summary>
 
-| 방법 | 본문 추출 | 종합 | 본문 | 코드 | 수식 | 표 내용 | 표 구조 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | 545/545 | **39.27%** | 40.73% | **91.06%** | 28.20% | 22.62% | 13.75% |
-| Lightpanda | 545/545 | 35.00% | 41.52% | 84.71% | 12.97% | 21.81% | **14.00%** |
-| Obscura | 543/545 | 31.03% | **41.88%** | 81.82% | **31.39%** | 0.03% | 0.00% |
-| Chromium | 545/545 | 27.02% | 39.40% | 35.86% | 21.12% | **25.01%** | 13.73% |
-| Kitesurf | 524/545 | 33.43% | 36.99% | 80.70% | 19.32% | 18.25% | 11.87% |
+| 브라우저 | 종합 | 코드 | 본문 | 수식 | 표 내용 | 표 구조 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **55.53** | **91.76** | 41.66 | 63.41 | 49.37 | **31.43** |
+| Chromium | 49.86 | 78.66 | 38.77 | 46.32 | **55.26** | 30.32 |
+| Lightpanda | 47.27 | 87.73 | 41.54 | 28.87 | 47.43 | 30.78 |
+| Kitesurf | 46.19 | 76.26 | 37.09 | 46.56 | 46.39 | 24.62 |
+| Obscura | 39.04 | 81.82 | **41.89** | **71.40** | 0.07 | 0.01 |
+
+종합 점수는 다섯 항목의 평균입니다. 본문은 545페이지, 코드는 110페이지, 수식은 113페이지, 표 항목은 각각 81페이지를 평가했습니다.
 
 </details>
 

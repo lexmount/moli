@@ -254,7 +254,7 @@ Las siguientes mediciones muestran las capacidades actuales de Moli. Cubren siti
 
 | Tema | Pruebas | Moli |
 | --- | --- | --- |
-| [Rastreo web y Web Fetch](#rastreo-web-y-web-fetch) | Rastreo mixto de la web pública, 192 URL; Web Fetch, 430 tareas en sitios activos y 545 páginas guardadas | 103 páginas útiles (53,6 %); 89,8 % de tareas superadas y 39,27 % de puntuación de extracción, primero de cinco navegadores |
+| [Rastreo web y Web Fetch](#rastreo-web-y-web-fetch) | Rastreo mixto de la web pública, 192 URL; Web Fetch, 532 tareas en sitios activos y 545 páginas guardadas | 103 páginas útiles (53,6 %), 75,6 % de tareas superadas en sitios activos y 55,53 puntos de extracción en páginas guardadas |
 | [Automatización del navegador](#automatización-del-navegador) | Lexbench-Headless-Browser, 1.308 tareas comparables | 81,9 % de éxito; Chrome 99,8 % |
 | [Uso de recursos](#uso-de-recursos) | 557 tareas completadas por los cuatro motores locales; un episodio de agente de ejemplo | 15 % del tiempo de CPU y 13 % de la memoria pico de Chrome |
 | [Estándares web](#estándares-web) | Pruebas WPT seleccionadas | 1.612.000 pruebas superadas |
@@ -274,30 +274,32 @@ La prueba cubre 192 URLs públicas de sitios importantes de China y del resto de
 
 #### Web Fetch
 
-Moli se compara con otros cuatro navegadores en sitios activos y en páginas guardadas. Haz clic en un título para cambiar de gráfico; cada fila muestra Moli (en verde) frente al rango de los otros cuatro. [Informe completo](https://browser.lexmount.com/blog/webfetch-benchmark) · reprodúcelo con [Webstone](https://github.com/lexmount/webstone) ([guía](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/README.md)).
+Selecciona un título para cambiar de gráfico. El punto verde indica el resultado de Moli 1.1.31 y la barra gris abarca los valores de los otros cuatro navegadores.
 
 <details name="web-fetch-chart" open>
-<summary><strong>Sitios activos · LexBench-Web-Fetch, 430 tareas</strong></summary>
+<summary><strong>Sitios activos · LexBench-Web-Fetch, 532 tareas</strong></summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/webfetch-live-dark.svg">
-  <img alt="Tasa de éxito en 430 tareas sobre sitios activos. Global: Moli 386/430 (89,8 %), Chromium 234, Lightpanda 228, Obscura 223, Kitesurf 192. Antibot: Moli 88/100, el mejor de los demás 37. Sitios populares: Moli 91, el mejor de los demás 58. Sitios dinámicos: Moli 90, el mejor de los demás 58. Estáticas: Moli 97, Chromium 99. Documentos y medios: Moli 20/30, el mejor de los demás 17." src="../assets/webfetch-live-light.svg" width="100%">
+  <img alt="Tareas superadas (532) · Moli 402/532 (75,6 %), Chromium 312, Lightpanda 308, Obscura 301, Kitesurf 231" src="../assets/webfetch-live-light.svg" width="100%">
 </picture>
 
-Superar una tarea exige tanto acceder al sitio como obtener el contenido correcto ([conjunto de datos, edición v1.0.0](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch/tree/v1.0.0)).
+El navegador debe acceder a la página y devolver el contenido correcto.
+
+[Clasificación de Webstone](https://webstone.lexmount.io/?benchmark=lexbench-webfetch&version=v5.0.0) · [Cómo reproducir la prueba](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/HEADLESS.md) · [Datos](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch/tree/v5.0.0)
 
 <details>
 <summary>Cifras exactas</summary>
 
-| Método | Global | Estáticas /100 | Antibot /100 | Sitios populares /100 | Sitios dinámicos /100 | Documentos y medios /30 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | **386/430 · 89,8 %** | 97 | **88** | **91** | **90** | **20** |
-| Chromium | 234/430 · 54,4 % | **99** | 5 | 58 | 58 | 14 |
-| Lightpanda | 228/430 · 53,0 % | 92 | 37 | 38 | 44 | 17 |
-| Obscura | 223/430 · 51,9 % | 94 | 16 | 53 | 43 | 17 |
-| Kitesurf | 192/430 · 44,7 % | 90 | 10 | 40 | 41 | 11 |
+| Navegador | Global | Estáticas /102 | Dinámicas /100 | Populares /100 | Acceso restringido /100 | Artículos /100 | Documentos y medios /30 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **402/532 · 75,6 %** | **91** | **80** | 53 | **72** | **90** | **16** |
+| Chromium | 312/532 · 58,6 % | 89 | 71 | **57** | 15 | 69 | 11 |
+| Lightpanda | 308/532 · 57,9 % | 83 | 57 | 55 | 24 | 77 | 12 |
+| Obscura | 301/532 · 56,6 % | 87 | 44 | 56 | 16 | 84 | 14 |
+| Kitesurf | 231/532 · 43,4 % | 71 | 30 | 22 | 18 | 77 | 13 |
 
-Las celdas muestran las tareas superadas. La última columna reúne el contenido de documentos, los archivos multimedia directos y los medios incrustados en páginas web.
+La última columna agrupa 10 documentos, 17 medios incrustados y 3 archivos multimedia con enlace directo. Las pruebas se realizaron en fechas distintas y Obscura usó otra versión del evaluador.
 
 </details>
 
@@ -308,21 +310,25 @@ Las celdas muestran las tareas superadas. La última columna reúne el contenido
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/webmainbench-dark.svg">
-  <img alt="Calidad de extracción en 545 páginas guardadas. Global: Moli 39,27 %, Lightpanda 35,00 %, Kitesurf 33,43 %, Obscura 31,03 %, Chromium 27,02 %. Código: Moli 91,06 %, el mejor de los demás métodos 84,71 %. En texto, fórmulas, contenido de tablas y estructura de tablas, Moli queda por detrás del mejor de los demás métodos." src="../assets/webmainbench-light.svg" width="100%">
+  <img alt="Puntuación de extracción (545) · Moli 55,53, Chromium 49,86, Lightpanda 47,27, Kitesurf 46,19, Obscura 39,04" src="../assets/webmainbench-light.svg" width="100%">
 </picture>
 
-Se puntúa la extracción del contenido principal frente a anotaciones humanas, sin acceso a sitios activos ([conjunto de datos](https://github.com/lexmount/WebMainBench/tree/lex-main)).
+WebMainBench compara el Markdown extraído del HTML guardado con anotaciones humanas.
+
+[Clasificación de Webstone](https://webstone.lexmount.io/?benchmark=webmainbench&version=v3.3.0) · [Cómo reproducir la prueba](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/WEBMAINBENCH.md) · [Datos](https://huggingface.co/datasets/Lexmount/LexBench-WebMainBench/tree/7b1c20438cf9c2fb9d17dc81fbaa86fb9c4fec25)
 
 <details>
 <summary>Cifras exactas</summary>
 
-| Método | Contenido principal generado | Global | Texto | Código | Fórmulas | Contenido de tablas | Estructura de tablas |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | 545/545 | **39,27 %** | 40,73 % | **91,06 %** | 28,20 % | 22,62 % | 13,75 % |
-| Lightpanda | 545/545 | 35,00 % | 41,52 % | 84,71 % | 12,97 % | 21,81 % | **14,00 %** |
-| Obscura | 543/545 | 31,03 % | **41,88 %** | 81,82 % | **31,39 %** | 0,03 % | 0,00 % |
-| Chromium | 545/545 | 27,02 % | 39,40 % | 35,86 % | 21,12 % | **25,01 %** | 13,73 % |
-| Kitesurf | 524/545 | 33,43 % | 36,99 % | 80,70 % | 19,32 % | 18,25 % | 11,87 % |
+| Navegador | Global | Código | Texto | Fórmulas | Contenido de tablas | Estructura de tablas |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **55,53** | **91,76** | 41,66 | 63,41 | 49,37 | **31,43** |
+| Chromium | 49,86 | 78,66 | 38,77 | 46,32 | **55,26** | 30,32 |
+| Lightpanda | 47,27 | 87,73 | 41,54 | 28,87 | 47,43 | 30,78 |
+| Kitesurf | 46,19 | 76,26 | 37,09 | 46,56 | 46,39 | 24,62 |
+| Obscura | 39,04 | 81,82 | **41,89** | **71,40** | 0,07 | 0,01 |
+
+La puntuación global es la media de cinco valores. Se evaluaron 545 páginas para texto, 110 para código, 113 para fórmulas y 81 para cada métrica de tablas.
 
 </details>
 
