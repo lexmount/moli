@@ -158,6 +158,7 @@ mod performance_observer_runtime;
 mod reporting_observer;
 pub(crate) use reporting_observer::notify_report as notify_reporting_observers;
 mod performance_runtime;
+pub(crate) mod preformatted_line;
 mod range;
 mod range_algorithms;
 #[cfg(feature = "devtools")]

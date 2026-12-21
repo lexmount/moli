@@ -847,6 +847,14 @@ fn exec_command_delete_selection<'s>(
     {
         return handled;
     }
+    if let Some(result) = crate::context_bootstrap::preformatted_line::delete_tail(
+        scope,
+        runtime_ptr,
+        document,
+        command == "delete",
+    ) {
+        return result;
+    }
     let Some(selection) = call_object_method(scope, document, "getSelection", &[])
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {

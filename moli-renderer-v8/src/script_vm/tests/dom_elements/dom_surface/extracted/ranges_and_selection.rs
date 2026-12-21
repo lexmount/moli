@@ -1111,6 +1111,30 @@ fn cdata_split_text_preserves_cdata_node_type_and_updates_ranges() {
 }
 
 #[test]
+fn deleting_a_preformatted_line_tail_leaves_a_caret_placeholder() {
+    let mut vm = new_storage_html_test_vm("https://retain-final-preformatted-line.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const h=document.body.appendChild(document.createElement('div'));
+            h.contentEditable='true'; h.focus();
+            const s=getSelection();
+            for(const mode of ['pre','pre-wrap','pre-line','break-spaces'])for(const kind of ['delete','forwardDelete','range']){
+                h.style.whiteSpace=mode;
+                h.innerHTML='<p><em>a😀\nx</em></p>';
+                const em=h.querySelector('em'),text=em.firstChild;
+                const r=document.createRange();r.setStart(text,1);r.setEnd(text,3);
+                if(kind==='range')s.setBaseAndExtent(text,5,text,4);
+                else s.collapse(text,kind==='delete'?5:4);
+                if(!document.execCommand(kind==='forwardDelete'?kind:'delete')||em.innerHTML!=='a😀\n<br>')return mode+' '+kind;
+                if(!s.isCollapsed||em.firstChild!==text||r.startContainer!==text||String(r)!=='😀')return 'range';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn partial_ranges_preserve_isolated_code_units_and_live_endpoints() {
     let mut vm = new_storage_html_test_vm("https://range-code-unit-slices.test/");
     let result = vm.eval(r##"
