@@ -2912,13 +2912,7 @@ fn svg_value_list_indexed_setter<'s>(
         let Some(item) = svg_transform_value_or_throw(scope, value) else {
             return v8::Intercepted::kYes;
         };
-        if svg_value_list_is_read_only(scope, list) {
-            throw_dom_exception(
-                scope,
-                "NoModificationAllowedError",
-                7,
-                "The SVG transform list is read-only.",
-            );
+        if !require_writable_svg_transform_list(scope, list) {
             return v8::Intercepted::kYes;
         }
         let items = svg_transform_list_items(scope, list);
@@ -3048,11 +3042,33 @@ pub(super) fn svg_transform_list_length_getter<'s>(
     rv.set(v8::Integer::new_from_unsigned(scope, length).into());
 }
 
+fn require_writable_svg_transform_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(list) = moli_webapi_declare::web_api_object_target(scope, list) else {
+        return false;
+    };
+    if svg_value_list_is_read_only(scope, list) {
+        throw_dom_exception(
+            scope,
+            "NoModificationAllowedError",
+            7,
+            "The SVG transform list is read-only.",
+        );
+        return false;
+    }
+    true
+}
+
 pub(super) fn svg_transform_list_clear_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if !require_writable_svg_transform_list(scope, args.this()) {
+        return;
+    }
     set_svg_transform_list_items(scope, args.this(), v8::Array::new(scope, 0));
     reflect_svg_transform_list_to_owner_attribute(scope, args.this());
     rv.set_undefined();
@@ -3069,6 +3085,9 @@ pub(super) fn svg_transform_list_initialize_callback<'s>(
     let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
         return;
     };
+    if !require_writable_svg_transform_list(scope, args.this()) {
+        return;
+    }
     let Some(items) = serialize_v8_array(scope, [item]) else {
         return;
     };
@@ -3103,6 +3122,9 @@ pub(super) fn svg_transform_list_insert_item_before_callback<'s>(
     let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
         return;
     };
+    if !require_writable_svg_transform_list(scope, args.this()) {
+        return;
+    }
     let items = svg_transform_list_items(scope, args.this());
     let length = items.length();
     let index = parsed.index.min(length);
@@ -3131,14 +3153,17 @@ pub(super) fn svg_transform_list_replace_item_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgListItemIndexArgs>(scope, &args) else {
         return;
     };
+    let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
+        return;
+    };
+    if !require_writable_svg_transform_list(scope, args.this()) {
+        return;
+    }
     let items = svg_transform_list_items(scope, args.this());
     if parsed.index >= items.length() {
         webidl::throw_index_size_error(scope);
         return;
     }
-    let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
-        return;
-    };
     replace_svg_transform_item(scope, args.this(), items, parsed.index, item);
     rv.set(item.into());
 }
@@ -3170,6 +3195,9 @@ pub(super) fn svg_transform_list_remove_item_callback<'s>(
         return;
     };
     let index = parsed.index;
+    if !require_writable_svg_transform_list(scope, args.this()) {
+        return;
+    }
     let items = svg_transform_list_items(scope, args.this());
     let Some((removed, next)) = svg_list_remove_item(scope, items, index) else {
         return;
@@ -3190,6 +3218,9 @@ pub(super) fn svg_transform_list_append_item_callback<'s>(
     let Some(item) = svg_transform_value_or_throw(scope, parsed.item) else {
         return;
     };
+    if !require_writable_svg_transform_list(scope, args.this()) {
+        return;
+    }
     let items = svg_transform_list_items(scope, args.this());
     set_svg_transform_item_owner_list(scope, item, args.this());
     let _ = items.set_index(scope, items.length(), item.into());
@@ -3223,6 +3254,9 @@ pub(super) fn svg_transform_list_consolidate_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if !require_writable_svg_transform_list(scope, args.this()) {
+        return;
+    }
     let items = svg_transform_list_items(scope, args.this());
     if items.length() == 0 {
         rv.set(v8::null(scope).into());
@@ -3283,14 +3317,17 @@ pub(super) fn svg_transform_getter<'s>(
 }
 
 pub(super) const TRANSFORM_MATRIX_OWNER_HOOKS: SvgMatrixOwnerHooks = SvgMatrixOwnerHooks {
-    can_write: prepare_transform_matrix_write,
+    can_write: prepare_svg_transform_write,
     commit_write: commit_transform_matrix_write,
 };
 
-fn prepare_transform_matrix_write<'s>(
+fn prepare_svg_transform_write<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     transform: v8::Local<'s, v8::Object>,
 ) -> bool {
+    let Some(transform) = moli_webapi_declare::web_api_object_target(scope, transform) else {
+        return false;
+    };
     let Some(list) = get_private_value(scope, transform, SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -3306,21 +3343,7 @@ fn prepare_transform_matrix_write<'s>(
         return false;
     }
     // A conversion hook may have replaced the attribute before the write.
-    if let Some(owner) = get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ELEMENT_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-        && let Some(attribute) =
-            get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ATTRIBUTE_SLOT)
-                .and_then(|value| value.to_string(scope))
-                .map(|value| value.to_rust_string_lossy(scope))
-    {
-        let raw = svg_owner_attribute_value(scope, owner, &attribute);
-        let value = raw.as_deref().unwrap_or_default();
-        if svg_transform_list_synced_attribute_value(scope, list).as_deref() != Some(value) {
-            let items = build_svg_transform_list_items_from_attribute(scope, raw.as_deref());
-            set_svg_transform_list_items(scope, list, items);
-            set_svg_transform_list_synced_attribute_value(scope, list, value);
-        }
-    }
+    sync_svg_transform_list_from_owner(scope, list);
     true
 }
 
@@ -3342,6 +3365,9 @@ pub(super) fn svg_transform_set_matrix_callback<'s>(
     else {
         return;
     };
+    if !prepare_svg_transform_write(scope, args.this()) {
+        return;
+    }
     set_svg_transform_state(scope, args.this(), SvgTransform::matrix(components));
     reflect_svg_transform_item_to_owner_list(scope, args.this());
     rv.set_undefined();
@@ -3516,6 +3542,9 @@ pub(super) fn svg_transform_set_translate_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTransformTranslateArgs>(scope, &args) else {
         return;
     };
+    if !prepare_svg_transform_write(scope, args.this()) {
+        return;
+    }
     set_svg_transform_state(
         scope,
         args.this(),
@@ -3533,6 +3562,9 @@ pub(super) fn svg_transform_set_scale_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTransformScaleArgs>(scope, &args) else {
         return;
     };
+    if !prepare_svg_transform_write(scope, args.this()) {
+        return;
+    }
     set_svg_transform_state(
         scope,
         args.this(),
@@ -3550,6 +3582,9 @@ pub(super) fn svg_transform_set_rotate_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTransformRotateArgs>(scope, &args) else {
         return;
     };
+    if !prepare_svg_transform_write(scope, args.this()) {
+        return;
+    }
     set_svg_transform_state(
         scope,
         args.this(),
@@ -3571,6 +3606,9 @@ pub(super) fn svg_transform_set_skew_x_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTransformSkewArgs>(scope, &args) else {
         return;
     };
+    if !prepare_svg_transform_write(scope, args.this()) {
+        return;
+    }
     set_svg_transform_state(
         scope,
         args.this(),
@@ -3588,6 +3626,9 @@ pub(super) fn svg_transform_set_skew_y_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SvgTransformSkewArgs>(scope, &args) else {
         return;
     };
+    if !prepare_svg_transform_write(scope, args.this()) {
+        return;
+    }
     set_svg_transform_state(
         scope,
         args.this(),

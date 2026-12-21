@@ -1762,6 +1762,39 @@ globalThis.nativeItem = marker.orientAngle.baseVal;
 }
 
 #[test]
+fn retained_svg_transform_lists_follow_owner_attribute_replacements() {
+    let mut vm = new_storage_html_test_vm(
+        "https://retained-svg-transform-lists-follow-owner-attribute-replacements.test/",
+    );
+    let result = vm.eval(r#"
+        (() => {
+          for (const [tag, name] of [["g", "transform"], ["linearGradient", "gradientTransform"],
+                                     ["pattern", "patternTransform"]]) {
+            const shape = document.createElementNS("http://www.w3.org/2000/svg", tag);
+            shape.setAttribute(name, "scale(2) translate(3 5)");
+            const { baseVal, animVal } = shape[name];
+            const old = baseVal.getItem(0);
+            shape.setAttribute(name, "translate(7 9)");
+            old.setScale(4, 5);
+            if (shape.getAttribute(name) !== "translate(7 9)" || baseVal.length !== 1 ||
+                baseVal.getItem(0).matrix.e !== 7 || animVal.getItem(0).matrix.f !== 9) return false;
+            for (const change of [() => animVal.clear(), () => animVal.getItem(0).setScale(3, 5),
+                                  () => animVal.removeItem(9), () => animVal.consolidate()]) {
+              try { change(); return false; }
+              catch (error) { if (error.name !== "NoModificationAllowedError") return false; }
+            }
+            baseVal.getItem(0).setTranslate(15, 20);
+            if (animVal.getItem(0).matrix.e !== 15) return false;
+            shape.removeAttribute(name);
+            if (baseVal.numberOfItems !== 0 || animVal.length !== 0) return false;
+          }
+          return true;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_marker_orient_angle_is_a_live_animated_angle() {
     let mut vm = new_parsed_test_vm(
         "https://svg-animated-angle.test/",
