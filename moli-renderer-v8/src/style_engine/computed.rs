@@ -74,6 +74,14 @@ pub(crate) struct StyloComputedStyleSnapshot {
 }
 
 impl MoliStyleEngine {
+    /// The validated Stylo path includes slots and shadow hosts. It also
+    /// covers ancestors whose CSS effects have not been observed yet.
+    pub(crate) fn has_animated_ancestor(&self, document: DomHandle, handle: DomHandle) -> bool {
+        self.dom_adapter
+            .style_path(document, handle)
+            .is_some_and(|path| path.has_animated_ancestor)
+    }
+
     /// The observation has already resolved the demanded element and its
     /// ancestor path. Inspect those canonical styles without admitting new
     /// computed-style cache entries for the ancestors.
@@ -206,7 +214,24 @@ pub(crate) type ElementComputedValues = (
     Option<ServoArc<ComputedValues>>,
 );
 
+pub(crate) fn has_animation_style(values: &ComputedValues) -> bool {
+    let ui = values.get_ui();
+    ui.specifies_animations() || ui.specifies_transitions()
+}
+
 impl StyloComputedStyleSnapshot {
+    pub(crate) fn has_animation_style(&self) -> bool {
+        use crate::animation_model::AnimationPseudo;
+        [
+            AnimationPseudo::Element,
+            AnimationPseudo::Before,
+            AnimationPseudo::After,
+        ]
+        .into_iter()
+        .filter_map(|pseudo| self.animation_values(pseudo, None))
+        .any(|style| has_animation_style(style))
+    }
+
     pub(crate) fn from_primary(primary: ServoArc<ComputedValues>) -> Self {
         Self {
             primary,

@@ -9,10 +9,11 @@ use crate::{
         PageScriptHost, WindowDocumentOwner,
         element::{ComputedStyleRead, StyleObservation},
     },
-    style_engine::{AncestorQueries, AnimationRestyleScope},
+    style_engine::{AncestorQueries, AnimationRestyleScope, StyloComputedStyleSnapshot},
 };
 use moli_animation::{AdvanceMode, AnimationPhase, FillMode};
-use std::{collections::HashSet, ops::ControlFlow, time::Instant};
+use std::{collections::HashSet, time::Instant};
+use style::{properties::ComputedValues, servo_arc::Arc};
 
 pub(crate) fn queue_animation_start_for_listener_target(
     scope: &mut v8::PinScope<'_, '_>,
@@ -149,63 +150,20 @@ pub(crate) fn note_style_mutations(
     }
 }
 
-/// Ordinary style updates reconcile declarations into the same instances that
-/// getters and script methods observe. They collect values, never author callbacks.
-pub(crate) fn animation_style_may_apply(
+/// Resolve newly matching declarations and cancellations before sampling.
+/// This never runs script or consumes phase history needed by the next tick.
+pub(crate) fn observe_animation_style(
     runtime: &PageScriptHost,
     style: &ComputedStyleRead<'_>,
-    ancestors: Option<&mut AncestorQueries<bool>>,
-) -> bool {
-    if runtime.animation_service().has_effects() || style.has_css_lifecycle_style_sources() {
-        return true;
-    }
-    // Inline effects on a flat-tree ancestor may be first observed through
-    // its descendant. No full Document scan is needed for this admission.
-    AncestorQueries::resolve_or_walk(ancestors, style.handle_for_animation(), |node| {
-        if element_has_inline_css_lifecycle(runtime, node) {
-            return ControlFlow::Break(true);
-        }
-        match runtime.dom_host().flat_tree_parent(node) {
-            Some(parent) => ControlFlow::Continue(parent),
-            None => ControlFlow::Break(false),
-        }
-    })
-}
-
-pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &ComputedStyleRead<'_>) {
+    owner: WindowDocumentOwner,
+    rendered: Option<&mut AncestorQueries<bool>>,
+) {
     let handle = style.handle_for_animation();
     let state = runtime.animation_service();
-    let may_have_declarations = || {
-        style.has_css_lifecycle_style_sources() || element_has_inline_css_lifecycle(runtime, handle)
-    };
-    let possible = (!state.has_effects()).then(may_have_declarations);
-    if possible == Some(false) {
-        return;
-    }
-    let Some(owner) = service::animation_owner_for_node(runtime, handle) else {
+    let Some(change) = prepare_css_change(runtime, style, owner, AdvanceMode::Observe, rendered)
+    else {
         return;
     };
-    let has_effect = if let Some(document) = state.css(owner) {
-        if document.is_reconciling() {
-            return;
-        }
-        let has_effect = document.elements.contains_key(&handle);
-        // A flat-tree ancestor (including a slot) can stop rendering the
-        // target without changing any of the target's computed styles.
-        if let (Some(before), Some(after)) =
-            (document.before_styles.get(&handle), style.style_snapshot())
-            && before.same_animation_styles(after)
-            && (!has_effect || style.css_lifecycle_is_rendered())
-        {
-            return;
-        }
-        has_effect
-    } else {
-        false
-    };
-    if !has_effect && !possible.unwrap_or_else(may_have_declarations) {
-        return;
-    }
     let now = runtime.animation_time();
     let (changed_at, previous_deadline) = {
         let mut css = state.css_mut(owner);
@@ -215,7 +173,7 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
             .and_then(|element| element.next_deadline(now));
         (css.begin_reconciliation(now), deadline)
     };
-    let mut updates = reconcile_css_element(runtime, style, owner, now, changed_at);
+    let mut updates = reconcile_css_element(runtime, style, owner, now, changed_at, change);
     updates.append(finish_reconciliation(
         runtime,
         owner,
@@ -305,11 +263,20 @@ pub(super) fn reconcile_document(
             updates.append(events::cancel_css_animation(animation, handle, now));
         }
     }
+    let mut rendered = AncestorQueries::default();
     for handle in handles.iter().copied() {
         let style = observation.read_for_animation_reconciliation(handle);
-        updates.append(reconcile_css_element(
-            runtime, &style, owner, now, changed_at,
-        ));
+        if let Some(change) = prepare_css_change(
+            runtime,
+            &style,
+            owner,
+            AdvanceMode::Tick,
+            Some(&mut rendered),
+        ) {
+            updates.append(reconcile_css_element(
+                runtime, &style, owner, now, changed_at, change,
+            ));
+        }
     }
     updates.append(finish_reconciliation(
         runtime,
@@ -370,19 +337,81 @@ fn create_css_animation(
     Some(instance)
 }
 
-/// Reconcile both CSS animation families at the same style-change time.
-fn reconcile_css_element(
+struct CssStyleChange<'a> {
+    current: Option<&'a StyloComputedStyleSnapshot>,
+    marker: Option<Arc<ComputedValues>>,
+    previous: Option<StyloComputedStyleSnapshot>,
+    previous_marker: Option<Arc<ComputedValues>>,
+}
+
+impl CssStyleChange<'_> {
+    // Descendant transitions need the old inherited values even when
+    // this ancestor only had a script effect, or no effect at all.
+    fn remember_before_change(
+        &self,
+        runtime: &PageScriptHost,
+        owner: WindowDocumentOwner,
+        handle: DomHandle,
+        samples: Vec<EffectSample>,
+    ) {
+        if let Some(before) = &self.previous
+            && (!samples.is_empty()
+                || self.current.is_none_or(|after| {
+                    !Arc::ptr_eq(&before.computed_values(), &after.computed_values())
+                }))
+        {
+            runtime
+                .animation_service()
+                .css_mut(owner)
+                .remember_before_change_style(handle, before.clone(), samples);
+        }
+    }
+}
+
+/// Even an idle element needs a before-change style. The next change can
+/// introduce a transition and its new endpoint in the same rule.
+fn prepare_css_change<'a>(
     runtime: &PageScriptHost,
-    style: &ComputedStyleRead<'_>,
+    style: &'a ComputedStyleRead<'_>,
     owner: WindowDocumentOwner,
-    now: Instant,
-    changed_at: Instant,
-) -> AnimationUpdates {
+    mode: AdvanceMode,
+    rendered: Option<&mut AncestorQueries<bool>>,
+) -> Option<CssStyleChange<'a>> {
     let handle = style.handle_for_animation();
-    let rendered = style.css_lifecycle_is_rendered();
     let state = runtime.animation_service();
-    let current = style.style_snapshot().filter(|_| rendered);
+    let has_effect = if let Some(document) = state.css(owner) {
+        let has_effect = document.elements.contains_key(&handle);
+        if mode == AdvanceMode::Observe {
+            if document.is_reconciling() {
+                return None;
+            }
+            if let (Some(before), Some(after)) =
+                (document.before_styles.get(&handle), style.style_snapshot())
+                && before.same_animation_styles(after)
+                && (!has_effect || style.css_lifecycle_is_rendered())
+            {
+                return None;
+            }
+        }
+        has_effect
+    } else {
+        false
+    };
+    let current = style.style_snapshot().filter(|_| {
+        runtime.dom_host().is_connected(handle)
+            && runtime.is_rendered_with_observed_ancestors(handle, rendered)
+    });
     let marker = current.and_then(|_| style.animation_marker_style());
+    let reconcile = has_effect
+        || current.is_some_and(StyloComputedStyleSnapshot::has_animation_style)
+        || marker
+            .as_deref()
+            .is_some_and(crate::style_engine::has_animation_style);
+    // A temporary layout viewport must not replace an idle element's
+    // persistent transition baseline.
+    if !reconcile && !style.tracks_persistent_world() {
+        return None;
+    }
     let (previous, previous_marker) = {
         let mut document = state.css_mut(owner);
         let previous = match current {
@@ -395,6 +424,39 @@ fn reconcile_css_element(
         };
         (previous, previous_marker)
     };
+    let change = CssStyleChange {
+        current,
+        marker,
+        previous,
+        previous_marker,
+    };
+    if reconcile {
+        return Some(change);
+    }
+    if change.previous.is_some() {
+        let samples = if state.has_indexed_effect(handle) {
+            sampling::sample_before_reconciliation(runtime, handle, None, runtime.animation_time())
+        } else {
+            Vec::new()
+        };
+        change.remember_before_change(runtime, owner, handle, samples);
+    }
+    None
+}
+
+/// Reconcile both CSS animation families at the same style-change time.
+fn reconcile_css_element(
+    runtime: &PageScriptHost,
+    style: &ComputedStyleRead<'_>,
+    owner: WindowDocumentOwner,
+    now: Instant,
+    changed_at: Instant,
+    change: CssStyleChange<'_>,
+) -> AnimationUpdates {
+    let handle = style.handle_for_animation();
+    let state = runtime.animation_service();
+    #[cfg(test)]
+    state.css_style_changes.update(|count| count + 1);
     let mut updates = AnimationUpdates::default();
     for pseudo in [
         AnimationPseudo::Element,
@@ -405,10 +467,13 @@ fn reconcile_css_element(
         let target = CssTarget {
             style,
             pseudo,
-            current: current.and_then(|s| s.animation_values(pseudo, marker.as_ref())),
-            previous: previous
+            current: change
+                .current
+                .and_then(|s| s.animation_values(pseudo, change.marker.as_ref())),
+            previous: change
+                .previous
                 .as_ref()
-                .and_then(|s| s.animation_values(pseudo, previous_marker.as_ref())),
+                .and_then(|s| s.animation_values(pseudo, change.previous_marker.as_ref())),
         };
         if target.current.is_none() && target.previous.is_none() {
             continue;
@@ -423,21 +488,8 @@ fn reconcile_css_element(
             owner,
             sampling::animation_origin_samples(&samples),
         ));
-        // Retain the host's old inherited values before comparing either
-        // generated box. Neither box can contribute to the other's base.
-        if pseudo == AnimationPseudo::Element
-            && let Some(before) = previous.as_ref()
-            && (!samples.is_empty()
-                || current.is_none_or(|after| {
-                    !style::servo_arc::Arc::ptr_eq(
-                        &before.computed_values(),
-                        &after.computed_values(),
-                    )
-                }))
-        {
-            state
-                .css_mut(owner)
-                .remember_before_change_style(handle, before.clone(), samples);
+        if pseudo == AnimationPseudo::Element {
+            change.remember_before_change(runtime, owner, handle, samples);
         }
     }
     if let std::collections::hash_map::Entry::Occupied(mut entry) =
@@ -611,14 +663,8 @@ fn scan_element_transitions(
                 !state.running_transitions.is_empty() || !state.completed_transitions.is_empty()
             })
     });
-    let ui = values.get_ui();
-    // Timing changes affect new transitions, not the lifetime of existing ones.
-    if !has_transitions
-        && !ui
-            .transition_duration_iter()
-            .any(|time| time.seconds() > 0.0)
-        && !ui.transition_delay_iter().any(|time| time.seconds() > 0.0)
-    {
+    // A timing change alone cannot cancel a running transition.
+    if !has_transitions && !values.get_ui().specifies_transitions() {
         return AnimationUpdates::default();
     }
     // Compare before/after animation-origin values at one instant. Transitions

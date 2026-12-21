@@ -129,7 +129,7 @@ fn document_export_checks_flat_tree_membership_linearly_in_either_node_order() {
     let host = host.borrow();
     let mut nodes = divs_in_subtree(&host, host.document_handle());
     assert_eq!(nodes.len(), depth);
-    for _ in 0..2 {
+    for iteration in 0..2 {
         take_flat_tree_steps();
         take_ancestor_steps_for_test();
         let values =
@@ -145,10 +145,14 @@ fn document_export_checks_flat_tree_membership_linearly_in_either_node_order() {
             steps <= 4 * (depth + 4),
             "one export must share ancestor checks: {steps} steps for {depth} nodes",
         );
-        assert!(
-            (depth..=2 * (depth + 4)).contains(&lifecycle_steps),
-            "inline animations and transition baselines took {lifecycle_steps} steps for {depth} nodes",
-        );
+        if iteration == 0 {
+            assert!(
+                (depth..=depth + 4).contains(&lifecycle_steps),
+                "seeding transition baselines took {lifecycle_steps} steps for {depth} nodes",
+            );
+        } else {
+            assert_eq!(lifecycle_steps, 0, "clean styles already have baselines");
+        }
         nodes.reverse();
     }
 }

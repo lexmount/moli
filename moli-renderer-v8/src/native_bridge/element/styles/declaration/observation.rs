@@ -101,7 +101,7 @@ pub(crate) struct StyleObservation<'a> {
     tracks_persistent_world: bool,
     /// A single-element read memoizes just its result; an explicit multi-node
     /// observation can instead derive a temporary per-Document size lookup.
-    sizing_target: Option<DomHandle>,
+    single_target: Option<DomHandle>,
     drained_document: Option<DomHandle>,
     additional_drained_documents: Vec<DomHandle>,
     primary_document: Option<Rc<StyleObservationInputs<'a>>>,
@@ -115,7 +115,7 @@ pub(crate) struct StyleObservation<'a> {
 /// Only those reads may share the answers to flat-tree animation queries.
 #[derive(Default)]
 struct SnapshotAncestors {
-    inline_effects: AncestorQueries<bool>,
+    live_effects: AncestorQueries<bool>,
     rendered: AncestorQueries<bool>,
 }
 
@@ -127,14 +127,12 @@ pub(super) struct StyleObservationInputs<'a> {
     /// In particular, discovering `<meta name=color-scheme>` requires a
     /// document-order query and must not be repeated for every layout node.
     environment: StyloStyleEnvironment,
-    #[cfg(debug_assertions)]
     tracks_persistent_world: bool,
-    css_lifecycle_style_sources: OnceCell<bool>,
     animation_samples: OnceCell<Rc<AnimationStyleSamples>>,
     prepared_update: RefCell<Option<Rc<PreparedStyleWorldUpdate>>>,
     stylesheet_query_snapshot: RefCell<Option<Rc<FullStyleWorldSnapshot>>>,
     layout_sizes: LayoutSizeReads,
-    shadow_roots: RefCell<AncestorQueries<Option<DomHandle>>>,
+    shadow_roots: Option<RefCell<AncestorQueries<Option<DomHandle>>>>,
 }
 
 impl<'a> StyleObservationInputs<'a> {
@@ -142,8 +140,8 @@ impl<'a> StyleObservationInputs<'a> {
         runtime: &'a PageScriptHost,
         source_document: Option<DomHandle>,
         context: StyleComputationContext,
-        _tracks_persistent_world: bool,
-        sizing_target: Option<DomHandle>,
+        tracks_persistent_world: bool,
+        single_target: Option<DomHandle>,
         environment_override: Option<StyloStyleEnvironment>,
     ) -> Self {
         let environment = stylo_style_environment(runtime, source_document, environment_override);
@@ -152,14 +150,12 @@ impl<'a> StyleObservationInputs<'a> {
             key: StyleObservationKey::for_document(runtime, source_document),
             context,
             environment,
-            #[cfg(debug_assertions)]
-            tracks_persistent_world: _tracks_persistent_world,
-            css_lifecycle_style_sources: OnceCell::new(),
+            tracks_persistent_world,
             animation_samples: OnceCell::new(),
             prepared_update: RefCell::new(None),
             stylesheet_query_snapshot: RefCell::new(None),
-            layout_sizes: LayoutSizeReads::new(sizing_target),
-            shadow_roots: RefCell::new(AncestorQueries::default()),
+            layout_sizes: LayoutSizeReads::new(single_target),
+            shadow_roots: single_target.is_none().then(RefCell::default),
         }
     }
 
@@ -215,7 +211,10 @@ impl<'a> StyleObservationInputs<'a> {
 impl StyleObservationInputs<'_> {
     pub(super) fn containing_shadow_root(&self, handle: DomHandle) -> Option<DomHandle> {
         let host = self.runtime.dom_host();
-        self.shadow_roots.borrow_mut().resolve(handle, |node| {
+        let Some(roots) = &self.shadow_roots else {
+            return host.containing_shadow_root(handle);
+        };
+        roots.borrow_mut().resolve(handle, |node| {
             #[cfg(test)]
             super::super::snapshot_tests::note_shadow_tree_step();
             if host.is_shadow_root(node) {
@@ -291,12 +290,13 @@ pub(super) struct AnimationStyleSamples {
 impl AnimationStyleSamples {
     pub(super) fn animation_style(
         self: &Rc<Self>,
-        inputs: &Rc<StyleObservationInputs<'_>>,
+        read: &ComputedStyleRead<'_>,
         handle: DomHandle,
         base: &StyloComputedStyleSnapshot,
-        now: std::time::Instant,
     ) -> StyleArc<ComputedValues> {
+        let inputs = &read.observation_inputs;
         let runtime = inputs.runtime;
+        let now = read.sampled_at;
         let ancestry =
             std::iter::once((handle, base.clone())).chain(animation_ancestors(runtime, handle));
         let mut chain = Vec::new();
@@ -312,9 +312,13 @@ impl AnimationStyleSamples {
             chain.push((handle, base));
         }
         for (handle, base) in chain.into_iter().rev() {
+            #[cfg(test)]
+            runtime.animation_service().sampled_styles.update(|n| n + 1);
             // A descendant can be the first observation of its ancestor's CSS effect.
             let canonical = base.computed_values();
-            self.observe_css_style(inputs, handle, base, now);
+            if handle != read.handle {
+                self.observe_css_style(inputs, handle, base, now);
+            }
             let samples = sample_animation_values(runtime, handle, None, now, |owner| {
                 if runtime.dom_host().owner_document_handle(owner) == inputs.source_document() {
                     if let Some(style) = inputs.style_snapshot(owner) {
@@ -355,14 +359,10 @@ impl AnimationStyleSamples {
             isolated_animation_samples: Some(OnceCell::from(self.clone())),
             stylo_style: Some(snapshot),
             sampled_at: now,
-            sample_animations: true,
-            sampled_values: OnceCell::new(),
+            sampled_values: None,
         };
-        css::observe_animation_style(runtime, &read);
-        if let Some(style) = read.style_snapshot() {
-            runtime.observe_initial_transition_style(handle, style, || {
-                read.css_lifecycle_is_rendered()
-            });
+        if let Some(owner) = service::animation_owner_for_node(runtime, handle) {
+            css::observe_animation_style(runtime, &read, owner, None);
         }
     }
 
@@ -420,7 +420,7 @@ impl<'a> StyleObservation<'a> {
         runtime: &'a PageScriptHost,
         fixed_context: Option<StyleComputationContext>,
         tracks_persistent_world: bool,
-        sizing_target: Option<DomHandle>,
+        single_target: Option<DomHandle>,
     ) -> Self {
         Self {
             runtime,
@@ -428,7 +428,7 @@ impl<'a> StyleObservation<'a> {
             fixed_context,
             environment_override: None,
             tracks_persistent_world,
-            sizing_target,
+            single_target,
             drained_document: None,
             additional_drained_documents: Vec::new(),
             primary_document: None,
@@ -593,44 +593,7 @@ impl<'a> StyleObservation<'a> {
         self.drain_invalidations(read_document);
         let observation_inputs = self.observation_inputs(source_document, read_document);
         let context = observation_inputs.context();
-        #[cfg(debug_assertions)]
-        let invariant_input = self
-            .tracks_persistent_world
-            .then_some(source_document)
-            .flatten()
-            .map(|document| {
-                (
-                    document,
-                    self.runtime.computed_style_observation_input_epochs(
-                        document,
-                        observation_inputs.tree_scope_versions(),
-                    ),
-                )
-            });
-        let stylo_style = match self
-            .runtime
-            .computed_style_snapshot_from_current_observation(
-                handle,
-                read_document,
-                context.viewport,
-                observation_inputs.environment(),
-                observation_inputs.tree_scope_versions(),
-            ) {
-            StyleObservationSnapshot::Current(style) => style,
-            StyleObservationSnapshot::NeedsStyleWorldUpdate(plan) => {
-                let prepared_update = observation_inputs.prepared_update(&plan);
-                self.runtime.computed_style_snapshot_with_world_update(
-                    handle,
-                    prepared_update.as_ref(),
-                    read_document,
-                )
-            }
-        };
-        #[cfg(debug_assertions)]
-        if let Some((document, input_epochs)) = invariant_input {
-            self.runtime
-                .complete_computed_style_observation(document, &input_epochs);
-        }
+        let stylo_style = observation_inputs.style_snapshot(handle);
         let mut read = ComputedStyleRead {
             runtime: self.runtime,
             handle,
@@ -639,32 +602,37 @@ impl<'a> StyleObservation<'a> {
             observation_inputs,
             stylo_style,
             sampled_at: self.sampled_at,
-            sample_animations: false,
-            sampled_values: std::cell::OnceCell::new(),
+            sampled_values: None,
         };
-        read.sample_animations = !reconciling
-            && css::animation_style_may_apply(
-                self.runtime,
-                &read,
-                self.snapshot_ancestors
-                    .as_mut()
-                    .map(|cache| &mut cache.inline_effects),
-            );
-        if self.tracks_persistent_world
-            && let Some(style) = read.stylo_style.as_ref()
-        {
-            if read.sample_animations {
-                css::observe_animation_style(self.runtime, &read);
+        if !reconciling && let Some(base) = read.stylo_style.as_ref() {
+            let owner = service::animation_owner_for_node(self.runtime, handle);
+            if let Some(owner) = owner {
+                css::observe_animation_style(
+                    self.runtime,
+                    &read,
+                    owner,
+                    self.snapshot_ancestors
+                        .as_mut()
+                        .map(|cache| &mut cache.rendered),
+                );
             }
-            self.runtime
-                .observe_initial_transition_style(handle, style, || {
-                    self.runtime.is_rendered_with_observed_ancestors(
-                        handle,
-                        self.snapshot_ancestors
-                            .as_mut()
-                            .map(|cache| &mut cache.rendered),
-                    )
-                });
+            // The Stylo path covers declarations that have not yet been
+            // observed. A live effect can also move without a recascade.
+            if self.runtime.has_animated_ancestor(read_document, handle)
+                || self.runtime.animation_service().affects_path(
+                    owner,
+                    self.runtime.dom_host(),
+                    handle,
+                    self.snapshot_ancestors
+                        .as_mut()
+                        .map(|cache| &mut cache.live_effects),
+                )
+            {
+                read.sampled_values = Some(
+                    read.animation_samples()
+                        .animation_style(&read, handle, base),
+                );
+            }
         }
         read
     }
@@ -726,7 +694,7 @@ impl<'a> StyleObservation<'a> {
             source_document,
             context,
             self.tracks_persistent_world,
-            self.sizing_target,
+            self.single_target,
             self.environment_override,
         ));
         if self.primary_document.is_none() {
@@ -739,9 +707,8 @@ impl<'a> StyleObservation<'a> {
 }
 
 /// One synchronous computed-style read after the pending style lifecycle has
-/// been drained. Chromium updates style once and lets all properties in the
-/// read observe the same retained ComputedStyle; Moli follows that model with
-/// canonical Stylo `ElementData` and a lazy observation-local slow path.
+/// been drained. Keep the unanimated baseline for transitions. CSSOM,
+/// geometry and layout consume the same resolved values for this sample.
 pub(crate) struct ComputedStyleRead<'a> {
     pub(super) runtime: &'a PageScriptHost,
     pub(super) handle: DomHandle,
@@ -750,22 +717,12 @@ pub(crate) struct ComputedStyleRead<'a> {
     isolated_animation_samples: Option<OnceCell<Rc<AnimationStyleSamples>>>,
     pub(super) stylo_style: Option<StyloComputedStyleSnapshot>,
     pub(super) sampled_at: std::time::Instant,
-    pub(super) sample_animations: bool,
-    pub(super) sampled_values:
-        std::cell::OnceCell<style::servo_arc::Arc<style::properties::ComputedValues>>,
+    pub(super) sampled_values: Option<StyleArc<ComputedValues>>,
 }
 
 impl ComputedStyleRead<'_> {
-    /// Stylesheet sources are fixed for one synchronous observation of a
-    /// Document. Inline declarations and live effects still vary per element.
-    pub(in crate::native_bridge) fn has_css_lifecycle_style_sources(&self) -> bool {
-        let inputs = &self.observation_inputs;
-        *inputs.css_lifecycle_style_sources.get_or_init(|| {
-            inputs.source_document().is_some_and(|document| {
-                self.runtime
-                    .document_has_css_lifecycle_style_sources(document)
-            })
-        })
+    pub(in crate::native_bridge) fn tracks_persistent_world(&self) -> bool {
+        self.observation_inputs.tracks_persistent_world
     }
 
     pub(super) fn animation_samples(&self) -> &Rc<AnimationStyleSamples> {
@@ -788,7 +745,7 @@ impl ComputedStyleRead<'_> {
 
     pub(super) fn value_style_for(&self, handle: DomHandle) -> Option<StyloComputedStyleSnapshot> {
         let canonical = self.canonical_style_for(handle)?;
-        if !self.sample_animations
+        if self.sampled_values.is_none()
             || service::animation_owner_for_node(self.runtime, handle)
                 .is_some_and(|owner| self.runtime.animation_service().is_reconciling_style(owner))
         {
@@ -797,12 +754,8 @@ impl ComputedStyleRead<'_> {
         let sampled = if handle == self.handle {
             self.computed_values()?
         } else {
-            self.animation_samples().animation_style(
-                &self.observation_inputs,
-                handle,
-                &canonical,
-                self.sampled_at,
-            )
+            self.animation_samples()
+                .animation_style(self, handle, &canonical)
         };
         Some(StyloComputedStyleSnapshot::from_primary(sampled))
     }

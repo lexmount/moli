@@ -19,6 +19,10 @@ use moli_animation::{AdvanceMode, AnimationEngine, AnimationUpdate, PlaybackNoti
 #[derive(Default)]
 pub(crate) struct AnimationService {
     #[cfg(test)]
+    pub(crate) css_style_changes: std::cell::Cell<usize>,
+    #[cfg(test)]
+    pub(crate) sampled_styles: std::cell::Cell<usize>,
+    #[cfg(test)]
     pub(crate) reconciled_elements: std::cell::Cell<usize>,
     #[cfg(test)]
     pub(crate) query_restyle_elements: std::cell::Cell<usize>,
@@ -69,11 +73,6 @@ impl AnimationService {
     #[cfg(test)]
     pub(crate) fn has_document(&self, owner: WindowDocumentOwner) -> bool {
         self.document(owner).is_some()
-    }
-
-    pub(crate) fn has_style_baseline(&self, owner: WindowDocumentOwner, handle: DomHandle) -> bool {
-        self.css(owner)
-            .is_some_and(|css| css.before_styles.contains_key(&handle))
     }
 
     pub(crate) fn is_reconciling_style(&self, owner: WindowDocumentOwner) -> bool {
@@ -303,6 +302,10 @@ impl AnimationService {
         targets
     }
 
+    pub(super) fn has_indexed_effect(&self, target: DomHandle) -> bool {
+        self.effects.borrow().contains_key(&target)
+    }
+
     pub(crate) fn effects_for_target(&self, target: DomHandle) -> Vec<Animation> {
         self.effects
             .borrow()
@@ -335,6 +338,36 @@ impl AnimationService {
                 .borrow()
                 .values()
                 .any(|document| !document.css.elements.is_empty())
+    }
+
+    /// Script effects can move without a style change. A CSS association can
+    /// also outlive the declaration that started it, until reconciliation.
+    pub(in crate::native_bridge) fn affects_path(
+        &self,
+        owner: Option<WindowDocumentOwner>,
+        host: &crate::dom::native::DomHost,
+        handle: DomHandle,
+        ancestors: Option<&mut crate::style_engine::AncestorQueries<bool>>,
+    ) -> bool {
+        use std::ops::ControlFlow;
+        let indexed = self.effects.borrow();
+        let css = owner.and_then(|owner| self.css(owner));
+        if indexed.is_empty() && css.as_ref().is_none_or(|css| css.elements.is_empty()) {
+            return false;
+        }
+        crate::style_engine::AncestorQueries::resolve_or_walk(ancestors, handle, |node| {
+            if indexed.contains_key(&node)
+                || css
+                    .as_ref()
+                    .is_some_and(|css| css.elements.contains_key(&node))
+            {
+                return ControlFlow::Break(true);
+            }
+            match host.flat_tree_parent(node) {
+                Some(parent) => ControlFlow::Continue(parent),
+                None => ControlFlow::Break(false),
+            }
+        })
     }
 
     pub(crate) fn has_ticking_effects(&self) -> bool {
@@ -390,18 +423,6 @@ impl AnimationService {
         })
     }
 
-    pub(crate) fn observe_initial_style(
-        &self,
-        owner: WindowDocumentOwner,
-        handle: DomHandle,
-        style: &crate::style_engine::StyloComputedStyleSnapshot,
-    ) {
-        self.css_mut(owner)
-            .before_styles
-            .entry(handle)
-            .or_insert_with(|| style.clone());
-    }
-
     pub(crate) fn finish_style_sample(&self, owner: WindowDocumentOwner) {
         if let Some(document) = self.documents.borrow_mut().get_mut(&owner) {
             document.css.finish_style_sample();
@@ -435,6 +456,8 @@ impl AnimationService {
     ) {
         if let Some(document) = self.documents.borrow_mut().get_mut(&owner) {
             debug_assert!(document.css.elements.is_empty());
+            // No lifecycle tick will run to discard the preceding change.
+            document.css.before_change_styles.clear();
             document.css.take_disconnected(keep);
         }
     }

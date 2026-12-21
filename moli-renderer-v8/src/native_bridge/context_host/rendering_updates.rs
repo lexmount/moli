@@ -83,38 +83,6 @@ impl PageScriptHost {
         )
     }
 
-    /// A normal style read can precede the first lifecycle scan. Keep that
-    /// initial style without replacing an already captured before-change style.
-    pub(crate) fn observe_initial_transition_style(
-        &self,
-        handle: crate::document_runtime::DomHandle,
-        style: &crate::style_engine::StyloComputedStyleSnapshot,
-        is_rendered: impl FnOnce() -> bool,
-    ) {
-        if !self.has_page_task_capabilities() || !self.dom_host().is_connected(handle) {
-            return;
-        }
-        let Some(dispatch_scope) = self.owner_dispatch_scope_for_node(handle) else {
-            return;
-        };
-        let Some(target) =
-            self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)
-        else {
-            return;
-        };
-        // Ancestor styles are needed only for the first baseline. Retained
-        // style reads used by this predicate do not recursively admit baselines.
-        if self
-            .animation_service
-            .has_style_baseline(target.owner(), handle)
-            || !is_rendered()
-        {
-            return;
-        }
-        self.animation_service
-            .observe_initial_style(target.owner(), handle, style);
-    }
-
     pub(crate) fn queue_animation_start_scan(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
