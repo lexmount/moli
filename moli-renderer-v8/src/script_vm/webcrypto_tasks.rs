@@ -64,7 +64,7 @@ impl ScriptVm {
         self.with_context_scope_by_ptr(context_ptr, move |scope, _host_ptr| {
             let previous_dispatch_scope = bound_dispatch_scope.enter(scope);
             let resolver = v8::Local::new(scope, &resolver);
-            settle_webcrypto_task_result(scope, resolver, task.into_result());
+            task.into_result().settle(scope, resolver);
             bound_dispatch_scope.defer_restore(scope, previous_dispatch_scope);
             tracing::debug!(
                 task_id = owner.task().task_id(),

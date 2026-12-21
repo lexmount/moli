@@ -946,6 +946,8 @@ fn filter_navigator_secure_context_exposure<'s>(
     secure_context: bool,
 ) -> Result<()> {
     if !secure_context {
+        #[cfg(feature = "webgpu")]
+        delete_object_property(scope, prototype, "gpu")?;
         delete_object_property(scope, prototype, "clipboard")?;
         delete_object_property(scope, prototype, "credentials")?;
         delete_object_property(scope, prototype, "mediaDevices")?;
@@ -965,6 +967,8 @@ fn filter_worker_navigator_secure_context_exposure<'s>(
     secure_context: bool,
 ) -> Result<()> {
     if !secure_context {
+        #[cfg(feature = "webgpu")]
+        delete_object_property(scope, prototype, "gpu")?;
         delete_object_property(scope, prototype, "storage")?;
         delete_object_property(scope, prototype, "storageBuckets")?;
         delete_object_property(scope, prototype, "serviceWorker")?;

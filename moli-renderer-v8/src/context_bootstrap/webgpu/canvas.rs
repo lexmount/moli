@@ -1,0 +1,461 @@
+use super::super::canvas::{CanvasPixels, canvas_like_dimensions};
+use super::*;
+use moli_image::RgbaImage;
+use parking_lot::Mutex;
+use std::sync::Weak;
+
+const CONTEXT: &str = "moli.webgpu.context";
+const CURRENT: &str = "moli.webgpu.current";
+const CONFIG_DEVICE: &str = "moli.webgpu.device";
+pub(crate) const DETACHED: &str = "moli.webgpu.detached";
+
+/// Also shared with the HTML placeholder when control is transferred to a
+/// Worker. The frame carries no page, DOM or V8 references.
+#[derive(Clone, Default)]
+pub(crate) struct Surface(Arc<Mutex<Presentation>>);
+
+impl std::fmt::Debug for Surface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Canvas surface")
+    }
+}
+
+#[derive(Default)]
+struct Presentation {
+    generation: u64,
+    frame: Option<Arc<Frame>>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+struct Frame {
+    target: Target,
+    pixels: Mutex<Pixels>,
+}
+
+enum Pixels {
+    Dirty,
+    Pending(moli_webgpu::Readback),
+    Complete(Option<Arc<RgbaImage>>),
+}
+
+impl Frame {
+    fn start(&self) {
+        let t = &self.target;
+        let mut pixels = self.pixels.lock();
+        if matches!(*pixels, Pixels::Dirty)
+            && let Key::Texture(tex) = t.texture.key
+        {
+            *pixels = t
+                .dev
+                .client
+                .read_texture(
+                    t.dev.id,
+                    t.dev.queue,
+                    tex,
+                    t.width,
+                    t.height,
+                    t.bgra,
+                    t.opaque,
+                )
+                .map_or(Pixels::Complete(None), Pixels::Pending);
+        }
+    }
+
+    fn image(&self) -> Option<Arc<RgbaImage>> {
+        self.start();
+        let mut pixels = self.pixels.lock();
+        if let Pixels::Complete(image) = &*pixels {
+            return image.clone();
+        }
+        let Pixels::Pending(rx) = std::mem::replace(&mut *pixels, Pixels::Complete(None)) else {
+            return None;
+        };
+        let rgba = rx.wait()?;
+        let image = Arc::new(RgbaImage::try_new(self.target.width, self.target.height, rgba).ok()?);
+        *pixels = Pixels::Complete(Some(image.clone()));
+        Some(image)
+    }
+}
+
+impl Surface {
+    pub(crate) fn set_wake(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.0.lock().wake = Some(Arc::new(wake));
+    }
+    pub(crate) fn image(&self) -> Option<Arc<RgbaImage>> {
+        let frame = self.0.lock().frame.clone()?;
+        frame.image()
+    }
+    fn clear(&self) {
+        let mut p = self.0.lock();
+        p.generation += 1;
+        p.frame = None;
+        if let Some(wake) = &p.wake {
+            wake();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Target {
+    surface: Weak<Mutex<Presentation>>,
+    generation: u64,
+    texture: Arc<Lease>,
+    dev: Arc<Device>,
+    width: u32,
+    height: u32,
+    bgra: bool,
+    opaque: bool,
+}
+
+impl Target {
+    pub(super) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.texture, &other.texture)
+    }
+    pub(super) fn publish(&self) {
+        let Some(p) = self.surface.upgrade() else {
+            return;
+        };
+        let mut p = p.lock();
+        if self.generation != p.generation {
+            return;
+        }
+        p.frame = Some(Arc::new(Frame {
+            target: self.clone(),
+            pixels: Mutex::new(Pixels::Dirty),
+        }));
+        if let Some(wake) = &p.wake {
+            wake();
+        }
+    }
+}
+
+pub(super) struct Context {
+    surface: Surface,
+    config: RefCell<Option<Config>>,
+}
+
+#[derive(Clone)]
+struct Config {
+    device: Arc<Device>,
+    format: String,
+    usage: t::TextureUsages,
+    opaque: bool,
+    views: Vec<t::TextureFormat>,
+}
+
+impl Context {
+    pub(super) fn target(&self, texture: Arc<Lease>, size: t::Extent3d) -> Option<Target> {
+        let c = self.config.borrow();
+        let c = c.as_ref()?;
+        Some(Target {
+            surface: Arc::downgrade(&self.surface.0),
+            generation: self.surface.0.lock().generation,
+            texture,
+            dev: c.device.clone(),
+            width: size.width,
+            height: size.height,
+            bgra: c.format == "bgra8unorm",
+            opaque: c.opaque,
+        })
+    }
+}
+
+pub(crate) fn build<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> Option<Obj<'s>> {
+    let ctx = new(scope, "GPUCanvasContext")?;
+    let surface = surface(scope, canvas).unwrap_or_default();
+    if let Some((host, handle)) = super::super::canvas::html_canvas_identity(scope, canvas) {
+        // The native canvas bridge verified both the host and the node.
+        unsafe { &mut *host }.register_gpu_canvas(handle, surface.clone());
+    }
+    bind(
+        scope,
+        ctx,
+        Object {
+            lease: None,
+            device: None,
+            state: State::Canvas(Context {
+                surface,
+                config: RefCell::new(None),
+            }),
+        },
+    );
+    attr(scope, ctx, "canvas", canvas.into());
+    attr(scope, canvas, CONTEXT, ctx.into());
+    attr(
+        scope,
+        canvas,
+        moli_webapi::canvas_context_values::CANVAS_BACKING_STORE_SLOT,
+        v8::undefined(scope).into(),
+    );
+    Some(ctx)
+}
+
+pub(crate) fn surface<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> Option<Surface> {
+    if let Some(ctx) = get_private_object(scope, canvas, CONTEXT)
+        && let Some(obj) = lookup(scope, ctx)
+        && let State::Canvas(c) = &obj.state
+    {
+        return Some(c.surface.clone());
+    }
+    if let Some(obj) = lookup(scope, canvas)
+        && let State::Placeholder(surface) = &obj.state
+    {
+        return Some(surface.clone());
+    }
+    None
+}
+
+pub(crate) fn attach_placeholder<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>, surface: Surface) {
+    bind(
+        scope,
+        canvas,
+        Object {
+            lease: None,
+            device: None,
+            state: State::Placeholder(surface),
+        },
+    );
+}
+
+pub(crate) fn pixels<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> Option<CanvasPixels> {
+    let s = surface(scope, canvas)?;
+    if let Some(image) = s.image() {
+        return Some(CanvasPixels::from_owned(
+            image.width,
+            image.height,
+            image.rgba.clone(),
+        ));
+    }
+    let (w, h) = canvas_like_dimensions(scope, canvas)?;
+    let len = moli_canvas::byte_len(w, h)?;
+    Some(CanvasPixels::from_owned(w, h, vec![0; len]))
+}
+
+pub(crate) fn active<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> bool {
+    get_private_object(scope, canvas, CONTEXT).is_some()
+}
+
+pub(crate) fn reset<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> bool {
+    let Some(ctx) = get_private_object(scope, canvas, CONTEXT) else {
+        return false;
+    };
+    if let Some(surface) = surface(scope, canvas) {
+        surface.clear();
+    }
+    expire_texture(scope, ctx);
+    true
+}
+
+pub(super) fn present<'s>(scope: &mut Scope<'s, '_>, ctx: Obj<'s>, generation: u64) {
+    let Some(obj) = lookup(scope, ctx) else {
+        return;
+    };
+    let State::Canvas(c) = &obj.state else {
+        return;
+    };
+    let frame = {
+        let mut s = c.surface.0.lock();
+        if generation != s.generation {
+            return;
+        }
+        s.generation += 1;
+        s.frame.clone()
+    };
+    if let Some(frame) = frame
+        && frame.target.generation == generation
+    {
+        frame.start();
+    }
+    expire_texture(scope, ctx);
+}
+
+// Enqueue destruction after any readback. A script retaining an old view may
+// still use it to encode commands, but it no longer has a live drawing buffer.
+fn expire_texture<'s>(scope: &mut Scope<'s, '_>, ctx: Obj<'s>) {
+    if let Some(texture) = get_private_object(scope, ctx, CURRENT)
+        && let Some(obj) = lookup(scope, texture)
+        && let Some(lease) = &obj.lease
+        && let Key::Texture(id) = lease.key
+    {
+        lease.client.send(move |gpu| gpu.texture_destroy(id));
+    }
+    attr(scope, ctx, CURRENT, v8::undefined(scope).into());
+}
+
+pub(super) fn call<'s>(
+    scope: &mut Scope<'s, '_>,
+    method: &str,
+    args: &Args<'s>,
+) -> Option<Val<'s>> {
+    let ctx = args.this();
+    let obj = lookup(scope, ctx)?;
+    let State::Canvas(c) = &obj.state else {
+        return None;
+    };
+    let canvas = get_private_object(scope, ctx, "canvas")?;
+    match method {
+        "configure" => {
+            let desc = dict(scope, args.get(0))?;
+            let device = member(scope, desc, "device")?;
+            let Some(d) =
+                lookup(scope, device).filter(|obj| matches!(obj.key(), Some(Key::Device(_))))
+            else {
+                return invalid(scope, "Expected a GPUDevice");
+            };
+            let format = text(scope, desc, "format", "")?;
+            if !matches!(format.as_str(), "rgba8unorm" | "bgra8unorm") {
+                return invalid(scope, "Unsupported GPU canvas format");
+            }
+            let opaque = match text(scope, desc, "alphaMode", "opaque")?.as_str() {
+                "opaque" => true,
+                "premultiplied" => false,
+                _ => return invalid(scope, "Invalid alpha mode"),
+            };
+            let usage = t::TextureUsages::from_bits(uint(scope, desc, "usage", 16u32)? & 31)?;
+            let views = texture::view_formats(scope, desc)?;
+            reset(scope, canvas);
+            attr(scope, ctx, CONFIG_DEVICE, device.into());
+            c.config.replace(Some(Config {
+                device: d.device()?.clone(),
+                format,
+                opaque,
+                usage,
+                views,
+            }));
+            return_void(scope)
+        }
+        "unconfigure" => {
+            reset(scope, canvas);
+            attr(scope, ctx, CONFIG_DEVICE, v8::undefined(scope).into());
+            c.config.take();
+            return_void(scope)
+        }
+        "getConfiguration" => {
+            let Some(config) = c.config.borrow().clone() else {
+                return Some(v8::null(scope).into());
+            };
+            let d = v8::Object::new(scope);
+            let device = get_private_value(scope, ctx, CONFIG_DEVICE)?;
+            d.create_data_property(scope, v8str(scope, "device").into(), device)?;
+            let format = v8_string(scope, &config.format)?;
+            d.create_data_property(scope, v8str(scope, "format").into(), format.into())?;
+            d.create_data_property(
+                scope,
+                v8str(scope, "usage").into(),
+                v8::Integer::new_from_unsigned(scope, config.usage.bits()).into(),
+            )?;
+            d.create_data_property(
+                scope,
+                v8str(scope, "alphaMode").into(),
+                v8str(
+                    scope,
+                    if config.opaque {
+                        "opaque"
+                    } else {
+                        "premultiplied"
+                    },
+                )
+                .into(),
+            )?;
+            Some(d.into())
+        }
+        _ => {
+            let Some(config) = c.config.borrow().clone() else {
+                crate::webidl::throw_dom_exception(
+                    scope,
+                    "InvalidStateError",
+                    "The WebGPU canvas is not configured",
+                );
+                return None;
+            };
+            if let Some(current) = get_private_value(scope, ctx, CURRENT) {
+                return Some(current);
+            }
+            let (width, height) = canvas_like_dimensions(scope, canvas)?;
+            let descriptor = rt::TextureDescriptor {
+                label: None,
+                size: t::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                dimension: t::TextureDimension::D2,
+                format: choice(scope, &config.format)?,
+                usage: config.usage,
+                mip_level_count: 1,
+                sample_count: 1,
+                view_formats: config.views,
+                texture_binding_view_dimension: None,
+            };
+            let texture =
+                texture::allocate(scope, &config.device, descriptor, &config.format, Some(c))?;
+            attr(scope, ctx, CURRENT, texture.into());
+            let generation = c.surface.0.lock().generation;
+            let (_, reply) = Pending::create(scope, Some(ctx))?;
+            reply.send(Reply::Present(generation));
+            Some(texture.into())
+        }
+    }
+}
+
+pub(crate) fn is_placeholder<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> bool {
+    crate::web_api_interfaces::HTMLCanvasElement::is_instance(scope, canvas)
+        && lookup(scope, canvas).is_some_and(|obj| matches!(obj.state, State::Placeholder(_)))
+}
+
+/// Context-free OffscreenCanvas transfers carry dimensions and optional
+/// presentation endpoint. The receiving isolate creates its own wrapper.
+#[derive(Clone, Debug)]
+pub(crate) struct Transfer {
+    width: u32,
+    height: u32,
+    surface: Option<Surface>,
+}
+
+impl Transfer {
+    pub(crate) fn take<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> Option<Self> {
+        use super::super::canvas::{
+            OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT, canvas_like_has_context,
+        };
+        if get_private_value(scope, canvas, DETACHED).is_some() {
+            crate::webidl::throw_dom_exception(
+                scope,
+                "DataCloneError",
+                "OffscreenCanvas was already transferred",
+            );
+            return None;
+        }
+        if canvas_like_has_context(scope, canvas) {
+            crate::webidl::throw_dom_exception(
+                scope,
+                "InvalidStateError",
+                "OffscreenCanvas has a rendering context",
+            );
+            return None;
+        }
+        let (width, height) = canvas_like_dimensions(scope, canvas)?;
+        let surface = surface(scope, canvas);
+        attr(
+            scope,
+            canvas,
+            DETACHED,
+            v8::Boolean::new(scope, true).into(),
+        );
+        for slot in [OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT] {
+            attr_num(scope, canvas, slot, 0.);
+        }
+        Some(Self {
+            width,
+            height,
+            surface,
+        })
+    }
+    pub(crate) fn receive<'s>(&self, scope: &mut Scope<'s, '_>) -> Option<Obj<'s>> {
+        let canvas =
+            super::super::canvas::build_offscreen_canvas_object(scope, self.width, self.height)?;
+        if let Some(surface) = &self.surface {
+            attach_placeholder(scope, canvas, surface.clone());
+        }
+        Some(canvas)
+    }
+}

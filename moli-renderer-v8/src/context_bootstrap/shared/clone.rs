@@ -437,6 +437,18 @@ fn parse_transfer_values<'s>(
             return None;
         }
         if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(candidate) {
+            #[cfg(feature = "webgpu")]
+            if !buffer.was_detached()
+                && crate::util::get_private_value(
+                    scope,
+                    buffer.into(),
+                    crate::context_bootstrap::webgpu::DETACH_KEY,
+                )
+                .is_some()
+            {
+                operation.throw_type_error(scope, "Mapped GPU buffers cannot be transferred.");
+                return None;
+            }
             if !buffer.was_detached() && !buffer.is_detachable() {
                 operation.throw_type_error(
                     scope,
@@ -450,6 +462,12 @@ fn parse_transfer_values<'s>(
         }
         if let Ok(object) = v8::Local::<v8::Object>::try_from(candidate) {
             match moli_webapi_declare::web_api_object_type(scope, object).map(|kind| kind.name()) {
+                #[cfg(feature = "webgpu")]
+                Some("OffscreenCanvas") => {
+                    seen.push(object.into());
+                    entries.push(WireTransfer::OffscreenCanvas(object));
+                    continue;
+                }
                 Some("VideoFrame") => {
                     if moli_webapi::video_frame::is_closed(scope, object) {
                         operation.throw_data_clone_error(

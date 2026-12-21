@@ -11,12 +11,16 @@ pub(crate) use runtime_state::{
     install_lightweight_popup_legacy_objects, window_realm_secure_context_available,
 };
 mod broadcast_channel;
-mod canvas;
+pub(crate) mod canvas;
+mod owner_promise;
+#[cfg(feature = "webgpu")]
+pub(crate) mod webgpu;
 pub(crate) use canvas::CanvasPixels;
 #[cfg(feature = "webgl")]
 pub(crate) use canvas::webgl as native_webgl;
 #[cfg(test)]
 pub(crate) use canvas::{native_webgl_enabled, taint_canvas_for_capture_test};
+pub(crate) use owner_promise::OwnerPromiseResult;
 mod chrome_runtime;
 mod close_watchers;
 mod payment_request;

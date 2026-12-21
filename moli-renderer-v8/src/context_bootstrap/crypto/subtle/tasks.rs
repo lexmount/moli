@@ -1,33 +1,5 @@
 use super::*;
-
-/// Where a finished WebCrypto blocking task routes its completion.
-///
-/// `Page` settles through the renderer owner queue (window/iframe runtimes);
-/// `Worker` settles through the dedicated/shared worker event loop. Both lanes
-/// snapshot inputs at the V8 boundary, run the primitive on the blocking pool,
-/// and reuse the same `WebCryptoTaskResult` / rejection mapping, so the
-/// renderer-visible promise outcome is identical regardless of lane.
-pub(crate) enum WebCryptoCompletionSink {
-    Page(crate::page_task_queue::RendererPageWebCryptoTaskProducer),
-    Worker {
-        task_id: u64,
-        tx: tokio::sync::mpsc::UnboundedSender<crate::worker::WorkerWebCryptoCompletion>,
-    },
-}
-
-impl WebCryptoCompletionSink {
-    /// Deliver exactly one result through the owner captured at registration.
-    pub(crate) fn send(self, result: Result<WebCryptoTaskResult, WebCryptoRejection>) {
-        match self {
-            WebCryptoCompletionSink::Page(producer) => {
-                let _ = producer.send(result);
-            }
-            WebCryptoCompletionSink::Worker { task_id, tx } => {
-                let _ = tx.send(crate::worker::WorkerWebCryptoCompletion { task_id, result });
-            }
-        }
-    }
-}
+use crate::context_bootstrap::owner_promise::OwnerPromiseSink as WebCryptoCompletionSink;
 
 pub(crate) fn register_webcrypto_task<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -36,26 +8,9 @@ pub(crate) fn register_webcrypto_task<'s>(
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return None;
     };
-    // Page runtimes expose a PageScriptHost on the global bridge and settle
-    // through the renderer owner queue. Worker globals do not, so fall back to
-    // the worker-owned completion lane routed through the worker event loop.
-    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-        // SAFETY: the global bridge stores the current realm's live
-        // PageScriptHost. Registration runs synchronously inside the V8
-        // callback before control returns to the owner. The returned producer
-        // captures the exact PageVm, Window realm, and never-reused task id.
-        let producer =
-            unsafe { &mut *host_ptr }.register_pending_webcrypto_task(scope, promise.resolver())?;
-        return Some((handle, WebCryptoCompletionSink::Page(producer)));
-    }
-    let (task_id, completion_tx) =
-        crate::worker::register_worker_webcrypto_task(scope, promise.resolver())?;
     Some((
         handle,
-        WebCryptoCompletionSink::Worker {
-            task_id,
-            tx: completion_tx,
-        },
+        WebCryptoCompletionSink::register(scope, promise.resolver())?,
     ))
 }
 

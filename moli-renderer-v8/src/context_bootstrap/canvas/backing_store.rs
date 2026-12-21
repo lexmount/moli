@@ -45,10 +45,14 @@ pub(crate) fn attach_canvas_like_context_object<'s>(
     if super::webgl::for_canvas(scope, canvas).is_some() {
         return;
     }
+    #[cfg(feature = "webgpu")]
+    if super::super::webgpu::canvas::active(scope, canvas) {
+        return;
+    }
     let _ = ensure_canvas_like_backing_store(scope, canvas);
 }
 
-pub(super) fn canvas_like_has_context<'s>(
+pub(crate) fn canvas_like_has_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) -> bool {
@@ -85,6 +89,10 @@ pub(crate) fn reset_canvas_like_backing_store<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) {
+    #[cfg(feature = "webgpu")]
+    if super::super::webgpu::canvas::reset(scope, canvas) {
+        return;
+    }
     set_canvas_like_origin_clean(scope, canvas, true);
     #[cfg(feature = "webgl")]
     if let Some(gl) = super::webgl::for_canvas(scope, canvas) {
@@ -147,6 +155,10 @@ pub(crate) fn reset_html_canvas_backing_store_for_dimension_assignment<'s>(
     #[cfg(feature = "webgl")]
     if super::webgl::for_canvas(scope, canvas).is_some() {
         return reset_canvas_like_backing_store(scope, canvas);
+    }
+    #[cfg(feature = "webgpu")]
+    if super::super::webgpu::canvas::reset(scope, canvas) {
+        return;
     }
     if get_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT).is_none() {
         let _ = unsafe { &mut *runtime_ptr }.remove_canvas_pixels(handle);
@@ -324,7 +336,7 @@ impl CanvasPixels {
         }
     }
 
-    #[cfg(any(test, feature = "webgl"))]
+    #[cfg(any(test, feature = "webgl", feature = "webgpu"))]
     pub(crate) fn from_owned(width: u32, height: u32, rgba: Vec<u8>) -> Self {
         assert_eq!(Some(rgba.len()), canvas_byte_len(width, height));
         Self {
@@ -335,7 +347,7 @@ impl CanvasPixels {
     }
 }
 
-pub(super) fn canvas_like_pixels_copy<'s>(
+pub(crate) fn canvas_like_pixels_copy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) -> Option<(Vec<u8>, u32, u32)> {
@@ -355,6 +367,12 @@ pub(super) fn canvas_like_pixels<'s>(
             return None;
         }
         return Some(CanvasPixels::from_owned(width, height, data));
+    }
+    #[cfg(feature = "webgpu")]
+    if super::super::webgpu::canvas::active(scope, canvas)
+        || super::super::webgpu::canvas::is_placeholder(scope, canvas)
+    {
+        return super::super::webgpu::canvas::pixels(scope, canvas);
     }
     let view = ensure_canvas_like_backing_store(scope, canvas)?;
     CanvasPixels::from_view(scope, view, width, height)
@@ -380,7 +398,7 @@ fn ensure_canvas_like_backing_store<'s>(
     Some(bytes)
 }
 
-pub(super) fn html_canvas_identity<'s>(
+pub(crate) fn html_canvas_identity<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, DomHandle)> {

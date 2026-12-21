@@ -46,6 +46,7 @@ pub(in crate::worker) fn drain_one_worker_blob_read(scope: &mut v8::PinScope<'_,
 /// pool. The worker owns the resolver and matches the completion back by the
 /// task id allocated for this worker lifetime.
 pub(in crate::worker) struct PendingWorkerWebCryptoTask {
+    pub(in crate::worker) passive: bool,
     pub(in crate::worker) resolver: v8::Global<v8::PromiseResolver>,
 }
 
@@ -54,7 +55,7 @@ pub(in crate::worker) struct PendingWorkerWebCryptoTask {
 /// page-side typed producer captures its exact Page/Window owner.
 pub(crate) struct WorkerWebCryptoCompletion {
     pub(crate) task_id: u64,
-    pub(crate) result: Result<WebCryptoTaskResult, WebCryptoRejection>,
+    pub(crate) result: crate::context_bootstrap::OwnerPromiseResult,
 }
 
 pub(in crate::worker) struct WorkerStorageTaskState {
@@ -92,6 +93,7 @@ impl WorkerGlobalState {
     /// V8 callback before control returns to the worker event loop.
     pub(in crate::worker) fn register_pending_webcrypto_task(
         &mut self,
+        passive: bool,
         resolver: v8::Global<v8::PromiseResolver>,
     ) -> (u64, mpsc::UnboundedSender<WorkerWebCryptoCompletion>) {
         let task_id = self.next_webcrypto_task_id;
@@ -99,7 +101,7 @@ impl WorkerGlobalState {
             .checked_add(1)
             .expect("worker WebCrypto task id exhausted");
         self.pending_webcrypto
-            .insert(task_id, PendingWorkerWebCryptoTask { resolver });
+            .insert(task_id, PendingWorkerWebCryptoTask { resolver, passive });
         (task_id, self.webcrypto_completion_tx.clone())
     }
 
@@ -143,13 +145,14 @@ impl WorkerGlobalState {
 /// or a bare unit-test context). This is the worker-lane analog of the page
 /// `register_webcrypto_task`.
 pub(crate) fn register_worker_webcrypto_task(
+    passive: bool,
     scope: &mut v8::PinScope<'_, '_>,
     resolver: v8::Local<'_, v8::PromiseResolver>,
 ) -> Option<(u64, mpsc::UnboundedSender<WorkerWebCryptoCompletion>)> {
     let state = get_worker_state(scope)?;
     let resolver = v8::Global::new(scope, resolver);
     let mut state = state.borrow_mut();
-    Some(state.register_pending_webcrypto_task(resolver))
+    Some(state.register_pending_webcrypto_task(passive, resolver))
 }
 
 pub(crate) fn register_worker_storage_task(
@@ -235,11 +238,7 @@ pub(in crate::worker) fn drain_worker_webcrypto_completion(
         pending
     };
     let resolver = v8::Local::new(scope, &pending.resolver);
-    crate::script_vm::webcrypto_tasks::settle_webcrypto_task_result(
-        scope,
-        resolver,
-        completion.result,
-    );
+    completion.result.settle(scope, resolver);
 }
 
 pub(in crate::worker) fn drain_worker_storage_completion(

@@ -1,0 +1,633 @@
+use super::*;
+use rt::{encoders as c, ffi::FfiOption as F};
+
+/// Shared by the encoder and its passes. Only destinations of submitted
+/// command buffers can publish a frame.
+#[derive(Clone, Default)]
+pub(super) struct Writes(Rc<RefCell<Vec<canvas::Target>>>);
+
+impl Writes {
+    fn add(&self, t: &canvas::Target) {
+        let mut writes = self.0.borrow_mut();
+        if !writes.iter().any(|w| w.same(t)) {
+            writes.push(t.clone());
+        }
+    }
+    pub(super) fn track<'s>(&self, scope: &mut Scope<'s, '_>, obj: Obj<'s>) {
+        if let Some(obj) = lookup(scope, obj)
+            && let State::Texture(texture) = &obj.state
+            && let Some(target) = &texture.target
+        {
+            self.add(target);
+        }
+    }
+    fn extend(&self, obj: &Object) {
+        if let State::Commands(other) = &obj.state
+            && !Rc::ptr_eq(&other.0, &self.0)
+        {
+            for target in other.0.borrow().iter() {
+                self.add(target);
+            }
+        }
+    }
+    fn publish(&self) {
+        for t in self.0.borrow().iter() {
+            t.publish();
+        }
+    }
+}
+
+pub(super) fn encoder<'s>(scope: &mut Scope<'s, '_>, dev: &Arc<Device>) -> Option<Obj<'s>> {
+    let device = dev.id;
+    let id = dev.client.allocate(|h| h.command_encoders.process());
+    dev.client
+        .send(move |g| g.device_create_command_encoder(device, &Default::default(), id));
+    wrap(
+        scope,
+        "GPUCommandEncoder",
+        dev,
+        Key::Encoder(id),
+        State::Commands(Writes::default()),
+    )
+}
+
+fn color<'s>(scope: &mut Scope<'s, '_>, v: Val<'s>) -> Option<t::Color> {
+    let d = dict(scope, v)?;
+    Some(t::Color {
+        r: coordinate(scope, d, 0, "r", 0.)?,
+        g: coordinate(scope, d, 1, "g", 0.)?,
+        b: coordinate(scope, d, 2, "b", 0.)?,
+        a: coordinate(scope, d, 3, "a", 0.)?,
+    })
+}
+
+fn attachment<'s>(scope: &mut Scope<'s, '_>, w: &Writes, v: Val<'s>) -> Option<id::TextureViewId> {
+    let o = Obj::try_from(v).ok()?;
+    let Key::View(id) = key(scope, v)? else {
+        return invalid(scope, "Expected a GPUTextureView");
+    };
+    w.track(scope, o);
+    Some(id)
+}
+
+fn render_pass<'s>(
+    scope: &mut Scope<'s, '_>,
+    writes: &Writes,
+    desc: Obj<'s>,
+) -> Option<c::RenderPassDescriptor<'static>> {
+    let mut colors = vec![];
+    for v in items(scope, desc, "colorAttachments")? {
+        if v.is_null() {
+            colors.push(None);
+            continue;
+        }
+        let d = dict(scope, v)?;
+        let view = field(scope, d, "view")?;
+        let view = attachment(scope, writes, view)?;
+        let target = field(scope, d, "resolveTarget")?;
+        let resolve_target = if target.is_undefined() {
+            None
+        } else {
+            Some(attachment(scope, writes, target)?)
+        };
+        let load_op = match text(scope, d, "loadOp", "")?.as_str() {
+            "clear" => {
+                let v = field(scope, d, "clearValue")?;
+                c::LoadOp::Clear(color(scope, v)?)
+            }
+            "load" => c::LoadOp::Load,
+            _ => return invalid(scope, "Invalid loadOp"),
+        };
+        colors.push(Some(c::RenderPassColorAttachment {
+            view,
+            resolve_target,
+            load_op,
+            store_op: option(scope, d, "storeOp", "")?,
+            depth_slice: optional_num(scope, d, "depthSlice")?.map_or(F::None, F::Some),
+        }));
+    }
+    let depth = field(scope, desc, "depthStencilAttachment")?;
+    let depth_stencil_attachment = if depth.is_undefined() {
+        None
+    } else {
+        let d = dict(scope, depth)?;
+        let v = field(scope, d, "view")?;
+        let view = attachment(scope, writes, v)?;
+        let depth = c::PassChannel {
+            read_only: flag(scope, d, "depthReadOnly")?,
+            store_op: optional(scope, d, "depthStoreOp")?.map_or(F::None, F::Some),
+            load_op: match text(scope, d, "depthLoadOp", "")?.as_str() {
+                "load" => F::Some(c::LoadOp::Load),
+                "clear" => {
+                    let n = field(scope, d, "depthClearValue")?;
+                    F::Some(c::LoadOp::Clear(F::Some(number(scope, n, 0.)? as f32)))
+                }
+                _ => F::None,
+            },
+        };
+        let stencil = c::PassChannel {
+            read_only: flag(scope, d, "stencilReadOnly")?,
+            store_op: optional(scope, d, "stencilStoreOp")?.map_or(F::None, F::Some),
+            load_op: match text(scope, d, "stencilLoadOp", "")?.as_str() {
+                "load" => F::Some(c::LoadOp::Load),
+                "clear" => F::Some(c::LoadOp::Clear(F::Some(uint(
+                    scope,
+                    d,
+                    "stencilClearValue",
+                    0u32,
+                )?))),
+                _ => F::None,
+            },
+        };
+        Some(c::RenderPassDepthStencilAttachment {
+            view,
+            depth,
+            stencil,
+        })
+    };
+    Some(c::RenderPassDescriptor {
+        color_attachments: colors.into(),
+        depth_stencil_attachment,
+        ..Default::default()
+    })
+}
+
+fn image_layout<'s>(scope: &mut Scope<'s, '_>, d: Obj<'s>) -> Option<t::TexelCopyBufferLayout> {
+    Some(t::TexelCopyBufferLayout {
+        offset: uint(scope, d, "offset", 0u64)?,
+        bytes_per_row: optional_num(scope, d, "bytesPerRow")?,
+        rows_per_image: optional_num(scope, d, "rowsPerImage")?,
+    })
+}
+fn image_buffer<'s>(scope: &mut Scope<'s, '_>, d: Obj<'s>) -> Option<c::TexelCopyBufferInfo> {
+    let Key::Buffer(buffer) = resource(scope, d, "buffer")? else {
+        return invalid(scope, "Expected a GPUBuffer");
+    };
+    Some(c::TexelCopyBufferInfo {
+        buffer,
+        layout: image_layout(scope, d)?,
+    })
+}
+fn image_texture<'s>(
+    scope: &mut Scope<'s, '_>,
+    d: Obj<'s>,
+    writes: Option<&Writes>,
+) -> Option<(c::TexelCopyTextureInfo, t::TextureFormat)> {
+    let obj = member(scope, d, "texture")?;
+    let o = lookup(scope, obj)?;
+    let Key::Texture(texture) = o.key()? else {
+        return invalid(scope, "Expected a GPUTexture");
+    };
+    let State::Texture(info) = &o.state else {
+        return None;
+    };
+    if let Some(w) = writes {
+        w.track(scope, obj);
+    } else if info.target.is_some() && !info.usage.contains(t::TextureUsages::COPY_SRC) {
+        return invalid(scope, "Canvas texture was not configured for COPY_SRC");
+    }
+    let origin = member(scope, d, "origin")?;
+    let origin = t::Origin3d {
+        x: coordinate(scope, origin, 0, "x", 0.)? as u32,
+        y: coordinate(scope, origin, 1, "y", 0.)? as u32,
+        z: coordinate(scope, origin, 2, "z", 0.)? as u32,
+    };
+    Some((
+        c::TexelCopyTextureInfo {
+            texture,
+            origin,
+            mip_level: uint(scope, d, "mipLevel", 0u32)?,
+            aspect: option(scope, d, "aspect", "all")?,
+        },
+        info.format,
+    ))
+}
+
+fn external_pixels<'s>(
+    scope: &mut Scope<'s, '_>,
+    source: Obj<'s>,
+    size: t::Extent3d,
+) -> Option<Vec<u8>> {
+    let obj = member(scope, source, "source")?;
+    let (bytes, width, height) = if crate::web_api_interfaces::ImageData::is_instance(scope, obj) {
+        let img = moli_webapi::image_data::image_data_clone_payload_from_object(scope, obj)?;
+        (img.bytes, img.width, img.height)
+    } else {
+        // Reuse CanvasImageSource snapshots, including origin-clean and
+        // detached image checks, before crossing the device timeline.
+        super::super::canvas::image_source_pixels(
+            scope,
+            obj,
+            crate::native_bridge::CanvasImageSize::NaturalPixels,
+        )?
+    };
+    let origin = member(scope, source, "origin")?;
+    let x = coordinate(scope, origin, 0, "x", 0.)? as u32;
+    let y = coordinate(scope, origin, 1, "y", 0.)? as u32;
+    if size.depth_or_array_layers != 1
+        || x.checked_add(size.width)? > width
+        || y.checked_add(size.height)? > height
+    {
+        crate::webidl::throw_dom_exception(scope, "OperationError", "Image copy outside source");
+        return None;
+    }
+    let flip = flag(scope, source, "flipY")?;
+    let mut out = vec![];
+    for row in 0..size.height {
+        let row = if flip { size.height - 1 - row } else { row };
+        let start = (((y + row) as usize) * width as usize + x as usize) * 4;
+        out.extend_from_slice(bytes.get(start..start + size.width as usize * 4)?);
+    }
+    Some(out)
+}
+
+fn queue<'s>(
+    scope: &mut Scope<'s, '_>,
+    dev: &Arc<Device>,
+    method: &str,
+    args: &Args<'s>,
+) -> Option<Val<'s>> {
+    let client = &dev.client;
+    let queue = dev.queue;
+    let writes = Writes::default();
+    match method {
+        "submit" => {
+            let mut ids = vec![];
+            for v in list(scope, args.get(0))? {
+                let obj = lookup(scope, Obj::try_from(v).ok()?)?;
+                let Key::Command(id) = obj.key()? else {
+                    return invalid(scope, "Expected a GPUCommandBuffer");
+                };
+                writes.extend(&obj);
+                ids.push(id);
+            }
+            client.send(move |g| {
+                g.queue_submit(queue, &ids);
+            });
+        }
+        "onSubmittedWorkDone" => {
+            let (promise, reply) = Pending::create(scope, None)?;
+            client.send(move |g| {
+                g.queue_on_submitted_work_done(queue, Box::new(move || reply.send(Reply::Done)));
+            });
+            return Some(promise);
+        }
+        "writeBuffer" => {
+            let Key::Buffer(buffer) = key(scope, args.get(0))? else {
+                return invalid(scope, "Expected a GPUBuffer");
+            };
+            let offset = integer(scope, args.get(1), 0u64)?;
+            let source = args.get(2);
+            let unit = if let Ok(a) = v8::Local::<v8::TypedArray>::try_from(source) {
+                a.byte_length().checked_div(a.length()).unwrap_or(1)
+            } else {
+                1
+            };
+            let start = integer(scope, args.get(3), 0usize)?.checked_mul(unit)?;
+            let length = maybe_num::<usize>(scope, args.get(4))?;
+            let data = moli_v8_util::buffer_source_bytes_from_value(scope, source)?;
+            let len = match length {
+                Some(n) => n.checked_mul(unit)?,
+                None => data.len().saturating_sub(start),
+            };
+            let Some(slice) = data
+                .get(start..start.checked_add(len)?)
+                .filter(|s| s.len().is_multiple_of(4))
+            else {
+                crate::webidl::throw_dom_exception(
+                    scope,
+                    "OperationError",
+                    "Invalid writeBuffer source range",
+                );
+                return None;
+            };
+            let data = if len == data.len() {
+                data
+            } else {
+                slice.to_vec()
+            };
+            client.send(move |g| g.queue_write_buffer(queue, buffer, offset, &data));
+        }
+        "writeTexture" => {
+            let d = dict(scope, args.get(0))?;
+            let (dest, _) = image_texture(scope, d, Some(&writes))?;
+            let data = moli_v8_util::buffer_source_bytes_from_value(scope, args.get(1))?;
+            let layout = dict(scope, args.get(2))?;
+            let layout = image_layout(scope, layout)?;
+            let size = extent(scope, args.get(3))?;
+            client.send(move |g| g.queue_write_texture(queue, &dest, &data, &layout, &size));
+        }
+        "copyExternalImageToTexture" => {
+            let source = dict(scope, args.get(0))?;
+            let d = dict(scope, args.get(1))?;
+            let (dest, format) = image_texture(scope, d, Some(&writes))?;
+            let size = extent(scope, args.get(2))?;
+            let mut bytes = external_pixels(scope, source, size)?;
+            let bgra = match format {
+                t::TextureFormat::Bgra8Unorm | t::TextureFormat::Bgra8UnormSrgb => true,
+                t::TextureFormat::Rgba8Unorm | t::TextureFormat::Rgba8UnormSrgb => false,
+                _ => {
+                    dev.validation_error(
+                        "GPUQueue.copyExternalImageToTexture",
+                        "Unsupported destination format",
+                    );
+                    return return_void(scope);
+                }
+            };
+            let premultiply = flag(scope, d, "premultipliedAlpha")?;
+            for pixel in bytes.as_chunks_mut::<4>().0 {
+                if bgra {
+                    pixel.swap(0, 2);
+                }
+                if premultiply {
+                    let alpha = u16::from(pixel[3]);
+                    for c in &mut pixel[..3] {
+                        *c = ((u16::from(*c) * alpha + 127) / 255) as u8;
+                    }
+                }
+            }
+            let layout = t::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.width.checked_mul(4)?),
+                rows_per_image: None,
+            };
+            client.send(move |g| g.queue_write_texture(queue, &dest, &bytes, &layout, &size));
+        }
+        _ => return None,
+    }
+    writes.publish();
+    return_void(scope)
+}
+
+pub(super) fn call<'s>(
+    scope: &mut Scope<'s, '_>,
+    obj: &Object,
+    method: &str,
+    args: &Args<'s>,
+) -> Option<Val<'s>> {
+    let dev = obj.device()?;
+    let client = &dev.client;
+    let receiver = obj.key()?;
+    if matches!(receiver, Key::Queue(_)) {
+        return queue(scope, dev, method, args);
+    }
+    let State::Commands(writes) = &obj.state else {
+        return None;
+    };
+    let a = |s: &mut Scope<'s, '_>, i, default| integer::<u32>(s, args.get(i), default);
+    match (receiver, method) {
+        (Key::Encoder(enc), "beginComputePass") => {
+            let id = client.allocate(|h| h.compute_passes.process());
+            client
+                .send(move |g| g.command_encoder_begin_compute_pass(enc, &Default::default(), id));
+            return wrap(
+                scope,
+                "GPUComputePassEncoder",
+                dev,
+                Key::ComputePass(id),
+                State::Commands(writes.clone()),
+            )
+            .map(Into::into);
+        }
+        (Key::Encoder(enc), "beginRenderPass") => {
+            let desc = dict(scope, args.get(0))?;
+            let pass = render_pass(scope, writes, desc)?;
+            let id = client.allocate(|h| h.render_passes.process());
+            client.send(move |g| g.command_encoder_begin_render_pass(enc, &pass, id));
+            return wrap(
+                scope,
+                "GPURenderPassEncoder",
+                dev,
+                Key::RenderPass(id),
+                State::Commands(writes.clone()),
+            )
+            .map(Into::into);
+        }
+        (Key::Encoder(enc), "finish") => {
+            let id = client.allocate(|h| h.command_buffers.process());
+            client.send(move |g| g.command_encoder_finish(enc, &Default::default(), id));
+            return wrap(
+                scope,
+                "GPUCommandBuffer",
+                dev,
+                Key::Command(id),
+                State::Commands(writes.clone()),
+            )
+            .map(Into::into);
+        }
+        (Key::Encoder(enc), "clearBuffer") => {
+            let Key::Buffer(b) = key(scope, args.get(0))? else {
+                return invalid(scope, "Expected a GPUBuffer");
+            };
+            let off = integer(scope, args.get(1), 0u64)?;
+            let size = maybe_num(scope, args.get(2))?;
+            client.send(move |g| g.command_encoder_clear_buffer(enc, b, off, size));
+        }
+        (Key::Encoder(enc), "copyBufferToBuffer") => {
+            let short = args.get(1).is_object();
+            let Key::Buffer(src) = key(scope, args.get(0))? else {
+                return invalid(scope, "Expected source GPUBuffer");
+            };
+            let Key::Buffer(dst) = key(scope, args.get(if short { 1 } else { 2 }))? else {
+                return invalid(scope, "Expected destination GPUBuffer");
+            };
+            let from = if short {
+                0
+            } else {
+                integer(scope, args.get(1), 0u64)?
+            };
+            let to = if short {
+                0
+            } else {
+                integer(scope, args.get(3), 0u64)?
+            };
+            let len = maybe_num(scope, args.get(if short { 2 } else { 4 }))?;
+            client.send(move |g| {
+                g.command_encoder_copy_buffer_to_buffer(enc, src, from, dst, to, len)
+            });
+        }
+        (
+            Key::Encoder(enc),
+            "copyTextureToTexture" | "copyBufferToTexture" | "copyTextureToBuffer",
+        ) => {
+            let src = dict(scope, args.get(0))?;
+            let dst = dict(scope, args.get(1))?;
+            let size = extent(scope, args.get(2))?;
+            match method {
+                "copyTextureToBuffer" => {
+                    let (src, _) = image_texture(scope, src, None)?;
+                    let dst = image_buffer(scope, dst)?;
+                    client.send(move |g| {
+                        g.command_encoder_copy_texture_to_buffer(enc, &src, &dst, &size)
+                    });
+                }
+                "copyBufferToTexture" => {
+                    let src = image_buffer(scope, src)?;
+                    let (dst, _) = image_texture(scope, dst, Some(writes))?;
+                    client.send(move |g| {
+                        g.command_encoder_copy_buffer_to_texture(enc, &src, &dst, &size)
+                    });
+                }
+                _ => {
+                    let (src, _) = image_texture(scope, src, None)?;
+                    let (dst, _) = image_texture(scope, dst, Some(writes))?;
+                    client.send(move |g| {
+                        g.command_encoder_copy_texture_to_texture(enc, &src, &dst, &size)
+                    });
+                }
+            }
+        }
+        (_, "setPipeline") => match (receiver, key(scope, args.get(0))?) {
+            (Key::ComputePass(p), Key::Compute(id)) => {
+                client.send(move |g| g.compute_pass_set_pipeline(p, id))
+            }
+            (Key::RenderPass(p), Key::Render(id)) => {
+                client.send(move |g| g.render_pass_set_pipeline(p, id))
+            }
+            _ => return invalid(scope, "Wrong pipeline kind"),
+        },
+        (_, "setBindGroup") => {
+            let index = a(scope, 0, 0)?;
+            let group = if args.get(1).is_null() {
+                None
+            } else {
+                let group = lookup(scope, Obj::try_from(args.get(1)).ok()?)?;
+                let Key::Group(id) = group.key()? else {
+                    return invalid(scope, "Expected a GPUBindGroup");
+                };
+                writes.extend(&group);
+                Some(id)
+            };
+            let offsets = list(scope, args.get(2))?
+                .into_iter()
+                .map(|v| integer(scope, v, 0u32))
+                .collect::<Option<Vec<_>>>()?;
+            let start = integer(scope, args.get(3), 0usize)?;
+            let n = integer(scope, args.get(4), offsets.len().saturating_sub(start))?;
+            let offsets = offsets.get(start..start.checked_add(n)?)?.to_vec();
+            match receiver {
+                Key::ComputePass(p) => {
+                    client.send(move |g| g.compute_pass_set_bind_group(p, index, group, &offsets))
+                }
+                Key::RenderPass(p) => {
+                    client.send(move |g| g.render_pass_set_bind_group(p, index, group, &offsets))
+                }
+                _ => return None,
+            }
+        }
+        (Key::ComputePass(p), "dispatchWorkgroups") => {
+            let (x, y, z) = (a(scope, 0, 0)?, a(scope, 1, 1)?, a(scope, 2, 1)?);
+            client.send(move |g| g.compute_pass_dispatch_workgroups(p, x, y, z));
+        }
+        (Key::ComputePass(p), "end") => client.send(move |g| g.compute_pass_end(p)),
+        (Key::RenderPass(p), "end") => client.send(move |g| g.render_pass_end(p)),
+        (Key::RenderPass(p), "draw") => {
+            let (n, i, v, b) = (
+                a(scope, 0, 0)?,
+                a(scope, 1, 1)?,
+                a(scope, 2, 0)?,
+                a(scope, 3, 0)?,
+            );
+            client.send(move |g| g.render_pass_draw(p, n, i, v, b));
+        }
+        (Key::RenderPass(p), "drawIndexed") => {
+            let (n, i, v, b) = (
+                a(scope, 0, 0)?,
+                a(scope, 1, 1)?,
+                a(scope, 2, 0)?,
+                a(scope, 4, 0)?,
+            );
+            let base = number(scope, args.get(3), 0.)? as i32;
+            client.send(move |g| g.render_pass_draw_indexed(p, n, i, v, base, b));
+        }
+        (_, "dispatchWorkgroupsIndirect" | "drawIndirect" | "drawIndexedIndirect") => {
+            let Key::Buffer(b) = key(scope, args.get(0))? else {
+                return invalid(scope, "Expected a GPUBuffer");
+            };
+            let off = integer(scope, args.get(1), 0u64)?;
+            match receiver {
+                Key::ComputePass(p) => {
+                    client.send(move |g| g.compute_pass_dispatch_workgroups_indirect(p, b, off))
+                }
+                Key::RenderPass(p) if method == "drawIndirect" => {
+                    client.send(move |g| g.render_pass_draw_indirect(p, b, off))
+                }
+                Key::RenderPass(p) => {
+                    client.send(move |g| g.render_pass_draw_indexed_indirect(p, b, off))
+                }
+                _ => return None,
+            }
+        }
+        (Key::RenderPass(p), "setVertexBuffer") => {
+            let slot = a(scope, 0, 0)?;
+            let b = if args.get(1).is_null() {
+                None
+            } else {
+                let Key::Buffer(id) = key(scope, args.get(1))? else {
+                    return invalid(scope, "Expected a GPUBuffer");
+                };
+                Some(id)
+            };
+            let off = integer(scope, args.get(2), 0u64)?;
+            let size = maybe_num(scope, args.get(3))?;
+            client.send(move |g| g.render_pass_set_vertex_buffer(p, slot, b, off, size));
+        }
+        (Key::RenderPass(p), "setIndexBuffer") => {
+            let Key::Buffer(b) = key(scope, args.get(0))? else {
+                return invalid(scope, "Expected a GPUBuffer");
+            };
+            let name = string(scope, args.get(1))?;
+            let index = choice(scope, &name)?;
+            let off = integer(scope, args.get(2), 0u64)?;
+            let size = maybe_num(scope, args.get(3))?;
+            client.send(move |g| g.render_pass_set_index_buffer(p, b, index, off, size));
+        }
+        (Key::RenderPass(p), "setViewport") => {
+            let f = |s: &mut Scope<'s, '_>, i| number(s, args.get(i), 0.).map(|x| x as f32);
+            let (x, y, w, h, near, far) = (
+                f(scope, 0)?,
+                f(scope, 1)?,
+                f(scope, 2)?,
+                f(scope, 3)?,
+                f(scope, 4)?,
+                f(scope, 5)?,
+            );
+            client.send(move |g| g.render_pass_set_viewport(p, x, y, w, h, near, far));
+        }
+        (Key::RenderPass(p), "setScissorRect") => {
+            let (x, y, w, h) = (
+                a(scope, 0, 0)?,
+                a(scope, 1, 0)?,
+                a(scope, 2, 0)?,
+                a(scope, 3, 0)?,
+            );
+            client.send(move |g| g.render_pass_set_scissor_rect(p, x, y, w, h));
+        }
+        (Key::RenderPass(p), "setStencilReference") => {
+            let n = a(scope, 0, 0)?;
+            client.send(move |g| g.render_pass_set_stencil_reference(p, n));
+        }
+        (Key::RenderPass(p), "setBlendConstant") => {
+            let color = color(scope, args.get(0))?;
+            client.send(move |g| g.render_pass_set_blend_constant(p, color));
+        }
+        _ => {
+            let label = string(scope, args.get(0))?;
+            let push = method == "pushDebugGroup";
+            let pop = method == "popDebugGroup";
+            client.send(move |g| match receiver {
+                Key::ComputePass(id) if push => g.compute_pass_push_debug_group(id, &label, 0),
+                Key::ComputePass(id) if pop => g.compute_pass_pop_debug_group(id),
+                Key::ComputePass(id) => g.compute_pass_insert_debug_marker(id, &label, 0),
+                Key::RenderPass(id) if push => g.render_pass_push_debug_group(id, &label, 0),
+                Key::RenderPass(id) if pop => g.render_pass_pop_debug_group(id),
+                Key::RenderPass(id) => g.render_pass_insert_debug_marker(id, &label, 0),
+                Key::Encoder(id) if push => g.command_encoder_push_debug_group(id, &label),
+                Key::Encoder(id) if pop => g.command_encoder_pop_debug_group(id),
+                Key::Encoder(id) => g.command_encoder_insert_debug_marker(id, &label),
+                _ => {}
+            })
+        }
+    }
+    return_void(scope)
+}

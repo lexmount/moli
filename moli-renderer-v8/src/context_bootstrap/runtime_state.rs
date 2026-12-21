@@ -1963,6 +1963,10 @@ fn install_window_runtime_state<'s>(
         .map_err(|error| anyhow!(error.to_string()))?;
     install_document_runtime_state(scope, global)?;
     install_navigator_runtime_state(scope, global, secure_context_available)?;
+    #[cfg(feature = "webgpu")]
+    if secure_context_available {
+        super::webgpu::install_constants(scope, global);
+    }
     let document_loader = runtime
         .current_document_resource_loader()
         .expect("Window bootstrap requires the committed Document resource authority");

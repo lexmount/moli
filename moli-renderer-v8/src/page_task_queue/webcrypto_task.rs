@@ -1,7 +1,7 @@
 use moli_owner_queue::{OwnerReadyTaskRoute, OwnerReadyTaskSource};
 
 use crate::{
-    context_bootstrap::{WebCryptoRejection, WebCryptoTaskResult},
+    context_bootstrap::OwnerPromiseResult,
     native_bridge::WindowExecutionContextIdentity,
     resource_ready::{ReadyPageTask, RendererPageTaskReadyMetadata},
     runtime::{PageOwnerTurnOutcome, RendererDocumentToken},
@@ -82,14 +82,11 @@ impl RendererPageWebCryptoTaskOwner {
 #[derive(Debug)]
 pub(crate) struct RendererPageWebCryptoTask {
     owner: RendererPageWebCryptoTaskOwner,
-    result: Result<WebCryptoTaskResult, WebCryptoRejection>,
+    result: OwnerPromiseResult,
 }
 
 impl RendererPageWebCryptoTask {
-    fn new(
-        owner: RendererPageWebCryptoTaskOwner,
-        result: Result<WebCryptoTaskResult, WebCryptoRejection>,
-    ) -> Self {
+    fn new(owner: RendererPageWebCryptoTaskOwner, result: OwnerPromiseResult) -> Self {
         Self { owner, result }
     }
 
@@ -97,7 +94,7 @@ impl RendererPageWebCryptoTask {
         self.owner
     }
 
-    pub(crate) fn into_result(self) -> Result<WebCryptoTaskResult, WebCryptoRejection> {
+    pub(crate) fn into_result(self) -> OwnerPromiseResult {
         self.result
     }
 }
@@ -167,11 +164,12 @@ impl RendererPageWebCryptoTaskProducer {
 
     pub(crate) fn send(
         self,
-        result: Result<WebCryptoTaskResult, WebCryptoRejection>,
+        result: impl Into<OwnerPromiseResult>,
     ) -> Result<(), RendererPageWebCryptoTaskRouteClosed> {
         self.task_route
             .send_and_signal_if_newly_ready(ReadyPageTask::new(RendererPageWebCryptoTask::new(
-                self.owner, result,
+                self.owner,
+                result.into(),
             )))
             .map_err(|_| RendererPageWebCryptoTaskRouteClosed)
     }
