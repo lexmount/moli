@@ -629,6 +629,37 @@ fn exec_command_insert_text_edits_focused_text_controls_and_contenteditable() {
     );
 }
 #[test]
+fn forward_delete_removes_a_grapheme_in_an_editing_host() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = 'abc';
+            el.focus();
+            const s = getSelection();
+            s.setBaseAndExtent(el.firstChild, 2, el.firstChild, 1);
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+
+            for (const cluster of ['e\u0301', '👩‍🔬', '🇧🇷', '👍🏽']) {
+                el.textContent = 'a' + cluster + 'b';
+                s.collapse(el.firstChild, 1);
+                if (!document.execCommand('forwardDelete') || el.textContent !== 'ab' ||
+                    s.anchorOffset !== 1 || !s.isCollapsed) return false;
+            }
+            el.textContent = 'ae\u0301z';
+            s.setBaseAndExtent(el.firstChild, 1, el.firstChild, 2);
+            return document.execCommand('forwardDelete') && el.textContent === 'a\u0301z';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn selection_contains_node_tracks_slot_assignment_without_changing_dom_ranges() {
     let mut vm = new_parsed_test_vm(
         "https://selection-slot.test/",
