@@ -17,7 +17,7 @@ use super::super::node::{
 use super::super::throw_dom_exception;
 #[cfg(feature = "devtools")]
 use super::focus::is_disabled_form_control;
-use super::focus::{focus_element, is_focusable, update_focus};
+use super::focus::{is_focusable, run_popover_focusing_steps, update_focus};
 #[cfg(feature = "devtools")]
 use super::forms::{
     form_associated_form_owner, is_valid_submit_button, normalized_button_command,
@@ -434,7 +434,7 @@ fn show_popover_steps(
                 .or_else(|| runtime.document_focus_fallback_handle());
         }
     }
-    autofocus_popover_descendant(scope, runtime_ptr, handle);
+    run_popover_focusing_steps(scope, runtime_ptr, handle);
     let runtime = unsafe { &mut *runtime_ptr };
     if previous_focus.is_some() && popover_is_open_in_document(runtime, document, handle) {
         runtime.set_popover_focus_restore_target(handle, previous_focus);
@@ -721,50 +721,6 @@ pub(crate) fn handle_popover_attribute_change(
     if new_type.is_none() && effective_popover_state(runtime, handle).is_none() {
         runtime.clear_popover_toggle_task_tracker(scope, handle);
     }
-}
-
-fn autofocus_popover_descendant(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
-) {
-    let runtime = unsafe { &*runtime_ptr };
-    if runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .is_some_and(|element| element.has_attribute("autofocus"))
-    {
-        focus_element(scope, runtime_ptr, handle);
-        return;
-    }
-    let target = first_light_tree_autofocus_descendant(runtime, handle);
-    if let Some(target) = target {
-        focus_element(scope, runtime_ptr, target);
-    }
-}
-
-fn first_light_tree_autofocus_descendant(
-    runtime: &PageScriptHost,
-    root: DomHandle,
-) -> Option<DomHandle> {
-    let mut stack = runtime.dom_host().child_handles(root).collect::<Vec<_>>();
-    stack.reverse();
-    while let Some(handle) = stack.pop() {
-        if runtime
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute("autofocus"))
-            && is_focusable(runtime, handle)
-        {
-            return Some(handle);
-        }
-        let mut children = runtime.dom_host().child_handles(handle).collect::<Vec<_>>();
-        children.reverse();
-        stack.extend(children);
-    }
-    None
 }
 
 fn restore_popover_focus_if_needed(
