@@ -37,6 +37,43 @@ fn svg_create_rect_supports_capability_detection_and_detached_float_values() {
 }
 
 #[test]
+fn xml_markup_getters_validate_local_names_only_in_the_serialized_subtree() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const doc = document.implementation.createDocument(null, 'root');
+            const root = doc.documentElement;
+            const invalid = fn => {
+                try { fn(); return false; }
+                catch (error) { return error.name === 'InvalidStateError'; }
+            };
+            const el = root.appendChild(doc.createElement('a:b'));
+            el.append('text');
+            if (el.innerHTML !== 'text' || !invalid(() => el.outerHTML) ||
+                !invalid(() => root.innerHTML)) return false;
+            if (!new XMLSerializer().serializeToString(el).includes('a:b')) return false;
+            el.remove();
+            const child = root.appendChild(doc.createElementNS('urn:example', 'p:item'));
+            child.setAttributeNS('urn:attribute', 'x:id', 'test');
+            if (!root.innerHTML.includes('item') || !child.outerHTML.includes('test')) return false;
+            for (const name of ['x:y', 'xmlns']) {
+                child.setAttribute(name, 'raw');
+                if (!invalid(() => root.innerHTML) || !invalid(() => child.outerHTML)) return false;
+                child.removeAttribute(name);
+            }
+            const html = document.createElement('div');
+            html.setAttribute('x:y', 'ok');
+            return html.outerHTML.includes('x:y');
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn svg_text_counts_addressable_utf16_units_after_whitespace_processing() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/svg-text-count",

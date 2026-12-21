@@ -140,6 +140,56 @@ pub(crate) fn serialize_native_inner_html(
     Some(output)
 }
 
+fn is_xml_name_start(character: char) -> bool {
+    matches!(character as u32,
+        0x3a | 0x41..=0x5a | 0x5f | 0x61..=0x7a | 0xc0..=0xd6 | 0xd8..=0xf6
+        | 0xf8..=0x2ff | 0x370..=0x37d | 0x37f..=0x1fff | 0x200c..=0x200d
+        | 0x2070..=0x218f | 0x2c00..=0x2fef | 0x3001..=0xd7ff | 0xf900..=0xfdcf
+        | 0xfdf0..=0xfffd | 0x10000..=0xeffff)
+}
+
+fn is_xml_name(name: &str) -> bool {
+    let mut characters = name.chars();
+    characters.next().is_some_and(is_xml_name_start)
+        && characters.all(|character| {
+            is_xml_name_start(character)
+                || matches!(character as u32, 0x2d | 0x2e | 0x30..=0x39 | 0xb7 | 0x300..=0x36f | 0x203f..=0x2040)
+        })
+}
+
+/// XML markup getters require XML names even for nodes created through
+/// namespace-unaware DOM methods. The standalone serializer is permissive.
+pub(crate) fn markup_names_are_valid(
+    dom: &DomHost,
+    root: NativeNodeId,
+    include_root: bool,
+) -> bool {
+    let valid_local = |name: &str| !name.contains(':') && is_xml_name(name);
+    let mut pending = vec![root];
+    while let Some(handle) = pending.pop() {
+        let Some(node) = dom.node(handle) else {
+            continue;
+        };
+        let element = node.as_element();
+        if (include_root || handle != root)
+            && let Some(element) = element
+            && (!valid_local(element.local_name())
+                || element.prefix() == Some("xmlns")
+                || element.attributes().iter().any(|attr| {
+                    !valid_local(attr.local_name())
+                        || (attr.namespace().is_empty() && attr.local_name() == "xmlns")
+                }))
+        {
+            return false;
+        }
+        let container = element
+            .and_then(Element::template_contents)
+            .unwrap_or(handle);
+        pending.extend(dom.child_handles(container));
+    }
+    true
+}
+
 fn serialize_native_node(
     dom_host: &DomHost,
     handle: NativeNodeId,
