@@ -46,7 +46,15 @@ impl WaveShaper {
     }
 
     pub(super) fn generates_signal(&self) -> bool {
-        self.zero_output != 0.0
+        self.zero_output != 0.0 || self.tail_width() != 0
+    }
+
+    pub(super) fn tail_width(&self) -> usize {
+        self.state
+            .channels
+            .iter()
+            .rposition(|channel| channel.tail != 0)
+            .map_or(0, |index| index + 1)
     }
 
     pub(super) fn storage_samples(&self, width: usize) -> usize {
