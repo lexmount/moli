@@ -155,19 +155,7 @@ impl PageScriptHost {
         self.queue_document_svg_use_loads(scope, snapshot.document_handle);
         let image_handles = self
             .dom_host()
-            .dom()
-            .nodes()
-            .map(crate::dom::native::Node::id)
-            .filter(|handle| {
-                self.dom_host().owner_document_handle(*handle) == Some(snapshot.document_handle)
-                    && self
-                        .dom_host()
-                        .node(*handle)
-                        .and_then(crate::dom::native::Node::as_element)
-                        .is_some_and(|element| element.is_image_resource_element())
-                    && !self.dom_host().is_svg_use_instance_member(*handle)
-            })
-            .collect::<Vec<_>>();
+            .document_image_load_candidates(snapshot.document_handle);
         let host_ptr = self as *mut PageScriptHost;
         for image_handle in image_handles {
             crate::native_bridge::element::queue_image_load_event_if_needed_with_initiator(
@@ -197,16 +185,7 @@ impl PageScriptHost {
         };
         let handles = self
             .dom_host()
-            .dom()
-            .nodes()
-            .map(crate::dom::native::Node::id)
-            .filter(|handle| {
-                self.dom_host().is_connected(*handle)
-                    && self.dom_host().owner_document_handle(*handle)
-                        == Some(snapshot.document_handle)
-                    && !self.dom_host().is_svg_use_instance_member(*handle)
-            })
-            .collect::<Vec<_>>();
+            .document_media_load_candidates(snapshot.document_handle);
         let host_ptr = self as *mut PageScriptHost;
         for handle in handles {
             let Some(element) = self
