@@ -108,7 +108,13 @@ impl NativeNodeStorage {
             Some(Some(chunk)) if chunk.len() < NATIVE_DOM_NODE_CHUNK_CAPACITY => {
                 Arc::make_mut(chunk).push(node);
             }
-            _ => chunks.push(Some(Arc::new(vec![node]))),
+            _ => {
+                // Keep the first chunk small for tiny documents. Once it
+                // fills, subsequent chunks have a known upper bound.
+                let mut chunk = Vec::with_capacity(NATIVE_DOM_NODE_CHUNK_CAPACITY);
+                chunk.push(node);
+                chunks.push(Some(Arc::new(chunk)));
+            }
         }
         self.len += 1;
     }

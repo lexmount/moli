@@ -253,6 +253,7 @@ impl DomHost {
             return;
         };
 
+        element.reserve_initial_parser_attributes(attrs.len());
         let mut changed = false;
         let mut named_index_changed = false;
         let mut base_state_changed = false;
