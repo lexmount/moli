@@ -1,5 +1,7 @@
 //! Audio signal processing, PCM conversion, and media playback.
 
+#[cfg(feature = "decode")]
+pub mod decode;
 pub mod dsp;
 pub mod pcm;
 
