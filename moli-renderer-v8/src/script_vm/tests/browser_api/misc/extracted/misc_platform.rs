@@ -330,6 +330,31 @@ fn popover_autofocus_skips_foreign_attributes() {
 }
 
 #[test]
+fn popover_focus_restoration_belongs_to_the_first_open_popover() {
+    let mut vm = new_storage_html_test_vm("https://popover-focus-owner.test/");
+    let result = vm.eval(r##"
+        (() => {
+            document.body.innerHTML = '<input id="before"><div popover id="outer"><input autofocus id="one"><div popover id="inner"><input autofocus id="two"></div></div>';
+            const [before, one, two] = document.querySelectorAll('input');
+            const [outer, inner] = document.querySelectorAll('[popover]');
+            before.focus();
+            outer.showPopover();
+            if (document.activeElement !== one) return 'outer autofocus';
+            inner.showPopover();
+            if (document.activeElement !== two) return 'inner autofocus';
+            const log = [];
+            one.addEventListener('focus', () => log.push('one'));
+            before.addEventListener('focus', () => log.push('before'));
+            inner.hidePopover();
+            if (log.length || document.activeElement !== two) return 'intermediate focus';
+            outer.hidePopover();
+            return document.activeElement === before && log.join() === 'before' ? 'ok' : log.join();
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn showing_autofocus_popover_uses_focus_delegation() {
     let mut vm = new_storage_test_vm("https://popover-autofocus-delegates.test/");
 
