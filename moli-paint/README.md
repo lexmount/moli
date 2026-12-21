@@ -65,9 +65,8 @@ Backdrop blur follows [Chromium 145’s Skia limit](https://github.com/google/sk
 of 532 pixels per axis in layer space. The panel size and screenshot crop
 do not affect the limit. Both blur and drop shadows mirror the backdrop
 at the sampling edges. Shadows use Vello's single kernel at the mean scale
-of the two axes. Unsupported spatial transforms emit layout
-diagnostics. With warnings enabled, URL filters rejected by the CSS parser
-are reported at parse time.
+of the two axes. Layout reports unsupported spatial transforms and URL
+filters that reach paint projection.
 
 Moli checks Vello's filter storage for the whole frame before replay. The raster API
 returns a budget error when it cannot fit the frame. Screenshots and screencasts

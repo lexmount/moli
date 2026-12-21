@@ -11,7 +11,6 @@ euclid = "0.22"
 stylo = { version = "0.22", features = ["moli"] }
 stylo_static_prefs = "0.22"
 style_traits = { package = "stylo_traits", version = "0.22" }
-tracing = "0.1.41"
 url = "2"
 
 [lints]

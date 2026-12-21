@@ -78,7 +78,7 @@ pub fn parse_detached_author_stylesheet_with_stylo(
         media,
         lock,
         Some(&StylesheetImportPlaceholderLoader),
-        crate::filter_parse_reporter(),
+        None,
         quirks_mode,
         AllowImportRules::Yes,
     ))
