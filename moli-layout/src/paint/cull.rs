@@ -122,7 +122,7 @@ struct ContextAccumulator {
 pub(super) struct ContextPlan {
     pub(super) matching_pop: usize,
     pub(super) disables_descendant_culling: bool,
-    pub(super) effects: ContextEffects,
+    effects: ContextEffects,
 }
 
 pub(super) struct PaintCullPlan {
@@ -274,6 +274,10 @@ impl PaintCullPlan {
 
     pub(super) fn context(&self, index: usize) -> &ContextPlan {
         &self.plans[self.entries[index].context]
+    }
+
+    pub(super) fn effects_mut(&mut self, index: usize) -> &mut ContextEffects {
+        &mut self.plans[self.entries[index].context].effects
     }
 }
 

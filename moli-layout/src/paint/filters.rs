@@ -9,6 +9,7 @@ use crate::{
     LayoutPoint, LayoutRect, PaintFilter, ResolvedLayoutStyle, style::absolute_paint_color,
 };
 
+#[derive(Default)]
 pub(crate) struct ProjectedFilters {
     pub(crate) effects: Vec<PaintFilter>,
     pub(super) has_identity_effect: bool,
@@ -25,13 +26,7 @@ pub(crate) fn project_computed_filters(
     computed: Option<&style::properties::ComputedValues>,
 ) -> ProjectedFilters {
     let Some(computed) = computed else {
-        return ProjectedFilters {
-            effects: Vec::new(),
-            has_identity_effect: false,
-            skipped_url: false,
-            backdrop: Vec::new(),
-            backdrop_url: false,
-        };
+        return ProjectedFilters::default();
     };
     let current_color = computed.clone_color();
     let mut has_identity_effect = false;

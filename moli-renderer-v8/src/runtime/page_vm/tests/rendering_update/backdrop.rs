@@ -90,6 +90,12 @@ globalThis.panel = box.firstElementChild;
             for (script, expected) in [
                 ("box.style.opacity='.5'", red),
                 ("box.style.opacity='1'", cyan),
+                ("box.style.willChange='mask-image'", red),
+                ("box.style.willChange='isolation'", cyan),
+                ("box.style.willChange='mask'", red),
+                // The escaped comma belongs to one custom identifier.
+                (r"box.style.willChange='isolation, foo\\,mask'", cyan),
+                ("box.style.willChange='auto'", cyan),
                 ("panel.remove()", red),
                 ("box.append(panel)", cyan),
                 // The inner panel can invert local ink, but cannot sample

@@ -194,7 +194,7 @@ where
         (capture.base_background_color, None)
     };
     let inline_images = inline_border_images(projection);
-    let cull_plan = PaintCullPlan::build(projection, &inline_images);
+    let mut cull_plan = PaintCullPlan::build(projection, &inline_images);
     cull_plan.expand_capture(&mut capture)?;
     let mut snapshot = PaintSnapshot::new(projection.viewport, canvas_color);
     snapshot.retain_text_semantics = links.is_some();
@@ -346,7 +346,6 @@ where
                 project_outset_box_shadows(projection, id, &mut snapshot);
             }
             PaintOrderEvent::PushStackingContext(id) => {
-                let effects = &cull_plan.context(event_index).effects;
                 // Do not constrain the source under an ancestor filter, or
                 // use screen pixel bounds to constrain the vector print path.
                 let mut effect_capture = capture;
@@ -357,6 +356,7 @@ where
                         snapshot.pixel_grid(),
                     );
                 }
+                let effects = cull_plan.effects_mut(event_index);
                 context_layers.push(effects.open(
                     projection,
                     id,

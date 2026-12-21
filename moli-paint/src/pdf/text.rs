@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use anyrender::GlyphPixelSnap;
 use anyrender_vello_cpu::{GlyphInkBounds, GlyphMeasurer};
 
 use krilla::{
@@ -243,11 +244,11 @@ fn measure_ink(
             y: glyph.y,
         })
     };
-    let mut measure = |hint, stroke: Option<&peniko::kurbo::Stroke>| {
+    let mut measure = |pixel_snap, stroke: Option<&peniko::kurbo::Stroke>| {
         cache.measure(
             font,
             run.font_size,
-            hint,
+            pixel_snap,
             &run.normalized_coords,
             embolden,
             stroke,
@@ -256,10 +257,15 @@ fn measure_ink(
             glyphs(),
         )
     };
-    let mut ink = measure(raster && embolden == Vec2::ZERO, None);
+    let pixel_snap = if raster {
+        crate::scene::glyph_pixel_snap(embolden)
+    } else {
+        GlyphPixelSnap::None
+    };
+    let mut ink = measure(pixel_snap, None);
     if let Some(stroke) = stroke {
         let outline = stroke.outline();
-        let stroked = measure(false, Some(outline.as_ref()));
+        let stroked = measure(GlyphPixelSnap::None, Some(outline.as_ref()));
         for (fill, stroke) in ink.iter_mut().zip(stroked) {
             *fill = match (*fill, stroke) {
                 (GlyphInkBounds::Unavailable, _) | (_, GlyphInkBounds::Unavailable) => {
