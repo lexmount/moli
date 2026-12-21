@@ -128,6 +128,38 @@ fn web_audio_listener_validates_receivers_and_all_arguments_before_mutation() {
 }
 
 #[test]
+fn web_audio_script_processor_factory_validates_sizes_and_channel_directions() {
+    let mut vm = new_storage_html_test_vm("https://script-processor-factory.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const c = new OfflineAudioContext(1, 128, 44100);
+            const make = BaseAudioContext.prototype.createScriptProcessor;
+            if (typeof make !== 'function' || make.length !== 0) return 'factory';
+            function error(f) { try { f(); return 'accepted'; } catch (e) { return e.name; } }
+            let converted = false;
+            if (error(() => new ScriptProcessorNode()) !== 'TypeError' ||
+                error(() => make.call({}, {valueOf(){ converted = true; }})) !== 'TypeError' || converted) return 'receiver';
+            for (const args of [[128,1,1],[257,1,1],[256,0,0]]) {
+              if (error(() => make.apply(c,args)) !== 'IndexSizeError') return 'invalid';
+            }
+            for (const [size, inputs, outputs] of [[256,0,1],[512,2,0],[16384,1,2]]) {
+              const node = c.createScriptProcessor(size, inputs, outputs);
+              if (!(node instanceof ScriptProcessorNode) || !(node instanceof AudioNode) || node.context !== c ||
+                  node.bufferSize !== size || node.channelCount !== inputs || node.channelCountMode !== 'explicit' ||
+                  node.numberOfInputs !== 1 || node.numberOfOutputs !== 1) return 'shape';
+              const handler = () => {};
+              if (node.onaudioprocess !== null) return 'initial handler';
+              node.onaudioprocess = handler;
+              if (node.onaudioprocess !== handler) return 'handler';
+            }
+            const node = c.createScriptProcessor();
+            return node.channelCount === 2 && node.bufferSize >= 256 && node.bufferSize % 128 === 0 ? 'ok' : 'defaults';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn web_audio_factories_are_shared_by_realtime_and_offline_contexts() {
     let mut vm = new_storage_test_vm("https://audio-factories.test/");
     let result = vm
