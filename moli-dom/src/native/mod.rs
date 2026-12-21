@@ -1372,6 +1372,53 @@ mod tests {
     }
 
     #[test]
+    fn document_fragment_commit_splices_roots_and_registers_descendants_in_order() {
+        let mut dom = NativeDom::new_html(test_url());
+        let document = dom.document_node_id();
+        let parent = dom.create_element("section");
+        let before = dom.create_text_node("before");
+        let after = dom.create_text_node("after");
+        assert!(dom.append_child(document, parent));
+        assert!(dom.append_child(parent, before));
+        assert!(dom.append_child(parent, after));
+        let fragment = dom.create_document_fragment();
+        let wrapper = dom.create_element("div");
+        let nested = dom.create_element("style");
+        let text = dom.create_text_node("text");
+        let style = dom.create_element("style");
+        assert!(dom.append_child(wrapper, nested));
+        for root in [wrapper, text, style] {
+            assert!(dom.append_child(fragment, root));
+        }
+        assert!(dom.insert_before(parent, fragment, Some(after)));
+        assert_eq!(
+            dom.child_ids(parent).collect::<Vec<_>>(),
+            [before, wrapper, text, style, after]
+        );
+        assert_eq!(
+            dom.child_ids_reversed(parent).collect::<Vec<_>>(),
+            [after, style, text, wrapper, before]
+        );
+        assert_eq!(dom.first_child(fragment), None);
+        assert_eq!(dom.last_child(fragment), None);
+        for root in [wrapper, text, style] {
+            assert_eq!(dom.parent_node(root), Some(parent));
+        }
+        assert!(dom.node(nested).unwrap().is_connected());
+        assert_eq!(
+            dom.stylesheet_candidate_handles_for_tree_scope(document)
+                .as_slice(),
+            [nested, style]
+        );
+
+        let only = dom.create_text_node("first");
+        assert!(dom.append_child(fragment, only));
+        assert!(dom.insert_before(parent, fragment, Some(before)));
+        assert_eq!(dom.first_child(parent), Some(only));
+        assert_eq!(dom.previous_sibling(before), Some(only));
+    }
+
+    #[test]
     fn document_fragment_insertion_preflights_all_children_before_mutating_tree() {
         let mut dom = NativeDom::new_html(test_url());
         let document = dom.document_node_id();
