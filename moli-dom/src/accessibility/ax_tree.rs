@@ -80,10 +80,10 @@ pub fn computed_accessible_role(
     node_id: NodeId,
 ) -> Option<&'static str> {
     let node = document.node(node_id)?;
-    let element = node.as_element()?;
+    node.as_element()?;
     let role = ax_role(document, node);
     let role_name = match role {
-        AxRole::NamedLandmark { .. } => {
+        AxRole::NameDependent { .. } => {
             let mut projection = AxTreeProjection::new(document, node_id, input)?;
             projection.allow_legacy_labelledby_attribute = false;
             let name =
@@ -94,14 +94,6 @@ pub fn computed_accessible_role(
     };
     Some(match role_name {
         "Iframe" | "LineBreak" => "generic",
-        // Classic WebDriver exposes the implicit HTML img role as "img".
-        "image"
-            if element.is_html_element("img")
-                && !element.has_attribute_ns("", "role")
-                && element.internals_content_attribute("role").is_none() =>
-        {
-            "img"
-        }
         role => role,
     })
 }

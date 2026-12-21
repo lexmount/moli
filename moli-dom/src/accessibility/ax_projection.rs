@@ -263,7 +263,7 @@ impl<'dom, 'styles> AxTreeProjection<'dom, 'styles> {
         // Resolve just this case when the node itself is requested, keeping
         // ancestor and child enumeration independent of name traversal.
         if projected.ignored_reason.is_none()
-            && let AxRole::NamedLandmark {
+            && let AxRole::NameDependent {
                 role,
                 fallback: "none",
             } = projected.role
