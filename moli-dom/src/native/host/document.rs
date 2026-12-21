@@ -344,6 +344,18 @@ impl DomHost {
         {
             return;
         }
+        // A parser normally links a fresh leaf. Keep materialized indexes
+        // complete without allocating a traversal stack for each such splice.
+        if let [root] = roots
+            && let Some(node) = self.node(*root)
+            && node.first_child().is_none()
+        {
+            if node.as_element().is_some() {
+                self.record_named_index_candidate(*root);
+                self.record_element_query_index_candidate(*root);
+            }
+            return;
+        }
         let mut stack = roots.iter().rev().copied().collect::<Vec<_>>();
         while let Some(handle) = stack.pop() {
             let Some(node) = self.node(handle) else {
