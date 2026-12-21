@@ -515,3 +515,5 @@ fn gamepad_handler_replacement_retains_position_until_removed() {
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+mod child_window;
