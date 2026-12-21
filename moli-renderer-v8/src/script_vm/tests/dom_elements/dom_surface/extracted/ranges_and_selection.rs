@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn delete_commands_read_the_actual_caret_of_the_command_document() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = 'abc';
+            el.focus();
+            const s = getSelection();
+            s.setBaseAndExtent(el.firstChild, 2, el.firstChild, 1);
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+
+            s.collapse(el.firstChild, 1);
+            document.getSelection = fail;
+            for (const name of ['isCollapsed','anchorNode','anchorOffset']) {
+                Object.defineProperty(s, name, {get:fail, configurable:true});
+            }
+            if (!document.execCommand('forwardDelete') || el.textContent !== 'ac') return false;
+            if (!document.execCommand('delete') || el.textContent !== 'c') return false;
+            s.removeAllRanges();
+            return !document.execCommand('delete') && el.textContent === 'c';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn stable_both_edges_preserve_numeric_layout_and_scroll_ranges() {
     let mut vm = new_storage_test_vm("https://both-edges-numeric-layout.test/");
     vm.eval(

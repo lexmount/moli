@@ -847,15 +847,24 @@ fn exec_command_delete_selection<'s>(
     {
         return handled;
     }
-    let Some(selection) = call_object_method(scope, document, "getSelection", &[])
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    let Some(owner) = node_or_existing_detached_arg_handle(scope, runtime_ptr, document.into())
     else {
         return false;
     };
-    if !selection
-        .get(scope, v8str(scope, "isCollapsed").into())
-        .is_some_and(|value| value.boolean_value(scope))
-    {
+    let Some(snapshot) = (unsafe { &*runtime_ptr }).document_selection_snapshot(owner) else {
+        return false;
+    };
+    if snapshot.start != snapshot.end {
+        let Some(context) =
+            crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, owner)
+        else {
+            return false;
+        };
+        let window = context.global(scope);
+        let Some(selection) = crate::context_bootstrap::selection_value_for_window(scope, window)
+        else {
+            return false;
+        };
         if !exec_command_delete_non_collapsed_selection(
             scope,
             runtime_ptr,
@@ -867,20 +876,8 @@ fn exec_command_delete_selection<'s>(
         }
         return true;
     }
-    let Some(anchor_node_value) = selection.get(scope, v8str(scope, "anchorNode").into()) else {
-        return false;
-    };
-    if anchor_node_value.is_null_or_undefined() {
-        return false;
-    }
-    let anchor_offset = selection
-        .get(scope, v8str(scope, "anchorOffset").into())
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0) as usize;
-    let Some(parent) = node_or_existing_detached_arg_handle(scope, runtime_ptr, anchor_node_value)
-    else {
-        return false;
-    };
+    let parent = snapshot.start.container;
+    let anchor_offset = snapshot.start.offset as usize;
     let runtime = unsafe { &*runtime_ptr };
     if runtime
         .dom_host()
