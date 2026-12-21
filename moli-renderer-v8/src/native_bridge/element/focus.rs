@@ -604,8 +604,11 @@ fn transition_focus(
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let source_window = runtime.focused_window_endpoint();
+    // Already the currently focused area: the focusing steps report that no
+    // focus update ran, so focus() must skip both the focus indication and
+    // the scroll-into-view steps (whatwg/html#13281).
     if previous == destination.element && source_window == destination.window {
-        return true;
+        return false;
     }
     let destination_handle = destination.element.or(destination.frame_owner);
     let destination_document =
