@@ -308,6 +308,7 @@ fn sync_detached_native_focus_for_style<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     previous: Option<v8::Local<'s, v8::Object>>,
     next: Option<v8::Local<'s, v8::Object>>,
+    focus_visible: Option<bool>,
 ) {
     let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
@@ -322,7 +323,7 @@ fn sync_detached_native_focus_for_style<'s>(
     let runtime = unsafe { &mut *runtime_ptr };
     runtime.mark_focus_changed(previous_handle, next_handle);
     if let Some(next) = next_handle {
-        runtime.set_element_focus(next);
+        runtime.set_element_focus(next, focus_visible);
     } else {
         runtime.clear_element_focus(None);
     }
@@ -331,7 +332,7 @@ fn sync_detached_native_focus_for_style<'s>(
 pub(in crate::native_bridge) fn detached_focus_method_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
+    focus_visible: Option<bool>,
 ) {
     let target = args.this();
     if !detached_element_is_focusable(scope, target) {
@@ -345,7 +346,7 @@ pub(in crate::native_bridge) fn detached_focus_method_callback<'s>(
         return;
     }
 
-    sync_detached_native_focus_for_style(scope, previous, Some(target));
+    sync_detached_native_focus_for_style(scope, previous, Some(target), focus_visible);
     let target_value = Some(target.into());
     if let Some(previous) = previous {
         let _ = dispatch_detached_focus_event(scope, previous, "blur", target_value, false);
@@ -373,7 +374,7 @@ pub(in crate::native_bridge) fn detached_blur_method_callback<'s>(
         return;
     }
 
-    sync_detached_native_focus_for_style(scope, Some(target), None);
+    sync_detached_native_focus_for_style(scope, Some(target), None, None);
     set_detached_document_active_element(scope, document, None);
     let _ = dispatch_detached_focus_event(scope, target, "blur", None, false);
     let _ = dispatch_detached_focus_event(scope, target, "focusout", None, true);

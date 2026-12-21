@@ -150,6 +150,92 @@ fn focus_visible_follows_pointer_and_keyboard_without_moving_focus() {
         vm.eval("target.focus(); state()").unwrap(),
         "target|true|false|rgb(0, 0, 0)"
     );
+    assert_eq!(
+        vm.eval("other.focus({focusVisible: true}); state()")
+            .unwrap(),
+        "other|true|true|rgb(0, 128, 0)"
+    );
+    assert_eq!(
+        vm.eval("target.focus(); state()").unwrap(),
+        "target|true|false|rgb(0, 0, 0)"
+    );
+    // Typing restores the indicator even on the second keydown, when the
+    // input method is already the keyboard.
+    for id in ["editor", "target"] {
+        vm.eval(&format!("{id}.focus({{focusVisible: false}})"))
+            .unwrap();
+        assert_eq!(
+            vm.eval("state()").unwrap(),
+            format!("{id}|true|false|rgb(0, 0, 0)")
+        );
+        vm.dispatch_key_event("keydown", "ArrowRight", "ArrowRight", "", 0, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("state()").unwrap(),
+            format!("{id}|true|true|rgb(0, 128, 0)")
+        );
+    }
+}
+
+#[test]
+fn focus_options_are_converted_before_moving_focus() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus-options.test/",
+        r#"<input id="field"><button id="other"></button>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        const log = [];
+        field.onfocus = () => log.push('focus', field.matches(':focus-visible'));
+        field.focus({
+            get preventScroll() { log.push('scroll'); return true; },
+            get focusVisible() { log.push('visible'); return 0; },
+        });
+        field.focus({focusVisible: true});
+        log.push(field.matches(':focus-visible'));
+        const marker = {};
+        try {
+            other.focus({
+                get focusVisible() { throw marker; },
+                get preventScroll() { log.push('unexpected'); }
+            });
+        } catch (e) { log.push(e === marker); }
+        try { other.focus(1); } catch (e) { log.push(e instanceof TypeError); }
+        log.push(document.activeElement === field);
+        field.blur();
+        field.focus({focusVisible: undefined});
+        log.join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "visible|scroll|focus|false|false|true|true|true|focus|true"
+    );
+}
+
+#[test]
+fn focus_visible_applies_to_the_delegated_target_and_survives_reentrant_focus() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus-visible-delegate.test/",
+        r#"<div id="host"></div><button id="first"></button><button id="last"></button>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+        const root = host.attachShadow({mode: 'open', delegatesFocus: true});
+        const field = root.appendChild(document.createElement('input'));
+        first.focus();
+        first.onblur = () => host.focus({focusVisible: false});
+        last.focus({focusVisible: true});
+        [document.activeElement === host, root.activeElement === field,
+         field.matches(':focus'), field.matches(':focus-visible'),
+         host.matches(':focus-visible')].join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|false|false");
 }
 
 #[cfg(feature = "devtools")]
