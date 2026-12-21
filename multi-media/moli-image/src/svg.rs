@@ -76,11 +76,19 @@ pub fn probe_svg_image(bytes: &[u8]) -> Result<SvgImageMetadata, SvgDecodeError>
     check_encoded_budget(bytes)?;
     let source = std::str::from_utf8(bytes).map_err(|_| SvgDecodeError::InvalidUtf8)?;
     let attributes = svg_root_attributes(source)?;
-    Ok(svg_image_metadata_from_root_attributes(
+    let metadata = svg_image_metadata_from_root_attributes(
         attributes.width,
         attributes.height,
         attributes.view_box,
-    ))
+    );
+    // An external SVG that opts out of preserving its aspect ratio needs
+    // both natural lengths to supply its own size to the embedding element.
+    if attributes.stretch
+        && (metadata.intrinsic_width.is_none() || metadata.intrinsic_height.is_none())
+    {
+        return Ok(svg_image_metadata_from_root_attributes(None, None, None));
+    }
+    Ok(metadata)
 }
 
 /// Resolves natural SVG sizing directly from one live root element's textual
@@ -159,6 +167,7 @@ struct SvgRootAttributes<'a> {
     width: Option<&'a str>,
     height: Option<&'a str>,
     view_box: Option<&'a str>,
+    stretch: bool,
 }
 
 /// Streams only the XML root start tag. This deliberately avoids constructing
@@ -184,6 +193,13 @@ fn svg_root_attributes(source: &str) -> Result<SvgRootAttributes<'_>, SvgDecodeE
                 "width" => attributes.width = Some(value.as_str()),
                 "height" => attributes.height = Some(value.as_str()),
                 "viewBox" => attributes.view_box = Some(value.as_str()),
+                "preserveAspectRatio" => {
+                    let mut tokens = value.as_str().split_ascii_whitespace();
+                    attributes.stretch = matches!(
+                        (tokens.next(), tokens.next(), tokens.next()),
+                        (Some("none"), None | Some("meet" | "slice"), None)
+                    );
+                }
                 _ => {}
             },
             xmlparser::Token::ElementEnd { .. } if root_is_svg => return Ok(attributes),
@@ -251,6 +267,21 @@ mod tests {
                 Some("0 0 80 40"),
             );
             assert_eq!(metadata.intrinsic_ratio, Some(2.0));
+        }
+    }
+
+    #[test]
+    fn external_svg_without_preserved_ratio_needs_both_natural_axes() {
+        for (size, expected) in [
+            ("", (300, 150)),
+            (r#"width="100""#, (300, 150)),
+            (r#"width="100" height="50""#, (100, 50)),
+        ] {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 1" preserveAspectRatio="none" {size}/>"#
+            );
+            let metadata = probe_svg_image(svg.as_bytes()).unwrap();
+            assert_eq!(metadata.concrete_dimensions(), Some(expected));
         }
     }
 

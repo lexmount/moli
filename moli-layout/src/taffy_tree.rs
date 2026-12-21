@@ -2073,19 +2073,20 @@ where
         let parent_is_flex = layout_box
             .layout_parent
             .is_some_and(|parent| self.boxes[parent].style.display().is_flex_container());
-        let available_space_margins =
-            if parent_is_flex || (parent_is_grid && inputs.axis == taffy::RequestedAxis::Both) {
-                AvailableSpaceMargins::Excluded
-            } else if !style.position().is_out_of_flow()
-                && (box_is_effectively_floated(self, id)
-                    || layout_box
-                        .layout_parent
-                        .is_none_or(|parent| original_parent_uses_block_layout(self, parent)))
-            {
-                AvailableSpaceMargins::HorizontalExcluded
-            } else {
-                AvailableSpaceMargins::Included
-            };
+        let available_space_margins = if parent_is_flex {
+            AvailableSpaceMargins::Flex
+        } else if parent_is_grid && inputs.axis == taffy::RequestedAxis::Both {
+            AvailableSpaceMargins::Excluded
+        } else if !style.position().is_out_of_flow()
+            && (box_is_effectively_floated(self, id)
+                || layout_box
+                    .layout_parent
+                    .is_none_or(|parent| original_parent_uses_block_layout(self, parent)))
+        {
+            AvailableSpaceMargins::HorizontalExcluded
+        } else {
+            AvailableSpaceMargins::Included
+        };
         // `measure_replaced` is the complete CSS replaced-element sizing
         // algorithm ported from Blitz: it resolves preferred/min/max
         // sizes and returns a border-box size. Taffy's generic leaf

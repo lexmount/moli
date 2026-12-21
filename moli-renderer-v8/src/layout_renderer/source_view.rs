@@ -311,22 +311,19 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
                 ..ReplacedMetrics::default()
             });
         }
-        let intrinsic = self.runtime.image_resource_intrinsic_size(node);
         #[cfg(all(
             feature = "media-ext",
             any(target_os = "linux", target_os = "macos"),
             target_pointer_width = "64"
         ))]
-        let intrinsic = self
-            .runtime
-            .video_dimensions(node)
-            .map(|(width, height)| (width as f32, height as f32))
-            .or(intrinsic);
-        Some(ReplacedMetrics {
-            intrinsic_width: intrinsic.map(|(width, _)| width),
-            intrinsic_height: intrinsic.map(|(_, height)| height),
-            ..ReplacedMetrics::default()
-        })
+        if let Some((width, height)) = self.runtime.video_dimensions(node) {
+            return Some(ReplacedMetrics {
+                intrinsic_width: Some(width as f32),
+                intrinsic_height: Some(height as f32),
+                ..ReplacedMetrics::default()
+            });
+        }
+        Some(self.runtime.image_replaced_metrics(node))
     }
 
     fn image_fallback(&self, node: Self::NodeId) -> Option<LayoutImageFallback> {

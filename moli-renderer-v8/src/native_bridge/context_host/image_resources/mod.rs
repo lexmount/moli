@@ -154,7 +154,7 @@ impl super::PageScriptHost {
                 .is_some_and(|element| element.is_svg_element("image"));
         let inputs = |host: &Self| {
             (
-                host.image_resources.intrinsic_dimensions(element),
+                host.image_resources.layout_size(element),
                 host.image_resource_is_potentially_available(element),
             )
         };
@@ -578,6 +578,16 @@ impl super::PageScriptHost {
 
     pub(crate) fn image_resource_intrinsic_size(&self, element: DomHandle) -> Option<(f32, f32)> {
         self.image_resources.intrinsic_dimensions(element)
+    }
+
+    pub(crate) fn image_replaced_metrics(
+        &self,
+        element: DomHandle,
+    ) -> moli_layout::ReplacedMetrics {
+        self.image_resources
+            .layout_size(element)
+            .map(state::LayoutImageSize::replaced_metrics)
+            .unwrap_or_default()
     }
 
     pub(crate) fn complete_pending_image_load_local_result_if_matches(

@@ -320,6 +320,73 @@ async fn realtime_layout_image_decode_commits_dimensions_before_load_callback() 
 }
 
 #[tokio::test]
+async fn viewbox_only_image_sizes_against_its_container_and_keeps_natural_dimensions() {
+    use moli_page_types::LayoutPolicy;
+
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://image-sizing.test/",
+            &loader,
+        );
+        vm.set_layout_policy(policy);
+        vm.eval(
+            r#"
+            const header = document.createElement('a');
+            header.style.cssText = 'position:absolute;width:200px;height:35px;overflow:hidden';
+            const image = new Image();
+            header.append(image);
+            document.body.append(header);
+            const svg = attrs => 'data:image/svg+xml,' + encodeURIComponent(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 64" ' + attrs +
+                '><rect width="384" height="64"/></svg>');
+            const dimensions = () => [image.offsetWidth, image.offsetHeight,
+                image.naturalWidth, image.naturalHeight].join('|');
+            image.src = svg('');
+            "#,
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "viewBox-only image").await;
+        assert_eq!(
+            vm.eval("dimensions()").unwrap(),
+            "200|33|300|50",
+            "{policy:?}"
+        );
+        if !policy.is_realtime() {
+            // Lazy retains its first geometry until an explicit refresh.
+            continue;
+        }
+        assert_eq!(
+            vm.eval("header.style.width = '480px'; dimensions()")
+                .unwrap(),
+            "480|80|300|50"
+        );
+        assert_eq!(
+            vm.eval("image.style.height = '20px'; dimensions()")
+                .unwrap(),
+            "120|20|300|50"
+        );
+
+        // Both resources have the same default object size. Only the
+        // second one supplies natural lengths for auto layout.
+        vm.eval(
+            r#"image.style.height = ''; image.src = svg('width="300" height="50"'); dimensions()"#,
+        )
+        .unwrap();
+        run_next_image_event_task(&mut vm, &loader, "sized image").await;
+        assert_eq!(vm.eval("dimensions()").unwrap(), "300|50|300|50");
+        vm.eval("image.src = svg(''); dimensions()").unwrap();
+        run_next_image_event_task(&mut vm, &loader, "viewBox-only replacement").await;
+        assert_eq!(vm.eval("dimensions()").unwrap(), "480|80|300|50");
+        assert_eq!(
+            vm.eval("header.style.cssText = 'display:flex;align-items:center;width:220px'; image.style.margin = '0 10px'; dimensions()").unwrap(),
+            "200|33|300|50"
+        );
+    }
+}
+
+#[tokio::test]
 async fn realtime_layout_stale_image_decode_does_not_invalidate_the_replacement() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_image_fetch_enabled(true);

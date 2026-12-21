@@ -21,6 +21,9 @@ pub(crate) enum AvailableSpaceMargins {
     HorizontalExcluded,
     /// Grid's final item layout removes margins in both physical axes.
     Excluded,
+    /// Flex removes margins from definite space, but intrinsic probes
+    /// pass the full containing block separately.
+    Flex,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,8 +50,9 @@ impl ReplacedContext {
             // no content. Blink and Blitz therefore use 0x0 here; the CSS
             // 300x150 default object size still applies to the other replaced
             // element categories below.
-            LayoutReplacedKind::Image => Size::ZERO,
-            LayoutReplacedKind::Svg
+            LayoutReplacedKind::Image if metrics.intrinsic_ratio.is_none() => Size::ZERO,
+            LayoutReplacedKind::Image
+            | LayoutReplacedKind::Svg
             | LayoutReplacedKind::Canvas
             | LayoutReplacedKind::Embedded
             | LayoutReplacedKind::Frame
@@ -82,7 +86,8 @@ impl ReplacedContext {
             inherent_ratio,
             // Keep this distinction after computing the fallback object size.
             // A viewBox supplies an aspect ratio, not natural dimensions.
-            svg_without_intrinsic_size: kind == LayoutReplacedKind::Svg
+            svg_without_intrinsic_size: (kind == LayoutReplacedKind::Svg
+                || (kind == LayoutReplacedKind::Image && inherent_ratio.is_some()))
                 && metrics.intrinsic_width.is_none()
                 && metrics.intrinsic_height.is_none(),
         }
@@ -349,7 +354,7 @@ pub(crate) fn measure_replaced(
             .sum_axes()
             .get_abs(inline_axis);
         let available_margin = match available_space_margins {
-            AvailableSpaceMargins::Excluded => 0.0,
+            AvailableSpaceMargins::Excluded | AvailableSpaceMargins::Flex => 0.0,
             AvailableSpaceMargins::HorizontalExcluded if writing_mode.is_horizontal() => 0.0,
             _ => margin,
         };
@@ -358,6 +363,13 @@ pub(crate) fn measure_replaced(
             .into_option()
             .map(|size| size - available_margin)
             .or_else(|| {
+                // Flex basis and automatic minimum probes use max/min-content
+                // constraints even when the containing block is definite.
+                if available_space_margins == AvailableSpaceMargins::Flex
+                    && sizing_mode == SizingMode::ContentSize
+                {
+                    return parent_size.get_abs(inline_axis).map(|size| size - margin);
+                }
                 // Absolute layout asks for min/max-content sizes before its final
                 // fit-content pass. A ratio-only SVG still stretches against its
                 // definite containing block in these probes (unlike an in-flow
