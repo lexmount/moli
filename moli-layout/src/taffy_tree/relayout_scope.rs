@@ -391,23 +391,34 @@ fn validate_numeric_dependencies<N: Copy + Debug + Eq + Hash>(
         {
             return Err(RelayoutRejection::OpenDependencies);
         }
-        // A direct positioned Grid child gets its anchor and track positions
-        // from the grid being laid out here. Other auto insets can require a
-        // separate static-position pass.
+        // A direct child of the positioned root gets its static position
+        // from the very same block or line layout being replayed. A grid
+        // likewise supplies its own track positions. Hoisted anchors can
+        // need a separate static-position pass.
         if id != root
             && item.style.is_out_of_flow()
             && item.style.has_auto_inset_axis()
             && !item.parent.is_some_and(|parent| {
                 item.positioned_containing_block == Some(parent)
                     && item.layout_parent == Some(parent)
-                    && item.inline_context_owner.is_none()
-                    && world.boxes[parent].style.display().is_grid_container()
+                    && ((parent == root
+                        && world.boxes[root].style.is_absolute_positioned()
+                        && item.inline_context_owner.is_none_or(|owner| owner == root))
+                        || (item.inline_context_owner.is_none()
+                            && world.boxes[parent].style.display().is_grid_container()))
             })
         {
             return Err(RelayoutRejection::UnsupportedMember);
         }
     }
     Ok(())
+}
+
+fn is_block_owner<N: Copy + Debug + Eq + Hash>(world: &LayoutWorld<N>, id: LayoutBoxId) -> bool {
+    matches!(
+        world.boxes[id].kind,
+        LayoutBoxKind::PrincipalBlock | LayoutBoxKind::PrincipalFlowRoot
+    )
 }
 
 impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
@@ -544,6 +555,113 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         })
     }
 
+    /// Only explicit insets are independent of the formatting parent's
+    /// static-position calculation. Keep the two trees in sync in this edit.
+    pub(crate) fn detach_positioned(&self, world: &mut LayoutWorld<N>) -> Option<()> {
+        let parent = world.boxes[self.root].parent?;
+        if !self.snapshot.permits_root_style_change()
+            || self.probe_style.is_some()
+            || !world.numeric_tree.as_ref()?.editing_scope
+            || self
+                .parent
+                .is_some_and(|owner| !is_block_owner(world, owner))
+        {
+            return None;
+        }
+        let siblings = match self.parent {
+            Some(owner) => &mut world.boxes[owner].layout_children,
+            None => &mut world.viewport_layout.children,
+        };
+        let index = siblings.iter().position(|&id| id == self.root)?;
+        siblings.remove(index);
+        world.boxes[parent].children.retain(|&id| id != self.root);
+        Self::invalidate_ancestors(world, self.parent);
+        Some(())
+    }
+
+    /// The new subtree has no previous boundary or static-position input.
+    /// Its explicit insets resolve against the live block's padding box.
+    pub(crate) fn attach_positioned(
+        world: &mut LayoutWorld<N>,
+        parent: LayoutBoxId,
+        root: LayoutBoxId,
+    ) -> Option<Self> {
+        let tree = world.numeric_tree.as_ref()?;
+        if !tree.editing_scope || world.boxes[root].style.has_auto_inset_axis() {
+            return None;
+        }
+        let owner = super::positioned_containing_block(world, root, parent);
+        let item = &mut world.boxes[root];
+        item.parent = Some(parent);
+        item.structural_parent = Some(parent);
+        item.layout_parent = owner;
+        item.positioned_containing_block = owner;
+        if boundary_kind(world, root) != Some(BoundaryKind::IndependentPositioned)
+            || owner.is_some_and(|id| !is_block_owner(world, id))
+            || (!tree.table_roots.is_empty()
+                && std::iter::successors(Some(parent), |&id| world.boxes[id].parent)
+                    .any(|id| crate::table::is_table_root(world.boxes[id].kind)))
+        {
+            return None;
+        }
+        let (node, layout, siblings) = match owner {
+            Some(id) => (
+                id.to_taffy(),
+                &world.boxes[id].unrounded_layout,
+                &world.boxes[id].layout_children,
+            ),
+            None => (
+                world.viewport_taffy_node(),
+                &world.viewport_layout.unrounded_layout,
+                &world.viewport_layout.children,
+            ),
+        };
+        let insets = layout.border + world.get_scrollbar_insets(node);
+        let area = OofPositioningArea {
+            size: layout.size - insets.sum_axes(),
+            offset: Point {
+                x: insets.left,
+                y: insets.top,
+            },
+        };
+        let index = super::formatting_order_index(&world.boxes, siblings, root)?;
+        let candidate = OofCandidate {
+            node: root.to_taffy(),
+            order: index as u32,
+            position: taffy::Position::Absolute,
+            static_position: None,
+        };
+        match owner {
+            Some(id) => world.boxes[id].layout_children.insert(index, root),
+            None => world.viewport_layout.children.insert(index, root),
+        }
+        Some(Self {
+            root,
+            members: HashSet::new(),
+            snapshot: BoundarySnapshot {
+                source_parent: world.boxes[parent].source,
+                inputs: BoundaryInputs::Positioned(PositioningConstraint {
+                    owner,
+                    area,
+                    candidate,
+                }),
+            },
+            parent: owner,
+            containing_block: owner,
+            previous_static_sources: tree.static_sources.clone(),
+            placeholders: PlaceholderLayouts::new(),
+            probe_style: None,
+        })
+    }
+
+    fn invalidate_ancestors(world: &mut LayoutWorld<N>, mut parent: Option<LayoutBoxId>) {
+        while let Some(id) = parent {
+            world.invalidate_layout_output(id);
+            parent = world.boxes[id].layout_parent;
+        }
+        world.viewport_layout.cache.clear();
+    }
+
     pub(crate) fn capture_static_placeholders_if_topology_changed(
         &mut self,
         world: &LayoutWorld<N>,
@@ -576,6 +694,29 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                         ))
                     }),
             );
+    }
+
+    pub(crate) fn finish_removal(
+        world: &mut LayoutWorld<N>,
+        viewport: LayoutViewport,
+    ) -> ScopeAttempt {
+        // Removing an independent, explicitly positioned child leaves
+        // every in-flow placement intact. Retirement unlinked its
+        // overflow contribution and marked the surviving owner dirty.
+        let count = world.len();
+        let tree = world.numeric_tree.as_mut().expect("closed scope edit");
+        tree.grid_roots.retain(|&id| world.boxes.get(id).is_some());
+        tree.box_count = count;
+        let mut overflow = *world
+            .layout_results
+            .take()
+            .expect("validated layout results");
+        let affected = overflow.refresh(world, viewport, &[]);
+        ScopeAttempt::Applied {
+            overflow,
+            graph_rebuilt: false,
+            affected,
+        }
     }
 
     pub(crate) fn measure(
@@ -689,12 +830,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         if baseline_changed || self.snapshot.permits_root_style_change() {
             // A future ancestor solve must see the new last baseline or
             // positioned overflow even if today's placements are unchanged.
-            let mut parent = self.parent;
-            while let Some(id) = parent {
-                world.invalidate_layout_output(id);
-                parent = world.boxes[id].layout_parent;
-            }
-            world.viewport_layout.cache.clear();
+            Self::invalidate_ancestors(world, self.parent);
         }
         round_subtree(world, self.root);
         let overflow_started = profile.then(Instant::now);

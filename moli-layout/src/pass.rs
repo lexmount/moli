@@ -2,7 +2,7 @@ use crate::{
     DocumentLayoutServices, LayoutError, LayoutFlushReason, LayoutPassResult, LayoutSource,
     LayoutSourceUpdate, LayoutSourceUpdates, LayoutStyleResolver, LayoutViewport, LayoutWorld,
     PaintCaptureRequest, PaintSnapshot, PaintViewport, build_layout_world,
-    builder::{BoxScope, InlineScope},
+    builder::{BoxEdit, BoxScope, InlineScope},
     form::prepare_form_controls,
     inline::prepare_inline_contexts,
     layout_tree::PublishedSvgLayouts,
@@ -343,8 +343,7 @@ where
 
 enum NumericLayoutPlan<N> {
     Document(DocumentLayoutMode),
-    Subtree(Box<RelayoutScope<N>>, Option<Box<ScopedOutput>>),
-    Inline(InlineScope, Option<Box<ScopedOutput>>),
+    Scoped(BoxScope<N>, Option<Box<ScopedOutput>>),
 }
 
 /// A complete retained box update includes every changed native and style
@@ -804,57 +803,45 @@ where
             });
         let changes = local_changes.as_deref().or(changes);
         let scoped_changes = changes.filter(|_| !request.requests_paint());
-        let scope = scoped_changes.and_then(|changes| {
+        let edit = scoped_changes.and_then(|changes| {
             let selection_started = profile.then(Instant::now);
-            let scope =
-                crate::builder::select_relayout_scope(source, styles, &retained.world, changes)?;
-            Some((scope, selection_started.map(|t| t.elapsed().as_micros())))
+            let edit =
+                crate::builder::select_relayout_scope(source, styles, &retained.world, changes)
+                    .or_else(|| {
+                        // A size read can use a lightweight publication without
+                        // retaining the screen paint of the surrounding document.
+                        if !request.retains_scroll_projection()
+                            || (request.retains_screen_paint() && !prior_paint)
+                        {
+                            return None;
+                        }
+                        let scope = crate::builder::inline_update_scope(
+                            source,
+                            styles,
+                            &retained.world,
+                            changes,
+                        )?;
+                        Some(
+                            match RelayoutScope::for_inline(
+                                &mut retained.world,
+                                scope.root,
+                                &scope.members,
+                            ) {
+                                Some(boundary) => BoxEdit::Boundary(Box::new(boundary)),
+                                None => BoxEdit::Inline(scope),
+                            },
+                        )
+                    })?;
+            Some((edit, selection_started.map(|t| t.elapsed().as_micros())))
         });
-        if let Some((mut scope, selection_us)) = scope {
-            let mut output = retained.take_scoped_output(scope.root);
-            // Keep the accepted line fragments of the other formatting contexts.
+        if let Some((edit, selection_us)) = edit {
+            let mut output = edit
+                .output_root()
+                .and_then(|root| retained.take_scoped_output(root));
             let mut world = retained.world;
             let refresh_started = profile.then(Instant::now);
-            match crate::builder::refresh_box_scope(
-                source,
-                styles,
-                &mut world,
-                BoxScope::Boundary(&mut scope),
-                output.as_mut().map(|o| &mut o.prefix),
-            )? {
-                Some((count, pruned)) => {
-                    if let Some(t) = refresh_started {
-                        tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_refresh",
-                            root = ?scope.root, root_count = 1, member_count = scope.members.len(),
-                            selection_us, refresh_us = t.elapsed().as_micros());
-                    }
-                    Some((
-                        world,
-                        count,
-                        pruned,
-                        NumericLayoutPlan::Subtree(Box::new(scope), output),
-                    ))
-                }
-                // This world may contain only part of the new formatting
-                // tree and source index. Rebuild with the source in hand.
-                None => None,
-            }
-        } else if request.retains_scroll_projection()
-            // Size reads prepare a paint-capable measurement even without
-            // a live capture. A complete lightweight publication suffices.
-            && (!request.retains_screen_paint() || prior_paint)
-            && let Some(mut scope) = scoped_changes.and_then(|changes| {
-                crate::builder::inline_update_scope(source, styles, &retained.world, changes)
-            })
-        {
-            let mut replay =
-                RelayoutScope::for_inline(&mut retained.world, scope.root, &scope.members);
-            let mut output = retained.take_scoped_output(scope.root);
-            let mut world = retained.world;
-            let edit = match &mut replay {
-                Some(boundary) => BoxScope::Boundary(boundary),
-                None => BoxScope::Inline(&mut scope),
-            };
+            // If construction rejects the edit, the partial world must
+            // be discarded and rebuilt with the source still in hand.
             crate::builder::refresh_box_scope(
                 source,
                 styles,
@@ -862,12 +849,23 @@ where
                 edit,
                 output.as_mut().map(|o| &mut o.prefix),
             )?
-            .map(|(count, pruned)| {
-                let plan = match replay {
-                    Some(boundary) => NumericLayoutPlan::Subtree(Box::new(boundary), output),
-                    None => NumericLayoutPlan::Inline(scope, output),
-                };
-                (world, count, pruned, plan)
+            .map(|(scope, count, pruned)| {
+                if let Some(t) = refresh_started {
+                    let members = match &scope {
+                        BoxScope::Boundary(s) => s.members.len(),
+                        BoxScope::Inline(s) => s.members.len(),
+                        BoxScope::RemovedPositioned(_) => 0,
+                    };
+                    tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_refresh",
+                        root = ?scope.root(), root_count = 1, member_count = members,
+                        selection_us, refresh_us = t.elapsed().as_micros());
+                }
+                (
+                    world,
+                    count,
+                    pruned,
+                    NumericLayoutPlan::Scoped(scope, output),
+                )
             })
         } else {
             // Paint metadata indexes the previous publication.
@@ -998,7 +996,7 @@ where
             }
             world.inline_numeric_reuse = None;
             world.retained_inline_fonts = Some(Box::new(fonts));
-            if matches!(plan, NumericLayoutPlan::Subtree(..)) {
+            if matches!(plan, NumericLayoutPlan::Scoped(..)) {
                 RelayoutRejection::ExternalInputsChanged.trace("dispatch", None);
             }
             if world
@@ -1021,20 +1019,12 @@ where
         world.validate_invariants()?;
     }
     match plan {
-        NumericLayoutPlan::Subtree(scope, output) => {
-            measure_relayout_scope(prepared, services, *scope, output)
+        NumericLayoutPlan::Scoped(scope, output) => {
+            measure_relayout_scope(prepared, services, scope, output)
         }
         NumericLayoutPlan::Document(mode) => {
             measure_document_layout(prepared, services, mode, None)
         }
-        NumericLayoutPlan::Inline(scope, output) => measure_document_layout(
-            prepared,
-            services,
-            DocumentLayoutMode::Retained {
-                invalidated: Vec::new(),
-            },
-            Some((scope, output)),
-        ),
     }
 }
 
@@ -1043,25 +1033,46 @@ where
 fn measure_relayout_scope<N>(
     mut prepared: PreparedLayoutPass<N>,
     services: &mut DocumentLayoutServices,
-    scope: RelayoutScope<N>,
+    scope: BoxScope<N>,
     mut output: Option<Box<ScopedOutput>>,
 ) -> Result<MeasuredLayoutPass<N>, LayoutError>
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
     let world = &mut prepared.world;
-    let root = scope.root;
-    let root_box = &world.boxes[root];
-    let root_inline_owner = root_box.inline_context_owner;
+    let root = scope.root();
     let phase = Instant::now();
-    let reused_inline_contexts =
-        crate::inline::prepare_inline_contexts_for_boxes(world, services, true, Some(root));
-    // The local inline preparation does not revisit the outside context
-    // that owns an explicitly positioned root.
-    world.boxes[root].inline_context_owner = root_inline_owner;
+    let (boundary, reused_inline_contexts) = match scope {
+        BoxScope::Inline(scope) => {
+            return measure_document_layout(
+                prepared,
+                services,
+                DocumentLayoutMode::Retained {
+                    invalidated: Vec::new(),
+                },
+                Some((scope, output)),
+            );
+        }
+        BoxScope::RemovedPositioned(_) => {
+            output = None;
+            (None, 0)
+        }
+        BoxScope::Boundary(boundary) => {
+            let root_inline_owner = world.boxes[root].inline_context_owner;
+            let reused =
+                crate::inline::prepare_inline_contexts_for_boxes(world, services, true, Some(root));
+            // Local preparation does not revisit the outside context.
+            world.boxes[root].inline_context_owner = root_inline_owner;
+            (Some(boundary), reused)
+        }
+    };
     let inline_preparation_elapsed = phase.elapsed();
     let phase = Instant::now();
-    let (overflow, graph_rebuilt) = match scope.measure(world, prepared.request.viewport)? {
+    let attempt = match boundary {
+        Some(scope) => scope.measure(world, prepared.request.viewport)?,
+        None => RelayoutScope::finish_removal(world, prepared.request.viewport),
+    };
+    let (overflow, graph_rebuilt) = match attempt {
         ScopeAttempt::Applied {
             overflow,
             graph_rebuilt,

@@ -936,6 +936,87 @@ async fn realtime_hover_controls_reposition_generated_content_without_rebuilding
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_switch_positioned_shadow_hosts_beside_a_table() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0; height:2000px }
+                    section { position:relative; margin:90px 0 0 120px }
+                    #wrap { overflow-x:auto; overflow-y:hidden }
+                    x-hint { position:absolute; margin:0; inset:var(--y,0px) auto auto 24px;
+                             width:max-content; border:0; padding:4px; background:orange }
+                </style><section><div id=wrap>
+                <x-hint id=a popover=manual>A</x-hint><x-hint id=b popover=manual>Not shown</x-hint><div style="height:5px"></div><x-hint id=c popover=manual>Longer text</x-hint>
+                <table><tr><td>Keep the table</td></tr></table>
+                </div></section><div style="float:left">Unrelated float</div>"#,
+            );
+            vm.eval(r#"for (const el of [a,b,c]) {
+                el.attachShadow({mode:'open'}).innerHTML = `<style>
+                    :host::after { content:""; position:absolute; display:block;
+                        left:0; right:0; height:4px; background:purple }
+                    :host(.above)::after { top:100% }
+                </style><slot></slot>`;
+            }"#).unwrap();
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            let first = r#"a.showPopover(); a.style.setProperty('--y','60px');
+                a.className='above'; a.getBoundingClientRect().top"#;
+            assert_eq!(vm.eval(first).unwrap(), "60");
+            let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+            assert_eq!(metrics.subtree_layout_root_count, 1, "{first} {metrics:?}");
+            assert!(metrics.retained_numeric_tree, "{first} {metrics:?}");
+            let snapshot = paint(&mut vm, &session);
+            check_fresh_paint(&vm, &snapshot, first);
+            for (old, next, scroll, gap) in [
+                ("a", "c", 12, false),
+                ("c", "a", 0, false),
+                ("a", "c", 24, true),
+                ("c", "c", 16, true),
+            ] {
+                let hide = format!(r#"
+                    scrollTo(0,{scroll});
+                    {old}.hidePopover(); {old}.className=''; {old}.style.removeProperty('--y');"#);
+                vm.eval(&hide).unwrap();
+                if gap {
+                    // A frame between targets has no visible hint.
+                    assert_eq!(vm.eval(&format!("{old}.offsetWidth")).unwrap(), "0");
+                    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                    assert_eq!(metrics.subtree_layout_root_count, 1, "{hide} {metrics:?}");
+                    let snapshot = paint(&mut vm, &session);
+                    check_fresh_paint(&vm, &snapshot, &hide);
+                    // Relayout the surrounding page before opening another hint.
+                    vm.eval(&format!("wrap.style.width = '{}px'; wrap.offsetWidth", 300 + scroll)).unwrap();
+                    paint(&mut vm, &session);
+                }
+                let switch = format!(r#"
+                    {next}.showPopover();
+                    [{next}.offsetWidth > 0, {next}.getBoundingClientRect().top].join(',')"#);
+                assert_eq!(vm.eval(&switch).unwrap(), format!("true,{}", -scroll));
+                if old != next {
+                    assert_eq!(vm.eval(&format!("{old}.offsetWidth")).unwrap(), "0");
+                }
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 1, "{switch} {metrics:?}");
+                assert!(metrics.retained_numeric_tree, "{switch} {metrics:?}");
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, &switch);
+                let position = format!(r#"
+                    {old}.className='hidden'; {next}.style.setProperty('--y','64px');
+                    {next}.className='above'; {next}.getBoundingClientRect().top"#);
+                assert_eq!(vm.eval(&position).unwrap(), (64-scroll).to_string());
+                let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+                assert_eq!(metrics.subtree_layout_root_count, 1, "{position} {metrics:?}");
+                let hit = format!("document.elementFromPoint(26, {}) === {next}", 66 - scroll);
+                assert_eq!(vm.eval(&hit).unwrap(), "true", "{position}");
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, &position);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_retire_furthest_overflow_and_static_probes() {
     tokio::task::LocalSet::new()
         .run_until(async {
