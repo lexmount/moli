@@ -118,6 +118,47 @@ globalThis.panel = box.firstElementChild;
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn large_backdrop_blur_keeps_both_halves_of_a_narrow_panel_balanced() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            let mut page = test_page_vm_with_loader_and_document_url(
+                &loader,
+                Vec::new(),
+                Url::parse("https://example.com/narrow-panel")?,
+            );
+            page.vm_mut().set_layout_policy(policy);
+            page.vm_mut().eval(
+                r#"
+document.body.style.cssText = "margin: 0; background: white";
+document.body.innerHTML = `
+<div style="width: 129px; height: 64px; background: black"></div>
+<div style="position: absolute; inset: 0 auto auto 0; width: 258px; height: 64px;
+            backdrop-filter: blur(532px)"></div>`;
+"#,
+            )?;
+            let snapshot = page
+                .vm_mut()
+                .screenshot_layout_snapshot(PaintViewport::new(258, 64, 1.))?
+                .expect("narrow panel");
+            let image = moli_paint::raster_snapshot(&snapshot)?;
+            // The first reduction is 129px wide. Both edges should converge
+            // to the same mid-grey even after several more odd-sized levels.
+            assert_eq!(image.rgba.len(), 258 * 64 * 4);
+            for pixel in image.rgba.as_chunks::<4>().0 {
+                assert!(
+                    pixel[..3].iter().all(|v| v.abs_diff(128) <= 3) && pixel[3] == 255,
+                    "{policy:?}: {pixel:?}"
+                );
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("large backdrop blur");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn cropped_backdrop_keeps_earlier_panel_inputs_and_ancestor_overflow_clips() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
