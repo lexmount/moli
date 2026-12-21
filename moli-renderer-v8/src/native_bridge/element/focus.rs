@@ -896,8 +896,52 @@ pub(crate) fn perform_tab_focus_default_action_for_dispatched_event(
         .or_else(|| {
             active.and_then(|active| negative_shadow_scope_tab_target(runtime, active, reverse))
         })
+        .or_else(|| {
+            let start = active.filter(|&node| explicit_negative_tab_index(runtime, node))?;
+            tab_target_from_negative_index(runtime, start, &order, reverse)
+        })
         .unwrap_or_else(|| order[if reverse { order.len() - 1 } else { 0 }]);
     update_focus(scope, runtime_ptr, Some(next_handle));
+}
+
+// Negative tabindex makes the current element a starting point, not a stop.
+// Use tree order for this step even when candidates have a positive tabindex.
+fn tab_target_from_negative_index(
+    runtime: &PageScriptHost,
+    start: DomHandle,
+    order: &[DomHandle],
+    reverse: bool,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    let stops: std::collections::HashSet<_> = order.iter().copied().collect();
+    let mut stack = vec![runtime.document_handle()];
+    let mut previous = None;
+    let mut found = false;
+    while let Some(node) = stack.pop() {
+        if node == start {
+            if reverse {
+                return previous;
+            }
+            found = true;
+        } else if stops.contains(&node) {
+            if found {
+                return Some(node);
+            }
+            previous = Some(node);
+        }
+        let root = dom.shadow_root_handle(node).unwrap_or(node);
+        if dom.is_html_element_named(root, "slot") {
+            let assigned = dom.assigned_nodes_for_slot_with_options(root, false);
+            if !assigned.is_empty() {
+                stack.extend(assigned.into_iter().rev());
+                continue;
+            }
+        }
+        let first = stack.len();
+        stack.extend(dom.child_handles(root));
+        stack[first..].reverse();
+    }
+    None
 }
 
 fn sequential_focus_order(runtime: &PageScriptHost, active: Option<DomHandle>) -> Vec<DomHandle> {
