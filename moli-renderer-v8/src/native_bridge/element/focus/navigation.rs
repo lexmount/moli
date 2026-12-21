@@ -2,6 +2,91 @@ use crate::document_runtime::DomHandle;
 use crate::native_bridge::{PageScriptHost, SequentialFocusStartingPoint};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
+#[derive(Default)]
+struct PopoverScope {
+    focusable_trigger: bool,
+    entries: Vec<super::SequentialFocusEntry>,
+}
+
+pub(super) struct FocusTraversal {
+    pub active: Option<DomHandle>,
+    triggers: HashMap<DomHandle, DomHandle>,
+    scopes: HashMap<DomHandle, PopoverScope>,
+}
+
+impl FocusTraversal {
+    pub fn new(runtime: &PageScriptHost, child: DomHandle, active: Option<DomHandle>) -> Self {
+        let mut traversal = Self {
+            active,
+            triggers: HashMap::new(),
+            scopes: HashMap::new(),
+        };
+        let dom = runtime.dom_host();
+        if let Some(document) = dom.owner_document_handle(child)
+            && let Some(state) = runtime.document_popovers.get(&document)
+        {
+            for (&popover, &trigger) in &state.triggers {
+                // A trigger inside its own popover cannot supply a position
+                // in the enclosing scope. Keep that popover in tree order.
+                if dom.is_connected(trigger)
+                    && dom.owner_document_handle(trigger) == Some(document)
+                    && !super::flat_tree_contains(runtime, popover, trigger)
+                {
+                    traversal.triggers.insert(popover, trigger);
+                    traversal.scopes.entry(trigger).or_default();
+                }
+            }
+        }
+        traversal
+    }
+
+    pub fn trigger_for(&self, popover: DomHandle) -> Option<DomHandle> {
+        self.triggers.get(&popover).copied()
+    }
+
+    pub fn append_popover(
+        &mut self,
+        trigger: DomHandle,
+        entries: Vec<super::SequentialFocusEntry>,
+    ) {
+        self.scopes
+            .entry(trigger)
+            .or_default()
+            .entries
+            .extend(entries);
+    }
+
+    // Keep a disabled or otherwise unfocusable owner as a position in the
+    // parent order. Only its scope will contribute actual Tab stops.
+    pub fn include(&mut self, handle: DomHandle, focusable: bool) -> bool {
+        if let Some(scope) = self.scopes.get_mut(&handle) {
+            scope.focusable_trigger = focusable;
+            return true;
+        }
+        focusable
+    }
+
+    pub fn flatten(mut self, mut pending: Vec<DomHandle>) -> Vec<DomHandle> {
+        if self.scopes.is_empty() {
+            return pending;
+        }
+        // Expand each owner at most once, without following source chains on
+        // the call stack. This also handles nested popovers in reverse DOM order.
+        let mut order = Vec::with_capacity(pending.len());
+        pending.reverse();
+        while let Some(handle) = pending.pop() {
+            if let Some(scope) = self.scopes.remove(&handle) {
+                pending.extend(super::sorted_focus_handles(scope.entries).into_iter().rev());
+                if !scope.focusable_trigger {
+                    continue;
+                }
+            }
+            order.push(handle);
+        }
+        order
+    }
+}
+
 // Pick a group's stop before searching in either direction. Only consider
 // sequential candidates, so a hidden, disabled or negative-tabindex checked
 // radio cannot displace the first available member. Keep the chosen radio at

@@ -1356,6 +1356,93 @@ fn element_focusability_uses_parsed_tabindex_and_native_defaults() {
 }
 
 #[test]
+fn popover_tab_order_follows_nested_triggers_in_both_directions() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://popover-tab-order.test/",
+        r#"<!doctype html>
+        <div id="outer" popover>
+          <button id="nested" popovertarget="inner"></button>
+          <button id="last"></button>
+          <button id="first" tabindex="1"></button>
+        </div>
+        <button id="before"></button>
+        <button id="trigger" popovertarget="outer" tabindex="2"></button>
+        <button id="after"></button>
+        <div id="inner" popover tabindex="0"></div>"#,
+    );
+    vm.eval(
+        r#"
+        const trigger = document.getElementById('trigger');
+        trigger.click();
+        document.getElementById('nested').click();
+        const check = (ids, reverse) => {
+          document.getElementById(ids[0]).focus();
+          for (const id of ids.slice(1)) {
+            __moliDispatchTrustedKey('keydown', 'Tab', 'Tab', false, false, false, reverse);
+            if (document.activeElement.id !== id)
+              throw new Error('expected ' + id + ', got ' + document.activeElement.id);
+          }
+        };
+        const order = ['trigger', 'first', 'nested', 'inner', 'last', 'before', 'after'];
+        check(order, false);
+        check(order.reverse(), true);
+        trigger.disabled = true;
+        check(['after', 'first', 'nested', 'inner'], false);
+        check(['first', 'after'], true);
+        "#,
+    )
+    .expect("the trigger owns the popover's tabindex order even when disabled");
+}
+
+#[test]
+fn popover_tab_order_tracks_the_opening_source_until_hide_or_removal() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://popover-source-order.test/",
+        r#"<!doctype html>
+        <div tabindex="0" id="source"><button id="child"></button></div>
+        <div tabindex="0" id="host"></div>
+        <button id="after"></button>
+        <div id="panel" popover="manual"><button id="inside"></button></div>"#,
+    );
+    vm.eval(
+        r#"
+        const source = document.getElementById('source');
+        const host = document.getElementById('host');
+        const panel = document.getElementById('panel');
+        const root = host.attachShadow({mode: 'open'});
+        root.innerHTML = '<button id="shadow"></button>';
+        const step = (id, reverse = false) => {
+          __moliDispatchTrustedKey('keydown', 'Tab', 'Tab', false, false, false, reverse);
+          const current = root.activeElement || document.activeElement;
+          if (current.id !== id) throw new Error('expected ' + id + ', got ' + current.id);
+        };
+        panel.showPopover({source});
+        panel.showPopover({source: host});
+        source.focus();
+        step('inside');
+        step('child');
+        step('inside', true);
+        panel.hidePopover();
+        panel.showPopover({source: host});
+        source.focus();
+        step('child');
+        step('host');
+        step('inside');
+        step('shadow');
+        step('inside', true);
+        panel.remove();
+        document.body.append(panel);
+        panel.showPopover();
+        host.focus();
+        step('shadow');
+        step('after');
+        step('inside');
+        "#,
+    )
+    .expect("a new opening replaces the source and an untriggered popover stays in DOM order");
+}
+
+#[test]
 fn tab_navigation_uses_native_defaults_and_shared_integer_parsing() {
     let mut vm = new_streamed_parser_test_vm(
         "https://focusability-navigation.test/",
