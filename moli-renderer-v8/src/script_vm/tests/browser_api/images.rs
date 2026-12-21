@@ -2588,6 +2588,52 @@ async fn responsive_image_natural_dimensions_truncate_fractional_raster_css_pixe
     }
 }
 
+#[tokio::test]
+async fn picture_selects_the_first_supported_type_hint() {
+    for (hint, expected) in [
+        ("", "first"),
+        (" \t\n", "first"),
+        (" IMAGE/PNG; charset=ignored ", "first"),
+        ("image/x-png", "first"),
+        ("image/apng", "first"),
+        ("image/pjpeg", "first"),
+        ("image/svg+xml", "first"),
+        ("image/tiff", "second"),
+        ("image/*", "second"),
+        ("text/plain", "second"),
+        ("image/gif, image/png", "second"),
+    ] {
+        let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
+        let mut vm =
+            new_storage_page_task_executor_test_vm_with_loader("https://picture.test/", &loader);
+        vm.set_fetch_subresource_interception(crate::SubresourceInterceptionClasses::IMAGE);
+        vm.eval(&format!(
+            r#"
+            const picture = document.createElement('picture');
+            const source = document.createElement('source');
+            source.setAttribute('type', {});
+            source.srcset = 'first.gif';
+            const second = document.createElement('source');
+            second.type = 'image/gif';
+            second.srcset = 'second.gif';
+            const img = document.createElement('img');
+            picture.append(source, second, img);
+            document.body.append(picture);
+        "#,
+            serde_json::to_string(hint).unwrap()
+        ))
+        .unwrap();
+        let requests = vm.take_pending_subresource_fetch_infos();
+        assert_eq!(requests.len(), 1, "{hint:?}");
+        assert_eq!(
+            requests[0].url.as_str(),
+            format!("https://picture.test/{expected}.gif"),
+            "{hint:?}"
+        );
+    }
+}
+
 #[test]
 fn image_loading_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-image-loading-reflection.test/");
