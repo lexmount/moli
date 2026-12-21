@@ -1,5 +1,6 @@
 use super::*;
 
+mod compilation;
 mod popup;
 
 #[test]
