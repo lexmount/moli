@@ -950,6 +950,57 @@ fn legacy_platform_objects_use_webidl_property_descriptors_and_key_order() {
         r#"{"classList":"false,true,true","classListDefine":true,"collectionNamed":"false,false,true","collectionExpando":"true,true,true","select":"true,true,true","selectKeys":["0"],"dataset":"true,true,true","datasetAccessor":true,"attributeKeys":["0","1","id","title","first","second","Symbol(marker)"]}"#
     );
 }
+
+#[test]
+fn input_src_reflects_the_current_owner_document_base_and_query_encoding() {
+    let mut vm = new_storage_html_test_vm("https://input.test/page/index.html");
+    vm.document_runtime
+        .set_document_character_set("windows-1252");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const base = document.head.appendChild(document.createElement('base'));
+          base.href = '/assets/';
+          const input = document.createElement('input');
+          const values = [input.src];
+          input.src = '';
+          values.push(input.src);
+          input.src = 'ÿ.png?q=ÿ#ÿ';
+          values.push(input.src);
+          base.href = '/other/';
+          values.push(input.src, input.getAttribute('src'));
+
+          const child = document.body.appendChild(document.createElement('iframe')).contentDocument;
+          child.head.appendChild(child.createElement('base')).href = '/child/';
+          child.adoptNode(input);
+          input.src = 'icon.png';
+          values.push(input.src);
+          input.src = 'http://[';
+          values.push(input.src);
+
+          const {get, set} = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'src');
+          const image = document.createElement('img');
+          for (const accessor of [get, set]) {
+            try { accessor.call(image, {toString() { throw 'converted'; }}); }
+            catch (e) { values.push(e instanceof TypeError); }
+          }
+          return values.join('|');
+        })()
+    "#,
+        )
+        .expect("input src should reflect the current owner document");
+    assert_eq!(
+        result,
+        concat!(
+            "|https://input.test/assets/",
+            "|https://input.test/assets/%C3%BF.png?q=%FF#%C3%BF",
+            "|https://input.test/other/%C3%BF.png?q=%FF#%C3%BF",
+            "|ÿ.png?q=ÿ#ÿ|https://input.test/child/icon.png|http://[|true|true"
+        )
+    );
+}
+
 #[test]
 fn input_src_resolves_live_bases_and_tracks_adoption() {
     let mut vm = new_storage_html_test_vm("https://input-source-url.test/");

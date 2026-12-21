@@ -287,7 +287,7 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
     size: (),
     #[webapi(
         accessor_property,
-        getter = input_src_getter_function,
+        getter = generic_src_getter_function,
         setter = input_src_setter_function
     )]
     src: (),
