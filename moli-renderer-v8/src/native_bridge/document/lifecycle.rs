@@ -1003,27 +1003,12 @@ fn exec_command_delete_non_collapsed_selection<'s>(
     selection: v8::Local<'s, v8::Object>,
     command: &str,
 ) -> bool {
-    let Some(anchor_node) = selection.get(scope, v8str(scope, "anchorNode").into()) else {
-        return false;
-    };
-    if anchor_node.is_null_or_undefined() {
-        return false;
-    }
-    let Some(focus_node) = selection.get(scope, v8str(scope, "focusNode").into()) else {
-        return false;
-    };
-    if focus_node.is_null_or_undefined() {
-        return false;
-    }
-    let Some(anchor_handle) = node_or_existing_detached_arg_handle(scope, runtime_ptr, anchor_node)
+    use crate::native_bridge::SelectionBoundarySnapshot;
+    let Some((anchor_handle, focus_handle)) =
+        crate::context_bootstrap::selection_end_nodes(scope, selection)
     else {
         return false;
     };
-    let Some(focus_handle) = node_or_existing_detached_arg_handle(scope, runtime_ptr, focus_node)
-    else {
-        return false;
-    };
-
     let runtime = unsafe { &*runtime_ptr };
     if inert_ancestor_or_self(runtime, anchor_handle).is_some() {
         return true;
@@ -1044,106 +1029,34 @@ fn exec_command_delete_non_collapsed_selection<'s>(
         return false;
     };
 
-    let Some(range) = call_object_method(
-        scope,
-        selection,
-        "getRangeAt",
-        &[v8::Integer::new(scope, 0).into()],
-    )
-    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok()) else {
-        return false;
-    };
-    let Some(start_node) = range.get(scope, v8str(scope, "startContainer").into()) else {
-        return false;
-    };
-    let Some(end_node) = range.get(scope, v8str(scope, "endContainer").into()) else {
-        return false;
-    };
-    let Some(start_handle) = node_or_existing_detached_arg_handle(scope, runtime_ptr, start_node)
+    let Some(owner) = node_or_existing_detached_arg_handle(scope, runtime_ptr, document.into())
     else {
-        return false;
+        return true;
     };
-    let Some(end_handle) = node_or_existing_detached_arg_handle(scope, runtime_ptr, end_node)
-    else {
-        return false;
+    let Some(range) = runtime.document_selection_snapshot(owner) else {
+        return true;
     };
-    let start_offset = range
-        .get(scope, v8str(scope, "startOffset").into())
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0);
-    let end_offset = range
-        .get(scope, v8str(scope, "endOffset").into())
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0);
-
-    if dom_descendant_or_self(runtime, protected_inert_root, start_handle) {
-        let Some((container_handle, offset)) =
+    let mut start = range.start;
+    let mut end = range.end;
+    if dom_descendant_or_self(runtime, protected_inert_root, start.container) {
+        let Some((container, offset)) =
             boundary_after_protected_inert_root(runtime, protected_inert_root)
         else {
             return true;
         };
-        let Some(container) = node_wrapper_from_handle(scope, container_handle) else {
-            return true;
-        };
-        return exec_command_delete_range_part(
-            scope, document, container, offset, end_node, end_offset,
-        );
-    }
-
-    if dom_descendant_or_self(runtime, protected_inert_root, end_handle) {
-        let Some((container_handle, offset)) =
+        start = SelectionBoundarySnapshot { container, offset };
+    } else if dom_descendant_or_self(runtime, protected_inert_root, end.container) {
+        let Some((container, offset)) =
             boundary_before_protected_inert_root(runtime, protected_inert_root)
         else {
             return true;
         };
-        let Some(container) = node_wrapper_from_handle(scope, container_handle) else {
-            return true;
-        };
-        return exec_command_delete_range_part(
-            scope,
-            document,
-            start_node,
-            start_offset,
-            container,
-            offset,
-        );
+        end = SelectionBoundarySnapshot { container, offset };
+    } else {
+        return false;
     }
-
-    false
-}
-
-fn exec_command_delete_range_part<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    document: v8::Local<'s, v8::Object>,
-    start_node: impl Into<v8::Local<'s, v8::Value>>,
-    start_offset: u32,
-    end_node: impl Into<v8::Local<'s, v8::Value>>,
-    end_offset: u32,
-) -> bool {
-    let Some(range) = call_object_method(scope, document, "createRange", &[])
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return true;
-    };
-    let _ = call_object_method(
-        scope,
-        range,
-        "setStart",
-        &[
-            start_node.into(),
-            v8::Integer::new_from_unsigned(scope, start_offset).into(),
-        ],
-    );
-    let _ = call_object_method(
-        scope,
-        range,
-        "setEnd",
-        &[
-            end_node.into(),
-            v8::Integer::new_from_unsigned(scope, end_offset).into(),
-        ],
-    );
-    let _ = call_object_method(scope, range, "deleteContents", &[]);
+    // A clipped selection is handled even if its temporary range is unavailable.
+    let _ = crate::context_bootstrap::delete_selection_interval(scope, document, start, end);
     true
 }
 

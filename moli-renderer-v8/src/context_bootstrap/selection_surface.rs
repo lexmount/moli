@@ -340,3 +340,35 @@ pub(crate) fn sync_selection_owner_document_for_window<'s>(
     };
     selection_bind_owner_document(scope, selection, document);
 }
+
+pub(crate) fn selection_end_nodes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    selection: v8::Local<'s, v8::Object>,
+) -> Option<(
+    crate::document_runtime::DomHandle,
+    crate::document_runtime::DomHandle,
+)> {
+    use crate::native_bridge::callback_value_dom_handle;
+    let anchor = selection_anchor_node(scope, selection)?;
+    let focus = selection_focus_node(scope, selection)?;
+    Some((
+        callback_value_dom_handle(scope, anchor.into())?,
+        callback_value_dom_handle(scope, focus.into())?,
+    ))
+}
+
+pub(crate) fn delete_selection_interval<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document: v8::Local<'s, v8::Object>,
+    start: SelectionBoundarySnapshot,
+    end: SelectionBoundarySnapshot,
+) -> Option<()> {
+    use super::range::{RangeBoundarySide, new_range_for_document, set_range_boundary};
+    use crate::util::node_wrapper_from_handle;
+    let range = new_range_for_document(scope, document)?;
+    let first = node_wrapper_from_handle(scope, start.container)?;
+    let last = node_wrapper_from_handle(scope, end.container)?;
+    set_range_boundary(scope, range, RangeBoundarySide::Start, first, start.offset);
+    set_range_boundary(scope, range, RangeBoundarySide::End, last, end.offset);
+    super::range_algorithms::range_delete_contents(scope, range)
+}

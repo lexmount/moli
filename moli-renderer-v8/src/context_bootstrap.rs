@@ -181,6 +181,7 @@ mod selection;
 mod selection_callbacks;
 mod selection_modify;
 mod selection_surface;
+pub(crate) use selection_surface::{delete_selection_interval, selection_end_nodes};
 mod shared;
 mod shared_installers;
 mod shared_worker_host;
