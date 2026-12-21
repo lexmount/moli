@@ -3,6 +3,8 @@
 //! Centralises shared declaration / `@font-face` / top-level-rule parsers and
 //! the small set of string helpers around them.
 
+mod canvas_filter;
+pub use canvas_filter::{CanvasFilterList, CanvasFilterSource, parse_css_filter_for_canvas};
 mod color;
 mod counter_style;
 mod cssom_block;
