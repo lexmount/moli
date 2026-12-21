@@ -620,3 +620,37 @@ fn native_node_aliases_resolve_backing_without_running_author_traps() {
     .unwrap();
     assert_eq!(vm.eval("aliasTraps").unwrap(), "0");
 }
+
+#[test]
+fn node_receiver_reads_only_branded_targets_and_preserves_attr_and_detached_nodes() {
+    let mut vm = native_node_alias_test_vm(
+        r#"
+        const doc = document.implementation.createHTMLDocument('');
+        globalThis.nodeAliasTargets = [
+          document.body, document.createTextNode('x'), document.createAttribute('data-x'),
+          doc.createElement('span'), doc.createDocumentFragment()
+        ];
+        "#,
+    );
+    vm.eval(
+        r#"
+        const type = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType').get;
+        const name = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName').get;
+        const types = [1, 3, 2, 1, 11];
+        const names = ['BODY', '#text', 'data-x', 'SPAN', '#document-fragment'];
+        for (const nodes of [nodeAliasTargets, nodeAliases]) {
+          nodes.forEach((node, i) => {
+            assertAlias(type.call(node) === types[i], 'wrong type ' + i);
+            assertAlias(name.call(node) === names[i], 'wrong name ' + i);
+          });
+        }
+        for (const invalid of [Object.create(document.body), new Proxy(document.body, aliasHandlerTemplate),
+                               revokedNodeAlias, document.body.classList]) {
+          let rejected = false;
+          try { type.call(invalid); } catch (e) { rejected = e instanceof TypeError; }
+          assertAlias(rejected, 'invalid receiver accepted');
+        }
+        assertAlias(aliasTraps === 0, 'trap fired');
+        "#,
+    ).unwrap();
+}

@@ -51,10 +51,22 @@ impl<'s> NativeNodeReference<'s> {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
-        if !web_api_interfaces::Node::is_instance(scope, object) {
-            return None;
+        let object = web_api_interfaces::Node::DESCRIPTOR.instance_target(scope, object)?;
+        // A direct node wrapper in the current realm needs no Attr state probe
+        // or context switch. The field count is only a hint. Resolve delegates,
+        // owner liveness and the actual Node reflector through the usual bridge.
+        if object.internal_field_count() == 1
+            && object.get_creation_context(scope) == Some(scope.get_current_context())
+            && let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, object)
+        {
+            return Some(Self::Tree {
+                object,
+                node: TreeNodeReference {
+                    runtime_ptr,
+                    handle,
+                },
+            });
         }
-        let object = moli_webapi_declare::web_api_object_target(scope, object)?;
         if let Some(attr) = AttrReference::from_object(scope, object) {
             return Some(Self::Attr(attr));
         }
