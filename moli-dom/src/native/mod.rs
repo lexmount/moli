@@ -1,6 +1,7 @@
 mod attributes;
 mod document;
 mod element;
+mod focusgroup;
 mod host;
 mod html_serialization;
 pub mod inline_style;
@@ -32,6 +33,7 @@ pub use element::{
     SvgElementRef, SvgGeometryRef, SvgUserTransform, html_element_interface_name,
     mathml_element_interface_name, svg_element_interface_name,
 };
+pub use focusgroup::{FocusGroup, LinearFocusGroupBehavior};
 pub use host::{
     ConnectedShadowRootSnapshot, CssDirection, DomAdoptionTarget, DomAssociatedTreeEdgeKind,
     DomAttributeMutation, DomAttributeMutationOutcome, DomChildListMutation, DomFocusStateChange,

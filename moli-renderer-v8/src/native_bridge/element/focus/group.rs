@@ -8,72 +8,8 @@ use super::{
     reading_flow_child_order_key, reading_flow_mode, reading_flow_reverses_tree_order,
     resolve_sequential_focus_candidate, sequential_tab_index,
 };
-use crate::dom::native::DomHost;
+use crate::dom::native::{DomHost, FocusGroup};
 use crate::dom_presentation::flat_children;
-
-enum Definition {
-    OptOut,
-    Grid,
-    Linear {
-        inline: bool,
-        block: bool,
-        wrap: bool,
-        nomemory: bool,
-    },
-}
-
-// The first recognized behavior supplies the defaults. Modifiers can occur
-// on either side of it, and an explicit opt-out takes precedence everywhere.
-fn definition(element: &Element) -> Option<Definition> {
-    let value = element.attribute("focusgroup")?.to_ascii_lowercase();
-    let tokens = value.split_ascii_whitespace();
-    let has = |needle: &str| tokens.clone().any(|token| token == needle);
-    if has("none") {
-        return Some(Definition::OptOut);
-    }
-    let mut inline = has("inline");
-    let mut block = has("block");
-    for token in tokens.clone() {
-        let (default_inline, default_block, default_wrap) = match token {
-            "toolbar" => (true, false, false),
-            "tablist" | "menubar" => (true, false, true),
-            "radiogroup" => (true, true, true),
-            "listbox" | "feed" => (false, true, false),
-            "menu" => (false, true, true),
-            "grid" => return Some(Definition::Grid),
-            _ => continue,
-        };
-        if !inline && !block {
-            inline = default_inline;
-            block = default_block;
-        }
-        let wrap = !has("nowrap") && (has("wrap") || default_wrap);
-        return Some(Definition::Linear {
-            inline,
-            block,
-            wrap,
-            nomemory: has("nomemory"),
-        });
-    }
-    None
-}
-
-fn owner(dom: &DomHost, target: FocusTarget) -> Option<(DomHandle, Definition)> {
-    // A nested group owner can itself be an item in an outer group. An
-    // opt-out excludes the element itself as well as its descendants.
-    for node in dom.focus_within_ancestors(Some(target.anchor())) {
-        let Some(group) = definition(dom.element(node)?) else {
-            continue;
-        };
-        if matches!(group, Definition::OptOut) {
-            return None;
-        }
-        if target != FocusTarget::Element(node) {
-            return Some((node, group));
-        }
-    }
-    None
-}
 
 impl PageScriptHost {
     pub(in crate::native_bridge) fn focusgroup_memory_owner(
@@ -82,10 +18,10 @@ impl PageScriptHost {
     ) -> Option<DomHandle> {
         let (
             owner,
-            Definition::Linear {
+            FocusGroup::Linear {
                 nomemory: false, ..
             },
-        ) = owner(dom, target)?
+        ) = dom.focusgroup_owner(target)?
         else {
             return None;
         };
@@ -94,7 +30,7 @@ impl PageScriptHost {
 }
 
 pub(super) fn linear_owner(runtime: &PageScriptHost, target: FocusTarget) -> Option<DomHandle> {
-    let (owner, Definition::Linear { .. }) = owner(runtime.dom_host(), target)? else {
+    let (owner, FocusGroup::Linear { .. }) = runtime.dom_host().focusgroup_owner(target)? else {
         return None;
     };
     Some(owner)
@@ -167,7 +103,7 @@ fn sort_reading_flow_children(
             .display()
             .is_contents()
             && !dom.is_in_top_layer(node)
-            && definition(element).is_none()
+            && element.focusgroup().is_none()
             && !super::is_focusable(runtime, node)
         {
             pending.extend(flat_children(dom, container, node).into_iter().rev());
@@ -200,8 +136,8 @@ fn visit_items(runtime: &PageScriptHost, owner: DomHandle, mut visit: impl FnMut
             continue;
         };
         if node != owner {
-            let group = definition(element);
-            if dom.is_in_top_layer(node) || matches!(group, Some(Definition::OptOut)) {
+            let group = element.focusgroup();
+            if dom.is_in_top_layer(node) || matches!(group, Some(FocusGroup::OptOut)) {
                 visit(Visit::ExcludedSubtree(node));
                 continue;
             }
@@ -242,8 +178,8 @@ pub(super) fn target(
     }
     // The nearest definition owns the key even when its axis doesn't
     // match. A top-layer element may own a group but never joins an outer one.
-    let (owner, group) = owner(dom, current)?;
-    let Definition::Linear {
+    let (owner, group) = dom.focusgroup_owner(current)?;
+    let FocusGroup::Linear {
         inline,
         block,
         wrap,
@@ -396,12 +332,12 @@ pub(super) fn retain_tab_stops(
     let active_owner = active.and_then(|item| linear_owner(runtime, item));
     let mut segment = Vec::new();
     for &root in groups {
-        let Some(Definition::Linear {
+        let Some(FocusGroup::Linear {
             inline,
             block,
             nomemory,
             ..
-        }) = dom.element(root).and_then(definition)
+        }) = dom.element(root).and_then(Element::focusgroup)
         else {
             continue;
         };
