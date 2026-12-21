@@ -46,17 +46,21 @@ pub(super) fn sequential_target_in_dom_order(
     mut resolve: impl FnMut(DomHandle) -> Option<DomHandle>,
 ) -> Option<DomHandle> {
     let dom = runtime.dom_host();
-    let (anchor, after_subtree, skip_start) = match point {
-        SequentialFocusStartingPoint::Element(element) => (element, false, true),
+    let (anchor, after_subtree) = match point {
+        SequentialFocusStartingPoint::Element(element) => (element, false),
+        SequentialFocusStartingPoint::SlotPosition { slot, previous } => {
+            (previous.unwrap_or(slot), previous.is_some())
+        }
         SequentialFocusStartingPoint::Position(mut boundary) => {
             let container = boundary.container();
             let offset = boundary.offset(dom)? as usize;
             match dom.nth_child(container, offset) {
-                Some(next) => (next, false, false),
-                None => (container, true, false),
+                Some(next) => (next, false),
+                None => (container, true),
             }
         }
     };
+    let slotted = matches!(point, SequentialFocusStartingPoint::SlotPosition { .. });
     let mut nodes = Vec::new();
     let mut position = None;
     let mut stack = vec![(document, false)];
@@ -69,6 +73,21 @@ pub(super) fn sequential_target_in_dom_order(
         }
         nodes.push(node);
         stack.push((node, true));
+        // A gap left by an assigned node belongs to the slot's navigation
+        // scope. Visit assigned subtrees there, once, in assignment order.
+        if slotted {
+            if let Some(shadow) = dom.shadow_root_handle(node) {
+                stack.push((shadow, false));
+                continue;
+            }
+            if dom.is_html_element_named(node, "slot") {
+                let assigned = dom.assigned_nodes_for_slot_with_options(node, false);
+                if !assigned.is_empty() {
+                    stack.extend(assigned.into_iter().rev().map(|child| (child, false)));
+                    continue;
+                }
+            }
+        }
         let mut child = dom.node(node).and_then(|node| node.last_child());
         while let Some(handle) = child {
             stack.push((handle, false));
@@ -79,13 +98,19 @@ pub(super) fn sequential_target_in_dom_order(
         }
     }
     let position = position?;
+    let (before, after) = match point {
+        SequentialFocusStartingPoint::Element(_) => (position, position + 1),
+        // The start of a slot's contents follows the slot itself.
+        SequentialFocusStartingPoint::SlotPosition { previous: None, .. } => {
+            (position + 1, position + 1)
+        }
+        _ => (position, position),
+    };
     let candidates = candidates.iter().copied().collect::<HashSet<_>>();
     let target = |node: &DomHandle| candidates.contains(node).then(|| resolve(*node)).flatten();
     if reverse {
-        nodes[..position].iter().rev().find_map(target)
+        nodes[..before].iter().rev().find_map(target)
     } else {
-        nodes[position + usize::from(skip_start)..]
-            .iter()
-            .find_map(target)
+        nodes[after..].iter().find_map(target)
     }
 }
