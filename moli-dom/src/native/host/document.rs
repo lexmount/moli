@@ -586,24 +586,24 @@ impl DomHost {
         *self.name_index.borrow_mut() = Some(index);
     }
 
-    fn first_current_named_candidate(
+    fn first_named_candidate_in_tree_scope(
         &self,
+        root: DomHandle,
         candidates: &NamedElementHandles,
-        key: &str,
-        read_value: impl Fn(&Element) -> Option<&str>,
+        matches: impl Fn(&Element) -> bool,
     ) -> Option<DomHandle> {
-        let document_handle = self.document_handle();
+        let main_document = root == self.document_handle();
         candidates
             .iter()
             .copied()
-            .filter(|handle| {
-                self.node(*handle).is_some_and(|node| {
-                    node.flags().in_document_tree()
-                        && node.owner_document() == Some(document_handle)
-                        && node
-                            .as_element()
-                            .and_then(&read_value)
-                            .is_some_and(|value| value == key)
+            .filter(|&handle| {
+                self.node(handle).is_some_and(|node| {
+                    let in_scope = if main_document {
+                        node.flags().in_document_tree() && node.owner_document() == Some(root)
+                    } else {
+                        self.root_node_handle(handle) == Some(root)
+                    };
+                    in_scope && node.as_element().is_some_and(&matches)
                 })
             })
             .min_by(|left, right| self.compare_handles_in_document_order(*left, *right))
@@ -898,23 +898,25 @@ impl DomHost {
     }
 
     pub fn element_handle_by_id(&self, id: &str) -> Option<DomHandle> {
-        self.ensure_id_index();
-        self.id_index
-            .borrow()
-            .as_ref()
-            .and_then(|index| index.handles_by_value.get(id))
-            .and_then(|handles| self.first_current_named_candidate(handles, id, Element::id))
+        self.element_handle_by_id_in_tree_scope(self.document_handle(), id)
     }
 
     pub fn element_handle_by_name(&self, name: &str) -> Option<DomHandle> {
+        self.first_element_by_name_matching(self.document_handle(), name, |_| true)
+    }
+
+    fn first_element_by_name_matching(
+        &self,
+        root: DomHandle,
+        name: &str,
+        accepts: impl Fn(&Element) -> bool,
+    ) -> Option<DomHandle> {
         self.ensure_name_index();
-        self.name_index
-            .borrow()
-            .as_ref()
-            .and_then(|index| index.handles_by_value.get(name))
-            .and_then(|handles| {
-                self.first_current_named_candidate(handles, name, Element::name_attribute)
-            })
+        let index = self.name_index.borrow();
+        let candidates = index.as_ref()?.handles_by_value.get(name)?;
+        self.first_named_candidate_in_tree_scope(root, candidates, |element| {
+            element.name_attribute() == Some(name) && accepts(element)
+        })
     }
 
     /// Whether any current element can match this legacy named-property key.
@@ -1051,22 +1053,12 @@ impl DomHost {
         root: DomHandle,
         id: &str,
     ) -> Option<DomHandle> {
-        if root == self.document_handle() {
-            return self.element_handle_by_id(id);
-        }
         self.ensure_id_index();
         let index = self.id_index.borrow();
-        index
-            .as_ref()?
-            .handles_by_value
-            .get(id)?
-            .iter()
-            .copied()
-            .filter(|&node| {
-                self.element(node).and_then(Element::id) == Some(id)
-                    && self.root_node_handle(node) == Some(root)
-            })
-            .min_by(|&left, &right| self.compare_handles_in_document_order(left, right))
+        let candidates = index.as_ref()?.handles_by_value.get(id)?;
+        self.first_named_candidate_in_tree_scope(root, candidates, |element| {
+            element.id() == Some(id)
+        })
     }
 
     pub fn element_handle_by_name_in_subtree(
@@ -1501,10 +1493,8 @@ impl DomHost {
         if let Some(target) = self.find_document_anchor(document_handle, fragment) {
             return Some(target);
         }
-        let decoded = percent_decode_str(fragment)
-            .decode_utf8_lossy()
-            .into_owned();
-        if decoded.eq_ignore_ascii_case("top") {
+        let decoded = percent_decode_str(fragment).decode_utf8_lossy();
+        if decoded == fragment || decoded.eq_ignore_ascii_case("top") {
             return None;
         }
         self.find_document_anchor(document_handle, &decoded)
@@ -1519,22 +1509,14 @@ impl DomHost {
         if name.is_empty() || !self.node(document_handle).is_some_and(Node::is_document) {
             return None;
         }
-        let elements = self.collect_matching_elements(document_handle, false, |_| true);
-        if let Some(handle) = elements.iter().copied().find(|handle| {
-            self.node(*handle)
-                .and_then(Node::as_element)
-                .and_then(Element::id)
-                .is_some_and(|id| id == name)
-        }) {
-            return Some(handle);
-        }
-        elements.into_iter().find(|handle| {
-            self.node(*handle)
-                .and_then(Node::as_element)
-                .is_some_and(|element| {
-                    element.is_html_element("a") && element.name_attribute() == Some(name)
+        // A matching ID takes precedence over any legacy named anchor, even
+        // when the anchor comes first in tree order.
+        self.element_handle_by_id_in_tree_scope(document_handle, name)
+            .or_else(|| {
+                self.first_element_by_name_matching(document_handle, name, |element| {
+                    element.is_html_element("a")
                 })
-        })
+            })
     }
 
     pub fn set_document_ready_state(&mut self, state: DocumentReadyState) -> bool {

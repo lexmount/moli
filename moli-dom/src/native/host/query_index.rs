@@ -1427,6 +1427,80 @@ mod tests {
     }
 
     #[test]
+    fn document_anchor_prefers_ids_then_html_anchors_in_current_tree_order() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let input = host.create_element("input");
+        let svg = host
+            .create_element_ns(Some("http://www.w3.org/2000/svg"), "a")
+            .unwrap();
+        let first = host.create_element("a");
+        let second = host.create_element("a");
+        for node in [input, svg, first, second] {
+            assert!(host.set_attribute(node, "name", "target"));
+            assert!(host.append_child(document, node));
+        }
+        let id = host.create_element("div");
+        assert!(host.set_attribute(id, "id", "target"));
+        assert!(host.append_child(document, id));
+        assert!(host.set_document_url(url::Url::parse("https://example.test/#target").unwrap()));
+        assert_eq!(host.document_target_element(document), Some(id));
+        assert!(host.name_index.borrow().is_none());
+
+        assert!(host.remove_child(document, id));
+        assert_eq!(host.document_target_element(document), Some(first));
+        assert!(host.insert_before(document, second, Some(first)));
+        assert_eq!(host.document_target_element(document), Some(second));
+        assert!(host.remove_attribute(second, "name"));
+        assert_eq!(host.document_target_element(document), Some(first));
+        assert!(host.remove_attribute(first, "name"));
+        assert_eq!(host.document_target_element(document), None);
+    }
+
+    #[test]
+    fn document_anchor_rechecks_indexed_misses_in_the_requested_light_tree() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        assert_eq!(host.find_document_anchor(document, "late"), None);
+        assert!(host.id_index.borrow().is_some());
+        assert!(host.name_index.borrow().is_some());
+
+        let other = host.create_detached_html_document();
+        let parent = host.create_element("div");
+        assert!(host.append_child(document, parent));
+        let shadow = host.attach_shadow_root(parent, "open").unwrap();
+        let id = host.create_element("span");
+        let anchor = host.create_element("a");
+        assert!(host.set_attribute(id, "id", "late"));
+        assert!(host.set_attribute(anchor, "name", "late"));
+        assert!(host.append_child(shadow, id));
+        assert!(host.append_child(other, anchor));
+        assert_eq!(host.find_document_anchor(document, "late"), None);
+        assert_eq!(host.find_document_anchor(other, "late"), Some(anchor));
+        assert!(host.append_child(other, id));
+        assert_eq!(host.find_document_anchor(other, "late"), Some(id));
+        assert!(host.append_child(parent, id));
+        assert_eq!(host.find_document_anchor(document, "late"), Some(id));
+        assert_eq!(host.find_document_anchor(other, "late"), Some(anchor));
+    }
+
+    #[test]
+    fn document_target_tries_the_literal_fragment_before_the_decoded_value() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let decoded = host.create_element("div");
+        let literal = host.create_element("a");
+        assert!(host.set_attribute(decoded, "id", "a b"));
+        assert!(host.set_attribute(literal, "name", "a%20b"));
+        assert!(host.append_child(document, decoded));
+        assert!(host.append_child(document, literal));
+        assert!(host.set_document_url(url::Url::parse("https://example.test/#a%20b").unwrap()));
+        assert_eq!(host.document_target_element(document), Some(literal));
+        assert!(host.remove_child(document, literal));
+        assert_eq!(host.document_target_element(document), Some(decoded));
+    }
+
+    #[test]
     fn combined_named_candidates_are_deduplicated_filtered_and_document_ordered() {
         let mut host = test_host();
         let document = host.document_handle();
