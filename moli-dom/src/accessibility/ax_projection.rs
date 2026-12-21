@@ -263,14 +263,17 @@ impl<'dom, 'styles> AxTreeProjection<'dom, 'styles> {
         // Resolve just this case when the node itself is requested, keeping
         // ancestor and child enumeration independent of name traversal.
         if projected.ignored_reason.is_none()
-            && let AxRole::UnsourcedImage = projected.role
+            && let AxRole::NamedLandmark {
+                role,
+                fallback: "none",
+            } = projected.role
         {
             let node = self.document.node(node_id).ok_or(AxUnavailable)?;
-            if ax_name(self.document, self, node)?.is_empty() {
+            if ax_name(self.document, self, node, role)?.is_empty() {
                 projected.role = AxRole::Presentational;
                 projected.ignored_reason = Some(AxIgnoredReason::PresentationalRole);
             } else {
-                projected.role = AxRole::Fixed("image");
+                projected.role = AxRole::Fixed(role);
             }
             self.entries
                 .insert(node_id, AxProjectionEntry::Included(projected));
