@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-image = { version = "0.25.10", default-features = false, features = ["gif", "bmp"] }
+image = { version = "0.25.10", default-features = false, features = ["gif", "bmp", "ico"] }
 libjpeg-turbo-rs = { git = "https://github.com/lexmount/libjpeg-turbo-rs", rev = "82a1375407abda75ffc31ee0dad5920bc219d84e" }
 libwebp-sys = "0.14.5"
 png = "0.18"
