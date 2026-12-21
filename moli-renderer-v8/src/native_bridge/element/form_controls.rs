@@ -112,14 +112,16 @@ pub(super) struct HtmlButtonElementValuePrototypeDeclaration {
     command_for_element: (),
     #[webapi(
         accessor_property,
-        getter = button_popover_target_element_getter_function,
-        setter = button_popover_target_element_setter_function
+        getter = popover_target_element_getter_function,
+        setter = popover_target_element_setter_function,
+        setter_data = ElementReflectionInterface::HtmlButtonElement
     )]
     popover_target_element: (),
     #[webapi(
         accessor_property,
-        getter = button_popover_target_action_getter_function,
-        setter = button_popover_target_action_setter_function
+        getter = popover_target_action_getter_function,
+        setter = popover_target_action_setter_function,
+        setter_data = ElementReflectionInterface::HtmlButtonElement
     )]
     popover_target_action: (),
     #[webapi(
@@ -267,6 +269,20 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
         setter = input_placeholder_setter_function
     )]
     placeholder: (),
+    #[webapi(
+        accessor_property,
+        getter = popover_target_element_getter_function,
+        setter = popover_target_element_setter_function,
+        setter_data = ElementReflectionInterface::HtmlInputElement
+    )]
+    popover_target_element: (),
+    #[webapi(
+        accessor_property,
+        getter = popover_target_action_getter_function,
+        setter = popover_target_action_setter_function,
+        setter_data = ElementReflectionInterface::HtmlInputElement
+    )]
+    popover_target_action: (),
     #[webapi(
         accessor_property,
         getter = input_read_only_getter_function,
