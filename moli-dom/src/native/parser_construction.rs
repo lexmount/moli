@@ -1,6 +1,6 @@
 use std::{cell::Cell, cell::RefCell, collections::HashSet};
 
-use super::{DomHost, DomMutationEffects, NativeNodeId};
+use super::{Attribute, DomHost, DomMutationEffects, NativeNodeId, element::ParserAttributeCache};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum ConstructionState {
@@ -18,9 +18,14 @@ enum ConstructionState {
 pub struct ParserConstruction {
     pending: RefCell<HashSet<NativeNodeId>>,
     state: Cell<ConstructionState>,
+    attributes: ParserAttributeCache,
 }
 
 impl ParserConstruction {
+    pub fn create_attribute(&mut self, attribute: html5ever::Attribute) -> Attribute {
+        self.attributes.convert(attribute)
+    }
+
     pub fn create_element(
         &self,
         host: &mut DomHost,
