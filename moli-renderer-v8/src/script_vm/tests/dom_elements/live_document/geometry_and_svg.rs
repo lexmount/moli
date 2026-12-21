@@ -636,6 +636,32 @@ fn svg_owner_svg_element_tracks_the_nearest_svg_fragment_root() {
 }
 
 #[test]
+fn svg_text_indices_follow_conversions_and_connection_state() {
+    let mut vm = new_storage_html_test_vm("https://svg-text-character-index.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            const text = svg.appendChild(document.createElementNS(svg.namespaceURI, 'text'));
+            document.body.append(svg);
+            text.textContent = 'abc';
+            if (text.getNumberOfChars() !== 3) return 'count';
+            for (const name of ['getStartPositionOfChar', 'getEndPositionOfChar', 'getExtentOfChar', 'getRotationOfChar', 'getSubStringLength', 'selectSubString']) {
+              text[name](0, 1);
+              for (const index of [3, -1]) {
+                try { text[name](index, 1); return name; }
+                catch (e) { if (e.name !== 'IndexSizeError') return e.name; }
+              }
+            }
+            try { text.getSubStringLength(0, {valueOf() {svg.remove();return 1;}}); return 'stale count'; }
+            catch (e) { if (e.name !== 'IndexSizeError') return e.name; }
+            try { text.selectSubString(1, Symbol()); return 'second argument'; }
+            catch (e) { return e instanceof TypeError ? 'ok' : e.name; }
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn svg_geometry_queries_use_computed_paths_live_tree_and_kurbo_bounds() {
     let mut vm = new_parsed_test_vm(
         "https://svg-geometry-wiring.test/",
