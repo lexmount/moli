@@ -32,7 +32,7 @@ use super::{
     navigate_form_target_browsing_context, node_direct_text_content, parse_non_negative_dimension,
     queue_deferred_named_iframe_target_navigation_from_document,
     queue_deferred_named_iframe_target_request, reflected_element_attribute_handle,
-    set_attribute_property_on_object_or_detached, set_reflected_attribute,
+    set_dom_string_attribute_property_on_object, set_reflected_attribute,
     set_reflected_boolean_attribute, update_focus,
 };
 use std::str::FromStr;
@@ -213,8 +213,6 @@ pub(in crate::native_bridge) use self::simple_controls::{
     button_form_enctype_getter_function, button_form_enctype_setter_function,
     button_form_method_getter_function, button_form_method_setter_function,
     button_form_no_validate_getter_function, button_form_no_validate_setter_function,
-    button_popover_target_action_getter_function, button_popover_target_action_setter_function,
-    button_popover_target_element_getter_function, button_popover_target_element_setter_function,
     button_type_getter_function, button_type_setter_function, datalist_options_getter_function,
     fieldset_disabled_getter_function, fieldset_disabled_setter_function,
     fieldset_type_getter_function, interest_for_element_getter_function,
@@ -224,8 +222,10 @@ pub(in crate::native_bridge) use self::simple_controls::{
     meter_min_setter_function, meter_optimum_getter_function, meter_optimum_setter_function,
     meter_value_getter_function, meter_value_setter_function, output_default_value_getter_function,
     output_default_value_setter_function, output_type_getter_function,
-    output_value_getter_function, output_value_setter_function, progress_max_getter_function,
-    progress_max_setter_function, progress_position_getter_function,
+    output_value_getter_function, output_value_setter_function,
+    popover_target_action_getter_function, popover_target_action_setter_function,
+    popover_target_element_getter_function, popover_target_element_setter_function,
+    progress_max_getter_function, progress_max_setter_function, progress_position_getter_function,
     progress_value_getter_function, progress_value_setter_function,
 };
 pub(in crate::native_bridge::element) use self::simple_controls::{
