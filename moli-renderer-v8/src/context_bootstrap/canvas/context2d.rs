@@ -377,19 +377,12 @@ pub(crate) fn is_canvas_context_receiver<'s>(
         || web_api_interfaces::OffscreenCanvasRenderingContext2D::is_instance(scope, receiver)
 }
 
-fn require_canvas_context_receiver<'s>(
+fn canvas_context_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
-    member: &str,
-) -> bool {
-    if is_canvas_context_receiver(scope, receiver) {
-        return true;
-    }
-    throw_type_error(
-        scope,
-        &format!("CanvasRenderingContext2D.{member} called on incompatible receiver."),
-    );
-    false
+) -> v8::Local<'s, v8::Object> {
+    moli_webapi_declare::web_api_object_target(scope, receiver)
+        .expect("generated 2D context binding validates the receiver")
 }
 
 pub(crate) fn canvas_context_fill_style_getter_callback<'s>(
@@ -414,13 +407,7 @@ fn get_canvas_style<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     style: StyleSlot,
 ) {
-    let member = match style {
-        StyleSlot::Fill => "fillStyle getter",
-        StyleSlot::Stroke => "strokeStyle getter",
-    };
-    if !require_canvas_context_receiver(scope, context, member) {
-        return;
-    }
+    let context = canvas_context_target(scope, context);
     let CanvasStyle::Color(color) = canvas_style(scope, context, style) else {
         if let Some(pattern) = style.pattern_object(scope, context) {
             rv.set(pattern.into());
@@ -441,17 +428,15 @@ fn assign_canvas_style<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
     style: StyleSlot,
 ) {
-    let (property, member) = match style {
-        StyleSlot::Fill => ("fillStyle", "fillStyle setter"),
-        StyleSlot::Stroke => ("strokeStyle", "strokeStyle setter"),
+    let property = match style {
+        StyleSlot::Fill => "fillStyle",
+        StyleSlot::Stroke => "strokeStyle",
     };
-    if !require_canvas_context_receiver(scope, args.this(), member) {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     if let Ok(pattern) = v8::Local::<v8::Object>::try_from(args.get(0))
         && web_api_interfaces::CanvasPattern::is_instance(scope, pattern)
     {
-        style.set_pattern(scope, args.this(), pattern);
+        style.set_pattern(scope, context, pattern);
         rv.set_undefined();
         return;
     }
@@ -459,7 +444,7 @@ fn assign_canvas_style<'s>(
         canvas_context_dom_string_value(scope, args.get(0), "CanvasRenderingContext2D", property)
             .and_then(|value| moli_css_parse::parse_absolute_css_color(&value));
     if let Some(color) = color {
-        style.set_color(scope, args.this(), color);
+        style.set_color(scope, context, color);
     }
     rv.set_undefined();
 }
@@ -469,10 +454,8 @@ pub(crate) fn canvas_context_font_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "font getter") {
-        return;
-    }
-    let value = context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT)
+    let context = canvas_context_target(scope, args.this());
+    let value = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| "10px sans-serif".to_owned());
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
@@ -486,16 +469,14 @@ pub(crate) fn canvas_context_font_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "font setter") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     let Some(font) =
         canvas_context_dom_string_value(scope, args.get(0), "CanvasRenderingContext2D", "font")
     else {
         rv.set_undefined();
         return;
     };
-    set_context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT, &font);
+    set_context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT, &font);
     rv.set_undefined();
 }
 
@@ -504,15 +485,9 @@ pub(crate) fn canvas_context_image_smoothing_enabled_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "imageSmoothingEnabled getter") {
-        return;
-    }
-    let value = context_bool_slot(
-        scope,
-        args.this(),
-        CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
-    )
-    .unwrap_or(true);
+    let context = canvas_context_target(scope, args.this());
+    let value = context_bool_slot(scope, context, CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT)
+        .unwrap_or(true);
     rv.set(v8::Boolean::new(scope, value).into());
 }
 
@@ -521,9 +496,7 @@ pub(crate) fn canvas_context_image_smoothing_enabled_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "imageSmoothingEnabled setter") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     let Some(value) = canvas_context_boolean_value(
         scope,
         args.get(0),
@@ -535,7 +508,7 @@ pub(crate) fn canvas_context_image_smoothing_enabled_setter_callback<'s>(
     };
     set_context_bool_slot(
         scope,
-        args.this(),
+        context,
         CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT,
         value,
     );
@@ -547,15 +520,9 @@ pub(crate) fn canvas_context_image_smoothing_quality_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "imageSmoothingQuality getter") {
-        return;
-    }
-    let value = context_string_slot(
-        scope,
-        args.this(),
-        CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
-    )
-    .unwrap_or_else(|| DEFAULT_IMAGE_SMOOTHING_QUALITY.to_owned());
+    let context = canvas_context_target(scope, args.this());
+    let value = context_string_slot(scope, context, CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT)
+        .unwrap_or_else(|| DEFAULT_IMAGE_SMOOTHING_QUALITY.to_owned());
     rv.set(
         v8_string(scope, &value)
             .unwrap_or_else(|| v8::String::empty(scope))
@@ -568,16 +535,14 @@ pub(crate) fn canvas_context_image_smoothing_quality_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "imageSmoothingQuality setter") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     let Some(quality) = canvas_context_image_smoothing_quality_value(scope, args.get(0)) else {
         rv.set_undefined();
         return;
     };
     set_context_string_slot(
         scope,
-        args.this(),
+        context,
         CANVAS_CONTEXT_IMAGE_SMOOTHING_QUALITY_SLOT,
         quality.label(),
     );
@@ -622,10 +587,8 @@ pub(crate) fn canvas_context_global_alpha_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "globalAlpha getter") {
-        return;
-    }
-    let value = context_number_slot(scope, args.this(), CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT)
+    let context = canvas_context_target(scope, args.this());
+    let value = context_number_slot(scope, context, CANVAS_CONTEXT_GLOBAL_ALPHA_SLOT)
         .unwrap_or(DEFAULT_GLOBAL_ALPHA);
     rv.set(v8::Number::new(scope, value).into());
 }
@@ -635,10 +598,8 @@ pub(crate) fn canvas_context_global_alpha_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "globalAlpha setter") {
-        return;
-    }
-    canvas_context_global_alpha_assign(scope, args.this(), args.get(0));
+    let context = canvas_context_target(scope, args.this());
+    canvas_context_global_alpha_assign(scope, context, args.get(0));
     rv.set_undefined();
 }
 
@@ -675,12 +636,10 @@ pub(crate) fn canvas_context_global_composite_operation_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "globalCompositeOperation getter") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     let value = context_string_slot(
         scope,
-        args.this(),
+        context,
         CANVAS_CONTEXT_GLOBAL_COMPOSITE_OPERATION_SLOT,
     )
     .unwrap_or_else(|| DEFAULT_GLOBAL_COMPOSITE_OPERATION.to_owned());
@@ -696,10 +655,8 @@ pub(crate) fn canvas_context_global_composite_operation_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "globalCompositeOperation setter") {
-        return;
-    }
-    canvas_context_global_composite_operation_assign(scope, args.this(), args.get(0));
+    let context = canvas_context_target(scope, args.this());
+    canvas_context_global_composite_operation_assign(scope, context, args.get(0));
     rv.set_undefined();
 }
 
@@ -793,8 +750,7 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated fillRect binding validates the receiver");
+    let context = canvas_context_target(scope, args.this());
     let Some(parsed) = webidl::parse_args::<CanvasContextFillRectArgs>(scope, &args) else {
         return;
     };
@@ -860,8 +816,7 @@ fn canvas_context_clear_rect_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated clearRect binding validates the receiver");
+    let context = canvas_context_target(scope, args.this());
     let Some(parsed) = webidl::parse_args::<CanvasContextClearRectArgs>(scope, &args) else {
         return;
     };
@@ -914,10 +869,8 @@ pub(crate) fn canvas_context_begin_path_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "beginPath") {
-        return;
-    }
-    let path_state = canvas_path_state(scope, args.this());
+    let context = canvas_context_target(scope, args.this());
+    let path_state = canvas_path_state(scope, context);
     with_path_state(&path_state, |state| state.begin_path());
 }
 
@@ -1114,8 +1067,7 @@ pub(crate) fn canvas_context_translate_callback<'s>(
     let Some(CanvasContextTranslateArgs { x, y }) = webidl::parse_args(scope, &args) else {
         return;
     };
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated translate binding validates the receiver");
+    let context = canvas_context_target(scope, args.this());
     let path_state = canvas_path_state(scope, context);
     with_path_state(&path_state, |state| state.translate(x, y));
 }
@@ -1137,8 +1089,7 @@ pub(crate) fn canvas_context_scale_callback<'s>(
     let Some(CanvasContextScaleArgs { x, y }) = webidl::parse_args(scope, &args) else {
         return;
     };
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated scale binding validates the receiver");
+    let context = canvas_context_target(scope, args.this());
     let path_state = canvas_path_state(scope, context);
     with_path_state(&path_state, |state| state.scale(x, y));
 }
@@ -1158,8 +1109,7 @@ pub(crate) fn canvas_context_rotate_callback<'s>(
     let Some(CanvasContextRotateArgs { angle }) = webidl::parse_args(scope, &args) else {
         return;
     };
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated rotate binding validates the receiver");
+    let context = canvas_context_target(scope, args.this());
     let path_state = canvas_path_state(scope, context);
     with_path_state(&path_state, |state| state.rotate(angle));
 }
@@ -1169,15 +1119,13 @@ pub(crate) fn canvas_context_transform_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "transform") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     let Some([a, b, c, d, e, f]) =
         super::transform::transform_arguments(scope, &args, "CanvasRenderingContext2D.transform")
     else {
         return;
     };
-    let path_state = canvas_path_state(scope, args.this());
+    let path_state = canvas_path_state(scope, context);
     with_path_state(&path_state, |state| {
         state.concatenate_transform(a, b, c, d, e, f);
     });
@@ -1188,13 +1136,11 @@ pub(crate) fn canvas_context_set_transform_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "setTransform") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     let Some([a, b, c, d, e, f]) = super::transform::set_transform_arguments(scope, &args) else {
         return;
     };
-    let path_state = canvas_path_state(scope, args.this());
+    let path_state = canvas_path_state(scope, context);
     with_path_state(&path_state, |state| {
         state.set_transform(a, b, c, d, e, f);
     });
@@ -1205,9 +1151,8 @@ pub(crate) fn canvas_context_reset_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_canvas_context_receiver(scope, args.this(), "reset")
-        && let Some(canvas) = canvas_owner_from_context(scope, args.this())
-    {
+    let context = canvas_context_target(scope, args.this());
+    if let Some(canvas) = canvas_owner_from_context(scope, context) {
         super::backing_store::reset_canvas_like_backing_store(scope, canvas);
     }
 }
@@ -1217,10 +1162,8 @@ pub(crate) fn canvas_context_reset_transform_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "resetTransform") {
-        return;
-    }
-    let path_state = canvas_path_state(scope, args.this());
+    let context = canvas_context_target(scope, args.this());
+    let path_state = canvas_path_state(scope, context);
     with_path_state(&path_state, |state| state.reset_transform());
 }
 
@@ -1374,8 +1317,7 @@ pub(crate) fn canvas_context_stroke_rect_callback<'s>(
     if ![x, y, width, height].into_iter().all(f64::is_finite) {
         return;
     }
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated strokeRect binding validates the receiver");
+    let context = canvas_context_target(scope, args.this());
     let Some(canvas) = canvas_owner_from_context(scope, context) else {
         return;
     };
@@ -1400,10 +1342,8 @@ pub(crate) fn canvas_context_line_width_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "lineWidth getter") {
-        return;
-    }
-    let value = context_number_slot(scope, args.this(), CANVAS_CONTEXT_LINE_WIDTH_SLOT)
+    let context = canvas_context_target(scope, args.this());
+    let value = context_number_slot(scope, context, CANVAS_CONTEXT_LINE_WIDTH_SLOT)
         .unwrap_or(DEFAULT_LINE_WIDTH);
     rv.set(v8::Number::new(scope, value).into());
 }
@@ -1413,12 +1353,10 @@ pub(crate) fn canvas_context_line_width_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "lineWidth setter") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     canvas_context_positive_number_assign(
         scope,
-        args.this(),
+        context,
         args.get(0),
         CANVAS_CONTEXT_LINE_WIDTH_SLOT,
     );
@@ -1430,10 +1368,8 @@ pub(crate) fn canvas_context_miter_limit_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "miterLimit getter") {
-        return;
-    }
-    let value = context_number_slot(scope, args.this(), CANVAS_CONTEXT_MITER_LIMIT_SLOT)
+    let context = canvas_context_target(scope, args.this());
+    let value = context_number_slot(scope, context, CANVAS_CONTEXT_MITER_LIMIT_SLOT)
         .unwrap_or(DEFAULT_MITER_LIMIT);
     rv.set(v8::Number::new(scope, value).into());
 }
@@ -1443,12 +1379,10 @@ pub(crate) fn canvas_context_miter_limit_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "miterLimit setter") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     canvas_context_positive_number_assign(
         scope,
-        args.this(),
+        context,
         args.get(0),
         CANVAS_CONTEXT_MITER_LIMIT_SLOT,
     );
@@ -1460,10 +1394,8 @@ pub(crate) fn canvas_context_line_dash_offset_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "lineDashOffset getter") {
-        return;
-    }
-    let value = context_number_slot(scope, args.this(), CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT)
+    let context = canvas_context_target(scope, args.this());
+    let value = context_number_slot(scope, context, CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT)
         .unwrap_or(DEFAULT_LINE_DASH_OFFSET);
     rv.set(v8::Number::new(scope, value).into());
 }
@@ -1473,9 +1405,7 @@ pub(crate) fn canvas_context_line_dash_offset_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "lineDashOffset setter") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     // A non-finite value is ignored per the canvas setter semantics.
     let value = webidl::convert::<webidl::UnrestrictedDouble>(
         scope,
@@ -1485,12 +1415,7 @@ pub(crate) fn canvas_context_line_dash_offset_setter_callback<'s>(
     if let Ok(value) = value {
         let value = f64::from(value);
         if value.is_finite() {
-            set_context_number_slot(
-                scope,
-                args.this(),
-                CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT,
-                value,
-            );
+            set_context_number_slot(scope, context, CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT, value);
         }
     }
     rv.set_undefined();
@@ -1501,10 +1426,8 @@ pub(crate) fn canvas_context_line_cap_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "lineCap getter") {
-        return;
-    }
-    let value = context_string_slot(scope, args.this(), CANVAS_CONTEXT_LINE_CAP_SLOT)
+    let context = canvas_context_target(scope, args.this());
+    let value = context_string_slot(scope, context, CANVAS_CONTEXT_LINE_CAP_SLOT)
         .unwrap_or_else(|| DEFAULT_LINE_CAP.to_owned());
     rv.set(
         v8_string(scope, &value)
@@ -1518,12 +1441,10 @@ pub(crate) fn canvas_context_line_cap_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "lineCap setter") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     canvas_context_enum_string_assign(
         scope,
-        args.this(),
+        context,
         args.get(0),
         CANVAS_CONTEXT_LINE_CAP_SLOT,
         &["butt", "round", "square"],
@@ -1536,10 +1457,8 @@ pub(crate) fn canvas_context_line_join_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "lineJoin getter") {
-        return;
-    }
-    let value = context_string_slot(scope, args.this(), CANVAS_CONTEXT_LINE_JOIN_SLOT)
+    let context = canvas_context_target(scope, args.this());
+    let value = context_string_slot(scope, context, CANVAS_CONTEXT_LINE_JOIN_SLOT)
         .unwrap_or_else(|| DEFAULT_LINE_JOIN.to_owned());
     rv.set(
         v8_string(scope, &value)
@@ -1553,12 +1472,10 @@ pub(crate) fn canvas_context_line_join_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "lineJoin setter") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     canvas_context_enum_string_assign(
         scope,
-        args.this(),
+        context,
         args.get(0),
         CANVAS_CONTEXT_LINE_JOIN_SLOT,
         &["miter", "round", "bevel"],
@@ -2165,9 +2082,8 @@ pub(crate) fn canvas_context_save_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_canvas_context_receiver(scope, args.this(), "save") {
-        super::state::save_canvas_state(scope, args.this());
-    }
+    let context = canvas_context_target(scope, args.this());
+    super::state::save_canvas_state(scope, context);
 }
 
 pub(crate) fn canvas_context_restore_callback<'s>(
@@ -2175,9 +2091,8 @@ pub(crate) fn canvas_context_restore_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if require_canvas_context_receiver(scope, args.this(), "restore") {
-        super::state::restore_canvas_state(scope, args.this());
-    }
+    let context = canvas_context_target(scope, args.this());
+    super::state::restore_canvas_state(scope, context);
 }
 
 pub(crate) fn canvas_context_set_line_dash_callback<'s>(
@@ -2318,9 +2233,7 @@ pub(crate) fn canvas_context_create_radial_gradient_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "createRadialGradient") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     let Some(CanvasContextRadialGradientArgs { r0, r1, .. }) = webidl::parse_args(scope, &args)
     else {
         return;
@@ -2336,7 +2249,7 @@ pub(crate) fn canvas_context_create_radial_gradient_callback<'s>(
         );
         return;
     }
-    let gradient = create_canvas_gradient(scope, args.this());
+    let gradient = create_canvas_gradient(scope, context);
     rv.set(gradient.into());
 }
 
@@ -2355,15 +2268,13 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_canvas_context_receiver(scope, args.this(), "measureText") {
-        return;
-    }
+    let context = canvas_context_target(scope, args.this());
     let Some(parsed) = webidl::parse_args::<CanvasContextMeasureTextArgs>(scope, &args) else {
         return;
     };
-    let font = context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT)
+    let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
-    let baseline = canvas_text_baseline(scope, args.this());
+    let baseline = canvas_text_baseline(scope, context);
     let (actual_bounding_box_ascent, actual_bounding_box_descent) =
         measure_text_vertical_bounds(&parsed.text, &font, baseline);
     let declaration = CanvasTextMetricsDeclaration {
@@ -2371,7 +2282,7 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
         actual_bounding_box_ascent,
         actual_bounding_box_descent,
     };
-    let relevant_context = canvas_context_relevant_context(scope, args.this())
+    let relevant_context = canvas_context_relevant_context(scope, context)
         .unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
     let Ok(metrics) = declaration.bind(target_scope) else {

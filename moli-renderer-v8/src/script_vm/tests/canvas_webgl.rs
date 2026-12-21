@@ -233,6 +233,58 @@ fn canvas_html_and_offscreen_draw_with_modern_fill_and_stroke_colors() {
 }
 
 #[test]
+fn canvas_style_attributes_share_registered_proxy_identity() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://canvas-style-native-proxy.test/");
+    vm.eval("globalThis.styleContexts = [document.createElement('canvas').getContext('2d'), new OffscreenCanvas(8,8).getContext('2d')]").unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "styleContexts");
+        let contexts =
+            v8::Local::<v8::Array>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        let mut proxies = Vec::new();
+        for index in 0..contexts.length() {
+            let context =
+                v8::Local::<v8::Object>::try_from(contexts.get_index(scope, index).unwrap())
+                    .unwrap();
+            let handler = crate::util::new_null_prototype_object(scope);
+            let proxy = v8::Proxy::new(scope, context, handler).unwrap();
+            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+            proxies.push(proxy.into());
+        }
+        let proxies = v8::Array::new_with_elements(scope, &proxies);
+        let key = crate::util::v8str(scope, "styleProxies");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), proxies.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(vm.eval(r#"(() => {
+        for (let index=0; index<2; index++) {
+            const real=styleContexts[index], proxy=styleProxies[index];
+            const proto=(index===0?CanvasRenderingContext2D:OffscreenCanvasRenderingContext2D).prototype;
+            proto.save.call(proxy);
+            real.lineWidth = 5;
+            proto.restore.call(proxy);
+            if (real.lineWidth !== 1) throw Error('stack');
+            for (const [name,value] of [['fillStyle','#abcdef'],['strokeStyle','#abcdef'],['globalAlpha',0.5],['globalCompositeOperation','copy'],['lineWidth',3],['lineJoin','round'],['lineCap','square'],['lineDashOffset',7],['miterLimit',4],['imageSmoothingEnabled',false],['imageSmoothingQuality','high'],['font','16px serif']]) {
+                const d=Object.getOwnPropertyDescriptor(proto,name);
+                d.set.call(proxy,value); if(d.get.call(real)!==value) throw Error(name+' target');
+                proto.reset.call(proxy); d.set.call(real,value);
+                if(d.get.call(proxy)!==value) throw Error(name+' proxy');
+                let calls=0, rejected=false;
+                try { d.set.call(new Proxy(proxy,{}), { [Symbol.toPrimitive]() {calls++; return value;} }); }
+                catch(error) {rejected=error instanceof TypeError;}
+                if(!rejected || calls!==0) throw Error(name+' author proxy');
+            }
+        }
+        return true;
+    })()"#).unwrap(), "true");
+}
+
+#[test]
 fn canvas_style_getters_keep_modern_color_spaces_and_precision() {
     let mut vm = new_storage_test_vm("https://canvas-color-serialization.test/");
     let result = vm
