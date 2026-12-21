@@ -221,6 +221,43 @@ impl NativeDom {
         let mut changes =
             self.detach_from_parent_with_owner_lifecycle_changes(child, is_atomic_move);
 
+        self.link_child_before(parent, child, reference_child);
+
+        let owner_document = if self.node(parent).and_then(Node::as_document).is_some() {
+            Some(parent)
+        } else {
+            self.node(parent).and_then(Node::owner_document)
+        };
+        let parent_connected = self
+            .node(parent)
+            .is_some_and(|node| node.flags().connected());
+        let inserted_changes = self.retarget_subtree_and_register_stylesheet_candidates(
+            child,
+            owner_document,
+            parent_connected,
+            parent_connected,
+            commit_candidate_registration,
+            true,
+        );
+        let inserted_base_state_owner = inserted_changes.contains_base_state_owner;
+        changes.merge(inserted_changes);
+        if commit_candidate_registration
+            && inserted_base_state_owner
+            && let Some(document) = self.document_tree_owner(child)
+        {
+            self.process_base_element(document, false);
+        }
+        changes
+    }
+
+    // Structural operations only. The caller validates the insertion and
+    // handles any change in ownership, connectivity or tree scope.
+    pub(in crate::native::host) fn link_child_before(
+        &mut self,
+        parent: NativeNodeId,
+        child: NativeNodeId,
+        reference_child: Option<NativeNodeId>,
+    ) {
         let previous = match reference_child {
             Some(reference_child) => self.previous_sibling(reference_child),
             None => self.last_child(parent),
@@ -265,32 +302,39 @@ impl NativeDom {
                 .expect("parent must exist")
                 .set_last_child(Some(child));
         }
+    }
 
-        let owner_document = if self.node(parent).and_then(Node::as_document).is_some() {
-            Some(parent)
+    pub(in crate::native::host) fn unlink_child(
+        &mut self,
+        parent: NativeNodeId,
+        child: NativeNodeId,
+    ) {
+        let previous = self.previous_sibling(child);
+        let next = self.next_sibling(child);
+
+        if let Some(previous) = previous {
+            self.node_mut(previous)
+                .expect("previous sibling must exist")
+                .set_next_sibling(next);
         } else {
-            self.node(parent).and_then(Node::owner_document)
-        };
-        let parent_connected = self
-            .node(parent)
-            .is_some_and(|node| node.flags().connected());
-        let inserted_changes = self.retarget_subtree_and_register_stylesheet_candidates(
-            child,
-            owner_document,
-            parent_connected,
-            parent_connected,
-            commit_candidate_registration,
-            true,
-        );
-        let inserted_base_state_owner = inserted_changes.contains_base_state_owner;
-        changes.merge(inserted_changes);
-        if commit_candidate_registration
-            && inserted_base_state_owner
-            && let Some(document) = self.document_tree_owner(child)
-        {
-            self.process_base_element(document, false);
+            self.node_mut(parent)
+                .expect("parent must exist")
+                .set_first_child(next);
         }
-        changes
+
+        if let Some(next) = next {
+            self.node_mut(next)
+                .expect("next sibling must exist")
+                .set_prev_sibling(previous);
+        } else {
+            self.node_mut(parent)
+                .expect("parent must exist")
+                .set_last_child(previous);
+        }
+
+        self.node_mut(child)
+            .expect("child must exist")
+            .clear_tree_links();
     }
 
     pub(crate) fn remove_child_with_stylesheet_candidate_changes(
@@ -337,32 +381,7 @@ impl NativeDom {
         let old_tree_scope = self.stylesheet_candidate_tree_scope_for_node(child);
         let owner_document = self.node(child).and_then(Node::owner_document);
         let base_document = self.document_tree_owner(child);
-        let previous = self.previous_sibling(child);
-        let next = self.next_sibling(child);
-
-        if let Some(previous) = previous {
-            self.node_mut(previous)
-                .expect("previous sibling must exist")
-                .set_next_sibling(next);
-        } else {
-            self.node_mut(parent)
-                .expect("parent must exist")
-                .set_first_child(next);
-        }
-
-        if let Some(next) = next {
-            self.node_mut(next)
-                .expect("next sibling must exist")
-                .set_prev_sibling(previous);
-        } else {
-            self.node_mut(parent)
-                .expect("parent must exist")
-                .set_last_child(previous);
-        }
-
-        self.node_mut(child)
-            .expect("child must exist")
-            .clear_tree_links();
+        self.unlink_child(parent, child);
         let changes = self.retarget_subtree_and_unregister_stylesheet_candidates(
             child,
             owner_document,
