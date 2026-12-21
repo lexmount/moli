@@ -81,12 +81,14 @@ fn native_ax_role(element: &Element) -> &'static str {
         "header" => "banner",
         "footer" => "contentinfo",
         "section" => "region",
-        "article" | "hgroup" => "article",
-        "address" => "group",
+        "article" => "article",
+        "address" | "hgroup" => "group",
+        "search" => "search",
         "button" => "button",
         "input" => match element.input_type() {
             InputType::Search => "searchbox",
             InputType::Number => "spinbutton",
+            InputType::Range => "slider",
             InputType::Checkbox => "checkbox",
             InputType::Radio => "radio",
             InputType::Button | InputType::Submit | InputType::Reset | InputType::Image => "button",
@@ -138,6 +140,7 @@ fn native_ax_role(element: &Element) -> &'static str {
         "p" => "paragraph",
         "blockquote" => "blockquote",
         "code" => "code",
+        "mark" => "mark",
         "em" => "emphasis",
         "strong" => "strong",
         "s" | "del" => "deletion",
@@ -145,9 +148,9 @@ fn native_ax_role(element: &Element) -> &'static str {
         "sub" => "subscript",
         "sup" => "superscript",
         "time" => "time",
-        "ul" | "ol" => "list",
+        "ul" | "ol" | "dir" | "menu" => "list",
         "li" => "listitem",
-        "dt" => "term",
+        "dfn" | "dt" => "term",
         "dd" => "definition",
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
         "br" => "LineBreak",
@@ -371,11 +374,10 @@ pub(super) fn listitem_level(document: &NativeDom, node: &Node) -> usize {
         let Some(parent) = document.node(node_id) else {
             break;
         };
-        if let Some(element) = parent.as_element() {
-            match element.local_name() {
-                "ul" | "ol" | "menu" => level += 1,
-                _ => {}
-            }
+        if let Some(element) = parent.as_element()
+            && native_ax_role(element) == "list"
+        {
+            level += 1;
         }
         current = parent.parent_node_id();
     }
