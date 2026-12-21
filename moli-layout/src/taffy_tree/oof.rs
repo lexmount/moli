@@ -230,7 +230,9 @@ impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
                 grid_owner: None,
             };
         }
-        let static_position = if !child.style.has_auto_inset_axis() {
+        let static_position = if child.style.is_in_top_layer() {
+            flow_start(containing_block)
+        } else if !child.style.has_auto_inset_axis() {
             candidate
                 .static_position
                 .unwrap_or_else(|| flow_start(containing_block))

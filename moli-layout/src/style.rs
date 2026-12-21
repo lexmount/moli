@@ -9,8 +9,9 @@ use style::{
     Atom,
     color::ColorSpace,
     computed_values::{
-        content_visibility::T as StyloContentVisibility, isolation::T as StyloIsolation,
-        mix_blend_mode::T as StyloMixBlendMode, writing_mode::T as StyloWritingMode,
+        _servo_top_layer::T as StyloTopLayer, content_visibility::T as StyloContentVisibility,
+        isolation::T as StyloIsolation, mix_blend_mode::T as StyloMixBlendMode,
+        writing_mode::T as StyloWritingMode,
     },
     properties::ComputedValues,
     properties::generated::longhands::position::computed_value::T as StyloPosition,
@@ -1378,6 +1379,13 @@ impl ResolvedLayoutStyle {
         self.position.is_fixed()
     }
 
+    pub(crate) fn is_in_top_layer(&self) -> bool {
+        self.is_out_of_flow()
+            && self
+                .stylo_computed_values()
+                .is_some_and(|values| values.clone__servo_top_layer() == StyloTopLayer::Top)
+    }
+
     pub(crate) const fn order(&self) -> i32 {
         self.order
     }
@@ -1635,6 +1643,7 @@ impl ResolvedLayoutStyle {
         (self.numeric.same_snapshot(&next.numeric)
             || self.numeric().same_scalar_values(&next.numeric()))
             && self.display == next.display
+            && self.is_in_top_layer() == next.is_in_top_layer()
             && (!self.display.is_grid_container() || numeric::same_grid_tracks(old, new))
             && self.visible == next.visible
             && self.pointer_events == next.pointer_events

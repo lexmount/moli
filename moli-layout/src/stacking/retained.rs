@@ -437,11 +437,19 @@ impl OrderEdit {
             .iter()
             .rev()
             .find_map(|b| index.sequence.get(world.boxes.index_of(b.id)).copied())?;
-        let slot = bucket
+        let mut slot = bucket
             .before
             .iter()
             .find(|(key, _)| *key > (z, predecessor))
             .map_or(bucket.end, |&(_, i)| i);
+        // A top-layer box is outside its ancestors' content clips. Their
+        // scrollbars still follow the last clipped event, before this box.
+        if world.boxes[node.id].style.is_in_top_layer() {
+            while matches!(events.get(slot), Some(PaintOrderEvent::Scrollbar(id)) if *id != context)
+            {
+                slot += 1;
+            }
+        }
         let sequence = (0..nodes.len()).collect::<Vec<_>>();
         let mut added = Vec::new();
         if z > 0 {
