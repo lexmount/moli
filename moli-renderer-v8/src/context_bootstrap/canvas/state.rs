@@ -97,6 +97,7 @@ struct TextRenderingHints {
     caps: FontVariantCaps,
     kerning: FontKerning,
     rendering: TextRendering,
+    direction: TextDirection,
 }
 
 struct DrawingState {
@@ -343,6 +344,39 @@ impl StyleSlot {
         });
         if matches!(old, CanvasStyle::Pattern(_)) {
             set_private_value(scope, context, self.pattern_key(), v8::null(scope).into());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "lowercase")]
+enum TextDirection {
+    #[default]
+    Inherit,
+    Ltr,
+    Rtl,
+}
+
+text_hint!(direction, TextDirection, direction_getter, direction_setter);
+
+pub(super) fn canvas_text_is_rtl<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+    canvas: v8::Local<'s, v8::Object>,
+) -> bool {
+    match with_canvas_state(scope, context, |state| state.hints.direction) {
+        TextDirection::Rtl => true,
+        TextDirection::Ltr => false,
+        TextDirection::Inherit => {
+            let Ok((runtime, handle)) =
+                crate::native_bridge::node_runtime_and_handle_from_object_or_detached(
+                    scope, canvas,
+                )
+            else {
+                return false;
+            };
+            moli_selector::html_directionality(unsafe { &*runtime }.dom_host(), handle)
+                == moli_selector::CssDirection::Rtl
         }
     }
 }

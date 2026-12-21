@@ -138,6 +138,8 @@ struct CanvasRenderingContext2dTemplateDeclaration {
         setter = canvas_context_text_baseline_setter_callback
     )]
     text_baseline: (),
+    #[webapi(accessor_property, getter = super::canvas::direction_getter, setter = super::canvas::direction_setter)]
+    direction: (),
 
     #[webapi(
         accessor_property = "imageSmoothingEnabled",

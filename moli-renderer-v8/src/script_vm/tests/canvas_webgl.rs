@@ -1144,6 +1144,44 @@ fn canvas_render_hints_survive_nested_saves_and_reject_invalid_keywords() {
 }
 
 #[test]
+fn canvas_start_anchor_follows_saved_and_inherited_text_direction() {
+    let mut vm = new_storage_html_test_vm("https://canvas-rtl-text.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const canvas = document.body.appendChild(document.createElement('canvas'));
+            canvas.width = 120; canvas.height = 40;
+            const ctx = canvas.getContext('2d');
+            const side = (method, transformed) => {
+              ctx.resetTransform();
+              ctx.clearRect(0,0,120,40);
+              if (transformed) ctx.translate(0, 1);
+              ctx[method]('MMMM',60,25);
+              const alpha = x => ctx.getImageData(x,0,56,40).data.some((v,i)=>i%4===3 && v>0);
+              return [alpha(0),alpha(64)].join();
+            };
+            ctx.direction = 'rtl';
+            ctx.direction = 'RTL';
+            if (ctx.direction !== 'rtl' || side('fillText',false) !== 'true,false') return 'rtl';
+            ctx.save();
+            ctx.direction = 'ltr';
+            if (side('strokeText',true) !== 'false,true') return 'ltr';
+            ctx.restore();
+            if (side('strokeText',true) !== 'true,false') return 'saved';
+            ctx.direction = 'inherit';
+            canvas.dir='rtl';
+            if (side('fillText',false) !== 'true,false') return 'inherit';
+            canvas.dir='ltr';
+            return side('fillText',false) === 'false,true' ? 'ok' : 'change';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_text_metrics_width_is_a_branded_readonly_snapshot() {
     let mut vm = new_storage_test_vm("https://text-metrics.test/");
     let result = vm

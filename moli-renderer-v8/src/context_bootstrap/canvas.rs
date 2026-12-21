@@ -94,6 +94,7 @@ mod path2d;
 mod pattern;
 mod round_rect;
 mod state;
+pub(super) use state::{direction_getter, direction_setter};
 pub(super) use state::{
     font_kerning_getter, font_kerning_setter, font_stretch_getter, font_stretch_setter,
     font_variant_caps_getter, font_variant_caps_setter, text_rendering_getter,
