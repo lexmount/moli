@@ -56,6 +56,35 @@ fn xml_runtime_scaling_microbenchmark() {
 }
 
 #[test]
+fn native_attribute_serialization_does_not_consult_author_properties() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const frame = document.body.appendChild(document.createElement('iframe'));
+            const doc = frame.contentDocument;
+            const el = doc.createElement('div');
+            const detached = doc.createAttribute('title');
+            detached.value = 'a<"&\n\ud800b';
+            const xml = new XMLSerializer();
+            if (xml.serializeToString(detached) !== 'a&lt;&quot;&amp;&#10;\ud800b') return 'isolated code unit';
+            const attr = doc.createAttribute('title');
+            attr.value = 'a<"&\n📚b';
+            const expected = 'a&lt;&quot;&amp;&#10;📚b';
+            const fail = () => { throw new Error('unexpected property read'); };
+            for (const name of ['value','nodeValue','nodeType','textContent']) {
+                Object.defineProperty(attr, name, {get: fail});
+            }
+            if (xml.serializeToString(attr) !== expected) return 'detached';
+            el.setAttributeNode(attr);
+            if (xml.serializeToString(attr) !== expected) return 'attached';
+            el.removeAttributeNode(attr);
+            return xml.serializeToString(attr) === expected;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn xml_serialization_resolves_namespace_declaration_conflicts() {
     let mut vm = new_storage_html_test_vm("https://xml-namespace-conflicts.test/");
     assert_eq!(vm.eval(r#"(() => {

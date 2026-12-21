@@ -201,11 +201,6 @@ const DIRECT_V8_CALL_ALLOWLIST: &[AllowedDirectCallFile] = &[
         1,
         DirectCallOwner::NativeForwardingOrScript,
     ),
-    allowed(
-        "xml_serializer.rs",
-        2,
-        DirectCallOwner::NativeForwardingOrScript,
-    ),
 ];
 
 const fn allowed(
