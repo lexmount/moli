@@ -350,7 +350,7 @@ The gray bar spans the other browsers' scores.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/webfetch-live-dark.svg">
-  <img alt="Moli passed 402/532 live tasks (75.6%), Chromium 312, Lightpanda 308, Obscura 301 and Kitesurf 231. Moli passed 72/100 access restrictions, 53/100 popular sites and 16/30 document and media tasks." src="assets/webfetch-live-light.svg" width="100%">
+  <img alt="Moli passed 402/532 live tasks (75.6%), Chromium 312, Lightpanda 308, Obscura 301 and Kitesurf 231. Moli passed 72/100 anti-bot tasks, 53/100 popular sites and 16/30 document and media tasks." src="assets/webfetch-live-light.svg" width="100%">
 </picture>
 
 A pass requires both site access and correct content.
@@ -360,13 +360,13 @@ A pass requires both site access and correct content.
 <details>
 <summary>Exact numbers</summary>
 
-| Method | Overall | General web /102 | Dynamic /100 | Access restrictions /100 | Popular /100 | Articles /100 | Documents and media /30 |
+| Method | Overall | Static /102 | Dynamic /100 | Popular /100 | Anti-bot /100 | Articles /100 | Documents and media /30 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | **402/532 · 75.6%** | **91** | **80** | **72** | 53 | **90** | **16** |
-| Chromium | 312/532 · 58.6% | 89 | 71 | 15 | **57** | 69 | 11 |
-| Lightpanda | 308/532 · 57.9% | 83 | 57 | 24 | 55 | 77 | 12 |
-| Obscura | 301/532 · 56.6% | 87 | 44 | 16 | 56 | 84 | 14 |
-| Kitesurf | 231/532 · 43.4% | 71 | 30 | 18 | 22 | 77 | 13 |
+| Moli | **402/532 · 75.6%** | **91** | **80** | 53 | **72** | **90** | **16** |
+| Chromium | 312/532 · 58.6% | 89 | 71 | **57** | 15 | 69 | 11 |
+| Lightpanda | 308/532 · 57.9% | 83 | 57 | 55 | 24 | 77 | 12 |
+| Obscura | 301/532 · 56.6% | 87 | 44 | 56 | 16 | 84 | 14 |
+| Kitesurf | 231/532 · 43.4% | 71 | 30 | 22 | 18 | 77 | 13 |
 
 The last column combines 10 document, 17 embedded media and 3 direct media tasks.
 Browsers ran at different times, and Obscura used a different scorer version.
