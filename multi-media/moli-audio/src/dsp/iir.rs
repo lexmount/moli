@@ -10,6 +10,7 @@ pub struct IirFilter {
     feedback: Vec<Tap>,
     input_history: usize,
     output_history: usize,
+    output_floor: f64,
     histories: Vec<History>,
 }
 
@@ -20,11 +21,20 @@ impl IirFilter {
         let feedback = normalized_taps(feedback.iter().copied().enumerate().skip(1), a0);
         let input_history = feedforward.last().map_or(0, |tap| tap.delay);
         let output_history = feedback.last().map_or(0, |tap| tap.delay);
+        // With no new input, the largest absolute output cannot grow if
+        // the sum of absolute feedback coefficients is at most one.
+        let feedback_gain: f64 = feedback.iter().map(|tap| tap.coefficient.magnitude()).sum();
+        let output_floor = if feedback_gain <= 1.0 {
+            f64::from(f32::from_bits(1)) / 2.0
+        } else {
+            0.0
+        };
         Self {
             feedforward,
             feedback,
             input_history,
             output_history,
+            output_floor,
             histories: Vec::new(),
         }
     }
@@ -47,9 +57,10 @@ impl IirFilter {
                 .all(|&x| x == 0.0)
                 && history.output[..self.output_history]
                     .iter()
-                    .all(|&y| y == 0.0)
+                    .all(|&y| y.abs() <= self.output_floor)
                 && channel[..frames].iter().all(|&x| x == 0.0)
             {
+                history.output[..self.output_history].fill(0.0);
                 continue;
             }
             for sample in &mut channel[..frames] {
@@ -117,6 +128,15 @@ enum Coefficient {
 }
 
 impl Coefficient {
+    fn magnitude(&self) -> f64 {
+        match *self {
+            Self::Normalized(value) => value.abs(),
+            // Conservatively retain feedback when normalization overflowed
+            // or underflowed before it was applied to the signal.
+            Self::Ratio { .. } => f64::INFINITY,
+        }
+    }
+
     fn apply(&self, sample: f64) -> f64 {
         match *self {
             Self::Normalized(value) => value * sample,
@@ -186,6 +206,28 @@ pub fn frequency_response(
 #[cfg(test)]
 mod history_tests {
     use super::*;
+
+    #[test]
+    fn only_nonamplifying_iir_feedback_can_retire_a_sub_pcm_tail() {
+        let minimum = f32::from_bits(1);
+        let mut filter = IirFilter::new(&[1.0], &[1.0, -0.5]);
+        let mut block = [[0.0; 128]];
+        block[0][0] = minimum;
+        filter.render(2, &mut block);
+        assert!(filter.histories[0].output[0] > 0.0);
+        block[0].fill(0.0);
+        filter.render(1, &mut block);
+        assert_eq!(filter.histories[0].output[0], 0.0);
+
+        let mut growing = IirFilter::new(&[0.25], &[1.0, -2.0]);
+        block[0][0] = minimum;
+        growing.render(1, &mut block);
+        assert_eq!(block[0][0], 0.0);
+        growing.render(2, &mut block);
+        assert_eq!(block[0][1], minimum);
+        let extreme = IirFilter::new(&[1.0], &[f64::MIN_POSITIVE, f64::MAX]);
+        assert_eq!(extreme.output_floor, 0.0);
+    }
 
     #[test]
     fn delayed_input_and_feedback_survive_a_block_boundary_per_channel() {
