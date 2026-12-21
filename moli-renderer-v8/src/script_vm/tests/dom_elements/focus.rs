@@ -366,6 +366,34 @@ fn inserting_an_earlier_slot_updates_focus_within_styles() {
 }
 
 #[test]
+fn focus_converts_the_options_dictionary_before_changing_focus() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const btn = document.body.appendChild(document.createElement('button'));
+            for (const el of [btn, document.createElement('button')]) {
+              const calls = [];
+              const sentinel = {};
+              try {
+                el.focus({
+                  get preventScroll() { calls.push('scroll'); throw sentinel; },
+                  get focusVisible() { calls.push('visible'); return true; }
+                });
+                return false;
+              } catch (e) {
+                if (e !== sentinel || calls.join() !== 'visible,scroll') return false;
+              }
+              try { el.focus(5); return false; } catch (e) { if (!(e instanceof TypeError)) return false; }
+              if (document.activeElement === el) return false;
+            }
+            btn.focus(null);
+            return document.activeElement === btn;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn mutating_the_retained_focus_within_subtree_invalidates_its_old_ancestors() {
     let probe = r#"((mutation) => {
   document.body.innerHTML = `
