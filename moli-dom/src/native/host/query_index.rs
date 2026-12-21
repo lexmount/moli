@@ -315,6 +315,54 @@ impl DomHost {
             .collect()
     }
 
+    /// Include detached images and shadow trees, just like the parser's
+    /// owner-document check. The image loader decides whether to fetch.
+    pub fn document_image_load_candidates(&self, document: DomHandle) -> Vec<DomHandle> {
+        self.document_resource_candidates(
+            document,
+            &[
+                (HTML_NAMESPACE_URI, "img"),
+                (moli_svg::SVG_NAMESPACE, "image"),
+            ],
+            |_| true,
+        )
+    }
+
+    pub fn document_media_load_candidates(&self, document: DomHandle) -> Vec<DomHandle> {
+        self.document_resource_candidates(
+            document,
+            &[
+                (HTML_NAMESPACE_URI, "audio"),
+                (HTML_NAMESPACE_URI, "video"),
+                (HTML_NAMESPACE_URI, "track"),
+            ],
+            |handle| self.is_connected(handle),
+        )
+    }
+
+    fn document_resource_candidates(
+        &self,
+        document: DomHandle,
+        names: &[(&str, &str)],
+        include: impl Fn(DomHandle) -> bool,
+    ) -> Vec<DomHandle> {
+        self.ensure_namespace_local_name_element_index();
+        let index = self.element_query_index.borrow();
+        let mut handles = Vec::new();
+        for &(namespace, name) in names {
+            if let Some(candidates) = index.namespace_local_name_candidates(namespace, name) {
+                handles.extend(candidates.iter().copied().filter(|&handle| {
+                    self.owner_document_handle(handle) == Some(document)
+                        && include(handle)
+                        && !self.is_svg_use_instance_member(handle)
+                }));
+            }
+        }
+        // Merge the disjoint name buckets in the original admission order.
+        handles.sort_unstable_by_key(|handle| handle.index());
+        handles
+    }
+
     fn ensure_qualified_name_element_index(&self) {
         if self
             .element_query_index
@@ -841,6 +889,47 @@ mod tests {
 
         assert_eq!(host.elements_by_name(document, "target", true), vec![html]);
         assert!(host.elements_by_name(document, "", true).is_empty());
+    }
+
+    #[test]
+    fn document_load_candidates_preserve_owner_connectivity_and_allocation_order() {
+        let mut host = test_host();
+        let document = host.document_handle();
+        let other = host.create_detached_html_document();
+        let image = host
+            .create_element_ns(Some(moli_svg::SVG_NAMESPACE), "image")
+            .unwrap();
+        let detached = host.create_element("img");
+        let foreign = host.create_element_ns(Some("urn:other"), "img").unwrap();
+        assert!(host.append_child(document, foreign));
+        assert_eq!(
+            host.document_image_load_candidates(document),
+            [image, detached]
+        );
+
+        let img = host.create_element("img");
+        assert!(host.append_child(document, img));
+        assert!(host.append_child(document, image));
+        assert!(host.append_child(other, detached));
+        assert_eq!(host.document_image_load_candidates(document), [image, img]);
+        assert_eq!(host.document_image_load_candidates(other), [detached]);
+
+        let video = host.create_element("video");
+        let track = host.create_element("track");
+        let audio = host.create_element("audio");
+        assert!(host.append_child(document, audio));
+        assert!(host.append_child(document, video));
+        assert_eq!(
+            host.document_media_load_candidates(document),
+            [video, audio]
+        );
+        assert!(host.append_child(video, track));
+        assert_eq!(
+            host.document_media_load_candidates(document),
+            [video, track, audio]
+        );
+        assert!(host.remove_child(document, video));
+        assert_eq!(host.document_media_load_candidates(document), [audio]);
     }
 
     #[test]
