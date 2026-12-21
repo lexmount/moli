@@ -398,7 +398,8 @@ pub(super) fn svg_animated_string_attribute_getter<'s>(
     slot: &str,
     attribute: &str,
 ) {
-    let owner = args.this();
+    let owner = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVG string attribute owner");
     if let Some(value) = get_private_value(scope, owner, slot) {
         if let Ok(animated) = v8::Local::<v8::Object>::try_from(value) {
             sync_svg_animated_string_from_owner_attribute(scope, animated);
@@ -1093,14 +1094,6 @@ pub(super) fn svg_animated_string_getter<'s>(
         rv.set_undefined();
         return;
     };
-    if !require_svg_receiver(
-        scope,
-        args.this(),
-        "SVGAnimatedString",
-        &format!("{name} getter"),
-    ) {
-        return;
-    }
     let slot = match name {
         "baseVal" => SVG_ANIMATED_STRING_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_STRING_ANIM_VAL_SLOT,
@@ -1109,7 +1102,8 @@ pub(super) fn svg_animated_string_getter<'s>(
             return;
         }
     };
-    let animated = args.this();
+    let animated = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAnimatedString receiver");
     sync_svg_animated_string_from_owner_attribute(scope, animated);
     rv.set(
         get_private_value(scope, animated, slot).unwrap_or_else(|| v8::String::empty(scope).into()),
@@ -1193,10 +1187,8 @@ pub(super) fn svg_animated_string_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_svg_receiver(scope, args.this(), "SVGAnimatedString", "baseVal setter") {
-        return;
-    }
-    let animated = args.this();
+    let animated = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("validated SVGAnimatedString receiver");
     let Some(owner) = get_private_value(scope, animated, SVG_ANIMATED_STRING_OWNER_ELEMENT_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {

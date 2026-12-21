@@ -130,6 +130,61 @@ fn svg_filter_and_marker_getters_accept_registered_native_proxies() {
 }
 
 #[test]
+fn svg_filter_registered_native_proxies_share_receiver_state_and_realm() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-proxies.test/");
+    vm.eval(r#"document.body.innerHTML = '<iframe id=child></iframe>';
+        globalThis.childWindow = document.querySelector('iframe').contentWindow;
+        globalThis.foreignBlend = childWindow.document.createElementNS('http://www.w3.org/2000/svg', 'feBlend');
+        globalThis.foreignInput = foreignBlend.in1;"#).unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        for (name, proxy_name) in [
+            ("foreignBlend", "nativeBlendProxy"),
+            ("foreignInput", "nativeInputProxy"),
+        ] {
+            let key = crate::util::v8str(scope, name);
+            let object = global.get(scope, key.into()).unwrap();
+            let object = v8::Local::<v8::Object>::try_from(object).unwrap();
+            let handler = crate::util::new_null_prototype_object(scope);
+            let proxy = v8::Proxy::new(scope, object, handler).unwrap();
+            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+            let key = crate::util::v8str(scope, proxy_name);
+            assert_eq!(
+                global.create_data_property(scope, key.into(), proxy.into()),
+                Some(true)
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(vm.eval(r#"(() => {
+        const descriptor = (prototype, name) => Object.getOwnPropertyDescriptor(prototype, name);
+        for (const name of ['in1','in2','result']) {
+          const getter = descriptor(SVGFEBlendElement.prototype, name).get;
+          const value = getter.call(nativeBlendProxy);
+          const C = childWindow.SVGAnimatedString;
+          if (value !== foreignBlend[name] || Object.getPrototypeOf(value) !== C.prototype) throw Error(name + ' native proxy state/realm');
+        }
+        const base = descriptor(SVGAnimatedString.prototype, 'baseVal'), anim = descriptor(SVGAnimatedString.prototype, 'animVal');
+        base.set.call(nativeInputProxy, 'native\ud83d\ude00value');
+        if (base.get.call(nativeInputProxy) !== 'native\ud83d\ude00value' || anim.get.call(nativeInputProxy) !== 'native\ud83d\ude00value' || foreignBlend.getAttribute('in') !== 'native\ud83d\ude00value') throw Error('native string proxy');
+        // A registered alias must use the same DOMString conversion as a direct write.
+        foreignBlend.in2.baseVal = 'native\ud800value';
+        base.set.call(nativeInputProxy, 'native\ud800value');
+        if (base.get.call(nativeInputProxy) !== foreignBlend.in2.baseVal ||
+            foreignBlend.getAttribute('in') !== foreignBlend.getAttribute('in2')) throw Error('native conversion mismatch');
+        foreignBlend.setAttribute('in','SourceGraphic');
+        if (anim.get.call(nativeInputProxy) !== 'SourceGraphic') throw Error('attribute edit');
+        let traps = 0, conversions = 0, error;
+        const author = new Proxy(nativeInputProxy, {get() {traps++;throw 42;}});
+        try {base.set.call(author, {toString() {conversions++;return 'bad';}});} catch (caught) {error = caught;}
+        if (!(error instanceof TypeError) || traps !== 0 || conversions !== 0) throw Error('author proxy brand/order');
+        return true;
+    })()"#).unwrap(), "true");
+}
+
+#[test]
 fn svg_filter_property_getters_and_windowless_writeback_use_native_receivers() {
     let mut vm = new_storage_page_task_executor_test_vm("https://svg-filter-properties.test/");
     vm.eval("document.body.innerHTML = '<iframe></iframe>'")
