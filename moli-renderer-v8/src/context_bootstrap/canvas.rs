@@ -100,6 +100,9 @@ pub(super) use state::{
     text_rendering_setter,
 };
 mod transform;
+#[cfg(feature = "webgl")]
+pub(crate) mod webgl;
+#[cfg(not(feature = "webgl"))]
 use moli_webapi::webgl;
 pub(crate) use round_rect::round_rect_callback;
 
@@ -146,13 +149,13 @@ pub(crate) use context2d::{
     install_canvas_rect_bindings, is_canvas_context_receiver,
 };
 pub(crate) use image_bitmap::window_create_image_bitmap_callback;
+pub(crate) use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
 pub(crate) use offscreen::{
     offscreen_canvas_convert_to_blob_callback, offscreen_canvas_get_context_callback,
     offscreen_canvas_transfer_to_image_bitmap_callback,
 };
 pub(crate) use path2d::path_2d_constructor_callback;
 pub(crate) use pattern::canvas_context_create_pattern_callback;
-pub(crate) use webgl::{build_webgl_context_object, build_webgl2_context_object};
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WebGLRenderingContext, enumerable)]
@@ -166,6 +169,19 @@ struct WebGlCanvasDeclaration {
 struct WebGl2CanvasDeclaration {
     #[webapi(accessor_property, getter = canvas_context_owner_getter)]
     canvas: (),
+}
+
+pub(crate) fn native_webgl_enabled() -> bool {
+    #[cfg(feature = "webgl")]
+    {
+        #[cfg(test)]
+        moli_webgl::initialize_external_helper();
+        moli_webgl::host_configured()
+    }
+    #[cfg(not(feature = "webgl"))]
+    {
+        false
+    }
 }
 
 pub(super) fn install_canvas_template_bindings<'s>(

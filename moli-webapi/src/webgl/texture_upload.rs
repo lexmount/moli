@@ -123,7 +123,7 @@ fn validate_pixels<'s>(
     Ok(())
 }
 
-fn is_tex_image_source<'s>(
+pub fn is_tex_image_source<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     source: v8::Local<'s, v8::Value>,
 ) -> bool {

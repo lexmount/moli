@@ -233,6 +233,20 @@ fn playback_time_member<'s>(
     Ok(v8::Number::new(scope, time.0).into())
 }
 
+pub fn construct_native_webgl_context_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    name: &str,
+    message: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let event_type = moli_v8_util::v8_string(scope, name)?;
+    let message = moli_v8_util::v8_string(scope, message)?;
+    let state = new_event_state(scope);
+    initialize_event_object_with_type(scope, state, event_type, false, name == "webglcontextlost");
+    set_event_private_value(scope, state, STATUS_MESSAGE_SLOT, message.into());
+    web_api_interfaces::initialize(scope, state, "WebGLContextEvent").ok()?;
+    super::new_event_wrapper(scope, state)
+}
+
 pub fn construct_native_animation_playback_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     event_type: &str,

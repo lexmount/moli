@@ -1,0 +1,469 @@
+use super::*;
+
+fn decoded(text: &[u8], len: i32) -> String {
+    String::from_utf8_lossy(&text[..(len as usize).min(text.len())]).into_owned()
+}
+
+impl Device {
+    fn extensions(&self) -> Vec<String> {
+        let available = format!(
+            "{} {}",
+            self.surface.string(gl::EXTENSIONS),
+            self.surface.string(0x93a8)
+        );
+        let mut names = vec![
+            "WEBGL_lose_context".into(),
+            "WEBGL_debug_renderer_info".into(),
+        ];
+        for (min, max, name) in [
+            (1, 1, "OES_texture_float"),
+            (1, 1, "OES_texture_half_float"),
+            (1, 1, "OES_texture_half_float_linear"),
+            (1, 1, "OES_element_index_uint"),
+            (1, 1, "OES_standard_derivatives"),
+            (1, 1, "EXT_frag_depth"),
+            (1, 1, "EXT_shader_texture_lod"),
+            (1, 2, "OES_texture_float_linear"),
+            (1, 2, "EXT_color_buffer_half_float"),
+            (2, 2, "EXT_color_buffer_float"),
+            (1, 2, "EXT_float_blend"),
+            (1, 2, "EXT_texture_filter_anisotropic"),
+        ] {
+            if (min..=max).contains(&self.cfg.version)
+                && available
+                    .split_ascii_whitespace()
+                    .any(|e| e.strip_prefix("GL_") == Some(name))
+            {
+                names.push(name.into());
+            }
+        }
+        names
+    }
+
+    fn parameter(&mut self, key: u32) -> Value {
+        use gl::*;
+        let g = &self.surface.gl;
+        let kind = match key {
+            ARRAY_BUFFER_BINDING
+            | ELEMENT_ARRAY_BUFFER_BINDING
+            | PIXEL_PACK_BUFFER_BINDING
+            | PIXEL_UNPACK_BUFFER_BINDING
+            | COPY_READ_BUFFER_BINDING
+            | COPY_WRITE_BUFFER_BINDING
+            | UNIFORM_BUFFER_BINDING
+            | TRANSFORM_FEEDBACK_BUFFER_BINDING => Some(Kind::Buffer),
+            TEXTURE_BINDING_2D
+            | TEXTURE_BINDING_3D
+            | TEXTURE_BINDING_2D_ARRAY
+            | TEXTURE_BINDING_CUBE_MAP => Some(Kind::Texture),
+            FRAMEBUFFER_BINDING | READ_FRAMEBUFFER_BINDING => Some(Kind::Framebuffer),
+            RENDERBUFFER_BINDING => Some(Kind::Renderbuffer),
+            CURRENT_PROGRAM => Some(Kind::Program),
+            SAMPLER_BINDING => Some(Kind::Sampler),
+            VERTEX_ARRAY_BINDING => Some(Kind::VertexArrayObject),
+            TRANSFORM_FEEDBACK_BINDING => Some(Kind::TransformFeedback),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return Value::Object(kind, self.integer(key) as u32);
+        }
+        match key {
+            VERSION => Value::Text(format!(
+                "WebGL {}.0 ({})",
+                self.cfg.version,
+                self.surface.string(VERSION)
+            )),
+            SHADING_LANGUAGE_VERSION => Value::Text(format!(
+                "WebGL GLSL ES {} ({})",
+                if self.cfg.version == 2 { "3.00" } else { "1.0" },
+                self.surface.string(key)
+            )),
+            VENDOR => Value::Text("WebKit".into()),
+            RENDERER => Value::Text("WebKit WebGL".into()),
+            0x9245 => Value::Text(self.surface.string(VENDOR)),
+            0x9246 => Value::Text(self.surface.string(RENDERER)),
+            0x9247 => Value::Number(0.),
+            0x9240 => Value::Bool(self.flip_y),
+            0x9241 => Value::Bool(self.premultiply),
+            0x9243 => self.colorspace.into(),
+            COMPRESSED_TEXTURE_FORMATS => Value::Uints(vec![]),
+            ALPHA_BITS if self.opaque_target() => Value::Number(0.),
+            COLOR_WRITEMASK => {
+                let mut v = [0; 4];
+                unsafe { g.GetBooleanv(key, v.as_mut_ptr()) }
+                v[3] = self.alpha_write;
+                Value::Bools(v.iter().map(|&x| x != 0).collect())
+            }
+            COLOR_CLEAR_VALUE
+            | BLEND_COLOR
+            | DEPTH_RANGE
+            | ALIASED_POINT_SIZE_RANGE
+            | ALIASED_LINE_WIDTH_RANGE
+            | DEPTH_CLEAR_VALUE
+            | POLYGON_OFFSET_FACTOR
+            | POLYGON_OFFSET_UNITS
+            | LINE_WIDTH
+            | SAMPLE_COVERAGE_VALUE
+            | MAX_TEXTURE_LOD_BIAS => {
+                let len = match key {
+                    COLOR_CLEAR_VALUE | BLEND_COLOR => 4,
+                    DEPTH_RANGE | ALIASED_POINT_SIZE_RANGE | ALIASED_LINE_WIDTH_RANGE => 2,
+                    _ => 1,
+                };
+                let mut v = vec![0.; len];
+                unsafe { g.GetFloatv(key, v.as_mut_ptr()) }
+                if len == 1 {
+                    v[0].into()
+                } else {
+                    Value::Floats(v)
+                }
+            }
+            VIEWPORT | SCISSOR_BOX | MAX_VIEWPORT_DIMS => {
+                let mut v = vec![0; if key == MAX_VIEWPORT_DIMS { 2 } else { 4 }];
+                unsafe { g.GetIntegerv(key, v.as_mut_ptr()) }
+                Value::Ints(v)
+            }
+            BLEND
+            | CULL_FACE
+            | DEPTH_TEST
+            | DEPTH_WRITEMASK
+            | DITHER
+            | POLYGON_OFFSET_FILL
+            | SAMPLE_ALPHA_TO_COVERAGE
+            | SAMPLE_COVERAGE
+            | SAMPLE_COVERAGE_INVERT
+            | SCISSOR_TEST
+            | STENCIL_TEST
+            | RASTERIZER_DISCARD
+            | TRANSFORM_FEEDBACK_ACTIVE
+            | TRANSFORM_FEEDBACK_PAUSED => Value::Bool(self.integer(key) != 0),
+            _ => {
+                let mut v = 0;
+                let mut len = 0;
+                unsafe { (self.surface.angle.glGetIntegervRobustANGLE)(key, 1, &mut len, &mut v) }
+                if len == 0 { Value::Null } else { v.into() }
+            }
+        }
+    }
+
+    pub(super) fn query(&mut self, c: Call) -> Value {
+        use Op::*;
+        let u = |n: usize| c.args[n] as u32;
+        let g = &self.surface.gl;
+        let a = u(0);
+        let b = u(1);
+        let mut p = 0;
+        // Fixed-size query outputs use the maximum for their specified pname.
+        // Names and logs always have an explicit destination capacity.
+        unsafe {
+            match c.op {
+                GetSupportedExtensions => Value::Strings(self.extensions()),
+                GetExtension => {
+                    let Some(name) = c.strings.first().and_then(|requested| {
+                        self.extensions()
+                            .into_iter()
+                            .find(|k| k.eq_ignore_ascii_case(requested))
+                    }) else {
+                        return Value::Null;
+                    };
+                    if !name.starts_with("WEBGL_") {
+                        let ext = CString::new(format!("GL_{name}")).unwrap();
+                        let available = self.surface.string(gl::EXTENSIONS);
+                        if !available
+                            .split_ascii_whitespace()
+                            .any(|e| e.as_bytes() == ext.as_bytes())
+                        {
+                            (self.surface.angle.glRequestExtensionANGLE)(ext.as_ptr());
+                            if !self
+                                .surface
+                                .string(gl::EXTENSIONS)
+                                .split_ascii_whitespace()
+                                .any(|e| e.as_bytes() == ext.as_bytes())
+                            {
+                                return Value::Null;
+                            }
+                        }
+                    }
+                    Value::Text(name)
+                }
+                GetParameter => self.parameter(a),
+                GetShaderPrecisionFormat => {
+                    let mut range = [0; 2];
+                    g.GetShaderPrecisionFormat(a, b, range.as_mut_ptr(), &mut p);
+                    Value::Precision([range[0], range[1], p])
+                }
+                GetActiveAttrib | GetActiveUniform | GetTransformFeedbackVarying => {
+                    let mut buf = vec![0; 16384];
+                    let (mut length, mut size, mut ty) = (0, 0, 0);
+                    let ptr = buf.as_mut_ptr().cast();
+                    let n = buf.len() as i32;
+                    match c.op {
+                        GetActiveUniform => {
+                            g.GetActiveUniform(a, b, n, &mut length, &mut size, &mut ty, ptr)
+                        }
+                        GetActiveAttrib => {
+                            g.GetActiveAttrib(a, b, n, &mut length, &mut size, &mut ty, ptr)
+                        }
+                        _ => g.GetTransformFeedbackVarying(
+                            a,
+                            b,
+                            n,
+                            &mut length,
+                            &mut size,
+                            &mut ty,
+                            ptr,
+                        ),
+                    }
+                    if length == 0 {
+                        Value::Null
+                    } else {
+                        Value::Active(decoded(&buf, length), size, ty)
+                    }
+                }
+                GetProgramInfoLog
+                | GetShaderInfoLog
+                | GetShaderSource
+                | GetActiveUniformBlockName => {
+                    match c.op {
+                        GetShaderSource => g.GetShaderiv(a, gl::SHADER_SOURCE_LENGTH, &mut p),
+                        GetProgramInfoLog => g.GetProgramiv(a, gl::INFO_LOG_LENGTH, &mut p),
+                        GetShaderInfoLog => g.GetShaderiv(a, gl::INFO_LOG_LENGTH, &mut p),
+                        _ => p = 16384,
+                    }
+                    let mut buf = vec![0; p.clamp(1, 4 * 1024 * 1024) as usize];
+                    let n = buf.len() as i32;
+                    let ptr = buf.as_mut_ptr().cast();
+                    match c.op {
+                        GetShaderSource => g.GetShaderSource(a, n, &mut p, ptr),
+                        GetProgramInfoLog => g.GetProgramInfoLog(a, n, &mut p, ptr),
+                        GetShaderInfoLog => g.GetShaderInfoLog(a, n, &mut p, ptr),
+                        _ => g.GetActiveUniformBlockName(a, b, n, &mut p, ptr),
+                    }
+                    Value::Text(decoded(&buf, p))
+                }
+                GetAttribLocation | GetUniformLocation | GetFragDataLocation
+                | GetUniformBlockIndex => {
+                    let Ok(s) = CString::new(c.strings.first().map_or("", String::as_str)) else {
+                        return self.fail(INVALID_VALUE);
+                    };
+                    match c.op {
+                        GetAttribLocation => g.GetAttribLocation(a, s.as_ptr()).into(),
+                        GetFragDataLocation => g.GetFragDataLocation(a, s.as_ptr()).into(),
+                        GetUniformBlockIndex => g.GetUniformBlockIndex(a, s.as_ptr()).into(),
+                        _ => {
+                            let loc = g.GetUniformLocation(a, s.as_ptr());
+                            if loc < 0 {
+                                Value::Null
+                            } else {
+                                Value::Object(Kind::UniformLocation, loc as u32)
+                            }
+                        }
+                    }
+                }
+                GetAttachedShaders => {
+                    let mut ids = vec![0; 2];
+                    g.GetAttachedShaders(a, 2, &mut p, ids.as_mut_ptr());
+                    ids.truncate(p as usize);
+                    Value::Objects(Kind::Shader, ids)
+                }
+                GetShaderParameter | GetProgramParameter => {
+                    if c.op == GetShaderParameter {
+                        g.GetShaderiv(a, b, &mut p)
+                    } else {
+                        // Some GLES program parameters have three components.
+                        let mut values = [0; 3];
+                        g.GetProgramiv(a, b, values.as_mut_ptr());
+                        p = values[0];
+                    }
+                    if matches!(
+                        b,
+                        gl::COMPILE_STATUS
+                            | gl::LINK_STATUS
+                            | gl::VALIDATE_STATUS
+                            | gl::DELETE_STATUS
+                            | 0x91b1
+                    ) {
+                        Value::Bool(p != 0)
+                    } else {
+                        p.into()
+                    }
+                }
+                GetBufferParameter => {
+                    g.GetBufferParameteriv(a, b, &mut p);
+                    p.into()
+                }
+                GetRenderbufferParameter => {
+                    g.GetRenderbufferParameteriv(a, b, &mut p);
+                    p.into()
+                }
+                GetFramebufferAttachmentParameter => {
+                    g.GetFramebufferAttachmentParameteriv(a, b, u(2), &mut p);
+                    if u(2) == gl::FRAMEBUFFER_ATTACHMENT_OBJECT_NAME {
+                        let mut ty = 0;
+                        g.GetFramebufferAttachmentParameteriv(
+                            a,
+                            b,
+                            gl::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
+                            &mut ty,
+                        );
+                        Value::Object(
+                            if ty as u32 == gl::TEXTURE {
+                                Kind::Texture
+                            } else {
+                                Kind::Renderbuffer
+                            },
+                            p as u32,
+                        )
+                    } else {
+                        p.into()
+                    }
+                }
+                GetTexParameter | GetSamplerParameter => {
+                    let mut values = [0.; 4];
+                    if c.op == GetTexParameter {
+                        g.GetTexParameterfv(a, b, values.as_mut_ptr())
+                    } else {
+                        g.GetSamplerParameterfv(a, b, values.as_mut_ptr())
+                    }
+                    let v = values[0];
+                    if b == gl::TEXTURE_IMMUTABLE_FORMAT {
+                        Value::Bool(v != 0.)
+                    } else {
+                        v.into()
+                    }
+                }
+                GetVertexAttrib => {
+                    if b == gl::CURRENT_VERTEX_ATTRIB {
+                        let mut v = vec![0.; 4];
+                        g.GetVertexAttribfv(a, b, v.as_mut_ptr());
+                        return Value::Floats(v);
+                    }
+                    g.GetVertexAttribiv(a, b, &mut p);
+                    match b {
+                        gl::VERTEX_ATTRIB_ARRAY_BUFFER_BINDING => {
+                            Value::Object(Kind::Buffer, p as u32)
+                        }
+                        gl::VERTEX_ATTRIB_ARRAY_ENABLED
+                        | gl::VERTEX_ATTRIB_ARRAY_INTEGER
+                        | gl::VERTEX_ATTRIB_ARRAY_NORMALIZED => Value::Bool(p != 0),
+                        _ => p.into(),
+                    }
+                }
+                GetVertexAttribOffset => {
+                    let mut ptr = null_mut();
+                    g.GetVertexAttribPointerv(a, b, &raw mut ptr);
+                    Value::Number(ptr as usize as f64)
+                }
+                GetUniform => {
+                    let mut values = vec![0.; 16];
+                    (self.surface.angle.glGetUniformfvRobustANGLE)(
+                        a,
+                        b as i32,
+                        16,
+                        &mut p,
+                        values.as_mut_ptr(),
+                    );
+                    values.truncate(p as usize);
+                    match values.len() {
+                        0 => Value::Null,
+                        1 => values[0].into(),
+                        _ => Value::Floats(values),
+                    }
+                }
+                GetInternalformatParameter => {
+                    g.GetInternalformativ(a, b, gl::NUM_SAMPLE_COUNTS, 1, &mut p);
+                    let mut v = vec![0; p.clamp(0, 128) as usize];
+                    if !v.is_empty() {
+                        g.GetInternalformativ(a, b, u(2), v.len() as i32, v.as_mut_ptr())
+                    }
+                    Value::Ints(v)
+                }
+                GetQuery => {
+                    g.GetQueryiv(a, b, &mut p);
+                    Value::Object(Kind::Query, p as u32)
+                }
+                GetQueryParameter => {
+                    let mut x = 0;
+                    g.GetQueryObjectuiv(a, b, &mut x);
+                    if b == gl::QUERY_RESULT_AVAILABLE {
+                        Value::Bool(x != 0)
+                    } else {
+                        x.into()
+                    }
+                }
+                GetIndexedParameter => {
+                    if !matches!(
+                        a,
+                        gl::UNIFORM_BUFFER_BINDING
+                            | gl::TRANSFORM_FEEDBACK_BUFFER_BINDING
+                            | gl::UNIFORM_BUFFER_START
+                            | gl::TRANSFORM_FEEDBACK_BUFFER_START
+                            | gl::UNIFORM_BUFFER_SIZE
+                            | gl::TRANSFORM_FEEDBACK_BUFFER_SIZE
+                    ) {
+                        return self.fail(INVALID_ENUM);
+                    }
+                    let mut x = 0;
+                    g.GetInteger64i_v(a, b, &mut x);
+                    if matches!(
+                        a,
+                        gl::UNIFORM_BUFFER_BINDING | gl::TRANSFORM_FEEDBACK_BUFFER_BINDING
+                    ) {
+                        Value::Object(Kind::Buffer, x as u32)
+                    } else {
+                        Value::Number(x as f64)
+                    }
+                }
+                GetUniformIndices => {
+                    let Ok(names) = c
+                        .strings
+                        .iter()
+                        .map(|s| CString::new(s.as_str()))
+                        .collect::<Result<Vec<_>, _>>()
+                    else {
+                        return self.fail(INVALID_VALUE);
+                    };
+                    let ptrs = names.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+                    let mut indices = vec![0; ptrs.len()];
+                    g.GetUniformIndices(a, ptrs.len() as i32, ptrs.as_ptr(), indices.as_mut_ptr());
+                    Value::Uints(indices)
+                }
+                GetActiveUniforms => {
+                    let indices = c.words();
+                    let mut out = vec![0; indices.len()];
+                    g.GetActiveUniformsiv(
+                        a,
+                        indices.len() as i32,
+                        indices.as_ptr(),
+                        u(2),
+                        out.as_mut_ptr(),
+                    );
+                    Value::Ints(out)
+                }
+                GetActiveUniformBlockParameter => {
+                    if u(2) == gl::UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES {
+                        g.GetActiveUniformBlockiv(a, b, gl::UNIFORM_BLOCK_ACTIVE_UNIFORMS, &mut p);
+                        if !(1..=65536).contains(&p) {
+                            return Value::Uints(vec![]);
+                        }
+                        let mut out = vec![0u32; p as usize];
+                        g.GetActiveUniformBlockiv(a, b, u(2), out.as_mut_ptr().cast());
+                        return Value::Uints(out);
+                    }
+                    g.GetActiveUniformBlockiv(a, b, u(2), &mut p);
+                    if matches!(
+                        u(2),
+                        gl::UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER
+                            | gl::UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER
+                    ) {
+                        Value::Bool(p != 0)
+                    } else {
+                        p.into()
+                    }
+                }
+                CheckFramebufferStatus => g.CheckFramebufferStatus(a).into(),
+                _ => self.fail(INVALID_OPERATION),
+            }
+        }
+    }
+}

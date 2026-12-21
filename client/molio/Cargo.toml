@@ -17,7 +17,7 @@ flate2 = "1.1.9"
 gpui = { package = "gpui-ce", git = "https://github.com/lexmount/gpui-ce", rev = "790b1ae36a798e722a3ecb9040e5725f2adbcef0" }
 gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/lexmount/gpui-ce", rev = "790b1ae36a798e722a3ecb9040e5725f2adbcef0", features = ["wayland", "x11"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png"] }
-moli-core = { path = "../../moli-core", features = ["molio", "media-ext"] }
+moli-core = { path = "../../moli-core", features = ["molio", "media-ext", "webgl"] }
 moli-fetch = { path = "../../moli-fetch", features = ["tls-certificate-exceptions"] }
 moli-image = { path = "../../multi-media/moli-image" }
 moli-layout = { path = "../../moli-layout" }
@@ -25,6 +25,7 @@ moli-paint = { path = "../../moli-paint" }
 moli-protocol-server = { path = "../../moli-protocol-server", features = ["molio"] }
 moli-svg-dom = { path = "../../moli-svg-dom" }
 moli-web-mime = { path = "../../moli-web-mime" }
+moli-webgl = { path = "../../moli-webgl" }
 parking_lot = "0.13.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"

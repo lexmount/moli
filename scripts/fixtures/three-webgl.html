@@ -1,0 +1,116 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>body { margin: 0; background: magenta } canvas { display: block }</style>
+<pre hidden id="results"></pre>
+<script>
+  window.errors = [];
+  console.error = (...messages) => errors.push(messages.join(" "));
+  window.onerror = (message, url, line, col, error) => errors.push(String(error?.stack || message));
+</script>
+<script type="module">
+import * as THREE from "./three.module.js";
+
+const results = document.getElementById("results");
+try {
+    const size = 240;
+    const mode = location.search.slice(1) || "cube";
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    renderer.setSize(size, size);
+    document.body.appendChild(renderer.domElement);
+    const gl = renderer.getContext();
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
+    camera.position.z = 5;
+    const box = new THREE.BoxGeometry(1.9, 1.9, 1.9);
+    scene.background = new THREE.Color(0x102030);
+    let mesh;
+    if (mode === "cube") {
+        mesh = new THREE.Mesh(box, new THREE.MeshNormalMaterial());
+    } else if (mode === "instances") {
+        mesh = new THREE.InstancedMesh(box, new THREE.MeshBasicMaterial(), 9);
+        const matrix = new THREE.Matrix4();
+        for (let i = 0; i < 9; i++) {
+            matrix.makeScale(.37, .37, .37);
+            matrix.setPosition((i % 3 - 1) * 1.15, (Math.floor(i / 3) - 1) * 1.15, 0);
+            mesh.setMatrixAt(i, matrix);
+            mesh.setColorAt(i, new THREE.Color().setHSL(i / 9, 1, .5));
+        }
+    } else if (mode === "texture") {
+        const surface = document.createElement("canvas");
+        surface.width = surface.height = 64;
+        const ctx = surface.getContext("2d");
+        ctx.fillStyle = "#ffca22";
+        ctx.fillRect(0, 0, 64, 64);
+        ctx.fillStyle = "#1667ff";
+        ctx.fillRect(0, 0, 32, 32);
+        ctx.fillRect(32, 32, 32, 32);
+        const map = new THREE.CanvasTexture(surface);
+        map.colorSpace = THREE.SRGBColorSpace;
+        mesh = new THREE.Mesh(box, new THREE.MeshStandardMaterial({map, roughness: .6}));
+        const light = new THREE.DirectionalLight(0xffffff, 3.2);
+        light.position.set(1, 2, 4);
+        scene.add(light, new THREE.AmbientLight(0xffffff, 0.8));
+    } else if (mode === "shadow") {
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFShadowMap;
+        const light = new THREE.DirectionalLight(0xfff8eb, 3);
+        light.position.set(-2, 4, 3);
+        light.castShadow = true;
+        light.shadow.mapSize.set(512, 512);
+        light.shadow.normalBias = .015;
+        scene.add(light, new THREE.AmbientLight(0xffffff, .55));
+        mesh = new THREE.Mesh(box, new THREE.MeshStandardMaterial({color: 0xef673d}));
+        mesh.castShadow = true;
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(10, 10),
+            new THREE.MeshStandardMaterial({color: 0x96aacc}));
+        floor.receiveShadow = true;
+        floor.rotation.x = -Math.PI / 2;
+        floor.position.y = -1.32;
+        scene.add(floor);
+        camera.position.set(0, 2.4, 5);
+        camera.lookAt(0, -.2, 0);
+    } else if (mode === "target") {
+        const target = new THREE.WebGLRenderTarget(128, 128);
+        const inner = new THREE.Scene();
+        inner.background = new THREE.Color(0x1e802e);
+        inner.add(new THREE.Mesh(new THREE.TorusGeometry(1, .43, 16, 32), new THREE.MeshNormalMaterial()));
+        renderer.setRenderTarget(target);
+        renderer.render(inner, camera);
+        const read = new Uint8Array(4);
+        renderer.readRenderTargetPixels(target, 64, 64, 1, 1, read);
+        if (read[1] <= read[0]) throw Error("Unexpected render target pixel " + read);
+        renderer.setRenderTarget(null);
+        mesh = new THREE.Mesh(box, new THREE.MeshBasicMaterial({map: target.texture}));
+    } else {
+        throw Error(mode);
+    }
+    scene.add(mesh);
+    function frame(angle) {
+        mesh.rotation.set(.24, angle, .08);
+        renderer.render(scene, camera);
+        const pixels = new Uint8Array(size * size * 4);
+        gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        const error = gl.getError();
+        if (error) throw Error("WebGL error " + error.toString(16));
+        return pixels;
+    }
+    if (mode === "shadow") {
+        const lit = frame(.1);
+        mesh.castShadow = false;
+        const unshadowed = frame(.1);
+        mesh.castShadow = true;
+        if (!lit.some((v, i) => unshadowed[i] - v > 32)) throw Error("No shadow on the floor");
+    }
+    const before = frame(.1);
+    const after = frame(.62);
+    let changed = 0;
+    for (let i = 0; i < after.length; i += 4) {
+        if (after[i] !== before[i] || after[i+1] !== before[i+1] || after[i+2] !== before[i+2]) changed++;
+    }
+    if (changed < 1500) throw Error("Too few changed pixels " + changed);
+    const center = 4 * (size * (size / 2) + size / 2);
+    results.textContent = JSON.stringify({mode, revision: THREE.REVISION, changed, center: Array.from(after.slice(center, center + 4)), errors});
+} catch (e) {
+    results.textContent = JSON.stringify({error: String(e), trace: e.stack, errors});
+}
+</script>

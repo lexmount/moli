@@ -23,12 +23,13 @@ pub(crate) fn attach_canvas_like_context_object<'s>(
     canvas: v8::Local<'s, v8::Object>,
     context: v8::Local<'s, v8::Object>,
 ) {
-    if canvas_owner_from_context(scope, context).is_none()
+    if !super::native_webgl_enabled()
+        && canvas_owner_from_context(scope, context).is_none()
         && (moli_webapi::interfaces::WebGLRenderingContext::is_instance(scope, context)
             || moli_webapi::interfaces::WebGL2RenderingContext::is_instance(scope, context))
     {
         let dimensions = canvas_like_dimensions(scope, canvas);
-        super::webgl::initialize_viewport(scope, dimensions, context);
+        moli_webapi::webgl::initialize_viewport(scope, dimensions, context);
     }
     set_private_value(scope, context, CANVAS_OWNER_SLOT, canvas.into());
     if super::context2d::is_canvas_context_receiver(scope, context) {
@@ -40,6 +41,10 @@ pub(crate) fn attach_canvas_like_context_object<'s>(
         CANVAS_HAS_CONTEXT_SLOT,
         v8::Boolean::new(scope, true).into(),
     );
+    #[cfg(feature = "webgl")]
+    if super::webgl::for_canvas(scope, canvas).is_some() {
+        return;
+    }
     let _ = ensure_canvas_like_backing_store(scope, canvas);
 }
 
@@ -81,6 +86,10 @@ pub(crate) fn reset_canvas_like_backing_store<'s>(
     canvas: v8::Local<'s, v8::Object>,
 ) {
     set_canvas_like_origin_clean(scope, canvas, true);
+    #[cfg(feature = "webgl")]
+    if let Some(gl) = super::webgl::for_canvas(scope, canvas) {
+        return gl.reset(scope, canvas);
+    }
     if let Some(context) = canvas_2d_context(scope, canvas) {
         super::context2d::reset_canvas_context_state(scope, context);
     }
@@ -98,7 +107,13 @@ pub(crate) fn reset_canvas_like_backing_store<'s>(
     };
     set_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT, bytes.into());
     if let Some(storage) = CanvasPixels::from_view(scope, bytes, width, height) {
-        crate::context_bootstrap::media_streams::note_canvas_write(scope, canvas, &storage);
+        crate::context_bootstrap::media_streams::note_canvas_write(
+            scope,
+            canvas,
+            storage.width,
+            storage.height,
+            || Some(storage.pixels_copy()),
+        );
         replace_html_canvas_pixels(scope, canvas, storage);
     }
 }
@@ -129,6 +144,10 @@ pub(crate) fn reset_html_canvas_backing_store_for_dimension_assignment<'s>(
         let _ = unsafe { &mut *runtime_ptr }.remove_canvas_pixels(handle);
         return;
     };
+    #[cfg(feature = "webgl")]
+    if super::webgl::for_canvas(scope, canvas).is_some() {
+        return reset_canvas_like_backing_store(scope, canvas);
+    }
     if get_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT).is_none() {
         let _ = unsafe { &mut *runtime_ptr }.remove_canvas_pixels(handle);
         return;
@@ -224,7 +243,13 @@ where
         set_canvas_like_origin_clean(scope, canvas, false);
     }
     // Capture may only sample after the taint state of this write is known.
-    crate::context_bootstrap::media_streams::note_canvas_write(scope, canvas, &storage);
+    crate::context_bootstrap::media_streams::note_canvas_write(
+        scope,
+        canvas,
+        storage.width,
+        storage.height,
+        || Some(storage.pixels_copy()),
+    );
     replace_html_canvas_pixels(scope, canvas, storage);
     true
 }
@@ -299,7 +324,7 @@ impl CanvasPixels {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "webgl"))]
     pub(crate) fn from_owned(width: u32, height: u32, rgba: Vec<u8>) -> Self {
         assert_eq!(Some(rgba.len()), canvas_byte_len(width, height));
         Self {
@@ -323,6 +348,14 @@ pub(super) fn canvas_like_pixels<'s>(
     canvas: v8::Local<'s, v8::Object>,
 ) -> Option<CanvasPixels> {
     let (width, height) = canvas_like_dimensions(scope, canvas)?;
+    #[cfg(feature = "webgl")]
+    if let Some(gl) = super::webgl::for_canvas(scope, canvas) {
+        let data = gl.pixels()?;
+        if canvas_byte_len(width, height)? != data.len() {
+            return None;
+        }
+        return Some(CanvasPixels::from_owned(width, height, data));
+    }
     let view = ensure_canvas_like_backing_store(scope, canvas)?;
     CanvasPixels::from_view(scope, view, width, height)
 }
@@ -347,7 +380,7 @@ fn ensure_canvas_like_backing_store<'s>(
     Some(bytes)
 }
 
-fn html_canvas_identity<'s>(
+pub(super) fn html_canvas_identity<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, DomHandle)> {

@@ -146,6 +146,10 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         return;
     };
     let kind = parsed.kind;
+    #[cfg(feature = "webgl")]
+    let Some(gl_settings) = super::webgl::options(scope, kind, args.get(1)) else {
+        return;
+    };
     let settings = if kind == CanvasContextKind::TwoD {
         let Some(settings) = moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(
             scope,
@@ -183,6 +187,13 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         rv.set_null();
         return;
     };
+    #[cfg(feature = "webgl")]
+    if let Some(cfg) = gl_settings
+        && !super::webgl::open(scope, args.this(), context, cfg)
+    {
+        rv.set_null();
+        return;
+    }
     // Reacquiring a context must retain its GL state, and an OffscreenCanvas
     // cannot switch context modes after the first successful acquisition.
     set_private_value(
@@ -265,6 +276,26 @@ pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
                 "{PREFIX}: Cannot transfer an ImageBitmap from an OffscreenCanvas with no context"
             ),
         );
+        return;
+    }
+    #[cfg(feature = "webgl")]
+    if let Some(gl) = super::webgl::for_canvas(scope, canvas) {
+        if let Some((w, h)) = canvas_like_dimensions(scope, canvas)
+            && w > 0
+            && h > 0
+            && let Some(data) = gl.pixels()
+        {
+            let store = v8::ArrayBuffer::new_backing_store_from_vec(data).make_shared();
+            let buf = v8::ArrayBuffer::with_backing_store(scope, &store);
+            if let Some(bitmap) =
+                moli_webapi::image_bitmap::build_image_bitmap_from_rgba(scope, w, h, buf)
+            {
+                gl.reset(scope, canvas);
+                rv.set(bitmap.into());
+                return;
+            }
+        }
+        webidl::throw_dom_exception(scope, "UnknownError", "Unable to snapshot the WebGL canvas");
         return;
     }
     let bitmap = match canvas_like_dimensions(scope, canvas) {

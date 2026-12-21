@@ -1233,6 +1233,7 @@ fn webgl_context_attributes_have_expected_shape() {
         "alpha,antialias,depth,desynchronized,failIfMajorPerformanceCaveat,powerPreference,premultipliedAlpha,preserveDrawingBuffer,stencil,xrCompatible|true|true|true|false|false|true|false|false|false|default|false"
     );
 }
+#[cfg(not(feature = "webgl"))]
 #[test]
 fn webgl_supported_extensions_have_expected_shape() {
     let mut vm = new_storage_test_vm("https://webgl-supported-extensions-shape.test/");
@@ -1305,9 +1306,22 @@ fn webgl_extension_and_parameter_methods_parse_webidl_arguments() {
         )
         .expect("WebGL method WebIDL boundaries should evaluate");
 
+    let mut actual: serde_json::Value = serde_json::from_str(&result).unwrap();
+    let values = actual.as_object_mut().unwrap();
+    let vendor = values.remove("parameterObject").unwrap();
+    assert_eq!(values.remove("parameterFraction").unwrap(), vendor);
     assert_eq!(
-        result,
-        r#"{"extensionObject":true,"vendorConstantOwn":"37445:false","rendererConstantOwn":"37446:false","extensionMissing":"TypeError","extensionSymbol":"TypeError","extensionNull":"null","extensionThrow":"RangeError","parameterObject":"","parameterMissing":"TypeError","parameterSymbol":"TypeError","parameterNegative":"null","parameterWrap":"null","parameterFraction":""}"#
+        vendor.as_str().unwrap().is_empty(),
+        !crate::context_bootstrap::native_webgl_enabled()
+    );
+    assert_eq!(
+        actual,
+        serde_json::json!({
+            "extensionObject": true, "vendorConstantOwn": "37445:false", "rendererConstantOwn": "37446:false",
+            "extensionMissing": "TypeError", "extensionSymbol": "TypeError", "extensionNull": "null",
+            "extensionThrow": "RangeError", "parameterMissing": "TypeError", "parameterSymbol": "TypeError",
+            "parameterNegative": "null", "parameterWrap": "null"
+        })
     );
 }
 #[test]

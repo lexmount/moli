@@ -214,6 +214,12 @@ pub(crate) fn canvas_get_context_callback<'s>(
         rv.set_null();
         return;
     };
+    #[cfg(feature = "webgl")]
+    let Some(gl_settings) =
+        crate::context_bootstrap::native_webgl::options(scope, kind, args.get(1))
+    else {
+        return;
+    };
     let settings = if kind == CanvasContextKind::TwoD {
         let Some(settings) = moli_webapi::canvas_context_values::settings::parse_canvas_2d_settings(
             scope,
@@ -247,6 +253,18 @@ pub(crate) fn canvas_get_context_callback<'s>(
         rv.set_null();
         return;
     };
+    #[cfg(feature = "webgl")]
+    if let Some(cfg) = gl_settings
+        && !crate::context_bootstrap::native_webgl::open(
+            target_scope,
+            canvas,
+            value.try_cast().expect("context"),
+            cfg,
+        )
+    {
+        rv.set_null();
+        return;
+    }
     let Some(kind_value) = v8_string(target_scope, kind.label()) else {
         rv.set_null();
         return;

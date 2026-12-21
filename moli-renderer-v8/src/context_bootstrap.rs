@@ -13,8 +13,10 @@ pub(crate) use runtime_state::{
 mod broadcast_channel;
 mod canvas;
 pub(crate) use canvas::CanvasPixels;
+#[cfg(feature = "webgl")]
+pub(crate) use canvas::webgl as native_webgl;
 #[cfg(test)]
-pub(crate) use canvas::taint_canvas_for_capture_test;
+pub(crate) use canvas::{native_webgl_enabled, taint_canvas_for_capture_test};
 mod chrome_runtime;
 mod close_watchers;
 mod payment_request;

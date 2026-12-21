@@ -2493,9 +2493,21 @@ async fn worker_offscreen_canvas_exposes_webgl_identity_consistently() {
         .await
         .expect("timed out")
         .expect("channel closed");
+    let mut actual: serde_json::Value = serde_json::from_str(&expect_post_json(msg)).unwrap();
+    for field in ["vendor", "renderer"] {
+        let value = actual.as_object_mut().unwrap().remove(field).unwrap();
+        assert_eq!(
+            value.as_str().unwrap().is_empty(),
+            !crate::context_bootstrap::native_webgl_enabled()
+        );
+    }
     assert_eq!(
-        expect_post_json(msg),
-        r#"{"offscreenCanvas":"function","offscreen2d":"function","webgl":"function","webgl2":"function","extensionGlobal":"undefined","contextInstance":true,"twoDimensionalInstance":true,"vendor":"","renderer":""}"#
+        actual,
+        serde_json::json!({
+            "offscreenCanvas":"function", "offscreen2d":"function", "webgl":"function",
+            "webgl2":"function", "extensionGlobal":"undefined", "contextInstance":true,
+            "twoDimensionalInstance":true
+        })
     );
 }
 
