@@ -526,6 +526,8 @@ pub struct ServeArgs {
     #[arg(short, long, default_value_t = 9222)]
     pub port: u16,
 
+    /// Page-load deadline in seconds for server navigations (default 10).
+    /// Zero disables the server-side deadline.
     #[arg(short, long, default_value_t = 10)]
     pub timeout: u32,
 

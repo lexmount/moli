@@ -57,6 +57,7 @@ fn serve_preserves_the_complete_runtime_config() {
         partition,
         server_clone.navigation_runtime_config.clone(),
         crate::config::DEFAULT_SCREENCAST_INTERVAL_MS,
+        crate::config::DEFAULT_TIMEOUT_SECS,
         BrowserInstanceControl::new(),
     )
     .unwrap();

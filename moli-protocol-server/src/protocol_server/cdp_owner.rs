@@ -50,6 +50,7 @@ struct CdpOwnerRuntimeConfig {
     storage_partition: Arc<StoragePartitionState>,
     navigation_runtime_config: NavigationRuntimeConfig,
     screencast_interval_ms: u32,
+    timeout_secs: u32,
     instance_control: BrowserInstanceControl,
 }
 
@@ -68,6 +69,7 @@ impl SharedCdpOwnerRegistry {
         storage_partition: Arc<StoragePartitionState>,
         navigation_runtime_config: NavigationRuntimeConfig,
         screencast_interval_ms: u32,
+        timeout_secs: u32,
         instance_control: BrowserInstanceControl,
     ) -> Self {
         Self {
@@ -77,6 +79,7 @@ impl SharedCdpOwnerRegistry {
                     storage_partition,
                     navigation_runtime_config,
                     screencast_interval_ms,
+                    timeout_secs,
                     instance_control,
                 },
                 state: Mutex::new(CdpOwnerRegistryState::default()),
@@ -127,6 +130,7 @@ impl SharedCdpOwnerRegistry {
             initial_storage_partition,
             self.inner.config.navigation_runtime_config.clone(),
             self.inner.config.screencast_interval_ms,
+            self.inner.config.timeout_secs,
             Some(CdpTargetHostIntegration::new(lifecycle_observer)),
             Some(CdpOwnerActorLifecycle {
                 instance_control: self.inner.config.instance_control.clone(),
@@ -187,6 +191,7 @@ fn spawn_owner_task(
     initial_storage_partition: CdpInitialStoragePartition,
     navigation_runtime_config: NavigationRuntimeConfig,
     screencast_interval_ms: u32,
+    timeout_secs: u32,
     target_host_integration: Option<CdpTargetHostIntegration>,
     owner_lifecycle: Option<CdpOwnerActorLifecycle>,
 ) -> oneshot::Receiver<()> {
@@ -198,6 +203,8 @@ fn spawn_owner_task(
                 target_host_integration,
                 screencast_interval_ms,
             );
+        let scheduler = scheduler
+            .with_navigation_load_timeout(crate::config::navigation_load_timeout(timeout_secs));
         let actor = spawn_cdp_scheduler_actor(
             scheduler,
             scheduler_receivers,

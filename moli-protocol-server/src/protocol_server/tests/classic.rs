@@ -515,6 +515,36 @@ async fn spawn_classic_delayed_navigation_fixture_server(
     (addr, server)
 }
 
+async fn spawn_classic_held_stylesheet_fixture_server()
+-> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind classic held stylesheet fixture server");
+    let addr = listener
+        .local_addr()
+        .expect("classic held stylesheet fixture addr");
+    let server = tokio::spawn(async move {
+        let app = Router::new()
+            .route(
+                "/held-stylesheet",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE.as_str(), "text/html")],
+                        "<!doctype html><html><head><link rel=stylesheet href=/held.css></head><body>held stylesheet</body></html>",
+                    )
+                }),
+            )
+            .route(
+                "/held.css",
+                get(|| async { std::future::pending::<axum::response::Response>().await }),
+            );
+        axum::serve(listener, app)
+            .await
+            .expect("classic held stylesheet fixture server should serve");
+    });
+    (addr, server)
+}
+
 async fn spawn_classic_form_navigation_fixture_server(
     delay: Duration,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {

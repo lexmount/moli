@@ -351,6 +351,7 @@ impl ClassicSessionRuntimeHandle {
     pub(super) fn spawn(
         initial_storage_partition: CdpInitialStoragePartition,
         navigation_runtime_config: NavigationRuntimeConfig,
+        timeout_secs: u32,
         instance_connection: InstanceConnection,
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -361,6 +362,7 @@ impl ClassicSessionRuntimeHandle {
                     rx,
                     initial_storage_partition,
                     navigation_runtime_config,
+                    timeout_secs,
                 )
                 .await
             });
@@ -1243,11 +1245,14 @@ async fn classic_session_runtime_loop(
     mut rx: mpsc::UnboundedReceiver<ClassicSessionRuntimeRequest>,
     initial_storage_partition: CdpInitialStoragePartition,
     navigation_runtime_config: NavigationRuntimeConfig,
+    timeout_secs: u32,
 ) {
     let (mut scheduler, mut receivers) = CdpScheduler::new_with_initial_state_runtime_config(
         initial_storage_partition,
         navigation_runtime_config,
     );
+    scheduler = scheduler
+        .with_navigation_load_timeout(crate::config::navigation_load_timeout(timeout_secs));
     let mut attached_bidi: Option<ClassicAttachedBidiSocket> = None;
     let mut adapter_scheduler = ProtocolAdapterScheduler::default();
     loop {

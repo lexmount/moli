@@ -1,4 +1,10 @@
 pub(crate) const DEFAULT_SCREENCAST_INTERVAL_MS: u32 = 1000;
+pub(crate) const DEFAULT_TIMEOUT_SECS: u32 = 10;
+
+/// The serve page-load deadline. Zero disables the server-side deadline.
+pub(crate) fn navigation_load_timeout(timeout_secs: u32) -> Option<std::time::Duration> {
+    (timeout_secs > 0).then(|| std::time::Duration::from_secs(u64::from(timeout_secs)))
+}
 
 /// Network and connection settings for the automation protocol server.
 #[derive(Debug, Clone)]
@@ -27,7 +33,7 @@ impl Default for ServerConfig {
         Self {
             host: "127.0.0.1".to_owned(),
             port: 9222,
-            timeout_secs: 10,
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
             remote_allow_origins: Vec::new(),
             enable_automation: false,
             screencast_interval_ms: DEFAULT_SCREENCAST_INTERVAL_MS,

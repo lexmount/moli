@@ -67,6 +67,7 @@ pub(super) async fn ws_bidi_session_upgrade_handler(
     let session_registry = state.bidi_session_registry;
     let control = state.control;
     let navigation_runtime_config = state.navigation_runtime_config;
+    let timeout_secs = state.timeout_secs;
     ws.on_upgrade(move |socket| {
         handle_bidi_session_socket(
             socket,
@@ -74,6 +75,7 @@ pub(super) async fn ws_bidi_session_upgrade_handler(
             session_registry,
             initial_storage_partition,
             navigation_runtime_config,
+            timeout_secs,
             control,
         )
     })
@@ -129,6 +131,7 @@ async fn handle_bidi_session_socket(
     session_registry: SharedBidiSessionRegistry,
     initial_storage_partition: CdpInitialStoragePartition,
     navigation_runtime_config: NavigationRuntimeConfig,
+    timeout_secs: u32,
     control: BrowserInstanceControl,
 ) {
     let Some(_connection) = control.connection() else {
@@ -141,6 +144,7 @@ async fn handle_bidi_session_socket(
             session_registry,
             initial_storage_partition,
             navigation_runtime_config,
+            timeout_secs,
             control,
         )
     })
@@ -156,6 +160,7 @@ async fn handle_bidi_session_socket_local(
     session_registry: SharedBidiSessionRegistry,
     initial_storage_partition: CdpInitialStoragePartition,
     navigation_runtime_config: NavigationRuntimeConfig,
+    timeout_secs: u32,
     control: BrowserInstanceControl,
 ) {
     let mut actor = BidiSocketActor::new(socket, web_socket_url);
@@ -163,6 +168,8 @@ async fn handle_bidi_session_socket_local(
         initial_storage_partition,
         navigation_runtime_config,
     );
+    scheduler = scheduler
+        .with_navigation_load_timeout(crate::config::navigation_load_timeout(timeout_secs));
     actor.install_runtime_response_ready_sender(&mut scheduler);
     let mut adapter_scheduler = ProtocolAdapterScheduler::default();
     loop {
@@ -538,17 +545,30 @@ impl BidiSocketActor {
                             return false;
                         }
                     }
-                    BidiPendingCommandStage::WaitingForNavigation { key, mut execution } => {
-                        if let Some(result) = scheduler
-                            .poll_navigation_completion(&command.completion.command_context, &key)
-                        {
+                    BidiPendingCommandStage::WaitingForNavigation {
+                        key,
+                        mut execution,
+                        deadline,
+                    } => {
+                        let completed = scheduler
+                            .poll_navigation_completion(&command.completion.command_context, &key);
+                        let timed_out = completed.is_none()
+                            && deadline.is_some_and(|deadline| Instant::now() >= deadline);
+                        if completed.is_some() || timed_out {
                             progressed = true;
                             scheduler.release_navigation_completion(
                                 &command.completion.command_context,
                                 &key,
                             );
-                            if let Err(error) = result {
-                                execution.result = Err(error);
+                            if let Some(result) = completed {
+                                if let Err(error) = result {
+                                    execution.result = Err(error);
+                                }
+                            } else {
+                                execution.result = Err(DevToolsError::new(
+                                    DevToolsErrorKind::Timeout,
+                                    "navigation wait timed out",
+                                ));
                             }
                             if !self
                                 .finish_pending_command(scheduler, receivers, command, *execution)
@@ -560,6 +580,7 @@ impl BidiSocketActor {
                             command.stage = Some(BidiPendingCommandStage::WaitingForNavigation {
                                 key,
                                 execution,
+                                deadline,
                             });
                             self.pending_commands.push_back(command);
                         }
@@ -775,8 +796,15 @@ impl BidiSocketActor {
                         }
                     } else {
                         let output = std::mem::take(&mut execution.protocol_output);
+                        let deadline = scheduler
+                            .navigation_load_timeout()
+                            .map(|timeout| Instant::now() + timeout);
                         pending_command.stage =
-                            Some(BidiPendingCommandStage::WaitingForNavigation { key, execution });
+                            Some(BidiPendingCommandStage::WaitingForNavigation {
+                                key,
+                                execution,
+                                deadline,
+                            });
                         self.pending_commands.push_back(pending_command);
                         return self
                             .publish_pending_command_output(scheduler, output, None)
@@ -1711,6 +1739,7 @@ enum BidiPendingCommandStage {
     WaitingForNavigation {
         key: moli_protocol::DevToolsDocumentLifecycleWaitKey,
         execution: Box<crate::cdp_scheduler::AutomationExecution>,
+        deadline: Option<Instant>,
     },
     WaitingForDocument(Box<PendingAutomationCommandAdmission>),
     Executing(Box<PendingAutomationExecution>),
