@@ -14,6 +14,8 @@ mod basic_event_init;
 mod broadcast_channel;
 mod cache_add;
 mod cache_query_init;
+#[cfg(feature = "devtools")]
+mod capture_click_targets;
 mod chrome;
 mod clipboard_storage;
 #[cfg(feature = "devtools")]
@@ -86,6 +88,8 @@ mod shadow_root_init;
 mod simple_event_dispatch;
 mod simple_event_target_handlers;
 mod simple_handler_object;
+#[cfg(feature = "devtools")]
+mod slotted_mouse_targets;
 mod speech_synthesis;
 mod speech_synthesis_events;
 mod storage_access;
