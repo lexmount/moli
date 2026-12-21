@@ -1387,10 +1387,13 @@ fn perform_option_click_default_action(
         if is_multiple {
             changed = runtime.set_selected_state(scope, runtime_ptr, handle, !was_selected);
         } else if !was_selected {
-            for option in runtime.dom_host().select_option_elements(select_handle) {
-                changed |= runtime.set_selected_state(scope, runtime_ptr, option, option == handle);
-            }
-            let _ = runtime.set_select_explicit_none(scope, runtime_ptr, select_handle, false);
+            let options = runtime.dom_host().select_option_elements(select_handle);
+            changed = runtime.apply_select_option_states(
+                scope,
+                runtime_ptr,
+                select_handle,
+                options.into_iter().map(|option| (option, option == handle)),
+            );
         }
         if user_initiated {
             runtime.set_user_validity(select_handle, true);

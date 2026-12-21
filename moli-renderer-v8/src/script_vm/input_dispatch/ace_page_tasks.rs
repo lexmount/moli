@@ -165,14 +165,7 @@ impl ScriptVm {
                 })
                 .collect::<Vec<_>>();
             anyhow::ensure!(unmatched.is_empty(), "Select option value not found");
-            let before = runtime.dom_host().select_selected_option_elements(handle);
-            let _ =
-                runtime.set_select_explicit_none(scope, runtime_ptr, handle, selected.is_empty());
-            for (option, should_select) in selection {
-                let _ = runtime.set_selected_state(scope, runtime_ptr, option, should_select);
-            }
-            let after = runtime.dom_host().select_selected_option_elements(handle);
-            if before != after {
+            if runtime.apply_select_option_states(scope, runtime_ptr, handle, selection) {
                 if let Some(event) = construct_simple_event(scope, "input", true, false, false) {
                     let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
                 }
