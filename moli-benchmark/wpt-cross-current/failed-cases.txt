@@ -1202,16 +1202,6 @@ css/css-properties-values-api/url-resolution.html
 css/css-properties-values-api/var-reference-registered-properties.html
 css/css-rhythm/computedstyle/block-level-replaced-elements-affected-by-block-step-size.html
 css/css-rhythm/computedstyle/inline-level-replaced-elements-not-affected-by-block-step-size.html
-css/css-rhythm/parsing/block-step-align-computed.html
-css/css-rhythm/parsing/block-step-align-valid.html
-css/css-rhythm/parsing/block-step-computed.html
-css/css-rhythm/parsing/block-step-insert-computed.html
-css/css-rhythm/parsing/block-step-insert-valid.html
-css/css-rhythm/parsing/block-step-round-computed.html
-css/css-rhythm/parsing/block-step-round-valid.html
-css/css-rhythm/parsing/block-step-size-computed.html
-css/css-rhythm/parsing/block-step-size-valid.html
-css/css-rhythm/parsing/block-step-valid.html
 css/css-shadow/font-face-001.html
 css/css-shadow/font-face-005.html
 css/css-shadow/has-slotted-manual-assignment.html
