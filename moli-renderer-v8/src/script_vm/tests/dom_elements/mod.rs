@@ -1,6 +1,7 @@
 use super::*;
 
 mod ping_namespaces;
+mod reflected_attribute_collisions;
 
 mod attribute_lookup;
 mod custom_elements;
