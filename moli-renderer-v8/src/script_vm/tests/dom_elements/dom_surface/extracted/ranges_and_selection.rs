@@ -11557,6 +11557,76 @@ fn exec_command_indentation_preserves_one_editing_range_and_list_items() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_backspace_joins_the_first_list_item_to_preceding_inline_text() {
+    let mut vm = new_parsed_test_vm(
+        "https://join-first-list-item.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+        const host = document.querySelector("div");
+        const events = [];
+        host.focus();
+        function prepare(html, offset) {
+            events.length = 0;
+            host.innerHTML = "<div>" + html + "</div>";
+            getSelection().collapse(host.querySelector("li").firstChild, offset);
+        }
+        function cancelOnce() {
+            host.addEventListener("beforeinput", e => e.preventDefault(), { once: true });
+        }
+        host.onbeforeinput = e => {
+            const [r] = e.getTargetRanges();
+            events.push([r.startContainer.data, r.startOffset, r.endContainer.data, r.endOffset].join("/"));
+        };
+        host.oninput = e => events.push(e.inputType);
+        "#,
+    ).unwrap();
+    let mut backspace = |setup: &str| {
+        vm.eval(setup).unwrap();
+        vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+            .unwrap();
+        vm.eval("getSelection().isCollapsed && [...events, host.firstChild.innerHTML].join('|')")
+            .unwrap()
+    };
+    assert_eq!(
+        backspace("prepare('a😀<ol><li>bc</li><li>de</li></ol>f', 0)"),
+        "a😀/3/bc/0|deleteContentBackward|a😀bc<ol><li>de</li></ol>f"
+    );
+    for offset in [0, 1] {
+        assert_eq!(
+            backspace(&format!(
+                "prepare('abc  <ul><li> def </li></ul>  ghi', {offset})"
+            )),
+            "abc  /3/ def /1|deleteContentBackward|abcdefghi"
+        );
+    }
+    assert_eq!(
+        backspace("prepare('<b>ab</b><ul><li>cd</li></ul>', 0); cancelOnce()"),
+        "ab/2/cd/0|<b>ab</b><ul><li>cd</li></ul>"
+    );
+    for prefix in [
+        r#"<b contenteditable="false">ab</b>"#,
+        r#"<b inert="">ab</b>"#,
+        r#"<span hidden=""><i>ab</i></span>"#,
+        r#"<span style="visibility:hidden">ab</span>"#,
+    ] {
+        let html = format!("{prefix}<ul><li>cd</li></ul>");
+        assert_eq!(
+            backspace(&format!("prepare('{html}', 0); cancelOnce()")),
+            format!("cd/0/cd/0|{html}")
+        );
+    }
+    assert_eq!(
+        backspace(
+            "prepare('ab<ul><li>cd</li></ul>', 0); host.addEventListener('beforeinput', () => getSelection().collapse(host.querySelector('li').firstChild, 1), { once: true })"
+        ),
+        "ab/2/cd/0|deleteContentBackward|ab<ul><li>d</li></ul>"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_editing_joins_inline_text_after_the_last_list_item() {
     let mut vm = new_parsed_test_vm(
         "https://join-last-list-item.test/",
