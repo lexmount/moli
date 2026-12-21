@@ -483,6 +483,54 @@ fn svg_specialized_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn registered_polygon_aliases_share_base_and_animated_point_lists() {
+    let mut vm = new_storage_html_test_vm(
+        "https://registered-polygon-aliases-share-base-and-animated-point-lists.test/",
+    );
+    vm.eval(
+        r#"
+    globalThis.nativeItem = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+    nativeItem.setAttribute('points', '1,2 3,4');
+"#,
+    )
+    .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let target = global
+            .get(scope, crate::util::v8str(scope, "nativeItem").into())
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            .unwrap();
+        let handler = v8::Object::new(scope);
+        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        assert_eq!(
+            global.create_data_property(
+                scope,
+                crate::util::v8str(scope, "wrapped").into(),
+                proxy.into()
+            ),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+    let result = vm.eval(r#"
+        (() => {
+          const points = wrapped.points;
+          const animated = nativeItem.animatedPoints;
+          if (points !== nativeItem.points || animated !== wrapped.animatedPoints || points === animated) return false;
+          points.getItem(0).x = 12;
+          if (nativeItem.points.getItem(0).x !== 12 || wrapped.animatedPoints.getItem(0).x !== 12) return false;
+          nativeItem.setAttribute('points', '7,8');
+          return wrapped.points === points && wrapped.animatedPoints === animated &&
+            points.numberOfItems === 1 && animated.getItem(0).y === 8;
+        })()
+    "#).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn borrowed_point_list_getters_keep_items_in_the_owner_realm() {
     let mut vm = new_storage_html_test_vm(
         "https://borrowed-point-list-getters-keep-items-in-the-owner-realm.test/",

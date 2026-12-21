@@ -901,7 +901,10 @@ pub(super) fn svg_animated_points_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let owner = args.this();
+    let Some(owner) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
+        webidl::throw_type_error(scope, "Invalid SVGAnimatedPoints receiver.");
+        return;
+    };
     let Ok((runtime_ptr, handle)) =
         crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
     else {
