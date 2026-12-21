@@ -2,7 +2,7 @@ use crate::{
     DocumentLayoutServices, LayoutError, LayoutFlushReason, LayoutPassResult, LayoutSource,
     LayoutSourceUpdate, LayoutSourceUpdates, LayoutStyleResolver, LayoutViewport, LayoutWorld,
     PaintCaptureRequest, PaintSnapshot, PaintViewport, build_layout_world,
-    builder::{BoxEdit, BoxScope, InlineScope},
+    builder::{BoxScope, InlineScope},
     form::prepare_form_controls,
     inline::prepare_inline_contexts,
     layout_tree::PublishedSvgLayouts,
@@ -802,39 +802,25 @@ where
                     .collect::<Vec<_>>()
             });
         let changes = local_changes.as_deref().or(changes);
-        let scoped_changes = changes.filter(|_| !request.requests_paint());
-        let edit = scoped_changes.and_then(|changes| {
-            let selection_started = profile.then(Instant::now);
-            let edit =
-                crate::builder::select_relayout_scope(source, styles, &retained.world, changes)
-                    .or_else(|| {
-                        // A size read can use a lightweight publication without
-                        // retaining the screen paint of the surrounding document.
-                        if !request.retains_scroll_projection()
-                            || (request.retains_screen_paint() && !prior_paint)
+        let selection_started = profile.then(Instant::now);
+        let edit = changes
+            .filter(|_| !request.requests_paint())
+            .and_then(|changes| {
+                let world = &mut retained.world;
+                crate::builder::select_relayout_scope(source, styles, world, changes).or_else(
+                    || {
+                        if request.retains_scroll_projection()
+                            && (!request.retains_screen_paint() || prior_paint)
                         {
-                            return None;
+                            crate::builder::inline_update_scope(source, styles, world, changes)
+                        } else {
+                            None
                         }
-                        let scope = crate::builder::inline_update_scope(
-                            source,
-                            styles,
-                            &retained.world,
-                            changes,
-                        )?;
-                        Some(
-                            match RelayoutScope::for_inline(
-                                &mut retained.world,
-                                scope.root,
-                                &scope.members,
-                            ) {
-                                Some(boundary) => BoxEdit::Boundary(Box::new(boundary)),
-                                None => BoxEdit::Inline(scope),
-                            },
-                        )
-                    })?;
-            Some((edit, selection_started.map(|t| t.elapsed().as_micros())))
-        });
-        if let Some((edit, selection_us)) = edit {
+                    },
+                )
+            });
+        if let Some(edit) = edit {
+            let selection_us = selection_started.map(|t| t.elapsed().as_micros());
             let mut output = edit
                 .output_root()
                 .and_then(|root| retained.take_scoped_output(root));
@@ -860,12 +846,8 @@ where
                         root = ?scope.root(), root_count = 1, member_count = members,
                         selection_us, refresh_us = t.elapsed().as_micros());
                 }
-                (
-                    world,
-                    count,
-                    pruned,
-                    NumericLayoutPlan::Scoped(scope, output),
-                )
+                let plan = NumericLayoutPlan::Scoped(scope, output);
+                (world, count, pruned, plan)
             })
         } else {
             // Paint metadata indexes the previous publication.

@@ -7,7 +7,8 @@ use std::{fmt::Debug, hash::Hash, time::Instant};
 
 use taffy::{
     CoreStyle, ExpandedDimension, Layout, LayoutInput, LayoutOutput, LayoutPartialTree,
-    OofCandidate, OofPositioningArea, Point, SizingMode, SizingPurpose, round_layout_with_origin,
+    OofCandidate, OofPositioningArea, Point, RoundTree, SizingMode, SizingPurpose,
+    round_layout_with_origin,
 };
 
 use crate::{
@@ -414,9 +415,9 @@ fn validate_numeric_dependencies<N: Copy + Debug + Eq + Hash>(
     Ok(())
 }
 
-fn is_block_owner<N: Copy + Debug + Eq + Hash>(world: &LayoutWorld<N>, id: LayoutBoxId) -> bool {
+pub(crate) fn is_block_owner<N>(item: &LayoutBox<N>) -> bool {
     matches!(
-        world.boxes[id].kind,
+        item.kind,
         LayoutBoxKind::PrincipalBlock | LayoutBoxKind::PrincipalFlowRoot
     )
 }
@@ -471,10 +472,8 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         let tree = Self::validate_document(world).ok()?;
         for id in std::iter::successors(Some(root), |&id| world.boxes[id].layout_parent) {
             let item = &world.boxes[id];
-            if !matches!(
-                item.kind,
-                LayoutBoxKind::PrincipalBlock | LayoutBoxKind::PrincipalFlowRoot
-            ) || item.style.is_out_of_flow()
+            if !is_block_owner(item)
+                || item.style.is_out_of_flow()
                 || item.style.is_floated()
                 || !item.style.uses_horizontal_writing_mode()
                 || item.style.has_deferred_intrinsic_sizing()
@@ -509,17 +508,13 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         // The entire old and new scope is checked by validate_scope_member.
         // A table above the boundary could consume intrinsic cell measurements.
         // A sibling table has no such dependency and keeps its accepted geometry.
-        if !tree.table_roots.is_empty() {
-            let mut ancestor = world.boxes[root].parent;
-            while let Some(id) = ancestor {
-                let item = &world.boxes[id];
-                if crate::table::is_table_root(item.kind) {
-                    return Err(RelayoutRejection::TableDependency);
-                }
-                ancestor = item.parent;
-            }
-        }
         let item = &world.boxes[root];
+        if !tree.table_roots.is_empty()
+            && std::iter::successors(item.parent, |&id| world.boxes[id].parent)
+                .any(|id| crate::table::is_table_root(world.boxes[id].kind))
+        {
+            return Err(RelayoutRejection::TableDependency);
+        }
         let probe_style = match snapshot.inputs {
             BoundaryInputs::InFlow { .. } if tree.has_frames => {
                 return Err(RelayoutRejection::DocumentHasFrame);
@@ -558,13 +553,19 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
     /// Only explicit insets are independent of the formatting parent's
     /// static-position calculation. Keep the two trees in sync in this edit.
     pub(crate) fn detach_positioned(&self, world: &mut LayoutWorld<N>) -> Option<()> {
-        let parent = world.boxes[self.root].parent?;
-        if !self.snapshot.permits_root_style_change()
+        let item = &world.boxes[self.root];
+        let parent = item.parent?;
+        let container = &world.boxes[parent];
+        if item.structural_parent != Some(parent)
+            || container.source != self.snapshot.source_parent
+            || !is_block_owner(container)
+            || container.inline_formatting_context
+            || !self.snapshot.permits_root_style_change()
             || self.probe_style.is_some()
             || !world.numeric_tree.as_ref()?.editing_scope
             || self
                 .parent
-                .is_some_and(|owner| !is_block_owner(world, owner))
+                .is_some_and(|owner| !is_block_owner(&world.boxes[owner]))
         {
             return None;
         }
@@ -585,10 +586,13 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         world: &mut LayoutWorld<N>,
         parent: LayoutBoxId,
         root: LayoutBoxId,
+        index: usize,
+        remove: Option<&Self>,
     ) -> Option<Self> {
-        let tree = world.numeric_tree.as_ref()?;
-        if !tree.editing_scope || world.boxes[root].style.has_auto_inset_axis() {
-            return None;
+        // The insertion index was computed against the intact child list.
+        world.boxes[parent].children.insert(index, root);
+        if let Some(old) = remove {
+            old.detach_positioned(world)?;
         }
         let owner = super::positioned_containing_block(world, root, parent);
         let item = &mut world.boxes[root];
@@ -596,26 +600,9 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         item.structural_parent = Some(parent);
         item.layout_parent = owner;
         item.positioned_containing_block = owner;
-        if boundary_kind(world, root) != Some(BoundaryKind::IndependentPositioned)
-            || owner.is_some_and(|id| !is_block_owner(world, id))
-            || (!tree.table_roots.is_empty()
-                && std::iter::successors(Some(parent), |&id| world.boxes[id].parent)
-                    .any(|id| crate::table::is_table_root(world.boxes[id].kind)))
-        {
-            return None;
-        }
-        let (node, layout, siblings) = match owner {
-            Some(id) => (
-                id.to_taffy(),
-                &world.boxes[id].unrounded_layout,
-                &world.boxes[id].layout_children,
-            ),
-            None => (
-                world.viewport_taffy_node(),
-                &world.viewport_layout.unrounded_layout,
-                &world.viewport_layout.children,
-            ),
-        };
+
+        let node = owner.map_or_else(|| world.viewport_taffy_node(), LayoutBoxId::to_taffy);
+        let layout = world.get_unrounded_layout(node);
         let insets = layout.border + world.get_scrollbar_insets(node);
         let area = OofPositioningArea {
             size: layout.size - insets.sum_axes(),
@@ -624,6 +611,11 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                 y: insets.top,
             },
         };
+        let siblings = match owner {
+            Some(id) if is_block_owner(&world.boxes[id]) => &world.boxes[id].layout_children,
+            Some(_) => return None,
+            None => &world.viewport_layout.children,
+        };
         let index = super::formatting_order_index(&world.boxes, siblings, root)?;
         let candidate = OofCandidate {
             node: root.to_taffy(),
@@ -631,27 +623,26 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             position: taffy::Position::Absolute,
             static_position: None,
         };
+        let snapshot = BoundarySnapshot {
+            source_parent: world.boxes[parent].source,
+            inputs: BoundaryInputs::Positioned(PositioningConstraint {
+                owner,
+                area,
+                candidate,
+            }),
+        };
+        // There are no old members. Refresh validates the newly built ones
+        // before the numeric pass checks their reconnected dependencies.
+        let tree = world.numeric_tree.as_ref()?;
+        if !tree.editing_scope || world.boxes[root].style.has_auto_inset_axis() {
+            return None;
+        }
+        let scope = Self::prepare(world, tree, root, &snapshot, HashSet::new()).ok()?;
         match owner {
             Some(id) => world.boxes[id].layout_children.insert(index, root),
             None => world.viewport_layout.children.insert(index, root),
         }
-        Some(Self {
-            root,
-            members: HashSet::new(),
-            snapshot: BoundarySnapshot {
-                source_parent: world.boxes[parent].source,
-                inputs: BoundaryInputs::Positioned(PositioningConstraint {
-                    owner,
-                    area,
-                    candidate,
-                }),
-            },
-            parent: owner,
-            containing_block: owner,
-            previous_static_sources: tree.static_sources.clone(),
-            placeholders: PlaceholderLayouts::new(),
-            probe_style: None,
-        })
+        Some(scope)
     }
 
     fn invalidate_ancestors(world: &mut LayoutWorld<N>, mut parent: Option<LayoutBoxId>) {
@@ -707,14 +698,23 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         let tree = world.numeric_tree.as_mut().expect("closed scope edit");
         tree.grid_roots.retain(|&id| world.boxes.get(id).is_some());
         tree.box_count = count;
+        Self::finish_overflow(world, viewport, &[], false)
+    }
+
+    fn finish_overflow(
+        world: &mut LayoutWorld<N>,
+        viewport: LayoutViewport,
+        touched: &[LayoutBoxId],
+        graph_rebuilt: bool,
+    ) -> ScopeAttempt {
         let mut overflow = *world
             .layout_results
             .take()
             .expect("validated layout results");
-        let affected = overflow.refresh(world, viewport, &[]);
+        let affected = overflow.refresh(world, viewport, touched);
         ScopeAttempt::Applied {
             overflow,
-            graph_rebuilt: false,
+            graph_rebuilt,
             affected,
         }
     }
@@ -787,13 +787,13 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             }
             BoundaryInputs::Positioned(constraint) => constraint.replay(world, self.root),
         };
+        let mut touched = world.finish_numeric_layout_tracking();
+        if touched.iter().any(|id| !members.contains(id)) {
+            return Ok(ScopeAttempt::retry_fresh(
+                RelayoutRejection::OpenDependencies,
+            ));
+        }
         if !compatible {
-            let touched = world.finish_numeric_layout_tracking();
-            if touched.iter().any(|id| !members.contains(id)) {
-                return Ok(ScopeAttempt::retry_fresh(
-                    RelayoutRejection::OpenDependencies,
-                ));
-            }
             // The accepted graph and overflow can survive a trial confined to
             // its members. Floats share block placement state outside the
             // numeric cache key. Vertical block positions have already been
@@ -820,12 +820,6 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                 mode,
             ));
         }
-        let mut touched = world.finish_numeric_layout_tracking();
-        if touched.iter().any(|id| !members.contains(id)) {
-            return Ok(ScopeAttempt::retry_fresh(
-                RelayoutRejection::OpenDependencies,
-            ));
-        }
         let solve_us = solve_started.map(|started| started.elapsed().as_micros());
         if baseline_changed || self.snapshot.permits_root_style_change() {
             // A future ancestor solve must see the new last baseline or
@@ -835,13 +829,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         round_subtree(world, self.root);
         let overflow_started = profile.then(Instant::now);
         touched.extend(members.iter().copied());
-        // The admission check requires accepted box results. Rebuilding
-        // numeric links (including probes) does not discard those results.
-        let mut overflow = *world
-            .layout_results
-            .take()
-            .expect("validated layout results");
-        let affected = overflow.refresh(world, viewport, &touched);
+        let result = Self::finish_overflow(world, viewport, &touched, graph_rebuilt);
         if let Some(started) = overflow_started {
             tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_numeric",
                 root = ?self.root, kind = ?self.snapshot.kind(), root_count = 1, member_count = members.len(),
@@ -853,11 +841,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         {
             boundaries.measurements.insert(self.root, self.snapshot);
         }
-        Ok(ScopeAttempt::Applied {
-            overflow,
-            graph_rebuilt,
-            affected,
-        })
+        Ok(result)
     }
 }
 
@@ -969,10 +953,8 @@ fn same_in_flow_layout<N: Copy + Debug + Eq + Hash>(
         })
         .all(|id| {
             let b = &world.boxes[id];
-            matches!(
-                b.kind,
-                LayoutBoxKind::PrincipalBlock | LayoutBoxKind::PrincipalFlowRoot
-            ) && b.style.uses_horizontal_writing_mode()
+            is_block_owner(b)
+                && b.style.uses_horizontal_writing_mode()
                 && !b.inline_formatting_context
                 && b.inline_context_owner.is_none()
                 && !b.style.is_out_of_flow()

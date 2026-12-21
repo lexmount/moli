@@ -280,6 +280,7 @@ fn published_paint_keeps_inline_text_independently_of_numeric_reuse() {
     assert!(!accepted_lines(&retained, mixed));
 }
 
+#[derive(Clone, Copy)]
 enum ExpectedLayout {
     Document,
     Subtree(u8),
@@ -583,11 +584,33 @@ fn relayout_scope_retains_outside_geometry_across_child_insertion() {
     }
 }
 
+/// Carry one publication through the edits and compare every step to cold layout.
+#[track_caller]
+fn check_edits<'a>(
+    mut before: &'a Fixture,
+    edits: &[(&'a Fixture, &[LayoutSourceChange<u8>], ExpectedLayout)],
+) -> LayoutPassResult<u8> {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut result = before.cold(&mut services, request);
+    for &(after, changes, expected) in edits {
+        result = relayout(
+            before,
+            after,
+            &mut result,
+            changes,
+            request,
+            &mut services,
+            expected,
+        );
+        before = after;
+    }
+    result
+}
+
 #[test]
 fn first_positioned_child_uses_the_current_containing_block_without_a_prior_boundary() {
     for position in [Position::Relative, Position::Static] {
-        let request = request(false);
-        let mut services = DocumentLayoutServices::default();
         let mut hidden = Fixture::panel(true);
         hidden.children.insert(0, vec![1]);
         hidden.children.insert(1, vec![6, 8]);
@@ -600,56 +623,29 @@ fn first_positioned_child_uses_the_current_containing_block_without_a_prior_boun
         *display = LayoutDisplay::None;
         style.inset.left = LengthPercentageAuto::percent(0.5);
         style.inset.top = LengthPercentageAuto::percent(0.25);
-        let mut initial = hidden.cold(&mut services, request);
         let mut open = hidden.clone();
         open.styles.get_mut(&3).unwrap().0 = LayoutDisplay::Block;
-        let mut visible = relayout(
-            &hidden,
-            &open,
-            &mut initial,
-            &[LayoutSourceChange::Node(3)],
-            request,
-            &mut services,
-            ExpectedLayout::Subtree(3),
-        );
-        let mut closed = relayout(
-            &open,
-            &hidden,
-            &mut visible,
-            &[LayoutSourceChange::Node(3)],
-            request,
-            &mut services,
-            ExpectedLayout::Subtree(6),
-        );
         let mut resized = hidden.clone();
         resized.set_size(1, 287., 163.);
-        let mut current = relayout(
-            &hidden,
-            &resized,
-            &mut closed,
-            &[LayoutSourceChange::ElementStyle(1)],
-            request,
-            &mut services,
-            ExpectedLayout::Document,
-        );
         let mut reopened = resized.clone();
         reopened.styles.get_mut(&3).unwrap().0 = LayoutDisplay::Block;
-        relayout(
-            &resized,
-            &reopened,
-            &mut current,
-            &[LayoutSourceChange::Node(3)],
-            request,
-            &mut services,
-            ExpectedLayout::Subtree(3),
+
+        let toggle = &[LayoutSourceChange::Node(3)];
+        let resize = &[LayoutSourceChange::ElementStyle(1)];
+        check_edits(
+            &hidden,
+            &[
+                (&open, toggle, ExpectedLayout::Subtree(3)),
+                (&hidden, toggle, ExpectedLayout::Subtree(6)),
+                (&resized, resize, ExpectedLayout::Document),
+                (&reopened, toggle, ExpectedLayout::Subtree(3)),
+            ],
         );
     }
 }
 
 #[test]
 fn positioned_switch_can_change_containing_blocks() {
-    let request = request(false);
-    let mut services = DocumentLayoutServices::default();
     let mut before = Fixture::panel(true);
     before.children.insert(0, vec![1, 6, 2]);
     before.children.insert(6, vec![5, 8]);
@@ -667,7 +663,6 @@ fn positioned_switch_can_change_containing_blocks() {
     let mut next = absolute(80., 16.);
     next.inset.left = LengthPercentageAuto::percent(0.4);
     before.styles.insert(5, (LayoutDisplay::None, next));
-    let mut initial = before.cold(&mut services, request);
     let mut after = before.clone();
     after.styles.get_mut(&3).unwrap().0 = LayoutDisplay::None;
     after.styles.get_mut(&5).unwrap().0 = LayoutDisplay::Block;
@@ -675,64 +670,33 @@ fn positioned_switch_can_change_containing_blocks() {
         LayoutSourceChange::Subtree(3),
         LayoutSourceChange::Subtree(5),
     ];
-    let mut changed = relayout(
+    check_edits(
         &before,
-        &after,
-        &mut initial,
-        &changes,
-        request,
-        &mut services,
-        ExpectedLayout::Subtree(5),
-    );
-    relayout(
-        &after,
-        &before,
-        &mut changed,
-        &changes,
-        request,
-        &mut services,
-        ExpectedLayout::Subtree(3),
+        &[
+            (&after, &changes, ExpectedLayout::Subtree(5)),
+            (&before, &changes, ExpectedLayout::Subtree(3)),
+        ],
     );
 }
 
 #[test]
 fn positioned_insertions_with_static_anchors_or_unrelated_changes_use_document_layout() {
-    let request = request(false);
-    let mut services = DocumentLayoutServices::default();
     let mut hidden = Fixture::panel(true);
     hidden.styles.get_mut(&3).unwrap().0 = LayoutDisplay::None;
-    let mut initial = hidden.cold(&mut services, request);
     let mut open = hidden.clone();
     open.styles.get_mut(&3).unwrap().0 = LayoutDisplay::Block;
     open.styles.get_mut(&3).unwrap().1.inset.top = LengthPercentageAuto::auto();
-    relayout(
-        &hidden,
-        &open,
-        &mut initial,
-        &[LayoutSourceChange::Node(3)],
-        request,
-        &mut services,
-        ExpectedLayout::Document,
-    );
+    let toggle = LayoutSourceChange::Node(3);
+    check_edits(&hidden, &[(&open, &[toggle], ExpectedLayout::Document)]);
 
-    let mut initial = hidden.cold(&mut services, request);
     open.styles.get_mut(&3).unwrap().1.inset.top = LengthPercentageAuto::length(4.);
     open.set_size(7, 85., 32.);
-    relayout(
-        &hidden,
-        &open,
-        &mut initial,
-        &[LayoutSourceChange::Node(3), LayoutSourceChange::Node(7)],
-        request,
-        &mut services,
-        ExpectedLayout::Document,
-    );
+    let both = [toggle, LayoutSourceChange::Node(7)];
+    check_edits(&hidden, &[(&open, &both, ExpectedLayout::Document)]);
 }
 
 #[test]
 fn positioned_edits_follow_current_order_across_rendered_siblings() {
-    let request = request(false);
-    let mut services = DocumentLayoutServices::default();
     for middle in [
         LayoutDisplay::None,
         LayoutDisplay::Block,
@@ -746,22 +710,14 @@ fn positioned_edits_follow_current_order_across_rendered_siblings() {
         before
             .styles
             .insert(5, (LayoutDisplay::None, absolute(95., 40.)));
-        let mut initial = before.cold(&mut services, request);
         let mut after = before.clone();
         after.styles.get_mut(&3).unwrap().0 = LayoutDisplay::None;
         after.styles.get_mut(&5).unwrap().0 = LayoutDisplay::Block;
-        let mut updated = relayout(
-            &before,
-            &after,
-            &mut initial,
-            &[
-                LayoutSourceChange::Subtree(5),
-                LayoutSourceChange::Subtree(3),
-            ],
-            request,
-            &mut services,
-            ExpectedLayout::Subtree(5),
-        );
+        let changes = [
+            LayoutSourceChange::Subtree(5),
+            LayoutSourceChange::Subtree(3),
+        ];
+        let mut updated = check_edits(&before, &[(&after, &changes, ExpectedLayout::Subtree(5))]);
         assert!(updated.source_output(3).is_none());
         assert!(updated.source_output(4).is_none());
         assert!(updated.source_output(5).is_some());
