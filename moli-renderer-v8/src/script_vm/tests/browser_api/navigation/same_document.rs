@@ -620,6 +620,30 @@ fn navigation_reload_intercept_exposes_transition_during_events() {
 }
 
 #[test]
+fn svg_link_navigation_uses_connectedness_after_click_listeners() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const link = document.createElementNS('http://www.w3.org/2000/svg', 'a');
+            link.setAttribute('href', '#svg');
+            const click = () => link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+            document.body.append(link);
+            link.addEventListener('click', () => link.remove(), {once:true});
+            click();
+            if (location.hash) return false;
+            link.addEventListener('click', () => document.body.append(link), {once:true});
+            click();
+            if (location.hash !== '#svg') return false;
+            const html = document.createElement('a');
+            html.href = '#html';
+            html.click();
+            return location.hash === '#html';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn navigation_state_clone_rejects_dom_nodes_before_document_state() {
     let mut vm = new_storage_test_vm("https://example.com/base");
 

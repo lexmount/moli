@@ -1689,10 +1689,9 @@ fn anchor_click_default_action(
     user_initiated: bool,
     pending_child_navigations_before_default: &[(DomHandle, ChildBrowsingContextBootstrap)],
 ) -> Option<RendererPendingDownloadActivation> {
-    // A listener can connect or disconnect the area during click dispatch.
-    // HTML anchors are allowed to follow links while disconnected.
+    // Click listeners can move the link. Only HTML anchors may navigate while disconnected.
     let runtime = unsafe { &*runtime_ptr };
-    if runtime.dom_host().is_html_element_named(handle, "area")
+    if !runtime.dom_host().is_html_element_named(handle, "a")
         && !runtime.dom_host().is_connected(handle)
     {
         return None;
