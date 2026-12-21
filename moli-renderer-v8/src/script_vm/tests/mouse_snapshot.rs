@@ -87,6 +87,99 @@ fn mouse_focus_still_reveals_a_shadow_delegate_outside_the_viewport() {
     );
 }
 
+fn check_tab_from_mouse_hit(setup: &str, after_click: &str, expected: [&str; 3]) {
+    let [focused, forward, backward] = expected;
+    for (reverse, target) in [(false, forward), (true, backward)] {
+        let mut vm = new_parsed_test_vm(
+            "https://mouse-tab.test/",
+            r#"<!doctype html>
+            <style>#mark { position:absolute; left:20px; top:40px; width:100px; height:40px }</style>
+            <button id=prev>previous</button>
+            <div id=box tabindex=0>
+                <button id=first>first</button>
+                <span id=mark>between</span>
+                <button id=second>second</button>
+            </div>
+            <button id=next>next</button>
+            <button id=end>end</button>"#,
+        );
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        vm.eval("document.addEventListener('mousedown', e => window.pressed = e.target.id)")
+            .unwrap();
+        vm.eval(setup).unwrap();
+        refresh_layout_for_test(&mut vm);
+        click_at(&mut vm, 60.0);
+        assert_eq!(vm.eval("pressed").unwrap(), "mark");
+        vm.eval(after_click).unwrap();
+        assert_eq!(
+            vm.eval("document.activeElement.id").unwrap(),
+            focused,
+            "{setup}"
+        );
+        vm.dispatch_key_event(
+            "keydown",
+            "Tab",
+            "Tab",
+            "",
+            if reverse { 8 } else { 0 },
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval("document.activeElement.id").unwrap(),
+            target,
+            "{setup} / {after_click}, reverse={reverse}"
+        );
+    }
+}
+
+#[test]
+fn mouse_tab_starts_at_a_descendant_of_the_focused_element() {
+    let inside = ["box", "second", "first"];
+    check_tab_from_mouse_hit("box.focus()", "", inside);
+    check_tab_from_mouse_hit("prev.focus()", "", inside);
+    check_tab_from_mouse_hit("box.focus()", "mark.remove()", inside);
+    check_tab_from_mouse_hit("box.tabIndex = -1; box.focus()", "", inside);
+    check_tab_from_mouse_hit(
+        "box.removeAttribute('tabindex'); prev.focus()",
+        "",
+        ["", "second", "first"],
+    );
+}
+
+#[test]
+fn mouse_tab_leaves_the_focused_element_in_tabindex_order() {
+    check_tab_from_mouse_hit("first.remove(); box.focus()", "", ["box", "second", "prev"]);
+    check_tab_from_mouse_hit("second.remove(); box.focus()", "", ["box", "next", "first"]);
+    check_tab_from_mouse_hit(
+        r#"
+        first.remove();
+        second.remove();
+        prev.tabIndex = box.tabIndex = next.tabIndex = 1;
+        box.insertAdjacentHTML('beforebegin', '<button tabindex=2 id=earlier>earlier</button>');
+        box.insertAdjacentHTML('afterend', '<button tabindex=2 id=later>later</button>');
+        "#,
+        "",
+        ["box", "next", "prev"],
+    );
+}
+
+#[test]
+fn mouse_tab_respects_canceled_presses_and_subsequent_focus() {
+    check_tab_from_mouse_hit(
+        "box.focus(); mark.onmousedown = e => e.preventDefault()",
+        "",
+        ["box", "first", "prev"],
+    );
+    check_tab_from_mouse_hit("box.focus()", "next.focus()", ["next", "end", "second"]);
+    check_tab_from_mouse_hit(
+        "box.onfocus = () => next.focus()",
+        "",
+        ["next", "end", "second"],
+    );
+}
+
 fn document_mouse_selection_fixture() -> StandaloneScriptVmHarness {
     let mut vm = new_parsed_test_vm(
         "https://mouse-selection.test/",

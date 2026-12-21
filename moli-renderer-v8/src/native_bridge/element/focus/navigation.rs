@@ -33,13 +33,26 @@ pub(super) fn retain_radio_tab_stops(runtime: &PageScriptHost, candidates: &mut 
     }
 }
 
+pub(super) fn find_in_direction(
+    order: &[DomHandle],
+    reverse: bool,
+    resolve: impl FnMut(DomHandle) -> Option<DomHandle>,
+) -> Option<DomHandle> {
+    let mut candidates = order.iter().copied();
+    if reverse {
+        candidates.rev().find_map(resolve)
+    } else {
+        candidates.find_map(resolve)
+    }
+}
+
 // The HTML sequential navigation search uses shadow-including DOM order when
 // its starting point is not an item in the tabindex-ordered navigation scope.
 // In particular, a removed or disabled control must not restart at the page's
 // first positive tabindex.
 pub(super) fn sequential_target_in_dom_order(
     runtime: &PageScriptHost,
-    document: DomHandle,
+    root: DomHandle,
     point: SequentialFocusStartingPoint,
     candidates: &[DomHandle],
     reverse: bool,
@@ -63,7 +76,7 @@ pub(super) fn sequential_target_in_dom_order(
     let slotted = matches!(point, SequentialFocusStartingPoint::SlotPosition { .. });
     let mut nodes = Vec::new();
     let mut position = None;
-    let mut stack = vec![(document, false)];
+    let mut stack = vec![(root, false)];
     while let Some((node, exiting)) = stack.pop() {
         if node == anchor && exiting == after_subtree {
             position = Some(nodes.len());
@@ -107,10 +120,12 @@ pub(super) fn sequential_target_in_dom_order(
         _ => (position, position),
     };
     let candidates = candidates.iter().copied().collect::<HashSet<_>>();
-    let target = |node: &DomHandle| candidates.contains(node).then(|| resolve(*node)).flatten();
-    if reverse {
-        nodes[..before].iter().rev().find_map(target)
+    let remaining = if reverse {
+        &nodes[..before]
     } else {
-        nodes[after..].iter().find_map(target)
-    }
+        &nodes[after..]
+    };
+    find_in_direction(remaining, reverse, |node| {
+        candidates.contains(&node).then(|| resolve(node)).flatten()
+    })
 }
