@@ -62,7 +62,9 @@ pub(crate) fn set_style_property_from_object<'s>(
     value: &str,
     priority: bool,
 ) {
-    let Ok((runtime_ptr, handle, StyleMode::Inline)) = style_runtime_and_handle_from_object(scope, style) else {
+    let Ok((runtime_ptr, handle, StyleMode::Inline)) =
+        style_runtime_and_handle_from_object(scope, style)
+    else {
         return;
     };
     set_live_inline_style_property(scope, runtime_ptr, handle, property, value, priority);
