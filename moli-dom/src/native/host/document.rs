@@ -1687,17 +1687,24 @@ impl DomHost {
             .node(document_handle)
             .and_then(Node::as_document)
             .and_then(|document| document.url().fragment())?;
-        if fragment.is_empty() {
-            return None;
-        }
-        if let Some(target) = self.find_document_anchor(document_handle, fragment) {
-            return Some(target);
-        }
-        let decoded = percent_decode_str(fragment).decode_utf8_lossy();
-        if decoded == fragment || decoded.eq_ignore_ascii_case("top") {
-            return None;
-        }
-        self.find_document_anchor(document_handle, &decoded)
+        self.find_document_fragment_target(document_handle, fragment)
+    }
+
+    /// Resolve the indicated element for both :target and fragment navigation.
+    /// Even a decoded "top" can name an element before the viewport fallback.
+    pub fn find_document_fragment_target(
+        &self,
+        document_handle: DomHandle,
+        fragment: &str,
+    ) -> Option<DomHandle> {
+        self.find_document_anchor(document_handle, fragment)
+            .or_else(|| {
+                let decoded = percent_decode_str(fragment).decode_utf8_lossy();
+                if decoded == fragment {
+                    return None;
+                }
+                self.find_document_anchor(document_handle, &decoded)
+            })
     }
 
     /// Finds an ID or legacy named anchor without changing the document target.

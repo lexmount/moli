@@ -372,12 +372,29 @@ pub(crate) fn reset_document_navigation_focus(
                     .document_element_handle_for_document(document)
             })
     });
-    let target = focus_target.and_then(|element| focusable_area_for_element(runtime, element));
+    focus_navigation_target(scope, runtime_ptr, document, endpoint, focus_target);
+}
+
+pub(super) fn focus_navigation_target(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    endpoint: PendingWindowMessageEndpoint,
+    focus_target: Option<DomHandle>,
+) {
+    let runtime = unsafe { &*runtime_ptr };
+    let target = focus_target.and_then(|element| element_focus_target(runtime, element));
     if let Some(target) = target {
-        update_focus(scope, runtime_ptr, Some(target));
-    } else {
-        focus_document_viewport(scope, runtime_ptr, document, endpoint);
+        if !update_focus(scope, runtime_ptr, Some(target)) {
+            return;
+        }
+    } else if runtime.is_focused_window(endpoint)
+        && !focus_document_viewport(scope, runtime_ptr, document, endpoint)
+    {
+        return;
     }
+    // A non-focusable fragment sets a local Tab origin after blur handlers
+    // run, without transferring focus from another window to this viewport.
     unsafe { &mut *runtime_ptr }.set_sequential_focus_starting_point(document, focus_target);
 }
 
@@ -386,7 +403,7 @@ fn focus_document_viewport(
     runtime_ptr: *mut PageScriptHost,
     document: DomHandle,
     endpoint: PendingWindowMessageEndpoint,
-) {
+) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let previous = runtime.active_element_handle();
     runtime.note_document_focused_area(document, None);
@@ -398,9 +415,11 @@ fn focus_document_viewport(
         SelectionBehaviorOnFocus::Preserve,
     );
     let runtime = unsafe { &mut *runtime_ptr };
-    if runtime.is_focused_window(endpoint) && runtime.active_element_handle().is_none() {
-        runtime.select_focused_document_viewport(document);
+    if !runtime.is_focused_window(endpoint) || runtime.active_element_handle().is_some() {
+        return false;
     }
+    runtime.select_focused_document_viewport(document);
+    true
 }
 
 pub(super) fn run_dialog_focusing_steps(
