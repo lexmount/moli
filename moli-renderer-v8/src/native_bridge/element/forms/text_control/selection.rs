@@ -133,8 +133,37 @@ pub(crate) fn replace_text_control_selection(
         handle,
         replacement_text,
         input_type,
-        TextControlEditEvents::BeforeInputAndInput,
+        if matches!(
+            input_type,
+            TextEditInputType::InsertLineBreak | TextEditInputType::InsertParagraph
+        ) {
+            TextControlEditEvents::InputOnly {
+                include_noop: false,
+                caret_start: None,
+            }
+        } else {
+            TextControlEditEvents::BeforeInputAndInput
+        },
     )
+}
+
+pub(crate) fn text_control_break_target(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+) -> Option<DomHandle> {
+    let handle = runtime.active_element_handle()?;
+    let dom = runtime.dom_host();
+    if !runtime.document_is_fully_active(document)
+        || dom.owner_document_handle(handle) != Some(document)
+        || !is_text_control_user_editable(runtime, handle)
+    {
+        return None;
+    }
+    let element = dom.node(handle)?.as_element()?;
+    (element.is_html_textarea()
+        || element.input_type().supports_text_length_validation()
+        || element.input_type() == InputType::Number)
+        .then_some(handle)
 }
 
 pub(crate) fn replace_text_control_selection_for_insert_html(

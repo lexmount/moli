@@ -433,6 +433,8 @@ enum EditingCommand {
     Delete,
     ForwardDelete,
     InsertHtml,
+    InsertLineBreak,
+    InsertParagraph,
     InsertText,
     SelectAll,
 }
@@ -497,6 +499,35 @@ pub(in crate::native_bridge) fn node_document_exec_command_callback<'s>(
             let active =
                 unsafe { &*runtime_ptr }.document_has_transient_user_activation(document_handle);
             rv.set(v8::Boolean::new(scope, active).into());
+            return;
+        }
+        EditingCommand::InsertLineBreak | EditingCommand::InsertParagraph => {
+            let runtime = unsafe { &*runtime_ptr };
+            let Some(control) =
+                crate::native_bridge::element::text_control_break_target(runtime, document_handle)
+            else {
+                rv.set_bool(false);
+                return;
+            };
+            let multiline = runtime
+                .dom_host()
+                .node(control)
+                .and_then(|node| node.as_element())
+                .is_some_and(|element| element.is_html_textarea());
+            let input_type = if matches!(command, EditingCommand::InsertLineBreak) {
+                TextEditInputType::InsertLineBreak
+            } else {
+                TextEditInputType::InsertParagraph
+            };
+            let inserted = !multiline
+                || crate::native_bridge::element::replace_text_control_selection(
+                    scope,
+                    runtime_ptr,
+                    control,
+                    "\n",
+                    input_type,
+                );
+            rv.set_bool(inserted);
             return;
         }
         EditingCommand::InsertText => {
@@ -588,6 +619,10 @@ pub(in crate::native_bridge) fn node_document_query_command_enabled_callback<'s>
     };
     let runtime = unsafe { &*runtime_ptr };
     let enabled = match command.parse::<EditingCommand>() {
+        Ok(EditingCommand::InsertLineBreak | EditingCommand::InsertParagraph) => {
+            crate::native_bridge::element::text_control_break_target(runtime, document_handle)
+                .is_some()
+        }
         Ok(EditingCommand::Delete | EditingCommand::ForwardDelete | EditingCommand::InsertText) => {
             runtime.document_design_mode_enabled(document_handle)
                 || runtime.active_element_handle().is_some_and(|active| {
