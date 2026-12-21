@@ -6,7 +6,10 @@ use super::{DomHandle, DomHost, DomMutationEffects, MutationScope};
 pub(super) enum ElementFocus {
     #[default]
     None,
-    Focused(DomHandle),
+    Focused {
+        handle: DomHandle,
+        focus_visible: Option<bool>,
+    },
     Blurring(DomHandle),
     PendingBlur(DomHandle),
 }
@@ -15,7 +18,7 @@ impl ElementFocus {
     pub(super) fn anchor(self) -> Option<DomHandle> {
         match self {
             Self::None => None,
-            Self::Focused(handle) | Self::Blurring(handle) | Self::PendingBlur(handle) => {
+            Self::Focused { handle, .. } | Self::Blurring(handle) | Self::PendingBlur(handle) => {
                 Some(handle)
             }
         }
@@ -68,25 +71,36 @@ impl DomHost {
     /// The last focused handle can remain available until a pending blur is dispatched.
     pub fn active_element_raw(&self) -> Option<DomHandle> {
         match self.element_focus.get() {
-            ElementFocus::Focused(handle) | ElementFocus::PendingBlur(handle) => Some(handle),
+            ElementFocus::Focused { handle, .. } | ElementFocus::PendingBlur(handle) => {
+                Some(handle)
+            }
             ElementFocus::None | ElementFocus::Blurring(_) => None,
         }
     }
 
     pub fn active_element_handle(&self) -> Option<DomHandle> {
-        let ElementFocus::Focused(handle) = self.element_focus.get() else {
+        let ElementFocus::Focused { handle, .. } = self.element_focus.get() else {
             return None;
         };
         (self.element(handle).is_some() && self.is_connected(handle)).then_some(handle)
     }
 
     pub fn set_active_element_handle(&self, handle: Option<DomHandle>) {
-        self.set_focus(handle.map_or(ElementFocus::None, ElementFocus::Focused));
+        self.set_focus(
+            handle.map_or(ElementFocus::None, |handle| ElementFocus::Focused {
+                handle,
+                focus_visible: None,
+            }),
+        );
     }
 
     pub fn element_matches_focus_visible(&self, handle: DomHandle) -> bool {
+        let ElementFocus::Focused { focus_visible, .. } = self.element_focus.get() else {
+            return false;
+        };
         self.active_element_handle() == Some(handle)
-            && (!self.pointer_focus.get() || self.accepts_keyboard_input(handle))
+            && focus_visible
+                .unwrap_or_else(|| !self.pointer_focus.get() || self.accepts_keyboard_input(handle))
     }
 
     fn accepts_keyboard_input(&self, handle: DomHandle) -> bool {
@@ -101,12 +115,27 @@ impl DomHost {
     // Scripted focus inherits the last input method, even across blur. A
     // pointer-focused editor still shows its own indicator.
     pub fn set_pointer_focus(&self, pointer: bool) -> Vec<DomFocusStateChange> {
-        if self.pointer_focus.get() == pointer {
+        // A new input action restores the heuristic even if the input method
+        // did not change, e.g. typing after focus({focusVisible: false}).
+        let explicit = matches!(
+            self.element_focus.get(),
+            ElementFocus::Focused {
+                focus_visible: Some(_),
+                ..
+            }
+        );
+        if self.pointer_focus.get() == pointer && !explicit {
             return Vec::new();
         }
         let active = self.active_element_handle();
         let before = active.filter(|&handle| self.element_matches_focus_visible(handle));
         self.pointer_focus.set(pointer);
+        if explicit && let Some(handle) = active {
+            self.element_focus.set(ElementFocus::Focused {
+                handle,
+                focus_visible: None,
+            });
+        }
         let after = active.filter(|&handle| self.element_matches_focus_visible(handle));
         let mut changes = Vec::new();
         if before != after {
@@ -117,8 +146,19 @@ impl DomHost {
     }
 
     pub fn focus_element(&self, handle: DomHandle) -> Vec<DomFocusStateChange> {
+        self.focus_element_with_visibility(handle, None)
+    }
+
+    pub fn focus_element_with_visibility(
+        &self,
+        handle: DomHandle,
+        focus_visible: Option<bool>,
+    ) -> Vec<DomFocusStateChange> {
         let before = self.focus_snapshot();
-        self.set_active_element_handle(Some(handle));
+        self.set_focus(ElementFocus::Focused {
+            handle,
+            focus_visible,
+        });
         self.focus_changes_since(before)
     }
 
@@ -165,7 +205,7 @@ impl DomHost {
 
     fn focus_within_root(&self) -> Option<DomHandle> {
         match self.element_focus.get() {
-            ElementFocus::Focused(handle) | ElementFocus::Blurring(handle) => {
+            ElementFocus::Focused { handle, .. } | ElementFocus::Blurring(handle) => {
                 self.is_connected(handle).then_some(handle)
             }
             ElementFocus::None | ElementFocus::PendingBlur(_) => None,
@@ -268,7 +308,7 @@ impl DomHost {
         let Some(before) = before else { return };
         if !preserve_state {
             match self.element_focus.get() {
-                ElementFocus::Focused(handle)
+                ElementFocus::Focused { handle, .. }
                     if !before.focused.is_empty() && !self.is_connected(handle) =>
                 {
                     self.set_focus(ElementFocus::PendingBlur(handle))

@@ -2440,8 +2440,10 @@ impl PageScriptHost {
         self.note_focus_state_changes(&changes);
     }
 
-    pub(crate) fn set_element_focus(&mut self, handle: DomHandle) {
-        let changes = self.dom_host().focus_element(handle);
+    pub(crate) fn set_element_focus(&mut self, handle: DomHandle, focus_visible: Option<bool>) {
+        let changes = self
+            .dom_host()
+            .focus_element_with_visibility(handle, focus_visible);
         self.note_focus_state_changes(&changes);
     }
 

@@ -1,3 +1,5 @@
+use moli_webapi::dom_options::FocusOptions;
+
 use crate::dom::forms::InputType;
 use crate::dom::native::{Element, FocusSupport, Node};
 
@@ -33,8 +35,10 @@ use crate::v8_execution_watchdog::{
     SCRIPT_TURN_WATCHDOG_TIMEOUT, V8ExecutionWatchdog, V8ExecutionWatchdogKind,
     V8ExecutionWatchdogOutcome,
 };
+
 use crate::webidl;
-use moli_webapi::dom_options::FocusOptions;
+
+mod navigation;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLOrSVGOrMathMLElement.focus")]
@@ -42,8 +46,6 @@ struct FocusArgs {
     #[webidl(dictionary)]
     options: FocusOptions,
 }
-
-mod navigation;
 
 struct SequentialFocusEntry {
     tab_index: i32,
@@ -492,7 +494,15 @@ pub(super) fn restore_dialog_focus_after_close(
         // Rendering will recheck focusability if closing hid the focused element.
         return;
     };
-    if let Err(error) = focus_element_with_options(scope, runtime_ptr, previously_focused, true) {
+    if let Err(error) = focus_element_with_options(
+        scope,
+        runtime_ptr,
+        previously_focused,
+        FocusOptions {
+            prevent_scroll: true,
+            ..Default::default()
+        },
+    ) {
         tracing::warn!(?previously_focused, %error, "failed to restore focus after closing dialog");
     }
 }
@@ -618,6 +628,7 @@ fn dispatch_pending_text_control_change_if_needed(
 #[derive(Clone, Copy)]
 struct FocusDestination {
     element: Option<DomHandle>,
+    focus_visible: Option<bool>,
     window: PendingWindowMessageEndpoint,
     frame_owner: Option<DomHandle>,
 }
@@ -626,14 +637,20 @@ impl FocusDestination {
     fn viewport(window: PendingWindowMessageEndpoint) -> Self {
         Self {
             element: None,
+            focus_visible: None,
             window,
             frame_owner: None,
         }
     }
 
-    fn element(runtime: &PageScriptHost, element: Option<DomHandle>) -> Self {
+    fn element(
+        runtime: &PageScriptHost,
+        element: Option<DomHandle>,
+        focus_visible: Option<bool>,
+    ) -> Self {
         Self {
             element,
+            focus_visible,
             window: element
                 .and_then(|handle| runtime.window_endpoint_for_focus_target(handle))
                 .unwrap_or_else(|| runtime.focused_window_endpoint()),
@@ -645,6 +662,7 @@ impl FocusDestination {
         let document = runtime.dom_host().owner_document_handle(frame)?;
         Some(Self {
             element: None,
+            focus_visible: None,
             window: runtime.window_endpoint_for_document(document)?,
             frame_owner: Some(frame),
         })
@@ -656,7 +674,13 @@ pub(crate) fn update_focus(
     runtime_ptr: *mut PageScriptHost,
     next: Option<DomHandle>,
 ) -> bool {
-    update_focus_with_selection(scope, runtime_ptr, next, SelectionBehaviorOnFocus::Restore)
+    update_element_focus(
+        scope,
+        runtime_ptr,
+        next,
+        SelectionBehaviorOnFocus::Restore,
+        None,
+    )
 }
 
 /// Focus the Window's active Document, preserving its local focused control.
@@ -686,6 +710,7 @@ pub(crate) fn focus_window_document(
         previous,
         FocusDestination {
             element: local_area,
+            focus_visible: None,
             window,
             frame_owner: None,
         },
@@ -788,20 +813,22 @@ pub(crate) fn focus_element_preserving_selection(
     target: DomHandle,
 ) {
     if is_focusable(unsafe { &*runtime_ptr }, target) {
-        update_focus_with_selection(
+        update_element_focus(
             scope,
             runtime_ptr,
             Some(target),
             SelectionBehaviorOnFocus::Preserve,
+            None,
         );
     }
 }
 
-fn update_focus_with_selection(
+fn update_element_focus(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     next: Option<DomHandle>,
     selection: SelectionBehaviorOnFocus,
+    focus_visible: Option<bool>,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let previous = runtime.active_element_handle();
@@ -813,7 +840,7 @@ fn update_focus_with_selection(
             runtime.dom_host().owner_document_handle(previous),
         );
     }
-    let destination = FocusDestination::element(runtime, next);
+    let destination = FocusDestination::element(runtime, next, focus_visible);
     transition_focus(scope, runtime_ptr, previous, destination, selection)
 }
 
@@ -914,7 +941,7 @@ fn transition_focus(
         runtime.clear_element_focus(None);
         return false;
     }
-    runtime.set_element_focus(next);
+    runtime.set_element_focus(next, destination.focus_visible);
     runtime.set_focused_viewport_document(None);
     runtime.mark_focus_changed(None, Some(next));
     if selection == SelectionBehaviorOnFocus::Restore {
@@ -1722,7 +1749,9 @@ pub(crate) fn focus_element(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) {
-    if let Err(error) = focus_element_with_options(scope, runtime_ptr, handle, false) {
+    if let Err(error) =
+        focus_element_with_options(scope, runtime_ptr, handle, FocusOptions::default())
+    {
         tracing::warn!(?handle, %error, "failed to scroll focused element into view");
     }
 }
@@ -1751,9 +1780,15 @@ pub(crate) fn perform_mouse_focus_default_action(
             // Mouse focus keeps the hit point under the pointer, even when a
             // focusable ancestor is taller than the viewport. A shadow host
             // can delegate focus to a different, offscreen control.
-            if let Err(error) =
-                focus_element_with_options(scope, runtime_ptr, handle, !delegates_focus)
-            {
+            if let Err(error) = focus_element_with_options(
+                scope,
+                runtime_ptr,
+                handle,
+                FocusOptions {
+                    prevent_scroll: !delegates_focus,
+                    ..Default::default()
+                },
+            ) {
                 tracing::warn!(?handle, %error, "failed to scroll delegated focus into view");
             }
             return;
@@ -1780,7 +1815,7 @@ fn focus_element_with_options(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    prevent_scroll: bool,
+    options: FocusOptions,
 ) -> Result<(), moli_layout::LayoutError> {
     let runtime = unsafe { &*runtime_ptr };
     let target = if runtime.dom_host().is_html_element_named(handle, "label")
@@ -1793,8 +1828,14 @@ fn focus_element_with_options(
         element_focus_target(runtime, handle)
     };
     if let Some(target) = target
-        && update_focus(scope, runtime_ptr, Some(target))
-        && !prevent_scroll
+        && update_element_focus(
+            scope,
+            runtime_ptr,
+            Some(target),
+            SelectionBehaviorOnFocus::Restore,
+            options.focus_visible,
+        )
+        && !options.prevent_scroll
     {
         scroll_node_into_view_if_needed(scope, runtime_ptr, target, None)?;
     }
@@ -1872,7 +1913,7 @@ pub(in crate::native_bridge) fn node_focus_callback<'s>(
         return;
     };
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args(scope, &args) else {
-        document::detached_focus_method_callback(scope, args, rv);
+        document::detached_focus_method_callback(scope, args, options.focus_visible);
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
@@ -1880,8 +1921,7 @@ pub(in crate::native_bridge) fn node_focus_callback<'s>(
         return;
     };
     if runtime.allows_script_focus(scope, document)
-        && let Err(error) =
-            focus_element_with_options(scope, runtime_ptr, handle, options.prevent_scroll)
+        && let Err(error) = focus_element_with_options(scope, runtime_ptr, handle, options)
     {
         throw_focus_layout_error(scope, error);
     }
