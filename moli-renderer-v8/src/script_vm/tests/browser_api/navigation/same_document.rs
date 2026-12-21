@@ -1,6 +1,139 @@
 use super::*;
 
 #[test]
+fn fragment_navigation_focus_uses_the_same_anchor_as_target() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/anchors",
+        r#"<!doctype html>
+        <button id="initial">go</button>
+        <a name="dest" tabindex="0">named</a><button id="dest">id</button>
+        <a name="legacy" tabindex="0" id="named">legacy</a>
+        <button id="a b"></button><button id="a%20b"></button>
+        <button id="top"></button><div id="host" tabindex="0"></div>"#,
+    );
+    vm.eval(
+        r#"
+        const shadow = host.attachShadow({ mode: "open", delegatesFocus: true });
+        const inner = shadow.appendChild(document.createElement('input'));
+        const log = [];
+        document.addEventListener('focusin', e => log.push(e.target.id));
+        function navigateTo(hash) {
+            initial.focus();
+            log.length = 0;
+            location.hash = hash;
+            return [document.activeElement.id, document.querySelector(':target')?.id,
+                    log.join(','), shadow.activeElement === inner].join('|');
+        }
+    "#,
+    )
+    .unwrap();
+    for (fragment, expected) in [
+        ("dest", "dest|dest|dest|false"),
+        ("legacy", "named|named|named|false"),
+        ("a%20b", "a%20b|a%20b|a%20b|false"),
+        ("%74op", "top|top|top|false"),
+        ("host", "host|host|host|true"),
+        ("missing", "initial|||false"),
+        ("", "initial|||false"),
+    ] {
+        assert_eq!(
+            vm.eval(&format!("navigateTo({fragment:?})")).unwrap(),
+            expected,
+            "{fragment}"
+        );
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn fragment_navigation_focus_falls_back_to_viewport_and_keeps_tab_origin() {
+    for (modifiers, expected) in [(0, "next"), (8, "prev")] {
+        let mut vm = new_parsed_test_vm(
+            "https://example.com/tab-origin",
+            r#"<!doctype html><button id="initial">Go</button>
+            <button id="prev">previous</button><div id="section">section</div>
+            <button id="next">next</button>"#,
+        );
+        assert_eq!(
+            vm.eval(
+                r#"
+                initial.focus();
+                let blurred = false;
+                initial.onblur = () => { blurred = true; };
+                location.hash = 'section';
+                blurred && document.activeElement === document.body
+            "#
+            )
+            .unwrap(),
+            "true"
+        );
+        vm.dispatch_key_event("keydown", "Tab", "Tab", "", modifiers, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("document.activeElement.id").unwrap(), expected);
+    }
+}
+
+#[test]
+fn fragment_navigation_focus_keeps_viewport_fallback_local_to_the_focused_window() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/child-fragment",
+        r#"<!doctype html><input id="outside"><iframe id="sub"></iframe><div id="parentAnchor"></div>"#,
+    );
+    materialize_single_child_default_realm_for_test(&mut vm, "child for fragment navigation");
+    let result = vm
+        .eval(
+            r#"
+        const child = sub.contentWindow;
+        const doc = child.document;
+        doc.body.innerHTML = '<div id="anchor"></div><button id="inside">ok</button>';
+        const log = [];
+        function snapshot() {
+            const active = doc.activeElement;
+            log.push(document.activeElement.id + '/' + (active.id || active.tagName));
+        }
+        outside.focus();
+        child.location.hash = 'anchor';
+        snapshot();
+        child.location.hash = 'inside';
+        snapshot();
+        location.hash = 'parentAnchor';
+        snapshot();
+        child.location.hash = 'anchor';
+        snapshot();
+        log.join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "outside/BODY|sub/inside|sub/inside|sub/BODY");
+}
+
+#[test]
+fn fragment_navigation_focus_respects_changes_during_reveal() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/reveal",
+        r#"<!doctype html><button id="initial">go</button>
+        <div id="first" hidden="until-found"><button id="removed"></button></div>
+        <div id="second" hidden="until-found"><button id="stale"></button></div>
+        <button id="replacement">new</button>"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            initial.focus();
+            first.addEventListener('beforematch', () => removed.remove());
+            location.hash = 'removed';
+            const afterRemoval = document.activeElement.id;
+            second.addEventListener('beforematch', () => location.hash = 'replacement');
+            location.hash = 'stale';
+            [afterRemoval, document.activeElement.id, location.hash].join('|')
+        "#
+        )
+        .unwrap(),
+        "initial|replacement|#replacement"
+    );
+}
+
+#[test]
 fn history_api_url_updates_preserve_scroll_and_focus() {
     for method in ["pushState", "replaceState"] {
         for destination in ["/more?month=8", "#destination"] {

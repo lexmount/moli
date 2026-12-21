@@ -30,6 +30,7 @@ use crate::{
 
 use super::super::super::PageScriptHost;
 use super::super::details_dialog::run_dialog_command_steps;
+use super::super::focus::{element_focus_target, focus_navigation_target};
 use super::super::forms::{
     apply_input_step, dispatch_form_reset_event, is_details_command, is_dialog_command,
     is_interactive_content,
@@ -680,7 +681,7 @@ fn click_handle_internal(
     {
         // Label activation forwards the click to the control itself, but
         // a shadow host can delegate the preceding focus step.
-        super::super::focus::element_focus_target(runtime, handle).or_else(|| {
+        element_focus_target(runtime, handle).or_else(|| {
             contenteditable_editing_host(runtime, handle)
                 .filter(|host| is_focusable(runtime, *host))
         })
@@ -2158,9 +2159,17 @@ pub(crate) fn scroll_to_url_fragment_or_top(
         None => return Ok(false),
     };
     reveal_target_ancestors(scope, runtime_ptr, target);
-    let dom = unsafe { &*runtime_ptr }.dom_host();
-    if dom.is_connected(target) && dom.owner_document_handle(target) == Some(document) {
+    // beforematch can remove the target or initiate another navigation.
+    let runtime = unsafe { &*runtime_ptr };
+    let dom = runtime.dom_host();
+    if dom.is_connected(target)
+        && dom.owner_document_handle(target) == Some(document)
+        && dom.document_url_for_handle(document) == Some(target_url)
+        && runtime.document_is_fully_active(document)
+        && let Some(endpoint) = runtime.window_endpoint_for_document(document)
+    {
         let _ = scroll_node_into_view_at_start(scope, runtime_ptr, target)?;
+        focus_navigation_target(scope, runtime_ptr, document, endpoint, Some(target));
     }
     Ok(true)
 }
