@@ -12749,6 +12749,47 @@ fn exec_command_insert_line_break_preserves_the_line_and_caret() {
 }
 
 #[test]
+fn exec_command_insert_paragraph_preserves_wrapping_after_a_collapsed_prefix() {
+    let mut vm = new_parsed_test_vm(
+        "https://paragraph-space-run.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    vm.eval(
+        r#"
+(() => {
+  const editor = document.querySelector("div");
+  const selection = getSelection();
+  const nbsp = "\u00a0";
+  const prefix = "a" + nbsp;
+  editor.focus();
+  for (const [mode, suffix, expected] of [
+    ["normal", " " + nbsp + "b", nbsp + " b"],
+    ["normal", "   " + nbsp.repeat(3) + "b", nbsp + " " + nbsp + " b"],
+    ["normal", " " + nbsp, nbsp.repeat(2)],
+    ["normal", nbsp.repeat(4) + "b", nbsp.repeat(4) + "b"],
+    ["normal", " " + nbsp + "  b", nbsp.repeat(2) + "  b"],
+    ["pre-line", "\t" + nbsp + "\nb", nbsp.repeat(2) + "\nb"],
+    ["pre-wrap", " " + nbsp + "b", " " + nbsp + "b"],
+  ]) {
+    editor.style.whiteSpace = mode;
+    editor.innerHTML = "<div><b></b></div>";
+    const text = editor.firstChild.firstChild.appendChild(document.createTextNode(prefix + suffix));
+    selection.collapse(text, prefix.length);
+    const ok = document.execCommand("insertParagraph");
+    const next = editor.lastChild.firstChild.firstChild;
+    if (!ok || editor.childNodes.length !== 2 || editor.firstChild.textContent !== prefix ||
+        next.data !== expected || !selection.isCollapsed || selection.focusNode !== next ||
+        selection.focusOffset !== 0) {
+      throw new Error(mode + " " + editor.innerHTML);
+    }
+  }
+})()
+"#,
+    )
+    .expect("a paragraph split should preserve visible spaces and the caret");
+}
+
+#[test]
 fn exec_command_line_break_rebalances_only_the_new_lines_initial_spaces() {
     let mut vm = new_parsed_test_vm(
         "https://line-break-space-run.test/",

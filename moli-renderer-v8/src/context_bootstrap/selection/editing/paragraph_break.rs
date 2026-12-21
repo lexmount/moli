@@ -4,8 +4,8 @@ use super::horizontal_rule::requires_phrasing_content;
 use super::indentation::allows_list_item;
 use super::inline_style::EditingInlineStyleOverrides;
 use super::line_break::{
-    BreakInsertion, InsertionKind, PreparedBreak, allows_inline_editing_content, collapsed_prefix,
-    collapsed_suffix, create_break, insert_line_break_at_range, is_inline_container, prepare_break,
+    BreakInsertion, InsertionKind, PreparedBreak, allows_inline_editing_content, collapsed_suffix,
+    create_break, insert_line_break_at_range, is_inline_container, prepare_break,
     requires_text_break,
 };
 use super::whitespace::is_collapsed_whitespace;
@@ -622,14 +622,14 @@ fn split_paragraph<'s>(
     {
         caret.offset = index as u32;
         let node = runtime.dom_host().node(child)?;
-        if let Some(data) = node.character_data_value()
-            && matches!(node.node_type(), NodeType::Text | NodeType::CDataSection)
-            && is_editable(runtime, child)
-        {
-            let data = data.utf16_units();
-            let prefix = collapsed_prefix(runtime, caret.container, &data);
-            if !left_empty && prefix != 0 && prefix < data.len() {
-                replace_text_span(scope, runtime_ptr, child, 0..prefix as u32, &[0xa0])?;
+        if super::is_text(runtime, child) && is_editable(runtime, child) {
+            if !left_empty {
+                super::whitespace::preserve_line_start(
+                    scope,
+                    runtime_ptr,
+                    child,
+                    InsertionKind::Paragraph,
+                )?;
             }
             return Some(SelectionBoundarySnapshot {
                 container: child,
