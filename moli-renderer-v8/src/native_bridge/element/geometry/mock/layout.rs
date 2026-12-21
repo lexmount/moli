@@ -179,11 +179,13 @@ fn element_is_hidden_input(runtime: &PageScriptHost, handle: DomHandle) -> bool 
         })
 }
 
-fn scroll_layout_display(runtime: &PageScriptHost, handle: DomHandle) -> String {
-    ComputedStyleRead::new(runtime, handle)
-        .property("display")
-        .trim()
-        .to_ascii_lowercase()
+fn display_generates_box(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    let style = ComputedStyleRead::new(runtime, handle);
+    if let Some(values) = style.computed_values() {
+        let display = values.clone_display();
+        return !display.is_none() && !display.is_contents();
+    }
+    !matches!(style.property("display").as_str(), "none" | "contents")
 }
 
 fn class_has_token(class: &str, expected: &str) -> bool {
@@ -398,19 +400,21 @@ fn mock_client_rect(runtime: &PageScriptHost, handle: DomHandle) -> ClientRect {
     {
         return mock_text_layout_client_rect(runtime, handle).unwrap_or_else(zero_client_rect);
     }
+    mock_element_rect(runtime, handle, || display_generates_box(runtime, handle))
+}
+
+fn mock_element_rect(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    generates_box: impl FnOnce() -> bool,
+) -> ClientRect {
     if is_viewport_mock_box(runtime, handle) {
         return viewport_client_rect(runtime, handle);
     }
-    if !is_mock_rendered_element(runtime, handle) {
-        return zero_client_rect();
-    }
-    if element_is_hidden_input(runtime, handle) {
-        return zero_client_rect();
-    }
-    if matches!(
-        scroll_layout_display(runtime, handle).as_str(),
-        "none" | "contents"
-    ) {
+    if !is_mock_rendered_element(runtime, handle)
+        || element_is_hidden_input(runtime, handle)
+        || !generates_box()
+    {
         return zero_client_rect();
     }
     let mut rect = if runtime
@@ -446,8 +450,16 @@ fn mock_offset_parent(runtime: &PageScriptHost, handle: DomHandle) -> Option<Dom
 }
 
 pub(crate) fn compute_mock_client_rect(runtime: &PageScriptHost, handle: DomHandle) -> ClientRect {
+    cached_client_rect(runtime, handle, mock_client_rect)
+}
+
+fn cached_client_rect(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    compute: impl FnOnce(&PageScriptHost, DomHandle) -> ClientRect,
+) -> ClientRect {
     let trace_started = moli_trace::cdp_nav_timing_enabled().then(Instant::now);
-    let rect = runtime.cached_mock_client_rect(handle, mock_client_rect);
+    let rect = runtime.cached_mock_client_rect(handle, compute);
     if let Some(trace_started) = trace_started {
         runtime.record_client_rect_trace(trace_started.elapsed());
     }
@@ -514,13 +526,14 @@ pub(super) fn mock_layout_client_rect_for_node(
 ) -> Option<ClientRect> {
     let node = runtime.dom_host().node(handle)?;
     if node.is_element() {
-        if matches!(
-            scroll_layout_display(runtime, handle).as_str(),
-            "none" | "contents"
-        ) {
+        // Even viewport shells and cached flow positions need the current
+        // display for CSSOM. Reuse this decision on a cache miss.
+        if !display_generates_box(runtime, handle) {
             return None;
         }
-        let rect = compute_mock_client_rect(runtime, handle);
+        let rect = cached_client_rect(runtime, handle, |runtime, handle| {
+            mock_element_rect(runtime, handle, || true)
+        });
         return (rect.width > 0.0 && rect.height > 0.0).then_some(rect);
     }
     node.is_text()

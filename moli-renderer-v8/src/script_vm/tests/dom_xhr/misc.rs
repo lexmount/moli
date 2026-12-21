@@ -1708,6 +1708,50 @@ yield; // Publish this scene before reading its geometry.
 }
 
 #[test]
+fn mock_client_rects_read_display_once_and_respect_changes_on_cached_boxes() {
+    let mut vm = new_parsed_test_vm(
+        "https://mock-geometry.test/display",
+        "<!doctype html><style>[data-off] { display: none } .pass { display: contents }</style><main><div id=box>text</div></main>",
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let observations = || {
+        host.borrow()
+            .style_observation_environment_resolutions_for_test()
+    };
+    let before = observations();
+    assert_eq!(
+        vm.eval(
+            "const target = document.querySelector('#box'); target.getBoundingClientRect().width"
+        )
+        .unwrap(),
+        "100"
+    );
+    assert_eq!(observations() - before, 1);
+
+    // Check both a flow box and the mock viewport shortcut.
+    let result = vm
+        .eval(
+            r#"
+        [target, document.querySelector('main')].map(element => {
+            const count = () => element.getClientRects().length;
+            const before = count();
+            element.setAttribute('data-off', '');
+            const hidden = element.getBoundingClientRect().width;
+            element.removeAttribute('data-off');
+            const visible = count();
+            element.className = 'pass';
+            const contents = count();
+            element.className = '';
+            return [before, hidden, visible, contents, count()].join(',');
+        }).join('|')
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "1,0,1,0,1|1,0,1,0,1");
+}
+
+#[test]
 fn switching_to_mock_geometry_drops_the_latest_real_layout_snapshot() {
     let mut vm = new_storage_test_vm("https://layout-policy-cache.test/");
     vm.eval(
