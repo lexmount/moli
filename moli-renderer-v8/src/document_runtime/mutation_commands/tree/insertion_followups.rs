@@ -174,6 +174,12 @@ impl DocumentRuntime {
             &insertion_plan.subtree_plan.details,
             AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
         );
+        // Association and disabled-state callbacks both require an upgraded
+        // element. Check all registries after adoption and details processing,
+        // before walking the inserted subtrees for either callback.
+        if unsafe { &*host_ptr }.custom_elements_subtree_lifecycle_quiescent() {
+            return;
+        }
         let is_lifecycle_connected = insertion_plan
             .insertion_roots
             .iter()
