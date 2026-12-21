@@ -21,6 +21,16 @@ pub struct Channels {
     pub speakers: bool,
 }
 
+impl Channels {
+    fn mix_width(&self, connected: usize) -> usize {
+        match self.mode {
+            ChannelMode::Max => connected,
+            ChannelMode::ClampedMax => connected.min(self.count),
+            ChannelMode::Explicit => self.count,
+        }
+    }
+}
+
 pub enum Processor {
     Silent,
     Gain(Box<Param>),
@@ -297,6 +307,26 @@ pub fn render(
     })
 }
 
+impl Node {
+    fn channel_widths(&self, input_width: usize) -> ChannelWidths {
+        let input = match self.processor {
+            Processor::BufferSource(ref source) => source.channel_count(),
+            Processor::Oscillator(_) | Processor::Silent => 1,
+            _ => self.channels.mix_width(input_width),
+        };
+        // These processors have stereo output even when their input is mono.
+        let output = if matches!(
+            self.processor,
+            Processor::Compressor(_) | Processor::StereoPanner(_) | Processor::Panner(_)
+        ) {
+            2
+        } else {
+            input
+        };
+        ChannelWidths { input, output }
+    }
+}
+
 fn prepare(
     nodes: &mut [Node],
     order: &[usize],
@@ -328,25 +358,8 @@ fn prepare(
             .map(|&input| widths[input].output)
             .max()
             .unwrap_or(1);
-        let input = match node.processor {
-            Processor::BufferSource(ref source) => source.channel_count(),
-            Processor::Oscillator(_) | Processor::Silent => 1,
-            _ => match node.channels.mode {
-                ChannelMode::Max => input_width,
-                ChannelMode::ClampedMax => input_width.min(node.channels.count),
-                ChannelMode::Explicit => node.channels.count,
-            },
-        };
-        // These processors have stereo output even when their input is mono.
-        let output = if matches!(
-            node.processor,
-            Processor::Compressor(_) | Processor::StereoPanner(_) | Processor::Panner(_)
-        ) {
-            2
-        } else {
-            input
-        };
-        widths[id] = ChannelWidths { input, output };
+        widths[id] = node.channel_widths(input_width);
+        let ChannelWidths { input, output } = widths[id];
         // Connected silence still affects mixing format. Prune those edges
         // once widths have been negotiated, so only budgeted edges are mixed.
         node.inputs.retain(|&input| active[input]);
@@ -638,6 +651,33 @@ mod tests {
         let rendered = render(vec![destination], 0, frames, 8192.0).ok().unwrap();
         assert_eq!(rendered.channels[0].len(), 270 * size_of::<f32>());
         assert_eq!(rendered.duration, 288.0 / 8192.0);
+    }
+
+    #[test]
+    fn offline_channel_widths_distinguish_mix_mode_from_fixed_stereo_output() {
+        let mut node = Node {
+            inputs: vec![],
+            channels: Channels {
+                count: 2,
+                mode: ChannelMode::Max,
+                speakers: true,
+            },
+            processor: Processor::Analyser,
+        };
+        for (mode, connected, expected) in [
+            (ChannelMode::Max, 6, 6),
+            (ChannelMode::ClampedMax, 6, 2),
+            (ChannelMode::ClampedMax, 1, 1),
+            (ChannelMode::Explicit, 1, 2),
+        ] {
+            node.channels.mode = mode;
+            let widths = node.channel_widths(connected);
+            assert_eq!((widths.input, widths.output), (expected, expected));
+        }
+        node.channels.mode = ChannelMode::ClampedMax;
+        node.processor = Processor::StereoPanner(Box::new(Param::new(0.0, Vec::new(), false)));
+        let widths = node.channel_widths(1);
+        assert_eq!((widths.input, widths.output), (1, 2));
     }
 
     #[test]
