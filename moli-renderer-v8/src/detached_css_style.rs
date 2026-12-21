@@ -335,21 +335,6 @@ fn install_lightweight_style_template_getter<'s>(
     define_lightweight_style_template_accessor(scope, prototype, name, getter, None);
 }
 
-fn install_lightweight_style_template_accessor<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    prototype: v8::Local<'s, v8::ObjectTemplate>,
-    name: &str,
-    data: Option<v8::Local<'s, v8::Value>>,
-    getter: impl v8::MapFnTo<v8::FunctionCallback>,
-    setter: impl v8::MapFnTo<v8::FunctionCallback>,
-) {
-    let getter = build_lightweight_style_accessor_template(scope, getter, data, 0);
-    set_lightweight_style_accessor_template_name(scope, getter, &format!("get {name}"));
-    let setter = build_lightweight_style_accessor_template(scope, setter, data, 1);
-    set_lightweight_style_accessor_template_name(scope, setter, &format!("set {name}"));
-    define_lightweight_style_template_accessor(scope, prototype, name, getter, Some(setter));
-}
-
 fn define_lightweight_style_template_accessor<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     prototype: v8::Local<'s, v8::ObjectTemplate>,
@@ -417,19 +402,26 @@ fn install_style_property_template_accessor<'s>(
     getter: impl v8::MapFnTo<v8::FunctionCallback>,
     setter: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
-    // Preserve the public accessor spelling and store its CSS name as
-    // callback data. Aliases and camel case are fixed at installation.
-    if let Some(name_value) = v8_string(scope, css) {
-        let data = name_value.into();
-        install_lightweight_style_template_accessor(
-            scope,
-            target,
-            name,
-            Some(data),
-            getter,
-            setter,
-        );
-    }
+    // Resolve aliases once. A prefixed transform reads the canonical property
+    // but must keep the prefixed grammar when parsing a write.
+    let read_name = css;
+    let write_name = moli_css_parse::style_property_identifier_for_parsing(name);
+    let Some(read_key) = v8_string(scope, read_name) else {
+        return;
+    };
+    let write_key = if write_name == read_name {
+        read_key
+    } else if let Some(key) = v8_string(scope, &write_name) {
+        key
+    } else {
+        return;
+    };
+    let getter = build_lightweight_style_accessor_template(scope, getter, Some(read_key.into()), 0);
+    set_lightweight_style_accessor_template_name(scope, getter, &format!("get {name}"));
+    let setter =
+        build_lightweight_style_accessor_template(scope, setter, Some(write_key.into()), 1);
+    set_lightweight_style_accessor_template_name(scope, setter, &format!("set {name}"));
+    define_lightweight_style_template_accessor(scope, target, name, getter, Some(setter));
 }
 
 fn install_descriptor_prototype_template_properties<'s>(

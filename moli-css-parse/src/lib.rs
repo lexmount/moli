@@ -84,8 +84,9 @@ pub use transform::parse_dom_transform_matrix;
 pub use util::{
     camel_case_style_property_name, camel_to_kebab, canonical_style_property_identifier,
     canonical_style_property_name, cssom_property_name_for_stylo, decapitalize_ascii_head,
-    is_cssom_custom_property_name, parse_style_property_identifier, style_sheet_text_end_position,
-    unquote_css_string,
+    is_cssom_custom_property_name, parse_style_property_identifier,
+    style_property_identifier_for_parsing, style_property_name_for_parsing,
+    style_sheet_text_end_position, unquote_css_string,
 };
 
 pub type CssNativeStylesheet = style::servo_arc::Arc<style::stylesheets::Stylesheet>;
