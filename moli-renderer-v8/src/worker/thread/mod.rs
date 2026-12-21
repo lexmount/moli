@@ -603,7 +603,11 @@ fn worker_has_pending_async(state: &Rc<RefCell<WorkerGlobalState>>) -> bool {
         || !state.pending_fetches.is_empty()
         || !state.pending_xhrs.is_empty()
         || !state.websockets.is_empty()
-        || !state.pending_webcrypto.is_empty()
+        || if cfg!(feature = "webgpu") {
+            state.pending_webcrypto.values().any(|t| !t.passive)
+        } else {
+            !state.pending_webcrypto.is_empty()
+        }
         || !state.pending_blob_reads.is_empty()
         || state
             .storage_task_state

@@ -1,14 +1,25 @@
 use super::*;
 
 pub(crate) struct PendingWebCryptoTask {
+    pub(crate) passive: bool,
     pub(crate) execution_context: super::WindowExecutionContextIdentity,
     pub(crate) relevant_context: super::WindowExecutionContextBinding,
     pub(crate) resolver: v8::Global<v8::PromiseResolver>,
 }
 
 impl PageScriptHost {
+    #[cfg(test)]
     pub(crate) fn register_pending_webcrypto_task(
         &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        resolver: v8::Local<'_, v8::PromiseResolver>,
+    ) -> Option<crate::page_task_queue::RendererPageWebCryptoTaskProducer> {
+        self.register_owner_promise(false, scope, resolver)
+    }
+
+    pub(crate) fn register_owner_promise(
+        &mut self,
+        passive: bool,
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
     ) -> Option<crate::page_task_queue::RendererPageWebCryptoTaskProducer> {
@@ -30,6 +41,7 @@ impl PageScriptHost {
         let replaced = self.pending_webcrypto_tasks.insert(
             task_id,
             PendingWebCryptoTask {
+                passive,
                 execution_context,
                 relevant_context,
                 resolver: v8::Global::new(scope, resolver),
@@ -105,7 +117,14 @@ impl PageScriptHost {
     }
 
     pub(crate) fn pending_webcrypto_task_count(&self) -> usize {
-        self.pending_webcrypto_tasks.len()
+        if cfg!(feature = "webgpu") {
+            self.pending_webcrypto_tasks
+                .values()
+                .filter(|t| !t.passive)
+                .count()
+        } else {
+            self.pending_webcrypto_tasks.len()
+        }
     }
 
     #[cfg(test)]
@@ -127,6 +146,10 @@ impl PageScriptHost {
     }
 
     pub(crate) fn has_pending_webcrypto_tasks(&self) -> bool {
-        !self.pending_webcrypto_tasks.is_empty()
+        if cfg!(feature = "webgpu") {
+            self.pending_webcrypto_tasks.values().any(|t| !t.passive)
+        } else {
+            !self.pending_webcrypto_tasks.is_empty()
+        }
     }
 }

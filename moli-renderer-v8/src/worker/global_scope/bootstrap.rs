@@ -219,6 +219,10 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
         secure_context,
         &identity,
     )?;
+    #[cfg(feature = "webgpu")]
+    if secure_context {
+        crate::context_bootstrap::webgpu::install_constants(scope, global);
+    }
     crate::context_bootstrap::install_worker_indexed_db_runtime_state(scope)?;
     crate::context_bootstrap::install_worker_base64_runtime_state(scope, worker_prototype)?;
     initialize_simple_event_target(scope, global);

@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [features]
 webgl = ["moli-core/webgl", "dep:moli-webgl"]
+webgpu = ["moli-core/webgpu"]
 default = ["jemalloc"]
 ace-protocol = ["moli-protocol-server/ace-protocol"]
 jemalloc = ["dep:tikv-jemalloc-sys", "dep:tikv-jemallocator"]

@@ -1839,9 +1839,20 @@ const CONSTRUCTOR_SPECS_AFTER_STREAMS: &[ConstructorSpec] = &[
 
 pub(in crate::context_bootstrap) fn constructor_specs() -> Vec<ConstructorSpec> {
     let mut seen = HashSet::new();
+    #[cfg(feature = "webgpu")]
+    let gpu = moli_webapi::webgpu::INTERFACES
+        .iter()
+        .copied()
+        .map(|interface| ConstructorSpec {
+            interface,
+            kind: ConstructorKind::Illegal,
+        });
+    #[cfg(not(feature = "webgpu"))]
+    let gpu = std::iter::empty::<ConstructorSpec>();
     CONSTRUCTOR_SPECS_BEFORE_STREAMS
         .iter()
         .copied()
+        .chain(gpu)
         .chain(crate::context_bootstrap::streams::stream_constructor_specs())
         .chain(CONSTRUCTOR_SPECS_AFTER_STREAMS.iter().copied())
         .chain(

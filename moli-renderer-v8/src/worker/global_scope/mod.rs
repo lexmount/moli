@@ -43,9 +43,8 @@ use super::{
     decode_data_url_script_source,
     handle::{WorkerConsoleMessage, WorkerFetchHandlerType, WorkerToParentMessage},
 };
-use crate::context_bootstrap::WebCryptoTaskResult;
 use crate::context_bootstrap::{
-    WebCryptoRejection, initialize_simple_event_target, simple_object_event_listeners_snapshot,
+    initialize_simple_event_target, simple_object_event_listeners_snapshot,
     simple_object_event_set_handler,
 };
 use crate::network::loads::{ResourceLoadDisposition, ResourceLoadKind, ResourceLoadLease};

@@ -163,6 +163,15 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
+    #[cfg(feature = "webgpu")]
+    if get_private_value(scope, args.this(), super::super::webgpu::canvas::DETACHED).is_some() {
+        webidl::throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            "OffscreenCanvas was transferred",
+        );
+        return;
+    }
     let Some(parsed) = webidl::parse_args::<OffscreenCanvasGetContextArgs>(scope, &args) else {
         return;
     };
@@ -202,7 +211,11 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         CanvasContextKind::TwoD => build_offscreen_canvas_rendering_context_2d_object(scope),
         CanvasContextKind::WebGl => build_webgl_context_object(scope),
         CanvasContextKind::WebGl2 => build_webgl2_context_object(scope),
-        CanvasContextKind::BitmapRenderer | CanvasContextKind::WebGpu => None,
+        #[cfg(feature = "webgpu")]
+        CanvasContextKind::WebGpu => super::super::webgpu::canvas::build(scope, args.this()),
+        #[cfg(not(feature = "webgpu"))]
+        CanvasContextKind::WebGpu => None,
+        CanvasContextKind::BitmapRenderer => None,
     };
     let Some(context) = context else {
         rv.set_null();
@@ -317,6 +330,20 @@ pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
             }
         }
         webidl::throw_dom_exception(scope, "UnknownError", "Unable to snapshot the WebGL canvas");
+        return;
+    }
+    #[cfg(feature = "webgpu")]
+    if super::super::webgpu::canvas::active(scope, canvas) {
+        if let Some((bytes, w, h)) = super::canvas_like_pixels_copy(scope, canvas)
+            && let Some(data) = moli_v8_util::array_buffer_from_bytes(scope, bytes)
+            && let Some(bitmap) =
+                moli_webapi::image_bitmap::build_image_bitmap_from_rgba(scope, w, h, data)
+        {
+            super::super::webgpu::canvas::reset(scope, canvas);
+            rv.set(bitmap.into());
+        } else {
+            webidl::throw_dom_exception(scope, "UnknownError", "WebGPU canvas readback failed");
+        }
         return;
     }
     let bitmap = match canvas_like_dimensions(scope, canvas) {

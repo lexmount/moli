@@ -31,9 +31,7 @@ use moli_webcrypto::{
     verify_hmac, x25519_public_key_from_private,
 };
 
-use crate::{
-    context_bootstrap::WebCryptoTaskResult, util::context_host_ptr_from_global_bridge, webidl,
-};
+use crate::{context_bootstrap::WebCryptoTaskResult, webidl};
 
 use super::helpers::{
     PendingCryptoPromise, WebCryptoRejection, crypto_algorithm_name, set_rejected_webcrypto_promise,

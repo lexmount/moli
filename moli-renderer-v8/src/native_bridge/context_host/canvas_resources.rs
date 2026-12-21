@@ -40,6 +40,8 @@ struct CanvasResource {
 
 pub(super) struct CanvasResourceStore {
     pixels_by_element: HashMap<DomHandle, CanvasResource>,
+    #[cfg(feature = "webgpu")]
+    gpu: HashMap<DomHandle, crate::context_bootstrap::webgpu::canvas::Surface>,
     retained_bytes: usize,
     visual_generation: VisualResourceGeneration,
 }
@@ -48,6 +50,8 @@ impl CanvasResourceStore {
     pub(super) fn new(visual_generation: VisualResourceGeneration) -> Self {
         Self {
             pixels_by_element: HashMap::new(),
+            #[cfg(feature = "webgpu")]
+            gpu: HashMap::new(),
             retained_bytes: 0,
             visual_generation,
         }
@@ -92,6 +96,11 @@ impl CanvasResourceStore {
     }
 
     fn remove(&mut self, element: DomHandle) -> bool {
+        #[cfg(feature = "webgpu")]
+        if self.gpu.remove(&element).is_some() {
+            self.visual_generation.bump();
+            return true;
+        }
         let Some(pixels) = self.pixels_by_element.remove(&element) else {
             return false;
         };
@@ -101,6 +110,10 @@ impl CanvasResourceStore {
     }
 
     fn get(&self, element: DomHandle) -> Option<Arc<moli_image::RgbaImage>> {
+        #[cfg(feature = "webgpu")]
+        if let Some(surface) = self.gpu.get(&element) {
+            return surface.image();
+        }
         let resource = self.pixels_by_element.get(&element)?;
         let mut snapshot = resource.snapshot.borrow_mut();
         if snapshot.is_none() {
@@ -111,7 +124,10 @@ impl CanvasResourceStore {
     }
 
     fn elements(&self) -> impl Iterator<Item = DomHandle> + '_ {
-        self.pixels_by_element.keys().copied()
+        let elements = self.pixels_by_element.keys().copied();
+        #[cfg(feature = "webgpu")]
+        let elements = elements.chain(self.gpu.keys().copied());
+        elements
     }
 }
 
@@ -122,6 +138,18 @@ impl Default for CanvasResourceStore {
 }
 
 impl super::PageScriptHost {
+    #[cfg(feature = "webgpu")]
+    pub(crate) fn register_gpu_canvas(
+        &mut self,
+        handle: DomHandle,
+        surface: crate::context_bootstrap::webgpu::canvas::Surface,
+    ) {
+        let generation = self.canvas_resources.visual_generation.clone();
+        surface.set_wake(move || generation.bump());
+        self.canvas_resources.remove(handle);
+        self.canvas_resources.gpu.insert(handle, surface);
+    }
+
     pub(crate) fn replace_canvas_pixels(
         &mut self,
         element: DomHandle,

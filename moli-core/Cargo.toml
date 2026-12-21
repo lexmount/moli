@@ -6,6 +6,7 @@ edition = "2024"
 
 [features]
 webgl = ["moli-renderer-v8/webgl"]
+webgpu = ["moli-renderer-v8/webgpu"]
 default = ["devtools"]
 devtools = ["moli-renderer-v8/devtools"]
 media-ext = ["moli-renderer-v8/media-ext"]
