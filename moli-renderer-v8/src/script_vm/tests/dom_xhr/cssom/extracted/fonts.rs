@@ -154,6 +154,38 @@ fn css_font_face_unicode_range_setter_accepts_comments_between_tokens() {
     assert_eq!(result, "U+A0-AF|U+A0-AF|U+0-F|U+0-A|U+0-1|U+0-F|U+0-F");
 }
 #[test]
+fn font_face_width_and_stretch_share_one_descriptor() {
+    let mut vm = new_parsed_test_vm(
+        "https://font-width-alias.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@font-face { font-family: Test; src: local(Test); font-stretch: 75% 125%; }');
+  const rule = sheet.cssRules[0];
+  const style = rule.style;
+  if (style.fontWidth !== '75% 125%' || style.fontStretch !== style.fontWidth)
+    return 'source ' + rule.cssText;
+  style.setProperty('font-width', '110%', 'important');
+  if (style.getPropertyPriority('font-stretch') !== 'important' ||
+      style.getPropertyValue('font-stretch') !== '110%' ||
+      !rule.cssText.includes('font-width: 110% !important;') ||
+      rule.cssText.includes('font-stretch:')) return 'update ' + rule.cssText;
+  style.fontStretch = 'condensed';
+  if (style.removeProperty('font-width') !== 'condensed' || style.fontStretch !== '')
+    return 'remove ' + rule.cssText;
+  return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_font_face_descriptor_dot_accessors_cover_stylo_descriptors() {
     let mut vm = new_storage_test_vm("https://css-font-face-descriptor-dot-accessors.test/");
 
@@ -1022,13 +1054,13 @@ fn css_font_face_descriptors_keep_owner_indices_and_priority_after_detachment() 
   log.push(style.removeProperty('font-family'), style.getPropertyPriority('font-family'),
            style[0], style[1] === undefined);
   style.setProperty('font-width', 'expanded');
-  log.push(style.getPropertyValue('font-stretch'), Array.from(style).includes('font-stretch'),
-           rule.cssText.includes('font-stretch: expanded;'), sheet.cssRules.length);
+  log.push(style.getPropertyValue('font-stretch'), Array.from(style).join(','),
+           rule.cssText.includes('font-width: expanded;'), sheet.cssRules.length);
   return log.join('|');
 })()
 "#).unwrap();
     assert_eq!(
         result,
-        "true|2|font-family|src|Bar|important|Bar||src|true|expanded|true|true|0"
+        "true|2|font-family|src|Bar|important|Bar||src|true|expanded|src,font-width|true|0"
     );
 }

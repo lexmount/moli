@@ -16,11 +16,12 @@
     same([...map.keys()], names, 'keys enumerate the computed declaration');
     check(map.size === names.length && new Set(names).size === names.length, 'unique size');
     for (const name of [
-        'font-size', 'font-stretch', 'direction', 'inline-size', 'mask-position',
+        'font-size', 'font-width', 'direction', 'inline-size', 'mask-position',
         '-webkit-mask-position-x', '-webkit-mask-position-y', 'unicode-bidi', 'zoom',
     ]) {
         check(names.includes(name), 'enabled longhand: ' + name);
     }
+    check(!names.includes('font-stretch'), 'font-stretch is a legacy alias');
     check(String(map.get('mask-position')) === '10% 20%', 'public mask position value');
     for (const name of ['mask-position-x', 'mask-position-y', '-moz-default-appearance', '-moz-min-font-size-ratio', '-x-text-scale']) {
         check(!names.includes(name) && ![...map.keys()].includes(name), 'internal property excluded: ' + name);

@@ -1,6 +1,5 @@
 use crate::web_api_interfaces;
 use indexmap::IndexMap;
-use moli_css_parse::cssom_property_name_for_stylo;
 use std::sync::LazyLock;
 
 use super::{
@@ -108,11 +107,7 @@ struct CssFunctionDescriptorsPrototypeDeclaration {
 static STYLE_ACCESSORS: LazyLock<IndexMap<String, String>> = LazyLock::new(|| {
     crate::style_engine::ensure_stylo_browser_compat_prefs();
     let mut accessors = IndexMap::new();
-    // Stylo exposes font-stretch for FontWidth. Also expose the CSS Fonts 4 spelling.
-    for css in moli_css_parse::stylo_enabled_style_rule_property_names()
-        .into_iter()
-        .chain(["font-width"])
-    {
+    for css in moli_css_parse::stylo_enabled_style_rule_property_names().into_iter() {
         let canonical = moli_css_parse::canonical_style_property_name(css);
         for name in [
             camel_case_style_property_name(css),
@@ -676,7 +671,7 @@ fn style_set_property_callback<'s>(
     set_style_entry(
         scope,
         style,
-        cssom_property_name_for_stylo(&parsed.property),
+        &parsed.property,
         &parsed.value,
         parsed.priority.eq_ignore_ascii_case("important"),
     );
@@ -698,11 +693,7 @@ fn style_get_property_value_callback<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = style_property_value(
-        scope,
-        style,
-        cssom_property_name_for_stylo(&parsed.property),
-    );
+    let value = style_property_value(scope, style, &parsed.property);
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
@@ -731,9 +722,7 @@ fn style_remove_property_callback<'s>(
         return;
     };
     let previous = style_rule_owner(scope, style)
-        .map(|rule| {
-            remove_rule_style_property(scope, rule, cssom_property_name_for_stylo(&parsed.property))
-        })
+        .map(|rule| remove_rule_style_property(scope, rule, &parsed.property))
         .unwrap_or_default();
     if let Some(previous) = v8_string(scope, &previous) {
         rv.set(previous.into());
@@ -762,11 +751,7 @@ fn style_get_property_priority_callback<'s>(
     let Some(style) = lightweight_style_receiver(scope, args.this()) else {
         return;
     };
-    let priority = if style_property_priority_for_query(
-        scope,
-        style,
-        cssom_property_name_for_stylo(&parsed.property),
-    ) {
+    let priority = if style_property_priority_for_query(scope, style, &parsed.property) {
         "important"
     } else {
         ""
@@ -836,7 +821,8 @@ mod tests {
             assert_eq!(STYLE_ACCESSORS.get(&camel), Some(&expected), "{camel}");
         }
         for (name, expected) in [
-            ("fontWidth", "font-stretch"),
+            ("fontWidth", "font-width"),
+            ("fontStretch", "font-width"),
             ("cssFloat", "float"),
             ("WebKitBackgroundClip", "background-clip"),
             ("WebkitBackgroundClip", "background-clip"),

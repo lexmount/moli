@@ -490,7 +490,7 @@ fn font_shorthand_uses_pdb_backing_across_cssom_surfaces() {
     'font-variant-numeric',
     'font-variant-east-asian',
     'font-weight',
-    'font-stretch',
+    'font-width',
     'font-size',
     'line-height',
     'font-family',
