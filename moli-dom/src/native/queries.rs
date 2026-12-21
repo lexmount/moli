@@ -96,6 +96,10 @@ impl NativeDom {
         )
     }
 
+    pub(super) fn option_owner_above_subtree(&self, root: NativeNodeId) -> Option<NativeNodeId> {
+        self.nearest_ancestor_select(root, OptionNearestSelectTraversal::default())
+    }
+
     fn nearest_ancestor_select(
         &self,
         element_id: NativeNodeId,
