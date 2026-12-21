@@ -305,8 +305,8 @@ fn relayout(
     )
     .unwrap();
     let planned_root = match &prepared.numeric_plan {
-        NumericLayoutPlan::Subtree(scope, _) => Some(scope.root),
-        NumericLayoutPlan::Document(_) | NumericLayoutPlan::Inline(..) => None,
+        NumericLayoutPlan::Scoped(BoxScope::Inline(_), _) | NumericLayoutPlan::Document(_) => None,
+        NumericLayoutPlan::Scoped(scope, _) => Some(scope.root()),
     };
     match expected {
         ExpectedLayout::Document => assert_eq!(planned_root, None),
@@ -562,7 +562,7 @@ fn relayout_scope_retains_outside_geometry_across_child_insertion() {
         )
         .unwrap();
         assert!(
-            matches!(&prepared.numeric_plan, NumericLayoutPlan::Subtree(scope, _) if scope.root == root)
+            matches!(&prepared.numeric_plan, NumericLayoutPlan::Scoped(BoxScope::Boundary(scope), _) if scope.root == root)
         );
         assert_eq!(prepared.world.source_box(2), Some(outside));
         assert_eq!(prepared.world.source_box(8), None);
@@ -581,6 +581,249 @@ fn relayout_scope_retains_outside_geometry_across_child_insertion() {
         assert_eq!(work.has_paint(), retain_paint);
         assert_eq!(work.has_full_paint(), retain_paint);
     }
+}
+
+#[test]
+fn first_positioned_child_uses_the_current_containing_block_without_a_prior_boundary() {
+    for position in [Position::Relative, Position::Static] {
+        let request = request(false);
+        let mut services = DocumentLayoutServices::default();
+        let mut hidden = Fixture::panel(true);
+        hidden.children.insert(0, vec![1]);
+        hidden.children.insert(1, vec![6, 8]);
+        hidden.children.insert(6, vec![3, 5]);
+        hidden.set_size(5, 40., 35.);
+        let owner = &mut hidden.styles.get_mut(&1).unwrap().1;
+        owner.position = position;
+        owner.border = Rect::length(3.5);
+        let (display, style) = hidden.styles.get_mut(&3).unwrap();
+        *display = LayoutDisplay::None;
+        style.inset.left = LengthPercentageAuto::percent(0.5);
+        style.inset.top = LengthPercentageAuto::percent(0.25);
+        let mut initial = hidden.cold(&mut services, request);
+        let mut open = hidden.clone();
+        open.styles.get_mut(&3).unwrap().0 = LayoutDisplay::Block;
+        let mut visible = relayout(
+            &hidden,
+            &open,
+            &mut initial,
+            &[LayoutSourceChange::Node(3)],
+            request,
+            &mut services,
+            ExpectedLayout::Subtree(3),
+        );
+        let mut closed = relayout(
+            &open,
+            &hidden,
+            &mut visible,
+            &[LayoutSourceChange::Node(3)],
+            request,
+            &mut services,
+            ExpectedLayout::Subtree(6),
+        );
+        let mut resized = hidden.clone();
+        resized.set_size(1, 287., 163.);
+        let mut current = relayout(
+            &hidden,
+            &resized,
+            &mut closed,
+            &[LayoutSourceChange::ElementStyle(1)],
+            request,
+            &mut services,
+            ExpectedLayout::Document,
+        );
+        let mut reopened = resized.clone();
+        reopened.styles.get_mut(&3).unwrap().0 = LayoutDisplay::Block;
+        relayout(
+            &resized,
+            &reopened,
+            &mut current,
+            &[LayoutSourceChange::Node(3)],
+            request,
+            &mut services,
+            ExpectedLayout::Subtree(3),
+        );
+    }
+}
+
+#[test]
+fn positioned_switch_can_change_containing_blocks() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(true);
+    before.children.insert(0, vec![1, 6, 2]);
+    before.children.insert(6, vec![5, 8]);
+    before.styles.insert(
+        6,
+        (
+            LayoutDisplay::Block,
+            Style {
+                position: Position::Relative,
+                size: size(265., 120.),
+                ..Style::default()
+            },
+        ),
+    );
+    let mut next = absolute(80., 16.);
+    next.inset.left = LengthPercentageAuto::percent(0.4);
+    before.styles.insert(5, (LayoutDisplay::None, next));
+    let mut initial = before.cold(&mut services, request);
+    let mut after = before.clone();
+    after.styles.get_mut(&3).unwrap().0 = LayoutDisplay::None;
+    after.styles.get_mut(&5).unwrap().0 = LayoutDisplay::Block;
+    let changes = [
+        LayoutSourceChange::Subtree(3),
+        LayoutSourceChange::Subtree(5),
+    ];
+    let mut changed = relayout(
+        &before,
+        &after,
+        &mut initial,
+        &changes,
+        request,
+        &mut services,
+        ExpectedLayout::Subtree(5),
+    );
+    relayout(
+        &after,
+        &before,
+        &mut changed,
+        &changes,
+        request,
+        &mut services,
+        ExpectedLayout::Subtree(3),
+    );
+}
+
+#[test]
+fn positioned_insertions_with_static_anchors_or_unrelated_changes_use_document_layout() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut hidden = Fixture::panel(true);
+    hidden.styles.get_mut(&3).unwrap().0 = LayoutDisplay::None;
+    let mut initial = hidden.cold(&mut services, request);
+    let mut open = hidden.clone();
+    open.styles.get_mut(&3).unwrap().0 = LayoutDisplay::Block;
+    open.styles.get_mut(&3).unwrap().1.inset.top = LengthPercentageAuto::auto();
+    relayout(
+        &hidden,
+        &open,
+        &mut initial,
+        &[LayoutSourceChange::Node(3)],
+        request,
+        &mut services,
+        ExpectedLayout::Document,
+    );
+
+    let mut initial = hidden.cold(&mut services, request);
+    open.styles.get_mut(&3).unwrap().1.inset.top = LengthPercentageAuto::length(4.);
+    open.set_size(7, 85., 32.);
+    relayout(
+        &hidden,
+        &open,
+        &mut initial,
+        &[LayoutSourceChange::Node(3), LayoutSourceChange::Node(7)],
+        request,
+        &mut services,
+        ExpectedLayout::Document,
+    );
+}
+
+#[test]
+fn positioned_edits_follow_current_order_across_rendered_siblings() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    for middle in [
+        LayoutDisplay::None,
+        LayoutDisplay::Block,
+        LayoutDisplay::Contents,
+    ] {
+        let mut before = Fixture::panel(true);
+        before.children.insert(1, vec![3, 6, 5]);
+        before.children.insert(6, vec![8]);
+        before.children.insert(5, vec![9]);
+        before.styles.insert(6, (middle, Style::default()));
+        before
+            .styles
+            .insert(5, (LayoutDisplay::None, absolute(95., 40.)));
+        let mut initial = before.cold(&mut services, request);
+        let mut after = before.clone();
+        after.styles.get_mut(&3).unwrap().0 = LayoutDisplay::None;
+        after.styles.get_mut(&5).unwrap().0 = LayoutDisplay::Block;
+        let mut updated = relayout(
+            &before,
+            &after,
+            &mut initial,
+            &[
+                LayoutSourceChange::Subtree(5),
+                LayoutSourceChange::Subtree(3),
+            ],
+            request,
+            &mut services,
+            ExpectedLayout::Subtree(5),
+        );
+        assert!(updated.source_output(3).is_none());
+        assert!(updated.source_output(4).is_none());
+        assert!(updated.source_output(5).is_some());
+        assert!(updated.source_output(9).is_some());
+        assert!(updated.metrics.retained_numeric_tree);
+        let retained = updated.take_retained_layout().unwrap();
+        let world = &retained.world;
+        let parent = &world.boxes[world.source_box(1).unwrap()];
+        let new = world.source_box(5).unwrap();
+        let order = match middle {
+            LayoutDisplay::Block => vec![world.source_box(6).unwrap(), new],
+            LayoutDisplay::Contents => vec![world.source_box(8).unwrap(), new],
+            _ => vec![new],
+        };
+        assert_eq!(parent.children, order);
+        assert_eq!(parent.layout_children, order);
+    }
+}
+
+#[test]
+fn closing_then_reopening_a_positioned_boundary_recomputes_overflow() {
+    for position in [Position::Relative, Position::Static] {
+        check_positioned_boundary_overflow(position);
+    }
+}
+
+fn check_positioned_boundary_overflow(position: Position) {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut open = Fixture::panel(true);
+    open.styles.get_mut(&1).unwrap().1.position = position;
+    open.children.insert(1, vec![3, 5, 6]);
+    open.children.insert(5, vec![9]);
+    open.styles
+        .insert(5, (LayoutDisplay::None, absolute(210., 40.)));
+    open.set_size(3, 355., 50.);
+    let mut initial = open.cold(&mut services, request);
+    let mut closed = open.clone();
+    closed.styles.get_mut(&3).unwrap().0 = LayoutDisplay::None;
+    let mut hidden = relayout(
+        &open,
+        &closed,
+        &mut initial,
+        &[LayoutSourceChange::Node(3)],
+        request,
+        &mut services,
+        ExpectedLayout::Subtree(1),
+    );
+    assert!(hidden.source_output(3).is_none());
+    let mut reopened = closed.clone();
+    reopened.styles.get_mut(&5).unwrap().0 = LayoutDisplay::Block;
+    let visible = relayout(
+        &closed,
+        &reopened,
+        &mut hidden,
+        &[LayoutSourceChange::Node(5)],
+        request,
+        &mut services,
+        ExpectedLayout::Subtree(5),
+    );
+    assert!(visible.source_output(3).is_none());
+    assert!(visible.source_output(5).is_some());
 }
 
 #[test]

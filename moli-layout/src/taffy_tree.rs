@@ -102,7 +102,10 @@ impl NumericTree {
                     && b.kind != LayoutBoxKind::InlineContinuation
                     && b.element_semantics().is_none_or(|e| e.replaced.is_none())
                     && b.layout_parent.map_or_else(
-                        || id != root && b.style.is_absolute_positioned(),
+                        || {
+                            b.style.is_absolute_positioned()
+                                && (id != root || !b.style.has_auto_inset_axis())
+                        },
                         |p| id == root || members.contains(&p),
                     )
                     && (id == root || b.inline_context_owner.is_none_or(|p| members.contains(&p)))
@@ -676,7 +679,7 @@ pub(crate) fn reconnect_scope<N: Copy + Debug + Eq + Hash>(
                 .viewport_layout
                 .children
                 .iter()
-                .filter(|id| members.contains(id))
+                .filter(|&&id| id != root && members.contains(&id))
                 .map(|&id| (id, 1)),
         );
         validate_numeric_branch(world, branches)?;
@@ -689,6 +692,40 @@ pub(crate) fn reconnect_scope<N: Copy + Debug + Eq + Hash>(
     Ok(())
 }
 
+/// Hoisted children still follow formatting pre-order. Numeric ancestors
+/// alone cannot identify where a newly positioned descendant belongs.
+fn formatting_order_index<N: Copy + Debug + Eq + Hash>(
+    boxes: &crate::world::LayoutBoxes<N>,
+    siblings: &[LayoutBoxId],
+    root: LayoutBoxId,
+) -> Option<usize> {
+    let path = |mut child: LayoutBoxId| {
+        // Numeric-only probes have no formatting path.
+        if boxes[child].parent.is_none() && boxes[child].source.is_none() {
+            return None;
+        }
+        let mut path = Vec::new();
+        while let Some(parent) = boxes[child].parent {
+            path.push(boxes[parent].children.iter().position(|&id| id == child)?);
+            child = parent;
+        }
+        path.reverse();
+        Some(path)
+    };
+    let boundary = path(root)?;
+    let mut low = 0;
+    let mut high = siblings.len();
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if path(siblings[mid])? <= boundary {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    Some(low)
+}
+
 fn relink_children<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
     tree: &mut NumericTree,
@@ -697,8 +734,19 @@ fn relink_children<N: Copy + Debug + Eq + Hash>(
 ) -> bool {
     // If a new edge escapes, the full builder below the caller reconstructs
     // the graph. The original, still published screen is independent.
-    if world.boxes[root].layout_parent.is_none() {
-        return false;
+    let item = &world.boxes[root];
+    if item.layout_parent.is_none() {
+        // A missing edge can also mean the box changed roles. For example,
+        // closing a still-visible popover can move it back under an ancestor.
+        let Some(parent) = item.parent else {
+            return false;
+        };
+        if !item.style.is_absolute_positioned()
+            || positioned_containing_block(world, root, parent).is_some()
+            || !world.viewport_layout.children.contains(&root)
+        {
+            return false;
+        }
     }
     for &id in members {
         tree.forget_owner(id);
@@ -749,31 +797,10 @@ fn relink_children<N: Copy + Debug + Eq + Hash>(
         }
     }
     let viewport = &mut world.viewport_layout.children;
-    viewport.retain(|&id| world.boxes.get(id).is_some() && !members.contains(&id));
+    viewport.retain(|&id| world.boxes.get(id).is_some() && (id == root || !members.contains(&id)));
     if !viewport_children.is_empty() {
-        let at = if viewport.len() == 1 {
-            1
-        } else {
-            // Compare only paths to the boundary and adjacent viewport
-            // siblings. Numeric parents do not encode construction order.
-            let path = |id: LayoutBoxId| {
-                let mut path = Vec::new();
-                let mut child = id;
-                while let Some(parent) = world.boxes[child].parent {
-                    path.push(
-                        world.boxes[parent]
-                            .children
-                            .iter()
-                            .position(|&id| id == child)
-                            .expect("linked formatting child"),
-                    );
-                    child = parent;
-                }
-                path.reverse();
-                path
-            };
-            let boundary = path(root);
-            viewport.partition_point(|&id| path(id) < boundary)
+        let Some(at) = formatting_order_index(&world.boxes, viewport, root) else {
+            return false;
         };
         viewport.splice(at..at, viewport_children);
     }

@@ -279,7 +279,9 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
                 return Ok(Some((count, pruned, false)));
             }
             if can_relink
-                && world.boxes[edit.root].layout_parent.is_some()
+                && (edit.new.is_empty()
+                    || world.boxes[edit.root].layout_parent.is_some()
+                    || world.viewport_layout.children.contains(&edit.root))
                 && edit.new.iter().all(|&id| {
                     let item = &world.boxes[id];
                     (edit.old.contains(&id) || world.boxes.index_of(id) >= self.original_count)
@@ -327,7 +329,9 @@ impl<'a, N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<'a, N> 
                     world.numeric_tree.as_mut().unwrap().forget_owner(id);
                     world.retire_scoped_box(id);
                 }
-                world.validate_scope(edit.root, edit.new)?;
+                if !edit.new.is_empty() {
+                    world.validate_scope(edit.root, edit.new)?;
+                }
                 return Ok(Some((count, pruned, false)));
             }
             world.numeric_tree = None;
@@ -416,6 +420,29 @@ fn layout_root_matches_source<S: LayoutSource>(source: &S, world: &LayoutWorld<S
         && !construction_semantics_changed(source, root, root_box)
 }
 
+/// Construction describes only the change in this update. An insertion
+/// always builds a new principal box, even when another one disappears.
+pub(crate) enum BoxEdit<N> {
+    Boundary(Box<RelayoutScope<N>>),
+    Inline(InlineScope),
+    InsertPositioned {
+        node: N,
+        parent: LayoutBoxId,
+        index: usize,
+        remove: Option<Box<RelayoutScope<N>>>,
+    },
+}
+
+impl<N> BoxEdit<N> {
+    pub(crate) fn output_root(&self) -> Option<LayoutBoxId> {
+        match self {
+            Self::Boundary(scope) => Some(scope.root),
+            Self::Inline(scope) => Some(scope.root),
+            Self::InsertPositioned { .. } => None,
+        }
+    }
+}
+
 #[cold]
 #[inline(never)]
 pub(crate) fn select_relayout_scope<S, R>(
@@ -423,18 +450,21 @@ pub(crate) fn select_relayout_scope<S, R>(
     styles: &mut R,
     world: &LayoutWorld<S::NodeId>,
     changes: &[LayoutSourceChange<S::NodeId>],
-) -> Option<RelayoutScope<S::NodeId>>
+) -> Option<BoxEdit<S::NodeId>>
 where
     S: LayoutSource,
     R: LayoutStyleResolver<S::NodeId>,
 {
+    if !layout_root_matches_source(source, world) {
+        return None;
+    }
+    if let Some(edit) = positioned_edit(source, styles, world, changes) {
+        return Some(edit);
+    }
     let layouts = world
         .relayout_boundaries
         .as_ref()
         .filter(|layouts| !layouts.is_empty())?;
-    if !layout_root_matches_source(source, world) {
-        return None;
-    }
     let mut common = None::<Vec<LayoutBoxId>>;
     let mut damage = Vec::new();
     for &change in changes {
@@ -507,8 +537,16 @@ where
         let snapshot = layouts
             .get(root)
             .expect("candidate has a boundary snapshot");
-        match prepare_relayout_candidate(source, styles, world, tree, root, snapshot, &damage) {
-            Ok(scope) => return Some(scope),
+        match prepare_relayout_candidate(
+            source,
+            styles,
+            world,
+            tree,
+            root,
+            snapshot,
+            damage.iter().copied(),
+        ) {
+            Ok(scope) => return Some(BoxEdit::Boundary(Box::new(scope))),
             Err(reason) => {
                 rejection.get_or_insert(reason);
             }
@@ -520,6 +558,179 @@ where
     None
 }
 
+fn positioned_child_parent<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
+    world: &LayoutWorld<N>,
+    root: LayoutBoxId,
+) -> Option<LayoutBoxId> {
+    let item = &world.boxes[root];
+    let parent = item.parent?;
+    let container = &world.boxes[parent];
+    (item.structural_parent == Some(parent)
+        && matches!(
+            container.kind,
+            LayoutBoxKind::PrincipalBlock | LayoutBoxKind::PrincipalFlowRoot
+        )
+        && !container.inline_formatting_context
+        && item.style.is_absolute_positioned()
+        && !item.style.has_auto_inset_axis())
+    .then_some(parent)
+}
+
+/// Match the current flat child stream to the retained block stream. A
+/// transparent wrapper may contribute several boxes. Anonymous runs or
+/// other changes to the stream require ordinary construction instead.
+fn insertion_index<S: LayoutSource>(
+    source: &S,
+    world: &LayoutWorld<S::NodeId>,
+    parent: LayoutBoxId,
+    node: S::NodeId,
+    removed: Option<LayoutBoxId>,
+) -> Option<usize> {
+    let container = &world.boxes[parent];
+    if !matches!(
+        container.kind,
+        LayoutBoxKind::PrincipalBlock | LayoutBoxKind::PrincipalFlowRoot
+    ) || container.inline_formatting_context
+        || container.inline_context_owner.is_some()
+    {
+        return None;
+    }
+    let mut existing = container
+        .children
+        .iter()
+        .copied()
+        .filter(|&id| Some(id) != removed);
+    let mut count = 0;
+    let mut index = None;
+    for sibling in source.flat_children(container.source?) {
+        if sibling == node {
+            index = Some(count);
+            continue;
+        }
+        let boxes = world.source_box(sibling).into_iter().chain(
+            world
+                .display_contents_mapping
+                .get(&sibling)
+                .into_iter()
+                .flatten()
+                .copied(),
+        );
+        for id in boxes.filter(|&id| Some(id) != removed) {
+            if existing.next() != Some(id) {
+                return None;
+            }
+            count += 1;
+        }
+    }
+    existing.next().is_none().then_some(index)?
+}
+
+/// A newly visible absolute child has no measured boundary. Check the
+/// complete damage set before admitting it. Changes below a host (including
+/// its shadow tree) are covered by that host's construction or retirement.
+fn positioned_edit<S, R>(
+    source: &S,
+    styles: &mut R,
+    world: &LayoutWorld<S::NodeId>,
+    changes: &[LayoutSourceChange<S::NodeId>],
+) -> Option<BoxEdit<S::NodeId>>
+where
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
+{
+    let targets = changes
+        .iter()
+        .filter(|c| !matches!(c, LayoutSourceChange::Scroll(_)))
+        .map(|c| c.node());
+    if !targets.clone().any(|node| world.source_box(node).is_none()) {
+        return None;
+    }
+    let damage = targets.collect::<HashSet<_>>();
+    let mut added = None;
+    let mut existing = None;
+    'target: for &node in &damage {
+        let mut ancestor = source.flat_parent(node);
+        for depth in 0.. {
+            let Some(parent) = ancestor else { break };
+            crate::error::check_layout_depth(depth).ok()?;
+            if damage.contains(&parent) {
+                continue 'target;
+            }
+            ancestor = source.flat_parent(parent);
+        }
+        if let Some(id) = world.source_box(node) {
+            if positioned_child_parent(world, id).is_none() || existing.replace(id).is_some() {
+                return None;
+            }
+            continue;
+        }
+        if world.display_contents_mapping.contains_key(&node)
+            || source.node_kind(node) != LayoutSourceKind::Element
+        {
+            return None;
+        }
+        let resolved = styles.element_styles(node).ok()??;
+        let style = resolved.primary();
+        if style.display() == LayoutDisplay::None {
+            // A trailing animation sample on a still suppressed host.
+            continue;
+        }
+        if !style.is_absolute_positioned()
+            || style.has_auto_inset_axis()
+            || !has_independent_child_stream(style.display())
+            || added.replace(node).is_some()
+        {
+            return None;
+        }
+    }
+    let tree = RelayoutScope::validate_document(world).ok()?;
+    let scope = if let Some(root) = existing {
+        let snapshot = world.relayout_boundaries.as_ref()?.get(root)?;
+        let scope = prepare_relayout_candidate(
+            source,
+            styles,
+            world,
+            tree,
+            root,
+            snapshot,
+            damage.iter().copied(),
+        )
+        .ok()?;
+        if added.is_none() {
+            return Some(BoxEdit::Boundary(Box::new(scope)));
+        }
+        let old = world.boxes[root].source?;
+        if styles.element_styles(old).ok()??.primary().display() != LayoutDisplay::None
+            || world.boxes[positioned_child_parent(world, root)?].source != source.flat_parent(old)
+        {
+            return None;
+        }
+        Some(scope)
+    } else {
+        if damage.iter().any(|&node| {
+            world.source_box(node).is_some() || world.display_contents_mapping.contains_key(&node)
+        }) {
+            return None;
+        }
+        None
+    };
+    let node = added?;
+    let parent = world.source_box(source.flat_parent(node)?)?;
+    if scope
+        .as_ref()
+        .is_some_and(|old| old.members.contains(&parent))
+    {
+        return None;
+    }
+    let index = insertion_index(source, world, parent, node, existing)?;
+    Some(BoxEdit::InsertPositioned {
+        node,
+        parent,
+        index,
+        remove: scope.map(Box::new),
+    })
+}
+
 fn prepare_relayout_candidate<S, R>(
     source: &S,
     styles: &mut R,
@@ -527,7 +738,7 @@ fn prepare_relayout_candidate<S, R>(
     tree: &NumericTree,
     root: LayoutBoxId,
     snapshot: &BoundarySnapshot<S::NodeId>,
-    damage: &[S::NodeId],
+    mut damage: impl Iterator<Item = S::NodeId>,
 ) -> Result<RelayoutScope<S::NodeId>, RelayoutRejection>
 where
     S: LayoutSource,
@@ -548,14 +759,16 @@ where
     // tree even if all the current paths meet at this boundary.
     if members.iter().any(|&id| {
         let item = &world.boxes[id];
-        item.owner == Some(node) && item.pseudo.is_some()
-    }) || damage.iter().any(|node| {
+        item.owner == Some(node)
+            && item.pseudo.is_some()
+            && !(snapshot.permits_root_style_change() && item.style.is_absolute_positioned())
+    }) || damage.any(|node| {
         world
-            .source_box(*node)
+            .source_box(node)
             .is_some_and(|id| !members.contains(&id))
             || world
                 .display_contents_mapping
-                .get(node)
+                .get(&node)
                 .is_some_and(|ids| ids.iter().any(|id| !members.contains(id)))
     }) {
         return Err(RelayoutRejection::ExternalInputsChanged);
@@ -658,9 +871,22 @@ where
     Some(InlineScope { root, members })
 }
 
-pub(crate) enum BoxScope<'a, N> {
-    Boundary(&'a mut RelayoutScope<N>),
-    Inline(&'a mut InlineScope),
+/// A removal has no numeric subtree to replay. Only the surviving
+/// parent's overflow and the publication need to be updated.
+pub(crate) enum BoxScope<N> {
+    Boundary(Box<RelayoutScope<N>>),
+    Inline(InlineScope),
+    RemovedPositioned(LayoutBoxId),
+}
+
+impl<N> BoxScope<N> {
+    pub(crate) fn root(&self) -> LayoutBoxId {
+        match self {
+            Self::Boundary(scope) => scope.root,
+            Self::Inline(scope) => scope.root,
+            Self::RemovedPositioned(parent) => *parent,
+        }
+    }
 }
 
 #[cold]
@@ -669,21 +895,28 @@ pub(crate) fn refresh_box_scope<S, R>(
     source: &S,
     styles: &mut R,
     world: &mut LayoutWorld<S::NodeId>,
-    mut scope: BoxScope<'_, S::NodeId>,
+    mut edit: BoxEdit<S::NodeId>,
     output_prefix: Option<&mut usize>,
-) -> Result<Option<(usize, usize)>, LayoutError>
+) -> Result<Option<(BoxScope<S::NodeId>, usize, usize)>, LayoutError>
 where
     S: LayoutSource,
     R: LayoutStyleResolver<S::NodeId>,
 {
-    let (root, previous) = match &mut scope {
-        BoxScope::Boundary(s) => (s.root, std::mem::take(&mut s.members)),
-        BoxScope::Inline(s) => (s.root, std::mem::take(&mut s.members)),
+    let (root, previous) = match &mut edit {
+        BoxEdit::Boundary(s) => (s.root, std::mem::take(&mut s.members)),
+        BoxEdit::Inline(s) => (s.root, std::mem::take(&mut s.members)),
+        BoxEdit::InsertPositioned { parent, remove, .. } => remove.as_mut().map_or_else(
+            || (*parent, HashSet::new()),
+            |s| (s.root, std::mem::take(&mut s.members)),
+        ),
+    };
+    let node = match &edit {
+        BoxEdit::InsertPositioned { node, .. } => *node,
+        _ => world.boxes[root]
+            .source
+            .expect("selected boundary has a source"),
     };
     let previous_members = &previous;
-    let node = world.boxes[root]
-        .source
-        .expect("selected boundary has a source");
     let mut builder = BoxBuilder::new(source, styles);
     builder.source_root = Some(source.root());
     let mut cursor = source.flat_parent(node);
@@ -723,29 +956,89 @@ where
     builder.retained = Some(retained);
     builder.enter_source(node)?;
     let mut children = ChildBoxes::default();
-    let parent = world.boxes[root]
-        .parent
-        .expect("a relayout boundary has a formatting parent");
-    if matches!(scope, BoxScope::Inline(_)) {
-        builder.refresh_container(world, root, node, None, false, &mut children)?;
+    let mut scope = match edit {
+        BoxEdit::Inline(s) => {
+            builder.refresh_container(world, root, node, None, false, &mut children)?;
+            if children.boxes.as_slice() != [root] {
+                return Ok(None);
+            }
+            BoxScope::Inline(s)
+        }
+        BoxEdit::InsertPositioned {
+            parent,
+            index,
+            remove,
+            ..
+        } => {
+            if let Some(old) = remove
+                && old.detach_positioned(world).is_none()
+            {
+                return Ok(None);
+            }
+            builder.build_element(
+                world,
+                node,
+                ChildStream::principal(parent),
+                None,
+                None,
+                &mut children,
+            )?;
+            let &[id] = children.boxes.as_slice() else {
+                return Ok(None);
+            };
+            if world.boxes[id].source != Some(node) {
+                return Ok(None);
+            }
+            world.boxes[parent].children.insert(index, id);
+            let Some(scope) = RelayoutScope::attach_positioned(world, parent, id) else {
+                return Ok(None);
+            };
+            BoxScope::Boundary(Box::new(scope))
+        }
+        BoxEdit::Boundary(s) => {
+            let parent = world.boxes[root]
+                .parent
+                .expect("boundary has a formatting parent");
+            builder.build_element(
+                world,
+                node,
+                ChildStream::principal(parent),
+                Some(root),
+                Some(root),
+                &mut children,
+            )?;
+            match children.boxes.as_slice() {
+                &[id] if id == root => BoxScope::Boundary(s),
+                [] if positioned_child_parent(world, root) == Some(parent)
+                    && world.boxes[parent].source == source.flat_parent(node)
+                    && builder
+                        .styles
+                        .element_styles(node)?
+                        .is_some_and(|s| s.primary().display() == LayoutDisplay::None)
+                    && s.detach_positioned(world).is_some() =>
+                {
+                    BoxScope::RemovedPositioned(parent)
+                }
+                _ => {
+                    RelayoutRejection::IncompatibleStructure.trace("refresh", None);
+                    return Ok(None);
+                }
+            }
+        }
+    };
+    let root = scope.root();
+    let members = if matches!(scope, BoxScope::RemovedPositioned(_)) {
+        HashSet::new()
     } else {
-        builder.build_element(
-            world,
-            node,
-            ChildStream::principal(parent),
-            Some(root),
-            Some(root),
-            &mut children,
-        )?;
-    }
+        scope_members(world, root)
+    };
     builder.active_sources.remove(&node);
-    if children.boxes.as_slice() != [root] {
-        RelayoutRejection::IncompatibleStructure.trace("refresh", None);
-        return Ok(None);
-    }
-    let members = scope_members(world, root);
     for &id in &members {
-        if world.boxes[id].owner == Some(node) && world.boxes[id].pseudo.is_some() {
+        if world.boxes[id].owner == Some(node)
+            && world.boxes[id].pseudo.is_some()
+            && !(world.boxes[root].style.is_absolute_positioned()
+                && world.boxes[id].style.is_absolute_positioned())
+        {
             RelayoutRejection::IncompatibleStructure.trace("refresh", None);
             return Ok(None);
         }
@@ -781,11 +1074,12 @@ where
         RelayoutRejection::IncompatibleStructure.trace("refresh", None);
         return Ok(None);
     };
-    match scope {
+    match &mut scope {
         BoxScope::Boundary(s) => s.members = members,
         BoxScope::Inline(s) => s.members = members,
+        BoxScope::RemovedPositioned(_) => {}
     }
-    Ok(Some((count, pruned)))
+    Ok(Some((scope, count, pruned)))
 }
 
 /// Refresh the owned formatting tree between publications. Construction
