@@ -464,11 +464,12 @@ fn write_document_type(output: &mut String, name: &str, public_id: &str, system_
     if !public_id.is_empty() {
         output.push_str(" PUBLIC \"");
         output.push_str(public_id);
-        output.push_str("\" \"");
-        output.push_str(system_id);
         output.push('"');
     } else if !system_id.is_empty() {
-        output.push_str(" SYSTEM \"");
+        output.push_str(" SYSTEM");
+    }
+    if !system_id.is_empty() {
+        output.push_str(" \"");
         output.push_str(system_id);
         output.push('"');
     }

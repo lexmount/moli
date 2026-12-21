@@ -348,3 +348,34 @@ fn xml_serialization_avoids_conflicting_ordinary_prefix_declarations() {
         .expect("XML prefix reservation probe should evaluate");
     assert_eq!(result, "urn:ordinary|urn:element|urn:ordinary|1");
 }
+
+#[test]
+fn xml_serializer_emits_only_present_doctype_identifiers() {
+    let mut vm = new_storage_html_test_vm(
+        "https://xml-serializer-emits-only-present-doctype-identifiers.test/",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          const serializer = new XMLSerializer();
+          const cases = [
+            ['', '', '<!DOCTYPE root>'],
+            ['public', '', '<!DOCTYPE root PUBLIC "public">'],
+            ['', 'system', '<!DOCTYPE root SYSTEM "system">'],
+            ['public', 'system', '<!DOCTYPE root PUBLIC "public" "system">']
+          ];
+          for (const [publicId, systemId, expected] of cases) {
+            const type = document.implementation.createDocumentType('root', publicId, systemId);
+            if (serializer.serializeToString(type) !== expected) return false;
+            const doc = document.implementation.createDocument(null, 'root', type);
+            if (serializer.serializeToString(type) !== expected ||
+                !serializer.serializeToString(doc).startsWith(expected + '<root')) return false;
+          }
+          return true;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
