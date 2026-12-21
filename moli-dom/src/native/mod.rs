@@ -56,7 +56,7 @@ pub use html_serialization::{
     HtmlSerializationInsertion, HtmlSerializationLimitExceeded, HtmlSerializationPolicy,
     escape_html_attribute_into_string,
 };
-pub use interaction::{ContentEditableState, FocusSupport};
+pub use interaction::{ContentEditableState, FocusSupport, FocusTarget};
 pub use node::{
     CDataSection, Comment, LiveDomNodeMetadata, NativeNodeId, Node, NodeData, NodeFlags, NodeType,
     ProcessingInstruction, ProcessingInstructionAttributes, Text,

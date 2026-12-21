@@ -38,6 +38,21 @@ pub enum FocusSupport {
     LayoutDependent,
 }
 
+/// A control provided by the user agent can share the DOM anchor of its host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FocusTarget {
+    Element(NativeNodeId),
+    DetailsSummary(NativeNodeId),
+}
+
+impl FocusTarget {
+    pub fn anchor(self) -> NativeNodeId {
+        match self {
+            Self::Element(handle) | Self::DetailsSummary(handle) => handle,
+        }
+    }
+}
+
 impl Element {
     /// The raw target of a navigable HTML or SVG hyperlink, including an empty
     /// target. URL resolution uses the element's owner document.
@@ -106,6 +121,10 @@ impl NativeDom {
         }
         self.child_ids(details)
             .find(|child| self.is_html_element_named(*child, "summary"))
+    }
+
+    pub fn has_default_summary(&self, details: NativeNodeId) -> bool {
+        self.is_html_element_named(details, "details") && self.main_summary_child(details).is_none()
     }
 
     /// Resolve both explicit editing hosts and the implicit hosts of a

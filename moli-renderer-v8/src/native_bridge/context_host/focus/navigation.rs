@@ -1,11 +1,11 @@
 use super::PageScriptHost;
 use crate::document_runtime::DomHandle;
-use crate::dom::native::{DomHost, DomSlotAssignmentChange};
+use crate::dom::native::{DomHost, DomSlotAssignmentChange, FocusTarget};
 use crate::range_boundary::RangeBoundaryPoint;
 
 #[derive(Clone, Copy)]
 pub(crate) enum SequentialFocusStartingPoint {
-    Element(DomHandle),
+    Target(FocusTarget),
     Position(RangeBoundaryPoint),
     // The gap in a slot's assignment list can differ from the DOM boundary
     // in the host, especially for manual assignments.
@@ -18,14 +18,14 @@ pub(crate) enum SequentialFocusStartingPoint {
 impl SequentialFocusStartingPoint {
     pub(crate) fn element(self) -> Option<DomHandle> {
         match self {
-            Self::Element(element) => Some(element),
+            Self::Target(target) => Some(target.anchor()),
             Self::Position(_) | Self::SlotPosition { .. } => None,
         }
     }
 
     pub(in crate::native_bridge) fn container(self) -> DomHandle {
         match self {
-            Self::Element(element) => element,
+            Self::Target(target) => target.anchor(),
             Self::Position(point) => point.container(),
             Self::SlotPosition { slot, .. } => slot,
         }

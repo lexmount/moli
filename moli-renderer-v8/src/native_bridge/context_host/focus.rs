@@ -1,5 +1,6 @@
 use super::{OwnerDispatchScope, PageScriptHost, PendingWindowMessageEndpoint};
 use crate::document_runtime::{DomHandle, EventTargetHandle};
+use crate::dom::native::FocusTarget;
 use crate::native_bridge::element::construct_window_focus_event;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,7 +24,7 @@ pub(crate) use navigation::SequentialFocusStartingPoint;
 
 #[derive(Default)]
 pub(super) struct DocumentFocusChangeState {
-    focused_area: Option<DomHandle>,
+    focused_area: Option<FocusTarget>,
     sequential_starting_point: Option<SequentialFocusStartingPoint>,
     epoch: u64,
 }
@@ -367,6 +368,7 @@ impl PageScriptHost {
             .filter_map(|(document, state)| {
                 state
                     .focused_area
+                    .map(FocusTarget::anchor)
                     .filter(|area| {
                         !self.dom_host().is_connected(*area)
                             || self.dom_host().owner_document_handle(*area) != Some(*document)
@@ -438,12 +440,17 @@ impl PageScriptHost {
     }
 
     pub(crate) fn document_focused_area(&self, document: DomHandle) -> Option<DomHandle> {
+        self.document_focus_target(document)
+            .map(FocusTarget::anchor)
+    }
+
+    pub(crate) fn document_focus_target(&self, document: DomHandle) -> Option<FocusTarget> {
         self.document_focus_changes
             .get(&document)
             .and_then(|state| state.focused_area)
-            .filter(|handle| {
-                self.dom_host().is_connected(*handle)
-                    && self.dom_host().owner_document_handle(*handle) == Some(document)
+            .filter(|target| {
+                self.dom_host().is_connected(target.anchor())
+                    && self.dom_host().owner_document_handle(target.anchor()) == Some(document)
             })
     }
 
@@ -459,7 +466,7 @@ impl PageScriptHost {
 
     fn clear_document_focus_record(&mut self, document: DomHandle, area: DomHandle) -> bool {
         if let Some(state) = self.document_focus_changes.get_mut(&document)
-            && state.focused_area == Some(area)
+            && state.focused_area.map(FocusTarget::anchor) == Some(area)
         {
             state.focused_area = None;
             // Preserve any earlier author focus change in this navigation.
@@ -501,11 +508,11 @@ impl PageScriptHost {
     pub(crate) fn note_document_focused_area(
         &mut self,
         document: DomHandle,
-        area: Option<DomHandle>,
+        area: Option<FocusTarget>,
     ) {
         let state = self.document_focus_changes.entry(document).or_default();
         if let Some(area) = area {
-            state.sequential_starting_point = Some(SequentialFocusStartingPoint::Element(area));
+            state.sequential_starting_point = Some(SequentialFocusStartingPoint::Target(area));
         }
         if state.focused_area != area {
             state.focused_area = area;
@@ -537,7 +544,9 @@ impl PageScriptHost {
         self.document_focus_changes
             .entry(document)
             .or_default()
-            .sequential_starting_point = target.map(SequentialFocusStartingPoint::Element);
+            .sequential_starting_point = target
+            .map(FocusTarget::Element)
+            .map(SequentialFocusStartingPoint::Target);
     }
 
     pub(crate) fn clear_local_focus_on_document_exit(&mut self, document: DomHandle) {
@@ -575,15 +584,20 @@ impl PageScriptHost {
     ) {
         // Update the selected Document and its ancestors. The transition owns
         // clearing the previous Document's focus before publishing this chain.
-        if let Some(mut next) = next {
-            while let Some(document) = self.dom_host().owner_document_handle(next) {
+        if let Some(handle) = next {
+            let mut next = self
+                .dom_host()
+                .active_focus_target()
+                .filter(|target| target.anchor() == handle)
+                .unwrap_or(FocusTarget::Element(handle));
+            while let Some(document) = self.dom_host().owner_document_handle(next.anchor()) {
                 self.note_document_focused_area(document, Some(next));
                 let Some(container) =
                     self.child_browsing_context_host_for_document_handle(document)
                 else {
                     break;
                 };
-                next = container;
+                next = FocusTarget::Element(container);
             }
         } else if let Some(document) =
             previous.and_then(|handle| self.dom_host().owner_document_handle(handle))

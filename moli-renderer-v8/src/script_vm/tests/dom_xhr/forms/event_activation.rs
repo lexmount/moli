@@ -110,6 +110,45 @@ fn space_key_updates_active_style_between_keydown_and_click() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn keyboard_activation_of_the_default_summary_is_cancelable_and_retargets_to_details() {
+    let mut vm = new_parsed_test_vm(
+        "https://details-keyboard.test/",
+        r#"<!doctype html><button id="start"></button><details id="item">Text</details>"#,
+    );
+    vm.eval(
+        r#"
+        const item = document.getElementById('item');
+        const clicks = [];
+        item.addEventListener('click', e => clicks.push([e.target.id, e.isTrusted, item.open]));
+        document.getElementById('start').focus();
+        "#,
+    )
+    .unwrap();
+    vm.dispatch_key_event("keydown", "Tab", "Tab", "", 0, false, false)
+        .unwrap();
+    vm.eval("item.click()").unwrap();
+    assert_eq!(vm.eval("item.open").unwrap(), "false");
+    vm.dispatch_key_event("keydown", "Enter", "Enter", "", 0, false, false)
+        .unwrap();
+    assert_eq!(vm.eval("item.open").unwrap(), "true");
+    vm.eval("item.addEventListener('click', e => e.preventDefault(), { once: true })")
+        .unwrap();
+    for expected in ["true", "false"] {
+        vm.dispatch_key_event("keydown", " ", "Space", "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("item.open").unwrap(), "true");
+        vm.dispatch_key_event("keyup", " ", "Space", "", 0, false, false)
+            .unwrap();
+        assert_eq!(vm.eval("item.open").unwrap(), expected);
+    }
+    assert_eq!(
+        vm.eval("JSON.stringify(clicks)").unwrap(),
+        r#"[["item",false,false],["item",true,false],["item",true,true],["item",true,true]]"#
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn keyboard_summary_clicks_are_trusted_and_cancelable() {
     let mut vm = new_parsed_test_vm(
         "https://summary-activation.test/",
