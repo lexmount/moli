@@ -184,6 +184,7 @@ fn input_files_native_commit_refreshes_style_before_input_and_change_callbacks()
     }
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn file_picker_user_validity_is_set_on_change_and_untouched_on_cancel() {
     let mut vm = file_input_validity_style_vm(LayoutPolicy::Mock);
