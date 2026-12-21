@@ -12,6 +12,38 @@ fn handle(vm: &StandaloneScriptVmHarness, id: &str) -> crate::dom::NodeId {
 }
 
 #[test]
+fn ace_date_and_time_changes_set_user_validity_before_notifying_listeners() {
+    let mut vm = new_parsed_test_vm(
+        "https://ace.test/",
+        "<!doctype html><input type=date required id=t value=2025-01-02><input type=time id=s required>",
+    );
+    let text = handle(&vm, "t");
+    let time = handle(&vm, "s");
+    vm.eval(r#"
+        const changes = [];
+        for (const field of document.querySelectorAll('input')) {
+            for (const name of ['input','change']) {
+                field.addEventListener(name, () => changes.push(field.id + ':' +
+                    (field.matches(':user-valid') ? 'valid' : field.matches(':user-invalid') ? 'invalid' : 'pristine')));
+            }
+        }
+    "#).unwrap();
+    vm.replace_control_text(text, "2025-01-02").unwrap();
+    vm.replace_control_text(time, "").unwrap();
+    assert_eq!(
+        vm.eval("document.querySelectorAll(':user-valid').length")
+            .unwrap(),
+        "0"
+    );
+    vm.replace_control_text(text, "").unwrap();
+    vm.replace_control_text(time, "12:45").unwrap();
+    assert_eq!(
+        vm.eval("changes.join(',')").unwrap(),
+        "t:invalid,t:invalid,s:valid,s:valid"
+    );
+}
+
+#[test]
 fn select_validates_target_and_all_values_before_changing_selection() {
     let mut vm = new_parsed_test_vm(
         "https://select.test/",
