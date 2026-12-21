@@ -2885,6 +2885,30 @@ fn script_type_and_language_classification_matches_wpt_matrix() {
     assert_eq!(result, "");
 }
 #[test]
+fn cue_line_and_position_convert_objects_as_keywords() {
+    let mut vm = new_storage_test_vm("https://cue-attributes.test/");
+    assert_eq!(vm.eval(r#"(() => {
+        const cue = new VTTCue(0, 1, 'caption');
+        for (const name of ['line', 'position']) {
+            let hints = [];
+            cue[name] = { [Symbol.toPrimitive](hint) { hints.push(hint); return 'auto'; } };
+            if (cue[name] !== 'auto' || hints.join() !== 'string') throw Error('conversion');
+            cue[name] = 15.5;
+            for (const invalid of ['25', NaN, Infinity, true, null, new Number(25)]) {
+                let error;
+                try { cue[name] = invalid; } catch (e) { error = e; }
+                if (!(error instanceof TypeError) || cue[name] !== 15.5) throw Error('invalid union');
+            }
+        }
+        cue.line = -2;
+        let error;
+        try { cue.position = -2; } catch (e) { error = e; }
+        if (error?.name !== 'IndexSizeError' || cue.position !== 15.5 || cue.line !== -2) throw Error('range');
+        return true;
+    })()"#).unwrap(), "true");
+}
+
+#[test]
 fn vtt_cue_accessors_follow_webidl_and_resort_track_cues() {
     let mut vm = new_storage_test_vm("https://vtt-cue-accessors.test/");
 

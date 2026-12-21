@@ -697,6 +697,48 @@ fn text_track_cue_line_getter<'s>(
     rv.set(value);
 }
 
+#[derive(webidl::WebIdlEnum)]
+#[webidl(name = "AutoKeyword", rename_all = "lowercase")]
+enum AutoKeyword {
+    Auto,
+}
+
+#[derive(Clone, Copy)]
+enum LineAndPositionSetting {
+    Auto,
+    Number(f64),
+}
+
+impl<'s> webidl::WebIdlConverter<'s> for LineAndPositionSetting {
+    type Options = ();
+
+    fn convert(
+        scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+        context: webidl::Context,
+        _: &(),
+    ) -> Result<Self, webidl::WebIdlError> {
+        // A (double or enum) union selects the numeric member only for a
+        // Number. Other values use the string member, including objects.
+        if value.is_number() {
+            webidl::convert::<webidl::Double>(scope, value, context)
+                .map(|value| Self::Number(value.0))
+        } else {
+            webidl::convert::<webidl::EnumValue<AutoKeyword>>(scope, value, context)
+                .map(|_| Self::Auto)
+        }
+    }
+}
+
+impl<'s> moli_webapi_declare::WebApiValue<'s> for LineAndPositionSetting {
+    fn to_v8_value(&self, scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        Some(match self {
+            Self::Auto => crate::util::v8str(scope, "auto").into(),
+            Self::Number(value) => v8::Number::new(scope, *value).into(),
+        })
+    }
+}
+
 fn text_track_cue_line_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -705,18 +747,20 @@ fn text_track_cue_line_setter<'s>(
     let Some(receiver) = text_track_cue_receiver(scope, &args) else {
         return;
     };
-    let value = args.get(0);
-    if value.is_string()
-        && let Some(value) = value.to_string(scope)
-        && value.to_rust_string_lossy(scope) == "auto"
-    {
-        set_private_string(scope, receiver, TEXT_TRACK_CUE_LINE_SLOT, "auto");
-        return;
-    }
-    let Some(value) = finite_double_property(scope, value, "TextTrackCue", "line") else {
-        return;
+    let value = match webidl::convert::<LineAndPositionSetting>(
+        scope,
+        args.get(0),
+        webidl::Context::member("VTTCue", "line"),
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
     };
-    set_private_number(scope, receiver, TEXT_TRACK_CUE_LINE_SLOT, value);
+    let value = moli_webapi_declare::WebApiValue::to_v8_value(&value, scope)
+        .expect("converted cue setting");
+    set_private_value(scope, receiver, TEXT_TRACK_CUE_LINE_SLOT, value);
 }
 
 fn text_track_cue_position_getter<'s>(
@@ -740,18 +784,20 @@ fn text_track_cue_position_setter<'s>(
     let Some(receiver) = text_track_cue_receiver(scope, &args) else {
         return;
     };
-    let value = args.get(0);
-    if value.is_string()
-        && let Some(value) = value.to_string(scope)
-        && value.to_rust_string_lossy(scope) == "auto"
-    {
-        set_private_string(scope, receiver, TEXT_TRACK_CUE_POSITION_SLOT, "auto");
-        return;
-    }
-    let Some(value) = finite_double_property(scope, value, "TextTrackCue", "position") else {
-        return;
+    let value = match webidl::convert::<LineAndPositionSetting>(
+        scope,
+        args.get(0),
+        webidl::Context::member("VTTCue", "position"),
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
     };
-    if !(0.0..=100.0).contains(&value) {
+    if let LineAndPositionSetting::Number(number) = value
+        && !(0.0..=100.0).contains(&number)
+    {
         throw_dom_exception(
             scope,
             "IndexSizeError",
@@ -760,7 +806,9 @@ fn text_track_cue_position_setter<'s>(
         );
         return;
     }
-    set_private_number(scope, receiver, TEXT_TRACK_CUE_POSITION_SLOT, value);
+    let value = moli_webapi_declare::WebApiValue::to_v8_value(&value, scope)
+        .expect("converted cue setting");
+    set_private_value(scope, receiver, TEXT_TRACK_CUE_POSITION_SLOT, value);
 }
 
 fn text_track_cue_size_getter<'s>(
