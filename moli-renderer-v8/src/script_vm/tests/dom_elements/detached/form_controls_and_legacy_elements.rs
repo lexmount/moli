@@ -1253,7 +1253,7 @@ fn detached_simple_structural_accessors_use_owner_prototypes() {
   }
   method(HTMLDialogElement.prototype, "show", 0);
   method(HTMLDialogElement.prototype, "showModal", 0);
-  method(HTMLDialogElement.prototype, "close", 1);
+  method(HTMLDialogElement.prototype, "close", 0);
 
   const detachedDoc = document.implementation.createHTMLDocument("");
   for (const [doc, label] of [[document, "live"], [detachedDoc, "detached"]]) {
@@ -1842,4 +1842,33 @@ fn windowless_textarea_defaults_use_direct_child_text() {
         })()
     "#).unwrap();
     assert_eq!(result, "true");
+}
+
+#[test]
+fn dialog_close_preserves_original_domstring_units_and_omitted_results() {
+    let mut vm = new_storage_html_test_vm("https://dialog-close-return-value.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const dialog = document.body.appendChild(document.createElement('dialog'));
+            const initial = 'before\ud800';
+            dialog.returnValue = initial;
+            if (dialog.returnValue !== initial) return 'property';
+            for (const args of [[], [undefined]]) {
+                dialog.show();
+                dialog.close(...args);
+                if (dialog.open || dialog.returnValue !== initial) return 'omitted';
+            }
+            dialog.show();
+            const sentinel = {};
+            try { dialog.close({toString() { throw sentinel; }}); return 'no exception'; }
+            catch (e) { if (e !== sentinel || !dialog.open || dialog.returnValue !== initial) return 'exception'; }
+            let calls = 0;
+            const result = '\udc00after';
+            dialog.close({toString() { ++calls; return result; }});
+            if (calls !== 1 || dialog.open || dialog.returnValue !== result) return 'close';
+            if (HTMLDialogElement.prototype.close.length !== 0) return 'arity';
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
 }

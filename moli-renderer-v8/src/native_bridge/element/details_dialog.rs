@@ -1,5 +1,6 @@
 use dom::ElementState as StyloElementState;
 
+use crate::dom::native::DomStringValue;
 use crate::{
     document_runtime::DomHandle,
     dom_presentation::is_details_content_child,
@@ -20,7 +21,7 @@ use super::reflection::set_dom_string_attribute_property_on_object;
 use super::toggle_event::queue_element_toggle_event;
 use super::{
     construct_simple_event, dispatch_public_event, html_element_getter_receiver,
-    html_element_setter_receiver, property_dom_string_value, set_reflected_boolean_attribute,
+    html_element_setter_receiver, set_reflected_boolean_attribute,
 };
 
 pub(crate) fn queue_details_toggle_event_for_attribute_change(
@@ -100,7 +101,8 @@ pub(crate) fn queue_parser_details_toggle_events_in_subtree(
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLDialogElement.close")]
 struct DialogCloseArgs {
-    return_value: Option<String>,
+    #[webidl(converter = "raw")]
+    return_value: Option<webidl::DomString16>,
 }
 
 pub(super) fn details_child_participates(
@@ -396,9 +398,9 @@ pub(super) fn dialog_return_value_getter_function<'s>(
         .dom_host()
         .node(handle)
         .and_then(|node| node.as_element())
-        .map(|element| element.dialog_return_value())
+        .map(|element| element.dialog_return_value().utf16_units())
         .unwrap_or_default();
-    let Some(value) = v8_string(scope, value) else {
+    let Some(value) = crate::util::v8_string_from_utf16_units(scope, &value) else {
         rv.set_null();
         return;
     };
@@ -415,14 +417,20 @@ pub(super) fn dialog_return_value_setter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(value) =
-        property_dom_string_value(scope, args.get(0), "HTMLDialogElement", "returnValue")
-    else {
-        return;
+    let value = match webidl::convert::<webidl::DomString16>(
+        scope,
+        args.get(0),
+        webidl::Context::member("HTMLDialogElement", "returnValue"),
+    ) {
+        Ok(value) => DomStringValue::from_utf16(&value.0),
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
     };
     let _ = unsafe { &mut *runtime_ptr }
         .dom_host_mut()
-        .set_dialog_return_value(handle, &value);
+        .set_dialog_return_value(handle, value);
     rv.set_undefined();
 }
 
@@ -500,14 +508,21 @@ pub(super) fn dialog_close_callback<'s>(
     let Ok((runtime_ptr, handle)) = dialog_runtime_and_handle_from_object(scope, object) else {
         return;
     };
-    close_dialog_element(scope, runtime_ptr, handle, parsed.return_value.as_deref());
+    close_dialog_element(
+        scope,
+        runtime_ptr,
+        handle,
+        parsed
+            .return_value
+            .map(|value| DomStringValue::from_utf16(&value.0)),
+    );
 }
 
 pub(in crate::native_bridge::element) fn close_dialog_element(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
-    return_value: Option<&str>,
+    return_value: Option<DomStringValue>,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
     if !runtime.dom_host().is_html_element_named(handle, "dialog")

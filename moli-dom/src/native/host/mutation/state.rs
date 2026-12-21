@@ -522,7 +522,11 @@ impl DomHost {
         effects
     }
 
-    pub fn set_dialog_return_value(&mut self, handle: DomHandle, value: &str) -> bool {
+    pub fn set_dialog_return_value(
+        &mut self,
+        handle: DomHandle,
+        value: crate::native::DomStringValue,
+    ) -> bool {
         let did_change = {
             let Some(element) = self
                 .node_mut(handle)
