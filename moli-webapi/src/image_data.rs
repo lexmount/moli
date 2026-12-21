@@ -6,7 +6,7 @@ use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_value, global_constructor_object,
     throw_type_error, v8_string,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
 use moli_webidl as webidl;
 use std::str::FromStr;
 use webidl::{SnapshotPrototype, WebIdlDictionarySerialize};
@@ -192,8 +192,9 @@ fn image_data_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
+    let receiver = web_api_object_target(scope, args.this()).expect("validated ImageData receiver");
     let value =
-        get_private_value(scope, args.this(), slot).unwrap_or_else(|| v8::undefined(scope).into());
+        get_private_value(scope, receiver, slot).unwrap_or_else(|| v8::undefined(scope).into());
     rv.set(value);
 }
 
@@ -345,6 +346,7 @@ pub fn image_data_clone_payload_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<ImageDataClonePayload> {
+    let object = web_api_object_target(scope, object)?;
     let (width, height) = image_data_dimensions_from_object(scope, object)?;
     let bytes = image_data_bytes_from_object(scope, object)?;
     if bytes.len() != rgba8_byte_len(width, height)? {
@@ -364,6 +366,7 @@ pub fn image_data_dimensions_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(u32, u32)> {
+    let object = web_api_object_target(scope, object)?;
     Some((
         image_data_dimension_from_object_slot(scope, object, IMAGE_DATA_WIDTH_SLOT)?,
         image_data_dimension_from_object_slot(scope, object, IMAGE_DATA_HEIGHT_SLOT)?,
@@ -396,6 +399,7 @@ pub fn image_data_bytes_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<Vec<u8>> {
+    let object = web_api_object_target(scope, object)?;
     let view = get_private_value(scope, object, IMAGE_DATA_DATA_SLOT)
         .and_then(|value| v8::Local::<v8::Uint8ClampedArray>::try_from(value).ok())?;
     let mut bytes = vec![0; view.byte_length()];
