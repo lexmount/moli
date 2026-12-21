@@ -1449,7 +1449,11 @@ impl Element {
         let input_min = range_attribute("min");
         let input_max = range_attribute("max");
         let input_step = range_attribute("step");
-        let input_value = range_attribute("value");
+        let input_value = if input_type == InputType::Email && attribute_name == "multiple" {
+            self.attribute_ns("", "value").map(str::to_owned)
+        } else {
+            range_attribute("value")
+        };
         self.rare_data.sync_control_state_from_attribute(
             self.namespace.as_ref(),
             self.local_name.as_ref(),
