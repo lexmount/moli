@@ -76,6 +76,59 @@ impl ElementRenderedStyle {
     }
 }
 
+/// Return a contiguous text run only when no atomic box, block or editing
+/// boundary separates the source and destination.
+pub(crate) fn adjacent_inline_text(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    mut current: DomHandle,
+    forward: bool,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host();
+    let mut observation = StyleObservation::new(runtime);
+    let mut inline = |handle| {
+        let style = ElementRenderedStyle::read_in_scope(&mut observation, handle);
+        style.visibility_visible
+            && !style.hides_contents
+            && matches!(
+                style.display,
+                ComputedDisplayKind::Inline | ComputedDisplayKind::Contents
+            )
+    };
+    loop {
+        let node = dom.node(current)?;
+        if let Some(sibling) = if forward {
+            dom.next_sibling(current)
+        } else {
+            node.prev_sibling()
+        } {
+            current = sibling;
+            break;
+        }
+        current = dom.parent_node(current)?;
+        if current == host || !inline(current) {
+            return None;
+        }
+    }
+    loop {
+        if super::contenteditable_editing_host(runtime, current) != Some(host) {
+            return None;
+        }
+        let node = dom.node(current)?;
+        if node.as_text().is_some() {
+            return Some(current);
+        }
+        if node.as_element().is_none() || !inline(current) {
+            return None;
+        }
+        current = if forward {
+            node.first_child()?
+        } else {
+            node.last_child()?
+        };
+    }
+}
+
 fn computed_display_kind(value: &str) -> ComputedDisplayKind {
     match value {
         "none" => ComputedDisplayKind::None,

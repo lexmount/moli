@@ -462,6 +462,33 @@ fn selection_modify_move_line_and_paragraph_collapses_selection_to_adjacent_text
     );
 }
 #[test]
+fn selection_modify_consumes_the_adjacent_inline_grapheme() {
+    let mut vm = new_storage_html_test_vm("https://inline-selection-step.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.body.appendChild(document.createElement('div'));
+            host.contentEditable = 'true';
+            host.innerHTML = '<i>x<span>a\u0308</span></i><b>\u{1f600}q</b>';
+            host.focus();
+            const a = host.querySelector('span').firstChild;
+            const b = host.lastChild.firstChild;
+            const s = getSelection();
+            s.collapse(a, a.length);
+            s.modify('extend','forward','character');
+            if (s.isCollapsed || s.focusNode !== b || s.focusOffset !== 2 || String(s) !== '\u{1f600}') return 'forward';
+            s.collapse(b, 0);
+            s.modify('extend','backward','character');
+            if (s.isCollapsed || s.focusNode !== a || s.focusOffset !== 0 || String(s) !== 'a\u0308') return 'backward';
+            host.innerHTML = '<b>ab</b><i>cd</i>';
+            s.collapse(host.firstChild.firstChild, 2);
+            s.modify('move','forward','character');
+            return s.isCollapsed && s.focusNode === host.lastChild.firstChild && s.focusOffset === 1 ? 'ok' : 'move';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_modify_skips_contenteditable_false_islands() {
     let mut vm = new_storage_test_vm("https://selection-modify-non-editable.test/");
 
