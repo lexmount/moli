@@ -2229,64 +2229,77 @@ impl ScriptVm {
                     }
                     return Ok(outcome);
                 }
-                Some(MouseReleaseFollowUp::DispatchEvent {
-                    name: follow_up_event_name,
-                    target,
-                }) => {
+                Some(MouseReleaseFollowUp::Auxiliary(target)) => {
+                    suppress_compat_mouse_events = false;
                     let had_pending_top_level_navigation_before_event =
                         unsafe { &*runtime_ptr }.has_pending_location_navigation();
                     let pending_child_navigations_before_event = unsafe { &*runtime_ptr }
                         .pending_live_child_browsing_context_navigation_snapshot();
-                    let dispatched = dispatch_click_event(
+                    let mut pending_download = None;
+                    // Platforms may show the context menu before or after mouseup.
+                    // Keep our release-time policy; cancellation does not suppress auxclick.
+                    #[cfg(feature = "molio")]
+                    let mut context_menu = None;
+                    if button == 2
+                        && let Some(handle) = mouse_dispatch_handle
+                        && dispatch_click_event(
+                            scope,
+                            runtime_ptr,
+                            handle,
+                            "contextmenu",
+                            coordinates_for(handle),
+                            0,
+                            button,
+                            buttons,
+                            modifiers,
+                            click_source,
+                        )
+                        .is_some_and(|event| event.allows_default())
+                    {
+                        #[cfg(feature = "molio")]
+                        {
+                            context_menu = crate::native_bridge::element::viewport_context_menu(
+                                scope,
+                                runtime_ptr,
+                                handle,
+                                coordinates_for(handle),
+                            );
+                        }
+                    }
+                    if let Some(dispatched) = dispatch_click_event(
                         scope,
                         runtime_ptr,
                         target,
-                        follow_up_event_name,
+                        "auxclick",
                         coordinates_for(target),
                         click_count.max(1),
                         button,
                         buttons,
                         modifiers,
                         click_source,
-                    );
-                    #[cfg(feature = "molio")]
-                    if follow_up_event_name == "contextmenu"
-                        && dispatched.is_some_and(|event| event.allows_default())
+                    ) && dispatched.allows_default()
                     {
-                        return Ok(RendererInputDispatchOutcome {
-                            handled: true,
-                            context_menu: crate::native_bridge::element::viewport_context_menu(
-                                scope,
-                                runtime_ptr,
-                                target,
-                                coordinates_for(target),
-                            ),
-                            ..Default::default()
-                        });
+                        pending_download = perform_auxiliary_link_default_action(
+                            scope,
+                            runtime_ptr,
+                            target,
+                            button,
+                            modifiers,
+                            &pending_child_navigations_before_event,
+                        );
                     }
-                    if follow_up_event_name == "auxclick" {
-                        let pending_download =
-                            if dispatched.is_some_and(|event| event.allows_default()) {
-                                perform_auxiliary_link_default_action(
-                                    scope,
-                                    runtime_ptr,
-                                    target,
-                                    button,
-                                    modifiers,
-                                    &pending_child_navigations_before_event,
-                                )
-                            } else {
-                                None
-                            };
-                        return Ok(RendererInputDispatchOutcome {
-                            handled: true,
-                            triggered_top_level_navigation:
-                                !had_pending_top_level_navigation_before_event
-                                    && unsafe { &*runtime_ptr }.has_pending_location_navigation(),
-                            pending_download,
-                            ..Default::default()
-                        });
-                    }
+                    return Ok(RendererInputDispatchOutcome {
+                        handled: true,
+                        #[cfg(feature = "molio")]
+                        context_menu,
+                        wheel: None,
+                        triggered_top_level_navigation:
+                            !had_pending_top_level_navigation_before_event
+                                && unsafe { &*runtime_ptr }.has_pending_location_navigation(),
+                        pending_download,
+                        pending_file_chooser: None,
+                        intercepted_drag: None,
+                    });
                 }
                 None => {}
             }

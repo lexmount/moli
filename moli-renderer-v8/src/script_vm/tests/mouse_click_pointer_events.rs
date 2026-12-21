@@ -61,6 +61,7 @@ fn mouse_clicks_and_contextmenu_use_pointer_event_defaults() {
             ["click", "PointerEvent", true, "mouse", 1, 0, 1, true],
             ["auxclick", "PointerEvent", true, "mouse", 1, 1, 1, true],
             ["contextmenu", "PointerEvent", true, "mouse", 1, 2, 0, true],
+            ["auxclick", "PointerEvent", true, "mouse", 1, 2, 1, true],
         ]),
     );
 }
@@ -100,6 +101,7 @@ fn pen_clicks_keep_pointer_identity_but_reset_device_properties() {
             ["dblclick", "MouseEvent", true, null, null, 0, 2, true],
             ["auxclick", "PointerEvent", true, "pen", 23, 1, 2, true],
             ["contextmenu", "PointerEvent", true, "pen", 31, 2, 0, true],
+            ["auxclick", "PointerEvent", true, "pen", 31, 2, 2, true],
         ]),
     );
 }
@@ -273,4 +275,25 @@ fn label_click_keeps_the_pointer_source_and_click_count() {
             ["control", "", -1, false, 0, false, 0, 0],
         ]),
     );
+}
+
+#[test]
+fn canceling_the_menu_does_not_consume_auxiliary_button_releases() {
+    let mut vm = click_test_vm();
+    vm.eval("document.addEventListener('contextmenu', event => event.preventDefault());")
+        .unwrap();
+    for (button, pressed) in [(2, 2), (3, 8), (4, 16)] {
+        vm.dispatch_mouse_event_at_point(100.0, 30.0, "mousedown", button, Some(pressed), 0.0, 0.0)
+            .unwrap();
+        vm.dispatch_mouse_event_at_point(100.0, 30.0, "mouseup", button, Some(0), 0.0, 0.0)
+            .unwrap();
+    }
+    let buttons: Vec<_> = click_rows(&mut vm)
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row[0] == "auxclick")
+        .map(|row| row[5].as_i64().unwrap())
+        .collect();
+    assert_eq!(buttons, [2, 3, 4]);
 }

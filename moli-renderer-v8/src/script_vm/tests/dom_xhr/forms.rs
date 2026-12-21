@@ -4520,6 +4520,39 @@ fn middle_auxclick_runs_the_anchor_default_action_in_the_background() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn secondary_auxclick_dispatches_without_following_the_link() {
+    let mut vm = new_storage_html_test_vm("https://secondary-auxclick.test/");
+    vm.eval(
+        r#"
+        document.body.style.margin = '0';
+        const link = document.createElement('a');
+        link.href = '/destination';
+        link.style.cssText = 'display:block;width:100px;height:100px';
+        document.body.append(link);
+        const events = [];
+        for (const type of ['contextmenu', 'auxclick']) {
+            link.addEventListener(type, event => events.push([event.type, event.button]));
+        }
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    vm.dispatch_mouse_event_at_point(20.0, 20.0, "mousedown", 2, None, 0.0, 0.0)
+        .unwrap();
+    let outcome = vm
+        .dispatch_mouse_event_at_point(20.0, 20.0, "mouseup", 2, None, 0.0, 0.0)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["contextmenu",2],["auxclick",2]]"#
+    );
+    assert!(!outcome.triggered_top_level_navigation);
+    assert!(vm.take_pending_location_navigation_with_seed().is_none());
+    assert!(vm.take_pending_popup_activations().is_empty());
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn canceling_middle_auxclick_suppresses_the_anchor_default_action() {
     let mut vm = new_storage_test_vm("https://middle-auxclick-canceled.test/path/index.html");
     vm.eval(
