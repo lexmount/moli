@@ -1,6 +1,9 @@
 use std::{collections::HashMap, ops::Range};
 
-use anyrender::{Paint, Scene, recording::RenderCommand};
+use anyrender::{
+    Paint, Scene,
+    recording::{ClipShape, RenderCommand},
+};
 use krilla::{
     color::rgb,
     geom::{Path, PathBuilder, Transform},
@@ -594,9 +597,13 @@ impl<'a, 's> PdfPainter<'a, 's> {
                     self.surface.pop();
                 }
                 RenderCommand::PushClipLayer(cmd) => {
+                    let clip = match cmd.clip {
+                        ClipShape::Rect(rect) => rect.into_path(0.1),
+                        ClipShape::Path(path) => path,
+                    };
                     self.surface.push_clip_path(
-                        &path(&(cmd.transform * cmd.clip)).unwrap(),
-                        &FillRule::NonZero,
+                        &path(&(cmd.transform * clip)).unwrap(),
+                        &fill_rule(cmd.fill),
                     );
                 }
                 RenderCommand::PopLayer => self.surface.pop(),
@@ -809,11 +816,14 @@ fn supported(scene: &Scene) -> bool {
         _ => false,
     })
 }
-fn brush(paint: &Paint, matrix: Option<Affine>, rule: peniko::Fill) -> Option<Fill> {
-    let fill_rule = match rule {
+fn fill_rule(rule: peniko::Fill) -> FillRule {
+    match rule {
         peniko::Fill::NonZero => FillRule::NonZero,
         peniko::Fill::EvenOdd => FillRule::EvenOdd,
-    };
+    }
+}
+fn brush(paint: &Paint, matrix: Option<Affine>, rule: peniko::Fill) -> Option<Fill> {
+    let fill_rule = fill_rule(rule);
     match paint {
         Paint::Solid(color) => {
             let [r, g, b, a] = color.components;

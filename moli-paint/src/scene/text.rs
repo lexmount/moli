@@ -11,8 +11,7 @@
 
 use super::to_backend_color;
 use crate::geometry::{device_transform, finite_nonnegative, finite_or_zero};
-use anyrender::PaintScene;
-use anyrender::{Filter, filters::FilterEffect};
+use anyrender::{Filter, GlyphPixelSnap, PaintScene, filters::FilterEffect};
 use moli_layout::{
     PaintColor, PaintSnapshot, PaintTextDecoration, PaintTextDecorationStyle, PaintTextShadow,
 };
@@ -81,11 +80,7 @@ pub(super) fn paint_text_shadow(
     scene.draw_glyphs(
         &font.font,
         shadow.run.font_size,
-        if glyph_embolden == Vec2::ZERO {
-            anyrender::GlyphPixelSnap::Hinted
-        } else {
-            anyrender::GlyphPixelSnap::None
-        },
+        glyph_pixel_snap(glyph_embolden),
         &shadow.run.normalized_coords,
         glyph_embolden,
         Fill::NonZero,
@@ -177,7 +172,7 @@ pub(super) fn paint_glyph_run(
                 scene,
                 &font.font,
                 run.font_size,
-                anyrender::GlyphPixelSnap::None,
+                GlyphPixelSnap::None,
                 &run.normalized_coords,
                 glyph_embolden,
                 outline.as_ref(),
@@ -196,11 +191,7 @@ pub(super) fn paint_glyph_run(
     scene.draw_glyphs(
         &font.font,
         run.font_size,
-        if glyph_embolden == Vec2::ZERO {
-            anyrender::GlyphPixelSnap::Hinted
-        } else {
-            anyrender::GlyphPixelSnap::None
-        },
+        glyph_pixel_snap(glyph_embolden),
         &run.normalized_coords,
         glyph_embolden,
         Fill::NonZero,
@@ -324,6 +315,14 @@ pub(crate) fn text_decoration_bounds(decoration: &PaintTextDecoration) -> Option
         outset = outset.max(decoration_wave_amplitude(thickness) + thickness * 0.5);
     }
     Some(Rect::new(x, y, x + width, y).inflate(outset, outset))
+}
+
+pub(crate) fn glyph_pixel_snap(embolden: Vec2) -> GlyphPixelSnap {
+    if embolden == Vec2::ZERO {
+        GlyphPixelSnap::Hinted
+    } else {
+        GlyphPixelSnap::None
+    }
 }
 
 fn backend_glyph_embolden(embolden: moli_layout::PaintPoint) -> Vec2 {

@@ -32,26 +32,6 @@ pub(super) struct OpenEffects {
     group: bool,
 }
 
-fn anticipates_backdrop_root(style: &ResolvedLayoutStyle) -> bool {
-    use style::values::specified::WillChangeBits;
-    use style_traits::ToCss;
-    let Some(computed) = style.stylo_computed_values() else {
-        return false;
-    };
-    let hint = &computed.get_box().will_change;
-    if hint.bits.contains(WillChangeBits::BACKDROP_ROOT) {
-        return true;
-    }
-    // Stylo gives mask-image and isolation the same stacking-context bit.
-    // Only the mask establishes a backdrop root. The feature list is private.
-    hint.bits
-        .contains(WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL)
-        && hint.to_css_string().split(',').any(|name| {
-            name.trim().eq_ignore_ascii_case("mask")
-                || name.trim().eq_ignore_ascii_case("mask-image")
-        })
-}
-
 impl ContextEffects {
     pub(super) fn plan(
         style: &ResolvedLayoutStyle,
@@ -63,7 +43,14 @@ impl ContextEffects {
         // A mask needs a destination for DestIn. Reuse that same group for
         // opacity and blending. A real filter already isolates its children.
         let backdrop = !filters.backdrop.is_empty() || filters.backdrop_url;
-        let hinted = has_reader && anticipates_backdrop_root(style);
+        let hinted = has_reader
+            && style.stylo_computed_values().is_some_and(|computed| {
+                computed
+                    .get_box()
+                    .will_change
+                    .bits
+                    .contains(style::values::specified::WillChangeBits::BACKDROP_ROOT)
+            });
         let group = backdrop
             || hinted
             || matches!(mask, CssMaskPlan::Supported { .. })
@@ -88,7 +75,7 @@ impl ContextEffects {
     }
 
     pub(super) fn open<N: Copy + Debug + Eq + Hash>(
-        &self,
+        &mut self,
         projection: &PaintProjection<'_, N>,
         id: LayoutBoxId,
         capture: ResolvedPaintCapture,
@@ -104,7 +91,8 @@ impl ContextEffects {
         let transform = paint_space.local_transform();
         let areas = BoxAreas::for_box(projection, id);
 
-        let filters = &self.filters;
+        // Each context opens once, so the snapshot can take its planned filter lists.
+        let filters = std::mem::take(&mut self.filters);
         let has_filter_group = filters.has_identity_effect || !filters.effects.is_empty();
         // Filter source paint may sample outside a CSS clip. Keep the
         // rectangle around the filtered output and omit it from the
@@ -218,7 +206,7 @@ impl ContextEffects {
                 composite: PaintCompositeMode::SrcOver,
                 clip: PaintShape::Rect(effect_clip),
                 transform,
-                filters: filters.effects.clone().into_boxed_slice(),
+                filters: filters.effects.into_boxed_slice(),
             });
         }
 
@@ -266,7 +254,7 @@ impl ContextEffects {
                     snapshot,
                 );
                 snapshot.push_fragment(PaintFragment::Backdrop {
-                    filters: filters.backdrop.clone().into_boxed_slice(),
+                    filters: filters.backdrop.into_boxed_slice(),
                     clip: paint_space.pixel_snapped_box_clip(
                         areas.shape(BoxModelBox::Border),
                         snapshot.pixel_grid(),
