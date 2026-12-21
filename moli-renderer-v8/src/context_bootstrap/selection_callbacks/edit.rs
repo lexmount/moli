@@ -99,9 +99,27 @@ pub(in crate::context_bootstrap) fn selection_modify_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(parsed) = webidl::parse_args::<SelectionModifyArgs>(scope, &args) else {
+    let Some(mut parsed) = webidl::parse_args::<SelectionModifyArgs>(scope, &args) else {
         return;
     };
+    parsed.action.make_ascii_lowercase();
+    parsed.direction.make_ascii_lowercase();
+    parsed.granularity.make_ascii_lowercase();
+    // An unknown granularity must not fall through to sibling traversal.
+    if !matches!(
+        parsed.granularity.as_str(),
+        "character"
+            | "word"
+            | "sentence"
+            | "line"
+            | "paragraph"
+            | "lineboundary"
+            | "sentenceboundary"
+            | "paragraphboundary"
+            | "documentboundary"
+    ) {
+        return;
+    }
     match parsed.action.as_str() {
         "move" => {
             let Some(focus_node) = selection_focus_node(scope, args.this()) else {
