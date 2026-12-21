@@ -22,6 +22,7 @@ pub enum RasterImageFormat {
     Gif,
     WebP,
     Bmp,
+    Ico,
 }
 
 impl RasterImageFormat {
@@ -31,6 +32,7 @@ impl RasterImageFormat {
             ImageFormat::Jpeg => Some(Self::Jpeg),
             ImageFormat::Gif => Some(Self::Gif),
             ImageFormat::WebP => Some(Self::WebP),
+            ImageFormat::Ico => Some(Self::Ico),
             ImageFormat::Bmp => Some(Self::Bmp),
             _ => None,
         }
@@ -105,6 +107,8 @@ pub enum RasterDecodeError {
     UnsupportedFormat(ImageFormat),
     #[error("image metadata could not be decoded: {0}")]
     Metadata(#[source] image::ImageError),
+    #[error(transparent)]
+    Ico(#[from] crate::IcoDecodeError),
     #[error("PNG image could not be decoded: {0}")]
     Png(#[from] PngDecodeError),
     #[error("JPEG image could not be decoded: {0}")]
@@ -139,8 +143,11 @@ pub fn probe_raster_image(bytes: &[u8]) -> Result<RasterImageMetadata, RasterDec
         RasterImageFormat::Png => png_metadata(bytes)?,
         RasterImageFormat::Jpeg => jpeg_metadata(bytes)?,
         RasterImageFormat::WebP => crate::webp::metadata(bytes)?,
-        RasterImageFormat::Gif | RasterImageFormat::Bmp => {
-            let decoder = gif_or_bmp(bytes, admitted).map_err(RasterDecodeError::Metadata)?;
+        RasterImageFormat::Ico if let Some(icon) = crate::ico::png_icon(bytes)? => {
+            icon.metadata()?
+        }
+        RasterImageFormat::Gif | RasterImageFormat::Bmp | RasterImageFormat::Ico => {
+            let decoder = image_decoder(bytes, admitted).map_err(RasterDecodeError::Metadata)?;
             RasterImageMetadata::from_codec(admitted, decoder.dimensions(), None)
         }
     };
@@ -178,8 +185,9 @@ pub fn decode_raster_image_with_metadata(
             crate::webp::decode(bytes, metadata, (metadata.width, metadata.height))?
                 .expect("full WebP canvas needs no fallback")
         }
-        format @ (RasterImageFormat::Gif | RasterImageFormat::Bmp) => {
-            let decoded = decode_gif_or_bmp(bytes, format)
+        RasterImageFormat::Ico if let Some(icon) = crate::ico::png_icon(bytes)? => icon.decode()?,
+        format @ (RasterImageFormat::Gif | RasterImageFormat::Bmp | RasterImageFormat::Ico) => {
+            let decoded = decode_with_image(bytes, format)
                 .map_err(|source| RasterDecodeError::Image { format, source })?;
             let rgba = decoded.into_rgba8();
             RgbaImage::try_new(rgba.width(), rgba.height(), rgba.into_raw())?
@@ -208,7 +216,7 @@ pub(super) fn check_encoded_budget(bytes: &[u8]) -> Result<(), RasterDecodeError
 
 // A generic ImageReader would pull every decoder enabled by other workspace
 // dependencies (including a second WebP implementation) into this path.
-fn gif_or_bmp(
+fn image_decoder(
     bytes: &[u8],
     format: RasterImageFormat,
 ) -> image::ImageResult<Box<dyn ImageDecoder + '_>> {
@@ -216,12 +224,13 @@ fn gif_or_bmp(
     match format {
         RasterImageFormat::Gif => Ok(Box::new(GifDecoder::new(reader)?)),
         RasterImageFormat::Bmp => Ok(Box::new(BmpDecoder::new(reader)?)),
+        RasterImageFormat::Ico => Ok(Box::new(image::codecs::ico::IcoDecoder::new(reader)?)),
         _ => unreachable!(),
     }
 }
 
-fn decode_gif_or_bmp(bytes: &[u8], format: RasterImageFormat) -> image::ImageResult<DynamicImage> {
-    let mut decoder = gif_or_bmp(bytes, format)?;
+fn decode_with_image(bytes: &[u8], format: RasterImageFormat) -> image::ImageResult<DynamicImage> {
+    let mut decoder = image_decoder(bytes, format)?;
     // Match ImageReader's combined destination and decoder allocation limit.
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_DECODED_RGBA_BYTES as u64);
@@ -352,11 +361,10 @@ mod tests {
             probe_raster_image(b"not an image"),
             Err(RasterDecodeError::UnknownFormat)
         ));
-        // Minimal ICO signature is enough for format identification; the
-        // browser resource contract intentionally admits only its named set.
+        // TIFF is recognized by the format probe but has no browser decoder.
         assert!(matches!(
-            probe_raster_image(b"\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0"),
-            Err(RasterDecodeError::UnsupportedFormat(ImageFormat::Ico))
+            probe_raster_image(b"II*\0\x08\0\0\0"),
+            Err(RasterDecodeError::UnsupportedFormat(ImageFormat::Tiff))
         ));
     }
 

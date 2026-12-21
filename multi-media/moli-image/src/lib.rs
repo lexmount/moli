@@ -7,6 +7,7 @@
 mod bounded;
 mod budget;
 mod exif;
+mod ico;
 mod jpeg;
 mod png;
 mod raster;
@@ -16,6 +17,7 @@ mod svg;
 mod webp;
 
 pub use budget::{MAX_DECODED_RGBA_BYTES, MAX_ENCODED_IMAGE_BYTES};
+pub use ico::IcoDecodeError;
 pub use jpeg::{EncodedJpeg, JpegDecodeError, JpegEncodeError, decode_jpeg, encode_jpeg};
 pub use png::{
     EncodedPng, PngDecodeError, PngEncodeError, PngEncodeOptions, decode_png, encode_png,
