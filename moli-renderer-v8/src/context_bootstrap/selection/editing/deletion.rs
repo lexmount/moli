@@ -1274,6 +1274,46 @@ fn apply_list_deletion(
     })
 }
 
+fn before_first_list_item(
+    runtime: &PageScriptHost,
+    item: DomHandle,
+    is_editable: &impl Fn(&PageScriptHost, DomHandle) -> bool,
+) -> Option<Boundary> {
+    let dom = runtime.dom_host();
+    let list = dom.parent_node(item)?;
+    let mut previous = dom.previous_sibling(list)?;
+    if is_rendered_block(runtime, previous) {
+        let edge = block_edge_boundary(runtime, previous, false, is_editable)?;
+        return allows_list_item(dom, previous, edge.container).then_some(edge);
+    }
+
+    // Inline text before the list belongs to the surrounding paragraph.
+    // Use its text edge so beforeinput and the edit trim the same spaces.
+    while is_inline_formatting(dom.node(previous)?) {
+        let style = ComputedStyleRead::new(runtime, previous).rendered_style_facts()?;
+        if !is_inline_container(style.display) || !style.visibility_visible || style.hides_contents
+        {
+            return None;
+        }
+        previous = dom.dom().last_child(previous)?;
+    }
+    if !is_text(runtime, previous)
+        || !is_editable(runtime, previous)
+        || inert_ancestor(dom, previous).is_some()
+        || ignorable_line_edge(
+            dom,
+            previous,
+            white_space(runtime, dom.parent_node(previous)?),
+        )
+    {
+        return None;
+    }
+    Some(Boundary {
+        container: previous,
+        offset: editing_boundary_length(dom, dom.node(previous)?, previous) as u32,
+    })
+}
+
 fn adjacent_deletion(
     runtime: &PageScriptHost,
     host: DomHandle,
@@ -1314,16 +1354,10 @@ fn adjacent_deletion(
             && let Some(action) =
                 backspace_at_block_start(runtime, host, block, source, is_editable)
         {
-            // At the start of a second list, a key press joins the two
-            // adjacent items before considering an outdent.
+            // Join the preceding line before falling back to lifting the item.
             if source == DeletionSource::Keyboard
                 && let BackspaceEdit::LiftFirstItem(item) = action
-                && let Some(previous) = dom
-                    .parent_node(item)
-                    .and_then(|list| dom.previous_sibling(list))
-                && is_rendered_block(runtime, previous)
-                && let Some(edge) = block_edge_boundary(runtime, previous, false, is_editable)
-                && allows_list_item(dom, previous, edge.container)
+                && let Some(edge) = before_first_list_item(runtime, item, is_editable)
                 && let Some(join) = block_boundary_deletion(runtime, host, [edge, caret])
             {
                 return Some(join);
