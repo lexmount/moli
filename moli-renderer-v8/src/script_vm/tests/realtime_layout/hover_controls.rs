@@ -520,6 +520,86 @@ async fn realtime_hover_refreshes_ink_reaching_into_the_viewport() {
 }
 
 #[test]
+fn realtime_popover_offsets_switch_even_when_the_box_stays_visible() {
+    let mut vm = realtime_vm(
+        r#"<!doctype html><style>
+            body { margin:0 }
+            section { position:relative; margin:120px 0 0 160px; width:150px; height:90px }
+            #tip { display:block; position:absolute; inset:12px auto auto 24px;
+                   width:50px; height:22px; border:0; margin:0; padding:0 }
+        </style><section id=panel><div id=tip popover=manual>Help</div></section>"#,
+    );
+    let read = r#"[tip.getBoundingClientRect().left, tip.getBoundingClientRect().top,
+        tip.offsetParent?.id || '-', tip.offsetLeft, tip.offsetTop].join(',')"#;
+    for (edit, expected) in [
+        ("", "184,132,panel,24,12"),
+        ("tip.showPopover()", "24,12,-,24,12"),
+        ("tip.hidePopover()", "184,132,panel,24,12"),
+    ] {
+        assert_eq!(
+            vm.eval(&format!("{edit}; {read}")).unwrap(),
+            expected,
+            "{edit}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_popover_position_escapes_ancestor_offsets_transforms_and_clips() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0; height:1800px }
+                    section { position:absolute; left:300px; top:200px; transform:translate(20px,30px);
+                              width:120px; height:80px; clip:rect(0,100px,80px,0); overflow:hidden }
+                    #tip { position:absolute; inset:var(--y) auto auto var(--x);
+                           width:80px; height:24px; padding:0; margin:0; border:0; background:orange }
+                    #tip.fixed { position:fixed }
+                    #tip::after { content:""; position:absolute; left:0; right:0; top:100%; height:4px }
+                    #child { position:absolute; left:8px; top:5px }
+                    #pinned { position:fixed; left:140px; top:80px }
+                </style><section id=panel>
+                <x-hint id=tip popover=manual><span id=child>Help</span><div id=pinned>Fixed</div></x-hint>
+                </section>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            vm.eval(r#"
+                tip.attachShadow({mode:'open'}).innerHTML = '<slot></slot>';
+                tip.showPopover();
+                tip.style.setProperty('--x','40px');
+                tip.style.setProperty('--y','110px');
+            "#).unwrap();
+            for (edit, top) in [
+                ("", 110),
+                ("scrollTo(0,40)", 70),
+                ("tip.className='fixed'", 110),
+                ("scrollTo(0,60)", 110),
+                ("tip.className=''; tip.style.setProperty('--y','145px')", 85),
+                ("tip.hidePopover(); tip.showPopover()", 85),
+            ] {
+                let script = format!(r#"{edit};
+                    [tip.getBoundingClientRect().left, tip.getBoundingClientRect().top,
+                     child.getBoundingClientRect().left, child.getBoundingClientRect().top,
+                     document.elementFromPoint(42,{top}+2).id, panel.scrollWidth].join(',')"#);
+                assert_eq!(
+                    vm.eval(&script).unwrap(),
+                    format!("40,{top},48,{},tip,120", top + 5),
+                    "{edit}"
+                );
+                let offsets = r#"[child.offsetParent === tip, pinned.offsetParent === null,
+                    pinned.offsetLeft, pinned.offsetTop, pinned.getBoundingClientRect().left,
+                    pinned.getBoundingClientRect().top].join(',')"#;
+                assert_eq!(vm.eval(offsets).unwrap(), "true,true,140,80,140,80", "{edit}");
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, edit);
+            }
+        })
+        .await;
+}
+
+#[test]
 fn realtime_hover_controls_popover_keeps_local_damage_and_refreshes_dependent_siblings() {
     let mut vm = realtime_vm(
         r#"<!doctype html><style>
@@ -868,16 +948,18 @@ async fn realtime_hover_controls_retire_furthest_overflow_and_static_probes() {
                         width:60px; height:24px; padding:0; border:0 }
                     #probe { position:absolute; width:12px; height:12px; background:blue }
                 </style><div id=scroller><div id=owner><span>Action</span><span id=tip popover>Hint</span></div></div>
-                <div><div>stable</div><div id=probe></div></div>"#,
+                <div><div style="line-height:19px">stable</div><div id=probe></div></div>"#,
             );
             let session = RendererScreencastPaintSession::default();
             paint(&mut vm, &session);
+            // Keep the popover closed and toggle only its display so it
+            // still contributes to the local scroller's overflow.
             for (edit, expected) in [
-                ("tip.showPopover()", "400,0"),
+                ("tip.style.display='block'", "400,0"),
                 ("scroller.scrollLeft=220", "400,-220"),
-                ("tip.hidePopover()", "180,0"),
+                ("tip.style.display='none'", "180,0"),
                 ("scroller.scrollLeft=220", "180,0"),
-                ("tip.showPopover()", "400,0"),
+                ("tip.style.display='block'", "400,0"),
             ] {
                 // Inspect the applied offset in the published geometry. The
                 // live DOM scroll property stores the last requested value.
@@ -901,25 +983,25 @@ async fn realtime_hover_controls_retain_results_when_an_earlier_sibling_retires(
                     body { margin:0 }
                     #scroller { width:180px; height:100px; overflow:OVERFLOW }
                     #owner { position:relative }
-                    [popover] { position:absolute; margin:0; top:10px; width:60px;
+                    #first, #second { position:absolute; margin:0; top:10px; width:60px;
                         height:24px; padding:0; border:0; background:orange }
                     #first { left:340px }
                     #second { left:210px }
-                </style><div id=scroller><div id=owner><span>Action</span><span id=first popover=manual>A</span><span id=second popover=manual>B</span></div></div>
+                </style><div id=scroller><div id=owner><span>Action</span><span id=first hidden>A</span><span id=second hidden>B</span></div></div>
                 <div>Unrelated text</div>"#.replace("OVERFLOW", overflow);
             let mut vm = realtime_vm(&html);
             let host = vm.context_host_weak_for_test().upgrade().unwrap();
             let session = RendererScreencastPaintSession::default();
             paint(&mut vm, &session);
             for (edit, expected) in [
-                ("first.showPopover()", "400,340,0"),
-                ("second.showPopover()", "400,340,210"),
+                ("first.hidden=false", "400,340,0"),
+                ("second.hidden=false", "400,340,210"),
                 // Retire a non-tail range, then use its slots again. The
                 // surviving sibling owns the furthest edge after removal.
-                ("first.hidePopover()", "270,0,210"),
-                ("first.showPopover()", "400,340,210"),
-                ("second.hidePopover()", "400,340,0"),
-                ("first.hidePopover()", "180,0,0"),
+                ("first.hidden=true", "270,0,210"),
+                ("first.hidden=false", "400,340,210"),
+                ("second.hidden=true", "400,340,0"),
+                ("first.hidden=true", "180,0,0"),
             ] {
                 let prior = host.borrow().fragment_updates_for_test();
                 let script = format!("{edit}; [scroller.scrollWidth,first.getBoundingClientRect().left,second.getBoundingClientRect().left].join(',')");
@@ -1396,8 +1478,7 @@ async fn realtime_hover_controls_patch_scrolled_groups_without_moving_siblings()
 async fn realtime_hover_controls_insert_into_an_existing_local_scroll_space() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let mut vm = realtime_vm(
-                r#"<!doctype html><style>
+            let html = r#"<!doctype html><style>
                     body { margin:0 }
                     section { position:relative; overflow:auto; height:120px; width:200px }
                     nav { display:flex } a { display:inline-flex; height:30px }
@@ -1406,21 +1487,24 @@ async fn realtime_hover_controls_insert_into_an_existing_local_scroll_space() {
                     #tip::after { content:""; position:absolute; top:-3px; left:10px;
                         width:6px; height:6px; background:orange }
                 </style><section id=scroller><nav><div><a><span>Action</span></a>
-                <span id=tip popover>Hint</span></div></nav><div style="height:600px"></div></section>"#,
-            );
-            let host = vm.context_host_weak_for_test().upgrade().unwrap();
-            let session = RendererScreencastPaintSession::default();
-            paint(&mut vm, &session);
-            let before = host.borrow().fragment_updates_for_test();
-            vm.eval("tip.showPopover(); tip.offsetHeight").unwrap();
-            assert_eq!(host.borrow().fragment_updates_for_test(), before + 1);
-            for offset in [0, 15, 23, 0] {
-                let script = format!(
-                    "scroller.scrollTop={offset}; [tip.getBoundingClientRect().top, document.elementFromPoint(16, 54-{offset}).id].join(',')"
-                );
-                assert_eq!(vm.eval(&script).unwrap(), format!("{},tip", 50 - offset));
-                let snapshot = paint(&mut vm, &session);
-                check_fresh_paint(&vm, &snapshot, "scroll inserted content");
+                <span id=tip STATE>Hint</span></div></nav><div style="height:600px"></div></section>"#;
+            for (state, show) in [("hidden", "tip.hidden=false"), ("popover", "tip.showPopover()")] {
+                let mut vm = realtime_vm(&html.replace("STATE", state));
+                let host = vm.context_host_weak_for_test().upgrade().unwrap();
+                let session = RendererScreencastPaintSession::default();
+                paint(&mut vm, &session);
+                let before = host.borrow().fragment_updates_for_test();
+                vm.eval(&format!("{show}; tip.offsetHeight")).unwrap();
+                assert_eq!(host.borrow().fragment_updates_for_test(), before + 1);
+                for offset in [0, 15, 23, 0] {
+                    let top = if state == "popover" { 50 } else { 50 - offset };
+                    let script = format!(
+                        "scroller.scrollTop={offset}; [tip.getBoundingClientRect().top, document.elementFromPoint(16, {top}+4).id].join(',')"
+                    );
+                    assert_eq!(vm.eval(&script).unwrap(), format!("{top},tip"));
+                    let snapshot = paint(&mut vm, &session);
+                    check_fresh_paint(&vm, &snapshot, state);
+                }
             }
         }).await;
 }

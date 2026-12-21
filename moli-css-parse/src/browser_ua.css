@@ -612,8 +612,11 @@ dialog[open], [popover]:popover-open, menulist:popover-open {
   display: block;
 }
 
-dialog:modal {
+dialog:modal, :popover-open {
   -servo-top-layer: top;
+}
+
+dialog:modal {
   visibility: visible;
 }
 

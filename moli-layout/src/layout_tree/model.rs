@@ -520,6 +520,8 @@ pub struct LayoutBoxGeometry {
     pub fragments: Vec<LayoutFragmentId>,
     /// Untransformed border-box origin in document layout coordinates.
     pub layout_origin_in_document: LayoutPoint,
+    /// Top-layer boxes have no offset parent in the document.
+    pub is_in_top_layer: bool,
     pub is_body_element: bool,
     pub is_table_offset_parent: bool,
     pub establishes_positioned_containing_block: bool,

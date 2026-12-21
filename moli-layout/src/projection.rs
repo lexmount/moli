@@ -878,6 +878,7 @@ where
             margin_box: geometry.margin_box,
             fragments: Vec::new(),
             layout_origin_in_document: origin,
+            is_in_top_layer: layout_box.style.is_in_top_layer(),
             is_body_element: semantics.is_some_and(|element| element.is_html_element("body")),
             is_table_offset_parent: semantics.is_some_and(|element| {
                 element.is_html_element("table")
@@ -1632,6 +1633,14 @@ where
         let world = self.world;
         let layout_box = &world.boxes[id];
         let index = world.boxes.index_of(id);
+        // A top-layer subtree starts outside all of its DOM ancestors'
+        // clips, including legacy clip:rect() on a positioned ancestor.
+        let mut layer_clips = Vec::new();
+        let legacy_clips = if layout_box.style.is_in_top_layer() {
+            &mut layer_clips
+        } else {
+            legacy_clips
+        };
         // CSS overflow clips follow the containing-block chain, not the box
         // parent chain. In particular, an absolute/fixed descendant skips any
         // overflow clips between itself and its containing block. A

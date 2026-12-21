@@ -986,7 +986,7 @@ where
         offset_parent_is_exposed: &mut impl FnMut(N) -> bool,
     ) -> Option<LayoutOutputBoxId> {
         let geometry = self.box_geometry(box_id)?;
-        if box_id == self.root_box || geometry.is_body_element {
+        if box_id == self.root_box || geometry.is_body_element || geometry.is_in_top_layer {
             return None;
         }
         let base_is_positioned = geometry.position != LayoutPosition::Static;
@@ -995,12 +995,14 @@ where
         let mut candidate = geometry.structural_parent;
         while let Some(id) = candidate {
             let parent = self.box_geometry(id)?;
+            // A descendant can use the top-layer box itself as its offset
+            // parent, but the search cannot cross back into the document.
+            candidate = parent.structural_parent.filter(|_| !parent.is_in_top_layer);
             let source = self
                 .boxes
                 .get(id.index())
                 .and_then(|layout_box| layout_box.geometry_source);
             let Some(source) = source else {
-                candidate = parent.structural_parent;
                 continue;
             };
 
@@ -1010,7 +1012,6 @@ where
                 } else if parent.position == LayoutPosition::Fixed {
                     in_fixed_position_chain = true;
                 }
-                candidate = parent.structural_parent;
                 continue;
             }
 
@@ -1033,7 +1034,6 @@ where
                 return Some(id);
             }
             in_fixed_position_chain |= parent.position == LayoutPosition::Fixed;
-            candidate = parent.structural_parent;
         }
         None
     }
@@ -1136,6 +1136,7 @@ mod tests {
                     fragments: vec![skipped_fragment, valid_fragment],
                     layout_origin_in_document: LayoutPoint::new(100.0, 200.0),
                     is_body_element: false,
+                    is_in_top_layer: false,
                     is_table_offset_parent: false,
                     establishes_positioned_containing_block: false,
                     establishes_fixed_containing_block: false,

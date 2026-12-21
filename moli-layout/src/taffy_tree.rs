@@ -721,7 +721,7 @@ fn relink_children<N: Copy + Debug + Eq + Hash>(
             return false;
         }
         let cb = if b.style.is_absolute_positioned() {
-            let cb = nearest_positioned_ancestor(world, Some(parent));
+            let cb = positioned_containing_block(world, id, parent);
             if cb.is_some_and(|id| !members.contains(&id) || world.boxes[id].inline_flattened)
                 || (cb != Some(parent)
                     && b.style.has_auto_inset_axis()
@@ -840,14 +840,8 @@ where
         let is_flattened = layout_box.inline_flattened;
         let is_fixed = layout_box.style.is_fixed_positioned();
         let is_positioned = layout_box.style.is_absolute_positioned() || is_fixed;
-        let positioned_containing_block = if is_fixed {
-            nearest_fixed_containing_block(world, Some(original_parent))
-        } else if world.boxes[id].style.is_absolute_positioned() {
-            nearest_positioned_ancestor(world, Some(original_parent))
-        } else {
-            None
-        }
-        .map(|cb| continuation_principal(world, &world.boxes[cb]).unwrap_or(cb));
+        let positioned_containing_block = positioned_containing_block(world, id, original_parent)
+            .map(|cb| continuation_principal(world, &world.boxes[cb]).unwrap_or(cb));
         let inline_containing_owner = positioned_containing_block.and_then(|cb| {
             let containing_box = &world.boxes[cb];
             let producer = containing_box
@@ -894,6 +888,7 @@ where
         );
         let parent_kind = world.boxes[original_parent].kind;
         let needs_static_position = is_positioned
+            && !layout_box.style.is_in_top_layer()
             && (layout_parent != Some(original_parent) || is_table_root(parent_kind))
             && world.boxes[id].style.has_auto_inset_axis()
             && inline_owner.is_none();
@@ -1084,6 +1079,7 @@ pub(crate) fn same_numeric_box_role<N>(
     old.kind == replacement.kind
         && old.style.display() == replacement.style.display()
         && old.style.position() == replacement.style.position()
+        && old.style.is_in_top_layer() == replacement.style.is_in_top_layer()
         && old.style.order() == replacement.style.order()
         && old.style.is_floated() == replacement.style.is_floated()
         && old.style.uses_horizontal_writing_mode()
@@ -1308,6 +1304,26 @@ fn push_layout_diagnostic<N>(
     }
 }
 
+/// The top layer is laid out alongside the document root. The viewport
+/// node supplies the initial containing block for absolute positioning
+/// and the fixed positioning area for fixed boxes.
+fn positioned_containing_block<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    id: LayoutBoxId,
+    parent: LayoutBoxId,
+) -> Option<LayoutBoxId> {
+    let style = &world.boxes[id].style;
+    if style.is_in_top_layer() {
+        None
+    } else if style.is_fixed_positioned() {
+        nearest_fixed_containing_block(world, Some(parent))
+    } else if style.is_absolute_positioned() {
+        nearest_positioned_ancestor(world, Some(parent))
+    } else {
+        None
+    }
+}
+
 fn nearest_positioned_ancestor<N>(
     world: &LayoutWorld<N>,
     mut candidate: Option<LayoutBoxId>,
@@ -1334,6 +1350,9 @@ where
     while let Some(id) = candidate {
         if world.establishes_fixed_containing_block(id) {
             return Some(id);
+        }
+        if world.boxes[id].style.is_in_top_layer() {
+            return None;
         }
         candidate = world.boxes[id].structural_parent;
     }
