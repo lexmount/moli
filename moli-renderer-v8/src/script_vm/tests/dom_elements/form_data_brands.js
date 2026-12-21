@@ -22,10 +22,11 @@
         Object.defineProperty(form, 'tagName', {configurable: true, get() { ++tagReads; throw new Error('author tag getter'); }});
         let valueReads = 0;
         Object.defineProperty(input, 'value', {configurable: true, get() { ++valueReads; throw new Error('author value getter'); }});
+        let expectedOwner = g;
         let eventCount = 0, eventRealm = true, eventTarget = true;
         form.addEventListener('formdata', event => {
           ++eventCount;
-          eventRealm &&= event instanceof g.FormDataEvent && event.formData instanceof g.FormData;
+          eventRealm &&= event instanceof expectedOwner.FormDataEvent && event.formData instanceof expectedOwner.FormData;
           eventTarget &&= event.target === form;
           event.formData.append('from-handler', 'listener');
         });
@@ -72,6 +73,7 @@
           new other.FormData(undefined, other.document.createElement('div')).get('send') === null;
         checks.noPublicReads = traps === 0 && tagReads === 0 && valueReads === 0;
         other.document.adoptNode(form);
+        expectedOwner = other;
         const adoptedData = new other.FormData(form);
         checks.adoptedFormRealm = eventCount === 3 && eventRealm && eventTarget &&
           Object.getPrototypeOf(adoptedData) === other.FormData.prototype &&

@@ -1634,7 +1634,7 @@ fn form_reset_clears_option_selectedness_dirty_flag() {
 }
 
 #[test]
-fn form_reset_event_uses_form_wrapper_realm_after_cross_frame_move() {
+fn form_reset_event_uses_target_document_realm_after_cross_frame_move() {
     let mut vm = new_storage_html_test_vm("https://form-reset-event-realm.test/");
 
     let result = vm
@@ -1658,7 +1658,8 @@ fn form_reset_event_uses_form_wrapper_realm_after_cross_frame_move() {
   let seen = null;
   form.onreset = event => {
     seen = {
-      sameConstructorRealm: event.constructor.constructor === form.constructor.constructor,
+      targetRealm: event.constructor === target.Event,
+      differentFromSource: !(event instanceof source.Event),
       differentFromCallerRealm: event.constructor.constructor !== Function,
       targetMatches: event.target === form,
       currentTargetMatches: event.currentTarget === form,
@@ -1675,7 +1676,7 @@ fn form_reset_event_uses_form_wrapper_realm_after_cross_frame_move() {
 
     assert_eq!(
         result,
-        r#"{"sameConstructorRealm":true,"differentFromCallerRealm":true,"targetMatches":true,"currentTargetMatches":true,"cancelable":true,"bubbles":true}"#
+        r#"{"targetRealm":true,"differentFromSource":true,"differentFromCallerRealm":true,"targetMatches":true,"currentTargetMatches":true,"cancelable":true,"bubbles":true}"#
     );
 }
 

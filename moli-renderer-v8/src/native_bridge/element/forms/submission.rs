@@ -1239,11 +1239,8 @@ fn serialize_form_submission_entries(
     submitter: Option<DomHandle>,
     submission_encoding: &'static encoding_rs::Encoding,
 ) -> Vec<(String, v8::Global<v8::Value>)> {
-    let Some(form) = wrap_handle_object(scope, runtime_ptr, form_handle) else {
-        return Vec::new();
-    };
     let mut entries =
-        construct_form_data_entries_for_form(scope, runtime_ptr, form_handle, form, submitter)
+        construct_form_data_entries_for_form(scope, runtime_ptr, form_handle, submitter)
             .unwrap_or_default();
     rewrite_charset_entries_for_submission(scope, submission_encoding.name(), &mut entries);
     entries
