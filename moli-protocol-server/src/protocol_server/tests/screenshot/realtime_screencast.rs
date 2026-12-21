@@ -91,6 +91,7 @@ async fn spawn_realtime_cast_server() -> (std::net::SocketAddr, tokio::task::Joi
         storage,
         config,
         CAST_INTERVAL_MS,
+        crate::config::DEFAULT_TIMEOUT_SECS,
         BrowserInstanceControl::new(),
     )
     .unwrap();

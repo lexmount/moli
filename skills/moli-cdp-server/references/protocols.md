@@ -51,8 +51,9 @@ hard-coding a `/devtools/...` path.
 ## Capture deadlines
 
 Set a deadline in the automation client for each screenshot, MHTML archive,
-or DOM snapshot. The page load deadline only bounds the wait for navigation.
-`moli serve --timeout` does not set a deadline for CDP commands.
+or DOM snapshot. The page load deadline only bounds the wait for navigation and
+defaults to `moli serve --timeout` seconds (10). `moli serve --timeout` does
+not set a deadline for CDP commands.
 
 If a load handler blocks the renderer, `Page.captureScreenshot`,
 `Page.captureSnapshot`, and `DOMSnapshot.captureSnapshot` can stay pending.

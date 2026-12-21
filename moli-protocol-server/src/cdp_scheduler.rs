@@ -115,6 +115,9 @@ pub(crate) struct CdpScheduler {
     page_screencasts: HashMap<Option<String>, PageScreencastSchedule>,
     page_screencast_ready: Option<Arc<Notify>>,
     page_screencast_interval_ms: u32,
+    /// Serve page-load deadline applied to navigation milestone waits that do
+    /// not carry their own protocol timeout.
+    navigation_load_timeout: Option<Duration>,
 }
 
 #[derive(Clone, Copy)]
@@ -757,7 +760,17 @@ impl CdpScheduler {
             page_screencasts: HashMap::new(),
             page_screencast_ready: None,
             page_screencast_interval_ms,
+            navigation_load_timeout: None,
         }
+    }
+
+    pub(crate) fn with_navigation_load_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.navigation_load_timeout = timeout;
+        self
+    }
+
+    pub(crate) fn navigation_load_timeout(&self) -> Option<Duration> {
+        self.navigation_load_timeout
     }
 
     #[cfg(test)]
@@ -1535,8 +1548,9 @@ impl CdpScheduler {
         if execution.result.is_ok()
             && let Some(key) = document_lifecycle_wait_key.as_ref()
         {
+            let load_wait_timeout = timeout.or(self.navigation_load_timeout);
             let output = self
-                .wait_for_document_lifecycle(receivers, &navigation_context, key)
+                .wait_for_document_lifecycle(receivers, &navigation_context, key, load_wait_timeout)
                 .await;
             let output = match output {
                 Ok(output) => output,
@@ -1738,7 +1752,9 @@ impl CdpScheduler {
         receivers: &mut CdpSchedulerEventReceivers,
         context: &moli_protocol::automation::AutomationContext,
         key: &moli_protocol::DevToolsDocumentLifecycleWaitKey,
+        timeout: Option<std::time::Duration>,
     ) -> Result<ProtocolOutputSequence, RendererOutputTransportFailure> {
+        let started = Instant::now();
         let mut out = ProtocolOutputSequence::empty();
         loop {
             let (observation, pending_delivery) = self.navigation_lifecycle_progress(context, key);
@@ -1773,19 +1789,22 @@ impl CdpScheduler {
             if made_output || self.poll_navigation_completion(context, key).is_some() {
                 continue;
             }
-            let Some(input) = receivers.recv_interleaved_input().await else {
-                return Err(RendererOutputTransportFailure::new(
-                    out,
-                    renderer_output_transport_terminal_error(
-                        &receivers.renderer_publication_rx,
-                        "the document lifecycle observation completed",
-                    ),
-                ));
-            };
-            out.append(
-                self.complete_interleaved_scheduler_input(receivers, input)
-                    .await?,
-            );
+            // A bounded deadline still reports the load timeout when the
+            // Document never reaches its milestone and no fallback publishes
+            // one. Without a deadline the wait remains open as before.
+            match self
+                .wait_for_interleaved_scheduler_progress_before_deadline(
+                    receivers, started, timeout,
+                )
+                .await
+            {
+                Ok(progress) => out.append(progress),
+                Err(failure) => {
+                    let (progress, error) = failure.into_parts();
+                    out.append(progress);
+                    return Err(RendererOutputTransportFailure::new(out, error));
+                }
+            }
         }
     }
 

@@ -56,6 +56,7 @@ impl DesktopDevTools {
             browser.viewport_partition(),
             runtime.clone(),
             crate::config::DEFAULT_SCREENCAST_INTERVAL_MS,
+            crate::config::DEFAULT_TIMEOUT_SECS,
             control.clone(),
         )?;
         app.remote_allow_origins

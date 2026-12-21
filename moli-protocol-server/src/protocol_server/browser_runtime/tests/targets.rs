@@ -327,6 +327,7 @@ async fn instance(
         )
         .with_debugger_enabled(true),
         crate::config::DEFAULT_SCREENCAST_INTERVAL_MS,
+        crate::config::DEFAULT_TIMEOUT_SECS,
         BrowserInstanceControl::new(),
     )
     .expect("owned app state");

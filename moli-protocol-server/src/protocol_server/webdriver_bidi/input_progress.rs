@@ -196,6 +196,10 @@ impl BidiSocketActor {
             .iter()
             .filter_map(|command| match command.stage {
                 Some(BidiPendingCommandStage::InputPause(deadline)) => Some(deadline),
+                Some(BidiPendingCommandStage::WaitingForNavigation {
+                    deadline: Some(deadline),
+                    ..
+                }) => Some(deadline),
                 _ => None,
             })
             .min()

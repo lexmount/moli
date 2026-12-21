@@ -1631,6 +1631,7 @@ pub(super) async fn webdriver_classic_new_session(
     let runtime = ClassicSessionRuntimeHandle::spawn(
         initial_storage_partition,
         state.navigation_runtime_config.clone(),
+        state.timeout_secs,
         instance_connection,
     );
     let create_context = ClassicDevToolsCommandContext::new(session.session_id.as_str());

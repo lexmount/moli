@@ -161,6 +161,7 @@ impl ProtocolServer {
             self.storage_partition.clone(),
             self.navigation_runtime_config.clone(),
             self.config.screencast_interval_ms,
+            self.config.timeout_secs,
             control,
         )?;
         app_state.remote_allow_origins = self.config.remote_allow_origins.clone();
@@ -586,6 +587,7 @@ struct AppState {
     cdp_agent_host_directory: SharedCdpAgentHostDirectory,
     cdp_owner_registry: SharedCdpOwnerRegistry,
     storage_partition: Arc<StoragePartitionState>,
+    timeout_secs: u32,
 }
 
 impl AppState {
@@ -607,6 +609,7 @@ impl AppState {
                 LayoutPolicy::default(),
             ),
             crate::config::DEFAULT_SCREENCAST_INTERVAL_MS,
+            crate::config::DEFAULT_TIMEOUT_SECS,
             BrowserInstanceControl::new(),
         )
     }
@@ -616,6 +619,7 @@ impl AppState {
         storage_partition: Arc<StoragePartitionState>,
         navigation_runtime_config: NavigationRuntimeConfig,
         screencast_interval_ms: u32,
+        timeout_secs: u32,
         control: BrowserInstanceControl,
     ) -> anyhow::Result<Self> {
         let browser_id = Uuid::new_v4();
@@ -625,6 +629,7 @@ impl AppState {
             storage_partition.clone(),
             navigation_runtime_config.clone(),
             screencast_interval_ms,
+            timeout_secs,
             control.clone(),
         );
         Ok(Self {
@@ -642,6 +647,7 @@ impl AppState {
             cdp_owner_registry,
             storage_partition,
             navigation_runtime_config,
+            timeout_secs,
         })
     }
 

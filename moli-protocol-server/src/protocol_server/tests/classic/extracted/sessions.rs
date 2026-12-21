@@ -549,6 +549,45 @@ async fn webdriver_classic_navigation_honors_page_load_timeout() {
     .await;
     fixture_server.abort();
 }
+
+#[tokio::test]
+async fn webdriver_classic_load_timeout_reports_after_document_commit() {
+    let app = build_router(test_state());
+    let (fixture_addr, fixture_server) = spawn_classic_held_stylesheet_fixture_server().await;
+
+    let session = classic_request_json(app.clone(), Method::POST, "/session").await;
+    let session_id = session["value"]["sessionId"]
+        .as_str()
+        .expect("classic session id");
+
+    let set_timeouts = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/timeouts"),
+        json!({ "pageLoad": 200 }),
+    )
+    .await;
+    assert_eq!(set_timeouts, json!({ "value": null }));
+
+    let url = format!("http://{fixture_addr}/held-stylesheet");
+    let (timeout_status, timeout_response) = classic_request_status_and_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/url"),
+        json!({ "url": url }),
+    )
+    .await;
+    assert_eq!(timeout_status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(timeout_response["value"]["error"], json!("timeout"));
+    assert_eq!(
+        timeout_response["value"]["message"],
+        json!("page load timed out")
+    );
+
+    let _ = classic_request_json(app, Method::DELETE, &format!("/session/{session_id}")).await;
+    fixture_server.abort();
+}
+
 #[tokio::test]
 async fn webdriver_classic_execute_sync_honors_script_timeout() {
     let app = build_router(test_state());

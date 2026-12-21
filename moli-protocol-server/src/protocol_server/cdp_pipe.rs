@@ -100,6 +100,7 @@ impl ProtocolServer {
             self.storage_partition.clone(),
             self.navigation_runtime_config.clone(),
             self.config.screencast_interval_ms,
+            self.config.timeout_secs,
             control.clone(),
         )?;
         let endpoint = state.cdp_owner_registry.shared_owner()?;
