@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::num::NonZeroU32;
 
 use super::ax_projection::{AxIgnoredReason, AxTreeProjection};
-use super::ax_properties::{ax_name, ax_properties, ax_value};
+use super::ax_properties::{ax_name, ax_name_comes_from_contents, ax_properties, ax_value};
 use super::ax_roles::{AxRole, ax_role, ordered_list_item_index};
 use super::{AccessibilityInput, AccessibilityNode, AccessibilityNodeId};
 
@@ -51,7 +51,26 @@ pub fn computed_accessible_name(
     // WebDriver uses the standard ARIA attribute spelling. Keep the
     // compatibility alias used by the inspector's AX tree.
     projection.allow_legacy_labelledby_attribute = false;
-    ax_name(document, &mut projection, node).ok()
+    let role = ax_role(document, node);
+    role_and_name(&mut projection, node, role).map(|(_, name)| name)
+}
+
+// A fallback such as button can take its name from contents. Resolve the
+// landmark first, so that text cannot reinstate the rejected landmark.
+fn role_and_name(
+    projection: &mut AxTreeProjection<'_, '_>,
+    node: &Node,
+    role: AxRole,
+) -> Option<(&'static str, String)> {
+    let mut name = ax_name(projection.document, projection, node, role.for_name()).ok()?;
+    let resolved = role.with_name(&name);
+    if resolved != role.for_name()
+        && let Some(element) = node.as_element()
+        && ax_name_comes_from_contents(projection, node, element, resolved)
+    {
+        name = ax_name(projection.document, projection, node, resolved).ok()?;
+    }
+    Some((resolved, name))
 }
 
 pub fn computed_accessible_role(
@@ -63,8 +82,11 @@ pub fn computed_accessible_role(
     let element = node.as_element()?;
     let role = ax_role(document, node);
     let role_name = match role {
-        AxRole::NamedRegion => {
-            let name = computed_accessible_name(document, input, node_id).unwrap_or_default();
+        AxRole::NamedLandmark { .. } => {
+            let mut projection = AxTreeProjection::new(document, node_id, input)?;
+            projection.allow_legacy_labelledby_attribute = false;
+            let name =
+                ax_name(document, &mut projection, node, role.for_name()).unwrap_or_default();
             role.with_name(&name)
         }
         _ => role.for_name(),
@@ -301,8 +323,7 @@ fn ax_node_payload(
     let (role, name) = if ignored {
         ("none", String::new())
     } else {
-        let name = ax_name(document, projection, node).ok()?;
-        (projected.role.with_name(&name), name)
+        role_and_name(projection, node, projected.role)?
     };
     let value = if ignored {
         None

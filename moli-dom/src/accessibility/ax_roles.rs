@@ -23,9 +23,10 @@ pub(super) fn is_image(role: &str) -> bool {
 #[derive(Clone, Copy)]
 pub(super) enum AxRole {
     Fixed(&'static str),
-    NamedLandmark(&'static str),
-    UnsourcedImage,
-
+    NamedLandmark {
+        role: &'static str,
+        fallback: &'static str,
+    },
     Presentational,
 }
 
@@ -33,18 +34,15 @@ impl AxRole {
     pub(super) fn for_name(self) -> &'static str {
         match self {
             Self::Fixed(role) => role,
-            Self::NamedLandmark(role) => role,
-            Self::UnsourcedImage => "image",
-
+            Self::NamedLandmark { role, .. } => role,
             Self::Presentational => "none",
         }
     }
 
     pub(super) fn with_name(self, name: &str) -> &'static str {
-        if matches!(self, Self::NamedLandmark(_)) && name.is_empty() {
-            "generic"
-        } else {
-            self.for_name()
+        match self {
+            Self::NamedLandmark { fallback, .. } if name.is_empty() => fallback,
+            _ => self.for_name(),
         }
     }
 }
@@ -55,33 +53,19 @@ pub(super) fn ax_role(document: &DomHost, node: &Node) -> AxRole {
         NodeData::Document(_) => "RootWebArea",
         NodeData::DocumentType(_) => "none",
         NodeData::Element(element) => {
-            let role = match aria_role(document, node, element) {
-                Some("none") => return AxRole::Presentational,
-                Some(role) => role,
-                None if element.is_html_element("img")
-                    && !element.has_attribute("alt")
-                    && !image_has_source(document.dom(), node.id(), element)
-                    && document.focus_support(node.id()) != FocusSupport::Supported =>
-                {
-                    return AxRole::UnsourcedImage;
-                }
-
-                None if element.is_html_element("aside")
-                    && has_sectioning_ancestor(document, node.id()) =>
-                {
-                    return AxRole::NamedLandmark("complementary");
-                }
-                None => {
-                    let native = native_ax_role(element);
-                    focusgroup_role(document, node.id(), element, native).unwrap_or(native)
-                }
+            let implicit = || implicit_role(document, node.id(), element);
+            return match aria_role(document, node, element, true) {
+                Some("none") => AxRole::Presentational,
+                // WAI-ARIA 9.1 skips unnamed form and region tokens, then
+                // resumes the role list before falling back to HTML.
+                Some(role @ ("form" | "region")) => AxRole::NamedLandmark {
+                    role,
+                    fallback: aria_role(document, node, element, false)
+                        .unwrap_or_else(|| implicit().with_name("")),
+                },
+                Some(role) => AxRole::Fixed(role),
+                None => implicit(),
             };
-            // HTML-AAM maps an unnamed section to generic. Core-AAM also
-            // falls back to the host role for an explicit unnamed region.
-            if role == "region" && element.is_html_element("section") {
-                return AxRole::NamedLandmark("region");
-            }
-            role
         }
         NodeData::Text(_) | NodeData::CDataSection(_) => "StaticText",
         NodeData::Comment(_) | NodeData::ProcessingInstruction(_) => "none",
@@ -110,21 +94,48 @@ fn image_has_source(document: &NativeDom, id: NodeId, image: &Element) -> bool {
             })
 }
 
-fn has_sectioning_ancestor(document: &DomHost, id: NodeId) -> bool {
-    let mut ancestor = document.composed_parent(id);
-    while let Some(parent) = ancestor {
-        if let Some(container) = document.node(parent).and_then(Node::as_element)
-            && container.namespace() == "http://www.w3.org/1999/xhtml"
-            && matches!(
-                container.local_name(),
-                "article" | "aside" | "nav" | "section"
-            )
-        {
-            return true;
+fn implicit_role(document: &DomHost, id: NodeId, element: &Element) -> AxRole {
+    let native = native_ax_role(element);
+    // HTML-AAM scopes headers and footers to main or sectioning content.
+    // An aside inside main alone still has the complementary role.
+    if matches!(native, "banner" | "contentinfo" | "complementary") {
+        let mut ancestor = document.composed_parent(id);
+        while let Some(parent) = ancestor {
+            if let Some(container) = document.element(parent)
+                && container.namespace() == "http://www.w3.org/1999/xhtml"
+                && (matches!(
+                    container.local_name(),
+                    "article" | "aside" | "nav" | "section"
+                ) || (native != "complementary" && container.local_name() == "main"))
+            {
+                return match native {
+                    "banner" => AxRole::Fixed("sectionheader"),
+                    "contentinfo" => AxRole::Fixed("sectionfooter"),
+                    _ => AxRole::NamedLandmark {
+                        role: native,
+                        fallback: "generic",
+                    },
+                };
+            }
+            ancestor = document.composed_parent(parent);
         }
-        ancestor = document.composed_parent(parent);
     }
-    false
+    if element.is_html_element("img")
+        && !element.has_attribute("alt")
+        && !image_has_source(document.dom(), id, element)
+        && document.focus_support(id) != FocusSupport::Supported
+    {
+        return AxRole::NamedLandmark { role: "image", fallback: "none" };
+    }
+    if native == "region" {
+        return AxRole::NamedLandmark {
+            role: native,
+            fallback: "generic",
+        };
+    }
+    AxRole::Fixed(focusgroup_role(document, id, element, native).unwrap_or(native))
+}
+
 // Only a generic owner without author semantics supplies an implied role.
 // A native list or an explicit role still enables keyboard navigation but
 // does not implicitly change its descendants' roles.
@@ -273,7 +284,12 @@ fn native_ax_role(element: &Element) -> &'static str {
     }
 }
 
-fn aria_role(document: &NativeDom, node: &Node, element: &Element) -> Option<&'static str> {
+fn aria_role(
+    document: &NativeDom,
+    node: &Node,
+    element: &Element,
+    include_form_and_region: bool,
+) -> Option<&'static str> {
     // The host's role takes precedence over the custom element's default role.
     element
         .attribute("role")
@@ -286,7 +302,8 @@ fn aria_role(document: &NativeDom, node: &Node, element: &Element) -> Option<&'s
         .filter_map(|roles| {
             roles
                 .split_ascii_whitespace()
-                .find_map(aria_role_to_ax_role)
+                .filter_map(aria_role_to_ax_role)
+                .find(|&role| include_form_and_region || !matches!(role, "form" | "region"))
         })
         .find(|&role| {
             role != "none"
