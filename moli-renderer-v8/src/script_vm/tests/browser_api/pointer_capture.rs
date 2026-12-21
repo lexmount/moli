@@ -116,3 +116,59 @@ document.addEventListener('dragstart', event => {
         assert_eq!(vm.eval("dragSources.join(',')").unwrap(), expected_source);
     }
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn escape_ends_native_drag_before_keyboard_and_mouse_input_resume() {
+    let mut vm = new_rendered_test_vm(
+        "https://drag-escape.test/",
+        r#"
+        <style>body{margin:0;user-select:none}div{width:160px;height:160px}</style>
+        <div draggable="true">source</div>"#,
+    );
+    vm.eval(r#"
+        globalThis.dragLog = [];
+        for (const type of ['dragstart','dragend','drop','keydown','keyup','pointerup','mouseup','click']) {
+            document.addEventListener(type, event => {
+                if (type === 'dragstart') event.dataTransfer.setData('text/plain', 'drag');
+                const detail = type === 'dragend' ? ':' + event.target.localName + ':' + event.dataTransfer.dropEffect :
+                    type.startsWith('key') ? ':' + event.key : '';
+                dragLog.push(type + detail);
+            });
+        }
+        'ready'
+    "#).unwrap();
+    vm.publish_layout_for_test().unwrap();
+    for (name, x, button, held) in [
+        ("mousemove", 80.0, -1, 0),
+        ("mousedown", 80.0, 0, 1),
+        ("mousemove", 100.0, 0, 1),
+    ] {
+        vm.dispatch_mouse_event_at_point(x, 80.0, name, button, Some(held), 0.0, 0.0)
+            .unwrap();
+    }
+    for (kind, key) in [("keydown", "a"), ("keyup", "a"), ("keydown", "Escape")] {
+        vm.dispatch_key_event(
+            kind,
+            key,
+            if key == "a" { "KeyA" } else { "Escape" },
+            "",
+            0,
+            false,
+            false,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        vm.eval("dragLog.join()").unwrap(),
+        "dragstart,dragend:div:none"
+    );
+    vm.dispatch_mouse_event_at_point(100.0, 80.0, "mouseup", 0, Some(0), 0.0, 0.0)
+        .unwrap();
+    vm.dispatch_key_event("keydown", "b", "KeyB", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("dragLog.join()").unwrap(),
+        "dragstart,dragend:div:none,pointerup,mouseup,keydown:b"
+    );
+}
