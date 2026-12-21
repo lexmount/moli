@@ -346,6 +346,22 @@ fn ax_native_element_name(
         }
     }
 
+    // An empty alt or title still takes precedence over the caption.
+    if element.is_html_element("img")
+        && !element.has_attribute("alt")
+        && !element.has_attribute("title")
+        && let Some(caption) = sole_image_caption(document, node_id)
+    {
+        let name = ax_node_name(
+            document,
+            projection,
+            caption,
+            AxNameTraversal::NativeLabel,
+            visited,
+        )?;
+        return Ok(Some(name.value));
+    }
+
     Ok(match element.local_name() {
         "input" => match element.input_type() {
             InputType::Button => Some(normalize_ax_whitespace(&element.input_value())),
@@ -364,6 +380,32 @@ fn ax_native_element_name(
         "img" | "area" => element.attribute("alt").map(normalize_ax_whitespace),
         _ => None,
     })
+}
+
+// A figure with additional flow content describes the group as a whole.
+fn sole_image_caption(document: &NativeDom, image: NodeId) -> Option<NodeId> {
+    let figure = document.node(image)?.parent_node_id()?;
+    if !document.element(figure)?.is_html_element("figure") {
+        return None;
+    }
+    let mut caption = None;
+    for child in document.child_ids(figure) {
+        if child == image {
+            continue;
+        }
+        match document.node(child)?.kind() {
+            NodeData::Element(element)
+                if caption.is_none() && element.is_html_element("figcaption") =>
+            {
+                caption = Some(child);
+            }
+            NodeData::Comment(_) | NodeData::ProcessingInstruction(_) => {}
+            NodeData::Text(text) if text.data().trim_ascii().is_empty() => {}
+            NodeData::CDataSection(text) if text.data().trim_ascii().is_empty() => {}
+            _ => return None,
+        }
+    }
+    caption
 }
 
 fn ax_input_button_name(element: &Element, default_name: &str) -> String {
