@@ -96,3 +96,42 @@ fn generated_text_omits_suppressed_and_invisible_pseudos() {
         .unwrap();
     check_name(&vm, "target", "Show more details");
 }
+
+#[test]
+fn atomic_inline_names_separate_contributions_but_keep_inner_text_contiguous() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.test/ax-inline.html",
+        r#"<!doctype html>
+        <style>
+          #target.atomic > span { display: inline-block }
+          #others span:first-child { display: inline-flex }
+          #others span:last-child { display: inline-grid }
+        </style>
+        <button id=target>A<span><i>one</i><i>two</i></span><span>three</span>B</button>
+        <button id=others>X<span>one</span><span>two</span>Y</button>"#,
+    );
+    let passes = vm.layout_pass_observability_for_test().1;
+    check_name(&vm, "target", "AonetwothreeB");
+    vm.eval("document.getElementById('target').className = 'atomic'")
+        .unwrap();
+    check_name(&vm, "target", "A onetwo three B");
+    check_name(&vm, "others", "X one two Y");
+    assert_eq!(vm.layout_pass_observability_for_test().1, passes);
+}
+
+#[test]
+fn atomic_inline_without_accessible_content_does_not_split_a_word() {
+    let vm = new_parsed_test_vm(
+        "https://example.test/ax-inline-empty.html",
+        r#"<!doctype html>
+        <style>
+          span { display: inline-block }
+          .hidden { visibility: hidden }
+          .generated::after { content: "more" }
+        </style>
+        <button id=empty>A<span></span>B<span class=hidden>no</span>C</button>
+        <button id=pseudo>A<span class=generated></span>B</button>"#,
+    );
+    check_name(&vm, "empty", "ABC");
+    check_name(&vm, "pseudo", "A more B");
+}
