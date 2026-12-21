@@ -1,8 +1,15 @@
 use super::*;
-use moli_dom::accessibility::AccessibilityRequest;
+use moli_dom::accessibility::{AccessibilityRequest, computed_accessible_name};
 
 fn check_name(vm: &ScriptVm, id: &str, expected: &str) {
     let target = element_handle_by_id(vm, id);
+    let name = vm
+        ._context_host
+        .borrow()
+        .with_accessibility_input(target, |doc, input| {
+            computed_accessible_name(doc, input, target)
+        });
+    assert_eq!(name.as_deref(), Some(expected), "computed name for {id}");
     let tree = vm
         .accessibility_nodes(
             vm.document_runtime.dom_host().document_node_id(),
