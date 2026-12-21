@@ -1,3 +1,4 @@
+use super::gradient::{Geometry, PaintSource};
 use cssparser::color::clamp_unit_f32;
 use moli_webapi::canvas_context_values::ImageSmoothingQuality;
 
@@ -89,13 +90,13 @@ pub(crate) fn install_canvas_rect_bindings<'s>(
 #[webidl(prefix = "CanvasRenderingContext2D.createLinearGradient")]
 struct CanvasContextLinearGradientArgs {
     #[webidl(required, converter = "double")]
-    _x0: f64,
+    x0: f64,
     #[webidl(required, converter = "double")]
-    _y0: f64,
+    y0: f64,
     #[webidl(required, converter = "double")]
-    _x1: f64,
+    x1: f64,
     #[webidl(required, converter = "double")]
-    _y1: f64,
+    y1: f64,
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -422,7 +423,7 @@ fn get_canvas_style<'s>(
         return;
     }
     let CanvasStyle::Color(color) = canvas_style(scope, context, style) else {
-        if let Some(pattern) = style.pattern_object(scope, context) {
+        if let Some(pattern) = style.paint_object(scope, context) {
             rv.set(pattern.into());
         }
         return;
@@ -449,9 +450,10 @@ fn assign_canvas_style<'s>(
         return;
     }
     if let Ok(pattern) = v8::Local::<v8::Object>::try_from(args.get(0))
-        && web_api_interfaces::CanvasPattern::is_instance(scope, pattern)
+        && (web_api_interfaces::CanvasPattern::is_instance(scope, pattern)
+            || web_api_interfaces::CanvasGradient::is_instance(scope, pattern))
     {
-        style.set_pattern(scope, args.this(), pattern);
+        style.set_paint_object(scope, args.this(), pattern);
         rv.set_undefined();
         return;
     }
@@ -1629,7 +1631,7 @@ fn with_path_state<T>(
 /// pattern always uses the current CTM, even for an already transformed path.
 struct CanvasPaint {
     ink: PaintColor,
-    pattern: Option<moli_canvas::PatternSampler>,
+    pattern: Option<PaintSource>,
     operation: CompositeOperation,
 }
 
@@ -1652,7 +1654,11 @@ fn context_paint<'s>(
         // Only the alpha channel of a pattern's shape raster is used.
         CanvasStyle::Pattern(pattern) => (
             PaintColor::new(0.0, 0.0, 0.0, global_alpha as f32),
-            Some(pattern.sampler(ctm)),
+            Some(PaintSource::Pattern(pattern.sampler(ctm))),
+        ),
+        CanvasStyle::Gradient(gradient) => (
+            PaintColor::new(0.0, 0.0, 0.0, global_alpha as f32),
+            Some(gradient.snapshot(ctm)),
         ),
     };
     CanvasPaint {
@@ -2260,11 +2266,11 @@ pub(crate) fn canvas_context_get_line_dash_callback<'s>(
 #[webidl(prefix = "CanvasRenderingContext2D.createConicGradient")]
 struct ConicGradientArgs {
     #[webidl(required, converter = "double")]
-    _angle: f64,
+    angle: f64,
     #[webidl(required, converter = "double")]
-    _x: f64,
+    x: f64,
     #[webidl(required, converter = "double")]
-    _y: f64,
+    y: f64,
 }
 
 pub(crate) fn canvas_context_create_conic_gradient_callback<'s>(
@@ -2272,10 +2278,10 @@ pub(crate) fn canvas_context_create_conic_gradient_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if webidl::parse_args::<ConicGradientArgs>(scope, &args).is_none() {
+    let Some(a) = webidl::parse_args::<ConicGradientArgs>(scope, &args) else {
         return;
-    }
-    let gradient = create_canvas_gradient(scope, args.this());
+    };
+    let gradient = create_canvas_gradient(scope, args.this(), Geometry::conic(a.angle, a.x, a.y));
     rv.set(gradient.into());
 }
 
@@ -2284,11 +2290,11 @@ pub(crate) fn canvas_context_create_linear_gradient_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if webidl::parse_args::<CanvasContextLinearGradientArgs>(scope, &args).is_none() {
+    let Some(a) = webidl::parse_args::<CanvasContextLinearGradientArgs>(scope, &args) else {
         return;
-    }
-
-    let gradient = create_canvas_gradient(scope, args.this());
+    };
+    let gradient =
+        create_canvas_gradient(scope, args.this(), Geometry::linear(a.x0, a.y0, a.x1, a.y1));
     rv.set(gradient.into());
 }
 
@@ -2296,15 +2302,15 @@ pub(crate) fn canvas_context_create_linear_gradient_callback<'s>(
 #[webidl(prefix = "CanvasRenderingContext2D.createRadialGradient")]
 struct CanvasContextRadialGradientArgs {
     #[webidl(required, converter = "double")]
-    _x0: f64,
+    x0: f64,
     #[webidl(required, converter = "double")]
-    _y0: f64,
+    y0: f64,
     #[webidl(required, converter = "double")]
     r0: f64,
     #[webidl(required, converter = "double")]
-    _x1: f64,
+    x1: f64,
     #[webidl(required, converter = "double")]
-    _y1: f64,
+    y1: f64,
     #[webidl(required, converter = "double")]
     r1: f64,
 }
@@ -2321,7 +2327,14 @@ pub(crate) fn canvas_context_create_radial_gradient_callback<'s>(
     if !require_canvas_context_receiver(scope, args.this(), "createRadialGradient") {
         return;
     }
-    let Some(CanvasContextRadialGradientArgs { r0, r1, .. }) = webidl::parse_args(scope, &args)
+    let Some(CanvasContextRadialGradientArgs {
+        x0,
+        y0,
+        r0,
+        x1,
+        y1,
+        r1,
+    }) = webidl::parse_args(scope, &args)
     else {
         return;
     };
@@ -2336,18 +2349,22 @@ pub(crate) fn canvas_context_create_radial_gradient_callback<'s>(
         );
         return;
     }
-    let gradient = create_canvas_gradient(scope, args.this());
+    let gradient =
+        create_canvas_gradient(scope, args.this(), Geometry::radial(x0, y0, r0, x1, y1, r1));
     rv.set(gradient.into());
 }
 
 fn create_canvas_gradient<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
+    geometry: Geometry,
 ) -> v8::Local<'s, v8::Object> {
     let relevant_context = canvas_context_relevant_context(scope, context)
         .unwrap_or_else(|| scope.get_current_context());
     let scope = &mut v8::ContextScope::new(scope, relevant_context);
-    moli_webapi::canvas_gradient::build(scope)
+    let object = moli_webapi::canvas_gradient::build(scope);
+    super::state::register_gradient(scope, object, super::gradient::Gradient::new(geometry));
+    object
 }
 
 pub(crate) fn canvas_context_measure_text_callback<'s>(

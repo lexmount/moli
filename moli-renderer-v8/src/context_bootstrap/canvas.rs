@@ -86,6 +86,7 @@ pub(crate) use backing_store::taint_canvas_for_capture_test;
 pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean};
 mod color;
 mod context2d;
+mod gradient;
 mod helpers;
 mod image_bitmap;
 mod offscreen;
@@ -184,7 +185,7 @@ pub(super) fn install_canvas_template_bindings<'s>(
             let prototype = template.prototype_template(scope);
             WebGl2CanvasDeclaration::initialize_prototype_template(scope, prototype);
         }
-        "CanvasGradient" => moli_webapi::canvas_gradient::install(scope, template),
+        "CanvasGradient" => gradient::install(scope, template),
         "HTMLCanvasElement" => {
             let prototype = template.prototype_template(scope);
             HtmlCanvasElementPrototypeAccessorsDeclaration::initialize_prototype_template(

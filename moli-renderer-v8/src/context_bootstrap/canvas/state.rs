@@ -9,6 +9,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use style::color::AbsoluteColor;
 
 use super::backing_store::{canvas_owner_from_context, set_canvas_like_origin_clean};
+use super::gradient::Gradient;
 use super::path::Canvas2dPathState;
 use super::pattern::PatternState;
 use crate::util::{get_private_object, get_private_value, set_private_value};
@@ -30,6 +31,7 @@ struct CanvasStateEntry {
 enum CanvasResource {
     Drawing(DrawingState),
     Pattern(Rc<PatternState>),
+    Gradient(Rc<Gradient>),
 }
 
 #[derive(Clone, Copy)]
@@ -42,6 +44,7 @@ pub(super) enum StyleSlot {
 pub(super) enum CanvasStyle {
     Color(AbsoluteColor),
     Pattern(Rc<PatternState>),
+    Gradient(Rc<Gradient>),
 }
 
 #[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
@@ -266,6 +269,26 @@ pub(super) fn canvas_path_state<'s>(
     with_canvas_state(scope, object, |state| state.path.clone())
 }
 
+pub(super) fn register_gradient<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    gradient: Gradient,
+) {
+    register(scope, object, CanvasResource::Gradient(Rc::new(gradient)));
+}
+
+pub(super) fn gradient_state<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<Rc<Gradient>> {
+    let id = state_id(scope, object)?;
+    let store = scope.get_slot::<StateStore>()?.borrow();
+    let CanvasResource::Gradient(gradient) = &store.entries.get(&id)?.resource else {
+        return None;
+    };
+    Some(gradient.clone())
+}
+
 pub(super) fn register_pattern<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
@@ -282,7 +305,7 @@ pub(super) fn pattern_state<'s>(
     let store = scope.get_slot::<StateStore>()?.borrow();
     match &store.entries.get(&id)?.resource {
         CanvasResource::Pattern(pattern) => Some(pattern.clone()),
-        CanvasResource::Drawing(_) => None,
+        CanvasResource::Drawing(_) | CanvasResource::Gradient(_) => None,
     }
 }
 
@@ -295,29 +318,36 @@ pub(super) fn canvas_style<'s>(
 }
 
 impl StyleSlot {
-    const fn pattern_key(self) -> &'static str {
+    const fn paint_key(self) -> &'static str {
         match self {
             Self::Fill => "__moliFillPattern",
             Self::Stroke => "__moliStrokePattern",
         }
     }
 
-    pub(super) fn pattern_object<'s>(
+    pub(super) fn paint_object<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
         context: v8::Local<'s, v8::Object>,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        get_private_object(scope, context, self.pattern_key())
+        get_private_object(scope, context, self.paint_key())
     }
 
     // Only the V8 context keeps the wrapper alive. Drawing uses the native
     // style directly, including any subsequent changes to its transform.
-    pub(super) fn set_pattern<'s>(
+    pub(super) fn set_paint_object<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
         context: v8::Local<'s, v8::Object>,
         object: v8::Local<'s, v8::Object>,
     ) {
+        if let Some(gradient) = gradient_state(scope, object) {
+            set_private_value(scope, context, self.paint_key(), object.into());
+            with_canvas_state(scope, context, |state| {
+                *state.style(self) = CanvasStyle::Gradient(gradient)
+            });
+            return;
+        }
         let Some(pattern) = pattern_state(scope, object) else {
             return;
         };
@@ -326,7 +356,7 @@ impl StyleSlot {
         {
             set_canvas_like_origin_clean(scope, canvas, false);
         }
-        set_private_value(scope, context, self.pattern_key(), object.into());
+        set_private_value(scope, context, self.paint_key(), object.into());
         with_canvas_state(scope, context, |state| {
             *state.style(self) = CanvasStyle::Pattern(pattern)
         });
@@ -341,8 +371,8 @@ impl StyleSlot {
         let old = with_canvas_state(scope, context, |state| {
             std::mem::replace(state.style(self), CanvasStyle::Color(color))
         });
-        if matches!(old, CanvasStyle::Pattern(_)) {
-            set_private_value(scope, context, self.pattern_key(), v8::null(scope).into());
+        if !matches!(old, CanvasStyle::Color(_)) {
+            set_private_value(scope, context, self.paint_key(), v8::null(scope).into());
         }
     }
 }
@@ -377,8 +407,8 @@ const DRAWING_SLOTS: [&str; 14] = [
     super::CANVAS_CONTEXT_MITER_LIMIT_SLOT,
     super::CANVAS_CONTEXT_LINE_DASH_OFFSET_SLOT,
     super::context2d::CANVAS_CONTEXT_LINE_DASH_SLOT,
-    StyleSlot::Fill.pattern_key(),
-    StyleSlot::Stroke.pattern_key(),
+    StyleSlot::Fill.paint_key(),
+    StyleSlot::Stroke.paint_key(),
     SAVED_STATE,
 ];
 

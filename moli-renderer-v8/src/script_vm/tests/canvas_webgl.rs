@@ -1341,6 +1341,38 @@ fn canvas_pattern_snapshots_pixels_and_applies_live_transforms_to_fills_and_stro
 }
 
 #[test]
+fn canvas_gradient_samples_live_color_stops_in_user_coordinates() {
+    let mut vm = new_storage_html_test_vm("https://native-canvas-gradients.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const ctx = new OffscreenCanvas(12,4).getContext('2d');
+            const color=(x,y=0)=>Array.from(ctx.getImageData(x,y,1,1).data);
+            const red=x=>x[0]>245 && x[2]<10 && x[3]===255;
+            const blue=x=>x[2]>245 && x[0]<10 && x[3]===255;
+            const g=ctx.createLinearGradient(0,0,5,0);
+            ctx.fillStyle=g;
+            if(ctx.fillStyle!==g)return 'identity';
+            g.addColorStop(1,'blue'); g.addColorStop(0,'red');
+            ctx.save();ctx.translate(2,0);ctx.fillRect(0,0,8,1);ctx.restore();
+            const middle=color(4);
+            if(Math.abs(middle[0]-128)>2||Math.abs(middle[2]-128)>2||!blue(color(8)))return 'linear';
+            g.addColorStop(0.5,'red');g.addColorStop(0.5,'blue');
+            ctx.fillRect(0,1,6,1);
+            if(!red(color(1,1))||!blue(color(3,1)))return 'stops';
+            const radial=ctx.createRadialGradient(0.5,2.5,0,0.5,2.5,4);
+            radial.addColorStop(0,'red');radial.addColorStop(1,'blue');
+            ctx.fillStyle=radial;ctx.fillRect(0,2,8,1);
+            if(!red(color(0,2))||!blue(color(5,2)))return 'radial';
+            const conic = ctx.createConicGradient(0,2.5,0.5);
+            conic.addColorStop(0,'red');conic.addColorStop(0.5,'blue');
+            ctx.fillStyle=conic;ctx.fillRect(0,3,7,1);
+            return color(2,3)[0]>120 && color(2,3)[2]>120 ? 'ok' : 'conic';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_pattern_direct_rect_matches_path_coverage_and_compositing() {
     let mut vm = new_storage_test_vm("https://canvas-pattern-rect.test/");
     let result = vm
