@@ -98,6 +98,53 @@
       });
     }
   }
+  for (const mode of ['open', 'closed']) {
+    for (const kind of ['control', 'ancestor', 'shadow host']) {
+      cases.push({
+        name: `${mode} slot loses a focused ${kind}`,
+        html: '<div id="host"><button slot="a" id="first"></button><div slot="c" id="item"></div>' +
+              '<button slot="e" id="last"></button><button slot="b" id="prev"></button><button slot="d" id="next"></button></div>',
+        prepare(c) {
+          const host = c.root.firstChild;
+          const shadow = host.attachShadow({ mode });
+          shadow.innerHTML = ['a', 'b', 'c', 'd', 'e'].map(name => `<slot name="${name}"></slot>`).join('');
+          c.shadows.push(shadow);
+          c.item = host.querySelector('#item');
+          if (kind === 'control') {
+            c.item.tabIndex = 0;
+            c.focus = c.item;
+          } else {
+            const parent = kind === 'ancestor' ? c.item : c.item.attachShadow({ mode });
+            c.focus = parent.appendChild(document.createElement('button'));
+          }
+        },
+        change: c => c.item.remove(),
+        expected: ['next', 'prev'],
+      });
+    }
+  }
+  for (const manual of [false, true]) {
+    cases.push({
+      name: `remove two consecutive controls from a ${manual ? 'manual' : 'named'} slot`,
+      html: '<div><button id="prev"></button><button id="gone"></button><button id="focus"></button>' +
+            '<button id="outside" slot="after"></button><button id="next"></button></div>',
+      prepare(c) {
+        const host = c.root.firstChild;
+        const shadow = host.attachShadow({ mode: 'open', slotAssignment: manual ? 'manual' : 'named' });
+        shadow.innerHTML = '<slot></slot><slot name="after"></slot>';
+        if (manual) {
+          const [prev, gone, focus, outside, next] = host.children;
+          shadow.firstChild.assign(next, gone, focus, prev);
+          shadow.lastChild.assign(outside);
+        }
+      },
+      change(c) {
+        c.focus.remove();
+        c.root.querySelector('#gone').remove();
+      },
+      expected: manual ? ['prev', 'next'] : ['next', 'prev'],
+    });
+  }
   let current;
   const selection = () => {
     const s = getSelection();

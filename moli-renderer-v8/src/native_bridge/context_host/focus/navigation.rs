@@ -1,18 +1,25 @@
 use super::PageScriptHost;
 use crate::document_runtime::DomHandle;
+use crate::dom::native::{DomHost, DomSlotAssignmentChange};
 use crate::range_boundary::RangeBoundaryPoint;
 
 #[derive(Clone, Copy)]
 pub(crate) enum SequentialFocusStartingPoint {
     Element(DomHandle),
     Position(RangeBoundaryPoint),
+    // The gap in a slot's assignment list can differ from the DOM boundary
+    // in the host, especially for manual assignments.
+    SlotPosition {
+        slot: DomHandle,
+        previous: Option<DomHandle>,
+    },
 }
 
 impl SequentialFocusStartingPoint {
     pub(crate) fn element(self) -> Option<DomHandle> {
         match self {
             Self::Element(element) => Some(element),
-            Self::Position(_) => None,
+            Self::Position(_) | Self::SlotPosition { .. } => None,
         }
     }
 
@@ -20,6 +27,7 @@ impl SequentialFocusStartingPoint {
         match self {
             Self::Element(element) => element,
             Self::Position(point) => point.container(),
+            Self::SlotPosition { slot, .. } => slot,
         }
     }
 }
@@ -63,6 +71,58 @@ impl PageScriptHost {
         }
     }
 
+    pub(crate) fn update_sequential_focus_for_slot_changes(
+        &mut self,
+        dom: &DomHost,
+        changes: &[DomSlotAssignmentChange],
+    ) {
+        for change in changes {
+            let slot = change.slot();
+            let Some(start) = dom
+                .owner_document_handle(slot)
+                .and_then(|document| self.document_focus_changes.get_mut(&document))
+                .and_then(|state| state.sequential_starting_point.as_mut())
+            else {
+                continue;
+            };
+            let before = change.previous_assigned_nodes();
+            let after = change.assigned_nodes();
+            let index = match *start {
+                SequentialFocusStartingPoint::SlotPosition {
+                    slot: current,
+                    previous,
+                } if current == slot => {
+                    // The preceding assigned node can itself be removed.
+                    previous
+                        .filter(|node| !after.contains(node))
+                        .and_then(|node| before.iter().position(|&old| old == node))
+                }
+                _ => {
+                    let Some(host) = dom
+                        .containing_shadow_root(slot)
+                        .and_then(|root| dom.shadow_root_host(root))
+                    else {
+                        continue;
+                    };
+                    // Reassignment alone leaves the starting element in the
+                    // host. Only a removal leaves a gap at its former slot.
+                    before.iter().position(|&node| {
+                        dom.parent_node(node) != Some(host)
+                            && dom.shadow_including_contains(node, start.container())
+                    })
+                }
+            };
+            if let Some(index) = index {
+                let previous = before[..index]
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|node| after.contains(node));
+                *start = SequentialFocusStartingPoint::SlotPosition { slot, previous };
+            }
+        }
+    }
+
     pub(crate) fn update_sequential_focus_starting_points_for_child_removal(
         &mut self,
         parent: DomHandle,
@@ -74,16 +134,7 @@ impl PageScriptHost {
             let Some(start) = &mut state.sequential_starting_point else {
                 continue;
             };
-            let mut ancestor = Some(start.container());
-            let mut removed = false;
-            while let Some(node) = ancestor {
-                if node == removed_child {
-                    removed = true;
-                    break;
-                }
-                ancestor = dom.parent_node(node).or_else(|| dom.shadow_root_host(node));
-            }
-            if removed {
+            if dom.shadow_including_contains(removed_child, start.container()) {
                 // A removed element leaves a position, not the parent element:
                 // backward navigation must include the previous sibling's last
                 // descendant. This position never changes the DOM Selection.

@@ -137,6 +137,7 @@ pub(crate) fn notify_native_dom_mutation(
     let host = unsafe { &mut *host_ptr };
     // Even moveBefore can replace the layout box while the request survives.
     host.discard_removed_image_displays(dom_host, effects);
+    host.update_sequential_focus_for_slot_changes(dom_host, effects.slots().assignment_changes());
     host.note_focus_state_changes(effects.style().focus_state_changes());
     host.refresh_mobile_viewport_after_mutation(effects);
     if !effects.tree().disconnected_roots().is_empty() {
