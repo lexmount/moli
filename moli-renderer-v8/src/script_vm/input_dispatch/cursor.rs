@@ -1,5 +1,8 @@
 use moli_layout::LayoutPseudo;
-use style::values::{computed::UserSelect, specified::ui::CursorKind};
+use style::{
+    properties::ComputedValues,
+    values::{computed::UserSelect, specified::ui::CursorKind},
+};
 
 use super::{CurrentInputEvent, CurrentInputEventScope, HoverSample, Rc, ScriptVm};
 use crate::document_runtime::DomHandle;
@@ -70,13 +73,14 @@ impl ScriptVm {
         };
         match style.get_inherited_ui().cursor.keyword {
             CursorKind::Text => text_cursor,
+            CursorKind::Auto | CursorKind::Default
+                if hit_selectable_text(hit, style_owner, &style, &mut styles) =>
+            {
+                text_cursor
+            }
             CursorKind::Auto
-                if auto_cursor_uses_text(
-                    hit,
-                    style_owner,
-                    style.get_ui().user_select,
-                    &mut styles,
-                ) =>
+                if is_text_control_user_editable(&host, target)
+                    || contenteditable_editing_host(&host, target).is_some() =>
             {
                 text_cursor
             }
@@ -86,35 +90,46 @@ impl ScriptVm {
     }
 }
 
-fn auto_cursor_uses_text(
+fn hit_selectable_text(
     hit: InputSurfaceHit,
     style_owner: DomHandle,
-    select: UserSelect,
+    style: &ComputedValues,
     styles: &mut StyleObservation<'_>,
 ) -> bool {
-    let host = styles.runtime();
-    let dom = host.dom_host();
-    let selectable_text = hit.painted_source.is_some_and(|source| {
-        // Generated ::before and ::after text resolves user-select:auto to none.
-        if !source.is_text
-            || (select == UserSelect::Auto
-                && matches!(
-                    source.pseudo,
-                    Some(LayoutPseudo::Before | LayoutPseudo::After)
-                ))
+    let Some(source) = hit.painted_source.filter(|source| source.is_text) else {
+        return false;
+    };
+    let dom = styles.runtime().dom_host();
+    let cursor = &style.get_inherited_ui().cursor;
+    if cursor.keyword == CursorKind::Default {
+        // Keep selectable text discoverable under a document-wide cursor reset.
+        // Preserve local cursors, custom image fallbacks and generated content.
+        if source.pseudo.is_some() || !cursor.images.is_empty() {
+            return false;
+        }
+        let Some(document) = dom.owner_document_handle(style_owner) else {
+            return false;
+        };
+        if !styles
+            .with_resolution_pass(document, |pass| pass.inherits_cursor_from_root(style_owner))
         {
             return false;
         }
-        let parent = if source.pseudo.is_some() {
-            Some(style_owner)
-        } else {
-            dom.flat_tree_parent(style_owner)
-        };
-        styles.allows_text_selection(parent, select)
-    });
-    selectable_text
-        || hit.target.is_some_and(|target| {
-            is_text_control_user_editable(host, target)
-                || contenteditable_editing_host(host, target).is_some()
-        })
+    }
+    let select = style.get_ui().user_select;
+    // Generated ::before and ::after text resolves user-select:auto to none.
+    if select == UserSelect::Auto
+        && matches!(
+            source.pseudo,
+            Some(LayoutPseudo::Before | LayoutPseudo::After)
+        )
+    {
+        return false;
+    }
+    let parent = if source.pseudo.is_some() {
+        Some(style_owner)
+    } else {
+        dom.flat_tree_parent(style_owner)
+    };
+    styles.allows_text_selection(parent, select)
 }

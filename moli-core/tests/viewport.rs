@@ -206,6 +206,59 @@ async fn viewport_cursor_uses_the_hit_element_text_and_computed_style() -> Resul
 }
 
 #[tokio::test]
+async fn viewport_cursor_shows_text_through_a_document_cursor_reset() -> Result<()> {
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let mut page = browser
+        .fetch(&html_url(
+            r#"<!doctype html><style>
+                html { cursor: default; }
+                body { margin: 0; font: 20px/32px monospace; }
+                p { margin: 0; }
+                .disabled { user-select: none; }
+                .arrow { cursor: default; }
+            </style><main><article>
+                <p id="intro">Read me</p>
+                <p><em>More text</em></p>
+                <p class="disabled"><span>Static</span></p>
+                <p class="arrow"><span>Arrow</span></p>
+                <p><a href="/">Link</a></p>
+                <p><label>Label</label></p>
+            </article></main>"#,
+        ))
+        .await?;
+    let surface = ViewportSurface {
+        inner_width: 200,
+        inner_height: 200,
+        ..ViewportSurface::default()
+    };
+    let mut frames = page.subscribe_viewport_frames(surface, 1).await?;
+    frame(&mut frames, |frame| frame.snapshot.is_some()).await?;
+    assert_eq!(
+        page.evaluate_runtime_expression_async("getComputedStyle(intro).cursor")
+            .await?["value"],
+        "default"
+    );
+
+    for (x, y, kind) in [
+        (10., 16., Cursor::Text),
+        (180., 16., Cursor::Default),
+        (10., 48., Cursor::Text),
+        (10., 80., Cursor::Default),
+        (10., 144., Cursor::Pointer),
+        (10., 112., Cursor::Default),
+        (10., 16., Cursor::Text),
+        (10., 176., Cursor::Default),
+    ] {
+        page.set_viewport_pointer_position(1, Some((x, y))).await?;
+        cursor(&mut frames, kind)
+            .await
+            .with_context(|| format!("point ({x}, {y})"))?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn viewport_cursor_uses_pseudo_and_slotted_text_styles() -> Result<()> {
     let browser =
         Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
