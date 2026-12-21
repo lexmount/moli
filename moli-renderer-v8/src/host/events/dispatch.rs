@@ -442,7 +442,7 @@ impl<'s> Propagation<'_, 's> {
     ) {
         let host = self.listeners.host;
         let event = self.state.event;
-        if self.event_type == "mouseover"
+        if self.event_type.is_type("mouseover")
             && !self.state.boolean(scope, "defaultPrevented")
             && let EventTargetHandle::Node(handle) = self.dispatch_target
         {
@@ -450,11 +450,16 @@ impl<'s> Propagation<'_, 's> {
                 scope, host, handle,
             );
         }
-        if self.event_type == "keydown"
-            && self.state.boolean(scope, "isTrusted")
+        if self.event_type.is_type("keydown")
+            && moli_webapi::events::state::event_trusted(scope, event)
             && !self.state.boolean(scope, "defaultPrevented")
         {
-            element::perform_tab_focus_default_action_for_dispatched_event(scope, host, event);
+            element::perform_keyboard_focus_default_action_for_dispatched_event(
+                scope,
+                host,
+                event,
+                self.dispatch_target,
+            );
             if let Some(document) = keyboard_document {
                 element::perform_access_key_default_action_for_dispatched_event(
                     scope, host, event, document,
