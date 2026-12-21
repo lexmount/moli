@@ -1314,6 +1314,32 @@ fn html_form_indexed_properties_shadow_prototype_and_reject_delete() {
 }
 
 #[test]
+fn email_multiple_round_trip_distinguishes_pristine_and_dirty_values() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const input = document.createElement('input');
+            input.type = 'email';
+            input.defaultValue = ' a@x.test , b@y.test ';
+            input.multiple = true;
+            if (input.value !== 'a@x.test,b@y.test') return false;
+            input.multiple = false;
+            if (input.value !== 'a@x.test , b@y.test') return false;
+            input.value = 'c@x.test , d@y.test';
+            input.multiple = true;
+            input.defaultValue = 'other@example.test';
+            input.multiple = false;
+            return input.value === 'c@x.test,d@y.test';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn html_form_indexed_properties_resist_set_define_and_delete_with_proto_index() {
     let mut vm = new_parsed_test_vm(
         "https://form-indexed-delete.test/",
