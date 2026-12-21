@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use moli_layout::{LayoutImageContent, LayoutImageResource};
+use moli_layout::{LayoutImageContent, LayoutImageResource, ReplacedMetrics};
 use parking_lot::Mutex;
 
 use super::{
@@ -59,7 +59,31 @@ struct ImageLayoutBinding {
 #[derive(Clone)]
 struct LayoutImage {
     source: Option<Arc<ImageSource>>,
-    intrinsic_size: (f32, f32),
+    size: LayoutImageSize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct LayoutImageSize {
+    // Painting needs a concrete object size even when auto layout only has
+    // a ratio. Keep both with the displayed image across pending requests.
+    concrete: (f32, f32),
+    ratio_only: Option<f32>,
+}
+
+impl LayoutImageSize {
+    pub(super) fn replaced_metrics(self) -> ReplacedMetrics {
+        if let Some(ratio) = self.ratio_only {
+            return ReplacedMetrics {
+                intrinsic_ratio: Some(ratio),
+                ..ReplacedMetrics::default()
+            };
+        }
+        ReplacedMetrics {
+            intrinsic_width: Some(self.concrete.0),
+            intrinsic_height: Some(self.concrete.1),
+            ..ReplacedMetrics::default()
+        }
+    }
 }
 
 impl ImageResourceSlot {
@@ -67,9 +91,20 @@ impl ImageResourceSlot {
         let ImageResourceState::Ready(resource) = &self.state else {
             return None;
         };
+        let ratio_only = match resource.descriptor.decode_metadata {
+            super::ImageDecodeMetadata::Svg(metadata)
+                if metadata.intrinsic_width.is_none() && metadata.intrinsic_height.is_none() =>
+            {
+                metadata.intrinsic_ratio
+            }
+            _ => None,
+        };
         Some(LayoutImage {
             source: resource.render_source().cloned(),
-            intrinsic_size: intrinsic_dimensions(resource, self.identity.request_key.density()),
+            size: LayoutImageSize {
+                concrete: intrinsic_dimensions(resource, self.identity.request_key.density()),
+                ratio_only,
+            },
         })
     }
 }
@@ -544,7 +579,7 @@ impl ImageResourceStore {
 
     pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<LayoutImageResource> {
         let image = self.layout_image(element)?;
-        Some(layout_image(image.source.as_deref()?, image.intrinsic_size))
+        Some(layout_image(image.source.as_deref()?, image.size.concrete))
     }
 
     pub(super) fn canvas_image_source(
@@ -600,8 +635,12 @@ impl ImageResourceStore {
         self.ready_by_request.contains_live(document, request_key)
     }
 
+    pub(super) fn layout_size(&self, element: DomHandle) -> Option<LayoutImageSize> {
+        Some(self.layout_image(element)?.size)
+    }
+
     pub(super) fn intrinsic_dimensions(&self, element: DomHandle) -> Option<(f32, f32)> {
-        Some(self.layout_image(element)?.intrinsic_size)
+        Some(self.layout_size(element)?.concrete)
     }
 
     pub(super) fn natural_dimensions(&self, element: DomHandle) -> Option<(u32, u32)> {
