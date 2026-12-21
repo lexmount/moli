@@ -15,7 +15,9 @@ pub use moli_dom as dom;
 pub use moli_page_types as protocol_types;
 pub use moli_parser as parser;
 pub use moli_selector as selector;
-pub use moli_v8_platform::ProcessEnvironmentOwner;
+pub use moli_v8_platform::{
+    ProcessEnvironmentError, ProcessEnvironmentOwner, set_process_environment_defaults,
+};
 
 pub use app_manifest::{
     RendererAppManifest, RendererAppManifestDisplayMode, RendererAppManifestError,

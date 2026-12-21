@@ -104,6 +104,8 @@ async fn run_cli_with_transport<W: Write>(
     stdout: &mut W,
     transport: ServeTransport,
 ) -> Result<()> {
+    // Process-wide ICU and geolocation defaults precede every Page and Worker.
+    config.launch_environment.install()?;
     match cli.command {
         Commands::Fetch(mut args) => {
             reject_conflicting_stdin_sources(&args)?;

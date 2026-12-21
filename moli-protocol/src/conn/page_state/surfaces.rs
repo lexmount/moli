@@ -104,19 +104,24 @@ impl SurfaceOverrideInputs {
                 .map(|conditions| conditions.navigator_online()),
             max_touch_points: self.max_touch_points(),
             queries: self.navigator_queries,
-            geolocation: self
-                .geolocation_override
-                .as_ref()
-                .and_then(EmulatedGeolocationOverrideState::position)
-                .map(|position| moli_page_types::GeolocationPositionOverride {
-                    latitude: position.latitude,
-                    longitude: position.longitude,
-                    accuracy: position.accuracy,
-                    altitude: position.altitude,
-                    altitude_accuracy: position.altitude_accuracy,
-                    heading: position.heading,
-                    speed: position.speed,
-                }),
+            // Unclaimed falls back to the launch default; an explicit
+            // "position unavailable" override does not.
+            geolocation: match &self.geolocation_override {
+                None => moli_page_types::launch_geolocation(),
+                Some(state) => {
+                    state
+                        .position()
+                        .map(|position| moli_page_types::GeolocationPositionOverride {
+                            latitude: position.latitude,
+                            longitude: position.longitude,
+                            accuracy: position.accuracy,
+                            altitude: position.altitude,
+                            altitude_accuracy: position.altitude_accuracy,
+                            heading: position.heading,
+                            speed: position.speed,
+                        })
+                }
+            },
         }
     }
 

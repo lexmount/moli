@@ -63,7 +63,7 @@ pub use inspector_identity::{
 pub use layout::{DEFAULT_REALTIME_MAX_FPS, LayoutConfiguration, LayoutPolicy};
 pub use navigator_overrides::{
     GeolocationPositionOverride, NavigatorEmulationSessions, NavigatorOverrides,
-    NavigatorQueryOverrides,
+    NavigatorQueryOverrides, launch_geolocation, set_launch_geolocation,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

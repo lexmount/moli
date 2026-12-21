@@ -26,7 +26,7 @@ mod environment;
 
 pub use environment::{
     ProcessEnvironmentError, ProcessEnvironmentInvalidation, ProcessEnvironmentNotifications,
-    ProcessEnvironmentNotifier, ProcessEnvironmentOwner,
+    ProcessEnvironmentNotifier, ProcessEnvironmentOwner, set_process_environment_defaults,
 };
 
 pub use cpu_tracing::{

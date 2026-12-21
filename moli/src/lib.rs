@@ -9,6 +9,7 @@ pub mod config;
 pub mod cookie_cache;
 mod eval_output;
 pub mod fetch_dump;
+pub mod launch_environment;
 mod network_trace;
 mod robots;
 pub mod telemetry;

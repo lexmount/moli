@@ -955,3 +955,108 @@ async fn published_configuration_survives_replacement_and_preserves_replay_polic
         json!([4, 4])
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cdp_environment_overrides_win_over_launch_defaults_and_release_returns_to_them() {
+    // Process-wide launch defaults, as `moli serve --timezone/--locale/--geolocation`
+    // installs them; nextest gives this test its own process.
+    moli_v8_platform::set_process_environment_defaults(Some("de-CH"), Some("America/St_Johns"))
+        .unwrap();
+    moli_page_types::set_launch_geolocation(Some(moli_page_types::GeolocationPositionOverride {
+        latitude: 22.3,
+        longitude: 114.2,
+        accuracy: 30.0,
+        altitude: None,
+        altitude_accuracy: None,
+        heading: None,
+        speed: None,
+    }));
+    const PROBE: &str = r#"new Promise(resolve => navigator.geolocation.getCurrentPosition(
+        p => resolve(p.coords.latitude), e => resolve('error ' + e.code))).then(position => [
+        Intl.DateTimeFormat().resolvedOptions().timeZone,
+        Intl.DateTimeFormat().resolvedOptions().locale,
+        new Date('2024-01-15T12:00:00Z').getTimezoneOffset(),
+        position])"#;
+    let launch = json!(["America/St_Johns", "de-CH", 210, 22.3]);
+    let mut ctx = setup().await;
+    assert_eq!(evaluate(&mut ctx, PROBE).await, launch);
+
+    for (id, method, params) in [
+        (
+            88401,
+            "Emulation.setTimezoneOverride",
+            json!({"timezoneId": "Europe/Paris"}),
+        ),
+        (
+            88402,
+            "Emulation.setLocaleOverride",
+            json!({"locale": "fr-FR"}),
+        ),
+    ] {
+        expect_session_command_result(&mut ctx, id, "SID-1", method, params).await;
+    }
+    set_position(&mut ctx, 1.0).await;
+    assert_eq!(
+        evaluate(&mut ctx, PROBE).await,
+        json!(["Europe/Paris", "fr-FR", -60, 1])
+    );
+
+    // An explicit "position unavailable" override must not fall back.
+    expect_session_command_result(
+        &mut ctx,
+        88403,
+        "SID-1",
+        "Emulation.setGeolocationOverride",
+        json!({}),
+    )
+    .await;
+    assert_eq!(evaluate(&mut ctx, PROBE).await[3], json!("error 2"));
+
+    // Clearing each override releases its claim: back to launch, not host.
+    for (id, method, params) in [
+        (
+            88404,
+            "Emulation.setTimezoneOverride",
+            json!({"timezoneId": ""}),
+        ),
+        (88405, "Emulation.setLocaleOverride", json!({})),
+        (88406, "Emulation.clearGeolocationOverride", json!({})),
+    ] {
+        expect_session_command_result(&mut ctx, id, "SID-1", method, params).await;
+    }
+    assert_eq!(evaluate(&mut ctx, PROBE).await, launch);
+
+    // A second session's claims are released when it detaches.
+    ctx.with_fixture(|conn| conn.register_top_level_page_target("TID-1"));
+    ctx.process_async(json!({"id":88407,"method":"Target.attachToTarget","params":{"targetId":"TID-1","flatten":true}})).await;
+    let other = ctx.take_response_by_id(88407)["result"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    expect_session_command_result(
+        &mut ctx,
+        88408,
+        &other,
+        "Emulation.setTimezoneOverride",
+        json!({"timezoneId": "Asia/Tokyo"}),
+    )
+    .await;
+    expect_session_command_result(
+        &mut ctx,
+        88409,
+        &other,
+        "Emulation.setLocaleOverride",
+        json!({"locale": "ja-JP"}),
+    )
+    .await;
+    assert_eq!(
+        evaluate(&mut ctx, PROBE).await,
+        json!(["Asia/Tokyo", "ja-JP", -540, 22.3])
+    );
+    ctx.process_async(
+        json!({"id":88410,"method":"Target.detachFromTarget","params":{"sessionId":other}}),
+    )
+    .await;
+    ctx.expect_result(88410, json!({}), None);
+    assert_eq!(evaluate(&mut ctx, PROBE).await, launch);
+}

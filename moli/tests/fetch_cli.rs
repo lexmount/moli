@@ -47,6 +47,8 @@ mod disable_css;
 mod disable_css_boundaries;
 #[path = "fetch_cli/disable_js.rs"]
 mod disable_js;
+#[path = "fetch_cli/env_identity.rs"]
+mod env_identity;
 #[path = "fetch_cli/eval.rs"]
 mod eval;
 #[path = "fetch_cli/file_urls.rs"]
