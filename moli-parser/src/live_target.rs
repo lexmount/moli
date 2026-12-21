@@ -3141,46 +3141,45 @@ impl ParserStreamHtmlTreeSinkTarget {
         self.state.captured_blocking_stylesheet_signatures.clone()
     }
 
+    fn needs_custom_element_handoff(&self, local_name: &str, namespace: &str) -> bool {
+        namespace == "http://www.w3.org/1999/xhtml"
+            && self
+                .state
+                .defined_autonomous_custom_elements
+                .contains(local_name)
+    }
+
     fn parser_custom_element_handoff_for_created_element(
         &self,
         node_id: NativeNodeId,
-        token_local_name: &str,
-        token_namespace: &str,
-        token_prefix: Option<&str>,
-        token_attributes: &[NativeAttribute],
+        token_name: &QualName,
+        token_attributes: Option<Vec<NativeAttribute>>,
     ) -> Option<ParserCustomElementConstructionHandoff> {
         let (local_name, namespace, prefix, attributes) = if self.runtime_dom_sinks.is_some() {
+            let attributes = token_attributes?;
             (
-                token_local_name,
-                token_namespace,
-                token_prefix.map(str::to_owned),
-                token_attributes.to_vec(),
+                token_name.local.as_ref(),
+                token_name.ns.as_ref(),
+                token_name.prefix.as_deref(),
+                attributes,
             )
         } else {
-            let node = self.dom_host().node(node_id)?;
-            let element = node.as_element()?;
+            let element = self.dom_host().node(node_id)?.as_element()?;
+            if !self.needs_custom_element_handoff(element.local_name(), element.namespace()) {
+                return None;
+            }
             (
                 element.local_name(),
                 element.namespace(),
-                element.prefix().map(str::to_owned),
+                element.prefix(),
                 element.attributes().to_vec(),
             )
         };
-        if namespace != "http://www.w3.org/1999/xhtml" {
-            return None;
-        }
-        if !self
-            .state
-            .defined_autonomous_custom_elements
-            .contains(local_name)
-        {
-            return None;
-        }
         Some(ParserCustomElementConstructionHandoff {
             placeholder: node_id,
             local_name: local_name.to_owned(),
             namespace: namespace.to_owned(),
-            prefix,
+            prefix: prefix.map(str::to_owned),
             attributes,
             owner_document: self.read_owner_document(node_id)?,
             parent_at_creation: self.read_parent_node(node_id),
@@ -3362,15 +3361,14 @@ impl ParserStreamHtmlTreeSinkTarget {
             .and_then(|handle| self.read_owner_document(handle))
             .or_else(|| intended_parent.and_then(|handle| self.read_owner_document(handle)))
             .unwrap_or_else(|| self.parser_owner_document_node_id());
-        let element_name = Rc::new(name.clone());
-        let local_name = name.local.to_string();
-        let namespace = name.ns.to_string();
+        let local_name: &str = name.local.as_ref();
+        let namespace: &str = name.ns.as_ref();
+        let prefix = name.prefix.as_deref();
         let is_script = local_name == "script"
             && matches!(
-                namespace.as_str(),
+                namespace,
                 "http://www.w3.org/1999/xhtml" | "http://www.w3.org/2000/svg"
             );
-        let prefix = name.prefix.as_ref().map(|prefix| prefix.to_string());
         let mut has_null_custom_element_registry_attribute = false;
         let attributes: Vec<NativeAttribute> = attrs
             .into_iter()
@@ -3398,77 +3396,46 @@ impl ParserStreamHtmlTreeSinkTarget {
             self.open_template_element_depth = self.open_template_element_depth.saturating_add(1);
         }
 
-        if !insertion_is_template_contents
+        // Capture discovery results before transferring the token's attributes
+        // to the DOM. Only a defined custom element needs its own snapshot.
+        let modulepreload = is_modulepreload_link_candidate(local_name, namespace, &attributes);
+        let meta_csp = is_meta_csp_candidate(local_name, namespace, &attributes);
+        let needs_snapshot = self.runtime_dom_sinks.is_some()
+            && self.needs_custom_element_handoff(local_name, namespace);
+
+        let created = if !insertion_is_template_contents
             && let Some(sink) = self
                 .runtime_dom_sinks
                 .as_ref()
                 .and_then(ParserRuntimeDomSinks::element_creation_sink)
         {
-            let request = ParserElementCreationRequest {
+            sink.create_parser_element(ParserElementCreationRequest {
                 construction: &self.construction,
                 document_handle,
                 intended_parent,
-                local_name: &local_name,
-                namespace: &namespace,
-                prefix: prefix.as_deref(),
+                local_name,
+                namespace,
+                prefix,
                 attributes: &attributes,
-            };
-            if let Some(node_id) = sink.create_parser_element(request)
-                && self.read_node_exists(node_id)
-            {
-                return self.finish_created_element(
-                    node_id,
-                    is_script,
-                    element_name,
-                    &local_name,
-                    &namespace,
-                    prefix.as_deref(),
-                    &attributes,
-                    has_null_custom_element_registry_attribute,
-                    parser_flags,
-                    script_nonceable,
-                );
-            }
-        }
+            })
+            .filter(|&node| self.read_node_exists(node))
+        } else {
+            None
+        };
+        let (node_id, snapshot) = if let Some(node) = created {
+            (node, needs_snapshot.then_some(attributes))
+        } else {
+            let node = self.create_parser_element_without_attributes_for_document(
+                document_handle,
+                local_name.to_owned(),
+                namespace.to_owned(),
+                prefix.map(str::to_owned),
+            );
+            let snapshot = needs_snapshot.then(|| attributes.clone());
+            self.add_attrs_if_missing_for_parser(node, attributes);
+            (node, snapshot)
+        };
 
-        let token_local_name = local_name.clone();
-        let token_namespace = namespace.clone();
-        let token_prefix = prefix.clone();
-        let token_attributes = attributes.clone();
-        let node_id = self.create_parser_element_without_attributes_for_document(
-            document_handle,
-            local_name,
-            namespace,
-            prefix,
-        );
-        self.add_attrs_if_missing_for_parser(node_id, attributes);
-        self.finish_created_element(
-            node_id,
-            is_script,
-            element_name,
-            &token_local_name,
-            &token_namespace,
-            token_prefix.as_deref(),
-            &token_attributes,
-            has_null_custom_element_registry_attribute,
-            parser_flags,
-            script_nonceable,
-        )
-    }
-
-    fn finish_created_element(
-        &mut self,
-        node_id: NativeNodeId,
-        is_script: bool,
-        element_name: Rc<QualName>,
-        token_local_name: &str,
-        token_namespace: &str,
-        token_prefix: Option<&str>,
-        token_attributes: &[NativeAttribute],
-        has_null_custom_element_registry_attribute: bool,
-        parser_flags: ParserElementFlags,
-        script_nonceable: Option<bool>,
-    ) -> ParseHandle {
         if has_null_custom_element_registry_attribute {
             self.pending_null_custom_element_registry_elements
                 .push(node_id);
@@ -3486,27 +3453,23 @@ impl ParserStreamHtmlTreeSinkTarget {
                 .discovered_async_prefetch_candidates
                 .push_back(node_id);
         }
-        if is_modulepreload_link_candidate(token_local_name, token_namespace, token_attributes) {
+        if modulepreload {
             self.state
                 .discovered_modulepreload_link_candidates
                 .push_back(node_id);
         }
-        if is_meta_csp_candidate(token_local_name, token_namespace, token_attributes) {
+        if meta_csp {
             self.state.parser_meta_csp_candidates.insert(node_id);
         }
         self.pending_open_parser_element = Some(node_id);
-        if let Some(handoff) = self.parser_custom_element_handoff_for_created_element(
-            node_id,
-            token_local_name,
-            token_namespace,
-            token_prefix,
-            token_attributes,
-        ) {
+        if let Some(handoff) =
+            self.parser_custom_element_handoff_for_created_element(node_id, &name, snapshot)
+        {
             self.state
                 .pending_custom_element_construction_handoffs
                 .push_back(handoff);
         }
-        ParseHandle::new_element(node_id, element_name, parser_flags)
+        ParseHandle::new_element(node_id, Rc::new(name), parser_flags)
     }
 
     pub(super) fn create_comment(&mut self, text: String) -> ParseHandle {
@@ -4847,5 +4810,53 @@ fn parser_stream_does_not_prefetch_whitespace_type_async_script() {
     assert!(
         async_candidates.is_empty(),
         "whitespace-only script type is a data block, not an async classic candidate"
+    );
+}
+
+#[test]
+fn live_parser_fragment_token_transfer_preserves_registered_attributes_and_skips_foreign_names() {
+    let url = Url::parse("https://example.test/").unwrap();
+    let stream = crate::DocumentStream::new_scripting_enabled_parser_stream_for_testing(url);
+    let mut host = stream.take_parser_stream_dom_host();
+    let mut effects = DomMutationEffects::default();
+    let mut collector = TestMutationEffectCollector {
+        host: &mut host,
+        effects: &mut effects,
+        panic_on_mutation: false,
+        finish_texts: None,
+    };
+    stream.note_defined_autonomous_custom_element("x-test");
+    let result = stream.pump_parser_step_with_runtime_dom_consumer_without_element_creation(
+        concat!(
+            "<!doctype html><body><span title='ordinary'></span>",
+            "<svg><x-test id='svg'/></svg>",
+            "<x-test id='html' title='one &amp; two' data-extra='3'></x-test>"
+        ),
+        &mut collector,
+    );
+    let crate::ParserPumpStep::Yield(crate::ParserYield::CustomElementConstruction(handoff)) =
+        result.result
+    else {
+        panic!("missing registered HTML element");
+    };
+    assert_eq!(handoff.local_name, "x-test");
+    assert_eq!(handoff.namespace, "http://www.w3.org/1999/xhtml");
+    let pairs = |attr: &NativeAttribute| (attr.name(), attr.value().to_owned());
+    let saved = handoff.attributes.iter().map(pairs).collect::<Vec<_>>();
+    assert_eq!(
+        saved,
+        [
+            ("id".to_owned(), "html".to_owned()),
+            ("title".to_owned(), "one & two".to_owned()),
+            ("data-extra".to_owned(), "3".to_owned()),
+        ]
+    );
+    let dom = host
+        .node(handoff.placeholder)
+        .and_then(Node::as_element)
+        .unwrap();
+    assert_eq!(
+        dom.attributes().iter().map(pairs).collect::<Vec<_>>(),
+        saved
     );
 }

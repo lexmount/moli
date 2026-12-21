@@ -1154,10 +1154,15 @@ impl DomHost {
     }
 
     pub fn set_subtree_script_already_started(&mut self, root: DomHandle, already_started: bool) {
-        let mut stack = vec![root];
-        while let Some(handle) = stack.pop() {
-            let _ = self.set_script_already_started(handle, already_started);
+        // Most fragment roots are leaves. Only scripts need mutable node access.
+        let mut stack = Vec::new();
+        let mut next = Some(root);
+        while let Some(handle) = next {
+            if self.is_script_element(handle) {
+                let _ = self.set_script_already_started(handle, already_started);
+            }
             stack.extend(self.child_handles_reversed(handle));
+            next = stack.pop();
         }
     }
 
