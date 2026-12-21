@@ -121,9 +121,10 @@ impl DocumentRuntime {
         parent: DomHandle,
         children: &[DomHandle],
     ) {
+        // Preserve the per-child path if script or the debugger can observe a
+        // partially emptied tree. Otherwise publish one batch for replace-all,
+        // keeping the structural removal and ordered reactions for each child.
         if children.len() > 1
-            && self.observes_svg_use_source_content(parent)
-            // These paths can synchronously observe each intermediate removal.
             && !unsafe { &*host_ptr }.has_dom_debugger_dom_breakpoints()
             && self
                 .focus_reset_handle_before_tree_change(children, children)

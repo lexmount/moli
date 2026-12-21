@@ -998,3 +998,62 @@ fn xml_serializer_ordinary_xmlns_preserves_native_attribute_namespace_identity()
     );
     assert_eq!(vm.eval("__ordinaryXmlnsChecks.length").unwrap(), "324");
 }
+
+#[test]
+fn inner_html_batches_mixed_children_with_ranges_iterators_and_mutation_records() {
+    let mut vm = new_parsed_test_vm(
+        "https://replace-all.test/",
+        "<!doctype html><body><main> <span>old</span><!--end--><b></b></main>",
+    );
+    vm.eval(
+        r#"
+        const root = document.querySelector('main');
+        const old = Array.from(root.childNodes);
+        const range = document.createRange();
+        range.setStart(old[1].firstChild, 1);
+        range.setEnd(root, old.length);
+        const iterator = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT);
+        if (iterator.nextNode() !== root || iterator.nextNode() !== old[1]) throw Error('setup');
+        const observer = new MutationObserver(() => {});
+        observer.observe(root, {childList: true, subtree: true});
+        root.innerHTML = '<div>new</div> ';
+        const records = observer.takeRecords();
+        const r = records[0];
+        if (records.length !== 1 || r.target !== root || r.type !== 'childList' ||
+            r.previousSibling !== null || r.nextSibling !== null ||
+            r.removedNodes.length !== old.length || r.addedNodes.length !== 2 ||
+            old.some((node, i) => node.parentNode !== null || r.removedNodes[i] !== node) ||
+            r.addedNodes[0] !== root.firstChild || r.addedNodes[1] !== root.lastChild)
+          throw Error('replacement record');
+        if (range.startContainer !== root || range.startOffset !== 0 ||
+            range.endContainer !== root || range.endOffset !== 0) throw Error('range');
+        if (iterator.nextNode() !== root.firstChild) throw Error('iterator');
+        root.innerHTML = '';
+        const empty = observer.takeRecords();
+        if (empty.length !== 1 || empty[0].removedNodes.length !== 2 ||
+            empty[0].addedNodes.length !== 0 || root.firstChild !== null) throw Error('clear');
+    "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn inner_html_disconnected_reactions_see_the_final_replacement_in_tree_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://replace-all.test/",
+        "<!doctype html><body><main></main>",
+    );
+    vm.eval(
+        r#"
+        const root = document.querySelector('main');
+        const log = [];
+        customElements.define('x-old', class extends HTMLElement {
+          disconnectedCallback() { log.push(this.id + ':' + root.textContent); }
+        });
+        root.innerHTML = '<x-old id="a"></x-old> <div><x-old id="b"></x-old></div>';
+        root.innerHTML = '<span>final</span>';
+        if (log.join(',') !== 'a:final,b:final') throw Error(log.join(','));
+    "#,
+    )
+    .unwrap();
+}
