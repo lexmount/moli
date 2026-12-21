@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 
 const HTML_NAMESPACE_URI: &str = "http://www.w3.org/1999/xhtml";
@@ -68,16 +70,16 @@ impl ElementQueryIndex {
 
     pub(super) fn forget_materialized(&mut self, handle: DomHandle, element: &Element) {
         if let Some(index) = &mut self.qualified_names {
-            let name = element.qualified_name();
+            let name = element.qualified_name_cow();
             if index
                 .qualified_name_handles
-                .get_mut(&name)
+                .get_mut(name.as_ref())
                 .is_some_and(|handles| {
                     handles.swap_remove(&handle);
                     handles.is_empty()
                 })
             {
-                index.qualified_name_handles.remove(&name);
+                index.qualified_name_handles.remove(name.as_ref());
             }
         }
         if let Some(index) = &mut self.namespace_local_names
@@ -127,11 +129,11 @@ impl ElementQueryIndex {
         if remove_previous_key {
             index.qualified_name_handles.remove(previous_qualified_name);
         }
-        index
-            .qualified_name_handles
-            .entry(current_qualified_name.to_owned())
-            .or_default()
-            .insert(handle);
+        Self::record_name(
+            &mut index.qualified_name_handles,
+            Cow::Borrowed(current_qualified_name),
+            handle,
+        );
     }
 
     pub(super) fn qualified_name_candidates(
@@ -161,11 +163,11 @@ impl ElementQueryIndex {
         handle: DomHandle,
         element: &Element,
     ) {
-        index
-            .qualified_name_handles
-            .entry(element.qualified_name())
-            .or_default()
-            .insert(handle);
+        Self::record_name(
+            &mut index.qualified_name_handles,
+            element.qualified_name_cow(),
+            handle,
+        );
     }
 
     fn record_namespace_local_name_in(
@@ -173,13 +175,27 @@ impl ElementQueryIndex {
         handle: DomHandle,
         element: &Element,
     ) {
-        index
-            .handles_by_namespace_and_local_name
-            .entry(element.namespace().to_owned())
-            .or_default()
-            .entry(element.local_name().to_owned())
-            .or_default()
-            .insert(handle);
+        let namespaces = &mut index.handles_by_namespace_and_local_name;
+        let names = match namespaces.get_mut(element.namespace()) {
+            Some(names) => names,
+            None => namespaces
+                .entry(element.namespace().to_owned())
+                .or_default(),
+        };
+        Self::record_name(names, Cow::Borrowed(element.local_name()), handle);
+    }
+
+    // Most parser insertions reuse both keys. Only allocate a key for a new bucket.
+    fn record_name(
+        names: &mut HashMap<String, IndexSet<DomHandle>>,
+        name: Cow<'_, str>,
+        handle: DomHandle,
+    ) {
+        let handles = match names.get_mut(name.as_ref()) {
+            Some(handles) => handles,
+            None => names.entry(name.into_owned()).or_default(),
+        };
+        handles.insert(handle);
     }
 }
 
@@ -1237,6 +1253,41 @@ mod tests {
         assert_eq!(
             host.elements_by_tag_name_ns(document, Some(HTML_NAMESPACE_URI), "meta", true,),
             vec![element]
+        );
+    }
+
+    #[test]
+    fn query_index_reuses_names_without_conflating_prefixes_or_namespaces() {
+        let mut host = test_host();
+        let root = host.create_element("section");
+        assert!(
+            host.elements_by_tag_name_ns(root, Some("urn:a"), "item", false)
+                .is_empty()
+        );
+        assert!(
+            host.cached_elements_by_tag_name_in_html_document(root, "item", false, false)
+                .is_empty()
+        );
+
+        let first = host.create_element_ns(Some("urn:a"), "item").unwrap();
+        let other_namespace = host.create_element_ns(Some("urn:b"), "item").unwrap();
+        let prefixed = host.create_element_ns(Some("urn:a"), "p:item").unwrap();
+        let last = host.create_element_ns(Some("urn:a"), "item").unwrap();
+        for child in [first, other_namespace, prefixed, last] {
+            assert!(host.append_child(root, child));
+        }
+        assert!(host.insert_before(root, last, Some(first)));
+        assert_eq!(
+            host.elements_by_tag_name_ns(root, Some("urn:a"), "item", false),
+            [last, first, prefixed]
+        );
+        assert_eq!(
+            host.cached_elements_by_tag_name_in_html_document(root, "item", false, false),
+            [last, first, other_namespace]
+        );
+        assert_eq!(
+            host.cached_elements_by_tag_name_in_html_document(root, "p:item", false, false),
+            [prefixed]
         );
     }
 

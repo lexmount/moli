@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 mod attribute;
 mod control_state;
 mod interface_names;
@@ -1622,9 +1624,15 @@ impl Element {
     }
 
     pub fn qualified_name(&self) -> String {
+        self.qualified_name_cow().into_owned()
+    }
+
+    pub(in crate::native) fn qualified_name_cow(&self) -> Cow<'_, str> {
         match self.prefix() {
-            Some(prefix) if !prefix.is_empty() => format!("{prefix}:{}", self.local_name),
-            _ => self.local_name.to_string(),
+            Some(prefix) if !prefix.is_empty() => {
+                Cow::Owned(format!("{prefix}:{}", self.local_name))
+            }
+            _ => Cow::Borrowed(self.local_name()),
         }
     }
 }
