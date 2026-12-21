@@ -617,22 +617,30 @@ pub(crate) fn plan_image_attribute_mutation(
         || (!name.eq_ignore_ascii_case("srcset")
             && !name.eq_ignore_ascii_case("sizes")
             && !name.eq_ignore_ascii_case("media")
-            && !name.eq_ignore_ascii_case("type"))
+            && !name.eq_ignore_ascii_case("type")
+            && !name.eq_ignore_ascii_case("width")
+            && !name.eq_ignore_ascii_case("height"))
     {
         return ImageAttributeMutationPlan::default();
     }
-    let Some(picture) = runtime
-        .dom_host()
-        .parent_node(handle)
-        .filter(|parent| runtime.dom_host().is_html_element_named(*parent, "picture"))
+    picture_source_mutation(runtime.dom_host(), handle)
+}
+
+fn picture_source_mutation(
+    dom: &crate::dom::native::DomHost,
+    source: DomHandle,
+) -> ImageAttributeMutationPlan {
+    let Some(picture) = dom
+        .parent_node(source)
+        .filter(|parent| dom.is_html_element_named(*parent, "picture"))
     else {
-        return ImageAttributeMutationPlan::default();
+        return ImageAttributeMutationPlan::None;
     };
     ImageAttributeMutationPlan::Reload(
-        runtime
-            .dom_host()
-            .child_handles(picture)
-            .filter(|child| runtime.dom_host().is_html_element_named(*child, "img"))
+        dom.child_handles(picture)
+            .skip_while(|child| *child != source)
+            .skip(1)
+            .filter(|child| dom.is_html_element_named(*child, "img"))
             .collect(),
     )
 }
@@ -1248,6 +1256,36 @@ mod tests {
     fn select(srcset: &str, sizes: Option<&str>) -> Option<String> {
         selected_srcset_candidate(srcset, None, sizes, || None, false, TEST_VIEWPORT)
             .map(|candidate| candidate.url)
+    }
+
+    #[test]
+    fn picture_source_only_updates_following_image_siblings() {
+        use crate::dom::native::{DomHost, NativeDom};
+        let mut dom = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://picture.test/").unwrap(),
+        ));
+        let [picture, earlier, source, later, wrapper, nested, last] =
+            ["picture", "img", "source", "img", "div", "img", "img"]
+                .map(|tag| dom.create_element(tag));
+        for child in [earlier, source, later, wrapper, last] {
+            assert!(dom.append_child(picture, child));
+        }
+        assert!(dom.append_child(wrapper, nested));
+        let targets = |dom: &DomHost| {
+            let ImageAttributeMutationPlan::Reload(images) = picture_source_mutation(dom, source)
+            else {
+                panic!("expected picture targets")
+            };
+            images
+        };
+        assert_eq!(targets(&dom), [later, last]);
+        assert!(dom.append_child(picture, source));
+        assert!(targets(&dom).is_empty());
+        assert!(dom.append_child(wrapper, source));
+        assert!(matches!(
+            picture_source_mutation(&dom, source),
+            ImageAttributeMutationPlan::None
+        ));
     }
 
     #[test]
