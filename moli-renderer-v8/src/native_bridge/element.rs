@@ -345,7 +345,7 @@ pub(crate) use focus::{
     dispatch_system_focus_change, focus_element, focus_element_preserving_selection,
     focus_window_document, perform_access_key_default_action_for_dispatched_event,
     perform_hover_interest_default_action_for_dispatched_event,
-    perform_tab_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
+    perform_keyboard_focus_default_action_for_dispatched_event, post_parse_autofocus_is_pending,
     process_post_parse_autofocus, reset_document_navigation_focus, schedule_focus_blur_if_needed,
     update_focus,
 };

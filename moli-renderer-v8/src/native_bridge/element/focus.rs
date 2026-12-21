@@ -38,6 +38,7 @@ use crate::v8_execution_watchdog::{
 
 use crate::webidl;
 
+mod group;
 mod navigation;
 
 #[derive(webidl::WebIdlArgs)]
@@ -153,30 +154,33 @@ fn focus_target_is_available(runtime: &PageScriptHost, handle: DomHandle) -> boo
 }
 
 fn element_is_scrollable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    let (horizontal, vertical) = element_scrollable_axes(runtime, handle);
+    horizontal || vertical
+}
+
+fn element_scrollable_axes(runtime: &PageScriptHost, handle: DomHandle) -> (bool, bool) {
     let Some(style) = ComputedStyleRead::new(runtime, handle).computed_values() else {
-        return false;
+        return (false, false);
     };
     // Programmatic scrolling of overflow:hidden does not make a box tabbable.
     let scrolls_x = matches!(style.clone_overflow_x(), Overflow::Auto | Overflow::Scroll);
     let scrolls_y = matches!(style.clone_overflow_y(), Overflow::Auto | Overflow::Scroll);
     if !scrolls_x && !scrolls_y {
-        return false;
+        return (false, false);
     }
     match read_element_metrics(runtime, handle) {
-        Ok(Some(metrics)) => {
-            metrics.is_scroll_container
-                && (scrolls_x && metrics.maximum_scroll_offset.x > metrics.minimum_scroll_offset.x
-                    || scrolls_y
-                        && metrics.maximum_scroll_offset.y > metrics.minimum_scroll_offset.y)
-        }
-        Ok(None) => false,
+        Ok(Some(metrics)) if metrics.is_scroll_container => (
+            scrolls_x && metrics.maximum_scroll_offset.x > metrics.minimum_scroll_offset.x,
+            scrolls_y && metrics.maximum_scroll_offset.y > metrics.minimum_scroll_offset.y,
+        ),
+        Ok(_) => (false, false),
         Err(error) => {
             tracing::warn!(
                 ?handle,
                 %error,
                 "failed to evaluate scroll-container focusability from layout"
             );
-            false
+            (false, false)
         }
     }
 }
@@ -1211,17 +1215,34 @@ pub(crate) fn perform_access_key_default_action_for_dispatched_event(
     }
 }
 
-pub(crate) fn perform_tab_focus_default_action_for_dispatched_event(
+pub(crate) fn perform_keyboard_focus_default_action_for_dispatched_event(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     event: v8::Local<'_, v8::Object>,
+    dispatch_target: EventTargetHandle,
 ) {
-    if event_string_property(scope, event, "key").as_deref() != Some("Tab") {
+    let Some(key) = event_string_property(scope, event, "key") else {
         return;
-    }
-    let reverse = event_boolean_property(scope, event, "shiftKey");
-    let runtime = unsafe { &mut *runtime_ptr };
-    if let Some(target) = sequential_focus_target(runtime, reverse) {
+    };
+    let target = if key == "Tab" {
+        let reverse = event_boolean_property(scope, event, "shiftKey");
+        sequential_focus_target(unsafe { &*runtime_ptr }, reverse)
+    } else {
+        let (Some(key), EventTargetHandle::Node(handle)) =
+            (group::Key::from_key(&key), dispatch_target)
+        else {
+            return;
+        };
+        if ["altKey", "ctrlKey", "metaKey", "shiftKey"]
+            .iter()
+            .any(|modifier| event_boolean_property(scope, event, modifier))
+        {
+            return;
+        }
+        group::target(unsafe { &*runtime_ptr }, handle, key)
+    };
+    if let Some(target) = target {
+        let runtime = unsafe { &mut *runtime_ptr };
         // Switching to keyboard navigation retires the pressed appearance
         // without changing the target of an eventual pointer release.
         #[cfg(feature = "devtools")]
@@ -1596,10 +1617,7 @@ fn reading_flow_item_groups(
     children: Vec<DomHandle>,
     traversal: &mut navigation::FocusTraversal,
 ) -> Vec<((i32, i32, i32, usize), Vec<FocusTarget>)> {
-    let reverse_tree_order = mode == ReadingFlowMode::FlexVisual
-        && ComputedStyleRead::new(runtime, container)
-            .computed_values()
-            .is_some_and(|style| style.clone_flex_direction() == FlexDirection::RowReverse);
+    let reverse_tree_order = reading_flow_reverses_tree_order(runtime, container, mode);
     let mut groups = children
         .into_iter()
         .enumerate()
@@ -1628,27 +1646,14 @@ fn reading_flow_item_group(
 ) -> Vec<((i32, i32, i32, usize), Vec<FocusTarget>)> {
     let read = ComputedStyleRead::new(runtime, child);
     if traversal.trigger_for(child).is_some() || !read.display().is_contents() {
-        let style = read.computed_values();
-        let (position_group, reading_order, layout_order) =
-            style.as_deref().map_or((0, 0, 0), |style| {
-                let order = if mode == ReadingFlowMode::SourceOrder {
-                    0
-                } else {
-                    style.clone_order()
-                };
-                (
-                    i32::from(style.clone_position().is_absolutely_positioned()),
-                    style.clone_reading_order(),
-                    order,
-                )
-            });
+        let (position, reading, layout) = reading_flow_child_order_key(&read, mode);
         let order = if reverse_tree_order {
             usize::MAX - tree_order
         } else {
             tree_order
         };
         return vec![(
-            (position_group, reading_order, layout_order, order),
+            (position, reading, layout, order),
             focus_scope_order(runtime, vec![child], traversal),
         )];
     }
@@ -1683,6 +1688,36 @@ fn reading_flow_item_group(
     }
     targets.extend(child_groups.into_iter().flat_map(|(_, targets)| targets));
     vec![(key, targets)]
+}
+
+fn reading_flow_reverses_tree_order(
+    runtime: &PageScriptHost,
+    container: DomHandle,
+    mode: ReadingFlowMode,
+) -> bool {
+    mode == ReadingFlowMode::FlexVisual
+        && ComputedStyleRead::new(runtime, container)
+            .computed_values()
+            .is_some_and(|style| style.clone_flex_direction() == FlexDirection::RowReverse)
+}
+
+fn reading_flow_child_order_key(
+    read: &ComputedStyleRead<'_>,
+    mode: ReadingFlowMode,
+) -> (i32, i32, i32) {
+    read.computed_values()
+        .as_deref()
+        .map_or((0, 0, 0), |style| {
+            (
+                i32::from(style.clone_position().is_absolutely_positioned()),
+                style.clone_reading_order(),
+                if mode == ReadingFlowMode::SourceOrder {
+                    0
+                } else {
+                    style.clone_order()
+                },
+            )
+        })
 }
 
 fn reading_flow_mode(runtime: &PageScriptHost, handle: DomHandle) -> Option<ReadingFlowMode> {

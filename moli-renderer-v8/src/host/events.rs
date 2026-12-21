@@ -1376,8 +1376,11 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
         && event_bool_property(scope, event, "isTrusted")
         && !event_default_prevented(scope, event)
     {
-        crate::native_bridge::element::perform_tab_focus_default_action_for_dispatched_event(
-            scope, host_ptr, event,
+        crate::native_bridge::element::perform_keyboard_focus_default_action_for_dispatched_event(
+            scope,
+            host_ptr,
+            event,
+            dispatch_target,
         );
         if let Some(document) = keyboard_dispatch_document {
             crate::native_bridge::element::perform_access_key_default_action_for_dispatched_event(

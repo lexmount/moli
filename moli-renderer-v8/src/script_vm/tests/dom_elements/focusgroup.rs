@@ -1,0 +1,195 @@
+use super::*;
+
+fn press(vm: &mut ScriptVm, key: &str, expected: &str) {
+    vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+        .unwrap();
+    let focused = vm
+        .eval(
+            r#"(() => {
+        let node = document.activeElement;
+        while (node.shadowRoot?.activeElement) node = node.shadowRoot.activeElement;
+        return node.id;
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(focused, expected, "after {key}");
+}
+
+#[test]
+fn linear_groups_honor_behavior_defaults_overrides_and_live_tokens() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://focusgroup-keys.test/",
+        r#"<!doctype html><div id="group">
+          <button id="a" tabindex="1">A</button><button id="b">B</button>
+          <button id="c" tabindex="2">C</button>
+        </div>"#,
+    );
+    for (tokens, right, down, left, up) in [
+        ("toolbar", "b", "a", "a", "a"),
+        ("tablist", "b", "a", "c", "a"),
+        ("menubar", "b", "a", "c", "a"),
+        ("menu", "a", "b", "a", "c"),
+        ("listbox", "a", "b", "a", "a"),
+        ("feed", "a", "b", "a", "a"),
+        ("radiogroup", "b", "b", "c", "c"),
+        ("tablist block nowrap", "a", "b", "a", "a"),
+        ("invalid WRAP ToolBar block inline", "b", "b", "c", "c"),
+        ("toolbar none", "a", "a", "a", "a"),
+        ("inline wrap", "a", "a", "a", "a"),
+    ] {
+        vm.eval(&format!("group.setAttribute('focusgroup', '{tokens}')"))
+            .unwrap();
+        for (key, expected) in [
+            ("ArrowRight", right),
+            ("ArrowDown", down),
+            ("ArrowLeft", left),
+            ("ArrowUp", up),
+        ] {
+            vm.eval("a.focus()").unwrap();
+            press(&mut vm, key, expected);
+        }
+    }
+}
+
+#[test]
+fn directional_keys_are_uncanceled_defaults_for_the_original_focused_item() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://focusgroup-default.test/",
+        r#"<!doctype html><div id="group" focusgroup="toolbar wrap">
+          <button id="a">A</button><button id="b">B</button><button id="c">C</button>
+        </div>"#,
+    );
+    vm.eval(
+        r#"
+        a.focus();
+        a.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight', bubbles:true}));
+        group.addEventListener('keydown', e => e.preventDefault(), {once:true});
+    "#,
+    )
+    .unwrap();
+    press(&mut vm, "ArrowRight", "a");
+    for modifiers in [1, 2, 4, 8] {
+        vm.dispatch_key_event(
+            "keydown",
+            "ArrowRight",
+            "ArrowRight",
+            "",
+            modifiers,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(vm.eval("document.activeElement.id").unwrap(), "a");
+    }
+    vm.eval("a.onkeydown = () => b.focus()").unwrap();
+    press(&mut vm, "ArrowRight", "b");
+    vm.eval("b.onkeydown = () => { c.disabled = true }")
+        .unwrap();
+    press(&mut vm, "ArrowRight", "a");
+}
+
+#[test]
+fn directional_order_is_flat_and_skips_opt_out_nested_and_top_layer_contents() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://focusgroup-scope.test/",
+        r#"<!doctype html><div id="group" focusgroup="toolbar wrap">
+          <button id="a">A</button><div id="host"><button id="slotted">Slot</button></div>
+          <button hidden>Hidden</button><button inert>Inert</button>
+          <div focusgroup="none"><button>Opt out</button></div>
+          <div popover="manual" id="pop" focusgroup="toolbar" tabindex="0">
+            <button id="p">P</button><button id="q">Q</button>
+          </div>
+          <div id="nested" focusgroup="menu" tabindex="0">
+            <button id="x">X</button><button id="y">Y</button>
+          </div>
+          <button id="last">Last</button>
+        </div>"#,
+    );
+    vm.eval(r#"
+        host.attachShadow({mode:'open'}).innerHTML = '<button id="shadow">Shadow</button><slot></slot>';
+        pop.showPopover();
+        a.focus();
+    "#).unwrap();
+    press(&mut vm, "ArrowRight", "shadow");
+    press(&mut vm, "ArrowRight", "slotted");
+    press(&mut vm, "ArrowRight", "nested");
+    press(&mut vm, "ArrowRight", "last");
+    press(&mut vm, "ArrowRight", "a");
+    vm.eval("p.focus()").unwrap();
+    press(&mut vm, "ArrowRight", "q");
+    vm.eval("x.focus()").unwrap();
+    press(&mut vm, "ArrowLeft", "x");
+    press(&mut vm, "ArrowUp", "y");
+}
+
+#[test]
+fn negative_tabindex_is_a_start_only_and_native_controls_keep_their_keys() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://focusgroup-controls.test/",
+        r#"<!doctype html><div focusgroup="toolbar wrap">
+          <button id="a">A</button><button id="middle" tabindex="-1">Middle</button>
+          <input value="abc" id="editor">
+          <input type="radio" name="choice" id="one" checked>
+          <input type="radio" name="choice" id="two">
+          <button id="last">Last</button>
+        </div>"#,
+    );
+    vm.eval("middle.focus()").unwrap();
+    press(&mut vm, "ArrowLeft", "a");
+    press(&mut vm, "ArrowRight", "editor");
+    press(&mut vm, "End", "editor");
+    press(&mut vm, "ArrowLeft", "editor");
+    assert_eq!(vm.eval("String(editor.selectionStart)").unwrap(), "2");
+    vm.eval("one.focus()").unwrap();
+    press(&mut vm, "ArrowRight", "two");
+    assert_eq!(vm.eval("two.checked").unwrap(), "true");
+    vm.eval("a.focus()").unwrap();
+    press(&mut vm, "End", "last");
+    press(&mut vm, "Home", "a");
+}
+
+#[test]
+fn logical_arrows_use_item_direction_and_live_reading_order() {
+    let mut vm = new_rendered_test_vm(
+        "https://focusgroup-reading-order.test/",
+        r#"<!doctype html><div id="group" dir="rtl" focusgroup="toolbar"
+            style="display:flex; reading-flow:flex-visual">
+          <button id="a" style="order:2">A</button>
+          <button id="b" style="order:1" dir="ltr">B</button>
+          <button id="c" style="order:3">C</button>
+        </div>"#,
+    );
+    vm.eval("b.focus()").unwrap();
+    // LTR b moves forward on Right, while RTL a moves forward on Left.
+    press(&mut vm, "ArrowRight", "a");
+    press(&mut vm, "ArrowLeft", "c");
+    vm.eval("a.focus(); c.style.order = '0'").unwrap();
+    press(&mut vm, "Home", "c");
+    vm.eval("group.dir = 'ltr'; group.style.writingMode = 'vertical-rl'")
+        .unwrap();
+    press(&mut vm, "ArrowDown", "b");
+    press(&mut vm, "ArrowLeft", "b");
+}
+
+#[test]
+fn single_axis_scrollers_keep_only_arrows_on_their_own_axis() {
+    let mut vm = new_rendered_test_vm(
+        "https://focusgroup-scroll-keys.test/",
+        r#"<!doctype html><div focusgroup="toolbar inline block">
+          <button id="before">Before</button>
+          <div id="scroller" tabindex="0" style="overflow:scroll hidden;width:100px;height:60px">
+            <div style="width:300px;height:300px"></div>
+          </div>
+          <button id="after">After</button>
+        </div>"#,
+    );
+    vm.publish_layout_for_test().unwrap();
+    vm.eval("scroller.focus()").unwrap();
+    press(&mut vm, "ArrowRight", "scroller");
+    press(&mut vm, "ArrowDown", "after");
+    vm.eval("scroller.style.overflow = 'hidden scroll'; scroller.focus()")
+        .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    press(&mut vm, "ArrowUp", "scroller");
+    press(&mut vm, "ArrowLeft", "before");
+}

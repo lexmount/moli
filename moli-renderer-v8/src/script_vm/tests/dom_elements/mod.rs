@@ -9,6 +9,8 @@ mod detached;
 mod dom_string_reflection;
 mod dom_surface;
 mod focus;
+#[cfg(feature = "devtools")]
+mod focusgroup;
 mod form_data_brands;
 mod input_value_modes;
 mod live_document;
