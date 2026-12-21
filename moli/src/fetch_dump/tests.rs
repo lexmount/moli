@@ -338,7 +338,7 @@ async fn semantic_dump_preserves_protocol_json_bytes_and_text_fields() -> Result
     );
     let text = super::semantic::render_text(&mut page, false).await?;
     assert!(text.contains("textbox: Text field = field value [backendNodeId="));
-    assert!(text.contains("textbox: Numeric field = 42 [backendNodeId="));
+    assert!(text.contains("slider: Numeric field = 42 [backendNodeId="));
     let link_url = page.final_url().join("docs/start.html#top")?;
     assert!(text.contains(&format!("link: Docs → {link_url} [backendNodeId=")));
     assert!(
