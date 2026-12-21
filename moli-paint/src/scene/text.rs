@@ -149,6 +149,7 @@ pub(super) fn paint_glyph_run(
                     to_backend_color(stroke.color),
                     None,
                     &path,
+                    anyrender::AntiAliasing::Enabled,
                 );
             }
         };
@@ -161,6 +162,7 @@ pub(super) fn paint_glyph_run(
             to_backend_color(color),
             None,
             &path,
+            anyrender::AntiAliasing::Enabled,
         );
         if !stroke_first {
             paint_stroke(scene);
