@@ -2,11 +2,11 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     dom::native::{DomHost, Element, NativeNodeId, NodeType},
-    native_bridge::node_runtime_and_handle_from_object_or_detached,
+    native_bridge::NativeNodeReference,
     web_api_interfaces, webidl,
 };
 
-use super::util::{v8_string, v8str};
+use super::util::{throw_type_error, v8_string, v8_string_from_utf16_units};
 
 const VOID_HTML: &[&str] = &[
     "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input",
@@ -33,10 +33,32 @@ pub(super) fn xml_serializer_serialize_to_string_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SerializeToStringArgs>(scope, &args) else {
         return;
     };
-    let value = parsed.root.into();
-    let serialized =
-        serialize_native_value(scope, value).unwrap_or_else(|| serialize_value(scope, value));
-    if let Some(serialized) = v8_string(scope, &serialized) {
+    let Some(node) = NativeNodeReference::from_object(scope, parsed.root) else {
+        throw_type_error(scope, "The Node has no native identity.");
+        return;
+    };
+    let serialized = match node {
+        NativeNodeReference::Tree { node, .. } => {
+            // The reference resolves the owning host for this callback.
+            let runtime = unsafe { &*node.runtime_ptr };
+            let output = serialize_native_handle(runtime.dom_host(), node.handle);
+            v8_string(scope, &output)
+        }
+        NativeNodeReference::Attr(attr) => {
+            let value = attr.value(scope);
+            let units = value.utf16_units();
+            let mut output = Vec::with_capacity(units.len());
+            for &unit in units.iter() {
+                if let Some(escape) = char::from_u32(u32::from(unit)).and_then(attribute_escape) {
+                    output.extend(escape.encode_utf16());
+                } else {
+                    output.push(unit);
+                }
+            }
+            v8_string_from_utf16_units(scope, &output)
+        }
+    };
+    if let Some(serialized) = serialized {
         rv.set(serialized.into());
     } else {
         rv.set(v8::String::empty(scope).into());
@@ -91,19 +113,6 @@ impl NamespaceContext {
             .get(prefix)
             .is_some_and(|binding| binding == namespace)
     }
-}
-
-fn serialize_native_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-) -> Option<String> {
-    let object = v8::Local::<v8::Object>::try_from(value).ok()?;
-    let (runtime_ptr, handle) =
-        node_runtime_and_handle_from_object_or_detached(scope, object).ok()?;
-    // SAFETY: the node bridge only returns the context host installed for this
-    // live V8 callback, and serialization holds no reference past the callback.
-    let dom_host = unsafe { &*runtime_ptr }.dom_host();
-    Some(serialize_native_handle(dom_host, handle))
 }
 
 pub(crate) fn serialize_native_handle(dom_host: &DomHost, handle: NativeNodeId) -> String {
@@ -439,89 +448,6 @@ fn generate_namespace_prefix(
     prefix
 }
 
-fn serialize_value(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> String {
-    let mut output = String::new();
-    serialize_value_into(scope, value, &mut output);
-    output
-}
-
-fn serialize_value_into(
-    scope: &mut v8::PinScope<'_, '_>,
-    value: v8::Local<'_, v8::Value>,
-    output: &mut String,
-) {
-    let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
-        return;
-    };
-    match node_type(scope, object) {
-        1 => serialize_element(scope, object, output),
-        2 => write_escaped_attr(
-            output,
-            &string_property(scope, object, "value").unwrap_or_default(),
-        ),
-        3 => write_escaped_text(
-            output,
-            &string_property(scope, object, "data").unwrap_or_default(),
-        ),
-        7 => write_processing_instruction(
-            output,
-            &string_property(scope, object, "target").unwrap_or_default(),
-            &string_property(scope, object, "data").unwrap_or_default(),
-        ),
-        8 => {
-            output.push_str("<!--");
-            output.push_str(&string_property(scope, object, "data").unwrap_or_default());
-            output.push_str("-->");
-        }
-        9 | 11 => serialize_children(scope, object, output),
-        10 => {
-            let name = string_property(scope, object, "name")
-                .or_else(|| string_property(scope, object, "nodeName"))
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let public_id = string_property(scope, object, "publicId").unwrap_or_default();
-            let system_id = string_property(scope, object, "systemId").unwrap_or_default();
-            write_document_type(output, &name, &public_id, &system_id);
-        }
-        _ => {}
-    }
-}
-
-fn serialize_element(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
-    output: &mut String,
-) {
-    let tag = string_property(scope, object, "tagName")
-        .or_else(|| string_property(scope, object, "nodeName"))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    output.push('<');
-    output.push_str(&tag);
-    for name in attribute_names(scope, object) {
-        let value = attribute_value(scope, object, &name).unwrap_or_default();
-        write_attribute(output, &name, &value);
-    }
-    output.push('>');
-    if VOID_HTML.contains(&tag.as_str()) {
-        return;
-    }
-    serialize_children(scope, object, output);
-    output.push_str("</");
-    output.push_str(&tag);
-    output.push('>');
-}
-
-fn serialize_children(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
-    output: &mut String,
-) {
-    for value in child_values(scope, object) {
-        serialize_value_into(scope, value, output);
-    }
-}
-
 fn write_processing_instruction(output: &mut String, target: &str, data: &str) {
     output.push_str("<?");
     output.push_str(target);
@@ -557,108 +483,29 @@ fn write_attribute(output: &mut String, name: &str, value: &str) {
     output.push('"');
 }
 
-fn node_type(scope: &mut v8::PinScope<'_, '_>, object: v8::Local<'_, v8::Object>) -> i32 {
-    object
-        .get(scope, v8str(scope, "nodeType").into())
-        .and_then(|value| value.int32_value(scope))
-        .unwrap_or(0)
-}
-
-use crate::util::object_defined_string_property as string_property;
-
-fn child_values<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'_, v8::Object>,
-) -> Vec<v8::Local<'s, v8::Value>> {
-    let Some(children) = object.get(scope, v8str(scope, "childNodes").into()) else {
-        return Vec::new();
-    };
-    if let Ok(array) = v8::Local::<v8::Array>::try_from(children) {
-        let mut values = Vec::with_capacity(array.length() as usize);
-        for index in 0..array.length() {
-            if let Some(value) = array.get_index(scope, index) {
-                values.push(value);
-            }
-        }
-        return values;
-    }
-    let Some(children_obj) = children.to_object(scope) else {
-        return Vec::new();
-    };
-    let length = children_obj
-        .get(scope, v8str(scope, "length").into())
-        .and_then(|value| value.uint32_value(scope))
-        .unwrap_or(0);
-    let mut values = Vec::with_capacity(length as usize);
-    for index in 0..length {
-        if let Some(value) = children_obj.get_index(scope, index) {
-            values.push(value);
-        }
-    }
-    values
-}
-
-fn attribute_names(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
-) -> Vec<String> {
-    let Some(get_attribute_names) = object.get(scope, v8str(scope, "getAttributeNames").into())
-    else {
-        return Vec::new();
-    };
-    let Ok(get_attribute_names) = v8::Local::<v8::Function>::try_from(get_attribute_names) else {
-        return Vec::new();
-    };
-    let Some(result) = get_attribute_names.call(scope, object.into(), &[]) else {
-        return Vec::new();
-    };
-    let Ok(array) = v8::Local::<v8::Array>::try_from(result) else {
-        return Vec::new();
-    };
-    let mut names = Vec::with_capacity(array.length() as usize);
-    for index in 0..array.length() {
-        if let Some(value) = array
-            .get_index(scope, index)
-            .and_then(|value| value.to_string(scope))
-        {
-            names.push(value.to_rust_string_lossy(scope));
-        }
-    }
-    names
-}
-
-fn attribute_value(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
-    name: &str,
-) -> Option<String> {
-    let get_attribute = object.get(scope, v8str(scope, "getAttribute").into())?;
-    let get_attribute = v8::Local::<v8::Function>::try_from(get_attribute).ok()?;
-    let name = v8_string(scope, name)?;
-    let value = get_attribute.call(scope, object.into(), &[name.into()])?;
-    if value.is_null_or_undefined() {
-        return None;
-    }
-    value
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-}
-
 fn write_escaped_text(output: &mut String, value: &str) {
     v_xmlescape::escape_string(value, output);
 }
 
+fn attribute_escape(character: char) -> Option<&'static str> {
+    Some(match character {
+        '&' => "&amp;",
+        '"' => "&quot;",
+        '<' => "&lt;",
+        '>' => "&gt;",
+        '\t' => "&#9;",
+        '\n' => "&#10;",
+        '\r' => "&#13;",
+        _ => return None,
+    })
+}
+
 fn write_escaped_attr(output: &mut String, value: &str) {
     for character in value.chars() {
-        match character {
-            '&' => output.push_str("&amp;"),
-            '"' => output.push_str("&quot;"),
-            '<' => output.push_str("&lt;"),
-            '>' => output.push_str("&gt;"),
-            '\t' => output.push_str("&#9;"),
-            '\n' => output.push_str("&#10;"),
-            '\r' => output.push_str("&#13;"),
-            _ => output.push(character),
+        if let Some(escape) = attribute_escape(character) {
+            output.push_str(escape);
+        } else {
+            output.push(character);
         }
     }
 }
