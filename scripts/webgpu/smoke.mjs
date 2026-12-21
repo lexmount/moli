@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+// Node 22+, no npm dependencies. Usage: node scripts/webgpu/smoke.mjs BINARY enabled|disabled|unavailable
+import assert from 'node:assert/strict';
+import { runBrowser } from './browser.mjs';
+import { explicitLayout, lifecycle, probe } from './probe.mjs';
+
+const [, , binary, mode] = process.argv;
+assert(['enabled', 'disabled', 'unavailable'].includes(mode));
+
+function check(out) {
+    const enabled = mode !== 'disabled';
+    assert.equal(out.secure, true);
+    assert.equal(out.gpuProperty, enabled);
+    assert.equal(out.gpuInterface, enabled ? 'function' : 'undefined');
+    assert.equal(out.canvasInterface, enabled ? 'function' : 'undefined');
+    assert.equal(out.context, enabled ? 'GPUCanvasContext' : null);
+    assert.equal(out.sameContext, enabled);
+    assert.equal(out.canSwitchTo2D, !enabled);
+    if (!enabled) return;
+    assert.equal(out.sameGPU, true);
+    if (mode === 'unavailable') return assert.equal(out.adapter, null);
+    assert.equal(out.adapter, 'GPUAdapter');
+    assert.equal(out.beforeConfigure, 'InvalidStateError');
+    assert.equal(out.invalidWGSL, 'GPUValidationError');
+    assert.equal(out.sameTexture, true);
+    assert.equal(out.sameAfterSubmit, true);
+    assert.deepEqual(out.result, [1, 2, 5, 10]);
+    assert.deepEqual(
+        out.pixels,
+        [255, 255, 0, 255, 0, 255, 0, 255, 0, 255, 255, 255, 255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 255],
+    );
+    assert.equal(out.bytesAfterUnmap, 0);
+    assert.equal(out.lostReason, 'destroyed');
+}
+
+async function workerProbe(source, transfer) {
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    const worker = new Worker(url);
+    try {
+        return await new Promise((resolve, reject) => {
+            worker.onmessage = (event) => resolve(event.data);
+            worker.onerror = (event) => reject(new Error(event.message));
+            if (transfer) worker.postMessage(transfer, [transfer]);
+        });
+    } finally {
+        worker.terminate();
+        URL.revokeObjectURL(url);
+    }
+}
+
+async function clear(canvas) {
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+    const ctx = canvas.getContext('webgpu');
+    ctx.configure({ device, format: 'bgra8unorm' });
+    for (const clearValue of [
+        [0, 1, 0, 1],
+        [1, 0, 0, 1],
+    ]) {
+        const enc = device.createCommandEncoder();
+        enc.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: ctx.getCurrentTexture().createView(),
+                    loadOp: 'clear',
+                    clearValue,
+                    storeOp: 'store',
+                },
+            ],
+        }).end();
+        device.queue.submit([enc.finish()]);
+    }
+    await device.queue.onSubmittedWorkDone();
+    return [canvas.width, canvas.height];
+}
+
+async function inspectPixels(source) {
+    if (typeof source === 'string') {
+        const image = new Image();
+        image.src = 'data:image/png;base64,' + source;
+        await image.decode();
+        source = image;
+    }
+    const ctx = new OffscreenCanvas(8, 8).getContext('2d');
+    ctx.drawImage(source, 0, 0);
+    return [...ctx.getImageData(4, 4, 1, 1).data];
+}
+
+await runBrowser(
+    binary,
+    (_, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<!doctype html><body style="margin:0">');
+    },
+    async ({ origin, evaluate, navigate, command }) => {
+        await navigate(origin);
+        check(await evaluate('(' + probe + ')()'));
+        const script = '(' + probe + ')().then(x=>postMessage(x),e=>postMessage(String(e)))';
+        check(await evaluate('(' + workerProbe + ')(' + JSON.stringify(script) + ')'));
+        console.log(mode, 'Window and DedicatedWorker passed');
+        if (mode === 'enabled') {
+            assert.deepEqual(await evaluate('(' + explicitLayout + ')()'), [43, 44, 45, 46]);
+            const lifecycleResult = await evaluate('(' + lifecycle + ')()');
+            assert.deepEqual(lifecycleResult, {
+                unaligned: 'RangeError',
+                resized: [true, 3, 2],
+                alpha: [255, 0, 0, 128],
+                bitmap: [255, 0, 0, 128],
+                reset: [0, 0, 0, 0],
+                unconfigured: true,
+                external: [255, 0, 0, 128],
+                snapshot: [0, 255, 0, 255],
+                png: true,
+                diagnostic: 'error',
+                uncaptured: true,
+                transfer: 'TypeError',
+                remapped: 1234,
+                detached: 0,
+            });
+            console.log('Reconfiguration, alpha, snapshots, error events and device cleanup passed');
+            const draw =
+                'onmessage = e => (' + clear + ')(e.data).then(x=>postMessage(x),e=>postMessage(String(e)))';
+            const result = await evaluate(`(async () => {
+            const c = document.body.appendChild(document.createElement('canvas'));
+            c.width = c.height = 8;
+            c.style.display = 'block';
+            const off = c.transferControlToOffscreen();
+            let failed;
+            try { structuredClone({off, f(){}}, { transfer: [off] }); } catch(e) { failed = e.name; }
+            const size = await (${workerProbe})(${JSON.stringify(draw)}, off);
+            let detached;
+            try { off.getContext('webgpu'); } catch(e) { detached = e.name; }
+            return [failed, size, off.width, detached, await (${inspectPixels})(c)];
+        })()`);
+            assert.deepEqual(result, ['DataCloneError', [8, 8], 0, 'InvalidStateError', [255, 0, 0, 255]]);
+            const { data } = await command('Page.captureScreenshot', { format: 'png' });
+            assert.deepEqual(
+                await evaluate('(' + inspectPixels + ')(' + JSON.stringify(data) + ')'),
+                [255, 0, 0, 255],
+            );
+            console.log('Transferred OffscreenCanvas and CDP screenshot passed');
+        }
+        if (mode === 'enabled') {
+            // Retire a realm with a device and an unobserved, pending loss
+            // notification. A new page must still be able to run GPU work.
+            await evaluate(
+                '(async()=>{ globalThis.liveDevice = await (await navigator.gpu.requestAdapter()).requestDevice(); })()',
+            );
+            await navigate(origin + '/next');
+            check(await evaluate('(' + probe + ')()'));
+        }
+        await navigate('data:text/html,probe');
+        assert.equal(await evaluate('"gpu" in navigator || typeof GPU !== "undefined"'), false);
+    },
+);

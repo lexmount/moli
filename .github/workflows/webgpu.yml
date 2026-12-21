@@ -1,0 +1,95 @@
+name: WebGPU
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/webgpu.yml
+      - moli-webgpu/**
+      - moli-renderer-v8/src/context_bootstrap/shared/clone.rs
+      - moli-renderer-v8/src/context_bootstrap/navigator_runtime/navigator.rs
+      - moli-renderer-v8/src/worker/global_scope/async_tasks.rs
+      - moli-webapi/src/webgpu.rs
+      - moli-renderer-v8/src/context_bootstrap/webgpu/**
+      - moli-renderer-v8/src/context_bootstrap/owner_promise.rs
+      - moli-renderer-v8/src/context_bootstrap/canvas/**
+      - moli-renderer-v8/src/native_bridge/element/canvas.rs
+      - moli-renderer-v8/src/native_bridge/context_host/canvas_resources.rs
+      - moli-renderer-v8/src/structured_clone.rs
+      - scripts/webgpu/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webgpu-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  backend:
+    name: Backend (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p moli-webgpu --features webgpu -- --nocapture
+
+  browser:
+    name: Browser (Vulkan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Install software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-dev libvulkan1 mesa-vulkan-drivers
+      - name: Default build keeps the facade
+        run: |
+          cargo build --locked -p moli
+          node scripts/webgpu/smoke.mjs target/debug/moli disabled
+      - name: Exercise GPU and no-adapter paths
+        run: |
+          cargo test --locked -p moli-webgpu --features webgpu -- --nocapture
+          cargo build --locked -p moli --features webgpu
+          VK_DRIVER_FILES=/dev/null node scripts/webgpu/smoke.mjs target/debug/moli unavailable
+          node scripts/webgpu/smoke.mjs target/debug/moli enabled
+
+      - name: Fetch Web Platform Test harness and canvas cases
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: web-platform-tests/wpt
+          ref: db95fafd1fcef8428805e41eb5705d444e8c67ce
+          path: target/webgpu-wpt
+          persist-credentials: false
+          sparse-checkout: |
+            resources
+            html/canvas/resources
+            html/canvas/offscreen/manual/the-offscreen-canvas
+      - name: Fetch GPUWeb CTS
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: gpuweb/cts
+          ref: 4bb3570b7ec5a0b76926627fd6ac1a07c437b718
+          path: target/webgpu-cts
+          persist-credentials: false
+      - name: Build GPUWeb CTS
+        working-directory: target/webgpu-cts
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run standalone
+      - name: Run WPT and GPUWeb CTS subset
+        run: node scripts/webgpu/conformance.mjs target/debug/moli target/webgpu-wpt target/webgpu-cts/out
