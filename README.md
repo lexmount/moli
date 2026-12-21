@@ -360,7 +360,7 @@ A pass requires both site access and correct content.
 <details>
 <summary>Exact numbers</summary>
 
-| Method | Overall | Static webpages /102 | Dynamic webpages /100 | Popular websites /100 | Access-restricted websites /100 | Articles /100 | Documents and media /30 |
+| Method | Overall | Static /102 | Dynamic /100 | Popular /100 | Access-restricted /100 | Articles /100 | Documents and media /30 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Moli | **402/532 · 75.6%** | **91** | **80** | 53 | **72** | **90** | **16** |
 | Chromium | 312/532 · 58.6% | 89 | 71 | **57** | 15 | 69 | 11 |
