@@ -183,3 +183,40 @@ fn input_files_native_commit_refreshes_style_before_input_and_change_callbacks()
         );
     }
 }
+
+#[test]
+fn file_picker_user_validity_is_set_on_change_and_untouched_on_cancel() {
+    let mut vm = file_input_validity_style_vm(LayoutPolicy::Mock);
+    let upload = vm.document_runtime.get_element_by_id("upload").unwrap();
+    let chosen = crate::dom::native::SelectedFile {
+        relative_path: String::new(),
+        data: b"abc".to_vec().into(),
+        mime_type: "text/plain".to_owned(),
+        name: "chosen.txt".to_owned(),
+        last_modified: 7.0,
+    };
+    vm.eval(
+        r#"
+        const picker = document.getElementById('upload');
+        const states = [];
+        for (const name of ['input','change','cancel']) {
+            picker.addEventListener(name, () => states.push(
+                name + ':' + (picker.matches(':user-valid') ? 'valid' :
+                    picker.matches(':user-invalid') ? 'invalid' : 'pristine')));
+        }
+    "#,
+    )
+    .unwrap();
+    for files in [vec![], vec![chosen], vec![]] {
+        assert!(vm.set_file_input_files(upload, files, false).unwrap());
+    }
+    assert_eq!(
+        vm.eval("states.join(',')").unwrap(),
+        "cancel:pristine,input:valid,change:valid,input:invalid,change:invalid"
+    );
+    assert_eq!(
+        vm.eval("picker.form.reset(); picker.matches(':user-valid, :user-invalid')")
+            .unwrap(),
+        "false"
+    );
+}
