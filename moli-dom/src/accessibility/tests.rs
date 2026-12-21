@@ -212,51 +212,6 @@ fn ax_hidden_reference_names_cross_transparent_shadow_roots() {
     }
 }
 
-fn assert_owner_name(document: &DomHost, id: NodeId, role: &str, name: &str) {
-    let nodes = tree(document);
-    let value = node_by_id(&nodes, id);
-    assert_eq!(value["role"]["value"], role);
-    assert_eq!(value["name"]["value"].as_str().unwrap_or_default(), name);
-}
-
-#[test]
-fn the_first_visible_direct_html_legend_or_caption_names_its_owner() {
-    for (tag, role, child) in [
-        ("fieldset", "group", "legend"),
-        ("table", "table", "caption"),
-    ] {
-        let (mut document, host) = document_with_host();
-        let owner = append_element(&mut document, host, tag);
-        document.set_attribute(owner, "title", "Tooltip");
-        let nested = append_element(&mut document, owner, "div");
-        let indirect = append_element(&mut document, nested, child);
-        append_text(&mut document, indirect, "Nested");
-        let foreign = document
-            .create_element_ns(Some("urn:other"), child)
-            .unwrap();
-        assert!(document.append_child(owner, foreign));
-        append_text(&mut document, foreign, "Foreign");
-        assert_owner_name(&document, owner, role, "Tooltip");
-        let first = append_element(&mut document, owner, child);
-        let text = append_element(&mut document, first, "strong");
-        append_text(&mut document, text, " First   label ");
-        let second = append_element(&mut document, owner, child);
-        append_text(&mut document, second, "Second label");
-        assert_owner_name(&document, owner, role, "First label");
-        document.set_attribute(first, "aria-label", "Alternative");
-        assert_owner_name(&document, owner, role, "Alternative");
-        document.set_attribute(owner, "aria-label", "Explicit");
-        assert_owner_name(&document, owner, role, "Explicit");
-        document.remove_attribute(owner, "aria-label");
-        document.set_attribute(first, "aria-hidden", "true");
-        assert_owner_name(&document, owner, role, "Second label");
-        document.set_attribute(second, "aria-hidden", "true");
-        assert_owner_name(&document, owner, role, "Tooltip");
-        document.remove_attribute(first, "aria-hidden");
-        assert_owner_name(&document, owner, role, "Alternative");
-    }
-}
-
 #[test]
 fn ax_tree_queries_shadow_roots_from_hosts() {
     for mode in ["open", "closed"] {
@@ -288,61 +243,6 @@ fn ax_tree_queries_shadow_roots_from_hosts() {
                 || node["backendDOMNodeId"] == backend_node_id(outside)
         }));
     }
-}
-
-fn assert_group_name(document: &DomHost, id: NodeId, role: &str, name: &str) {
-    let nodes = tree(document);
-    let value = node_by_id(&nodes, id);
-    assert_eq!(value["role"]["value"], role);
-    assert_eq!(value["name"]["value"].as_str().unwrap_or_default(), name);
-}
-
-#[test]
-fn optgroup_uses_an_initial_legend_before_its_label_attribute() {
-    let (mut document, host) = document_with_host();
-    let select = append_element(&mut document, host, "select");
-    let group = append_element(&mut document, select, "optgroup");
-    document.set_attribute(group, "title", "Tooltip");
-    document.set_attribute(group, "label", "Attribute");
-    assert_group_name(&document, group, "group", "Attribute");
-    append_text(&mut document, group, " \n");
-    let legend = append_element(&mut document, group, "legend");
-    append_text(&mut document, legend, " From ");
-    let img = append_element(&mut document, legend, "img");
-    document.set_attribute(img, "alt", " Image ");
-    let script = append_element(&mut document, legend, "script");
-    append_text(&mut document, script, "Ignored");
-    let option = append_element(&mut document, group, "option");
-    append_text(&mut document, option, "Choice");
-    assert_group_name(&document, group, "group", "From Image");
-    document.set_attribute(group, "aria-label", "Override");
-    assert_group_name(&document, group, "group", "Override");
-    document.remove_attribute(group, "aria-label");
-    assert!(document.append_child(group, legend));
-    assert_group_name(&document, group, "group", "Attribute");
-    document.remove_attribute(group, "label");
-    assert_group_name(&document, group, "group", "Tooltip");
-}
-
-#[test]
-fn optgroup_name_uses_the_first_element_and_checks_the_legend_namespace() {
-    let (mut document, host) = document_with_host();
-    let select = append_element(&mut document, host, "select");
-    let group = append_element(&mut document, select, "optgroup");
-    document.set_attribute(group, "label", "Fallback");
-    let comment = document.create_comment("ignored");
-    assert!(document.append_child(group, comment));
-    append_text(&mut document, group, "prefix");
-    let foreign = document
-        .create_element_ns(Some("urn:test"), "legend")
-        .unwrap();
-    assert!(document.append_child(group, foreign));
-    append_text(&mut document, foreign, "Foreign");
-    let legend = append_element(&mut document, group, "legend");
-    append_text(&mut document, legend, "Group name");
-    assert_group_name(&document, group, "group", "Fallback");
-    assert!(document.remove_child(group, foreign));
-    assert_group_name(&document, group, "group", "Group name");
 }
 
 #[test]
@@ -925,6 +825,7 @@ fn an_image_uses_only_preceding_sources_in_an_html_picture() {
 
 mod control_names;
 mod focusgroup;
+mod host_names;
 mod images;
 mod landmarks;
 mod native_roles;
