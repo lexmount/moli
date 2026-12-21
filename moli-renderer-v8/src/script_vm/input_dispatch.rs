@@ -3256,6 +3256,7 @@ impl ScriptVm {
                     .is_some_and(|element| element.checked());
                 if !already_checked {
                     let _ = runtime.set_checked_state(scope, runtime_ptr, next_handle, true);
+                    runtime.set_user_validity(next_handle, true);
                     if let Some(event) = construct_simple_event(scope, "input", true, false, true) {
                         let _ = dispatch_public_event(scope, runtime_ptr, next_handle, event);
                     }
@@ -3314,6 +3315,7 @@ impl ScriptVm {
                     );
                 }
                 let _ = runtime.set_select_explicit_none(scope, runtime_ptr, handle, false);
+                runtime.set_user_validity(handle, true);
                 if let Some(event) = construct_simple_event(scope, "input", true, false, true) {
                     let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
                 }
