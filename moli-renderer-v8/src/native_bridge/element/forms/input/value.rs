@@ -170,16 +170,19 @@ pub(in crate::native_bridge) fn input_value_setter_function<'s>(
     else {
         return;
     };
-    let input_type = unsafe { &*runtime_ptr }
+    let (input_type, dirty) = unsafe { &*runtime_ptr }
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .map(Element::input_type)
+        .map(|element| (element.input_type(), element.input_value_dirty()))
         .unwrap_or_default();
-    if input_type.is_checkable() {
-        // Checkbox and radio inputs use the HTML default/on value mode. Their
-        // IDL setter reflects the content attribute instead of creating a
-        // dirty, non-attribute value.
+    if input_type.value_mode().reflects_content_attribute() {
+        // A text input can enter a reflected mode with a dirty live value.
+        // Restore attribute tracking even if the attribute already equals the assignment.
+        if dirty {
+            let _ =
+                unsafe { &mut *runtime_ptr }.set_input_value_with_dirty(handle, &next_value, false);
+        }
         set_reflected_attribute(scope, runtime_ptr, handle, "value", &next_value);
         rv.set_undefined();
         return;
