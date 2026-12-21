@@ -3044,3 +3044,43 @@ fn checkbox_user_validity_precedes_input_but_skips_scripted_clicks() {
         "false"
     );
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn keyboard_choice_user_validity_is_visible_to_input_and_change_listeners() {
+    let mut vm = new_parsed_test_vm(
+        "https://choice-validity.test/",
+        "<!doctype html><form><input type=radio name=g checked><input type=radio name=g><select><option>A<option>B</select></form>",
+    );
+    vm.eval(r#"
+        const [first, second, select] = document.forms[0].elements;
+        const trace = [];
+        for (const control of [second, select]) {
+            for (const name of ['input', 'change']) {
+                control.addEventListener(name, () => trace.push(name + ':' + control.matches(':user-valid')));
+            }
+        }
+        first.focus();
+    "#).unwrap();
+    vm.dispatch_key_event("keydown", "ArrowRight", "ArrowRight", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("second.checked && !first.matches(':user-valid')")
+            .unwrap(),
+        "true"
+    );
+    vm.eval("select.focus()").unwrap();
+    for _ in 0..2 {
+        vm.dispatch_key_event("keydown", "ArrowDown", "ArrowDown", "", 0, false, false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("trace.join(',')").unwrap(),
+        "input:true,change:true,input:true,change:true"
+    );
+    assert_eq!(
+        vm.eval("select.form.reset(); document.querySelectorAll(':user-valid').length")
+            .unwrap(),
+        "0"
+    );
+}
