@@ -481,77 +481,6 @@ fn ax_tree_uses_slot_order_and_replaces_fallback_after_assignment_changes() {
     assert_eq!(button_names(&nodes), ["Fallback", "First"]);
 }
 
-fn assert_control_name(document: &DomHost, id: NodeId, role: &str, name: &str) {
-    let nodes = tree(document);
-    let value = node_by_id(&nodes, id);
-    assert_eq!(value["role"]["value"], role);
-    assert_eq!(value["name"]["value"].as_str().unwrap_or_default(), name);
-}
-
-#[test]
-fn image_button_uses_alt_then_title_before_the_submit_default() {
-    let (mut document, host) = document_with_host();
-    let button = append_element(&mut document, host, "input");
-    document.set_attribute(button, "type", "image");
-    assert_control_name(&document, button, "button", "Submit");
-    document.set_attribute(button, "title", "  Save  draft ");
-    assert_control_name(&document, button, "button", "Save draft");
-    document.set_attribute(button, "value", "internal");
-    assert_control_name(&document, button, "button", "Save draft");
-    document.set_attribute(button, "alt", "");
-    assert_control_name(&document, button, "button", "");
-    document.set_attribute(button, "alt", "Disk");
-    assert_control_name(&document, button, "button", "Disk");
-    document.set_attribute(button, "aria-label", "Upload");
-    assert_control_name(&document, button, "button", "Upload");
-    document.remove_attribute(button, "aria-label");
-    document.remove_attribute(button, "alt");
-    document.set_attribute(button, "title", " ");
-    assert_control_name(&document, button, "button", "Submit");
-}
-
-#[test]
-fn button_names_distinguish_a_missing_value_from_an_empty_one() {
-    let (mut document, host) = document_with_host();
-    let button = append_element(&mut document, host, "input");
-    document.set_attribute(button, "title", "Continue");
-    for (kind, default) in [
-        ("button", "Continue"),
-        ("submit", "Submit"),
-        ("reset", "Reset"),
-    ] {
-        document.set_attribute(button, "type", kind);
-        assert_control_name(&document, button, "button", default);
-        document.set_attribute(button, "value", "  Next  ");
-        assert_control_name(&document, button, "button", "Next");
-        document.set_attribute(button, "value", "");
-        assert_control_name(&document, button, "button", "Continue");
-        document.remove_attribute(button, "value");
-    }
-}
-
-#[test]
-fn aria_placeholder_is_the_last_name_source_for_text_controls_only() {
-    let (mut document, host) = document_with_host();
-    for tag in ["input", "textarea"] {
-        let control = append_element(&mut document, host, tag);
-        document.set_attribute(control, "aria-placeholder", "  Last   resort  ");
-        assert_control_name(&document, control, "textbox", "Last resort");
-        document.set_attribute(control, "placeholder", "  ");
-        assert_control_name(&document, control, "textbox", "Last resort");
-        document.set_attribute(control, "placeholder", "Example");
-        assert_control_name(&document, control, "textbox", "Example");
-        document.set_attribute(control, "title", "Hint");
-        assert_control_name(&document, control, "textbox", "Hint");
-        document.set_attribute(control, "aria-label", "Name");
-        assert_control_name(&document, control, "textbox", "Name");
-    }
-    let checkbox = append_element(&mut document, host, "input");
-    document.set_attribute(checkbox, "type", "checkbox");
-    document.set_attribute(checkbox, "aria-placeholder", "Unused");
-    assert_control_name(&document, checkbox, "checkbox", "");
-}
-
 #[test]
 fn ax_tree_names_shadow_controls_from_assigned_text_and_scoped_labels() {
     let (mut document, host) = document_with_host();
@@ -955,27 +884,27 @@ fn ax_embedded_combobox_contributes_its_value_without_replacing_its_own_name() {
 fn an_unsourced_image_needs_a_name_or_focus_support() {
     let (mut document, host) = document_with_host();
     let image = append_element(&mut document, host, "img");
-    assert_control_name(&document, image, "none", "");
+    check_role_and_name(&document, image, "none", "");
     document.set_attribute(image, "src", "");
     document.set_attribute(image, "srcset", " ");
     document.set_attribute(image, "title", "");
-    assert_control_name(&document, image, "none", "");
+    check_role_and_name(&document, image, "none", "");
     for (attr, value) in [("src", "a.png"), ("srcset", "b.png 2x")] {
         document.set_attribute(image, attr, value);
-        assert_control_name(&document, image, "image", "");
+        check_role_and_name(&document, image, "image", "");
         document.remove_attribute(image, attr);
-        assert_control_name(&document, image, "none", "");
+        check_role_and_name(&document, image, "none", "");
     }
     for attr in ["aria-label", "title", "alt"] {
         document.set_attribute(image, attr, "Logo");
-        assert_control_name(&document, image, "image", "Logo");
+        check_role_and_name(&document, image, "image", "Logo");
         document.remove_attribute(image, attr);
     }
     document.set_attribute(image, "tabindex", "-1");
-    assert_control_name(&document, image, "image", "");
+    check_role_and_name(&document, image, "image", "");
     document.remove_attribute(image, "tabindex");
     document.set_attribute(image, "role", "button");
-    assert_control_name(&document, image, "button", "");
+    check_role_and_name(&document, image, "button", "");
 }
 
 #[test]
@@ -984,16 +913,17 @@ fn an_image_uses_only_preceding_sources_in_an_html_picture() {
     let picture = append_element(&mut document, host, "picture");
     let source = append_element(&mut document, picture, "source");
     let image = append_element(&mut document, picture, "img");
-    assert_control_name(&document, image, "none", "");
+    check_role_and_name(&document, image, "none", "");
     document.set_attribute(source, "srcset", "chart.png 2x");
-    assert_control_name(&document, image, "image", "");
+    check_role_and_name(&document, image, "image", "");
     assert!(document.append_child(picture, source));
-    assert_control_name(&document, image, "none", "");
+    check_role_and_name(&document, image, "none", "");
     assert!(document.append_child(host, source));
     assert!(document.append_child(host, image));
-    assert_control_name(&document, image, "none", "");
+    check_role_and_name(&document, image, "none", "");
 }
 
+mod control_names;
 mod focusgroup;
 mod images;
 mod landmarks;

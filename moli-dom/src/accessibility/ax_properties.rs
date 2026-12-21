@@ -264,7 +264,7 @@ fn ax_element_name(
                 .and_then(nonempty_ax_text)
                 .or_else(|| {
                     element
-                        .attribute("aria-placeholder")
+                        .effective_aria_attribute("aria-placeholder")
                         .and_then(nonempty_ax_text)
                 })
         });
