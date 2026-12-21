@@ -3275,43 +3275,26 @@ impl ScriptVm {
                 if options.is_empty() {
                     return Ok(input_dispatch_outcome(true));
                 }
-                let current_index = options
-                    .iter()
-                    .position(|candidate| {
-                        runtime
-                            .dom_host()
-                            .node(*candidate)
-                            .and_then(Node::as_element)
-                            .is_some_and(|element| element.selected())
-                    })
-                    .unwrap_or(0);
-                let step: i32 = if matches!(key_lower.as_str(), "arrowdown" | "down") {
-                    1
+                let current = runtime
+                    .dom_host()
+                    .select_selected_option_elements(handle)
+                    .first()
+                    .and_then(|selected| {
+                        options.iter().position(|candidate| candidate == selected)
+                    });
+                let down = matches!(key_lower.as_str(), "arrowdown" | "down");
+                let enabled = |&index: &usize| !option_is_disabled(runtime, options[index]);
+                let next_index = if down {
+                    (current.map_or(0, |index| index + 1)..options.len()).find(enabled)
                 } else {
-                    -1
+                    (0..current.unwrap_or(options.len())).rev().find(enabled)
                 };
-                let mut next_index = current_index as i32;
-                loop {
-                    let candidate = next_index + step;
-                    if candidate < 0 || candidate >= options.len() as i32 {
-                        next_index = current_index as i32;
-                        break;
-                    }
-                    next_index = candidate;
-                    if !option_is_disabled(runtime, options[next_index as usize]) {
-                        break;
-                    }
-                }
-                if next_index as usize == current_index {
+                let Some(next_index) = next_index else {
                     return Ok(input_dispatch_outcome(true));
-                }
+                };
                 for (index, option) in options.iter().copied().enumerate() {
-                    let _ = runtime.set_selected_state(
-                        scope,
-                        runtime_ptr,
-                        option,
-                        index == next_index as usize,
-                    );
+                    let _ =
+                        runtime.set_selected_state(scope, runtime_ptr, option, index == next_index);
                 }
                 let _ = runtime.set_select_explicit_none(scope, runtime_ptr, handle, false);
                 if let Some(event) = construct_simple_event(scope, "input", true, false, true) {
