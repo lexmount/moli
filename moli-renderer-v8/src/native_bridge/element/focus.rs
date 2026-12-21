@@ -1520,6 +1520,9 @@ pub(crate) fn perform_mouse_focus_default_action(
         let runtime = unsafe { &*runtime_ptr };
         let delegates_focus = delegated_focus_target(runtime, handle).is_some();
         if delegates_focus || is_focusable(runtime, handle) {
+            if runtime.active_element_handle() != Some(handle) {
+                unsafe { &mut *runtime_ptr }.set_pointer_focus(true);
+            }
             // Mouse focus keeps the hit point under the pointer, even when a
             // focusable ancestor is taller than the viewport. A shadow host
             // can delegate focus to a different, offscreen control.

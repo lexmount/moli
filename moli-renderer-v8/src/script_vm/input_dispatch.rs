@@ -3072,6 +3072,10 @@ impl ScriptVm {
             };
             let close_request_context = if event_name == "keydown" {
                 let host = unsafe { &mut *runtime_ptr };
+                let modifier = moli_webapi::events::modifiers::is_modifier_key(key);
+                if !modifier && !alt && !ctrl && !meta {
+                    host.set_pointer_focus(false);
+                }
                 if key_lower == "escape" {
                     host.owner_dispatch_scope_for_node(handle)
                         .and_then(|target| {
@@ -3080,7 +3084,7 @@ impl ScriptVm {
                                 .map(|(_, context)| context)
                         })
                 } else {
-                    if !moli_webapi::events::modifiers::is_modifier_key(key) {
+                    if !modifier {
                         host.notify_input_user_activation(handle);
                     }
                     None
