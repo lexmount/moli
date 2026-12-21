@@ -732,8 +732,7 @@ pub(super) fn ax_properties(
                 properties.push(ax_token_property("orientation", "horizontal"));
             }
             if element.is_html_element("input") {
-                let input_type = element.input_type();
-                match input_type {
+                match element.input_type() {
                     InputType::Text
                     | InputType::Email
                     | InputType::Tel
@@ -766,7 +765,7 @@ pub(super) fn ax_properties(
                         properties.push(ax_token_property("invalid", "false"));
                         properties.push(ax_tristate_property(
                             "checked",
-                            if input_type == InputType::Checkbox && element.indeterminate() {
+                            if element.is_indeterminate_checkbox() {
                                 "mixed"
                             } else if element.checked() {
                                 "true"
