@@ -1,6 +1,6 @@
 use super::{OwnerDispatchScope, PageScriptHost, PendingWindowMessageEndpoint};
 use crate::document_runtime::{DomHandle, EventTargetHandle};
-use crate::dom::native::FocusTarget;
+use crate::dom::native::{DomHost, DomMutationEffects, FocusSupport, FocusTarget};
 use crate::native_bridge::element::construct_window_focus_event;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -25,6 +25,7 @@ pub(crate) use navigation::SequentialFocusStartingPoint;
 #[derive(Default)]
 pub(super) struct DocumentFocusChangeState {
     focused_area: Option<FocusTarget>,
+    group_memory: std::collections::HashMap<DomHandle, FocusTarget>,
     sequential_starting_point: Option<SequentialFocusStartingPoint>,
     epoch: u64,
 }
@@ -510,13 +511,79 @@ impl PageScriptHost {
         document: DomHandle,
         area: Option<FocusTarget>,
     ) {
+        let owner = area.and_then(|target| Self::focusgroup_memory_owner(self.dom_host(), target));
         let state = self.document_focus_changes.entry(document).or_default();
         if let Some(area) = area {
+            if let Some(owner) = owner {
+                state.group_memory.insert(owner, area);
+            }
             state.sequential_starting_point = Some(SequentialFocusStartingPoint::Target(area));
         }
         if state.focused_area != area {
             state.focused_area = area;
             state.epoch = state.epoch.wrapping_add(1);
+        }
+    }
+
+    pub(in crate::native_bridge) fn focusgroup_memory(
+        &self,
+        owner: DomHandle,
+    ) -> Option<FocusTarget> {
+        let document = self.dom_host().owner_document_handle(owner)?;
+        self.document_focus_changes
+            .get(&document)?
+            .group_memory
+            .get(&owner)
+            .copied()
+    }
+
+    pub(crate) fn update_focusgroup_memory(&mut self, dom: &DomHost, effects: &DomMutationEffects) {
+        let attrs = effects.style().attribute_mutations();
+        if effects.tree().disconnected_roots().is_empty()
+            && effects.slots().assignment_changes().is_empty()
+            && !attrs.iter().any(|change| {
+                matches!(
+                    change.local_name(),
+                    "focusgroup"
+                        | "disabled"
+                        | "type"
+                        | "hidden"
+                        | "inert"
+                        | "tabindex"
+                        | "contenteditable"
+                        | "href"
+                )
+            })
+        {
+            return;
+        }
+        // Validate ownership at mutation time so detaching and reinserting
+        // an item before the next Tab cannot resurrect stale memory.
+        for (&document, state) in &mut self.document_focus_changes {
+            state.group_memory.retain(|&owner, target| {
+                let node = target.anchor();
+                if !dom.is_connected(node)
+                    || dom.owner_document_handle(node) != Some(document)
+                    || dom.dom().focus_support(node) == FocusSupport::Blocked
+                    || dom.is_inert_in_document(node)
+                    || Self::focusgroup_memory_owner(dom, *target) != Some(owner)
+                {
+                    return false;
+                }
+                !attrs.iter().any(|change| {
+                    let on_item = change.target() == node;
+                    match change.local_name() {
+                        "hidden" | "disabled" | "inert" => {
+                            (on_item || change.target() == owner)
+                                && change.old_value().is_some() != change.new_value().is_some()
+                        }
+                        "tabindex" | "contenteditable" | "href" => {
+                            on_item && dom.dom().focus_support(node) != FocusSupport::Supported
+                        }
+                        _ => false,
+                    }
+                })
+            });
         }
     }
 

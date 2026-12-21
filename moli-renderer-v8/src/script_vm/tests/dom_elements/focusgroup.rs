@@ -1,7 +1,12 @@
 use super::*;
 
 fn press(vm: &mut ScriptVm, key: &str, expected: &str) {
-    vm.dispatch_key_event("keydown", key, key, "", 0, false, false)
+    let (key, modifiers) = if key == "Shift+Tab" {
+        ("Tab", 8)
+    } else {
+        (key, 0)
+    };
+    vm.dispatch_key_event("keydown", key, key, "", modifiers, false, false)
         .unwrap();
     let focused = vm
         .eval(
@@ -192,4 +197,135 @@ fn single_axis_scrollers_keep_only_arrows_on_their_own_axis() {
     vm.publish_layout_for_test().unwrap();
     press(&mut vm, "ArrowUp", "scroller");
     press(&mut vm, "ArrowLeft", "before");
+}
+
+#[test]
+fn tab_entry_uses_live_priority_and_forgets_invalidated_memory() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://focusgroup-entry.test/",
+        r#"<!doctype html><button id="before">Before</button>
+        <div id="group" focusgroup="toolbar">
+          <button id="a">A</button><button id="b" focusgroupstart>B</button>
+          <button id="c" focusgroupstart>C</button>
+        </div><button id="after">After</button>"#,
+    );
+    vm.eval("before.focus()").unwrap();
+    press(&mut vm, "Tab", "b");
+    press(&mut vm, "ArrowRight", "c");
+    press(&mut vm, "Tab", "after");
+    press(&mut vm, "Shift+Tab", "c");
+    press(&mut vm, "Shift+Tab", "before");
+    vm.eval("c.disabled = true; c.disabled = false").unwrap();
+    press(&mut vm, "Tab", "b");
+    vm.eval("a.focus(); after.focus(); group.hidden = true; group.hidden = false")
+        .unwrap();
+    press(&mut vm, "Shift+Tab", "b");
+    vm.eval("a.focus(); after.focus()").unwrap();
+    press(&mut vm, "Shift+Tab", "a");
+    vm.eval("before.focus(); const saved = a; a.remove(); group.prepend(saved)")
+        .unwrap();
+    press(&mut vm, "Tab", "b");
+    vm.eval("group.setAttribute('focusgroup', 'toolbar NOMEMORY'); c.focus(); after.focus()")
+        .unwrap();
+    press(&mut vm, "Shift+Tab", "b");
+    vm.eval("b.removeAttribute('focusgroupstart'); before.focus()")
+        .unwrap();
+    press(&mut vm, "Tab", "c");
+    vm.eval("after.focus(); group.setAttribute('focusgroup', 'toolbar')")
+        .unwrap();
+    press(&mut vm, "Shift+Tab", "c");
+}
+
+#[test]
+fn only_occupied_boundaries_split_a_group_and_negative_items_can_exit() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://focusgroup-segments.test/",
+        r#"<!doctype html><button id="before">Before</button>
+        <div focusgroup="toolbar nomemory">
+          <button id="a">A</button><button id="neg" tabindex="-1">Negative</button>
+          <div focusgroup="none"><button id="barrier" tabindex="-1">Barrier</button></div>
+          <button id="b" focusgroupstart>B</button>
+          <div focusgroup="menu"><button id="x">X</button><button id="y" focusgroupstart>Y</button></div>
+          <button id="c">C</button><button id="d">D</button>
+          <div id="pop" popover><button id="inside">Inside</button></div>
+          <button id="e">E</button>
+        </div><button id="after">After</button>"#,
+    );
+    vm.eval("pop.showPopover(); before.focus()").unwrap();
+    for stop in ["b", "y", "c", "inside", "e", "after"] {
+        press(&mut vm, "Tab", stop);
+    }
+    vm.eval("neg.focus()").unwrap();
+    press(&mut vm, "Tab", "y");
+    vm.eval("neg.focus()").unwrap();
+    press(&mut vm, "Shift+Tab", "before");
+    vm.eval("barrier.focus()").unwrap();
+    press(&mut vm, "Shift+Tab", "a");
+    vm.eval("barrier.focus()").unwrap();
+    press(&mut vm, "Tab", "b");
+    vm.eval("pop.hidePopover(); after.focus()").unwrap();
+    press(&mut vm, "Shift+Tab", "c");
+}
+
+#[test]
+fn native_controls_keep_adjacent_tab_stops_only_while_focused() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://focusgroup-escape.test/",
+        r#"<!doctype html><button id="before">Before</button>
+        <div focusgroup="toolbar">
+          <button id="a">A</button><button id="b">B</button>
+          <input id="editor" focusgroupstart><button id="c">C</button>
+          <button id="d">D</button>
+        </div><button id="after">After</button>"#,
+    );
+    vm.eval("before.focus()").unwrap();
+    press(&mut vm, "Tab", "editor");
+    press(&mut vm, "Tab", "c");
+    press(&mut vm, "Tab", "after");
+    press(&mut vm, "Shift+Tab", "c");
+    press(&mut vm, "ArrowLeft", "editor");
+    press(&mut vm, "Shift+Tab", "b");
+    press(&mut vm, "Shift+Tab", "before");
+}
+
+#[test]
+fn negative_shadow_hosts_only_expose_items_in_the_enclosing_group() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://focusgroup-slots.test/",
+        r#"<!doctype html><button id="before">Before</button>
+        <div id="group" focusgroup="toolbar">
+          <button id="a">A</button>
+          <div id="host" tabindex="-1"><button id="slotted" focusgroupstart>Slotted</button></div>
+        </div><button id="after">After</button>"#,
+    );
+    vm.eval(r#"
+        host.attachShadow({mode:'open'}).innerHTML =
+          '<button id="inner">Inner</button><slot></slot><button focusgroup="none">Excluded</button>';
+        before.focus();
+    "#).unwrap();
+    press(&mut vm, "Tab", "slotted");
+    press(&mut vm, "ArrowLeft", "inner");
+    press(&mut vm, "Tab", "after");
+    press(&mut vm, "Shift+Tab", "inner");
+    vm.eval("group.removeAttribute('focusgroup'); after.focus()")
+        .unwrap();
+    press(&mut vm, "Shift+Tab", "a");
+}
+
+#[test]
+fn popover_scope_keeps_its_position_when_its_trigger_is_skipped() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://focusgroup-popover.test/",
+        r#"<!doctype html><div focusgroup="toolbar nomemory">
+          <button id="a" focusgroupstart>A</button>
+          <button id="invoker">Open</button><button id="b">B</button>
+        </div><div popover="manual" id="pop"><button id="inside">Inside</button></div>
+        <button id="after">After</button>"#,
+    );
+    vm.eval("pop.showPopover({source: invoker}); invoker.focus()")
+        .unwrap();
+    press(&mut vm, "Tab", "inside");
+    press(&mut vm, "Shift+Tab", "a");
+    press(&mut vm, "Tab", "inside");
+    press(&mut vm, "Tab", "after");
 }
