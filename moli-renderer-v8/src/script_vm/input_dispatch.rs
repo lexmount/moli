@@ -3332,6 +3332,7 @@ impl ScriptVm {
                     } else {
                         TextEditInputType::DeleteContentForward
                     },
+                    true,
                 )));
             }
 

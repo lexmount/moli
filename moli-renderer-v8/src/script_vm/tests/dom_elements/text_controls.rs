@@ -2384,3 +2384,45 @@ fn boolean_form_properties_ignore_foreign_attributes_before_and_after_insertion(
     "#).unwrap();
     assert_eq!(result, "true");
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn text_control_user_validity_survives_formatting_until_blur() {
+    for tag in ["input", "textarea"] {
+        let mut vm = new_parsed_test_vm(
+            "https://text-user-validity.test/",
+            "<!doctype html><style>:user-valid { --state: valid }</style><form></form>",
+        );
+        vm.eval(&format!(
+            r#"
+            const control = document.createElement('{tag}');
+            document.forms[0].append(control);
+            control.required = true;
+            const state = () => getComputedStyle(control).getPropertyValue('--state').trim();
+            control.focus();
+            document.execCommand('insertText', false, 'script');
+            control.blur();
+        "#
+        ))
+        .unwrap();
+        assert_eq!(vm.eval("state()").unwrap(), "", "{tag}");
+        vm.eval("control.value = ''; control.focus(); control.oninput = () => control.value = 'formatted'").unwrap();
+        assert!(vm.insert_text_into_active_control("a").unwrap());
+        assert_eq!(vm.eval("state()").unwrap(), "", "{tag}");
+        assert_eq!(
+            vm.eval("control.blur(); state()").unwrap(),
+            "valid",
+            "{tag}"
+        );
+        vm.eval("control.form.reset(); control.focus()").unwrap();
+        assert!(vm.insert_text_into_active_control("a").unwrap());
+        assert_eq!(
+            vm.eval(
+                "control.form.reset(); control.blur(); control.matches(':user-valid,:user-invalid')"
+            )
+            .unwrap(),
+            "false",
+            "{tag}"
+        );
+    }
+}

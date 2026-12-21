@@ -109,6 +109,7 @@ fn perform_text_drop_default_action<'s>(
         handle,
         &text,
         TextEditInputType::InsertFromDrop,
+        true,
     )
 }
 
