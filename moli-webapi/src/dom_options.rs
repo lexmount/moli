@@ -10,6 +10,15 @@ pub struct AssignedNodesOptions {
 }
 
 #[derive(Default, webidl::WebIdlDictionary)]
+#[webidl(prefix = "FocusOptions")]
+pub struct FocusOptions {
+    #[webidl(name = "focusVisible")]
+    pub focus_visible: Option<bool>,
+    #[webidl(name = "preventScroll", default = false)]
+    pub prevent_scroll: bool,
+}
+
+#[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "GetRootNodeOptions")]
 pub struct GetRootNodeOptions {
     #[webidl(default = false)]

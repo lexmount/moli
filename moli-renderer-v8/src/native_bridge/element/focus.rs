@@ -19,7 +19,17 @@ use crate::document_runtime::DomHandle;
 #[cfg(feature = "devtools")]
 use crate::runtime::RendererDomFocusOutcome;
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
-use crate::util::{node_wrapper_from_handle, v8_string, v8str};
+use crate::util::{node_wrapper_from_handle, v8_string};
+
+use crate::webidl;
+use moli_webapi::dom_options::FocusOptions;
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "HTMLOrSVGOrMathMLElement.focus")]
+struct FocusArgs {
+    #[webidl(dictionary)]
+    options: FocusOptions,
+}
 
 struct SequentialFocusEntry {
     tab_index: i32,
@@ -1591,19 +1601,6 @@ pub(crate) fn focus_live_element_for_inspector(
     RendererDomFocusOutcome::Focused
 }
 
-fn focus_options_prevent_scroll(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: &v8::FunctionCallbackArguments<'_>,
-) -> Option<bool> {
-    if args.length() == 0 || args.get(0).is_null_or_undefined() {
-        return Some(false);
-    }
-    let options = args.get(0).to_object(scope)?;
-    options
-        .get(scope, v8str(scope, "preventScroll").into())
-        .map(|value| value.boolean_value(scope))
-}
-
 fn throw_focus_layout_error(scope: &mut v8::PinScope<'_, '_>, error: moli_layout::LayoutError) {
     let message = format!("Layout failed while focusing element: {error}");
     if let Some(message) = v8_string(scope, &message) {
@@ -1617,14 +1614,16 @@ pub(in crate::native_bridge) fn node_focus_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some(FocusArgs { options }) = webidl::parse_args::<FocusArgs>(scope, &args) else {
+        return;
+    };
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_args(scope, &args) else {
         document::detached_focus_method_callback(scope, args, rv);
         return;
     };
-    let Some(prevent_scroll) = focus_options_prevent_scroll(scope, &args) else {
-        return;
-    };
-    if let Err(error) = focus_element_with_options(scope, runtime_ptr, handle, prevent_scroll) {
+    if let Err(error) =
+        focus_element_with_options(scope, runtime_ptr, handle, options.prevent_scroll)
+    {
         throw_focus_layout_error(scope, error);
     }
     rv.set_undefined();
