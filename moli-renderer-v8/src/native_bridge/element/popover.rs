@@ -159,18 +159,29 @@ fn transition_single_popover(
             RendererPageElementToggleEventState::Closed,
         )
     };
-    if let Some(event) = construct_popover_toggle_event(
-        scope,
-        "beforetoggle",
-        old_state.as_str(),
-        new_state.as_str(),
-        open,
-        source,
-    ) {
+    let dispatch = open
+        || unsafe { &mut *runtime_ptr }
+            .popover_hides_in_progress
+            .insert(handle);
+    if dispatch
+        && let Some(event) = construct_popover_toggle_event(
+            scope,
+            "beforetoggle",
+            old_state.as_str(),
+            new_state.as_str(),
+            open,
+            source,
+        )
+    {
         let outcome = dispatch_public_event(scope, runtime_ptr, handle, event);
         if open && !outcome.allows_default() {
             return false;
         }
+    }
+    if !open && dispatch {
+        unsafe { &mut *runtime_ptr }
+            .popover_hides_in_progress
+            .remove(&handle);
     }
     if open && !ensure_popover_connected(scope, unsafe { &*runtime_ptr }, handle) {
         return false;

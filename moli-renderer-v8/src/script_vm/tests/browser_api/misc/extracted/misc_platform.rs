@@ -379,6 +379,39 @@ fn showing_autofocus_popover_uses_focus_delegation() {
     assert_eq!(result, "true|true|true|true|true");
 }
 #[test]
+fn popover_hide_reentry_suppresses_only_the_matching_beforetoggle() {
+    let mut vm = new_storage_html_test_vm("https://popover-hide-reentrancy.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const make = () => {
+              const box = document.body.appendChild(document.createElement('div'));
+              box.popover = 'manual';
+              box.showPopover();
+              return box;
+            };
+            const a = make(), b = make(), log = [];
+            b.onbeforetoggle = e => log.push('b:' + e.newState);
+            a.onbeforetoggle = e => {
+              log.push('a:' + e.newState);
+              if (log.length !== 1) return;
+              b.hidePopover();
+              a.hidePopover();
+              log.push(a.matches(':popover-open') ? 'open' : 'closed');
+            };
+            a.hidePopover();
+            a.showPopover();
+            a.hidePopover();
+            return log.join() === 'a:closed,b:closed,closed,a:open,a:closed' ? 'ok' : log.join();
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn hiding_auto_popover_restores_prior_focus() {
     let mut vm = new_storage_test_vm("https://popover-focus-restore.test/");
 
