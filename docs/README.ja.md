@@ -252,7 +252,7 @@ Moli は、Chromium を外から操作するだけの仕組みではなく、独
 
 | テーマ | テスト | Moli |
 | --- | --- | --- |
-| [Web クロールと Web Fetch](#web-クロールと-web-fetch) | 公開 Web サイトの横断取得（192 URL）、Web Fetch（実サイト 430 タスク、保存済み 545 ページ） | 有用なページ 103 件（53.6%）、合格率 89.8%・抽出スコア 39.27% で 5 ブラウザ中 1 位 |
+| [Web クロールと Web Fetch](#web-クロールと-web-fetch) | 公開 Web サイトの横断取得（192 URL）、Web Fetch（実サイト 532 タスク、保存済み 545 ページ） | 有用なページは103件（53.6%）。実サイトの合格率は75.6%、保存済みページの抽出スコアは55.53。 |
 | [ブラウザ自動操作](#ブラウザ自動操作) | Lexbench-Headless-Browser、比較可能な 1,308 タスク | 成功率 81.9%、Chrome は 99.8% |
 | [リソース使用量](#リソース使用量) | ローカルの 4 エンジンすべてが完了した 557 タスク、エージェント処理 1 回の測定例 | CPU 時間は Chrome の 15%、ピークメモリは 13% |
 | [Web 標準](#web-標準) | 選定した WPT テスト | 161万2,000件のテストに合格 |
@@ -272,30 +272,32 @@ Moli は、Chromium を外から操作するだけの仕組みではなく、独
 
 #### Web Fetch
 
-Moli を実サイトと保存済みページの両方で、他の 4 ブラウザと比較しています。タイトルをクリックするとグラフが切り替わり、各行では Moli（緑）を他の 4 ブラウザの範囲と比べています。[レポート全文](https://browser.lexmount.com/blog/webfetch-benchmark) · [Webstone](https://github.com/lexmount/webstone) で再現できます（[ガイド](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/README.md)）。
+見出しを選ぶとグラフが切り替わります。緑の点は Moli 1.1.31、灰色の帯は他の4ブラウザのスコア範囲です。
 
 <details name="web-fetch-chart" open>
-<summary><strong>実サイト · LexBench-Web-Fetch、430 タスク</strong></summary>
+<summary><strong>実サイト · LexBench-Web-Fetch、532 タスク</strong></summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/webfetch-live-dark.svg">
-  <img alt="実サイト 430 タスクの成功率。総合：Moli 386/430（89.8%）、Chromium 234、Lightpanda 228、Obscura 223、Kitesurf 192。ボット対策：Moli 88/100、他ブラウザの最高 37。人気サイト：Moli 91、他ブラウザの最高 58。動的サイト：Moli 90、他ブラウザの最高 58。静的ページ：Moli 97、Chromium 99。文書・メディア：Moli 20/30、他ブラウザの最高 17。" src="../assets/webfetch-live-light.svg" width="100%">
+  <img alt="合格数 (532) · Moli 402/532 (75.6%), Chromium 312, Lightpanda 308, Obscura 301, Kitesurf 231" src="../assets/webfetch-live-light.svg" width="100%">
 </picture>
 
-合格にはサイトへのアクセスと正しい内容の両方が必要です（[データセット、v1.0.0 版](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch/tree/v1.0.0)）。
+対象ページにアクセスし、正しい内容を取得できれば合格です。
+
+[Webstone ランキング](https://webstone.lexmount.io/?benchmark=lexbench-webfetch&version=v5.0.0) · [再現手順](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/HEADLESS.md) · [データセット](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch/tree/v5.0.0)
 
 <details>
 <summary>詳細な数値</summary>
 
-| 方式 | 総合 | 静的ページ /100 | ボット対策 /100 | 人気サイト /100 | 動的サイト /100 | 文書・メディア /30 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | **386/430 · 89.8%** | 97 | **88** | **91** | **90** | **20** |
-| Chromium | 234/430 · 54.4% | **99** | 5 | 58 | 58 | 14 |
-| Lightpanda | 228/430 · 53.0% | 92 | 37 | 38 | 44 | 17 |
-| Obscura | 223/430 · 51.9% | 94 | 16 | 53 | 43 | 17 |
-| Kitesurf | 192/430 · 44.7% | 90 | 10 | 40 | 41 | 11 |
+| ブラウザ | 総合 | 静的 /102 | 動的 /100 | 人気 /100 | アクセス制限 /100 | 記事 /100 | 文書・メディア /30 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **402/532 · 75.6%** | **91** | **80** | 53 | **72** | **90** | **16** |
+| Chromium | 312/532 · 58.6% | 89 | 71 | **57** | 15 | 69 | 11 |
+| Lightpanda | 308/532 · 57.9% | 83 | 57 | 55 | 24 | 77 | 12 |
+| Obscura | 301/532 · 56.6% | 87 | 44 | 56 | 16 | 84 | 14 |
+| Kitesurf | 231/532 · 43.4% | 71 | 30 | 22 | 18 | 77 | 13 |
 
-各セルは合格タスク数です。最後の列は文書の内容、直接配信されるメディア、Web ページに埋め込まれたメディアをまとめたものです。
+最後の列は文書10件、埋め込みメディア17件、直接リンクのメディア3件の合計です。測定時期はブラウザごとに異なり、Obscura のみ採点ツールのバージョンも異なります。
 
 </details>
 
@@ -306,21 +308,25 @@ Moli を実サイトと保存済みページの両方で、他の 4 ブラウザ
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/webmainbench-dark.svg">
-  <img alt="保存済み 545 ページの抽出品質。総合：Moli 39.27%、Lightpanda 35.00%、Kitesurf 33.43%、Obscura 31.03%、Chromium 27.02%。コード：Moli 91.06%、他方式の最高 84.71%。全文、数式、表の内容、表の構造では、Moli は他方式の最高値を下回ります。" src="../assets/webmainbench-light.svg" width="100%">
+  <img alt="抽出スコア (545) · Moli 55.53, Chromium 49.86, Lightpanda 47.27, Kitesurf 46.19, Obscura 39.04" src="../assets/webmainbench-light.svg" width="100%">
 </picture>
 
-人手によるアノテーションに対して本文抽出を評価します。実サイトへはアクセスしません（[データセット](https://github.com/lexmount/WebMainBench/tree/lex-main)）。
+WebMainBench は保存済み HTML から抽出した Markdown を人手による正解データと照合します。
+
+[Webstone ランキング](https://webstone.lexmount.io/?benchmark=webmainbench&version=v3.3.0) · [再現手順](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/WEBMAINBENCH.md) · [データセット](https://huggingface.co/datasets/Lexmount/LexBench-WebMainBench/tree/7b1c20438cf9c2fb9d17dc81fbaa86fb9c4fec25)
 
 <details>
 <summary>詳細な数値</summary>
 
-| 方式 | 本文を生成 | 総合 | 全文 | コード | 数式 | 表の内容 | 表の構造 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | 545/545 | **39.27%** | 40.73% | **91.06%** | 28.20% | 22.62% | 13.75% |
-| Lightpanda | 545/545 | 35.00% | 41.52% | 84.71% | 12.97% | 21.81% | **14.00%** |
-| Obscura | 543/545 | 31.03% | **41.88%** | 81.82% | **31.39%** | 0.03% | 0.00% |
-| Chromium | 545/545 | 27.02% | 39.40% | 35.86% | 21.12% | **25.01%** | 13.73% |
-| Kitesurf | 524/545 | 33.43% | 36.99% | 80.70% | 19.32% | 18.25% | 11.87% |
+| ブラウザ | 総合 | コード | 全文 | 数式 | 表の内容 | 表の構造 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **55.53** | **91.76** | 41.66 | 63.41 | 49.37 | **31.43** |
+| Chromium | 49.86 | 78.66 | 38.77 | 46.32 | **55.26** | 30.32 |
+| Lightpanda | 47.27 | 87.73 | 41.54 | 28.87 | 47.43 | 30.78 |
+| Kitesurf | 46.19 | 76.26 | 37.09 | 46.56 | 46.39 | 24.62 |
+| Obscura | 39.04 | 81.82 | **41.89** | **71.40** | 0.07 | 0.01 |
+
+総合は5項目の平均です。全文は545ページ、コードは110ページ、数式は113ページ、表の2項目は各81ページが対象です。
 
 </details>
 

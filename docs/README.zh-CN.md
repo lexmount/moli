@@ -252,7 +252,7 @@ Moli 是一个独立的浏览器内核，而不是对 Chromium 的封装。它�
 
 | 主题 | 测试 | Moli |
 | --- | --- | --- |
-| [网页抓取与 Web Fetch](#网页抓取与-web-fetch) | 公开网页混合抓取（192 个 URL）；Web Fetch（430 道真实网站任务、545 份网页快照） | 有效页面 103 个（53.6%）；通过率 89.8%、正文提取得分 39.27%，五个浏览器中第一 |
+| [网页抓取与 Web Fetch](#网页抓取与-web-fetch) | 公开网页混合抓取（192 个 URL）；Web Fetch（532 道真实网站任务、545 份网页快照） | 抓取到 103 个有效页面（53.6%）。真实网站任务通过率 75.6%，网页快照正文提取得分 55.53。 |
 | [浏览器自动化](#浏览器自动化) | Lexbench-Headless-Browser，1,308 道可比任务 | 成功率 81.9%；Chrome 99.8% |
 | [资源占用](#资源占用) | 四个本地引擎都完成的 557 道任务；单个智能体回合样例 | CPU 时间为 Chrome 的 15%，内存峰值为 13% |
 | [Web 标准](#web-标准) | 选定的 WPT 测试 | 通过 161.2 万项测试 |
@@ -272,30 +272,32 @@ Moli 是一个独立的浏览器内核，而不是对 Chromium 的封装。它�
 
 #### Web Fetch
 
-Moli 在真实网站和网页快照上与其他四个浏览器对比。点击标题可切换图表；每一行把 Moli（绿色）与其他四个浏览器的分布范围放在一起对比。[完整报告](https://browser.lexmount.com/blog/webfetch-benchmark) · 使用 [Webstone](https://github.com/lexmount/webstone) 复现（[指南](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/README.md)）。
+点击标题切换评测。绿点代表 Moli 1.1.31，灰条表示其他四款浏览器的得分范围。
 
 <details name="web-fetch-chart" open>
-<summary><strong>真实网站 · LexBench-Web-Fetch，430 道任务</strong></summary>
+<summary><strong>真实网站 · LexBench-Web-Fetch，532 道任务</strong></summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/webfetch-live-dark.svg">
-  <img alt="430 道真实网站任务的通过率。总成绩：Moli 386/430（89.8%），Chromium 234，Lightpanda 228，Obscura 223，Kitesurf 192。反爬网站：Moli 88/100，其他浏览器最高 37。热门网站：Moli 91，其他浏览器最高 58。动态网站：Moli 90，其他浏览器最高 58。静态网页：Moli 97，Chromium 99。文档与媒体：Moli 20/30，其他浏览器最高 17。" src="../assets/webfetch-live-light.svg" width="100%">
+  <img alt="通过数 (532) · Moli 402/532 (75.6%), Chromium 312, Lightpanda 308, Obscura 301, Kitesurf 231" src="../assets/webfetch-live-light.svg" width="100%">
 </picture>
 
-通过既要求网站能够访问，也要求返回内容正确（[数据集，v1.0.0 版本](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch/tree/v1.0.0)）。
+浏览器须能访问目标页面并返回正确内容，才算通过。
+
+[Webstone 排行榜](https://webstone.lexmount.io/?benchmark=lexbench-webfetch&version=v5.0.0) · [复现指南](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/HEADLESS.md) · [数据集](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch/tree/v5.0.0)
 
 <details>
 <summary>详细数据</summary>
 
-| 方法 | 总成绩 | 静态网页 /100 | 反爬网站 /100 | 热门网站 /100 | 动态网站 /100 | 文档与媒体 /30 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | **386/430 · 89.8%** | 97 | **88** | **91** | **90** | **20** |
-| Chromium | 234/430 · 54.4% | **99** | 5 | 58 | 58 | 14 |
-| Lightpanda | 228/430 · 53.0% | 92 | 37 | 38 | 44 | 17 |
-| Obscura | 223/430 · 51.9% | 94 | 16 | 53 | 43 | 17 |
-| Kitesurf | 192/430 · 44.7% | 90 | 10 | 40 | 41 | 11 |
+| 浏览器 | 总计 | 静态 /102 | 动态 /100 | 热门 /100 | 访问受限 /100 | 文章 /100 | 文档与媒体 /30 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **402/532 · 75.6%** | **91** | **80** | 53 | **72** | **90** | **16** |
+| Chromium | 312/532 · 58.6% | 89 | 71 | **57** | 15 | 69 | 11 |
+| Lightpanda | 308/532 · 57.9% | 83 | 57 | 55 | 24 | 77 | 12 |
+| Obscura | 301/532 · 56.6% | 87 | 44 | 56 | 16 | 84 | 14 |
+| Kitesurf | 231/532 · 43.4% | 71 | 30 | 22 | 18 | 77 | 13 |
 
-单元格均为通过题数。最后一列合并了文档正文、直接媒体文件和网页内嵌媒体。
+最后一列含 10 道文档题、17 道网页内嵌媒体题和 3 道直链媒体题。各浏览器的测试时间不同，Obscura 使用的评分器版本也不同。
 
 </details>
 
@@ -306,21 +308,25 @@ Moli 在真实网站和网页快照上与其他四个浏览器对比。点击标
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/webmainbench-dark.svg">
-  <img alt="545 份网页快照的正文提取质量。综合：Moli 39.27%，Lightpanda 35.00%，Kitesurf 33.43%，Obscura 31.03%，Chromium 27.02%。代码：Moli 91.06%，其他方法最高 84.71%。在全文、公式、表格内容和表格结构上，Moli 低于其他方法中的最高分。" src="../assets/webmainbench-light.svg" width="100%">
+  <img alt="正文提取得分 (545) · Moli 55.53, Chromium 49.86, Lightpanda 47.27, Kitesurf 46.19, Obscura 39.04" src="../assets/webmainbench-light.svg" width="100%">
 </picture>
 
-对照人工标注评估正文提取质量，不包含真实网站访问（[数据集](https://github.com/lexmount/WebMainBench/tree/lex-main)）。
+WebMainBench 对照人工标注，评估浏览器从网页快照中提取的 Markdown。
+
+[Webstone 排行榜](https://webstone.lexmount.io/?benchmark=webmainbench&version=v3.3.0) · [复现指南](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/WEBMAINBENCH.md) · [数据集](https://huggingface.co/datasets/Lexmount/LexBench-WebMainBench/tree/7b1c20438cf9c2fb9d17dc81fbaa86fb9c4fec25)
 
 <details>
 <summary>详细数据</summary>
 
-| 方法 | 生成正文 | 综合 | 全文 | 代码 | 公式 | 表格内容 | 表格结构 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | 545/545 | **39.27%** | 40.73% | **91.06%** | 28.20% | 22.62% | 13.75% |
-| Lightpanda | 545/545 | 35.00% | 41.52% | 84.71% | 12.97% | 21.81% | **14.00%** |
-| Obscura | 543/545 | 31.03% | **41.88%** | 81.82% | **31.39%** | 0.03% | 0.00% |
-| Chromium | 545/545 | 27.02% | 39.40% | 35.86% | 21.12% | **25.01%** | 13.73% |
-| Kitesurf | 524/545 | 33.43% | 36.99% | 80.70% | 19.32% | 18.25% | 11.87% |
+| 浏览器 | 综合 | 代码 | 全文 | 公式 | 表格内容 | 表格结构 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **55.53** | **91.76** | 41.66 | 63.41 | 49.37 | **31.43** |
+| Chromium | 49.86 | 78.66 | 38.77 | 46.32 | **55.26** | 30.32 |
+| Lightpanda | 47.27 | 87.73 | 41.54 | 28.87 | 47.43 | 30.78 |
+| Kitesurf | 46.19 | 76.26 | 37.09 | 46.56 | 46.39 | 24.62 |
+| Obscura | 39.04 | 81.82 | **41.89** | **71.40** | 0.07 | 0.01 |
+
+总分取五项得分的平均值。全文、代码和公式分别评估 545、110 和 113 页，两项表格指标各评估 81 页。
 
 </details>
 
