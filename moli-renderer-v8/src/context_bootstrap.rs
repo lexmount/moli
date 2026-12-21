@@ -167,6 +167,7 @@ pub(crate) use range_algorithms::{
     NativeSelectionDragSnapshot, document_selection_drag_snapshot_at_point,
     selection_contains_point,
 };
+pub(crate) use range_algorithms::{insert_text_at_range_start, range_delete_contents};
 mod range_live;
 mod range_surface;
 mod resize_observer_runtime;

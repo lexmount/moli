@@ -1,7 +1,7 @@
 use super::*;
 use crate::native_bridge::throw_dom_exception;
 
-pub(in crate::context_bootstrap) fn range_delete_contents<'s>(
+pub(crate) fn range_delete_contents<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
 ) -> Option<()> {
