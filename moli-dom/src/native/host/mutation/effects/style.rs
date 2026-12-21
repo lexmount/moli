@@ -10,6 +10,7 @@ pub struct DomStyleInvalidationInputs {
     pub(super) child_list_mutations: Vec<DomChildListMutation>,
     pub(super) character_data_mutations: Vec<DomHandle>,
     focus_state_changes: ThinVec<DomFocusStateChange>,
+    radio_checkedness_changes: ThinVec<DomHandle>,
 }
 
 impl DomStyleInvalidationInputs {
@@ -27,6 +28,10 @@ impl DomStyleInvalidationInputs {
 
     pub fn focus_state_changes(&self) -> &[DomFocusStateChange] {
         &self.focus_state_changes
+    }
+
+    pub fn radio_checkedness_changes(&self) -> &[DomHandle] {
+        &self.radio_checkedness_changes
     }
 
     fn mark_character_data_mutation(&mut self, target: DomHandle) {
@@ -49,6 +54,8 @@ impl DomStyleInvalidationInputs {
 
     pub(super) fn merge(&mut self, other: Self) {
         self.focus_state_changes.extend(other.focus_state_changes);
+        self.radio_checkedness_changes
+            .extend(other.radio_checkedness_changes);
         for mutation in other.attribute_mutations {
             self.push_attribute_mutation(mutation);
         }
@@ -62,6 +69,14 @@ impl DomStyleInvalidationInputs {
 }
 
 impl DomMutationEffects {
+    pub(in crate::native::host) fn extend_radio_checkedness_changes(
+        &mut self,
+        changes: Vec<DomHandle>,
+    ) {
+        self.changed |= !changes.is_empty();
+        self.style.radio_checkedness_changes.extend(changes);
+    }
+
     pub(in crate::native::host) fn extend_focus_state_changes(
         &mut self,
         changes: Vec<DomFocusStateChange>,
