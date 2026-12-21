@@ -24,7 +24,7 @@ fn press(vm: &mut StandaloneScriptVmHarness, key: &str) {
         "-" => "Minus".to_owned(),
         "e" | "E" => "KeyE".to_owned(),
         "x" => "KeyX".to_owned(),
-        "ArrowLeft" | "Backspace" => key.to_owned(),
+        "ArrowLeft" | "ArrowUp" | "ArrowDown" | "Backspace" => key.to_owned(),
         _ => format!("Digit{key}"),
     };
     let insert = key.len() == 1;
@@ -156,4 +156,89 @@ fn number_input_distinguishes_filtered_text_from_an_incomplete_exponent() {
     press(&mut vm, "ArrowLeft");
     press(&mut vm, "e");
     assert_eq!(vm.eval("n.value").unwrap(), "1e-2");
+}
+
+#[test]
+fn number_arrows_commit_each_decimal_step_once() {
+    let mut vm = editor();
+    vm.eval(
+        r#"
+        n.min = '0.1'; n.max = '0.3'; n.step = '0.1'; n.value = '0.2';
+        window.events = [];
+        for (const type of ['beforeinput', 'input', 'change']) {
+            n.addEventListener(type, e => events.push([type, n.value, e.constructor.name,
+                e.bubbles, e.cancelable, e.composed, e.isTrusted,
+                e.inputType, e.data, e.getTargetRanges?.().length]));
+        }
+        "#,
+    )
+    .unwrap();
+    press(&mut vm, "ArrowUp");
+    press(&mut vm, "ArrowUp");
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        concat!(
+            r#"[["beforeinput","0.2","InputEvent",true,true,true,true,"insertText","0.3",0],"#,
+            r#"["input","0.3","Event",true,false,true,true,null,null,null],"#,
+            r#"["change","0.3","Event",true,false,false,true,null,null,null]]"#,
+        )
+    );
+    vm.eval("events.length = 0").unwrap();
+    press(&mut vm, "ArrowDown");
+    assert_eq!(
+        vm.eval("n.blur(); JSON.stringify(events.map(e => e.slice(0, 2)))")
+            .unwrap(),
+        r#"[["beforeinput","0.3"],["input","0.2"],["change","0.2"]]"#
+    );
+}
+
+#[test]
+fn number_arrows_respect_cancellation_and_recheck_the_editor_after_listeners() {
+    let mut vm = editor();
+    vm.eval(
+        r#"
+        n.value = '4'; window.events = [];
+        n.oninput = n.onchange = e => events.push(e.type);
+        n.onbeforeinput = e => { events.push(e.data); e.preventDefault(); };
+        n.onkeydown = e => e.preventDefault();
+        "#,
+    )
+    .unwrap();
+    press(&mut vm, "ArrowUp");
+    vm.eval("n.onkeydown = null").unwrap();
+    press(&mut vm, "ArrowDown");
+    vm.eval("n.onbeforeinput = e => { events.push(e.data); n.readOnly = true; }")
+        .unwrap();
+    press(&mut vm, "ArrowUp");
+    press(&mut vm, "ArrowDown");
+    vm.eval("n.readOnly = false; n.onbeforeinput = e => { events.push(e.data); n.remove(); }")
+        .unwrap();
+    press(&mut vm, "ArrowUp");
+    assert_eq!(
+        vm.eval("JSON.stringify([n.value, events])").unwrap(),
+        r#"["4",["3","5","5"]]"#
+    );
+}
+
+#[test]
+fn number_arrows_handle_any_step_incomplete_input_and_step_mismatch() {
+    let mut vm = editor();
+    type_text(&mut vm, "1e");
+    press(&mut vm, "ArrowDown");
+    assert_eq!(
+        vm.eval("state()").unwrap(),
+        r#"["-1",false,false,"-1",null]"#
+    );
+    type_text(&mut vm, "2");
+    assert_eq!(vm.eval("n.value").unwrap(), "-12");
+
+    vm.eval("n.value = '1.25'; n.min = '0.1'; n.max = '3'")
+        .unwrap();
+    press(&mut vm, "ArrowUp");
+    assert_eq!(vm.eval("n.value").unwrap(), "2.25");
+    press(&mut vm, "ArrowUp");
+    assert_eq!(vm.eval("n.value").unwrap(), "3");
+    vm.eval("n.step = '0.5'").unwrap();
+    press(&mut vm, "ArrowDown");
+    assert_eq!(vm.eval("n.value").unwrap(), "2.6");
 }

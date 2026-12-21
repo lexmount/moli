@@ -42,7 +42,7 @@ use super::{
 use crate::context_bootstrap::DragDataStoreMode;
 use crate::document_runtime::DomHandle;
 use crate::dom::{
-    forms::InputType,
+    forms::{InputStepDirection, InputType},
     native::{ContentEditableState, Node, SelectedFile},
 };
 use crate::native_bridge::document::editing_history::perform_history_shortcut;
@@ -68,7 +68,7 @@ use crate::native_bridge::element::{
     perform_auxiliary_link_default_action, perform_clipboard_key_default_action,
     perform_drop_default_action, perform_implicit_submission_from_control,
     perform_latched_wheel_scroll_default_action, perform_mouse_focus_default_action,
-    perform_scrollbar_scroll_default_action, perform_text_input,
+    perform_number_input_step, perform_scrollbar_scroll_default_action, perform_text_input,
     perform_wheel_scroll_default_action, replace_contenteditable_selection,
     replace_text_control_selection, update_focus,
 };
@@ -4223,8 +4223,24 @@ impl ScriptVm {
                 return Ok(input_dispatch_outcome(true));
             }
 
+            let step_direction = match key_lower.as_str() {
+                "arrowdown" | "down" => Some(InputStepDirection::Down),
+                "arrowup" | "up" => Some(InputStepDirection::Up),
+                _ => None,
+            };
+            if target.is_number
+                && let Some(direction) = step_direction
+            {
+                return Ok(input_dispatch_outcome(perform_number_input_step(
+                    scope,
+                    runtime_ptr,
+                    handle,
+                    direction,
+                )));
+            }
+
             if target.is_select
-                && matches!(key_lower.as_str(), "arrowdown" | "down" | "arrowup" | "up")
+                && let Some(direction) = step_direction
             {
                 let options = runtime.dom_host().select_option_elements(handle);
                 if options.is_empty() {
@@ -4237,7 +4253,7 @@ impl ScriptVm {
                     .and_then(|selected| {
                         options.iter().position(|candidate| candidate == selected)
                     });
-                let down = matches!(key_lower.as_str(), "arrowdown" | "down");
+                let down = direction == InputStepDirection::Down;
                 let enabled = |&index: &usize| !option_is_disabled(runtime, options[index]);
                 let next_index = if down {
                     (current.map_or(0, |index| index + 1)..options.len()).find(enabled)
