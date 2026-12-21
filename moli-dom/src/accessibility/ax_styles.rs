@@ -18,13 +18,6 @@ pub struct AccessibilityGeneratedText {
     pub after: String,
 }
 
-/// Generated text in logical order, before accessible name whitespace folding.
-#[derive(Default)]
-pub struct AccessibilityGeneratedText {
-    pub before: String,
-    pub after: String,
-}
-
 /// Reads from one synchronous style observation. A missing required style
 /// makes the AX request unavailable; it must not become a visible default.
 pub trait AccessibilityStyleSource {
