@@ -216,12 +216,8 @@ impl<'a> ComputedStyleRead<'a> {
             .runtime
             .animation_parent_style(self.handle)
             .map(|(handle, base)| {
-                self.animation_samples().animation_style(
-                    &self.observation_inputs,
-                    handle,
-                    &base,
-                    self.sampled_at,
-                )
+                self.animation_samples()
+                    .animation_style(self, handle, &base)
             });
         Some(self.project_animation_samples_from(
             &base,
@@ -291,22 +287,11 @@ impl<'a> ComputedStyleRead<'a> {
     }
 
     pub(crate) fn computed_values(&self) -> Option<ServoArc<ComputedValues>> {
-        let base = self.stylo_style.as_ref()?;
-        if !self.sample_animations {
-            return Some(base.computed_values());
-        }
-        Some(
-            self.sampled_values
-                .get_or_init(|| {
-                    self.animation_samples().animation_style(
-                        &self.observation_inputs,
-                        self.handle,
-                        base,
-                        self.sampled_at,
-                    )
-                })
-                .clone(),
-        )
+        self.sampled_values.clone().or_else(|| {
+            self.stylo_style
+                .as_ref()
+                .map(StyloComputedStyleSnapshot::computed_values)
+        })
     }
 
     pub(crate) fn accessibility_style(
@@ -381,7 +366,7 @@ impl<'a> ComputedStyleRead<'a> {
         pseudo: ServoArc<ComputedValues>,
         primary: &ServoArc<ComputedValues>,
     ) -> ServoArc<ComputedValues> {
-        if !self.sample_animations {
+        if self.sampled_values.is_none() {
             return pseudo;
         }
         let samples = if let Some(target) = pseudo.pseudo() {

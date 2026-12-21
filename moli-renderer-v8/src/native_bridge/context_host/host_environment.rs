@@ -102,6 +102,14 @@ impl PageScriptHost {
         )
     }
 
+    pub(in crate::native_bridge) fn has_animated_ancestor(
+        &self,
+        document: DomHandle,
+        handle: DomHandle,
+    ) -> bool {
+        self.style_engine.has_animated_ancestor(document, handle)
+    }
+
     pub(crate) fn is_rendered_after_style_observation(&self, handle: DomHandle) -> bool {
         self.is_rendered_with_observed_ancestors(handle, None)
     }

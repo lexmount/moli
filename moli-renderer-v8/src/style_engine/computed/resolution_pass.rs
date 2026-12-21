@@ -613,11 +613,20 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
             }
             self.validations += 1;
             subtree_generation = subtree_generation.max(invalidation.subtree_generation(handle));
-            let path = moli_selector::StyloStylePath::new(
+            let mut path = moli_selector::StyloStylePath::new(
                 invalidation.generation(),
                 subtree_generation,
                 depth,
             );
+            // Only primary styles can affect descendants. Recompute the
+            // inherited bit even when Stylo kept this element's own style.
+            path.has_animated_ancestor = parent
+                .is_some_and(|(_, path)| path.has_animated_ancestor || path.has_animation_style);
+            path.has_animation_style = element
+                .borrow_data()
+                .as_ref()
+                .and_then(|data| data.styles.get_primary())
+                .is_some_and(|style| super::has_animation_style(style));
             dom_adapter.set_style_path(document, handle, path);
             parent = Some((handle, path));
         }

@@ -5,7 +5,7 @@ use std::{
     fmt,
     hash::{Hash, Hasher},
     marker::PhantomData,
-    num::NonZeroUsize,
+    num::NonZeroU32,
     ptr::NonNull,
     vec,
 };
@@ -129,7 +129,10 @@ struct StoredElementStyle {
 pub struct StyloStylePath {
     pub observed_at: u64,
     pub subtree_generation: u64,
-    depth: NonZeroUsize,
+    // Depth is bounded by the number of native DOM nodes (NonZeroU32).
+    depth: NonZeroU32,
+    pub has_animated_ancestor: bool,
+    pub has_animation_style: bool,
 }
 
 impl StyloStylePath {
@@ -137,12 +140,17 @@ impl StyloStylePath {
         Self {
             observed_at,
             subtree_generation,
-            depth: NonZeroUsize::new(depth + 1).expect("nonzero encoded style depth"),
+            depth: u32::try_from(depth + 1)
+                .ok()
+                .and_then(NonZeroU32::new)
+                .expect("style depth fits the native DOM node limit"),
+            has_animated_ancestor: false,
+            has_animation_style: false,
         }
     }
 
     pub fn depth(self) -> usize {
-        self.depth.get() - 1
+        self.depth.get() as usize - 1
     }
 }
 
