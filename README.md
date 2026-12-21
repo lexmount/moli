@@ -342,10 +342,66 @@ shell-only application does not count.
 
 #### Web Fetch
 
-| Benchmark | Moli 1.1.31 | Webstone | Data |
-| --- | --- | --- | --- |
-| LexBench-Web-Fetch | 402/532 live-site tasks passed (75.6%) | [Leaderboard](https://webstone.lexmount.io/?benchmark=lexbench-webfetch&version=v5.0.0) · [Reproduce](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/HEADLESS.md) | [Dataset](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch) |
-| WebMainBench | 55.53 extraction score on 545 saved pages | [Leaderboard](https://webstone.lexmount.io/?benchmark=webmainbench&version=v3.3.0) · [Reproduce](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/WEBMAINBENCH.md) | [Dataset](https://huggingface.co/datasets/Lexmount/LexBench-WebMainBench/tree/7b1c20438cf9c2fb9d17dc81fbaa86fb9c4fec25) |
+Select a benchmark to compare Moli 1.1.31 (green) with four other browsers.
+The gray bar spans the other browsers' scores.
+
+<details name="web-fetch-chart" open>
+<summary><strong>Live sites · LexBench-Web-Fetch, 532 tasks</strong></summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/webfetch-live-dark.svg">
+  <img alt="Moli passed 402/532 live tasks (75.6%), Chromium 312, Lightpanda 308, Obscura 301 and Kitesurf 231. Moli passed 72/100 access restrictions, 53/100 popular sites and 0/10 documents." src="assets/webfetch-live-light.svg" width="100%">
+</picture>
+
+A pass requires both site access and correct content.
+
+[Webstone leaderboard](https://webstone.lexmount.io/?benchmark=lexbench-webfetch&version=v5.0.0) · [Reproduce](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/HEADLESS.md) · [Dataset](https://huggingface.co/datasets/Lexmount/LexBench-Web-Fetch/tree/v5.0.0)
+
+<details>
+<summary>Exact numbers</summary>
+
+| Method | Overall | General web /102 | Dynamic /100 | Access restrictions /100 | Documents /10 | Embedded media /17 | Direct media /3 | Popular /100 | Articles /100 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **402/532 · 75.6%** | **91** | **80** | **72** | 0 | **13** | **3** | 53 | **90** |
+| Chromium | 312/532 · 58.6% | 89 | 71 | 15 | 0 | 10 | 1 | **57** | 69 |
+| Lightpanda | 308/532 · 57.9% | 83 | 57 | 24 | 0 | 9 | **3** | 55 | 77 |
+| Obscura | 301/532 · 56.6% | 87 | 44 | 16 | 0 | 11 | **3** | 56 | 84 |
+| Kitesurf | 231/532 · 43.4% | 71 | 30 | 18 | **1** | 11 | 1 | 22 | 77 |
+
+Each column shows tasks passed. Browsers ran at different times, and Obscura used a different scorer version.
+
+</details>
+
+</details>
+
+<details name="web-fetch-chart">
+<summary><strong>Saved pages · WebMainBench, 545 pages</strong></summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/webmainbench-dark.svg">
+  <img alt="Overall extraction scores on 545 saved pages. Moli 55.53, Chromium 49.86, Lightpanda 47.27, Kitesurf 46.19 and Obscura 39.04. Moli led on code and table structure, Obscura on full text and formulas, and Chromium on table content." src="assets/webmainbench-light.svg" width="100%">
+</picture>
+
+WebMainBench compares Markdown extracted from saved HTML with human annotations.
+
+[Webstone leaderboard](https://webstone.lexmount.io/?benchmark=webmainbench&version=v3.3.0) · [Reproduce](https://github.com/lexmount/webstone/blob/main/src/harness/web_fetch/WEBMAINBENCH.md) · [Dataset](https://huggingface.co/datasets/Lexmount/LexBench-WebMainBench/tree/7b1c20438cf9c2fb9d17dc81fbaa86fb9c4fec25)
+
+<details>
+<summary>Exact numbers</summary>
+
+| Method | Overall | Code | Full text | Formulas | Table content | Table structure |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moli | **55.53** | **91.76** | 41.66 | 63.41 | 49.37 | **31.43** |
+| Chromium | 49.86 | 78.66 | 38.77 | 46.32 | **55.26** | 30.32 |
+| Lightpanda | 47.27 | 87.73 | 41.54 | 28.87 | 47.43 | 30.78 |
+| Kitesurf | 46.19 | 76.26 | 37.09 | 46.56 | 46.39 | 24.62 |
+| Obscura | 39.04 | 81.82 | **41.89** | **71.40** | 0.07 | 0.01 |
+
+Overall is the mean of five scores. Full text covers 545 pages, code 110, formulas 113 and both table metrics 81 each.
+
+</details>
+
+</details>
 
 ### Browser automation
 

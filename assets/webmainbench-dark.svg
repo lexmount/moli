@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 414" font-family="Arial, sans-serif" fill="#f2f2f3">
+  <title>5 headless browsers on WebMainBench</title>
+  <rect width="720" height="414" fill="#0e1117"/>
+  <text x="25" y="40" font-size="22" font-weight="700" text-anchor="start" fill="#f2f2f3">5 headless browsers on WebMainBench</text>
+  <text x="25" y="65" font-size="14" font-weight="400" text-anchor="start" fill="#9ea3aa">Main-content extraction · 545 saved pages · score by dimension</text>
+  <text x="687" y="82" font-size="11" font-weight="400" text-anchor="end" fill="#9ea3aa">MOLI</text>
+  <path d="M165 76V346" stroke="#262b33"/>
+  <text x="165" y="363" font-size="11" font-weight="400" text-anchor="middle" fill="#9ea3aa">0</text>
+  <path d="M255.8 76V346" stroke="#262b33"/>
+  <text x="255.8" y="363" font-size="11" font-weight="400" text-anchor="middle" fill="#9ea3aa">20</text>
+  <path d="M346.6 76V346" stroke="#262b33"/>
+  <text x="346.6" y="363" font-size="11" font-weight="400" text-anchor="middle" fill="#9ea3aa">40</text>
+  <path d="M437.4 76V346" stroke="#262b33"/>
+  <text x="437.4" y="363" font-size="11" font-weight="400" text-anchor="middle" fill="#9ea3aa">60</text>
+  <path d="M528.2 76V346" stroke="#262b33"/>
+  <text x="528.2" y="363" font-size="11" font-weight="400" text-anchor="middle" fill="#9ea3aa">80</text>
+  <path d="M619 76V346" stroke="#262b33"/>
+  <text x="619" y="363" font-size="11" font-weight="400" text-anchor="middle" fill="#9ea3aa">100</text>
+  <text x="148" y="105" font-size="14" font-weight="700" text-anchor="end" fill="#f2f2f3">Overall</text>
+  <text x="687" y="105" font-size="14" font-weight="700" text-anchor="end" fill="#f2f2f3">55.53</text>
+  <path d="M342.24 100H391.36" stroke="#1c2129" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="417.11" cy="100" r="6.5" fill="#33b06b" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="391.36" cy="100" r="4.8" fill="#6ba2f6" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="379.61" cy="100" r="4.8" fill="#16809f" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="342.24" cy="100" r="4.8" fill="#d9dce0" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="374.7" cy="90" r="4.8" fill="#f2613f" stroke="#0e1117" stroke-width="1.6"/>
+  <text x="148" y="150" font-size="14" font-weight="400" text-anchor="end" fill="#f2f2f3">Code</text>
+  <text x="687" y="150" font-size="14" font-weight="700" text-anchor="end" fill="#f2f2f3">91.76</text>
+  <path d="M511.22 145H563.29" stroke="#1c2129" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="581.59" cy="145" r="6.5" fill="#33b06b" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="522.12" cy="145" r="4.8" fill="#6ba2f6" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="563.29" cy="145" r="4.8" fill="#16809f" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="536.46" cy="145" r="4.8" fill="#d9dce0" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="511.22" cy="145" r="4.8" fill="#f2613f" stroke="#0e1117" stroke-width="1.6"/>
+  <text x="148" y="195" font-size="14" font-weight="400" text-anchor="end" fill="#f2f2f3">Full text</text>
+  <text x="687" y="195" font-size="14" font-weight="700" text-anchor="end" fill="#f2f2f3">41.66</text>
+  <path d="M333.39 190H355.18" stroke="#1c2129" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="354.14" cy="190" r="6.5" fill="#33b06b" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="341.02" cy="190" r="4.8" fill="#6ba2f6" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="353.59" cy="175" r="4.8" fill="#16809f" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="355.18" cy="205" r="4.8" fill="#d9dce0" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="333.39" cy="180" r="4.8" fill="#f2613f" stroke="#0e1117" stroke-width="1.6"/>
+  <text x="148" y="240" font-size="14" font-weight="400" text-anchor="end" fill="#f2f2f3">Formulas</text>
+  <text x="687" y="240" font-size="14" font-weight="700" text-anchor="end" fill="#f2f2f3">63.41</text>
+  <path d="M296.07 235H489.16" stroke="#1c2129" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="452.88" cy="235" r="6.5" fill="#33b06b" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="375.29" cy="235" r="4.8" fill="#6ba2f6" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="296.07" cy="235" r="4.8" fill="#16809f" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="489.16" cy="235" r="4.8" fill="#d9dce0" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="376.38" cy="225" r="4.8" fill="#f2613f" stroke="#0e1117" stroke-width="1.6"/>
+  <text x="148" y="285" font-size="14" font-weight="400" text-anchor="end" fill="#f2f2f3">Table content</text>
+  <text x="687" y="285" font-size="14" font-weight="700" text-anchor="end" fill="#f2f2f3">49.37</text>
+  <path d="M165.32 280H415.88" stroke="#1c2129" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="389.14" cy="280" r="6.5" fill="#33b06b" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="415.88" cy="280" r="4.8" fill="#6ba2f6" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="380.33" cy="270" r="4.8" fill="#16809f" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="165.32" cy="280" r="4.8" fill="#d9dce0" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="375.61" cy="280" r="4.8" fill="#f2613f" stroke="#0e1117" stroke-width="1.6"/>
+  <text x="148" y="330" font-size="14" font-weight="400" text-anchor="end" fill="#f2f2f3">Table structure</text>
+  <text x="687" y="330" font-size="14" font-weight="700" text-anchor="end" fill="#f2f2f3">31.43</text>
+  <path d="M165.05 325H304.74" stroke="#1c2129" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="307.69" cy="325" r="6.5" fill="#33b06b" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="302.65" cy="310" r="4.8" fill="#6ba2f6" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="304.74" cy="340" r="4.8" fill="#16809f" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="165.05" cy="325" r="4.8" fill="#d9dce0" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="276.77" cy="325" r="4.8" fill="#f2613f" stroke="#0e1117" stroke-width="1.6"/>
+  <circle cx="130" cy="391" r="6.5" fill="#33b06b" stroke="#0e1117" stroke-width="1.6"/>
+  <text x="146" y="396" font-size="14" font-weight="400" text-anchor="start" fill="#f2f2f3">Moli</text>
+  <circle cx="213" cy="391" r="4.8" fill="#6ba2f6" stroke="#0e1117" stroke-width="1.6"/>
+  <text x="229" y="396" font-size="14" font-weight="400" text-anchor="start" fill="#f2f2f3">Chromium</text>
+  <circle cx="344" cy="391" r="4.8" fill="#16809f" stroke="#0e1117" stroke-width="1.6"/>
+  <text x="360" y="396" font-size="14" font-weight="400" text-anchor="start" fill="#f2f2f3">Lightpanda</text>
+  <circle cx="477" cy="391" r="4.8" fill="#d9dce0" stroke="#0e1117" stroke-width="1.6"/>
+  <text x="493" y="396" font-size="14" font-weight="400" text-anchor="start" fill="#f2f2f3">Obscura</text>
+  <circle cx="587" cy="391" r="4.8" fill="#f2613f" stroke="#0e1117" stroke-width="1.6"/>
+  <text x="603" y="396" font-size="14" font-weight="400" text-anchor="start" fill="#f2f2f3">Kitesurf</text>
+</svg>
