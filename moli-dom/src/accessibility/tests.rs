@@ -1073,3 +1073,5 @@ fn an_image_uses_only_preceding_sources_in_an_html_picture() {
     assert!(document.append_child(host, image));
     assert_control_name(&document, image, "none", "");
 }
+
+mod focusgroup;

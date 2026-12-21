@@ -61,7 +61,7 @@ pub fn computed_accessible_role(
 ) -> Option<&'static str> {
     let node = document.node(node_id)?;
     let element = node.as_element()?;
-    let role = ax_role(document.dom(), node);
+    let role = ax_role(document, node);
     let role_name = match role {
         AxRole::NamedRegion => {
             let name = computed_accessible_name(document, input, node_id).unwrap_or_default();
