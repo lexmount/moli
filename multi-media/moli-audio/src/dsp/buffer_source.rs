@@ -1,4 +1,5 @@
 use super::Param;
+use std::sync::Arc;
 
 pub struct BufferSourceSchedule {
     first: usize,
@@ -32,7 +33,7 @@ pub struct BufferSourceOptions {
 }
 
 pub struct BufferSource {
-    samples: Vec<Vec<f32>>,
+    samples: Arc<[Vec<f32>]>,
     length: f64,
     playback_rate: Param,
     detune: Param,
@@ -48,10 +49,11 @@ pub struct BufferSource {
 
 impl BufferSource {
     pub fn new(
-        samples: Vec<Vec<f32>>,
+        samples: impl Into<Arc<[Vec<f32>]>>,
         parameters: [Param; 2],
         options: BufferSourceOptions,
     ) -> Self {
+        let samples = samples.into();
         let [playback_rate, detune] = parameters;
         let length = samples.first().map_or(0, Vec::len) as f64;
         let to_frames = |time| sample_position(time, options.sample_rate);
@@ -161,7 +163,7 @@ impl BufferSource {
                 } else {
                     self.wrap_loop((index + 1) as f64)
                 };
-                for (channel, samples) in output.iter_mut().zip(&self.samples) {
+                for (channel, samples) in output.iter_mut().zip(self.samples.iter()) {
                     let value = samples[index];
                     channel[frame - start] = if fraction == 0.0 {
                         value
@@ -243,6 +245,36 @@ fn interpolate(a: f64, b: f64, fraction: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_buffer_source_channels_do_not_share_playback_cursors() {
+        let samples: Arc<[Vec<f32>]> = Arc::from([vec![1.0, 2.0, 3.0, 4.0]]);
+        let source = |offset| {
+            BufferSource::new(
+                Arc::clone(&samples),
+                [Param::new(1.0, vec![], true), Param::new(0.0, vec![], true)],
+                BufferSourceOptions {
+                    schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, 8000.0),
+                    sample_rate: 8000.0,
+                    context_rate: 8000.0,
+                    offset,
+                    duration: f64::INFINITY,
+                    loop_points: None,
+                },
+            )
+        };
+        let mut a = source(0.0);
+        let mut b = source(2.0 / 8000.0);
+        assert!(Arc::ptr_eq(&a.samples, &b.samples));
+        let mut data = [[0.0; 2]];
+        b.begin_quantum(0, 2);
+        b.render(0, 2, &mut data);
+        assert_eq!(data[0], [3.0, 4.0]);
+        a.begin_quantum(0, 2);
+        a.render(0, 2, &mut data);
+        assert_eq!(data[0], [1.0, 2.0]);
+        assert_eq!(samples[0], [1.0, 2.0, 3.0, 4.0]);
+    }
 
     #[test]
     fn buffer_source_resamples_the_last_interval() {
