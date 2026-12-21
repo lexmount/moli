@@ -58,13 +58,6 @@ impl SvgUseSubscriptions {
 }
 
 impl DocumentRuntime {
-    pub(super) fn observes_svg_use_source_content(&self, node: DomHandle) -> bool {
-        let subscriptions = &self.svg_use_subscriptions.consumers;
-        !subscriptions.is_empty()
-            && svg_use_source_ancestors(&self.dom_host, node)
-                .any(|source| subscriptions.contains_key(&SvgUseDependency::Source(source)))
-    }
-
     /// Resolve local references in the affected author tree scopes. Resource
     /// Document references use the same instance binding after admission.
     pub(super) fn reconcile_svg_use_mutations(
