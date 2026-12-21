@@ -2681,6 +2681,34 @@ fn vtt_cue_get_cue_as_html_builds_supported_markup_fragment() {
 }
 
 #[test]
+fn cue_line_and_position_alignment_have_independent_keywords() {
+    let mut vm = new_storage_test_vm("https://cue-attributes.test/");
+    assert_eq!(vm.eval(r#"(() => {
+        const cue = new VTTCue(0, 1, 'caption');
+        const other = new VTTCue(0, 1, 'other');
+        for (const [name, initial, valid] of [
+            ['lineAlign', 'start', ['start','center','end']],
+            ['positionAlign', 'auto', ['auto','line-left','center','line-right']]
+        ]) {
+            if (cue[name] !== initial) throw Error('default');
+            const desc = Object.getOwnPropertyDescriptor(VTTCue.prototype, name);
+            let calls = 0;
+            for (const token of valid) {
+                cue[name] = { toString() { calls++; return token; } };
+                cue[name] = token.toUpperCase();
+                if (cue[name] !== token || other[name] !== initial) throw Error(name);
+            }
+            let error;
+            try { desc.set.call({}, {toString() { calls++; return initial; }}); }
+            catch (e) { error = e; }
+            if (!(error instanceof TypeError) || calls !== valid.length) throw Error('receiver order');
+        }
+        if (cue.lineAlign !== 'end' || cue.positionAlign !== 'line-right') throw Error('independence');
+        return true;
+    })()"#).unwrap(), "true");
+}
+
+#[test]
 fn vtt_cue_surface_is_declared_on_interface_prototypes() {
     let mut vm = new_storage_test_vm("https://vtt-cue-declared-surface.test/");
 
