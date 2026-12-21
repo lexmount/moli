@@ -277,13 +277,23 @@ fn install_property_accessors<'s, O: PropertyOwner>(
             let Some(key) = v8_string(scope, name) else {
                 return;
             };
-            let Some(css) = v8_string(scope, css) else {
+            let Some(read_key) = v8_string(scope, css) else {
+                return;
+            };
+            // Prefixed transforms read the canonical property but keep their
+            // original grammar when parsing a write.
+            let write_name = moli_css_parse::style_property_identifier_for_parsing(name);
+            let write_key = if write_name == css {
+                read_key
+            } else if let Some(key) = v8_string(scope, &write_name) {
+                key
+            } else {
                 return;
             };
             let getter = property_accessor_template(
                 scope,
                 name,
-                css,
+                read_key,
                 0,
                 match signature {
                     Some(signature) => v8::FunctionTemplate::builder(property_getter::<O, true>)
@@ -294,7 +304,7 @@ fn install_property_accessors<'s, O: PropertyOwner>(
             let setter = property_accessor_template(
                 scope,
                 name,
-                css,
+                write_key,
                 1,
                 match signature {
                     Some(signature) => v8::FunctionTemplate::builder(property_setter::<O, true>)

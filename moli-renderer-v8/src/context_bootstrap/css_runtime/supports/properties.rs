@@ -1,5 +1,5 @@
 use crate::detached_css_style::css_style_declaration_exposes_property_name;
-use moli_css_parse::{ParsedCssomProperty, canonical_style_property_name};
+use moli_css_parse::{ParsedCssomProperty, style_property_name_for_parsing};
 use style::moli_declaration_block::with_detached_style_context;
 
 pub(super) fn css_supports_property_value(property: &str, value: &str) -> bool {
@@ -20,7 +20,7 @@ pub(super) fn css_supports_property_value(property: &str, value: &str) -> bool {
     let name = if property.starts_with("--") {
         property
     } else {
-        canonical = canonical_style_property_name(property);
+        canonical = style_property_name_for_parsing(property);
         if !css_style_declaration_exposes_property_name(&canonical) {
             return false;
         }
