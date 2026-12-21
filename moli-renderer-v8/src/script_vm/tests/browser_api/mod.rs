@@ -86,6 +86,8 @@ mod shadow_root_init;
 mod simple_event_dispatch;
 mod simple_event_target_handlers;
 mod simple_handler_object;
+#[cfg(feature = "devtools")]
+mod slotted_mouse_targets;
 mod speech_synthesis;
 mod speech_synthesis_events;
 mod storage_access;
