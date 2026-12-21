@@ -1513,6 +1513,152 @@ fn popover_tab_order_tracks_the_opening_source_until_hide_or_removal() {
 }
 
 #[test]
+fn tab_navigation_reaches_the_default_summary_without_focusing_details_itself() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://details-tab-order.test/",
+        r#"<!doctype html>
+        <button id="trigger" popovertarget="panel"></button>
+        <button id="after"></button>
+        <div id="panel" popover>
+          <details hidden></details><details inert></details>
+          <details tabindex="-1" open><button></button></details>
+          <details><summary hidden></summary></details>
+          <details><summary tabindex="-1"></summary></details>
+          <details id="item">Text<div><summary>Nested</summary></div><button id="child"></button></details>
+          <button id="close"></button>
+        </div>"#,
+    );
+    vm.eval(
+        r#"
+        const trigger = document.getElementById('trigger');
+        const item = document.getElementById('item');
+        const check = (id, reverse = false) => {
+          __moliDispatchTrustedKey('keydown', 'Tab', 'Tab', false, false, false, reverse);
+          if (document.activeElement.id !== id)
+            throw new Error('expected ' + id + ', got ' + document.activeElement.id);
+        };
+        trigger.focus();
+        trigger.click();
+        item.focus();
+        if (item.tabIndex !== -1 || document.activeElement !== trigger)
+          throw new Error('the host gained programmatic focus');
+        check('item');
+        if (item.matches(':focus, :focus-visible') || !item.matches(':focus-within'))
+          throw new Error('focus belongs to the default summary');
+        check('close');
+        check('item', true);
+        item.open = true;
+        check('child');
+        check('item', true);
+        check('trigger', true);
+        const summary = item.appendChild(document.createElement('summary'));
+        summary.id = 'label';
+        check('label');
+        summary.remove();
+        trigger.focus();
+        check('item');
+        "#,
+    )
+    .expect("only a direct summary replaces the default keyboard control");
+}
+
+#[test]
+fn focusable_details_and_its_default_summary_have_separate_tab_stops() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://details-host-focus.test/",
+        r#"<!doctype html>
+        <button id="before"></button>
+        <details id="item" tabindex="0">Text</details>
+        <button id="after"></button>"#,
+    );
+    vm.eval(
+        r#"
+        const item = document.getElementById('item');
+        const events = [];
+        for (const type of ['focus', 'blur']) item.addEventListener(type, () => events.push(type));
+        const tab = (reverse = false) =>
+          __moliDispatchTrustedKey('keydown', 'Tab', 'Tab', false, false, false, reverse);
+        document.getElementById('before').focus();
+        for (const reverse of [false, true]) {
+          for (const host of [!reverse, reverse]) {
+            tab(reverse);
+            if (document.activeElement !== item || item.matches(':focus') !== host ||
+                item.matches(':focus-visible') !== host || !item.matches(':focus-within'))
+              throw new Error('wrong focus area, expected host=' + host);
+          }
+          tab(reverse);
+          if (document.activeElement.id !== (reverse ? 'before' : 'after'))
+            throw new Error('failed to leave details');
+        }
+        if (events.join() !== 'focus,blur,focus,blur') throw new Error(events.join());
+        "#,
+    )
+    .expect("moving between the host and its summary does not refire host focus events");
+}
+
+#[test]
+fn blurring_the_default_summary_keeps_its_position_after_the_host() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://details-summary-blur.test/",
+        r#"<!doctype html>
+        <details id="item" tabindex="0">Text</details>
+        <button id="after"></button>"#,
+    );
+    vm.eval(
+        r#"
+        const item = document.getElementById('item');
+        const tab = () => __moliDispatchTrustedKey('keydown', 'Tab', 'Tab', false, false, false, false);
+        item.focus();
+        tab();
+        item.blur();
+        if (item.matches(':focus-within')) throw new Error('summary did not blur');
+        tab();
+        if (document.activeElement.id !== 'after') throw new Error('reentered the summary');
+        "#,
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn replacing_a_focused_default_summary_resumes_tab_after_the_summary_slot() {
+    let loader = crate::network::ResourceRequestClient::new(&moli_fetch::FetchConfig::default())
+        .expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm("https://details-summary-replace.test/");
+    vm.eval(
+        r#"
+        const root = document.documentElement || document.appendChild(document.createElement('html'));
+        const body = document.body || root.appendChild(document.createElement('body'));
+        const tab = reverse =>
+          __moliDispatchTrustedKey('keydown', 'Tab', 'Tab', false, false, false, reverse);
+        const replace = () => {
+          body.innerHTML = '<button id="start"></button><details open id="item"><button id="child"></button></details>';
+          document.getElementById('start').focus();
+          tab(false);
+          const item = document.getElementById('item');
+          if (document.activeElement !== item) throw new Error('expected default summary');
+          item.appendChild(document.createElement('summary')).id = 'label';
+        };
+        "#,
+    )
+    .unwrap();
+    for (reverse, expected) in [(false, "child"), (true, "label")] {
+        vm.eval("replace()").unwrap();
+        vm.advance_timers_until_deadline_for_test(&loader)
+            .await
+            .unwrap();
+        assert_eq!(
+            vm.eval("document.activeElement === body && !document.getElementById('item').matches(':focus-within')").unwrap(),
+            "true"
+        );
+        assert_eq!(
+            vm.eval(&format!("tab({reverse}); document.activeElement.id"))
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn tab_navigation_uses_native_defaults_and_shared_integer_parsing() {
     let mut vm = new_streamed_parser_test_vm(
         "https://focusability-navigation.test/",

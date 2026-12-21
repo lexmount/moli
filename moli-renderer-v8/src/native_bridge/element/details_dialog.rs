@@ -134,7 +134,16 @@ pub(super) fn perform_summary_click_default_action(
     let Some(details) = runtime.dom_host().dom().details_for_main_summary(handle) else {
         return true;
     };
-    let was_open = has_reflected_attribute(runtime, details, "open");
+    toggle_details(scope, runtime_ptr, details);
+    true
+}
+
+pub(super) fn toggle_details(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    details: DomHandle,
+) {
+    let was_open = has_reflected_attribute(unsafe { &*runtime_ptr }, details, "open");
     unsafe { &mut *runtime_ptr }
         .set_reflected_boolean_attribute_appending_to_current_reaction_queue(
             scope,
@@ -143,7 +152,6 @@ pub(super) fn perform_summary_click_default_action(
             "open",
             !was_open,
         );
-    true
 }
 
 fn dialog_runtime_and_handle_from_object<'s>(

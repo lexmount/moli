@@ -37,6 +37,7 @@ pub(in crate::script_vm) fn key_target_info(
     let is_textarea = element.is_html_textarea();
     let is_select = element.is_html_select();
     let is_button_like = local_name == "button"
+        || (local_name == "details" && runtime.dom_host().default_summary_is_focused(handle))
         || (local_name == "summary"
             && runtime
                 .dom_host()

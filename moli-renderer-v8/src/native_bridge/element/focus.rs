@@ -1,7 +1,7 @@
 use moli_webapi::dom_options::FocusOptions;
 
 use crate::dom::forms::InputType;
-use crate::dom::native::{Element, FocusSupport, Node};
+use crate::dom::native::{Element, FocusSupport, FocusTarget, Node};
 
 use super::super::{
     PageScriptHost, PendingWindowMessageEndpoint, SequentialFocusStartingPoint, document,
@@ -50,7 +50,7 @@ struct FocusArgs {
 struct SequentialFocusEntry {
     tab_index: i32,
     order: usize,
-    handles: Vec<DomHandle>,
+    targets: Vec<FocusTarget>,
 }
 
 pub(crate) fn is_disabled_form_control(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -105,6 +105,18 @@ fn svg_element_is_non_renderable(element: &Element) -> bool {
                 | "tspan"
                 | "use"
         )
+}
+
+fn can_focus_target(runtime: &PageScriptHost, target: FocusTarget) -> bool {
+    match target {
+        FocusTarget::Element(handle) => is_focusable(runtime, handle),
+        FocusTarget::DetailsSummary(details) => {
+            let host = runtime.dom_host();
+            host.is_connected(details)
+                && host.dom().has_default_summary(details)
+                && focus_target_is_available(runtime, details)
+        }
+    }
 }
 
 fn focus_target_is_available(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -591,6 +603,12 @@ pub(crate) fn clear_focused_element_if_unavailable(
 /// Focus set explicitly is kept until its target is detached, disabled or no
 /// longer rendered. A removed `tabindex` alone does not drop it.
 fn focused_target_remains_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
+    if let Some(target @ FocusTarget::DetailsSummary(details)) =
+        runtime.dom_host().active_focus_target()
+        && details == handle
+    {
+        return can_focus_target(runtime, target);
+    }
     let dom = runtime.dom_host().dom();
     dom.node(handle).is_some_and(Node::is_connected)
         && dom.focus_support(handle) != FocusSupport::Blocked
@@ -609,11 +627,12 @@ pub(crate) fn apply_document_focus_fixup(
     document: DomHandle,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    let Some(active) = runtime.active_element_handle() else {
+    let Some(target) = runtime.dom_host().active_focus_target() else {
         return false;
     };
+    let active = target.anchor();
     if runtime.dom_host().owner_document_handle(active) != Some(document)
-        || is_focusable(runtime, active)
+        || can_focus_target(runtime, target)
     {
         return false;
     }
@@ -676,7 +695,7 @@ fn dispatch_pending_text_control_change_if_needed(
 
 #[derive(Clone, Copy)]
 struct FocusDestination {
-    element: Option<DomHandle>,
+    target: Option<FocusTarget>,
     focus_visible: Option<bool>,
     window: PendingWindowMessageEndpoint,
     frame_owner: Option<DomHandle>,
@@ -685,23 +704,23 @@ struct FocusDestination {
 impl FocusDestination {
     fn viewport(window: PendingWindowMessageEndpoint) -> Self {
         Self {
-            element: None,
+            target: None,
             focus_visible: None,
             window,
             frame_owner: None,
         }
     }
 
-    fn element(
+    fn for_target(
         runtime: &PageScriptHost,
-        element: Option<DomHandle>,
+        target: Option<FocusTarget>,
         focus_visible: Option<bool>,
     ) -> Self {
         Self {
-            element,
+            target,
             focus_visible,
-            window: element
-                .and_then(|handle| runtime.window_endpoint_for_focus_target(handle))
+            window: target
+                .and_then(|target| runtime.window_endpoint_for_focus_target(target.anchor()))
                 .unwrap_or_else(|| runtime.focused_window_endpoint()),
             frame_owner: None,
         }
@@ -710,7 +729,7 @@ impl FocusDestination {
     fn parent_viewport(runtime: &PageScriptHost, frame: DomHandle) -> Option<Self> {
         let document = runtime.dom_host().owner_document_handle(frame)?;
         Some(Self {
-            element: None,
+            target: None,
             focus_visible: None,
             window: runtime.window_endpoint_for_document(document)?,
             frame_owner: Some(frame),
@@ -740,11 +759,14 @@ pub(crate) fn focus_window_document(
     document: DomHandle,
 ) {
     let runtime = unsafe { &mut *runtime_ptr };
-    let local_area = runtime.document_focused_area(document).filter(|element| {
-        runtime.dom_host().owner_document_handle(*element) == Some(document)
-            && !runtime.dom_host().is_html_element_named(*element, "iframe")
-            && !runtime.dom_host().is_html_element_named(*element, "frame")
-            && is_focusable(runtime, *element)
+    let local_area = runtime.document_focus_target(document).filter(|target| {
+        !runtime
+            .dom_host()
+            .is_html_element_named(target.anchor(), "iframe")
+            && !runtime
+                .dom_host()
+                .is_html_element_named(target.anchor(), "frame")
+            && can_focus_target(runtime, *target)
     });
     let Some(window) = runtime.window_endpoint_for_document(document) else {
         return;
@@ -758,7 +780,7 @@ pub(crate) fn focus_window_document(
         runtime_ptr,
         previous,
         FocusDestination {
-            element: local_area,
+            target: local_area,
             focus_visible: None,
             window,
             frame_owner: None,
@@ -889,7 +911,8 @@ fn update_element_focus(
             runtime.dom_host().owner_document_handle(previous),
         );
     }
-    let destination = FocusDestination::element(runtime, next, focus_visible);
+    let destination =
+        FocusDestination::for_target(runtime, next.map(FocusTarget::Element), focus_visible);
     transition_focus(scope, runtime_ptr, previous, destination, selection)
 }
 
@@ -902,13 +925,21 @@ fn transition_focus(
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let source_window = runtime.focused_window_endpoint();
-    // Already the currently focused area: the focusing steps report that no
-    // focus update ran, so focus() must skip both the focus indication and
-    // the scroll-into-view steps (whatwg/html#13281).
-    if previous == destination.element && source_window == destination.window {
+    let element = destination.target.map(FocusTarget::anchor);
+    if previous == element && source_window == destination.window {
+        // Moving between a host and its internal control changes selector
+        // state, but both focus events would retarget to the same element.
+        if let Some(target) = destination.target
+            && runtime.dom_host().active_focus_target() != Some(target)
+        {
+            runtime.set_focus_target(target, destination.focus_visible);
+            runtime.mark_focus_changed(None, element);
+            return true;
+        }
+        // Refocusing the same area skips focus indication and scrolling.
         return false;
     }
-    let destination_handle = destination.element.or(destination.frame_owner);
+    let destination_handle = element.or(destination.frame_owner);
     let destination_document =
         destination_handle.and_then(|handle| runtime.dom_host().owner_document_handle(handle));
     let source_frame = if destination.frame_owner.is_some() {
@@ -939,9 +970,9 @@ fn transition_focus(
         }
     }
     let next = if let Some(previous) = previous {
-        clear_element_focus_and_dispatch_blur(scope, runtime_ptr, previous, destination.element)
+        clear_element_focus_and_dispatch_blur(scope, runtime_ptr, previous, element)
     } else {
-        destination.element
+        element
     };
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.active_element_handle().is_some() {
@@ -966,17 +997,18 @@ fn transition_focus(
         }
         return focused;
     }
-    let Some(next) = next.filter(|&handle| {
-        runtime.dom_host().owner_document_handle(handle) == destination_document
-            && (previous.is_none() || is_focusable(runtime, handle))
+    let Some(target) = next.and(destination.target).filter(|&target| {
+        runtime.dom_host().owner_document_handle(target.anchor()) == destination_document
+            && (previous.is_none() || can_focus_target(runtime, target))
     }) else {
         runtime.clear_element_focus(None);
-        if destination.element.is_none() && source_window != destination.window {
+        if destination.target.is_none() && source_window != destination.window {
             PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
             return unsafe { &*runtime_ptr }.is_focused_window(destination.window);
         }
         return false;
     };
+    let next = target.anchor();
     let window_callbacks = PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.active_element_handle().is_some() {
@@ -985,12 +1017,12 @@ fn transition_focus(
     if window_callbacks
         && (!runtime.is_focused_window(destination.window)
             || runtime.dom_host().owner_document_handle(next) != destination_document
-            || !is_focusable(runtime, next))
+            || !can_focus_target(runtime, target))
     {
         runtime.clear_element_focus(None);
         return false;
     }
-    runtime.set_element_focus(next, destination.focus_visible);
+    runtime.set_focus_target(target, destination.focus_visible);
     runtime.set_focused_viewport_document(None);
     runtime.mark_focus_changed(None, Some(next));
     if selection == SelectionBehaviorOnFocus::Restore {
@@ -1194,11 +1226,17 @@ pub(crate) fn perform_tab_focus_default_action_for_dispatched_event(
         // without changing the target of an eventual pointer release.
         #[cfg(feature = "devtools")]
         runtime.set_pointer_active_element_for_input(None);
-        update_focus(scope, runtime_ptr, Some(target));
+        transition_focus(
+            scope,
+            runtime_ptr,
+            runtime.active_element_handle(),
+            FocusDestination::for_target(runtime, Some(target), None),
+            SelectionBehaviorOnFocus::Restore,
+        );
     }
 }
 
-fn sequential_focus_target(runtime: &PageScriptHost, reverse: bool) -> Option<DomHandle> {
+fn sequential_focus_target(runtime: &PageScriptHost, reverse: bool) -> Option<FocusTarget> {
     let (mut document, mut active) = runtime.focused_document_and_element();
     let mut starting_point = runtime.sequential_focus_starting_point(document);
     loop {
@@ -1229,13 +1267,19 @@ fn sequential_focus_target(runtime: &PageScriptHost, reverse: bool) -> Option<Do
 fn sequential_focus_target_in_document(
     runtime: &PageScriptHost,
     document: DomHandle,
-    order: &[DomHandle],
+    order: &[FocusTarget],
     focused: Option<DomHandle>,
     starting_point: Option<SequentialFocusStartingPoint>,
     reverse: bool,
-) -> Option<DomHandle> {
+) -> Option<FocusTarget> {
     let Some(point) = focused
-        .map(SequentialFocusStartingPoint::Element)
+        .map(|handle| {
+            let target = runtime
+                .document_focus_target(document)
+                .filter(|target| target.anchor() == handle)
+                .unwrap_or(FocusTarget::Element(handle));
+            SequentialFocusStartingPoint::Target(target)
+        })
         .or(starting_point)
     else {
         return resolve_sequential_focus_order(runtime, order, reverse);
@@ -1252,11 +1296,11 @@ fn sequential_focus_target_in_document(
             inner,
             order,
             reverse,
-            |handle| {
-                if handle == area {
+            |target| {
+                if target == FocusTarget::Element(area) {
                     return None;
                 }
-                resolve_sequential_focus_candidate(runtime, handle, reverse)
+                resolve_sequential_focus_candidate(runtime, target, reverse)
             },
         )
     {
@@ -1265,19 +1309,15 @@ fn sequential_focus_target_in_document(
 
     // At the edge, resume from the area's tabindex, skipping its contents.
     // Keep the full order for wrapping at the page boundary.
-    let resolve = |handle| {
-        if inside.is_some_and(|(area, _)| shadow_including_contains(runtime, area, handle)) {
+    let resolve = |target: FocusTarget| {
+        if inside.is_some_and(|(area, _)| shadow_including_contains(runtime, area, target.anchor()))
+        {
             return None;
         }
-        resolve_sequential_focus_candidate(runtime, handle, reverse)
+        resolve_sequential_focus_candidate(runtime, target, reverse)
     };
-    if let Some(active) = point.element() {
-        if let Some(index) = order.iter().position(|&candidate| candidate == active) {
-            let remaining = if reverse {
-                &order[..index]
-            } else {
-                &order[index + 1..]
-            };
+    if let SequentialFocusStartingPoint::Target(active) = point {
+        if let Some(remaining) = navigation::remaining_targets(runtime, order, active, reverse) {
             return navigation::find_in_direction(remaining, reverse, resolve);
         }
         if let Some(target) = negative_shadow_scope_tab_target(runtime, active, reverse) {
@@ -1289,20 +1329,20 @@ fn sequential_focus_target_in_document(
 
 fn resolve_sequential_focus_order(
     runtime: &PageScriptHost,
-    order: &[DomHandle],
+    order: &[FocusTarget],
     reverse: bool,
-) -> Option<DomHandle> {
-    navigation::find_in_direction(order, reverse, |handle| {
-        resolve_sequential_focus_candidate(runtime, handle, reverse)
+) -> Option<FocusTarget> {
+    navigation::find_in_direction(order, reverse, |target| {
+        resolve_sequential_focus_candidate(runtime, target, reverse)
     })
 }
 
 fn resolve_sequential_focus_candidate(
     runtime: &PageScriptHost,
-    candidate: DomHandle,
+    candidate: FocusTarget,
     reverse: bool,
-) -> Option<DomHandle> {
-    let Some(document) = runtime.child_browsing_context_document_handle(candidate) else {
+) -> Option<FocusTarget> {
+    let Some(document) = runtime.child_browsing_context_document_handle(candidate.anchor()) else {
         return Some(candidate);
     };
     if !runtime.document_is_fully_active(document) {
@@ -1316,7 +1356,7 @@ fn sequential_focus_order(
     runtime: &PageScriptHost,
     document: DomHandle,
     active: Option<DomHandle>,
-) -> Vec<DomHandle> {
+) -> Vec<FocusTarget> {
     sequential_focus_order_for_children(
         runtime,
         runtime.dom_host().child_handles(document).collect(),
@@ -1328,7 +1368,7 @@ fn sequential_focus_order_for_children(
     runtime: &PageScriptHost,
     children: Vec<DomHandle>,
     active: Option<DomHandle>,
-) -> Vec<DomHandle> {
+) -> Vec<FocusTarget> {
     let Some(&first) = children.first() else {
         return Vec::new();
     };
@@ -1343,16 +1383,16 @@ fn focus_scope_order(
     runtime: &PageScriptHost,
     children: Vec<DomHandle>,
     traversal: &mut navigation::FocusTraversal,
-) -> Vec<DomHandle> {
+) -> Vec<FocusTarget> {
     let mut entries = Vec::new();
     let mut order = 0;
     for child in children {
         collect_sequential_focus_entries(runtime, child, traversal, &mut entries, &mut order);
     }
-    sorted_focus_handles(entries)
+    sorted_focus_targets(entries)
 }
 
-fn sorted_focus_handles(mut entries: Vec<SequentialFocusEntry>) -> Vec<DomHandle> {
+fn sorted_focus_targets(mut entries: Vec<SequentialFocusEntry>) -> Vec<FocusTarget> {
     entries.sort_by_key(|entry| {
         if entry.tab_index > 0 {
             (0, entry.tab_index, entry.order)
@@ -1362,7 +1402,7 @@ fn sorted_focus_handles(mut entries: Vec<SequentialFocusEntry>) -> Vec<DomHandle
     });
     entries
         .into_iter()
-        .flat_map(|entry| entry.handles)
+        .flat_map(|entry| entry.targets)
         .collect()
 }
 
@@ -1396,13 +1436,40 @@ fn collect_focus_subtree(
         return;
     };
 
+    if element.is_html_element("details") {
+        let Some(index) = focus_scope_tab_index(runtime, handle) else {
+            return;
+        };
+        let mut targets = Vec::new();
+        let focusable = sequential_tab_index(runtime, handle, traversal.active).is_some();
+        if traversal.include(handle, focusable) {
+            targets.push(FocusTarget::Element(handle));
+        }
+        // The UA shadow tree puts the first summary in its own slot,
+        // followed by a separate slot for the rest of the content.
+        let dom = runtime.dom_host();
+        let summary = dom.dom().main_summary_child(handle);
+        if let Some(summary) = summary {
+            targets.extend(focus_scope_order(runtime, vec![summary], traversal));
+        } else if focus_target_is_available(runtime, handle) {
+            targets.push(FocusTarget::DetailsSummary(handle));
+        }
+        let contents = dom
+            .child_handles(handle)
+            .filter(|child| Some(*child) != summary)
+            .collect();
+        targets.extend(focus_scope_order(runtime, contents, traversal));
+        push_focus_entry_with_tab_index(index, targets, entries, order);
+        return;
+    }
+
     if element.is_html_element("slot") {
         let Some(tab_index) = focus_scope_tab_index(runtime, handle) else {
             return;
         };
-        let mut handles = Vec::new();
+        let mut targets = Vec::new();
         if traversal.include(handle, slot_generates_focusable_box(runtime, handle)) {
-            handles.push(handle);
+            targets.push(FocusTarget::Element(handle));
         }
         let mut slot_children = runtime
             .dom_host()
@@ -1410,7 +1477,7 @@ fn collect_focus_subtree(
         if slot_children.is_empty() {
             slot_children = runtime.dom_host().child_handles(handle).collect();
         }
-        let child_handles = if let Some(mode) = reading_flow_mode(runtime, handle) {
+        let child_targets = if let Some(mode) = reading_flow_mode(runtime, handle) {
             sequential_focus_order_for_reading_flow_items(
                 runtime,
                 handle,
@@ -1421,8 +1488,8 @@ fn collect_focus_subtree(
         } else {
             focus_scope_order(runtime, slot_children, traversal)
         };
-        handles.extend(child_handles);
-        push_focus_entry_with_tab_index(tab_index, handles, entries, order);
+        targets.extend(child_targets);
+        push_focus_entry_with_tab_index(tab_index, targets, entries, order);
         return;
     }
 
@@ -1430,19 +1497,19 @@ fn collect_focus_subtree(
         if explicit_negative_tab_index(runtime, handle) {
             return;
         }
-        let mut handles = Vec::new();
+        let mut targets = Vec::new();
         let tab_index = sequential_tab_index(runtime, handle, traversal.active);
         let delegates_focus =
             runtime.dom_host().shadow_root_delegates_focus(shadow_root) == Some(true);
         if traversal.include(handle, tab_index.is_some() && !delegates_focus) {
-            handles.push(handle);
+            targets.push(FocusTarget::Element(handle));
         }
         let shadow_children = runtime
             .dom_host()
             .child_handles(shadow_root)
             .collect::<Vec<_>>();
         if let Some(mode) = reading_flow_mode(runtime, handle) {
-            handles.extend(sequential_focus_order_for_reading_flow_items(
+            targets.extend(sequential_focus_order_for_reading_flow_items(
                 runtime,
                 handle,
                 mode,
@@ -1450,9 +1517,9 @@ fn collect_focus_subtree(
                 traversal,
             ));
         } else {
-            handles.extend(focus_scope_order(runtime, shadow_children, traversal));
+            targets.extend(focus_scope_order(runtime, shadow_children, traversal));
         }
-        push_focus_entry_with_tab_index(tab_index.unwrap_or(0), handles, entries, order);
+        push_focus_entry_with_tab_index(tab_index.unwrap_or(0), targets, entries, order);
         return;
     }
 
@@ -1460,7 +1527,7 @@ fn collect_focus_subtree(
     if traversal.include(handle, tab_index.is_some())
         && let Some(index) = tab_index.or_else(|| focus_scope_tab_index(runtime, handle))
     {
-        push_focus_entry_with_tab_index(index, vec![handle], entries, order);
+        push_focus_entry_with_tab_index(index, vec![FocusTarget::Element(handle)], entries, order);
     }
     if let Some(mode) = reading_flow_mode(runtime, handle) {
         push_focus_entry_with_tab_index(
@@ -1494,17 +1561,17 @@ fn append_child_entries(
 
 fn push_focus_entry_with_tab_index(
     tab_index: i32,
-    handles: Vec<DomHandle>,
+    targets: Vec<FocusTarget>,
     entries: &mut Vec<SequentialFocusEntry>,
     order: &mut usize,
 ) {
-    if handles.is_empty() {
+    if targets.is_empty() {
         return;
     }
     entries.push(SequentialFocusEntry {
         tab_index,
         order: *order,
-        handles,
+        targets,
     });
     *order += 1;
 }
@@ -1515,10 +1582,10 @@ fn sequential_focus_order_for_reading_flow_items(
     mode: ReadingFlowMode,
     children: Vec<DomHandle>,
     traversal: &mut navigation::FocusTraversal,
-) -> Vec<DomHandle> {
+) -> Vec<FocusTarget> {
     reading_flow_item_groups(runtime, container, mode, children, traversal)
         .into_iter()
-        .flat_map(|(_, handles)| handles)
+        .flat_map(|(_, targets)| targets)
         .collect()
 }
 
@@ -1528,7 +1595,7 @@ fn reading_flow_item_groups(
     mode: ReadingFlowMode,
     children: Vec<DomHandle>,
     traversal: &mut navigation::FocusTraversal,
-) -> Vec<((i32, i32, i32, usize), Vec<DomHandle>)> {
+) -> Vec<((i32, i32, i32, usize), Vec<FocusTarget>)> {
     let reverse_tree_order = mode == ReadingFlowMode::FlexVisual
         && ComputedStyleRead::new(runtime, container)
             .computed_values()
@@ -1558,7 +1625,7 @@ fn reading_flow_item_group(
     tree_order: usize,
     reverse_tree_order: bool,
     traversal: &mut navigation::FocusTraversal,
-) -> Vec<((i32, i32, i32, usize), Vec<DomHandle>)> {
+) -> Vec<((i32, i32, i32, usize), Vec<FocusTarget>)> {
     let read = ComputedStyleRead::new(runtime, child);
     if traversal.trigger_for(child).is_some() || !read.display().is_contents() {
         let style = read.computed_values();
@@ -1600,22 +1667,22 @@ fn reading_flow_item_group(
                 traversal,
             )
         })
-        .filter(|(_, handles)| !handles.is_empty())
+        .filter(|(_, targets)| !targets.is_empty())
         .collect::<Vec<_>>();
     child_groups.sort_by_key(|(key, _)| *key);
     let Some((key, _)) = child_groups.first().cloned() else {
         return Vec::new();
     };
-    let mut handles = Vec::new();
+    let mut targets = Vec::new();
     if traversal.include(
         child,
         sequential_tab_index(runtime, child, traversal.active).is_some(),
     ) && !explicit_negative_tab_index(runtime, child)
     {
-        handles.push(child);
+        targets.push(FocusTarget::Element(child));
     }
-    handles.extend(child_groups.into_iter().flat_map(|(_, handles)| handles));
-    vec![(key, handles)]
+    targets.extend(child_groups.into_iter().flat_map(|(_, targets)| targets));
+    vec![(key, targets)]
 }
 
 fn reading_flow_mode(runtime: &PageScriptHost, handle: DomHandle) -> Option<ReadingFlowMode> {
@@ -1753,10 +1820,10 @@ fn default_sequential_tab_index(runtime: &PageScriptHost, handle: DomHandle) -> 
 
 fn negative_shadow_scope_tab_target(
     runtime: &PageScriptHost,
-    active: DomHandle,
+    active: FocusTarget,
     reverse: bool,
-) -> Option<DomHandle> {
-    let root = runtime.dom_host().containing_shadow_root(active)?;
+) -> Option<FocusTarget> {
+    let root = runtime.dom_host().containing_shadow_root(active.anchor())?;
     let host = runtime.dom_host().shadow_root_host(root)?;
     if !explicit_negative_tab_index(runtime, host) {
         return None;
@@ -1764,16 +1831,9 @@ fn negative_shadow_scope_tab_target(
     let local_order = sequential_focus_order_for_children(
         runtime,
         runtime.dom_host().child_handles(root).collect(),
-        Some(active),
+        Some(active.anchor()),
     );
-    let position = local_order
-        .iter()
-        .position(|candidate| *candidate == active)?;
-    let remaining = if reverse {
-        &local_order[..position]
-    } else {
-        &local_order[position + 1..]
-    };
+    let remaining = navigation::remaining_targets(runtime, &local_order, active, reverse)?;
     resolve_sequential_focus_order(runtime, remaining, reverse)
         .or_else(|| focusable_adjacent_to_negative_shadow_host(runtime, host, reverse))
 }
@@ -1782,7 +1842,7 @@ fn focusable_adjacent_to_negative_shadow_host(
     runtime: &PageScriptHost,
     host: DomHandle,
     reverse: bool,
-) -> Option<DomHandle> {
+) -> Option<FocusTarget> {
     let dom = runtime.dom_host().dom();
     let adjacent = |handle| {
         if reverse {

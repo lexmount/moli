@@ -834,7 +834,16 @@ fn click_handle_internal(
     // Dispatch chooses the activation target from the original event path.
     // Listeners can detach or reparent the clicked descendant, but must not
     // redirect the default action to a different ancestor afterwards.
-    let default_action = click_activation_default_action_handle(unsafe { &*runtime_ptr }, handle);
+    // The UA summary's keyboard click is exposed on its details host.
+    // A direct click on the host does not activate that summary.
+    let runtime = unsafe { &*runtime_ptr };
+    let default_action = if matches!(source, ClickEventSource::UserAgent)
+        && runtime.dom_host().default_summary_is_focused(handle)
+    {
+        Some(ClickActivationDefaultAction::DetailsSummary(handle))
+    } else {
+        click_activation_default_action_handle(runtime, handle)
+    };
     if let Some(outcome) = dispatch_click_event(
         scope,
         runtime_ptr,
@@ -859,6 +868,16 @@ fn click_handle_internal(
         }
         let mut pending_file_chooser = None;
         let pending_download = default_action.and_then(|default_action| match default_action {
+            ClickActivationDefaultAction::DetailsSummary(details) => {
+                if unsafe { &*runtime_ptr }
+                    .dom_host()
+                    .dom()
+                    .has_default_summary(details)
+                {
+                    super::super::details_dialog::toggle_details(scope, runtime_ptr, details);
+                }
+                None
+            }
             ClickActivationDefaultAction::Element(activation_target) => {
                 if is_disabled_form_control(unsafe { &*runtime_ptr }, activation_target) {
                     return None;
@@ -961,6 +980,7 @@ fn click_activation_default_action_handle(
 }
 
 enum ClickActivationDefaultAction {
+    DetailsSummary(DomHandle),
     Element(DomHandle),
     Label(DomHandle),
 }

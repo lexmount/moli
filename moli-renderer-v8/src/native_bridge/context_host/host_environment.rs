@@ -15,7 +15,8 @@ use super::{
 use crate::{
     document_runtime::{DocumentRuntime, DomHandle},
     dom::native::{
-        DocumentReadyState, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind, Node,
+        DocumentReadyState, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind, FocusTarget,
+        Node,
     },
     network::context::DocumentResourceLoader,
     style_engine::{
@@ -2441,9 +2442,11 @@ impl PageScriptHost {
     }
 
     pub(crate) fn set_element_focus(&mut self, handle: DomHandle, focus_visible: Option<bool>) {
-        let changes = self
-            .dom_host()
-            .focus_element_with_visibility(handle, focus_visible);
+        self.set_focus_target(FocusTarget::Element(handle), focus_visible);
+    }
+
+    pub(crate) fn set_focus_target(&mut self, target: FocusTarget, focus_visible: Option<bool>) {
+        let changes = self.dom_host().focus_target(target, focus_visible);
         self.note_focus_state_changes(&changes);
     }
 
