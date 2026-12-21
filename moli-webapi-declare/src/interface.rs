@@ -97,6 +97,16 @@ impl WebApiInterfaceDescriptor {
         initialize_web_api_object(scope, object, self.name)
     }
 
+    /// Validate the interface and return its native target in a single lookup.
+    /// Only proxies registered by the native factory can yield a backing object.
+    pub fn instance_target<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        crate::brand::interface_target(scope, object, self.name)
+    }
+
     pub fn is_instance<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
