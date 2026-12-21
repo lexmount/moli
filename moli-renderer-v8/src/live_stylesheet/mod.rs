@@ -897,7 +897,7 @@ fn parse_live_stylesheet(
         media,
         shared_lock,
         stylesheet_loader,
-        moli_css_parse::filter_parse_reporter(),
+        None,
         quirks_mode,
         allow_import_rules,
     )

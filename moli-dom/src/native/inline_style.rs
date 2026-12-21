@@ -10,9 +10,7 @@ use moli_css_parse::{
 };
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use style::{
-    context::QuirksMode,
-    properties::parse_style_attribute,
-    stylesheets::{CssRuleType, UrlExtraData},
+    context::QuirksMode, moli_declaration_block::style_context, stylesheets::UrlExtraData,
 };
 
 use super::NativeNodeId;
@@ -135,6 +133,7 @@ impl CssomStyleAttribute {
             quirks_mode,
         };
         ensure_stylo_browser_compat_prefs();
+        let parser = style_context(&context.url_data, quirks_mode);
         if self.cssom_authored {
             if state.parse_context.is_some() {
                 let block = std::mem::take(&mut state.block);
@@ -145,13 +144,7 @@ impl CssomStyleAttribute {
                 .text
                 .get()
                 .expect("the source text of a style attribute");
-            state.block = moli_css_parse::CssDeclarationBlock::new(parse_style_attribute(
-                text,
-                &context.url_data,
-                moli_css_parse::filter_parse_reporter(),
-                quirks_mode,
-                CssRuleType::Style,
-            ));
+            state.block = moli_css_parse::CssDeclarationBlock::parse(text, &parser);
         }
         state.parse_context = Some(context);
     }
