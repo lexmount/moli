@@ -23,7 +23,7 @@ impl SequentialFocusStartingPoint {
         }
     }
 
-    pub(super) fn container(self) -> DomHandle {
+    pub(in crate::native_bridge) fn container(self) -> DomHandle {
         match self {
             Self::Element(element) => element,
             Self::Position(point) => point.container(),

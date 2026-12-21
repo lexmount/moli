@@ -1170,14 +1170,17 @@ pub(crate) fn perform_tab_focus_default_action_for_dispatched_event(
 
 fn sequential_focus_target(runtime: &PageScriptHost, reverse: bool) -> Option<DomHandle> {
     let (mut document, mut active) = runtime.focused_document_and_element();
-    let mut starting_point = active
-        .map(SequentialFocusStartingPoint::Element)
-        .or_else(|| runtime.sequential_focus_starting_point(document));
+    let mut starting_point = runtime.sequential_focus_starting_point(document);
     loop {
         let order = sequential_focus_order(runtime, document, active);
-        if let Some(target) =
-            sequential_focus_target_in_document(runtime, document, &order, starting_point, reverse)
-        {
+        if let Some(target) = sequential_focus_target_in_document(
+            runtime,
+            document,
+            &order,
+            active,
+            starting_point,
+            reverse,
+        ) {
             return Some(target);
         }
         let Some(container) = runtime.child_browsing_context_host_for_document_handle(document)
@@ -1189,7 +1192,7 @@ fn sequential_focus_target(runtime: &PageScriptHost, reverse: bool) -> Option<Do
         // scope. Each Document orders its own tabindex values independently.
         document = runtime.dom_host().owner_document_handle(container)?;
         active = Some(container);
-        starting_point = Some(SequentialFocusStartingPoint::Element(container));
+        starting_point = None;
     }
 }
 
@@ -1197,11 +1200,46 @@ fn sequential_focus_target_in_document(
     runtime: &PageScriptHost,
     document: DomHandle,
     order: &[DomHandle],
+    focused: Option<DomHandle>,
     starting_point: Option<SequentialFocusStartingPoint>,
     reverse: bool,
 ) -> Option<DomHandle> {
-    let Some(point) = starting_point else {
+    let Some(point) = focused
+        .map(SequentialFocusStartingPoint::Element)
+        .or(starting_point)
+    else {
         return resolve_sequential_focus_order(runtime, order, reverse);
+    };
+    // A click may place the starting point inside the focused area. First
+    // search its contents, without tabbing back to the area itself.
+    let inside = focused.zip(starting_point).filter(|&(area, inner)| {
+        inner.element() != Some(area) && shadow_including_contains(runtime, area, inner.container())
+    });
+    if let Some((area, inner)) = inside
+        && let Some(target) = navigation::sequential_target_in_dom_order(
+            runtime,
+            area,
+            inner,
+            order,
+            reverse,
+            |handle| {
+                if handle == area {
+                    return None;
+                }
+                resolve_sequential_focus_candidate(runtime, handle, reverse)
+            },
+        )
+    {
+        return Some(target);
+    }
+
+    // At the edge, resume from the area's tabindex, skipping its contents.
+    // Keep the full order for wrapping at the page boundary.
+    let resolve = |handle| {
+        if inside.is_some_and(|(area, _)| shadow_including_contains(runtime, area, handle)) {
+            return None;
+        }
+        resolve_sequential_focus_candidate(runtime, handle, reverse)
     };
     if let Some(active) = point.element() {
         if let Some(index) = order.iter().position(|&candidate| candidate == active) {
@@ -1210,15 +1248,13 @@ fn sequential_focus_target_in_document(
             } else {
                 &order[index + 1..]
             };
-            return resolve_sequential_focus_order(runtime, remaining, reverse);
+            return navigation::find_in_direction(remaining, reverse, resolve);
         }
         if let Some(target) = negative_shadow_scope_tab_target(runtime, active, reverse) {
             return Some(target);
         }
     }
-    navigation::sequential_target_in_dom_order(runtime, document, point, order, reverse, |handle| {
-        resolve_sequential_focus_candidate(runtime, handle, reverse)
-    })
+    navigation::sequential_target_in_dom_order(runtime, document, point, order, reverse, resolve)
 }
 
 fn resolve_sequential_focus_order(
@@ -1226,13 +1262,9 @@ fn resolve_sequential_focus_order(
     order: &[DomHandle],
     reverse: bool,
 ) -> Option<DomHandle> {
-    let mut candidates = order.iter().copied();
-    let target = |handle| resolve_sequential_focus_candidate(runtime, handle, reverse);
-    if reverse {
-        candidates.rev().find_map(target)
-    } else {
-        candidates.find_map(target)
-    }
+    navigation::find_in_direction(order, reverse, |handle| {
+        resolve_sequential_focus_candidate(runtime, handle, reverse)
+    })
 }
 
 fn resolve_sequential_focus_candidate(
@@ -1810,11 +1842,22 @@ pub(crate) fn perform_mouse_focus_default_action(
             ) {
                 tracing::warn!(?handle, %error, "failed to scroll delegated focus into view");
             }
-            return;
+            break;
         }
         candidate = runtime.dom_host().flat_tree_parent(handle);
     }
-    update_focus(scope, runtime_ptr, None);
+    if candidate.is_none() {
+        update_focus(scope, runtime_ptr, None);
+    }
+    // Focus and blur handlers may have redirected focus or detached the hit.
+    let runtime = unsafe { &mut *runtime_ptr };
+    let (document, focused) = runtime.focused_document_and_element();
+    if focused == candidate
+        && runtime.dom_host().is_connected(hit)
+        && runtime.dom_host().owner_document_handle(hit) == Some(document)
+    {
+        runtime.set_sequential_focus_starting_point(document, Some(hit));
+    }
 }
 
 pub(super) fn element_focus_target(
