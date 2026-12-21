@@ -1425,6 +1425,10 @@ pub(crate) fn css_style_rule_rules_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
+    let context = rule
+        .get_creation_context(scope)
+        .expect("CSSStyleRule has a creation context");
+    let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(rules) = get_private_value(scope, rule, CSS_STYLE_RULE_NESTED_RULES_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {

@@ -22,6 +22,10 @@ pub(crate) fn css_style_sheet_rules_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
+    let context = object
+        .get_creation_context(scope)
+        .expect("CSSStyleSheet has a creation context");
+    let scope = &mut v8::ContextScope::new(scope, context);
     get_private_value(scope, object, CSS_STYLE_SHEET_RULES_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .inspect(|&existing| {
