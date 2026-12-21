@@ -236,6 +236,7 @@ fn fill_credit_card_control(
         return true;
     }
 
+    unsafe { &mut *runtime_ptr }.set_user_validity(handle, true);
     if let Some(event) = construct_simple_event(scope, "input", true, false, true) {
         let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
     }

@@ -294,3 +294,48 @@ fn select_autofill_refreshes_selected_peer_and_has_styles_before_callbacks() {
         );
     }
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn autofill_commits_user_validity_only_when_the_choice_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://fill.test/",
+        r#"<!doctype html>
+        <form><select id=s required autocomplete=cc-exp-month>
+        <option value=01>January</option><option value=02>February</option></select></form>"#,
+    );
+    vm.eval(r#"
+        const field = document.getElementById('s');
+        const states = [];
+        for (const name of ['input', 'change']) {
+            field.addEventListener(name, () => states.push(name + ':' + field.matches(':user-valid')));
+        }
+        field.value = '02';
+    "#).unwrap();
+    let select = vm.document_runtime.get_element_by_id("s").unwrap();
+    let request = RendererAutofillTriggerRequest {
+        frame_id: None,
+        field_id: 0,
+        card: Some(RendererAutofillCreditCard {
+            number: "4111111111111111".to_owned(),
+            name: "Example Person".to_owned(),
+            expiry_month: "02".to_owned(),
+            expiry_year: "2030".to_owned(),
+            cvc: "123".to_owned(),
+        }),
+        address: None,
+    };
+    vm.trigger_autofill(select, request.clone()).unwrap();
+    assert_eq!(vm.eval("field.matches(':user-valid')").unwrap(), "false");
+    vm.eval("field.value = '01'").unwrap();
+    vm.trigger_autofill(select, request).unwrap();
+    assert_eq!(
+        vm.eval("states.join(',')").unwrap(),
+        "input:true,change:true"
+    );
+    assert_eq!(
+        vm.eval("field.form.reset(); field.matches(':user-valid')")
+            .unwrap(),
+        "false"
+    );
+}
