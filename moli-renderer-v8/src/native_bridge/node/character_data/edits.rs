@@ -133,13 +133,33 @@ pub(in crate::native_bridge) fn node_insert_data_callback<'s>(
     ) else {
         return;
     };
+    insert_character_data_units(
+        scope,
+        runtime_ptr,
+        handle,
+        args.this(),
+        &units,
+        start,
+        &insert,
+    );
+}
+
+pub(in crate::native_bridge) fn insert_character_data_units<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    node: v8::Local<'s, v8::Object>,
+    units: &[u16],
+    start: usize,
+    insert: &[u16],
+) {
     let mut next = Vec::with_capacity(units.len() + insert.len());
     next.extend_from_slice(&units[..start]);
-    next.extend_from_slice(&insert);
+    next.extend_from_slice(insert);
     next.extend_from_slice(&units[start..]);
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.set_character_data_utf16_units_for_edit(scope, runtime_ptr, handle, &next) {
-        document::detached_record_tree_mutation(scope, args.this());
+        document::detached_record_tree_mutation(scope, node);
     }
     context_bootstrap::live_ranges_character_data_edit(
         scope,

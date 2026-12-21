@@ -10,8 +10,8 @@ mod text;
 
 pub(in crate::native_bridge) use data::node_character_data_length_from_object;
 pub(in crate::native_bridge) use edits::{
-    node_append_data_callback, node_delete_data_callback, node_insert_data_callback,
-    node_replace_data_callback, node_substring_data_callback,
+    insert_character_data_units, node_append_data_callback, node_delete_data_callback,
+    node_insert_data_callback, node_replace_data_callback, node_substring_data_callback,
 };
 pub(in crate::native_bridge) use helpers::{
     dom_string_value_or_throw, require_argument_count, utf16_count_value,
