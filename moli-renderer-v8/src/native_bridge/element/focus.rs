@@ -1299,11 +1299,30 @@ fn sequential_focus_order_for_children(
     children: Vec<DomHandle>,
     active: Option<DomHandle>,
 ) -> Vec<DomHandle> {
+    let Some(&first) = children.first() else {
+        return Vec::new();
+    };
+    let mut traversal = navigation::FocusTraversal::new(runtime, first, active);
+    let order = focus_scope_order(runtime, children, &mut traversal);
+    let mut candidates = traversal.flatten(order);
+    navigation::retain_radio_tab_stops(runtime, &mut candidates);
+    candidates
+}
+
+fn focus_scope_order(
+    runtime: &PageScriptHost,
+    children: Vec<DomHandle>,
+    traversal: &mut navigation::FocusTraversal,
+) -> Vec<DomHandle> {
     let mut entries = Vec::new();
     let mut order = 0;
     for child in children {
-        collect_sequential_focus_entries(runtime, child, active, &mut entries, &mut order);
+        collect_sequential_focus_entries(runtime, child, traversal, &mut entries, &mut order);
     }
+    sorted_focus_handles(entries)
+}
+
+fn sorted_focus_handles(mut entries: Vec<SequentialFocusEntry>) -> Vec<DomHandle> {
     entries.sort_by_key(|entry| {
         if entry.tab_index > 0 {
             (0, entry.tab_index, entry.order)
@@ -1311,32 +1330,48 @@ fn sequential_focus_order_for_children(
             (1, 0, entry.order)
         }
     });
-    let mut candidates = entries
+    entries
         .into_iter()
         .flat_map(|entry| entry.handles)
-        .collect();
-    navigation::retain_radio_tab_stops(runtime, &mut candidates);
-    candidates
+        .collect()
 }
 
 fn collect_sequential_focus_entries(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    active: Option<DomHandle>,
+    traversal: &mut navigation::FocusTraversal,
+    entries: &mut Vec<SequentialFocusEntry>,
+    order: &mut usize,
+) {
+    // Collect the subtree once, in its actual tree. A triggered popover
+    // contributes to the trigger's scope instead of the surrounding one.
+    if let Some(trigger) = traversal.trigger_for(handle) {
+        let mut contents = Vec::new();
+        collect_focus_subtree(runtime, handle, traversal, &mut contents, order);
+        traversal.append_popover(trigger, contents);
+    } else {
+        collect_focus_subtree(runtime, handle, traversal, entries, order);
+    }
+}
+
+fn collect_focus_subtree(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    traversal: &mut navigation::FocusTraversal,
     entries: &mut Vec<SequentialFocusEntry>,
     order: &mut usize,
 ) {
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
-        append_child_entries(runtime, handle, active, entries, order);
+        append_child_entries(runtime, handle, traversal, entries, order);
         return;
     };
 
     if element.is_html_element("slot") {
-        let Some(tab_index) = slot_focus_scope_tab_index(runtime, handle) else {
+        let Some(tab_index) = focus_scope_tab_index(runtime, handle) else {
             return;
         };
         let mut handles = Vec::new();
-        if slot_generates_focusable_box(runtime, handle) {
+        if traversal.include(handle, slot_generates_focusable_box(runtime, handle)) {
             handles.push(handle);
         }
         let mut slot_children = runtime
@@ -1351,10 +1386,10 @@ fn collect_sequential_focus_entries(
                 handle,
                 mode,
                 slot_children,
-                active,
+                traversal,
             )
         } else {
-            sequential_focus_order_for_children(runtime, slot_children, active)
+            focus_scope_order(runtime, slot_children, traversal)
         };
         handles.extend(child_handles);
         push_focus_entry_with_tab_index(tab_index, handles, entries, order);
@@ -1366,10 +1401,10 @@ fn collect_sequential_focus_entries(
             return;
         }
         let mut handles = Vec::new();
-        let tab_index = sequential_tab_index(runtime, handle, active);
+        let tab_index = sequential_tab_index(runtime, handle, traversal.active);
         let delegates_focus =
             runtime.dom_host().shadow_root_delegates_focus(shadow_root) == Some(true);
-        if tab_index.is_some() && !delegates_focus {
+        if traversal.include(handle, tab_index.is_some() && !delegates_focus) {
             handles.push(handle);
         }
         let shadow_children = runtime
@@ -1382,21 +1417,20 @@ fn collect_sequential_focus_entries(
                 handle,
                 mode,
                 shadow_children,
-                active,
+                traversal,
             ));
         } else {
-            handles.extend(sequential_focus_order_for_children(
-                runtime,
-                shadow_children,
-                active,
-            ));
+            handles.extend(focus_scope_order(runtime, shadow_children, traversal));
         }
         push_focus_entry_with_tab_index(tab_index.unwrap_or(0), handles, entries, order);
         return;
     }
 
-    if sequential_tab_index(runtime, handle, active).is_some() {
-        push_focus_entry(runtime, handle, vec![handle], entries, order);
+    let tab_index = sequential_tab_index(runtime, handle, traversal.active);
+    if traversal.include(handle, tab_index.is_some())
+        && let Some(index) = tab_index.or_else(|| focus_scope_tab_index(runtime, handle))
+    {
+        push_focus_entry_with_tab_index(index, vec![handle], entries, order);
     }
     if let Some(mode) = reading_flow_mode(runtime, handle) {
         push_focus_entry_with_tab_index(
@@ -1406,41 +1440,26 @@ fn collect_sequential_focus_entries(
                 handle,
                 mode,
                 runtime.dom_host().child_handles(handle).collect(),
-                active,
+                traversal,
             ),
             entries,
             order,
         );
         return;
     }
-    append_child_entries(runtime, handle, active, entries, order);
+    append_child_entries(runtime, handle, traversal, entries, order);
 }
 
 fn append_child_entries(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    active: Option<DomHandle>,
+    traversal: &mut navigation::FocusTraversal,
     entries: &mut Vec<SequentialFocusEntry>,
     order: &mut usize,
 ) {
     for child in runtime.dom_host().child_handles(handle) {
-        collect_sequential_focus_entries(runtime, child, active, entries, order);
+        collect_sequential_focus_entries(runtime, child, traversal, entries, order);
     }
-}
-
-fn push_focus_entry(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    handles: Vec<DomHandle>,
-    entries: &mut Vec<SequentialFocusEntry>,
-    order: &mut usize,
-) {
-    push_focus_entry_with_tab_index(
-        sequential_tab_index(runtime, handle, None).unwrap_or(0),
-        handles,
-        entries,
-        order,
-    );
 }
 
 fn push_focus_entry_with_tab_index(
@@ -1465,9 +1484,9 @@ fn sequential_focus_order_for_reading_flow_items(
     container: DomHandle,
     mode: ReadingFlowMode,
     children: Vec<DomHandle>,
-    active: Option<DomHandle>,
+    traversal: &mut navigation::FocusTraversal,
 ) -> Vec<DomHandle> {
-    reading_flow_item_groups(runtime, container, mode, children, active)
+    reading_flow_item_groups(runtime, container, mode, children, traversal)
         .into_iter()
         .flat_map(|(_, handles)| handles)
         .collect()
@@ -1478,7 +1497,7 @@ fn reading_flow_item_groups(
     container: DomHandle,
     mode: ReadingFlowMode,
     children: Vec<DomHandle>,
-    active: Option<DomHandle>,
+    traversal: &mut navigation::FocusTraversal,
 ) -> Vec<((i32, i32, i32, usize), Vec<DomHandle>)> {
     let reverse_tree_order = mode == ReadingFlowMode::FlexVisual
         && ComputedStyleRead::new(runtime, container)
@@ -1488,7 +1507,14 @@ fn reading_flow_item_groups(
         .into_iter()
         .enumerate()
         .flat_map(|(tree_order, child)| {
-            reading_flow_item_group(runtime, child, mode, tree_order, reverse_tree_order, active)
+            reading_flow_item_group(
+                runtime,
+                child,
+                mode,
+                tree_order,
+                reverse_tree_order,
+                traversal,
+            )
         })
         .collect::<Vec<_>>();
     groups.sort_by_key(|(key, _)| *key);
@@ -1501,10 +1527,10 @@ fn reading_flow_item_group(
     mode: ReadingFlowMode,
     tree_order: usize,
     reverse_tree_order: bool,
-    active: Option<DomHandle>,
+    traversal: &mut navigation::FocusTraversal,
 ) -> Vec<((i32, i32, i32, usize), Vec<DomHandle>)> {
     let read = ComputedStyleRead::new(runtime, child);
-    if !read.display().is_contents() {
+    if traversal.trigger_for(child).is_some() || !read.display().is_contents() {
         let style = read.computed_values();
         let (position_group, reading_order, layout_order) =
             style.as_deref().map_or((0, 0, 0), |style| {
@@ -1526,7 +1552,7 @@ fn reading_flow_item_group(
         };
         return vec![(
             (position_group, reading_order, layout_order, order),
-            sequential_focus_order_for_children(runtime, vec![child], active),
+            focus_scope_order(runtime, vec![child], traversal),
         )];
     }
 
@@ -1535,7 +1561,14 @@ fn reading_flow_item_group(
         .child_handles(child)
         .enumerate()
         .flat_map(|(index, grandchild)| {
-            reading_flow_item_group(runtime, grandchild, mode, index, reverse_tree_order, active)
+            reading_flow_item_group(
+                runtime,
+                grandchild,
+                mode,
+                index,
+                reverse_tree_order,
+                traversal,
+            )
         })
         .filter(|(_, handles)| !handles.is_empty())
         .collect::<Vec<_>>();
@@ -1544,7 +1577,11 @@ fn reading_flow_item_group(
         return Vec::new();
     };
     let mut handles = Vec::new();
-    if sequential_tab_index(runtime, child, active).is_some() {
+    if traversal.include(
+        child,
+        sequential_tab_index(runtime, child, traversal.active).is_some(),
+    ) && !explicit_negative_tab_index(runtime, child)
+    {
         handles.push(child);
     }
     handles.extend(child_groups.into_iter().flat_map(|(_, handles)| handles));
@@ -1568,7 +1605,7 @@ fn reading_flow_mode(runtime: &PageScriptHost, handle: DomHandle) -> Option<Read
     applies.then_some(mode)
 }
 
-fn slot_focus_scope_tab_index(runtime: &PageScriptHost, handle: DomHandle) -> Option<i32> {
+fn focus_scope_tab_index(runtime: &PageScriptHost, handle: DomHandle) -> Option<i32> {
     let value = runtime
         .dom_host()
         .node(handle)

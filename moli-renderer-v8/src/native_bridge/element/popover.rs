@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::document_runtime::DomHandle;
 #[cfg(feature = "devtools")]
 use crate::dom::forms::{ButtonTypeState, InputType};
@@ -37,6 +39,9 @@ enum PopoverStack {
 pub(in crate::native_bridge) struct DocumentPopovers {
     auto: Vec<DomHandle>,
     hint: Vec<DomHandle>,
+    // The opening source also owns a focus scope for manual popovers,
+    // which do not participate in either dismissal stack.
+    pub(super) triggers: HashMap<DomHandle, DomHandle>,
     hint_parent: Option<DomHandle>,
     pointerdown_target: Option<DomHandle>,
     showing: Option<DomHandle>,
@@ -66,6 +71,7 @@ impl DocumentPopovers {
     }
 
     fn remove(&mut self, handle: DomHandle) {
+        self.triggers.remove(&handle);
         if let Some(kind) = self.kind(handle) {
             self.stack_mut(kind).retain(|&entry| entry != handle);
         }
@@ -81,6 +87,7 @@ impl PageScriptHost {
             return;
         };
         state.pointerdown_target = None;
+        state.triggers.clear();
         let owner = state.close_watcher_owner.take();
         let open_popovers: Vec<_> = state.auto.iter().chain(&state.hint).copied().collect();
         if let Some(owner) = owner {
@@ -401,6 +408,14 @@ fn show_popover_steps(
     if !update_popover_visibility(runtime, handle, true) {
         return;
     }
+    if let Some(trigger) = source {
+        runtime
+            .document_popovers
+            .entry(document)
+            .or_default()
+            .triggers
+            .insert(handle, trigger);
+    }
     let mut previous_focus = None;
     if let Some(kind) = stack_kind {
         let owner = runtime.register_popover_close_watcher(document, handle);
@@ -620,6 +635,7 @@ fn discard_idle_popover_state(runtime: &mut PageScriptHost, document: DomHandle)
         .is_some_and(|state| {
             state.auto.is_empty()
                 && state.hint.is_empty()
+                && state.triggers.is_empty()
                 && state.pointerdown_target.is_none()
                 && state.showing.is_none()
                 && state.hiding.is_empty()
@@ -640,7 +656,10 @@ pub(crate) fn remove_popover_stack_entry(
     let document = runtime
         .document_popovers
         .iter()
-        .find_map(|(document, state)| state.kind(handle).map(|_| *document));
+        .find_map(|(document, state)| {
+            (state.kind(handle).is_some() || state.triggers.contains_key(&handle))
+                .then_some(*document)
+        });
     let Some(document) = document else {
         return;
     };
