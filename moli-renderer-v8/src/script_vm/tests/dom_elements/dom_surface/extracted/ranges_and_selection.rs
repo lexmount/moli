@@ -1207,6 +1207,39 @@ fn text_split_preserves_dom_string_utf16() {
 }
 
 #[test]
+fn selection_modify_normalizes_webidl_keywords_before_traversal() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = 'abc<span>def</span>';
+            el.focus();
+            const s = getSelection();
+            s.collapse(el.firstChild, 0);
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+
+            const first = el.firstChild;
+            const conversions = [];
+            const arg = value => ({toString() { conversions.push(value); return value; }});
+            s.modify(arg('mOVE'), arg('FoRwArD'), arg('cHaRacTEr'));
+            if (conversions.join() !== 'mOVE,FoRwArD,cHaRacTEr' || s.focusNode !== first || s.focusOffset !== 1) return false;
+            s.modify('eXtEnD', 'RIGHT', 'CHARACTER');
+            if (s.anchorOffset !== 1 || s.focusOffset !== 2 || s.toString() !== 'b') return false;
+            s.modify('move', 'LEFT', 'Character');
+            if (!s.isCollapsed || s.focusNode !== first || s.focusOffset !== 1) return false;
+            s.collapse(first, first.length);
+            for (const args of [['other','forward','character'], ['move','ahead','word'], ['move','forward','unknown'], ['move','forward',' character']]) {
+                s.modify(...args);
+                if (s.focusNode !== first || s.focusOffset !== first.length) return false;
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn range_insert_node_preserves_split_text_utf16() {
     let mut vm = new_storage_html_test_vm("https://range-insert-split-utf16.test/");
     let result = vm
