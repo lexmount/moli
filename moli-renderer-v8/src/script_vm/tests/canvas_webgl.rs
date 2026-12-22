@@ -2858,6 +2858,35 @@ fn html_image_data_private_slots_ignore_reflection_and_spoofing() {
 }
 
 #[test]
+fn canvas_and_clone_create_image_data_after_constructor_replacement() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const Native = ImageData;
+        const input = new Native(new Uint8ClampedArray([10, 20, 30, 255]), 1, 1, {colorSpace:'display-p3'});
+        const ctx = new OffscreenCanvas(2, 1).getContext('2d');
+        ctx.fillStyle = '#ff0000';
+        ctx.fillRect(0, 0, 1, 1);
+        let calls = 0;
+        globalThis.ImageData = function() { ++calls; throw Error('public constructor'); };
+        const empty = ctx.createImageData(2, 1);
+        const pixels = ctx.getImageData(0, 0, 1, 1);
+        const copy = structuredClone(input);
+        for (const data of [empty, pixels, copy]) {
+            if (Object.getPrototypeOf(data) !== Native.prototype) return 'prototype';
+            if (data.pixelFormat !== 'rgba-unorm8' || !(data.data instanceof Uint8ClampedArray)) return 'format';
+        }
+        if (empty.width !== 2 || empty.data.some(x => x)) return 'blank';
+        if (pixels.data.join() !== '255,0,0,255') return 'readback';
+        input.data[0] = 0;
+        return !calls && copy.colorSpace === 'display-p3' && copy.data[0] === 10 ? 'ok' : 'clone';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn html_structured_clone_image_data_preserves_interface_and_pixels() {
     let mut vm = new_storage_test_vm("https://canvas-image-data-structured-clone.test/");
 

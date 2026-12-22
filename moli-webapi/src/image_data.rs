@@ -3,8 +3,7 @@
 use crate::{embedding, interfaces as web_api_interfaces};
 use moli_canvas::byte_len as rgba8_byte_len;
 use moli_v8_util::{
-    callback_data_index_value, callback_data_item, get_private_value, global_constructor_object,
-    throw_type_error, v8_string,
+    callback_data_index_value, callback_data_item, get_private_value, throw_type_error, v8_string,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
@@ -287,16 +286,18 @@ pub fn build_image_data_object<'s>(
     width: u32,
     height: u32,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let ctor =
-        v8::Local::<v8::Function>::try_from(global_constructor_object(scope, "ImageData")?).ok()?;
-    let object = ctor.new_instance(
+    if width == 0 || height == 0 {
+        throw_image_data_index_size_error(scope);
+        return None;
+    }
+    let len = image_data_expected_len(scope, width, height)?;
+    bind_image_data(
         scope,
-        &[
-            v8::Integer::new(scope, width as i32).into(),
-            v8::Integer::new(scope, height as i32).into(),
-        ],
-    )?;
-    Some(object)
+        width,
+        height,
+        ImageDataColorSpace::Srgb,
+        vec![0; len],
+    )
 }
 
 pub fn build_image_data_object_with_bytes<'s>(
@@ -305,40 +306,39 @@ pub fn build_image_data_object_with_bytes<'s>(
     height: u32,
     bytes: Vec<u8>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let data = new_uint8_clamped_array_from_bytes(scope, bytes)?;
-    let ctor =
-        v8::Local::<v8::Function>::try_from(global_constructor_object(scope, "ImageData")?).ok()?;
-    let object = ctor.new_instance(
-        scope,
-        &[
-            data.into(),
-            v8::Integer::new(scope, width as i32).into(),
-            v8::Integer::new(scope, height as i32).into(),
-        ],
-    )?;
-    Some(object)
+    bind_image_data(scope, width, height, ImageDataColorSpace::Srgb, bytes)
 }
 
 pub fn build_image_data_object_from_clone_payload<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     payload: ImageDataClonePayload,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let data = new_uint8_clamped_array_from_bytes(scope, payload.bytes)?;
-    let settings = ImageDataSettingsMembers {
-        color_space: ImageDataColorSpace::parse(&payload.color_space)?,
-    }
-    .to_js_snapshot(scope, SnapshotPrototype::Ordinary)?;
-    let ctor =
-        v8::Local::<v8::Function>::try_from(global_constructor_object(scope, "ImageData")?).ok()?;
-    ctor.new_instance(
+    let color_space = ImageDataColorSpace::parse(&payload.color_space)?;
+    bind_image_data(
         scope,
-        &[
-            data.into(),
-            v8::Integer::new(scope, payload.width as i32).into(),
-            v8::Integer::new(scope, payload.height as i32).into(),
-            settings.into(),
-        ],
+        payload.width,
+        payload.height,
+        color_space,
+        payload.bytes,
     )
+}
+
+fn bind_image_data<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    width: u32,
+    height: u32,
+    color_space: ImageDataColorSpace,
+    bytes: Vec<u8>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if width == 0 || height == 0 || rgba8_byte_len(width, height)? != bytes.len() {
+        return None;
+    }
+    let data = new_uint8_clamped_array_from_bytes(scope, bytes)?;
+    let image = ImageDataObjectDeclaration::new(width, height, "rgba-unorm8", data)
+        .bind(scope)
+        .ok()?;
+    ImageDataSettingsMembers { color_space }.initialize_snapshot(scope, image)?;
+    Some(image)
 }
 
 pub fn image_data_clone_payload_from_object<'s>(
