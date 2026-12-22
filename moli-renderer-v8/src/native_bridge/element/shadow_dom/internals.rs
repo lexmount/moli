@@ -32,7 +32,9 @@ use super::super::super::{
     throw_dom_exception,
 };
 use super::super::form_associated_form_owner;
-use super::super::forms::{dispatch_invalid_event, form_control_is_effectively_disabled};
+use super::super::forms::{
+    control_has_datalist_ancestor, dispatch_invalid_event, form_control_is_effectively_disabled,
+};
 use super::super::reflection::property_dom_string_value;
 use super::super::{
     AriaElementReferenceValue, aria_element_reference_handle_for_owner,
@@ -1466,23 +1468,7 @@ fn internals_will_validate(runtime: &PageScriptHost, handle: DomHandle) -> bool 
     let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
         return false;
     };
-    if form_control_is_effectively_disabled(runtime, handle) || element.has_attribute("readonly") {
-        return false;
-    }
-    let mut current = runtime.dom_host().parent_node(handle);
-    while let Some(parent) = current {
-        let Some(parent_element) = runtime.dom_host().node(parent).and_then(Node::as_element)
-        else {
-            current = runtime.dom_host().parent_node(parent);
-            continue;
-        };
-        if parent_element.is_html_element("datalist")
-            || (parent_element.is_html_element("fieldset")
-                && parent_element.has_attribute("disabled"))
-        {
-            return false;
-        }
-        current = runtime.dom_host().parent_node(parent);
-    }
-    true
+    !form_control_is_effectively_disabled(runtime, handle)
+        && !element.has_attribute("readonly")
+        && !control_has_datalist_ancestor(runtime, handle)
 }
