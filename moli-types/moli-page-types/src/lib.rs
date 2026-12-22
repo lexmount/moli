@@ -625,6 +625,32 @@ pub enum ScriptNetworkOutputItem {
     WebSocketLifecycleEvent(WebSocketLifecycleEvent),
 }
 
+impl ScriptNetworkOutputItem {
+    /// Only the optional diagnostic capture may move out of a queued network
+    /// observation. Preserve the request, terminal result and streaming flags.
+    #[doc(hidden)]
+    pub fn observation_response_body_mut(&mut self) -> Option<&mut SubresourceResponseBody> {
+        match self {
+            Self::SubresourceNetworkRecord(record) => {
+                let SubresourceNetworkOutcome::Success { response_body, .. } =
+                    &mut Arc::make_mut(&mut record.inner).outcome
+                else {
+                    return None;
+                };
+                Some(response_body)
+            }
+            Self::SubresourceBodyFinished(finished) => match &mut finished.result {
+                SubresourceBodyFinishedResult::Ready(body) => Some(body),
+                SubresourceBodyFinishedResult::FailedWithPartialBody { partial_body, .. } => {
+                    Some(partial_body)
+                }
+                SubresourceBodyFinishedResult::Failed(_) => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScriptObservableOutput {
     items: Vec<ScriptObservableOutputItem>,

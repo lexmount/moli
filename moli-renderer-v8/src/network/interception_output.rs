@@ -32,6 +32,7 @@ pub(crate) struct InterceptionOutput {
 #[derive(Debug)]
 struct InterceptionOutputInner {
     journal: RendererTurnOutputJournal,
+    observers: super::NetworkEventSubscription,
     completion: Box<dyn InterceptionOutputTaskQueue>,
     state: Mutex<InterceptionOutputState>,
     closed_notify: tokio::sync::Notify,
@@ -88,10 +89,12 @@ impl InterceptionOutput {
     pub(crate) fn new(
         journal: RendererTurnOutputJournal,
         completion: RendererResourceCompletionSender,
+        observers: super::NetworkEventSubscription,
     ) -> Self {
         Self {
             inner: Arc::new(InterceptionOutputInner {
                 journal,
+                observers,
                 completion: Box::new(completion),
                 state: Mutex::new(InterceptionOutputState::default()),
                 closed_notify: tokio::sync::Notify::new(),
@@ -106,18 +109,20 @@ impl InterceptionOutput {
     pub(crate) fn publish_network(
         &self,
         source_document: crate::runtime::RendererDocumentLifecycleIdentity,
-        item: moli_page_types::ScriptNetworkOutputItem,
+        mut item: moli_page_types::ScriptNetworkOutputItem,
     ) -> bool {
-        self.publish_record(PendingRendererOutputRecord::observation(
-            None,
-            crate::runtime::RendererProtocolObservation::Network {
-                source_document,
-                item,
-            },
-        ))
+        self.publish_record(self.network_record(source_document, &mut item))
     }
 
-    fn publish_record(&self, record: PendingRendererOutputRecord) -> bool {
+    pub(super) fn network_record(
+        &self,
+        source_document: crate::runtime::RendererDocumentLifecycleIdentity,
+        item: &mut moli_page_types::ScriptNetworkOutputItem,
+    ) -> PendingRendererOutputRecord {
+        PendingRendererOutputRecord::network(None, source_document, item, &self.inner.observers)
+    }
+
+    pub(super) fn publish_record(&self, record: PendingRendererOutputRecord) -> bool {
         let mut state = self.inner.state.lock();
         if state.closed {
             return false;

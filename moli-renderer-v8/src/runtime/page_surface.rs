@@ -1481,17 +1481,6 @@ impl RendererCommandTurnOutputRecorder {
         self.0.borrow_mut().push(record);
     }
 
-    pub(crate) fn push_observation(
-        &self,
-        causal_command: Option<RendererRuntimeCommandCausalIdentity>,
-        observation: RendererProtocolObservation,
-    ) {
-        self.push_record(PendingRendererOutputRecord::observation(
-            causal_command,
-            observation,
-        ));
-    }
-
     pub(crate) fn drain_records(&self) -> Vec<PendingRendererOutputRecord> {
         std::mem::take(&mut *self.0.borrow_mut())
     }

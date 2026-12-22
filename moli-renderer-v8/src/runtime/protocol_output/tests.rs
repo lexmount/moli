@@ -271,3 +271,64 @@ fn retirement_publishes_the_final_batch_before_its_frozen_close_boundary() {
     );
     assert!(receiver.try_recv().is_err());
 }
+
+#[test]
+fn pending_network_captures_are_resolved_only_when_protocol_consumes_the_record() {
+    use crate::network::NetworkEventSubscription;
+    use crate::runtime::RendererDocumentLifecycleJournalHandle;
+    use moli_page_types::{
+        ScriptNetworkOutputItem, SubresourceNetworkRecord, SubresourceResourceType,
+    };
+
+    let observers = NetworkEventSubscription::default();
+    observers.set_inspector_capture_limits(8192, 8192);
+    let source =
+        RendererDocumentLifecycleJournalHandle::new_initial(PageId::new_for_testing(1)).identity();
+    let record = |id| {
+        let url: url::Url = format!("https://test.test/{id}").parse().unwrap();
+        let response = SubresourceNetworkRecord::success(
+            None,
+            "about:blank".parse().unwrap(),
+            url.clone(),
+            "GET".to_owned(),
+            Default::default(),
+            None,
+            SubresourceResourceType::Script,
+            None,
+            vec![],
+            url,
+            200,
+            vec![],
+            "x".repeat(8192),
+            vec![],
+        );
+        let mut history = ScriptNetworkOutputItem::SubresourceNetworkRecord(Box::new(response));
+        let record = PendingRendererOutputRecord::network(None, source, &mut history, &observers)
+            .resolve()
+            .unwrap();
+        assert!(
+            !history
+                .observation_response_body_mut()
+                .unwrap()
+                .is_captured()
+        );
+        assert!(record.transport_charge_bytes() < 8192);
+        record
+    };
+    let first = record(1);
+    let second = record(2);
+    for (record, available) in [(first, false), (second, true)] {
+        let (
+            _,
+            RendererOutputItem::Observation(RendererProtocolObservation::Network {
+                mut item, ..
+            }),
+        ) = record.into_parts()
+        else {
+            panic!("expected network observation")
+        };
+        let body = item.observation_response_body_mut().unwrap();
+        assert_eq!(body.len(), 8192);
+        assert_eq!(body.is_captured(), available);
+    }
+}

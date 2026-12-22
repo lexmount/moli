@@ -11,6 +11,8 @@ pub mod context;
 mod devtools_resource_load;
 pub(crate) mod loads;
 pub mod navigation;
+mod pending_bodies;
+pub(crate) use pending_bodies::PendingBody;
 mod policy;
 mod request_client;
 mod resource_loader;

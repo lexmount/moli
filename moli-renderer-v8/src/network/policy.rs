@@ -2,7 +2,7 @@ use std::{
     error::Error,
     fmt,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -138,6 +138,7 @@ pub struct NetworkEventSubscription {
 struct NetworkObservation {
     events: AtomicBool,
     response_body_limit: AtomicUsize,
+    pending: OnceLock<Arc<Mutex<super::pending_bodies::PendingBodies>>>,
 }
 
 impl NetworkEventSubscription {
@@ -147,6 +148,31 @@ impl NetworkEventSubscription {
 
     pub fn set_enabled(&self, enabled: bool) {
         self.inspector.events.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Only protocol targets bind a pending store. Standalone Browser page
+    /// reports keep their own bodies for response matching and tracing.
+    pub fn set_inspector_capture_limits(&self, total: usize, entry: usize) {
+        let limits = moli_bounded_buffer::ByteLimits::new(total, entry.min(total));
+        let store = self.inspector.pending.get_or_init(|| {
+            Arc::new(Mutex::new(super::pending_bodies::PendingBodies::new(
+                limits,
+            )))
+        });
+        store.lock().set_limits(limits);
+        self.set_response_body_limit(limits.max_entry_bytes);
+    }
+
+    pub(crate) fn stage_response_body(
+        &self,
+        item: &mut moli_page_types::ScriptNetworkOutputItem,
+    ) -> Option<super::PendingBody> {
+        super::pending_bodies::PendingBodies::stage(self.inspector.pending.get()?, item)
+    }
+
+    pub(crate) fn needs_response_body(&self, bytes: usize) -> bool {
+        self.inspector.pending.get().is_none()
+            || bytes <= self.inspector.response_body_limit.load(Ordering::Relaxed)
     }
 
     /// Maximum raw body needed by any inspector observing this target.

@@ -5881,6 +5881,7 @@ dependencies = [
  "moli-action-window",
  "moli-animation",
  "moli-base64",
+ "moli-bounded-buffer",
  "moli-broadcast-channel",
  "moli-browser-profile",
  "moli-canvas",

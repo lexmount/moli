@@ -29,15 +29,25 @@ impl ResourceNetworkOutput {
         self.protocol.clone()
     }
 
-    pub(crate) fn publish(&self, item: ScriptNetworkOutputItem) -> bool {
+    pub(crate) fn publish(&self, mut item: ScriptNetworkOutputItem) -> bool {
         {
             let mut state = self.state.lock();
             if let Some(output) = state.adopted.clone() {
                 drop(state);
                 return output.publish(item);
             }
-            state.pending.push(item.clone());
             state.activity_epoch = state.activity_epoch.wrapping_add(1);
+            if let Some(ResourceInterceptionContext::Document {
+                source_document,
+                output,
+            }) = &self.protocol
+            {
+                let record = output.network_record(*source_document, &mut item);
+                state.pending.push(item);
+                drop(state);
+                return output.publish_record(record);
+            }
+            state.pending.push(item.clone());
         }
         self.protocol
             .as_ref()
