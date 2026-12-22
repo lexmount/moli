@@ -3,6 +3,7 @@ use crate::context_bootstrap::indexed_db::{
     new_idb_name_list,
 };
 use crate::util::get_private_value;
+use moli_webapi_declare::WebApiInstance;
 
 pub(in crate::context_bootstrap::indexed_db) const SCHEMA_NAME_SLOT: &str =
     "moli.IndexedDb.schemaName";
@@ -19,11 +20,11 @@ pub(in crate::context_bootstrap::indexed_db) const SCHEMA_MULTI_ENTRY_SLOT: &str
 // schema creation failed. Cached keyPath arrays never replace native key paths.
 pub(in crate::context_bootstrap::indexed_db) fn idb_schema_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("schema receiver was validated");
+    let receiver = instance.target();
     let slot = args.data().to_rust_string_lossy(scope);
     if slot == SCHEMA_NAME_SLOT
         && let Some(name) = indexed_db_object_store_name(scope, receiver)
@@ -39,11 +40,11 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_schema_attribute_getter<'s>(
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_index_names_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("schema receiver was validated");
+    let receiver = instance.target();
     let metadata = indexed_db_object_store_metadata(scope, receiver);
     let names = metadata
         .as_ref()

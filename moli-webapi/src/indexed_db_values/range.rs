@@ -60,13 +60,13 @@ pub use self::instance::idb_key_range_includes_callback;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::IDBKeyRange, enumerable)]
 struct IdbKeyRangePrototypeDeclaration {
-    #[webapi(accessor_property, getter = idb_key_range_lower_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_key_range_lower_getter)]
     lower: (),
-    #[webapi(accessor_property, getter = idb_key_range_upper_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_key_range_upper_getter)]
     upper: (),
-    #[webapi(accessor_property, getter = idb_key_range_lower_open_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_key_range_lower_open_getter)]
     lower_open: (),
-    #[webapi(accessor_property, getter = idb_key_range_upper_open_getter)]
+    #[webapi(accessor_property, resolved_getter = idb_key_range_upper_open_getter)]
     upper_open: (),
     #[webapi(method, length = 1, callback = idb_key_range_includes_callback)]
     includes: (),

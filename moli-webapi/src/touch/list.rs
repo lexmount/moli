@@ -15,9 +15,9 @@ struct TouchListObjectDeclaration<'s> {
 struct TouchListPrototypeDeclaration {
     #[webapi(intrinsic_data_property = v8::Intrinsic::ArrayProtoValues, symbol = "iterator")]
     iterator: (),
-    #[webapi(accessor_property, getter = length_getter)]
+    #[webapi(accessor_property, resolved_getter = length_getter)]
     length: (),
-    #[webapi(method, length = 1, callback = item)]
+    #[webapi(method, length = 1, resolved_callback = item)]
     item: (),
 }
 
@@ -70,28 +70,37 @@ fn values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Array>> {
-    let target = web_api_object_target(scope, object)?;
+    let target = moli_webapi_declare::web_api_object_target(scope, object)?;
+    values_from_target(scope, target)
+}
+
+fn values_from_target<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Array>> {
     v8::Local::try_from(get_private_value(scope, target, VALUES_SLOT)?).ok()
 }
 
 fn length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let values = values(scope, args.this()).expect("native TouchList receiver");
+    let values = values_from_target(scope, instance.target()).expect("native TouchList receiver");
     rv.set_uint32(values.length());
 }
 
 fn item<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<ItemArgs>(scope, &args) else {
         return;
     };
-    let values = values(scope, args.this()).expect("native TouchList receiver");
+    let values = values_from_target(scope, instance.target()).expect("native TouchList receiver");
     if parsed.index < values.length() {
         rv.set(
             values

@@ -2,7 +2,7 @@
 
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{callback_data_index_value, callback_data_item, get_private_value};
-use moli_webapi_declare::{BindError, WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use moli_webapi_declare::{BindError, WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 
 const MESSAGE_CHANNEL_PORT1_SLOT: &str = "__moliMessageChannelPort1";
 const MESSAGE_CHANNEL_PORT2_SLOT: &str = "__moliMessageChannelPort2";
@@ -21,14 +21,14 @@ struct MessageChannelObjectDeclaration<'scope> {
 struct MessageChannelPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = message_channel_attribute_getter_callback,
+        resolved_getter = message_channel_attribute_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     port1: (),
     #[webapi(
         accessor_property,
-        getter = message_channel_attribute_getter_callback,
+        resolved_getter = message_channel_attribute_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
@@ -53,6 +53,7 @@ pub fn install_prototype_template<'s>(
 
 fn message_channel_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -66,8 +67,7 @@ fn message_channel_attribute_getter_callback<'s>(
         return;
     };
     rv.set(
-        web_api_object_target(scope, args.this())
-            .and_then(|channel| get_private_value(scope, channel, slot))
+        get_private_value(scope, instance.target(), slot)
             .unwrap_or_else(|| v8::undefined(scope).into()),
     );
 }

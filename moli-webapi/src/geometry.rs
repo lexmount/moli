@@ -197,7 +197,7 @@ struct DomPointReadOnlyPrototypeMethodsDeclaration {
     #[webapi(
         method = "matrixTransform",
         length = 0,
-        callback = dom_point_matrix_transform_callback
+        resolved_callback = dom_point_matrix_transform_callback
     )]
     matrix_transform: (),
 
@@ -1080,6 +1080,7 @@ fn dom_point_readonly_from_point_callback<'s>(
 
 fn dom_point_matrix_transform_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1087,10 +1088,7 @@ fn dom_point_matrix_transform_callback<'s>(
     else {
         return;
     };
-    let Some(receiver) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
-        return;
-    };
-    let point = dom_point_init_from_object(scope, receiver);
+    let point = dom_point_init_from_object(scope, instance.target());
     rv.set(build_transformed_dom_point(scope, matrix, point).into());
 }
 
