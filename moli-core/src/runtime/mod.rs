@@ -82,6 +82,34 @@ impl fmt::Display for RawDocumentPageRequired {
 
 impl std::error::Error for RawDocumentPageRequired {}
 
+/// A best-effort `networkidle` or `domstable` readiness wait that expired and
+/// returned the current Page instead of failing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FetchBestEffortTimeout {
+    wait_until: RenderedDomWaitUntil,
+    timeout: Duration,
+    remaining: Duration,
+    error: String,
+}
+
+impl FetchBestEffortTimeout {
+    pub fn wait_until(&self) -> RenderedDomWaitUntil {
+        self.wait_until
+    }
+
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    pub fn remaining(&self) -> Duration {
+        self.remaining
+    }
+
+    pub fn error(&self) -> &str {
+        &self.error
+    }
+}
+
 impl RawDocumentFetchPolicy {
     fn should_materialize_body(self, status: u16) -> Result<bool> {
         match self {
@@ -600,7 +628,8 @@ impl Browser {
             ),
         };
 
-        self.wait_for_page_readiness_with_deadline(&mut page, wait_until, deadline)
+        let _ = self
+            .wait_for_page_readiness_with_deadline(&mut page, wait_until, deadline)
             .await?;
         if !allow_http_error {
             ensure_http_status_success(page.final_url().as_str(), page.status(), false)?;
@@ -622,19 +651,23 @@ impl Browser {
             RawDocumentFetchPolicy::Materialize,
         )
         .await
+        .map(|(document, _timeout)| document)
     }
 
     /// Fetches a document to `wait_until` without starting a new timeout
     /// budget. Callers can reuse `deadline` for later readiness conditions and
     /// choose whether raw responses are materialized or rejected from their
     /// headers.
+    ///
+    /// A `networkidle` or `domstable` best-effort wait that expires returns the
+    /// current Page together with the timeout details.
     pub async fn fetch_request_document_allow_http_error_with_wait_until_deadline(
         &self,
         request: Request,
         wait_until: RenderedDomWaitUntil,
         deadline: FetchDeadline,
         raw_document_policy: RawDocumentFetchPolicy,
-    ) -> Result<FetchedDocument> {
+    ) -> Result<(FetchedDocument, Option<FetchBestEffortTimeout>)> {
         let fetched = self
             .fetch_document_to_base_stage(
                 request,
@@ -648,11 +681,12 @@ impl Browser {
 
         match fetched {
             FetchedDocument::Page(mut page) => {
-                self.wait_for_page_readiness_with_deadline(&mut page, wait_until, deadline)
+                let timeout = self
+                    .wait_for_page_readiness_with_deadline(&mut page, wait_until, deadline)
                     .await?;
-                Ok(FetchedDocument::Page(page))
+                Ok((FetchedDocument::Page(page), timeout))
             }
-            FetchedDocument::Raw(raw) => Ok(FetchedDocument::Raw(raw)),
+            FetchedDocument::Raw(raw) => Ok((FetchedDocument::Raw(raw), None)),
         }
     }
 
@@ -832,8 +866,10 @@ impl Browser {
     /// receiving MessagePort resources to finish, including their callbacks.
     pub async fn wait_for_page_idle(&self, page: &mut Page, timeout: Duration) -> Result<()> {
         let deadline = FetchDeadline::new(timeout)?;
-        self.wait_for_page_readiness_with_deadline(page, RenderedDomWaitUntil::Idle, deadline)
-            .await
+        let _ = self
+            .wait_for_page_readiness_with_deadline(page, RenderedDomWaitUntil::Idle, deadline)
+            .await?;
+        Ok(())
     }
 
     pub async fn wait_for_selector(
@@ -930,26 +966,28 @@ impl Browser {
     ///
     /// A timeout in this observation is deliberately best-effort: the Page
     /// has already reached its required Load/DCL base stage, so the current
-    /// snapshot is returned with a warning. Errors unrelated to timeout still
-    /// fail the fetch. Idle requires resource exhaustion and propagates timeout
-    /// as an error. Concrete lifecycle modes are no-ops here.
+    /// snapshot is returned with a warning and the timeout details. Errors
+    /// unrelated to timeout still fail the fetch. Idle requires resource
+    /// exhaustion and propagates timeout as an error. Concrete lifecycle modes
+    /// are no-ops here.
     pub async fn wait_for_page_readiness_with_deadline(
         &self,
         page: &mut Page,
         wait_until: RenderedDomWaitUntil,
         deadline: FetchDeadline,
-    ) -> Result<()> {
+    ) -> Result<Option<FetchBestEffortTimeout>> {
         if wait_until == RenderedDomWaitUntil::Idle {
             let loader = self.resource_request_client();
-            return deadline
+            deadline
                 .wait(
                     FetchTimeoutPhase::WaitingForIdle,
                     page.wait_for_idle(&loader, deadline.timeout()),
                 )
-                .await;
+                .await?;
+            return Ok(None);
         }
         if !wait_until.has_best_effort_page_wait() {
-            return Ok(());
+            return Ok(None);
         }
 
         let loader = self.resource_request_client();
@@ -975,7 +1013,7 @@ impl Browser {
         };
 
         let timeout_error = match result {
-            Ok(Ok(())) => return Ok(()),
+            Ok(Ok(())) => return Ok(None),
             Ok(Err(error)) if is_fetch_readiness_timeout(&error, wait_until) => error,
             Ok(Err(error)) => {
                 return Err(error).with_context(|| {
@@ -995,7 +1033,12 @@ impl Browser {
             error = %timeout_error,
             "fetch readiness wait timed out; returning best-effort page"
         );
-        Ok(())
+        Ok(Some(FetchBestEffortTimeout {
+            wait_until,
+            timeout: deadline.timeout(),
+            remaining,
+            error: timeout_error.to_string(),
+        }))
     }
 
     async fn fetch_internal(&self, request: Request, stage: PageVmInitStage) -> Result<Page> {

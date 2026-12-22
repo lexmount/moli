@@ -2823,7 +2823,7 @@ async fn fetch_deadline_spans_lifecycle_selector_and_script_without_reset() -> R
     let browser = Browser::new(AppConfig::default())?;
     let renderer_owner = browser.js_runtime.renderer_owner_handle();
     let deadline = FetchDeadline::new(SHARED_READINESS_TIMEOUT)?;
-    let fetched = browser
+    let (fetched, _) = browser
         .fetch_request_document_allow_http_error_with_wait_until_deadline(
             browser_navigation_request(&server.url("/wait-until-shared-deadline"))?,
             RenderedDomWaitUntil::Load,
@@ -2877,7 +2877,7 @@ async fn best_effort_page_readiness_consumes_only_the_remaining_fetch_deadline()
         RenderedDomWaitUntil::DomStable,
     ] {
         let deadline = FetchDeadline::new(SHARED_READINESS_TIMEOUT)?;
-        let fetched = browser
+        let (fetched, timeout) = browser
             .fetch_request_document_allow_http_error_with_wait_until_deadline(
                 browser_navigation_request(&url)?,
                 wait_until,
@@ -2885,6 +2885,9 @@ async fn best_effort_page_readiness_consumes_only_the_remaining_fetch_deadline()
                 RawDocumentFetchPolicy::Materialize,
             )
             .await?;
+        let timeout = timeout.expect("best-effort wait should report its timeout");
+        assert_eq!(timeout.wait_until(), wait_until);
+        assert_eq!(timeout.timeout(), SHARED_READINESS_TIMEOUT);
         let FetchedDocument::Page(mut page) = fetched else {
             panic!("HTML fixture unexpectedly produced a raw document");
         };

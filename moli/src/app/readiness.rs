@@ -13,7 +13,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use moli_core::{
     page::{Page, SubresourceResponseWaitCriteria},
     runtime::{
-        Browser, FetchDeadline, FetchedDocument, RawDocumentFetchPolicy, RenderedDomWaitUntil,
+        Browser, FetchBestEffortTimeout, FetchDeadline, FetchedDocument, RawDocumentFetchPolicy,
+        RenderedDomWaitUntil,
     },
 };
 use moli_fetch::Request;
@@ -55,12 +56,12 @@ impl ReadinessPlan {
         browser: &Browser,
         request: Request,
         raw_document_policy: RawDocumentFetchPolicy,
-    ) -> Result<FetchedDocument> {
+    ) -> Result<(FetchedDocument, Option<FetchBestEffortTimeout>)> {
         match self.wait_until {
             RenderedDomWaitUntil::DomContentLoaded
             | RenderedDomWaitUntil::Load
             | RenderedDomWaitUntil::Done => {
-                fetch_with_redirect_wait(
+                let document = fetch_with_redirect_wait(
                     browser,
                     request,
                     self.wait_until,
@@ -68,7 +69,8 @@ impl ReadinessPlan {
                     self.minimum_navigation_wait,
                     raw_document_policy,
                 )
-                .await
+                .await?;
+                Ok((document, None))
             }
             RenderedDomWaitUntil::NetworkIdle
             | RenderedDomWaitUntil::DomStable

@@ -32,6 +32,14 @@ pub fn init(log_filter: &str) {
         .try_init();
 }
 
+/// Returns whether a first-party warning is visible under `log_filter`.
+pub fn warn_enabled(log_filter: &str) -> bool {
+    log_filter
+        .parse::<LevelFilter>()
+        .unwrap_or(DEFAULT_LOG_LEVEL)
+        >= LevelFilter::WARN
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -71,6 +79,21 @@ mod tests {
     impl SharedWriter {
         fn output(&self) -> String {
             String::from_utf8(self.0.lock().clone()).unwrap()
+        }
+    }
+
+    #[test]
+    fn warn_enabled_matches_first_party_filter_levels() {
+        for (filter, expected) in [
+            ("off", false),
+            ("error", false),
+            ("warn", true),
+            ("info", true),
+            ("debug", true),
+            ("trace", true),
+            ("invalid", true),
+        ] {
+            assert_eq!(super::warn_enabled(filter), expected, "{filter}");
         }
     }
 
