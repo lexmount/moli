@@ -18,8 +18,8 @@ use super::{
     active_stylesheets::{notify_document_stylesheet_rule_changes, update_document_stylesheet_set},
     shadow_property_registrations::refresh_shadow_property_registrations,
     shadow_scopes::{
-        ShadowScopeStyles, reconcile_dirty_shadow_scopes, reconcile_shadow_scopes,
-        shadow_cascade_map,
+        ShadowScopeStyles, publish_shadow_cascade_data, reconcile_dirty_shadow_scopes,
+        reconcile_shadow_scopes, refresh_shadow_mixins,
     },
     source::store::StyloStylesheetSource,
     state::RetainedStyleSystem,
@@ -167,7 +167,7 @@ pub(super) fn build_retained_style_system(
         stylist,
         document_fonts,
         document_stylesheets,
-        shadow_cascade_data: shadow_cascade_map(&shadow_scopes),
+        shadow_cascade_data: Default::default(),
         shadow_scopes,
         stylesheet_resources,
         // `StyleDocumentState::set_retained_style_system` assigns the
@@ -179,6 +179,8 @@ pub(super) fn build_retained_style_system(
     };
     drop(guard);
     refresh_shadow_property_registrations(&mut retained, host, shared_lock);
+    refresh_shadow_mixins(&mut retained, host, shared_lock);
+    publish_shadow_cascade_data(&mut retained);
     retained
 }
 
@@ -227,7 +229,11 @@ pub(super) fn update_retained_style_system(
     {
         invalidations.document_scope_fallback |=
             refresh_shadow_property_registrations(retained, host, shared_lock);
+        invalidations
+            .shadow_scope_fallbacks
+            .extend(refresh_shadow_mixins(retained, host, shared_lock));
     }
+    publish_shadow_cascade_data(retained);
     invalidations.font_metrics_changed = refresh_retained_derived_state(
         retained,
         document_update.device_changed,
@@ -281,7 +287,11 @@ pub(super) fn update_retained_style_system_incrementally(
     {
         invalidations.document_scope_fallback |=
             refresh_shadow_property_registrations(retained, host, shared_lock);
+        invalidations
+            .shadow_scope_fallbacks
+            .extend(refresh_shadow_mixins(retained, host, shared_lock));
     }
+    publish_shadow_cascade_data(retained);
     invalidations.font_metrics_changed = refresh_retained_derived_state(
         retained,
         document_update.device_changed,
