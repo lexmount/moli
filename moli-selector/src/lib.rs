@@ -1733,6 +1733,34 @@ mod tests {
     }
 
     #[test]
+    fn form_validity_excludes_controls_in_datalists_and_disabled_controls() {
+        let url = url::Url::parse("https://example.test/").unwrap();
+        let mut host = DomHost::from_dom(NativeDom::new_html(url));
+        host.reset_html_document_shell();
+        let body = host.document_body_handle().unwrap();
+        let engine = QueryEngine;
+        let form = host.create_element("form");
+        let list = host.create_element("datalist");
+        let input = host.create_element("input");
+        assert!(host.set_attribute(input, "type", "number"));
+        assert!(host.set_attribute(input, "required", ""));
+        assert!(host.append_child(body, form));
+        assert!(host.append_child(form, list));
+        assert!(host.append_child(list, input));
+        assert!(engine.matches_host(&host, form, ":valid").unwrap());
+        for selector in [":valid", ":invalid", ":in-range", ":out-of-range"] {
+            assert!(!engine.matches_host(&host, input, selector).unwrap());
+        }
+        assert!(host.append_child(form, input));
+        assert!(engine.matches_host(&host, input, ":invalid").unwrap());
+        assert!(engine.matches_host(&host, form, ":invalid").unwrap());
+        assert!(host.set_attribute(input, "disabled", ""));
+        assert!(engine.matches_host(&host, form, ":valid").unwrap());
+        assert!(host.remove_attribute(input, "disabled"));
+        assert!(engine.matches_host(&host, form, ":invalid").unwrap());
+    }
+
+    #[test]
     fn dom_api_selectors_readonly_controls_are_barred_from_validity_pseudos() {
         let url = url::Url::parse("https://example.test/").unwrap();
         let mut host = DomHost::from_dom(NativeDom::new_html(url));

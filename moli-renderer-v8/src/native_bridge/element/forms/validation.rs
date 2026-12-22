@@ -493,19 +493,9 @@ fn required_value_missing_is_suppressed_for_immutable_control(
 }
 
 pub(crate) fn control_has_datalist_ancestor(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let mut current = runtime.dom_host().parent_node(handle);
-    while let Some(parent) = current {
-        let Some(parent_element) = runtime.dom_host().node(parent).and_then(Node::as_element)
-        else {
-            current = runtime.dom_host().parent_node(parent);
-            continue;
-        };
-        if parent_element.is_html_element("datalist") {
-            return true;
-        }
-        current = runtime.dom_host().parent_node(parent);
-    }
-    false
+    runtime
+        .dom_host()
+        .form_control_has_datalist_ancestor(handle)
 }
 
 fn input_suffers_required_value_missing(
