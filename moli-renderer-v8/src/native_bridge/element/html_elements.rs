@@ -23,7 +23,9 @@ fn parse_i32_attribute_or(
 ) -> i32 {
     runtime
         .dom_host()
-        .get_attribute(handle, name)
-        .and_then(|value| parse_html_integer_prefix(&value))
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute(name))
+        .and_then(parse_html_integer_prefix)
         .unwrap_or(default)
 }

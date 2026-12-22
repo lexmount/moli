@@ -1465,8 +1465,10 @@ pub(in crate::native_bridge) fn pre_width_getter_function<'s>(
     };
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute(handle, "width")
-        .and_then(|value| parse_html_integer_prefix(&value))
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("width"))
+        .and_then(parse_html_integer_prefix)
         .unwrap_or(0);
     rv.set_int32(value);
 }
