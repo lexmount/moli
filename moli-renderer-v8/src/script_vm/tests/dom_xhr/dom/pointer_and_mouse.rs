@@ -829,6 +829,8 @@ fn removed_pending_pointer_capture_target_is_cleared_immediately() {
   button.addEventListener('pointerdown', event => {
     window.__pendingHookLog.push('pointerdown@button');
     target0.setPointerCapture(event.pointerId);
+    window.__pendingHookLog.push('before:' + target0.hasPointerCapture(event.pointerId));
+    window.__pendingHookLog.push('other:' + button.hasPointerCapture(event.pointerId));
     target0.remove();
     window.__pendingHookLog.push(`has:${target0.hasPointerCapture(event.pointerId)}`);
   });
@@ -859,7 +861,10 @@ fn removed_pending_pointer_capture_target_is_cleared_immediately() {
     let result = vm
         .eval("window.__pendingHookLog.join('|')")
         .expect("pending hook log should evaluate");
-    assert_eq!(result, "pointerdown@button|has:false|pointerup@button");
+    assert_eq!(
+        result,
+        "pointerdown@button|before:true|other:false|has:false|pointerup@button"
+    );
 }
 
 #[test]

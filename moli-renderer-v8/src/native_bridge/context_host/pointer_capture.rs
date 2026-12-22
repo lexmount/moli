@@ -59,12 +59,7 @@ impl PageScriptHost {
         pointer_id: i32,
         target: DomHandle,
     ) -> bool {
-        self.pointers
-            .get(&pointer_id)
-            .and_then(|state| state.pending)
-            .is_some_and(|capture| {
-                capture.element == target && self.pointer_capture_target_is_current(capture)
-            })
+        self.pending_pointer_capture_target(pointer_id) == Some(target)
     }
 
     pub(crate) fn pointer_capture_target_is_current(&self, capture: PointerCaptureTarget) -> bool {
