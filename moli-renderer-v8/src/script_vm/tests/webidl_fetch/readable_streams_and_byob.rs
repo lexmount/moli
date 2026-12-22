@@ -224,6 +224,50 @@ fn readable_stream_controller_state_checks_match_bad_sources_wpt() {
 }
 
 #[test]
+fn transform_endpoints_keep_identity_and_lock_state_through_native_wrappers() {
+    let mut vm = new_storage_page_task_executor_test_vm(
+        "https://transform-endpoints-keep-identity-and-lock-state-through-native-wrappers.test/",
+    );
+    vm.eval(r###"globalThis.original = new TransformStream();"###)
+        .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "original");
+        let target =
+            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        let handler = crate::util::new_null_prototype_object(scope);
+        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        let key = crate::util::v8str(scope, "registered");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), proxy.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+        if (registered.readable !== original.readable || registered.writable !== original.writable)
+            return "identity";
+        const reader = registered.readable.getReader();
+        const writer = registered.writable.getWriter();
+        if (!original.readable.locked || !original.writable.locked) return "locks";
+        reader.releaseLock();
+        writer.releaseLock();
+        return registered.readable.locked || registered.writable.locked ? "release" : "ok";
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn transform_stream_readable_writable_getters_are_on_prototypes() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
