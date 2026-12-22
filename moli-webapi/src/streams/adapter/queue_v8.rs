@@ -241,6 +241,21 @@ pub(in crate::streams) fn reset_readable_stream_queue<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     stream: v8::Local<'s, v8::Object>,
 ) {
+    if readable_stream_is_owning(scope, stream) {
+        // Only unread chunks belong to the stream. Dispose native media
+        // resources without invoking any author-provided close methods.
+        while let Ok(Some(value)) = dequeue_readable_stream_queue_value(scope, stream) {
+            let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
+                continue;
+            };
+            match moli_webapi_declare::web_api_object_type(scope, object).map(|kind| kind.name()) {
+                Some("VideoFrame") => crate::video_frame::close_object(scope, object),
+                Some("AudioData") => crate::audio_data::close_object(scope, object),
+                Some("ImageBitmap") => crate::image_bitmap::detach_image_bitmap(scope, object),
+                _ => {}
+            }
+        }
+    }
     let queue = new_readable_stream_queue(scope);
     replace_readable_stream_queue(scope, stream, queue);
 }

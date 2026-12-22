@@ -403,7 +403,8 @@ pub(crate) fn capture_eager_intrinsic_interfaces<'s>(
                 snapshot_canvas_image: super::super::canvas::image_source_pixels,
                 video_source_timestamp: super::super::canvas::video_source_timestamp,
                 abort_signal_owner: crate::abort_signal_route::resolve_abort_signal_owner,
-                structured_clone_value: crate::context_bootstrap::structured_clone_value,
+                structured_clone_value:
+                    crate::context_bootstrap::structured_clone_with_transfer_objects,
                 owner_terminating: crate::worker::worker_termination_requested,
                 trace_callback: |scope, callback| {
                     crate::v8_traced_webidl_callback::V8TracedWebIdlCallbackFunction::new(

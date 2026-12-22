@@ -1,8 +1,9 @@
 use super::*;
 use crate::interfaces as web_api_interfaces;
 use crate::streams::adapter::{
-    EnqueueChunkError, enqueue_byte_chunk, maybe_pull_stream, prepare_readable_byte_stream_close,
-    readable_byte_stream_byob_request, readable_stream_is_byte_stream,
+    EnqueueChunkError, enqueue_byte_chunk, enqueue_chunk_with_transfer, maybe_pull_stream,
+    prepare_readable_byte_stream_close, readable_byte_stream_byob_request,
+    readable_stream_is_byte_stream, readable_stream_is_owning,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
@@ -63,7 +64,7 @@ struct WritableStreamControllerObjectDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ReadableStreamDefaultController, enumerable)]
 struct ReadableStreamDefaultControllerPrototypeDeclaration {
-    #[webapi(method, length = 0, resolved_callback = readable_stream_controller_enqueue_callback)]
+    #[webapi(method, length = 0, resolved_callback = readable_stream_default_controller_enqueue_callback)]
     enqueue: (),
     #[webapi(method, length = 0, resolved_callback = readable_stream_controller_close_callback)]
     close: (),
@@ -110,11 +111,46 @@ struct WritableStreamControllerPrototypeDeclaration {
     error: (),
 }
 
+fn readable_stream_default_controller_enqueue_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    use crate::window_values::options::StructuredSerializeOptions;
+
+    let transfer = match webidl::parse_dictionary::<StructuredSerializeOptions>(
+        scope,
+        args.get(1),
+        webidl::Context::argument("ReadableStreamDefaultController.enqueue", 2),
+    ) {
+        Ok(Some(options)) => options.transfer,
+        Ok(None) => Vec::new(),
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    let Some(stream) = stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_STREAM_SLOT)
+    else {
+        return;
+    };
+    let result = if readable_stream_is_owning(scope, stream) {
+        enqueue_chunk_with_transfer(scope, stream, args.get(0), Some(transfer))
+    } else if transfer.is_empty() {
+        enqueue_chunk(scope, stream, args.get(0))
+    } else {
+        throw_type_error(scope, "A transfer list requires an owning ReadableStream");
+        return;
+    };
+    finish_controller_enqueue(scope, instance.target(), stream, result, rv);
+}
+
 fn readable_stream_controller_enqueue_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(stream) = stream_slot_object(scope, instance.target(), STREAM_CONTROLLER_STREAM_SLOT)
     else {
@@ -138,6 +174,16 @@ fn readable_stream_controller_enqueue_callback<'s>(
     } else {
         enqueue_chunk(scope, stream, chunk)
     };
+    finish_controller_enqueue(scope, instance.target(), stream, result, rv);
+}
+
+fn finish_controller_enqueue<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    controller: v8::Local<'s, v8::Object>,
+    stream: v8::Local<'s, v8::Object>,
+    result: Result<(), EnqueueChunkError<'s>>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
     if let Err(error) = result {
         match error {
             EnqueueChunkError::ClosedOrErrored => {
@@ -147,11 +193,9 @@ fn readable_stream_controller_enqueue_callback<'s>(
                 );
             }
             EnqueueChunkError::Strategy(mut error) => {
-                if let Some(writable) = stream_slot_object(
-                    scope,
-                    instance.target(),
-                    STREAM_CONTROLLER_WRITABLE_STREAM_SLOT,
-                ) {
+                if let Some(writable) =
+                    stream_slot_object(scope, controller, STREAM_CONTROLLER_WRITABLE_STREAM_SLOT)
+                {
                     error = readable_stream_error(scope, stream).unwrap_or(error);
                     error_transform_stream_with_value(scope, writable, stream, error);
                 }

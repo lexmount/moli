@@ -407,6 +407,25 @@ pub(crate) fn structured_clone_value<'s>(
     structured_deserialize_value(scope, &bytes)
 }
 
+pub(in crate::context_bootstrap) fn structured_clone_with_transfer_objects<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+    objects: Vec<v8::Local<'s, v8::Object>>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    if objects.is_empty() {
+        return structured_clone_value(scope, value);
+    }
+    let transfers = parse_transfer_values(
+        scope,
+        objects.into_iter().map(Into::into).collect(),
+        TransferListOperation::StructuredClone,
+        None,
+    )?;
+    let payload =
+        serialize_for_wire_for_runtime_with_transfers(scope, value, &transfers.wire_transfers())?;
+    structured_deserialize_value(scope, &payload)
+}
+
 pub(crate) fn structured_clone_value_with_options<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
