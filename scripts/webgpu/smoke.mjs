@@ -52,6 +52,7 @@ async function clear(canvas) {
     const device = await (await navigator.gpu.requestAdapter()).requestDevice();
     const ctx = canvas.getContext('webgpu');
     ctx.configure({ device, format: 'bgra8unorm' });
+    canvas.width = canvas.height = 8;
     for (const clearValue of [
         [0, 1, 0, 1],
         [1, 0, 0, 1],
@@ -163,7 +164,7 @@ await runBrowser(
                 'onmessage = e => (' + clear + ')(e.data).then(x=>postMessage(x),e=>postMessage(String(e)))';
             const result = await evaluate(`(async () => {
             const c = document.body.appendChild(document.createElement('canvas'));
-            c.width = c.height = 8;
+            c.width = c.height = 4;
             c.style.display = 'block';
             const off = c.transferControlToOffscreen();
             let failed;
@@ -171,9 +172,21 @@ await runBrowser(
             const size = await (${workerProbe})(${JSON.stringify(draw)}, off);
             let detached;
             try { off.getContext('webgpu'); } catch(e) { detached = e.name; }
-            return [failed, size, off.width, detached, await (${inspectPixels})(c)];
+            // The worker message and presentation use separate task queues.
+            for (let i=0; i<60 && (c.width !== 8 || c.height !== 8); ++i) {
+                await new Promise(requestAnimationFrame);
+            }
+            const rect = c.getBoundingClientRect();
+            return [failed, size, off.width, detached, [rect.width,rect.height], await (${inspectPixels})(c)];
         })()`);
-            assert.deepEqual(result, ['DataCloneError', [8, 8], 0, 'InvalidStateError', [255, 0, 0, 255]]);
+            assert.deepEqual(result, [
+                'DataCloneError',
+                [8, 8],
+                0,
+                'InvalidStateError',
+                [8, 8],
+                [255, 0, 0, 255],
+            ]);
             const { data } = await command('Page.captureScreenshot', { format: 'png' });
             assert.deepEqual(
                 await evaluate('(' + inspectPixels + ')(' + JSON.stringify(data) + ')'),

@@ -235,6 +235,8 @@ pub(super) use attributes::{
     node_set_attribute_callback, node_set_attribute_node_callback, node_set_attribute_ns_callback,
     node_toggle_attribute_callback,
 };
+#[cfg(feature = "webgpu")]
+pub(crate) use canvas::display_canvas_placeholder;
 pub(crate) use canvas::{
     canvas_dimension_value, canvas_dimensions, canvas_get_context_callback,
     canvas_to_blob_callback, canvas_to_data_url_callback,

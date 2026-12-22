@@ -4,13 +4,13 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export async function runBrowser(binary, serve, run) {
+export async function runBrowser(binary, serve, run, layout = '--layout') {
     const host = '127.0.0.1';
     const server = createServer(serve);
     server.listen(0, host);
     await once(server, 'listening');
     const origin = 'http://' + host + ':' + server.address().port;
-    const proc = spawn(binary, ['serve', '--host', host, '--port', '0', '--layout'], {
+    const proc = spawn(binary, ['serve', '--host', host, '--port', '0', layout], {
         env: { ...process.env, NO_PROXY: host, no_proxy: host },
         stdio: ['ignore', 'pipe', 'pipe'],
     });

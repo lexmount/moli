@@ -1,8 +1,6 @@
 use super::super::canvas::{CanvasPixels, canvas_like_dimensions};
 use super::*;
-use moli_image::RgbaImage;
-use parking_lot::Mutex;
-use std::sync::Weak;
+
 use webidl::WebIdlDictionarySerialize;
 
 const CONTEXT: &str = "moli.webgpu.context";
@@ -10,144 +8,9 @@ const CURRENT: &str = "moli.webgpu.current";
 const CONFIG: &str = "moli.webgpu.configuration";
 pub(crate) const DETACHED: &str = "moli.webgpu.detached";
 
-/// Also shared with the HTML placeholder when control is transferred to a
-/// Worker. The frame carries no page, DOM or V8 references.
-#[derive(Clone, Default)]
-pub(crate) struct Surface(Arc<Mutex<Presentation>>);
-
-impl std::fmt::Debug for Surface {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Canvas surface")
-    }
-}
-
-#[derive(Default)]
-struct Presentation {
-    generation: u64,
-    frame: Option<Arc<Frame>>,
-    wake: Option<Arc<dyn Fn() + Send + Sync>>,
-}
-
-struct Frame {
-    target: Target,
-    pixels: Mutex<Pixels>,
-}
-
-enum Pixels {
-    Clear,
-    Dirty,
-    Pending(moli_webgpu::Readback),
-    Complete(Option<Arc<RgbaImage>>),
-}
-
-impl Frame {
-    fn start(&self) {
-        let t = &self.target;
-        let mut pixels = self.pixels.lock();
-        if matches!(*pixels, Pixels::Dirty)
-            && let Key::Texture(tex) = t.texture.key
-        {
-            *pixels = t
-                .dev
-                .client
-                .read_texture(
-                    t.dev.id,
-                    t.dev.queue,
-                    tex,
-                    t.width,
-                    t.height,
-                    t.bgra,
-                    t.opaque,
-                )
-                .map_or(Pixels::Complete(None), Pixels::Pending);
-        }
-    }
-
-    fn image(&self) -> Option<Arc<RgbaImage>> {
-        self.start();
-        let mut pixels = self.pixels.lock();
-        if let Pixels::Complete(image) = &*pixels {
-            return image.clone();
-        }
-        let rgba = match std::mem::replace(&mut *pixels, Pixels::Complete(None)) {
-            Pixels::Pending(rx) => rx.wait()?,
-            Pixels::Clear => {
-                let mut bytes =
-                    vec![0; moli_canvas::byte_len(self.target.width, self.target.height)?];
-                if self.target.opaque {
-                    for pixel in bytes.as_chunks_mut::<4>().0 {
-                        pixel[3] = 255;
-                    }
-                }
-                bytes
-            }
-            _ => return None,
-        };
-        let image = Arc::new(RgbaImage::try_new(self.target.width, self.target.height, rgba).ok()?);
-        *pixels = Pixels::Complete(Some(image.clone()));
-        Some(image)
-    }
-}
-
-impl Surface {
-    pub(crate) fn set_wake(&self, wake: impl Fn() + Send + Sync + 'static) {
-        self.0.lock().wake = Some(Arc::new(wake));
-    }
-    pub(crate) fn image(&self) -> Option<Arc<RgbaImage>> {
-        let frame = self.0.lock().frame.clone()?;
-        frame.image()
-    }
-    fn clear(&self) {
-        let mut p = self.0.lock();
-        p.generation += 1;
-        p.frame = None;
-        if let Some(wake) = &p.wake {
-            wake();
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct Target {
-    surface: Weak<Mutex<Presentation>>,
-    generation: u64,
-    texture: Arc<Lease>,
-    dev: Arc<Device>,
-    width: u32,
-    height: u32,
-    bgra: bool,
-    opaque: bool,
-}
-
-impl Target {
-    pub(super) fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.texture, &other.texture)
-    }
-    pub(super) fn publish(&self) {
-        self.install(Pixels::Dirty);
-    }
-    // Acquiring the drawing buffer replaces the previous frame, even when
-    // script never submits work. Materialize the clear color only on demand.
-    pub(super) fn acquire(&self) {
-        self.install(Pixels::Clear);
-    }
-    fn install(&self, pixels: Pixels) {
-        let Some(p) = self.surface.upgrade() else {
-            return;
-        };
-        let mut p = p.lock();
-        if self.generation != p.generation {
-            return;
-        }
-        p.frame = Some(Arc::new(Frame {
-            target: self.clone(),
-            pixels: Mutex::new(pixels),
-        }));
-        if let Some(wake) = &p.wake {
-            wake();
-        }
-    }
-}
+mod surface;
+pub(crate) use surface::{Surface, queue_bitmap};
+pub(super) use surface::{Target, present_bitmap};
 
 pub(super) struct Context {
     surface: Surface,
@@ -193,16 +56,7 @@ impl Context {
     pub(super) fn target(&self, texture: Arc<Lease>, size: t::Extent3d) -> Option<Target> {
         let c = self.config.borrow();
         let c = c.as_ref()?;
-        Some(Target {
-            surface: Arc::downgrade(&self.surface.0),
-            generation: self.surface.0.lock().generation,
-            texture,
-            dev: c.device.clone(),
-            width: size.width,
-            height: size.height,
-            bgra: c.format == "bgra8unorm",
-            opaque: c.opaque,
-        })
+        Some(self.surface.target(texture, size, c))
     }
 }
 
@@ -265,7 +119,7 @@ pub(crate) fn attach_placeholder<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>,
 
 pub(crate) fn pixels<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> Option<CanvasPixels> {
     let s = surface(scope, canvas)?;
-    if let Some(image) = s.image() {
+    if let Some(image) = s.pixels(is_placeholder(scope, canvas)) {
         return Some(CanvasPixels::from_owned(
             image.width,
             image.height,
@@ -299,18 +153,8 @@ pub(super) fn present<'s>(scope: &mut Scope<'s, '_>, ctx: Obj<'s>, generation: u
     let State::Canvas(c) = &obj.state else {
         return;
     };
-    let frame = {
-        let mut s = c.surface.0.lock();
-        if generation != s.generation {
-            return;
-        }
-        s.generation += 1;
-        s.frame.clone()
-    };
-    if let Some(frame) = frame
-        && frame.target.generation == generation
-    {
-        frame.start();
+    if !c.surface.present(generation) {
+        return;
     }
     expire_texture(scope, ctx);
 }
@@ -428,7 +272,7 @@ pub(super) fn call<'s>(
             let texture =
                 texture::allocate(scope, &config.device, descriptor, &config.format, Some(c))?;
             attr(scope, ctx, CURRENT, texture.into());
-            let generation = c.surface.0.lock().generation;
+            let generation = c.surface.generation();
             let (_, reply) = Pending::create(scope, Some(ctx))?;
             reply.send(Reply::Present(generation));
             Some(texture.into())
