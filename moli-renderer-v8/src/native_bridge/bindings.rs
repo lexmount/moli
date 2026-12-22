@@ -5,7 +5,7 @@ use anyhow::{Result, anyhow};
 use moli_webapi_declare::{WebApiObject, WebApiObjectTemplate};
 
 use super::super::context_bootstrap::bridge_descriptor::{
-    RuntimeInstallGroups, WrapperKind, node_bridge_descriptors,
+    InstanceCleanup, WrapperKind, node_bridge_descriptors,
 };
 use super::{
     BridgeHandle, PageScriptHost, ReflectorId, collections, document, element, traversal, window,
@@ -94,7 +94,7 @@ impl std::ops::DerefMut for NativeBridgeBindings {
 
 struct NodeWrapperTemplate {
     factory: WebApiObjectTemplate,
-    runtime_install_groups: RuntimeInstallGroups,
+    instance_cleanup: InstanceCleanup,
 }
 
 impl NodeWrapperTemplate {
@@ -116,11 +116,7 @@ impl NodeWrapperTemplate {
             )
             .expect("Document.location should initialize on its native wrapper");
         }
-        element::install_specialized_instance_properties(
-            scope,
-            wrapper,
-            self.runtime_install_groups,
-        );
+        element::install_specialized_instance_properties(scope, wrapper, self.instance_cleanup);
         wrapper
     }
 }
@@ -244,7 +240,7 @@ impl NativeBridgeTemplates {
                         v8::Global::new(scope, template),
                         descriptor.interface,
                     ),
-                    runtime_install_groups: descriptor.runtime_install_groups,
+                    instance_cleanup: descriptor.instance_cleanup,
                 },
             );
         }

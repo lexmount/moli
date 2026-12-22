@@ -1,6 +1,6 @@
 use super::super::{
     context_bootstrap::{
-        bridge_descriptor::{RuntimeInstallGroups, SpecializedTemplateInstaller},
+        bridge_descriptor::{InstanceCleanup, SpecializedTemplateInstaller},
         selection_value_for_window,
     },
     util::{
