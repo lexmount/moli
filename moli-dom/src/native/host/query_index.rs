@@ -1,109 +1,45 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::OnceCell, hash::RandomState};
+
+use hashbrown::hash_map::EntryRef;
 
 use super::*;
 
 const HTML_NAMESPACE_URI: &str = "http://www.w3.org/1999/xhtml";
 
+type NameMap<V> = hashbrown::HashMap<String, V, RandomState>;
+type NameIndex = NameMap<IndexSet<DomHandle>>;
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct ElementQueryIndex {
-    qualified_names: Option<QualifiedNameElementIndex>,
-    namespace_local_names: Option<NamespaceLocalNameElementIndex>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct QualifiedNameElementIndex {
-    qualified_name_handles: HashMap<String, IndexSet<DomHandle>>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct NamespaceLocalNameElementIndex {
-    handles_by_namespace_and_local_name: HashMap<String, HashMap<String, IndexSet<DomHandle>>>,
+    qualified_names: OnceCell<NameIndex>,
+    namespace_local_names: OnceCell<NameMap<NameIndex>>,
 }
 
 impl ElementQueryIndex {
     pub(super) fn has_materialized_index(&self) -> bool {
-        self.qualified_names.is_some() || self.namespace_local_names.is_some()
-    }
-
-    pub(super) fn qualified_names_are_materialized(&self) -> bool {
-        self.qualified_names.is_some()
-    }
-
-    pub(super) fn namespace_local_names_are_materialized(&self) -> bool {
-        self.namespace_local_names.is_some()
-    }
-
-    pub(super) fn materialize_qualified_names<'a>(
-        &mut self,
-        elements: impl IntoIterator<Item = (DomHandle, &'a Element)>,
-    ) {
-        if self.qualified_names.is_some() {
-            return;
-        }
-        let mut index = QualifiedNameElementIndex::default();
-        for (handle, element) in elements {
-            Self::record_qualified_name_in(&mut index, handle, element);
-        }
-        self.qualified_names = Some(index);
-    }
-
-    pub(super) fn materialize_namespace_local_names<'a>(
-        &mut self,
-        elements: impl IntoIterator<Item = (DomHandle, &'a Element)>,
-    ) {
-        if self.namespace_local_names.is_some() {
-            return;
-        }
-        let mut index = NamespaceLocalNameElementIndex::default();
-        for (handle, element) in elements {
-            Self::record_namespace_local_name_in(&mut index, handle, element);
-        }
-        self.namespace_local_names = Some(index);
+        self.qualified_names.get().is_some() || self.namespace_local_names.get().is_some()
     }
 
     pub(super) fn record_materialized(&mut self, handle: DomHandle, element: &Element) {
-        self.record_qualified_name(handle, element);
-        if let Some(index) = self.namespace_local_names.as_mut() {
-            Self::record_namespace_local_name_in(index, handle, element);
+        if let Some(index) = self.qualified_names.get_mut() {
+            record_qualified_name(index, handle, element);
+        }
+        if let Some(index) = self.namespace_local_names.get_mut() {
+            record_namespace_local_name(index, handle, element);
         }
     }
 
     pub(super) fn forget_materialized(&mut self, handle: DomHandle, element: &Element) {
-        if let Some(index) = &mut self.qualified_names {
-            let name = element.qualified_name_cow();
-            if index
-                .qualified_name_handles
-                .get_mut(name.as_ref())
-                .is_some_and(|handles| {
-                    handles.swap_remove(&handle);
-                    handles.is_empty()
-                })
-            {
-                index.qualified_name_handles.remove(name.as_ref());
-            }
+        if let Some(index) = self.qualified_names.get_mut() {
+            forget_name(index, &element.qualified_name_cow(), handle);
         }
-        if let Some(index) = &mut self.namespace_local_names
-            && let Some(names) = index
-                .handles_by_namespace_and_local_name
-                .get_mut(element.namespace())
+        if let Some(index) = self.namespace_local_names.get_mut()
+            && let EntryRef::Occupied(mut names) = index.entry_ref(element.namespace())
         {
-            if names.get_mut(element.local_name()).is_some_and(|handles| {
-                handles.swap_remove(&handle);
-                handles.is_empty()
-            }) {
-                names.remove(element.local_name());
+            forget_name(names.get_mut(), element.local_name(), handle);
+            if names.get().is_empty() {
+                names.remove();
             }
-            if names.is_empty() {
-                index
-                    .handles_by_namespace_and_local_name
-                    .remove(element.namespace());
-            }
-        }
-    }
-
-    pub(super) fn record_qualified_name(&mut self, handle: DomHandle, element: &Element) {
-        if let Some(index) = self.qualified_names.as_mut() {
-            Self::record_qualified_name_in(index, handle, element);
         }
     }
 
@@ -113,89 +49,75 @@ impl ElementQueryIndex {
         previous_qualified_name: &str,
         current_qualified_name: &str,
     ) {
-        if previous_qualified_name == current_qualified_name {
-            return;
+        if previous_qualified_name != current_qualified_name
+            && let Some(index) = self.qualified_names.get_mut()
+        {
+            forget_name(index, previous_qualified_name, handle);
+            index
+                .entry_ref(current_qualified_name)
+                .or_default()
+                .insert(handle);
         }
-        let Some(index) = self.qualified_names.as_mut() else {
-            return;
-        };
-        let remove_previous_key = index
-            .qualified_name_handles
-            .get_mut(previous_qualified_name)
-            .is_some_and(|handles| {
-                handles.swap_remove(&handle);
-                handles.is_empty()
-            });
-        if remove_previous_key {
-            index.qualified_name_handles.remove(previous_qualified_name);
-        }
-        Self::record_name(
-            &mut index.qualified_name_handles,
-            Cow::Borrowed(current_qualified_name),
-            handle,
-        );
     }
 
-    pub(super) fn qualified_name_candidates(
-        &self,
-        qualified_name: &str,
-    ) -> Option<&IndexSet<DomHandle>> {
+    fn qualified_names(&self, dom: &NativeDom) -> &NameIndex {
         self.qualified_names
-            .as_ref()?
-            .qualified_name_handles
-            .get(qualified_name)
+            .get_or_init(|| build_element_index(dom, record_qualified_name))
     }
 
-    pub(super) fn namespace_local_name_candidates(
+    fn namespace_local_name_candidates(
         &self,
+        dom: &NativeDom,
         namespace: &str,
         local_name: &str,
     ) -> Option<&IndexSet<DomHandle>> {
         self.namespace_local_names
-            .as_ref()?
-            .handles_by_namespace_and_local_name
+            .get_or_init(|| build_element_index(dom, record_namespace_local_name))
             .get(namespace)?
             .get(local_name)
     }
+}
 
-    fn record_qualified_name_in(
-        index: &mut QualifiedNameElementIndex,
-        handle: DomHandle,
-        element: &Element,
-    ) {
-        Self::record_name(
-            &mut index.qualified_name_handles,
-            element.qualified_name_cow(),
-            handle,
-        );
+fn build_element_index<I: Default>(
+    dom: &NativeDom,
+    record: impl Fn(&mut I, DomHandle, &Element),
+) -> I {
+    let mut index = I::default();
+    for node in dom.nodes() {
+        if let Some(element) = node.as_element() {
+            record(&mut index, node.id(), element);
+        }
     }
+    index
+}
 
-    fn record_namespace_local_name_in(
-        index: &mut NamespaceLocalNameElementIndex,
-        handle: DomHandle,
-        element: &Element,
-    ) {
-        let namespaces = &mut index.handles_by_namespace_and_local_name;
-        let names = match namespaces.get_mut(element.namespace()) {
-            Some(names) => names,
-            None => namespaces
-                .entry(element.namespace().to_owned())
-                .or_default(),
-        };
-        Self::record_name(names, Cow::Borrowed(element.local_name()), handle);
-    }
+fn record_qualified_name(index: &mut NameIndex, handle: DomHandle, element: &Element) {
+    let handles = match element.qualified_name_cow() {
+        Cow::Borrowed(name) => index.entry_ref(name).or_default(),
+        Cow::Owned(name) => index.entry(name).or_default(),
+    };
+    handles.insert(handle);
+}
 
-    // Most parser insertions reuse both keys. Only allocate a key for a new bucket.
-    fn record_name(
-        names: &mut HashMap<String, IndexSet<DomHandle>>,
-        name: Cow<'_, str>,
-        handle: DomHandle,
-    ) {
-        let handles = match names.get_mut(name.as_ref()) {
-            Some(handles) => handles,
-            None => names.entry(name.into_owned()).or_default(),
-        };
-        handles.insert(handle);
+fn record_namespace_local_name(
+    index: &mut NameMap<NameIndex>,
+    handle: DomHandle,
+    element: &Element,
+) {
+    index
+        .entry_ref(element.namespace())
+        .or_default()
+        .entry_ref(element.local_name())
+        .or_default()
+        .insert(handle);
+}
+
+fn forget_name(index: &mut NameIndex, name: &str, handle: DomHandle) {
+    if let EntryRef::Occupied(mut entry) = index.entry_ref(name) {
+        entry.get_mut().swap_remove(&handle);
+        if entry.get().is_empty() {
+            entry.remove();
+        }
     }
 }
 
@@ -317,10 +239,9 @@ impl DomHost {
         root: DomHandle,
         local_name: &str,
     ) -> Vec<DomHandle> {
-        self.ensure_namespace_local_name_element_index();
         let index = self.element_query_index.borrow();
         let Some(candidates) =
-            index.namespace_local_name_candidates(HTML_NAMESPACE_URI, local_name)
+            index.namespace_local_name_candidates(&self.dom, HTML_NAMESPACE_URI, local_name)
         else {
             return Vec::new();
         };
@@ -362,11 +283,12 @@ impl DomHost {
         names: &[(&str, &str)],
         include: impl Fn(DomHandle) -> bool,
     ) -> Vec<DomHandle> {
-        self.ensure_namespace_local_name_element_index();
         let index = self.element_query_index.borrow();
         let mut handles = Vec::new();
         for &(namespace, name) in names {
-            if let Some(candidates) = index.namespace_local_name_candidates(namespace, name) {
+            if let Some(candidates) =
+                index.namespace_local_name_candidates(&self.dom, namespace, name)
+            {
                 handles.extend(candidates.iter().copied().filter(|&handle| {
                     self.owner_document_handle(handle) == Some(document)
                         && include(handle)
@@ -377,40 +299,6 @@ impl DomHost {
         // Merge the disjoint name buckets in the original admission order.
         handles.sort_unstable_by_key(|handle| handle.index());
         handles
-    }
-
-    fn ensure_qualified_name_element_index(&self) {
-        if self
-            .element_query_index
-            .borrow()
-            .qualified_names_are_materialized()
-        {
-            return;
-        }
-        self.element_query_index
-            .borrow_mut()
-            .materialize_qualified_names(
-                self.dom
-                    .nodes()
-                    .filter_map(|node| node.as_element().map(|element| (node.id(), element))),
-            );
-    }
-
-    fn ensure_namespace_local_name_element_index(&self) {
-        if self
-            .element_query_index
-            .borrow()
-            .namespace_local_names_are_materialized()
-        {
-            return;
-        }
-        self.element_query_index
-            .borrow_mut()
-            .materialize_namespace_local_names(
-                self.dom
-                    .nodes()
-                    .filter_map(|node| node.as_element().map(|element| (node.id(), element))),
-            );
     }
 
     fn element_query_matches_in_tree_order(
@@ -515,14 +403,14 @@ impl DomHost {
             return None;
         }
         let scope = ElementQueryScope::for_root(self, root, include_root)?;
-        self.ensure_qualified_name_element_index();
         let lowercase_tag_name = is_html_document.then(|| tag_name.to_ascii_lowercase());
         let index = self.element_query_index.borrow();
-        let exact_candidates = index.qualified_name_candidates(tag_name);
+        let names = index.qualified_names(&self.dom);
+        let exact_candidates = names.get(tag_name);
         let html_case_folded_candidates = lowercase_tag_name
             .as_deref()
             .filter(|lowercase_tag_name| *lowercase_tag_name != tag_name)
-            .and_then(|lowercase_tag_name| index.qualified_name_candidates(lowercase_tag_name));
+            .and_then(|lowercase_tag_name| names.get(lowercase_tag_name));
         let candidate_count = exact_candidates.map_or(0, IndexSet::len)
             + html_case_folded_candidates.map_or(0, IndexSet::len);
         Some(
@@ -636,10 +524,9 @@ impl DomHost {
         let Some(scope) = ElementQueryScope::for_root(self, root, include_root) else {
             return Vec::new();
         };
-        self.ensure_namespace_local_name_element_index();
         let namespace = namespace.unwrap_or_default();
         let index = self.element_query_index.borrow();
-        let candidates = index.namespace_local_name_candidates(namespace, local_name);
+        let candidates = index.namespace_local_name_candidates(&self.dom, namespace, local_name);
         self.element_query_matches_in_tree_order(
             scope,
             candidates
@@ -1288,6 +1175,43 @@ mod tests {
         assert_eq!(
             host.cached_elements_by_tag_name_in_html_document(root, "p:item", false, false),
             [prefixed]
+        );
+    }
+
+    #[test]
+    fn retiring_elements_prunes_only_empty_name_buckets() {
+        let mut host = test_host();
+        let first = host.create_element_ns(Some("urn:a"), "p:item").unwrap();
+        let second = host.create_element_ns(Some("urn:a"), "p:item").unwrap();
+        {
+            let index = host.element_query_index.borrow();
+            assert!(!index.has_materialized_index());
+            assert_eq!(index.qualified_names(host.dom())["p:item"].len(), 2);
+            assert!(index.namespace_local_names.get().is_none());
+            let items = index.namespace_local_name_candidates(host.dom(), "urn:a", "item");
+            assert_eq!(items.unwrap().len(), 2);
+        }
+
+        host.retire_private_nodes(&[first]);
+        {
+            let index = host.element_query_index.borrow();
+            assert_eq!(
+                index.qualified_names(host.dom())["p:item"].as_slice(),
+                &[second]
+            );
+            let items = index.namespace_local_name_candidates(host.dom(), "urn:a", "item");
+            assert_eq!(items.unwrap().as_slice(), &[second]);
+        }
+
+        host.retire_private_nodes(&[second]);
+        let index = host.element_query_index.borrow();
+        assert!(!index.qualified_names(host.dom()).contains_key("p:item"));
+        assert!(
+            !index
+                .namespace_local_names
+                .get()
+                .unwrap()
+                .contains_key("urn:a")
         );
     }
 

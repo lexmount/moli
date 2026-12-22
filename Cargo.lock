@@ -5277,6 +5277,7 @@ name = "moli-dom"
 version = "0.1.0"
 dependencies = [
  "cssparser",
+ "hashbrown 0.17.1",
  "html5ever",
  "indexmap",
  "moli-css-parse",
