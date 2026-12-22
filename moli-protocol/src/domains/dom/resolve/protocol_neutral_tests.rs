@@ -18,6 +18,38 @@ fn start_devtools_dom_command(
 }
 
 #[test]
+fn query_selector_keeps_renderer_ids_in_match_order_without_frontend_bindings() {
+    use super::node_completion::query_selector_set_child_nodes_result_from_renderer_resolution;
+    use moli_core::page::{
+        RendererDocumentQuerySelectorNode, RendererDocumentQuerySelectorResolution,
+    };
+
+    let matches = RendererDocumentQuerySelectorResolution::Found(vec![
+        RendererDocumentQuerySelectorNode {
+            frontend_node_id: 0,
+            backend_node_id: 23,
+        },
+        RendererDocumentQuerySelectorNode {
+            frontend_node_id: 0,
+            backend_node_id: 17,
+        },
+    ]);
+    let Ok(result) = super::query_selector_result_from_renderer_resolution(matches, true) else {
+        panic!("matched nodes should retain renderer identities");
+    };
+    assert_eq!(result.node_ids, [0, 0]);
+    assert_eq!(result.backend_node_ids, [23, 17]);
+
+    let miss = RendererDocumentQuerySelectorResolution::Found(Vec::new());
+    let Ok(result) = query_selector_set_child_nodes_result_from_renderer_resolution(miss, false)
+    else {
+        panic!("no matches should be a successful query");
+    };
+    assert_eq!(result.node_ids, [0]);
+    assert!(result.backend_node_ids.is_empty());
+}
+
+#[test]
 fn set_child_nodes_output_preserves_typed_automation_sidecar() {
     let mut out = super::DomCommandOutput::default();
     let nodes = vec![json!({

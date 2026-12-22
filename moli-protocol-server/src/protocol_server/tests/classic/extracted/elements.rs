@@ -99,6 +99,24 @@ async fn webdriver_classic_element_equality_cases_ported_from_selenium() {
         .as_str()
         .expect("div element id");
 
+    let css = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/element"),
+        json!({"using": "css selector", "value": "#one"}),
+    )
+    .await;
+    assert_eq!(css["value"], div["value"]);
+
+    let matches = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/elements"),
+        json!({"using": "css selector", "value": "#one, body"}),
+    )
+    .await;
+    assert_eq!(matches["value"], json!([body["value"], div["value"]]));
+
     let same = classic_request_json(
         app.clone(),
         Method::GET,

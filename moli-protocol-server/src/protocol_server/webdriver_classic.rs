@@ -426,10 +426,10 @@ async fn registered_classic_element_reference_from_dom_reference(
     .map(classic_element_reference_from_id)
 }
 
-async fn registered_classic_element_references_from_canonical_references(
+async fn registered_classic_element_references_from_dom_references(
     binding: &ClassicSessionBinding,
     page_residence: &DevToolsDocumentResidenceIdentity,
-    references: impl IntoIterator<Item = ClassicScriptCanonicalNodeReference>,
+    references: impl IntoIterator<Item = DevToolsDomNodeReference>,
 ) -> Result<Vec<Value>, ClassicError> {
     let mut values = Vec::new();
     for reference in references {
@@ -437,7 +437,7 @@ async fn registered_classic_element_references_from_canonical_references(
             registered_classic_element_reference_from_dom_reference(
                 binding,
                 page_residence,
-                reference.reference,
+                reference,
             )
             .await?,
         );
@@ -3187,7 +3187,7 @@ async fn webdriver_classic_execute_find_element_command(
         };
         match execution {
             Ok((AutomationResult::QuerySelector(result), page_residence)) => {
-                if !result.node_ids.is_empty()
+                if !result.backend_node_ids.is_empty()
                     || implicit_wait.is_zero()
                     || started.elapsed() >= implicit_wait
                 {
@@ -3249,27 +3249,20 @@ async fn webdriver_classic_find_element_result_response(
     } = execution;
     match result {
         AutomationResult::QuerySelector(result) if multiple => {
-            if result.node_ids.is_empty() {
+            if result.backend_node_ids.is_empty() {
                 return classic_success_into_response(json!([]));
             }
-            let page_residence = page_residence
-                .as_ref()
-                .expect("non-empty find result must retain its Page residence");
-            let references = match classic_find_canonical_dom_references_by_frontend_node_id(
+            // The query already resolved the renderer IDs. An inspector binding
+            // may disappear before a second describeNode call can use it.
+            registered_classic_element_references_from_dom_references(
                 binding,
-                page_residence,
-                result.node_ids,
-                label,
-            )
-            .await
-            {
-                Ok(references) => references,
-                Err(error) => return classic_error_into_response(error),
-            };
-            registered_classic_element_references_from_canonical_references(
-                binding,
-                page_residence,
-                references,
+                page_residence
+                    .as_ref()
+                    .expect("non-empty find result must retain its Page residence"),
+                result
+                    .backend_node_ids
+                    .into_iter()
+                    .map(DevToolsDomNodeReference::BackendNodeId),
             )
             .await
             .map(|references| classic_success_into_response(json!(references)))
@@ -3293,41 +3286,28 @@ async fn webdriver_classic_find_element_result_response(
                 Ok(references) => references,
                 Err(error) => return classic_error_into_response(error),
             };
-            registered_classic_element_references_from_canonical_references(
+            registered_classic_element_references_from_dom_references(
                 binding,
                 page_residence,
-                references,
+                references.into_iter().map(|reference| reference.reference),
             )
             .await
             .map(|references| classic_success_into_response(json!(references)))
             .unwrap_or_else(classic_error_into_response)
         }
         AutomationResult::QuerySelector(result) => {
-            let Some(frontend_node_id) = result.node_ids.first().copied() else {
+            let Some(backend_node_id) = result.backend_node_ids.first().copied() else {
                 return classic_error_into_response(ClassicError::new(
                     ClassicErrorCode::NoSuchElement,
                     "element not found",
                 ));
-            };
-            let reference = match classic_find_canonical_dom_reference_for_frontend_node_id(
-                binding,
-                page_residence
-                    .as_ref()
-                    .expect("non-empty find result must retain its Page residence"),
-                frontend_node_id,
-                label,
-            )
-            .await
-            {
-                Ok(reference) => reference,
-                Err(error) => return classic_error_into_response(error),
             };
             registered_classic_element_reference_from_dom_reference(
                 binding,
                 page_residence
                     .as_ref()
                     .expect("non-empty find result must retain its Page residence"),
-                reference.reference,
+                DevToolsDomNodeReference::BackendNodeId(backend_node_id),
             )
             .await
             .map(classic_success_into_response)
@@ -3440,6 +3420,7 @@ fn empty_classic_find_result_for_command(
         }
         _ => AutomationResult::QuerySelector(DevToolsQuerySelectorResult {
             node_ids: Vec::new(),
+            backend_node_ids: Vec::new(),
             multiple,
         }),
     }
