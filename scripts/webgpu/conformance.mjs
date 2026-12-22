@@ -63,6 +63,7 @@ const operations = [
 ];
 
 const validation = [
+    'createSampler:*',
     'buffer,destroy:*',
     'buffer,mapping:mapAsync,*',
     'buffer,mapping:getMappedRange,*',
