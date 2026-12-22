@@ -21,6 +21,8 @@ pub(super) fn is_image(role: &str) -> bool {
 pub(super) enum AxRole {
     Fixed(&'static str),
     NamedLandmark(&'static str),
+    UnsourcedImage,
+
     Presentational,
 }
 
@@ -29,6 +31,8 @@ impl AxRole {
         match self {
             Self::Fixed(role) => role,
             Self::NamedLandmark(role) => role,
+            Self::UnsourcedImage => "image",
+
             Self::Presentational => "none",
         }
     }
@@ -51,6 +55,14 @@ pub(super) fn ax_role(document: &DomHost, node: &Node) -> AxRole {
             let role = match explicit_aria_role(document, node, element) {
                 Some("none") => return AxRole::Presentational,
                 Some(role) => role,
+                None if element.is_html_element("img")
+                    && !element.has_attribute("alt")
+                    && !image_has_source(document.dom(), node.id(), element)
+                    && document.focus_support(node.id()) != FocusSupport::Supported =>
+                {
+                    return AxRole::UnsourcedImage;
+                }
+
                 None if element.is_html_element("aside")
                     && has_sectioning_ancestor(document, node.id()) =>
                 {
@@ -69,6 +81,27 @@ pub(super) fn ax_role(document: &DomHost, node: &Node) -> AxRole {
         NodeData::Comment(_) | NodeData::ProcessingInstruction(_) => "none",
         NodeData::DocumentFragment(_) => "generic",
     })
+}
+
+fn image_has_source(document: &NativeDom, id: NodeId, image: &Element) -> bool {
+    let nonempty = |value: &str| !value.trim_ascii().is_empty();
+    if image.attribute("src").is_some_and(nonempty)
+        || image.attribute("srcset").is_some_and(nonempty)
+    {
+        return true;
+    }
+    // A picture can supply the image independently of its fallback attributes.
+    let Some(parent) = document.parent_node(id) else {
+        return false;
+    };
+    document.is_html_element_named(parent, "picture")
+        && document
+            .child_ids(parent)
+            .take_while(|child| *child != id)
+            .filter_map(|child| document.element(child))
+            .any(|source| {
+                source.is_html_element("source") && source.attribute("srcset").is_some_and(nonempty)
+            })
 }
 
 fn has_sectioning_ancestor(document: &DomHost, id: NodeId) -> bool {
