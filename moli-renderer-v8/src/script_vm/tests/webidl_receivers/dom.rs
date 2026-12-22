@@ -314,6 +314,32 @@ fn dom_receiver_templates_character_data_edits_invalidate_detached_xpath_iterato
 }
 
 #[test]
+fn windowless_text_and_comment_factories_keep_owner_prototype_and_code_units() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const html = document.implementation.createHTMLDocument('');
+        const xml = document.implementation.createDocument(null, 'root', null);
+        for (const doc of [html, xml]) {
+            for (const value of ['one', '', 'A🚲Z', 'a\uD800b\uDC00']) {
+                for (const [factory, proto, type] of [
+                    ['createTextNode', Text.prototype, 3], ['createComment', Comment.prototype, 8]
+                ]) {
+                    const node = doc[factory](value);
+                    if (Object.getPrototypeOf(node) !== proto || node.nodeType !== type) return factory + ' type';
+                    if (node.ownerDocument !== doc || node.data !== value || node.length !== value.length)
+                        return factory + ' value';
+                }
+            }
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn comment_factory_preserves_dom_string_utf16() {
     let mut vm = new_storage_html_test_vm("https://comment-factory-utf16.test/");
     let result = vm
