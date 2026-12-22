@@ -232,10 +232,52 @@ pub fn is_point_in_fill_with_rule(
     {
         return false;
     }
-    geometry_path(element).is_some_and(|path| {
-        let path = close_subpaths_for_fill(&path);
-        path_contains(&path, Point::new(point.x, point.y), fill_rule)
-    })
+    geometry_path(element).is_some_and(|path| is_point_in_path_with_rule(&path, point, fill_rule))
+}
+
+/// Account for implicit subpath closure without mutating the caller's path.
+fn is_point_in_path_with_rule(
+    path: &BezPath,
+    point: SvgGeometryPoint,
+    fill_rule: SvgFillRule,
+) -> bool {
+    if !point.x.is_finite() || !point.y.is_finite() || !path.is_finite() {
+        return false;
+    }
+    let path = close_subpaths_for_fill(path);
+    let point = Point::new(point.x, point.y);
+    let inside = |point| {
+        let winding = path.winding(point);
+        match fill_rule {
+            SvgFillRule::NonZero => winding != 0,
+            SvgFillRule::EvenOdd => winding % 2 != 0,
+        }
+    };
+    if inside(point) {
+        return true;
+    }
+    let on_boundary = path.segments().any(|segment| match segment {
+        kurbo::PathSeg::Line(line) => {
+            (line.p1 - line.p0).cross(point - line.p0) == 0.0
+                && (line.p0.x.min(line.p1.x)..=line.p0.x.max(line.p1.x)).contains(&point.x)
+                && (line.p0.y.min(line.p1.y)..=line.p0.y.max(line.p1.y)).contains(&point.y)
+        }
+        _ => {
+            segment.nearest(point, FILL_BOUNDARY_EPSILON).distance_sq
+                <= FILL_BOUNDARY_EPSILON.powi(2)
+        }
+    });
+    // A boundary must border a filled region: a bare line or paths cancelled
+    // by the fill rule have no fill boundary. Neighboring representable points
+    // include the edge without expanding it by a fixed geometric tolerance.
+    on_boundary
+        && [point.x.next_down(), point.x, point.x.next_up()]
+            .into_iter()
+            .any(|x| {
+                [point.y.next_down(), point.y, point.y.next_up()]
+                    .into_iter()
+                    .any(|y| inside(Point::new(x, y)))
+            })
 }
 
 pub fn path_contains(path: &SvgPath, point: Point, fill_rule: SvgFillRule) -> bool {
@@ -477,6 +519,28 @@ mod fill_containment_rejects_nonfinite_coordinates_tests {
 #[cfg(test)]
 mod evenodd_fill_excludes_nested_interiors_but_includes_boundaries_tests {
     use super::*;
+    #[test]
+    fn only_edges_of_filled_regions_count_as_boundaries() {
+        let point = SvgGeometryPoint::new(10.0, 5.0);
+        let hit = |data: &str, rule| {
+            is_point_in_fill_with_rule(&SvgGeometryElement::from_path_data(data), point, rule)
+        };
+        let repeated = "M0 0H10V10H0Z M0 0H10V10H0Z";
+        assert!(hit(repeated, SvgFillRule::NonZero));
+        assert!(!hit(repeated, SvgFillRule::EvenOdd));
+        assert!(!hit("M0 0H10V10H0Z M0 0V10H10V0Z", SvgFillRule::NonZero));
+        for rule in [SvgFillRule::NonZero, SvgFillRule::EvenOdd] {
+            assert!(!hit("M10 0V10", rule));
+            let open = SvgGeometryElement::from_path_data("M10 0H0V10H10");
+            assert!(is_point_in_fill_with_rule(&open, point, rule));
+            assert!(!is_point_in_fill_with_rule(
+                &open,
+                SvgGeometryPoint::new(10.0_f64.next_up(), 5.0),
+                rule
+            ));
+        }
+    }
+
     #[test]
     fn evenodd_fill_excludes_nested_interiors_but_includes_boundaries() {
         let rings = SvgGeometryElement::from_path_data("M0 0H10V10H0Z M2 2H8V8H2Z");
