@@ -751,6 +751,31 @@ fn live_selection_observes_cascaded_content_visibility() {
 }
 
 #[test]
+fn deleting_all_children_of_one_cell_keeps_a_caret_line() {
+    let mut vm = new_storage_html_test_vm("https://empty-cell-caret.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host=document.body.appendChild(document.createElement('div'));
+            host.contentEditable='true';
+            host.focus();
+            const s=getSelection();
+            for (const command of ['delete','forwardDelete']) {
+                host.innerHTML='<table><tr><th id="a">one<b>two</b></th><td id="b">other</td></tr></table>';
+                const [a,b]=host.querySelectorAll('th,td');
+                s.selectAllChildren(a);
+                if(!document.execCommand(command)||a.innerHTML!=='<br>'||!a.isConnected||a.id!=='a')return command+a.innerHTML;
+                if(s.anchorNode!==a || s.anchorOffset!==0 || !s.isCollapsed || b.textContent!=='other')return 'caret';
+                s.selectAllChildren(b);
+                s.deleteFromDocument();
+                if (b.firstChild) return 'plain range';
+            }
+            return 'ok';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn selection_contains_node_uses_native_node_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://selection-node.test/",

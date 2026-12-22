@@ -50,7 +50,38 @@ pub(crate) fn delete_editing_host_selection<'s>(
         return None;
     }
     if bounds.start.container != bounds.end.container || bounds.start.offset != bounds.end.offset {
-        return delete_selection_range(scope, selection, range);
+        let cell = bounds.start.container;
+        let clearing_cell = cell == bounds.end.container
+            && bounds.start.offset == 0
+            && dom
+                .node(cell)
+                .and_then(|node| node.as_element())
+                .is_some_and(|element| {
+                    element.is_html_element("td") || element.is_html_element("th")
+                });
+        delete_selection_range(scope, selection, range)?;
+        if clearing_cell {
+            // Deleting descendants can run reactions. Only pad a surviving empty cell.
+            let ptr = context_host_ptr_from_global_bridge(scope)?;
+            let runtime = unsafe { &mut *ptr };
+            if runtime.dom_host().first_child(cell).is_none()
+                && runtime.dom_host().dom().contenteditable_editing_host(cell) == Some(editing_host)
+                && let Some(document) = runtime.dom_host().owner_document_handle(cell)
+            {
+                let br = runtime
+                    .dom_host_mut()
+                    .create_element_without_attributes_for_document(
+                        document,
+                        "br".to_owned(),
+                        crate::native_bridge::document::XHTML_NS.to_owned(),
+                        None,
+                    );
+                if !runtime.append_child(scope, ptr, cell, br) {
+                    return None;
+                }
+            }
+        }
+        return Some(());
     }
 
     // At a caret delete one scalar, without exposing an expanded selection.
