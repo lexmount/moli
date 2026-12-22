@@ -179,3 +179,48 @@ fn transferred_image_bitmap_can_be_closed() {
     "#);
     assert_eq!(result, "[0,0,4,4]");
 }
+
+#[test]
+fn bitmap_dimensions_and_close_share_the_registered_native_target() {
+    let mut vm = new_storage_page_task_executor_test_vm(
+        "https://bitmap-dimensions-and-close-share-the-registered-native-target.test/",
+    );
+    vm.eval(
+        r###"const canvas = new OffscreenCanvas(3, 2);
+    canvas.getContext("2d").fillRect(0, 0, 1, 1);
+    globalThis.original = canvas.transferToImageBitmap();"###,
+    )
+    .unwrap();
+    let context_ptr = &vm.current_main_world().unwrap().context as *const _;
+    vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let key = crate::util::v8str(scope, "original");
+        let target =
+            v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+        let handler = crate::util::new_null_prototype_object(scope);
+        let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        let key = crate::util::v8str(scope, "registered");
+        assert_eq!(
+            global.create_data_property(scope, key.into(), proxy.into()),
+            Some(true)
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    let result = vm.eval(r###"
+    (() => {
+        if (registered.width !== 3 || registered.height !== 2) return "size";
+        const close = ImageBitmap.prototype.close;
+        try { close.call(new Proxy(original, {})); return "unexpected close"; }
+        catch (e) { if (!(e instanceof TypeError)) return "receiver"; }
+        if (original.width !== 3) return "mutation";
+        close.call(registered);
+        if (original.width || original.height || registered.width || registered.height) return "closed";
+        close.call(original);
+        return canvas.width === 3 && canvas.height === 2 ? "ok" : "source";
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
