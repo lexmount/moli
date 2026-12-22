@@ -41,7 +41,16 @@ pub(crate) fn queue_details_toggle_event_for_attribute_change(
     {
         return;
     }
-    let (old_state, new_state) = if new_value.is_some() {
+    queue_details_toggle_event(scope, runtime_ptr, handle, new_value.is_some());
+}
+
+fn queue_details_toggle_event(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    open: bool,
+) {
+    let (old_state, new_state) = if open {
         (
             RendererPageElementToggleEventState::Closed,
             RendererPageElementToggleEventState::Open,
@@ -72,15 +81,7 @@ pub(crate) fn queue_parser_details_toggle_event(
     if runtime.dom_host().is_html_element_named(handle, "details")
         && runtime.dom_host().has_attribute(handle, "open")
     {
-        queue_element_toggle_event(
-            scope,
-            runtime_ptr,
-            RendererPageElementToggleEventKind::Details,
-            handle,
-            RendererPageElementToggleEventState::Closed,
-            RendererPageElementToggleEventState::Open,
-            None,
-        );
+        queue_details_toggle_event(scope, runtime_ptr, handle, true);
     }
 }
 
