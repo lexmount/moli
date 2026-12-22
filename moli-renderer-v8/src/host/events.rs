@@ -57,7 +57,6 @@ struct HostTransitionEventInitDeclaration<'scope> {
 pub(crate) enum ListenerFilter {
     Capturing,
     Bubbling,
-    All,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -558,8 +557,8 @@ impl ListenerDispatch {
         }
     }
 
-    // A Node has a capture invocation and a bubble invocation, each taking
-    // its own snapshot. Direct Window dispatch takes one snapshot in list order.
+    // Both invocations report AT_TARGET. Take a new snapshot for bubbling
+    // so a capture listener can add or remove a later listener.
     pub(crate) fn invoke_at_target<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -568,12 +567,7 @@ impl ListenerDispatch {
         event_type: &(impl EventTypeKey + ?Sized),
         event: v8::Local<'s, v8::Object>,
     ) -> DispatchStatus {
-        let phases: &[ListenerFilter] = if target.is_window() {
-            &[ListenerFilter::All]
-        } else {
-            &[ListenerFilter::Capturing, ListenerFilter::Bubbling]
-        };
-        for &filter in phases {
+        for filter in [ListenerFilter::Capturing, ListenerFilter::Bubbling] {
             let status = invoke_listener_phase(
                 scope,
                 self,
@@ -606,14 +600,8 @@ fn invoke_listener_phase<'s>(
 ) -> DispatchStatus {
     let (host_ptr, target) = dispatch.location(path_target);
     if let EventTargetHandle::PopupWindow(popup) = target {
-        return unsafe { &mut *host_ptr }.call_popup_window_event_path_listeners(
-            scope,
-            popup,
-            event_type,
-            event,
-            filter == ListenerFilter::Capturing,
-            at_target,
-        );
+        return unsafe { &mut *host_ptr }
+            .call_popup_window_event_path_listeners(scope, popup, event_type, event, filter);
     }
     if !event_target_is_current(host_ptr, target) {
         return DispatchStatus::StopPropagation;
@@ -645,7 +633,6 @@ fn invoke_listener_phase<'s>(
         .filter(|entry| match filter {
             ListenerFilter::Capturing => entry.capture,
             ListenerFilter::Bubbling => !entry.capture,
-            ListenerFilter::All => true,
         })
         .filter(|entry| policy.allows(entry.world))
         .map(|entry| entry.id)

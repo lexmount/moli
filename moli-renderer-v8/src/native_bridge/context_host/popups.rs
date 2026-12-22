@@ -3908,15 +3908,11 @@ impl PageScriptHost {
         target: PopupWindowEventTarget,
         event_type: &(impl EventTypeKey + ?Sized),
         event: v8::Local<'s, v8::Object>,
-        capture_only: bool,
-        at_target: bool,
+        filter: crate::host::ListenerFilter,
     ) -> DispatchStatus {
         let Some(window) = self.popup_window_event_target_wrapper(scope, target) else {
             return DispatchStatus::StopPropagation;
         };
-        if at_target && !capture_only {
-            return DispatchStatus::Continue;
-        }
         let Some(context) = window.get_creation_context(scope) else {
             return DispatchStatus::StopPropagation;
         };
@@ -3943,13 +3939,6 @@ impl PageScriptHost {
         };
         // The DOM dispatcher owns target, phase, path and cleanup. Invoke only
         // this Window's listener phase without starting a second dispatch.
-        let filter = if at_target {
-            crate::host::ListenerFilter::All
-        } else if capture_only {
-            crate::host::ListenerFilter::Capturing
-        } else {
-            crate::host::ListenerFilter::Bubbling
-        };
         crate::context_bootstrap::invoke_simple_event_target_listeners(
             scope,
             window,

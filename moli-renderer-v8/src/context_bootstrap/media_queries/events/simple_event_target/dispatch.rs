@@ -215,7 +215,7 @@ fn dispatch_resolved_event<'s>(
                 registry,
                 event_type,
                 event,
-                Some(capture),
+                capture,
                 callback_errors.as_deref_mut(),
                 None,
             );
@@ -237,7 +237,7 @@ fn invoke_simple_event_listeners<'s>(
     registry: SimpleEventListenerRegistry<'s>,
     event_type: &(impl EventTypeKey + ?Sized),
     event: v8::Local<'s, v8::Object>,
-    capture: Option<bool>,
+    capture: bool,
     mut callback_errors: Option<&mut Vec<crate::exception_reporting::V8ExceptionReport>>,
     handler_override: Option<(&[v8::Local<'s, v8::Value>], EventHandlerType)>,
 ) -> SimpleEventDispatchResult {
@@ -287,7 +287,7 @@ fn invoke_simple_event_listeners<'s>(
         if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
             break;
         }
-        if capture.is_some_and(|capture| listener.capture != capture)
+        if listener.capture != capture
             || !policy.allows(crate::native_bridge::isolated_window_world_for_context(
                 listener.incumbent_context,
             ))
@@ -388,18 +388,13 @@ pub(crate) fn invoke_simple_event_target_listeners<'s>(
     else {
         return SimpleEventDispatchResult::default();
     };
-    let capture = match filter {
-        crate::host::ListenerFilter::Capturing => Some(true),
-        crate::host::ListenerFilter::Bubbling => Some(false),
-        crate::host::ListenerFilter::All => None,
-    };
     invoke_simple_event_listeners(
         scope,
         identity.dispatch_target,
         registry,
         event_type,
         event,
-        capture,
+        filter == crate::host::ListenerFilter::Capturing,
         callback_errors,
         Some((handler_arguments, handler_type)),
     )

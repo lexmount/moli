@@ -95,7 +95,7 @@ pub(crate) fn dispatch_simple_event_target_event_with_ancestors<'s>(
                     registry,
                     event_type,
                     event,
-                    Some(capture),
+                    capture,
                     None,
                     None,
                 );
