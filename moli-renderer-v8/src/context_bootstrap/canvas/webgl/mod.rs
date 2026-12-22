@@ -353,6 +353,11 @@ fn invoke<'s>(
         return;
     }
     let Some((call, output)) = args::convert(scope, &args, ctx, &state, m) else {
+        if m.name.starts_with("is") {
+            rv.set_bool(false);
+        } else if m.query {
+            rv.set_null();
+        }
         return;
     };
     let op = call.op;

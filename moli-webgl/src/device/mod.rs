@@ -35,6 +35,8 @@ pub(crate) struct Device {
     colorspace: i32,
     alpha_write: u8,
     buffers: HashMap<u32, usize>,
+    buffer_bytes: usize,
+    uniform_types: HashMap<u32, HashMap<i32, u32>>,
 }
 
 impl Device {
@@ -54,6 +56,8 @@ impl Device {
             colorspace: 0x9244,
             alpha_write: 1,
             buffers: HashMap::new(),
+            buffer_bytes: 0,
+            uniform_types: HashMap::new(),
         };
         device.clear_drawing_buffer();
         device.apply_alpha_mask();
@@ -188,8 +192,8 @@ impl Device {
                     if id == 0 {
                         return self.fail(INVALID_OPERATION);
                     }
-                    let total = self.buffers.values().sum::<usize>()
-                        - self.buffers.get(&id).copied().unwrap_or_default();
+                    let total =
+                        self.buffer_bytes - self.buffers.get(&id).copied().unwrap_or_default();
                     if total + len > 256 * 1024 * 1024 {
                         return self.fail(OUT_OF_MEMORY);
                     }
@@ -205,6 +209,8 @@ impl Device {
                     );
                     let mut size = 0;
                     g.GetBufferParameteriv(u(0), gl::BUFFER_SIZE, &mut size);
+                    // Charge the actual allocation, including when GLES refused a resize.
+                    self.buffer_bytes = total + size as usize;
                     self.buffers.insert(id, size as usize);
                 }
                 BufferSubData => g.BufferSubData(
@@ -320,7 +326,7 @@ impl Device {
                 CreateProgram => return Value::Object(Kind::Program, g.CreateProgram()),
                 CreateShader => return Value::Object(Kind::Shader, g.CreateShader(u(0))),
                 DeleteBuffer => {
-                    self.buffers.remove(&u(0));
+                    self.buffer_bytes -= self.buffers.remove(&u(0)).unwrap_or_default();
                     g.DeleteBuffers(1, &u(0));
                 }
                 FenceSync => {
@@ -447,7 +453,10 @@ impl Device {
                     g.DeleteFramebuffers(1, &u(0));
                     self.apply_alpha_mask();
                 }
-                DeleteProgram => g.DeleteProgram(u(0)),
+                DeleteProgram => {
+                    self.uniform_types.remove(&u(0));
+                    g.DeleteProgram(u(0));
+                }
                 DeleteQuery => g.DeleteQueries(1, &u(0)),
                 DeleteRenderbuffer => g.DeleteRenderbuffers(1, &u(0)),
                 DeleteSampler => g.DeleteSamplers(1, &u(0)),
@@ -487,7 +496,10 @@ impl Device {
                 IsTransformFeedback => return Value::Bool(g.IsTransformFeedback(u(0)) != 0),
                 IsVertexArray => return Value::Bool(g.IsVertexArray(u(0)) != 0),
                 LineWidth => g.LineWidth(f(0)),
-                LinkProgram => g.LinkProgram(u(0)),
+                LinkProgram => {
+                    self.uniform_types.remove(&u(0));
+                    g.LinkProgram(u(0));
+                }
                 PauseTransformFeedback => g.PauseTransformFeedback(),
                 PolygonOffset => g.PolygonOffset(f(0), f(1)),
                 ReadBuffer => g.ReadBuffer(u(0)),

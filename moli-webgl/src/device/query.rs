@@ -4,7 +4,129 @@ fn decoded(text: &[u8], len: i32) -> String {
     String::from_utf8_lossy(&text[..(len as usize).min(text.len())]).into_owned()
 }
 
+// Reflect only when the page actually reads a uniform. Array locations need
+// not be contiguous. Relinking or deleting the program drops this index.
+fn uniform_types(g: &gl::Gles2, program: u32) -> HashMap<i32, u32> {
+    let mut types = HashMap::new();
+    let (mut count, mut max_len) = (0, 0);
+    // SAFETY: count and max_len are scalar queries, and each name buffer is
+    // limited to the exact capacity passed to GLES.
+    unsafe {
+        g.GetProgramiv(program, gl::ACTIVE_UNIFORMS, &mut count);
+        g.GetProgramiv(program, gl::ACTIVE_UNIFORM_MAX_LENGTH, &mut max_len);
+        let mut name = vec![0; max_len.max(1) as usize];
+        for index in 0..count {
+            let (mut len, mut size, mut ty) = (0, 0, 0);
+            g.GetActiveUniform(
+                program,
+                index as u32,
+                max_len,
+                &mut len,
+                &mut size,
+                &mut ty,
+                name.as_mut_ptr().cast(),
+            );
+            if len <= 0 {
+                continue;
+            }
+            let loc = g.GetUniformLocation(program, name.as_ptr().cast());
+            if loc < 0 {
+                continue;
+            } // Uniform block member.
+            types.insert(loc, ty);
+            if size > 1 {
+                let first = decoded(&name, len);
+                let base = first.strip_suffix("[0]").unwrap_or(&first);
+                for i in 1..size {
+                    let element = CString::new(format!("{base}[{i}]")).unwrap();
+                    let loc = g.GetUniformLocation(program, element.as_ptr());
+                    if loc >= 0 {
+                        types.insert(loc, ty);
+                    }
+                }
+            }
+        }
+    }
+    types
+}
+
 impl Device {
+    fn uniform(&mut self, program: u32, location: i32) -> Value {
+        let types = self
+            .uniform_types
+            .entry(program)
+            .or_insert_with(|| uniform_types(&self.surface.gl, program));
+        let Some(&ty) = types.get(&location) else {
+            return self.fail(INVALID_OPERATION);
+        };
+        let angle = &self.surface.angle;
+        // ANGLE takes the destination capacity in bytes for GetUniform.
+        // Each read returns just one element, at most a mat4.
+        macro_rules! read {
+            ($get:ident, $ty:ty) => {{
+                let mut values = [<$ty>::default(); 16];
+                let mut len = 0;
+                // SAFETY: values is live for the complete robust query.
+                unsafe {
+                    (angle.$get)(
+                        program,
+                        location,
+                        size_of_val(&values) as i32,
+                        &mut len,
+                        values.as_mut_ptr(),
+                    );
+                }
+                if !(1..=16).contains(&len) {
+                    return Value::Null;
+                }
+                values[..len as usize].to_vec()
+            }};
+        }
+        use gl::*;
+        match ty {
+            BOOL | BOOL_VEC2 | BOOL_VEC3 | BOOL_VEC4 => {
+                let v = read!(glGetUniformivRobustANGLE, i32);
+                if v.len() == 1 {
+                    Value::Bool(v[0] != 0)
+                } else {
+                    Value::Bools(v.iter().map(|&x| x != 0).collect())
+                }
+            }
+            UNSIGNED_INT | UNSIGNED_INT_VEC2 | UNSIGNED_INT_VEC3 | UNSIGNED_INT_VEC4 => {
+                let v = read!(glGetUniformuivRobustANGLE, u32);
+                if v.len() == 1 {
+                    v[0].into()
+                } else {
+                    Value::Uints(v)
+                }
+            }
+            FLOAT
+            | FLOAT_VEC2
+            | FLOAT_VEC3
+            | FLOAT_VEC4
+            | FLOAT_MAT2
+            | FLOAT_MAT3
+            | FLOAT_MAT4
+            | gl::FLOAT_MAT2x3..=gl::FLOAT_MAT4x3 => {
+                let v = read!(glGetUniformfvRobustANGLE, f32);
+                if v.len() == 1 {
+                    v[0].into()
+                } else {
+                    Value::Floats(v)
+                }
+            }
+            // Signed integers and sampler units.
+            _ => {
+                let v = read!(glGetUniformivRobustANGLE, i32);
+                if v.len() == 1 {
+                    v[0].into()
+                } else {
+                    Value::Ints(v)
+                }
+            }
+        }
+    }
+
     fn extensions(&self) -> Vec<String> {
         let available = format!(
             "{} {}",
@@ -354,22 +476,7 @@ impl Device {
                     g.GetVertexAttribPointerv(a, b, &raw mut ptr);
                     Value::Number(ptr as usize as f64)
                 }
-                GetUniform => {
-                    let mut values = vec![0.; 16];
-                    (self.surface.angle.glGetUniformfvRobustANGLE)(
-                        a,
-                        b as i32,
-                        16,
-                        &mut p,
-                        values.as_mut_ptr(),
-                    );
-                    values.truncate(p as usize);
-                    match values.len() {
-                        0 => Value::Null,
-                        1 => values[0].into(),
-                        _ => Value::Floats(values),
-                    }
-                }
+                GetUniform => self.uniform(a, b as i32),
                 GetInternalformatParameter => {
                     g.GetInternalformativ(a, b, gl::NUM_SAMPLE_COUNTS, 1, &mut p);
                     let mut v = vec![0; p.clamp(0, 128) as usize];

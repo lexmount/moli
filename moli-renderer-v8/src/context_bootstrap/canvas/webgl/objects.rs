@@ -1,5 +1,6 @@
 use super::*;
 use moli_webapi::{interfaces as api, webgl_values};
+use moli_webgl::INVALID_VALUE;
 const ID: &str = "__moliGLName";
 const TYPE: &str = "__moliGLKind";
 const OWNER: &str = "__moliGLOwner";
@@ -65,6 +66,9 @@ pub(super) fn handle<'s>(
     let id = get_private_value(scope, obj, ID)?.uint32_value(scope)?;
     let owner = get_private_value(scope, obj, OWNER)?;
     if !owner.strict_equals(map(scope, ctx)?.into()) {
+        if METHODS[op as usize].name.starts_with("is") {
+            return None;
+        }
         state.error(INVALID_OPERATION);
         return None;
     }
@@ -91,7 +95,11 @@ pub(super) fn handle<'s>(
         if METHODS[op as usize].name.starts_with("is") {
             return Some(0);
         }
-        state.error(INVALID_OPERATION);
+        state.error(if op == Op::GetUniformLocation {
+            INVALID_VALUE
+        } else {
+            INVALID_OPERATION
+        });
         return None;
     }
     if kind == Kind::UniformLocation {
