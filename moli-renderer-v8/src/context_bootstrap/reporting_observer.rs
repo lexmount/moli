@@ -11,7 +11,7 @@ use crate::util::{
 };
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -90,11 +90,11 @@ struct ReportingObserverDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::ReportingObserver, enumerable)]
 pub(super) struct ReportingObserverPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = disconnect)]
+    #[webapi(method, length = 0, resolved_callback = disconnect)]
     disconnect: (),
-    #[webapi(method, length = 0, callback = observe)]
+    #[webapi(method, length = 0, resolved_callback = observe)]
     observe: (),
-    #[webapi(method, length = 0, callback = take_records)]
+    #[webapi(method, length = 0, resolved_callback = take_records)]
     take_records: (),
 }
 
@@ -162,10 +162,11 @@ pub(super) fn constructor<'s>(
 
 fn observe<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let observer = receiver(scope, args.this());
+    let observer = instance.target();
     let Some(context) = observer.get_creation_context(scope) else {
         return;
     };
@@ -202,10 +203,11 @@ fn observe<'s>(
 
 fn disconnect<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let observer = receiver(scope, args.this());
+    let observer = instance.target();
     let Some(context) = observer.get_creation_context(scope) else {
         return;
     };
@@ -224,10 +226,11 @@ fn disconnect<'s>(
 
 fn take_records<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let observer = receiver(scope, args.this());
+    let observer = instance.target();
     let records = pending(scope, observer);
     let result = expose_reports(scope, records);
     let next = v8::Array::new(scope, 0);
@@ -412,13 +415,6 @@ fn queue_task<'s>(
     } else {
         let _ = crate::worker::queue_worker_networking_task(scope, callback);
     }
-}
-
-fn receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    web_api_object_target(scope, receiver).expect("generated receiver validation precedes callback")
 }
 
 fn callback_id<'s>(

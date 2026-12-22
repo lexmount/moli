@@ -813,6 +813,20 @@ fn new_storage_page_task_executor_test_vm_with_loader(
     page
 }
 
+fn register_test_web_api_proxies(vm: &mut ScriptVm, names: &[&str]) {
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        for name in names {
+            let key = v8::String::new(scope, name).unwrap();
+            let value = global.get(scope, key.into()).unwrap();
+            let proxy = v8::Local::<v8::Proxy>::try_from(value).unwrap();
+            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
 fn shared_indexed_db_test_manager() -> crate::SharedIndexedDbManager {
     static STORAGE_MANAGER: OnceLock<crate::SharedIndexedDbManager> = OnceLock::new();
     STORAGE_MANAGER

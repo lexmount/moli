@@ -11,10 +11,11 @@ struct HeadersNameArgs {
 
 pub fn headers_get_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     let Some(parsed) = webidl::parse_args::<HeadersNameArgs>(scope, &args) else {
         rv.set_null();
         return;
@@ -31,10 +32,11 @@ pub fn headers_get_callback<'s>(
 
 pub fn headers_has_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     let Some(parsed) = webidl::parse_args::<HeadersNameArgs>(scope, &args) else {
         rv.set_bool(false);
         return;
@@ -48,10 +50,11 @@ pub fn headers_has_callback<'s>(
 
 pub fn headers_get_set_cookie_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = args.this();
+    let this = instance.target();
     let values = headers_list(scope, this)
         .into_iter()
         .filter_map(|(name, value)| name.eq_ignore_ascii_case("set-cookie").then_some(value))

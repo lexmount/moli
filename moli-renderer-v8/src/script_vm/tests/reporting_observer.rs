@@ -295,3 +295,45 @@ fn reporting_records_use_hidden_native_prototypes_and_immutable_json_snapshots()
       return 'true';
     })()"#).unwrap(),"true");
 }
+
+#[test]
+fn registered_report_wrappers_share_native_fields_and_keep_snapshot_copies_independent() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://reporting.test/");
+    vm.eval("globalThis.observer = new ReportingObserver(() => {}); observer.observe()")
+        .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        crate::context_bootstrap::notify_reporting_observers(
+            scope,
+            "csp-violation",
+            "https://reporting.test/",
+            serde_json::json!({"statusCode": 201}),
+        );
+        Ok(())
+    })
+    .unwrap();
+    vm.eval(
+        r#"
+        globalThis.record = observer.takeRecords()[0];
+        globalThis.wrappedRecord = new Proxy(record, {});
+        globalThis.wrappedBody = new Proxy(record.body, {});
+    "#,
+    )
+    .unwrap();
+    register_test_web_api_proxies(&mut vm, &["wrappedRecord", "wrappedBody"]);
+    let result = vm
+        .eval(
+            r#"(() => {
+        const copy = wrappedRecord.toJSON();
+        copy.body.statusCode = 0;
+        const body = wrappedBody.toJSON();
+        body.statusCode = 1;
+        if (wrappedRecord.type !== "csp-violation" || wrappedRecord.body !== record.body ||
+            wrappedBody.statusCode !== 201 || wrappedRecord.toJSON().body.statusCode !== 201 ||
+            wrappedBody.toJSON().statusCode !== 201) return false;
+        try { record.toJSON.call(new Proxy(record, {})); return false; }
+        catch (error) { return error instanceof TypeError; }
+    })()"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}

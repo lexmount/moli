@@ -1,36 +1,42 @@
-use moli_v8_util::reject_promise_with_type_error as reject_body_type_error;
-mod binary;
-mod text_json;
-
 use super::super::fetch_surface::{REQUEST_BODY_USED_SLOT, RESPONSE_BODY_USED_SLOT};
 use super::*;
+use crate::web_api_interfaces;
+use moli_v8_util::set_resolved_promise;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
-use self::binary::{
-    response_array_buffer_callback, response_blob_callback, response_bytes_callback,
-};
-use self::text_json::{response_json_callback, response_text_callback};
-use moli_webapi_declare::WebApiFunctionTemplate;
+// The same Body method can be borrowed across Request and Response.
+// The generated adapter rejects incompatible receivers in the callee realm.
+macro_rules! body_methods {
+    ($($method:ident => $kind:ident),+ $(,)?) => {
+        #[derive(WebApiFunctionTemplate)]
+        #[webapi(name = "Body", enumerable, receiver = [web_api_interfaces::Request, web_api_interfaces::Response])]
+        struct BodyTemplateMethodsDeclaration {
+            $(
+                #[webapi(method, length = 0, returns_promise, resolved_callback = $method)]
+                $method: (),
+            )+
+        }
 
-#[derive(WebApiFunctionTemplate)]
-#[webapi(name = "Body", enumerable)]
-struct BodyTemplateMethodsDeclaration {
-    #[webapi(method = "text", length = 0, callback = response_text_callback)]
-    text: (),
+        $(
+            fn $method<'s>(
+                scope: &mut v8::PinScope<'s, '_>,
+                receiver: WebApiInstance<'s>,
+                _args: v8::FunctionCallbackArguments<'s>,
+                rv: v8::ReturnValue<'_, v8::Value>,
+            ) {
+                consume_body(scope, receiver, NetworkBodyConsumptionKind::$kind, rv);
+            }
+        )+
+    };
+}
 
-    #[webapi(method = "json", length = 0, callback = response_json_callback)]
-    json: (),
-
-    #[webapi(method = "arrayBuffer", length = 0, callback = response_array_buffer_callback)]
-    array_buffer: (),
-
-    #[webapi(method = "blob", length = 0, callback = response_blob_callback)]
-    blob: (),
-
-    #[webapi(method = "formData", length = 0, callback = response_form_data_callback)]
-    form_data: (),
-
-    #[webapi(method = "bytes", length = 0, callback = response_bytes_callback)]
-    bytes: (),
+body_methods! {
+    text => Text,
+    json => Json,
+    array_buffer => ArrayBuffer,
+    blob => Blob,
+    form_data => FormData,
+    bytes => Bytes,
 }
 
 pub(in crate::network_host) fn install_response_body_methods<'s>(
@@ -40,151 +46,61 @@ pub(in crate::network_host) fn install_response_body_methods<'s>(
     BodyTemplateMethodsDeclaration::initialize_prototype_template(scope, prototype);
 }
 
-fn response_form_data_callback<'s>(
+fn consume_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    receiver: WebApiInstance<'s>,
+    kind: NetworkBodyConsumptionKind,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(consumption) = begin_body_consumption_promise(scope, &args, &mut rv) else {
+    if !begin_body_consumption(scope, receiver) {
+        throw_type_error(
+            scope,
+            "Failed to execute body consumption: body stream already used",
+        );
         return;
-    };
-
-    finish_body_consumption(
-        scope,
-        &mut rv,
-        consumption,
-        NetworkBodyConsumptionKind::FormData,
-    );
-}
-
-struct BodyConsumptionPromise<'scope> {
-    object: v8::Local<'scope, v8::Object>,
-    resolver: v8::Local<'scope, v8::PromiseResolver>,
-    promise: v8::Local<'scope, v8::Promise>,
-}
-
-#[derive(Clone, Copy)]
-enum BodyReceiver {
-    Request,
-    Response,
-}
-
-fn begin_body_consumption_promise<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    rv: &mut v8::ReturnValue<'_, v8::Value>,
-) -> Option<BodyConsumptionPromise<'s>> {
-    let object = args.this();
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
-        rv.set_undefined();
-        return None;
-    };
-    let promise = resolver.get_promise(scope);
-    let Some(receiver) = body_receiver(scope, object) else {
-        reject_body_illegal_receiver(scope, resolver);
-        rv.set(promise.into());
-        return None;
-    };
-    if !begin_body_consumption(scope, object, receiver) {
-        reject_body_already_used(scope, resolver);
-        rv.set(promise.into());
-        return None;
     }
-    Some(BodyConsumptionPromise {
-        object,
-        resolver,
-        promise,
-    })
-}
-
-fn finish_body_consumption<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rv: &mut v8::ReturnValue<'_, v8::Value>,
-    consumption: BodyConsumptionPromise<'s>,
-    kind: NetworkBodyConsumptionKind,
-) {
-    match consume_fetch_body_value_from_object(scope, consumption.object, kind) {
-        NetworkBodyConsumption::Ready(value) => {
-            let _ = consumption.resolver.resolve(scope, value);
-        }
+    // The binding converts exceptions to rejections. An asynchronous read
+    // already owns a promise, so only a ready value needs a new one here.
+    match consume_fetch_body_value_from_object(scope, receiver.target(), kind) {
+        NetworkBodyConsumption::Ready(value) => set_resolved_promise(scope, &mut rv, value),
+        NetworkBodyConsumption::Pending(promise) => rv.set(promise.into()),
         NetworkBodyConsumption::Rejected(error) => {
-            let _ = consumption.resolver.reject(scope, error);
-        }
-        NetworkBodyConsumption::Pending(pending) => {
-            rv.set(pending.into());
-            return;
+            scope.throw_exception(error);
         }
         NetworkBodyConsumption::Failed => {
-            reject_body_materialization_failure(scope, consumption.resolver);
+            throw_type_error(scope, "Failed to materialize response body")
         }
     }
-    rv.set(consumption.promise.into());
-}
-
-fn reject_body_already_used<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-) {
-    reject_body_type_error(
-        scope,
-        resolver,
-        "Failed to execute body consumption: body stream already used",
-    );
 }
 
 fn begin_body_consumption<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    receiver: BodyReceiver,
+    receiver: WebApiInstance<'s>,
 ) -> bool {
-    let Some(body) = body_stream_object(scope, object) else {
-        // Consuming a null body performs the empty conversion without disturbing it.
+    let object = receiver.target();
+    let response = receiver.implements(scope, web_api_interfaces::Response::DESCRIPTOR);
+    let stream = if response {
+        response_slot_object(scope, object, RESPONSE_BODY_SLOT)
+    } else {
+        request_slot_object(scope, object, REQUEST_BODY_SLOT)
+    };
+    let Some(stream) = stream else {
+        // A null body is reusable and never becomes disturbed.
         return true;
     };
-    if readable_body_stream_unusable(scope, body) {
+    if readable_body_stream_unusable(scope, stream) {
         return false;
     }
-    match receiver {
-        BodyReceiver::Response => {
-            if response_slot_bool(scope, object, RESPONSE_BODY_USED_SLOT) {
-                return false;
-            }
-            set_response_slot_bool(scope, object, RESPONSE_BODY_USED_SLOT, true);
-            true
+    if response {
+        if response_slot_bool(scope, object, RESPONSE_BODY_USED_SLOT) {
+            return false;
         }
-        BodyReceiver::Request => {
-            if request_slot_bool(scope, object, REQUEST_BODY_USED_SLOT) {
-                return false;
-            }
-            set_request_slot_bool(scope, object, REQUEST_BODY_USED_SLOT, true);
-            true
+        set_response_slot_bool(scope, object, RESPONSE_BODY_USED_SLOT, true);
+    } else {
+        if request_slot_bool(scope, object, REQUEST_BODY_USED_SLOT) {
+            return false;
         }
+        set_request_slot_bool(scope, object, REQUEST_BODY_USED_SLOT, true);
     }
-}
-
-fn body_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<BodyReceiver> {
-    if is_branded_response_object(scope, object) {
-        return Some(BodyReceiver::Response);
-    }
-    if is_branded_request_object(scope, object) {
-        return Some(BodyReceiver::Request);
-    }
-    None
-}
-
-fn reject_body_materialization_failure<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-) {
-    reject_body_type_error(scope, resolver, "Failed to materialize response body");
-}
-
-fn reject_body_illegal_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    resolver: v8::Local<'s, v8::PromiseResolver>,
-) {
-    reject_body_type_error(scope, resolver, "Illegal invocation");
+    true
 }
