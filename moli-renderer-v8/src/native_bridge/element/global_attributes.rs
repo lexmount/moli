@@ -2179,9 +2179,13 @@ pub(in crate::native_bridge) fn node_translate_getter_function<'s>(
 }
 
 fn element_translate_mode(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    let mut current = Some(handle);
-    while let Some(candidate) = current {
-        if let Some(value) = runtime.dom_host().get_attribute(candidate, "translate") {
+    let dom = runtime.dom_host().dom();
+    let mut current = dom.node(handle);
+    while let Some(node) = current {
+        if let Some(value) = node
+            .as_element()
+            .and_then(|element| element.attribute("translate"))
+        {
             if value.eq_ignore_ascii_case("no") {
                 return false;
             }
@@ -2189,7 +2193,7 @@ fn element_translate_mode(runtime: &PageScriptHost, handle: DomHandle) -> bool {
                 return true;
             }
         }
-        current = runtime.dom_host().parent_node(candidate);
+        current = node.parent_node_id().and_then(|parent| dom.node(parent));
     }
     true
 }
