@@ -37,7 +37,7 @@ impl AxName {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AxNameTraversal {
-    Direct,
+    Direct(&'static str),
     Contents,
     AriaReference { include_hidden: bool },
     NativeLabel,
@@ -49,7 +49,7 @@ impl AxNameTraversal {
     }
 
     fn includes_contents(self) -> bool {
-        !matches!(self, Self::Direct)
+        !matches!(self, Self::Direct(_))
     }
 
     fn includes_hidden(self) -> bool {
@@ -73,6 +73,7 @@ pub(super) fn ax_name(
     document: &DomHost,
     projection: &mut AxTreeProjection<'_, '_>,
     node: &Node,
+    role: &'static str,
 ) -> Result<String, AxUnavailable> {
     match node.kind() {
         NodeData::Document(_) => Ok(ax_document_name(document, node)),
@@ -81,7 +82,7 @@ pub(super) fn ax_name(
                 document,
                 projection,
                 node.id(),
-                AxNameTraversal::Direct,
+                AxNameTraversal::Direct(role),
                 &mut HashSet::new(),
             )?
             .value,
@@ -106,7 +107,7 @@ fn ax_node_name(
         || (!traversal.includes_hidden()
             && (state.not_rendered
                 || state.aria_hidden_root.is_some()
-                || (traversal == AxNameTraversal::Direct && !state.visibility_visible)))
+                || (matches!(traversal, AxNameTraversal::Direct(_)) && !state.visibility_visible)))
     {
         return Ok(AxName::default());
     }
@@ -195,7 +196,10 @@ fn ax_element_name(
         }
     }
 
-    let role = projection.role_for_name(node);
+    let role = match traversal {
+        AxNameTraversal::Direct(role) => role,
+        _ => projection.role_for_name(node),
+    };
     if traversal == AxNameTraversal::Contents && role == "combobox" {
         let value = if element.is_html_input() {
             element.input_value()
@@ -531,12 +535,15 @@ fn ax_is_text_control(element: &Element) -> bool {
             ))
 }
 
-fn ax_name_comes_from_contents(
+pub(super) fn ax_name_comes_from_contents(
     projection: &AxTreeProjection<'_, '_>,
     node: &Node,
     element: &Element,
     role: &str,
 ) -> bool {
+    if matches!(role, "form" | "region") {
+        return false;
+    }
     if role == "row" {
         return ax_row_name_comes_from_contents(projection, node);
     }
@@ -1083,12 +1090,9 @@ mod tests {
         );
         let mut projection =
             AxTreeProjection::new(&host, node_id, &mut input).expect("fixture projection");
-        ax_name(
-            &host,
-            &mut projection,
-            host.node(node_id).expect("named node"),
-        )
-        .expect("fixture name")
+        let node = host.node(node_id).expect("named node");
+        let role = projection.role_for_name(node);
+        ax_name(&host, &mut projection, node, role).expect("fixture name")
     }
 
     #[test]

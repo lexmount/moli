@@ -583,7 +583,7 @@ fn ax_tree_names_shadow_controls_from_assigned_text_and_scoped_labels() {
     );
 }
 
-fn assert_aside_name(document: &DomHost, id: NodeId, role: &str, name: &str) {
+fn assert_landmark_name(document: &DomHost, id: NodeId, role: &str, name: &str) {
     let nodes = tree(document);
     let value = node_by_id(&nodes, id);
     assert_eq!(value["role"]["value"], role);
@@ -596,22 +596,22 @@ fn aside_landmarks_follow_live_ancestry_and_names() {
     let main = append_element(&mut document, host, "main");
     let wrapper = append_element(&mut document, host, "div");
     let aside = append_element(&mut document, wrapper, "aside");
-    assert_aside_name(&document, aside, "complementary", "");
+    assert_landmark_name(&document, aside, "complementary", "");
     assert!(document.append_child(main, wrapper));
-    assert_aside_name(&document, aside, "complementary", "");
+    assert_landmark_name(&document, aside, "complementary", "");
     for tag in ["article", "aside", "nav", "section"] {
         let section = append_element(&mut document, main, tag);
         assert!(document.append_child(section, wrapper));
-        assert_aside_name(&document, aside, "generic", "");
+        assert_landmark_name(&document, aside, "generic", "");
         document.set_attribute(aside, "aria-label", "Tools");
-        assert_aside_name(&document, aside, "complementary", "Tools");
+        assert_landmark_name(&document, aside, "complementary", "Tools");
         document.remove_attribute(aside, "aria-label");
         document.set_attribute(aside, "role", "complementary");
-        assert_aside_name(&document, aside, "complementary", "");
+        assert_landmark_name(&document, aside, "complementary", "");
         document.remove_attribute(aside, "role");
     }
     assert!(document.append_child(host, wrapper));
-    assert_aside_name(&document, aside, "complementary", "");
+    assert_landmark_name(&document, aside, "complementary", "");
 }
 
 #[test]
@@ -981,4 +981,60 @@ fn ax_embedded_combobox_contributes_its_value_without_replacing_its_own_name() {
         node_by_id(&tree(&document), host)["name"]["value"],
         "Move Paris to Berlin"
     );
+}
+
+#[test]
+fn unnamed_landmarks_use_fallback_tokens_or_native_semantics() {
+    let (mut document, host) = document_with_host();
+    let nav = append_element(&mut document, host, "nav");
+    append_text(&mut document, nav, "Contents");
+    let title = append_element(&mut document, host, "span");
+    document.set_attribute(title, "id", "title");
+    append_text(&mut document, title, " Inbox ");
+    for role in ["form", "region"] {
+        document.set_attribute(nav, "role", role);
+        assert_landmark_name(&document, nav, "navigation", "");
+        document.set_attribute(nav, "aria-labelledby", "missing title");
+        assert_landmark_name(&document, nav, role, "Inbox");
+        document.remove_attribute(nav, "aria-labelledby");
+    }
+    document.set_attribute(nav, "role", "unknown ReGiOn form missing group");
+    document.set_attribute(nav, "aria-label", "  ");
+    assert_landmark_name(&document, nav, "group", "");
+    document.set_attribute(nav, "title", " News ");
+    assert_landmark_name(&document, nav, "region", "News");
+    document.remove_attribute(nav, "title");
+    document.set_attribute(nav, "role", "region nonsense");
+    assert_landmark_name(&document, nav, "navigation", "");
+}
+
+#[test]
+fn fallback_names_from_contents_do_not_reinstate_a_landmark() {
+    let (mut document, host) = document_with_host();
+    let button = append_element(&mut document, host, "button");
+    append_text(&mut document, button, "Open");
+    document.set_attribute(button, "role", "form");
+    assert_landmark_name(&document, button, "button", "Open");
+    let legend = append_element(&mut document, host, "legend");
+    append_text(&mut document, legend, "Heading");
+    document.set_attribute(legend, "role", "region button");
+    assert_landmark_name(&document, legend, "button", "Heading");
+    let custom = append_element(&mut document, host, "div");
+    document.set_attribute(custom, "role", "region presentation");
+    let child = append_element(&mut document, custom, "button");
+    append_text(&mut document, child, "Inner");
+    let nodes = tree(&document);
+    let node = node_by_id(&nodes, custom);
+    assert_eq!(node["ignored"], true);
+    assert_eq!(node["role"]["value"], "none");
+    let children = request(
+        &document,
+        &mut FixtureStyles::visible(&document),
+        host,
+        AccessibilityRequest::Children,
+    )
+    .unwrap();
+    assert_eq!(node_by_id(&children, child)["name"]["value"], "Inner");
+    document.set_attribute(custom, "title", "Labeled");
+    assert_landmark_name(&document, custom, "region", "Labeled");
 }
