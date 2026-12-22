@@ -2101,9 +2101,22 @@ impl DocumentRuntime {
         handle: DomHandle,
         value: Option<bool>,
     ) -> bool {
+        let Some(element) = self.dom_host.element(handle) else {
+            return false;
+        };
+        if element.indeterminate_override() == value {
+            return false;
+        }
+        let was_mixed = element.is_indeterminate_checkbox();
         let old_state = unsafe { &*host_ptr }.retained_current_element_state(handle);
         let changed = self.dom_host.set_indeterminate_override(handle, value);
-        if changed {
+        if changed
+            && was_mixed
+                != self
+                    .dom_host
+                    .element(handle)
+                    .is_some_and(Element::is_indeterminate_checkbox)
+        {
             unsafe { &mut *host_ptr }.note_element_state_style_activity_with_old_state(
                 handle,
                 StyloElementState::INDETERMINATE,
@@ -2974,7 +2987,9 @@ fn style_state_impact_for_attribute_mutation(
     {
         return StyloElementState::DEFAULT | StyloElementState::VALIDITY_STATES;
     }
-    if matches!(name.as_str(), "switch" | "defaultindeterminate") && host.is_html_element_named(handle, "input") {
+    if matches!(name.as_str(), "switch" | "defaultindeterminate")
+        && host.is_html_element_named(handle, "input")
+    {
         return StyloElementState::INDETERMINATE;
     }
     style_state_impact_for_attribute(&name)
