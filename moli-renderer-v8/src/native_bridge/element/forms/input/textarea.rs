@@ -12,12 +12,14 @@ fn textarea_string_attribute_getter<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, attribute).unwrap_or_default();
-    if let Some(value) = v8_string(scope, &value) {
-        rv.set(value.into());
-    } else {
-        rv.set_empty_string();
-    }
+    crate::native_bridge::element::reflection::return_reflected_string(
+        scope,
+        unsafe { &*runtime_ptr },
+        handle,
+        attribute,
+        Some(""),
+        rv,
+    );
 }
 
 fn set_textarea_dom_string_attribute_on_receiver<'s>(

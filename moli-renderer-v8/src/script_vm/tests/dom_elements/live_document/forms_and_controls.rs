@@ -1347,6 +1347,34 @@ fn button_reflected_accessors_reject_incompatible_receivers() {
 }
 
 #[test]
+fn text_controls_read_current_string_attributes_without_stale_defaults() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        for (const tag of ['input', 'textarea']) {
+            const node = document.createElement(tag);
+            for (const [member, name] of [['dirName','dirname'], ['placeholder','placeholder']]) {
+                if (node[member] !== '') return tag + member + ' default';
+                node.setAttribute(name, ' A 🔷 ');
+                if (node[member] !== ' A 🔷 ') return tag + member + ' content';
+                node[member] = 'second';
+                if (node.getAttribute(name) !== 'second') return tag + member + ' write';
+                node.removeAttribute(name);
+                if (node[member] !== '') return tag + member + ' removal';
+            }
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn textarea_reflected_accessors_reject_incompatible_receivers() {
     let mut vm = new_parsed_test_vm(
         "https://textarea-reflected-brand.test/base/page.html",
