@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - .github/workflows/webgpu.yml
+      - Cargo.lock
+      - client/molio/Cargo.toml
+      - moli-renderer-v8/Cargo.toml
       - moli-webgpu/**
       - moli-renderer-v8/src/context_bootstrap/shared/clone.rs
       - moli-renderer-v8/src/context_bootstrap/navigator_runtime/navigator.rs
@@ -56,7 +59,7 @@ jobs:
       - name: Install software Vulkan
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libclang-dev libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends cmake libclang-dev libfontconfig-dev pkg-config libvulkan1 mesa-vulkan-drivers
       - name: Default build keeps the facade
         run: |
           cargo build --locked -p moli
