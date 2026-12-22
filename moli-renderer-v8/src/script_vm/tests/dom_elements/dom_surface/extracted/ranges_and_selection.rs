@@ -1788,3 +1788,36 @@ fn selection_serializes_block_boundaries_without_mutating_the_range() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn select_and_select_all_share_utf16_endpoints_in_the_focused_field() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-all-controls.test/",
+        "<!doctype html><input><textarea readonly></textarea>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+          let inputs = 0;
+          document.oninput = () => ++inputs;
+          const unexpected = () => { throw new Error("author method invoked"); };
+          for (const field of document.querySelectorAll("input,textarea")) {
+            field.value = "a😀b";
+            field.focus();
+            field.select();
+            if (field.selectionStart !== 0 || field.selectionEnd !== 4) return false;
+            field.setSelectionRange(3, 1);
+            if (field.selectionStart !== 1 || field.selectionEnd !== 1) return false;
+            field.select = field.setSelectionRange = unexpected;
+            if (!document.execCommand("selectAll") ||
+                field.selectionStart !== 0 || field.selectionEnd !== 4 ||
+                document.activeElement !== field || field.value !== "a😀b") return false;
+          }
+          return inputs === 0;
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}

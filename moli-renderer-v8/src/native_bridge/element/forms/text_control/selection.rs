@@ -2,8 +2,8 @@ use std::borrow::Cow;
 
 use super::events::{queue_text_control_select_event, queue_text_control_selection_change_event};
 use super::value::{
-    clamp_text_control_offset, is_text_control, normalize_textarea_api_value,
-    supports_variable_length_selection,
+    is_text_control, normalize_textarea_api_value, supports_variable_length_selection,
+    text_control_value_len,
 };
 use super::*;
 use crate::dom::forms::parse_non_negative_length_attribute;
@@ -105,8 +105,9 @@ pub(crate) fn text_control_set_selection_range_with_direction_internal(
     direction: &str,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
-    let start = clamp_text_control_offset(runtime, handle, start);
-    let end = clamp_text_control_offset(runtime, handle, end);
+    let len = text_control_value_len(runtime, handle);
+    let start = start.min(len);
+    let end = end.min(len);
     let (start, end) = if start <= end {
         (start, end)
     } else {
@@ -519,7 +520,7 @@ pub(in crate::native_bridge) fn text_control_selection_start_setter_function<'s>
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    let next = clamp_text_control_offset(runtime, handle, next);
+    let next = next.min(text_control_value_len(runtime, handle));
     if runtime.set_selection_start(handle, next) {
         queue_text_control_select_event(scope, runtime_ptr, handle);
         queue_text_control_selection_change_event(scope, runtime_ptr, handle);
@@ -574,7 +575,7 @@ pub(in crate::native_bridge) fn text_control_selection_end_setter_function<'s>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    let next = clamp_text_control_offset(runtime, handle, next);
+    let next = next.min(text_control_value_len(runtime, handle));
     // At mouse focus, setting selectionEnd can establish a range from the
     // initial caret even if the same end was cached. Setting only the start
     // cannot extend a caret at zero.
@@ -771,6 +772,15 @@ fn preserve_selection_position(
     replacement_end
 }
 
+pub(crate) fn select_text_control_contents(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+) {
+    // The setter clamps the end to the current UTF-16 value length.
+    text_control_set_selection_range_internal(scope, runtime_ptr, handle, 0, u32::MAX);
+}
+
 pub(in crate::native_bridge) fn text_control_select_callback(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
@@ -781,7 +791,6 @@ pub(in crate::native_bridge) fn text_control_select_callback(
         rv.set_undefined();
         return;
     };
-    // The setter clamps the end to the current UTF-16 value length.
-    text_control_set_selection_range_internal(scope, runtime_ptr, handle, 0, u32::MAX);
+    select_text_control_contents(scope, runtime_ptr, handle);
     rv.set_undefined();
 }

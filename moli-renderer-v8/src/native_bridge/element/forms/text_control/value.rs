@@ -19,13 +19,8 @@ pub(crate) fn text_control_value(runtime: &PageScriptHost, handle: DomHandle) ->
     String::new()
 }
 
-pub(super) fn clamp_text_control_offset(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    offset: u32,
-) -> u32 {
-    let len = utf16_len(&text_control_value(runtime, handle)) as u32;
-    offset.min(len)
+pub(super) fn text_control_value_len(runtime: &PageScriptHost, handle: DomHandle) -> u32 {
+    utf16_len(&text_control_value(runtime, handle)) as u32
 }
 
 pub(crate) fn is_text_control(runtime: &PageScriptHost, handle: DomHandle) -> bool {
