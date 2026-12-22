@@ -72,10 +72,12 @@ pub struct CssFontShorthand {
 /// multi-word families and fallback lists. No guessed last-whitespace token.
 pub fn parse_font_shorthand(value: &str) -> Option<CssFontShorthand> {
     use style::{
-        parser::Parse,
-        properties::{PropertyId, parse_property_declaration_list},
+        properties::{
+            LonghandId, PropertyDeclaration, PropertyDeclarationId, PropertyId,
+            parse_property_declaration_list,
+        },
         stylesheets::CssRuleType,
-        values::computed::font::SingleFontFamily,
+        values::{computed::font::SingleFontFamily, specified::FontFamily},
     };
     use style_traits::CssStringWriter;
     if crate::escape_top_level_semicolons(value) != value
@@ -98,16 +100,18 @@ pub fn parse_font_shorthand(value: &str) -> Option<CssFontShorthand> {
         if is_css_wide_keyword(&size) || size.contains("var(") {
             return None;
         }
-        let families = Parser::new(&family_css)
-            .parse_comma_separated(|p| {
-                SingleFontFamily::parse(context, p).map(|family| match family {
-                    SingleFontFamily::FamilyName(name) => {
-                        CssFontFamily::Named(name.name.to_string())
-                    }
-                    SingleFontFamily::Generic(generic) => CssFontFamily::Generic(generic),
-                })
+        let (PropertyDeclaration::FontFamily(FontFamily::Values(families)), _) =
+            block.get(PropertyDeclarationId::Longhand(LonghandId::FontFamily))?
+        else {
+            return None;
+        };
+        let families = families
+            .iter()
+            .map(|family| match family {
+                SingleFontFamily::FamilyName(name) => CssFontFamily::Named(name.name.to_string()),
+                SingleFontFamily::Generic(generic) => CssFontFamily::Generic(*generic),
             })
-            .ok()?;
+            .collect();
         Some(CssFontShorthand {
             family_css,
             families,
@@ -260,6 +264,23 @@ mod tests {
                 CssFontSource::Url("aat.woff2".into()),
                 CssFontSource::Url("fallback".into()),
             ])
+        );
+    }
+
+    #[test]
+    fn font_shorthand_keeps_literal_commas_and_generic_fallback_order() {
+        use super::{CssFontFamily, parse_font_shorthand};
+        use style::values::computed::font::GenericFontFamily;
+        let font =
+            parse_font_shorthand(r#"14px Example\,Family, "serif", serif, "Final Face""#).unwrap();
+        assert_eq!(
+            font.families,
+            [
+                CssFontFamily::Named("Example,Family".into()),
+                CssFontFamily::Named("serif".into()),
+                CssFontFamily::Generic(GenericFontFamily::Serif),
+                CssFontFamily::Named("Final Face".into()),
+            ]
         );
     }
 
