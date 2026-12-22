@@ -1,6 +1,6 @@
 use crate::document_runtime::DomHandle;
 use crate::dom::{
-    forms::{InputType, parse_html_integer_prefix},
+    forms::InputType,
     native::{ContentEditableState, Element, Node},
 };
 use crate::util::v8_string;
@@ -1427,14 +1427,12 @@ pub(in crate::native_bridge) fn pre_width_getter_function<'s>(
         rv.set_int32(0);
         return;
     };
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .dom()
-        .element(handle)
-        .and_then(|element| element.attribute("width"))
-        .and_then(parse_html_integer_prefix)
-        .unwrap_or(0);
-    rv.set_int32(value);
+    rv.set_int32(super::html_elements::parse_i32_attribute_or(
+        unsafe { &*runtime_ptr },
+        handle,
+        "width",
+        0,
+    ));
 }
 
 pub(in crate::native_bridge) fn pre_width_setter_function<'s>(
@@ -2611,7 +2609,8 @@ pub(in crate::native_bridge) fn node_tab_index_setter_function<'s>(
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_dir_value, parse_html_integer_prefix};
+    use super::canonical_dir_value;
+    use crate::dom::forms::parse_html_integer_prefix;
 
     #[test]
     fn parses_tab_index_attribute_like_html_signed_integer() {

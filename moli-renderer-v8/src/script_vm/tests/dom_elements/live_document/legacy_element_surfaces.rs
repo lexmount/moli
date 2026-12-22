@@ -1711,6 +1711,27 @@ fn marquee_number_reflection() {
 }
 
 #[test]
+fn signed_attribute_prefixes_share_bounds_without_accepting_sign_separators() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        for (const [tag, key, fallback] of [['pre','width',0], ['li','value',0], ['ol','start',1]]) {
+            const node = document.createElement(tag);
+            for (const [raw, want] of [['\t-2147483648px',-2147483648],['+2147483647中',2147483647],
+                ['+ 8',fallback],['-2147483649',fallback],['2147483648',fallback],['\v3',fallback],
+                ['\u00a08',fallback],['-00000',0],['9'.repeat(4096),fallback]]) {
+                node.setAttribute(key, raw);
+                if (node[key] !== want) return [tag,raw,node[key],want].join('/');
+            }
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn ordered_list_numbering_uses_only_html_attributes_in_live_and_windowless_documents() {
     let mut vm = new_storage_html_test_vm("https://list-number-reflection.test/");
     let result = vm.eval(r##"
