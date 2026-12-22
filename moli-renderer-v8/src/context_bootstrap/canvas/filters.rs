@@ -19,6 +19,7 @@ use moli_webapi_declare::web_api_object_target;
 use std::rc::Rc;
 use style::values::computed::Filter;
 
+mod component_transfer;
 mod convolution;
 pub(super) mod layer;
 mod turbulence;
@@ -30,6 +31,7 @@ pub(super) struct CanvasFilter {
 #[derive(Clone)]
 enum Effect {
     Color([f32; 20]),
+    ComponentTransfer(Rc<component_transfer::ComponentTransfer>),
     Convolution(Rc<convolution::Convolution>),
     Turbulence(Rc<turbulence::Turbulence>),
     ColorMatrix([f32; 20]),
@@ -317,6 +319,7 @@ impl FilteredPixels {
                     *pixel = pixel.map(|c| c * amount);
                 }
             }
+            Effect::ComponentTransfer(ref transfer) => transfer.apply(self),
             Effect::Convolution(ref kernel) => kernel.apply(self),
             Effect::Turbulence(ref noise) => noise.render(self, origin),
             Effect::ColorMatrix(matrix) => {

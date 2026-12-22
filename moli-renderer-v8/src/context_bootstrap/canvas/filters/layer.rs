@@ -74,6 +74,9 @@ impl<'s> WebIdlConverter<'s> for FilterObject {
         let effect = match name.as_ref().map(|name| name.0.as_str()) {
             Some("turbulence") => Some(turbulence(scope, object, context)?),
             Some("dropShadow") => Some(drop_shadow(scope, object, context)?),
+            Some("componentTransfer") => Some(Effect::ComponentTransfer(Rc::new(
+                super::component_transfer::ComponentTransfer::parse(scope, object, context)?,
+            ))),
             Some("convolveMatrix") => {
                 super::convolution::Convolution::parse(scope, object, context)?
                     .map(|kernel| Effect::Convolution(Rc::new(kernel)))

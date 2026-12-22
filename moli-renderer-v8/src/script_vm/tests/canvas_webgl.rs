@@ -2963,6 +2963,78 @@ for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(7, 7
 }
 
 #[test]
+fn canvas_filter_component_transfer_maps_straight_rgba_before_premultiplying() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r##"
+for (const canvas of [document.createElement('canvas'), new OffscreenCanvas(2, 1)]) {
+  canvas.width = 2;
+  canvas.height = 1;
+  const ctx = canvas.getContext('2d');
+  const check = (x, expected) => {
+    const pixel = ctx.getImageData(x, 0, 1, 1).data;
+    if (expected.some((value, i) => Math.abs(pixel[i] - value) > 2))
+      throw Error('expected ' + expected + ', got ' + pixel);
+  };
+  const table = new Float32Array([1, 0]);
+  const filter = {
+    name: 'componentTransfer',
+    funcR: {type: 'table', tableValues: table},
+    funcG: {type: 'discrete', tableValues: [0, 0.25, 0.75, 1]},
+    funcB: {type: 'gamma', exponent: 2},
+    funcA: {type: 'linear', slope: 0.5}
+  };
+  ctx.filter = new CanvasFilter(filter);
+  table.fill(0);
+  ctx.fillStyle = '#40808080';
+  ctx.fillRect(0, 0, 1, 1);
+  check(0, [191, 191, 64, 64]);
+  ctx.fillStyle = 'white';
+  ctx.fillRect(1, 0, 1, 1);
+  check(1, [0, 255, 255, 128]);
+
+  ctx.reset();
+  ctx.beginLayer({filter: [
+    {name: 'componentTransfer', funcR: {type: 'table', tableValues: new Set(['0.5'])},
+     funcG: {type: 'discrete', tableValues: []}, funcB: {type: 'identity'}},
+    {name: 'componentTransfer', funcR: {type: 'linear', slope: 3, intercept: -0.75}}
+  ]});
+  ctx.fillStyle = '#0080ff';
+  ctx.fillRect(0, 0, 1, 1);
+  ctx.endLayer();
+  check(0, [191, 128, 255, 255]);
+  check(1, [0, 0, 0, 0]);
+}
+"##,
+    )
+    .unwrap();
+}
+
+#[test]
+fn canvas_filter_component_transfer_converts_tables_before_opening_a_layer() {
+    let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
+    vm.eval(
+        r#"
+const ctx = new OffscreenCanvas(1, 1).getContext('2d');
+const descriptor = tableValues => ({name: 'componentTransfer', funcB: {type: 'table', tableValues}});
+for (const make of [obj => new CanvasFilter(obj), obj => ctx.beginLayer({filter: obj})]) {
+  for (const bad of [false, 1, null, {}, [Infinity], [NaN]]) {
+    try { make(descriptor(bad)); throw Error('accepted invalid table'); }
+    catch (e) { if (!(e instanceof TypeError)) throw e; }
+  }
+  const marker = {};
+  const sequence = { *[Symbol.iterator]() { yield 1; throw marker; } };
+  try { make(descriptor(sequence)); throw Error('ignored iterator error'); }
+  catch (e) { if (e !== marker) throw e; }
+}
+try { ctx.endLayer(); throw Error('invalid filter opened a layer'); }
+catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_filter_turbulence_is_seeded_repeatable_and_independent_of_source() {
     let mut vm = new_storage_html_test_vm("https://canvas-drawing.test/");
     vm.eval(
