@@ -1,5 +1,36 @@
 use super::*;
 
+#[test]
+fn media_loading_and_preload_keywords_follow_live_attribute_changes() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const tag of ['audio', 'video']) {
+                const media = document.createElement(tag);
+                for (const [name, keyword, fallback] of [
+                    ['loading', 'lazy', 'eager'], ['preload', 'none', 'auto'],
+                    ['preload', 'metadata', 'auto']
+                ]) {
+                    media.setAttributeNS('urn:other', 'n:' + name, keyword);
+                    if (media[name] !== fallback) return false;
+                    media.setAttribute(name, keyword.toUpperCase());
+                    if (media[name] !== keyword) return false;
+                    media.setAttribute(name, keyword + ' ');
+                    if (media[name] !== fallback) return false;
+                    media.removeAttribute(name);
+                    if (media[name] !== fallback) return false;
+                }
+            }
+            return true;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
 #[tokio::test]
 async fn media_cue_state_and_list_updates_ignore_author_getters() {
     use base64::Engine;
