@@ -3023,6 +3023,33 @@ fn vtt_cue_accessors_follow_webidl_and_resort_track_cues() {
     );
 }
 #[test]
+fn text_track_cache_keeps_list_identity_when_a_source_is_replaced() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const el = document.createElement('track');
+        el.src = 'one.vtt';
+        const track = el.track;
+        track.mode = 'hidden';
+        const list = track.cues;
+        track.addCue(new VTTCue(0, 1, 'a'));
+        if (!list || list.length !== 1) return 'first cue';
+        el.src = 'two.vtt';
+        if (el.track !== track || track.cues !== list || list.length !== 0) return 'clear';
+        const cue = new VTTCue(1, 2, 'b');
+        track.addCue(cue);
+        return el.track.cues[0] === cue && list.length === 1 ? 'ok' : 'replacement';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn text_track_id_and_cue_order_follow_wpt_edges() {
     let mut vm = new_storage_test_vm("https://text-track-order.test/");
 
