@@ -23,6 +23,35 @@ fn transfer_to_image_bitmap_is_an_enumerable_prototype_method_of_length_zero() {
 }
 
 #[test]
+fn offscreen_canvases_dispatch_context_events_with_independent_handlers() {
+    assert_eq!(
+        run(r#"
+        const canvas = new OffscreenCanvas(2, 1);
+        const other = new OffscreenCanvas(1, 1);
+        if (!(canvas instanceof EventTarget) ||
+            Object.getPrototypeOf(OffscreenCanvas.prototype) !== EventTarget.prototype) throw Error('prototype');
+        if (canvas.oncontextlost !== null || canvas.oncontextrestored !== null) throw Error('defaults');
+        const calls = [];
+        const lost = function (event) {
+            if (event.target !== canvas || this !== canvas) throw Error('receiver');
+            calls.push('lost');
+            return false;
+        };
+        canvas.oncontextlost = lost;
+        canvas.addEventListener('contextlost', () => calls.push('listener'));
+        canvas.oncontextrestored = () => calls.push('restored');
+        if (other.oncontextlost !== null || canvas.oncontextlost !== lost) throw Error('isolation');
+        const result = canvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+        canvas.oncontextlost = null;
+        canvas.dispatchEvent(new Event('contextlost'));
+        canvas.dispatchEvent(new Event('contextrestored'));
+        return [result, ...calls].join();
+    "#),
+        "false,lost,listener,listener,restored"
+    );
+}
+
+#[test]
 fn transfer_to_image_bitmap_without_a_context_throws_invalid_state_error() {
     let result = run("return caught(() => new OffscreenCanvas(4, 3).transferToImageBitmap());");
     assert_eq!(

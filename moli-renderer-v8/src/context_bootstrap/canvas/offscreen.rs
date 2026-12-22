@@ -5,6 +5,9 @@ use super::backing_store::{
 };
 use super::image_bitmap::build_image_bitmap_object;
 use super::*;
+use crate::context_bootstrap::{
+    simple_event_target_handler_getter_callback, simple_event_target_handler_setter_callback,
+};
 use crate::util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value, v8str,
 };
@@ -36,6 +39,24 @@ struct OffscreenCanvasPrototypeAccessorsDeclaration {
         enumerable
     )]
     height: (),
+    #[webapi(
+        accessor_property,
+        getter = simple_event_target_handler_getter_callback,
+        setter = simple_event_target_handler_setter_callback,
+        data = v8str(scope, "oncontextlost"),
+        setter_data = v8str(scope, "oncontextlost"),
+        enumerable
+    )]
+    oncontextlost: (),
+    #[webapi(
+        accessor_property,
+        getter = simple_event_target_handler_getter_callback,
+        setter = simple_event_target_handler_setter_callback,
+        data = v8str(scope, "oncontextrestored"),
+        setter_data = v8str(scope, "oncontextrestored"),
+        enumerable
+    )]
+    oncontextrestored: (),
 }
 
 #[derive(webidl::WebIdlArgs)]
