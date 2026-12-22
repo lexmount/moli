@@ -106,10 +106,12 @@ pub(in crate::streams) fn writable_stream_locked_getter<'s>(
 
 fn transform_stream_readable_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(readable) = stream_slot_object(scope, args.this(), TRANSFORM_STREAM_READABLE_SLOT)
+    let Some(readable) =
+        stream_slot_object(scope, instance.target(), TRANSFORM_STREAM_READABLE_SLOT)
     else {
         throw_type_error(
             scope,
@@ -122,10 +124,12 @@ fn transform_stream_readable_getter_callback<'s>(
 
 fn transform_stream_writable_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(writable) = stream_slot_object(scope, args.this(), TRANSFORM_STREAM_WRITABLE_SLOT)
+    let Some(writable) =
+        stream_slot_object(scope, instance.target(), TRANSFORM_STREAM_WRITABLE_SLOT)
     else {
         throw_type_error(
             scope,
@@ -139,30 +143,30 @@ fn transform_stream_writable_getter_callback<'s>(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TransformStream, enumerable)]
 struct TransformStreamPrototypeAttributesDeclaration {
-    #[webapi(accessor_property, getter = transform_stream_readable_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = transform_stream_readable_getter_callback)]
     readable: (),
 
-    #[webapi(accessor_property, getter = transform_stream_writable_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = transform_stream_writable_getter_callback)]
     writable: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TextEncoderStream, enumerable)]
 struct TextEncoderStreamPrototypeAttributesDeclaration {
-    #[webapi(accessor_property, getter = transform_stream_readable_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = transform_stream_readable_getter_callback)]
     readable: (),
 
-    #[webapi(accessor_property, getter = transform_stream_writable_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = transform_stream_writable_getter_callback)]
     writable: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TextDecoderStream, enumerable)]
 struct TextDecoderStreamPrototypeAttributesDeclaration {
-    #[webapi(accessor_property, getter = transform_stream_readable_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = transform_stream_readable_getter_callback)]
     readable: (),
 
-    #[webapi(accessor_property, getter = transform_stream_writable_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = transform_stream_writable_getter_callback)]
     writable: (),
 }
 
