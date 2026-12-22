@@ -10,8 +10,8 @@ fn object_reflector_id(
 ) -> anyhow::Result<ReflectorId> {
     let field_index = match object.internal_field_count() {
         1 => 0,
-        // Window wrappers retain their host pointer in field 0 because Window
-        // brand checks can cross realm boundaries.
+        // Field zero holds the host pointer on Window and the type ID on
+        // Node instances produced by their interface templates.
         2 => 1,
         count => bail!("wrapper has {count} internal fields, expected 1 or 2"),
     };

@@ -151,6 +151,7 @@ struct TypeEntry {
 struct TypeRegistry {
     key: v8::Global<v8::Private>,
     proxy_key: v8::Global<v8::Private>,
+    field_root: Option<v8::Global<v8::FunctionTemplate>>,
     types: RegisteredTypes,
 }
 
@@ -301,6 +302,7 @@ fn registry(scope: &mut v8::PinScope<'_, '_, ()>) -> Rc<RefCell<TypeRegistry>> {
     let registry = Rc::new(RefCell::new(TypeRegistry {
         proxy_key: v8::Global::new(scope, proxy_key),
         key: v8::Global::new(scope, key),
+        field_root: None,
         types: RegisteredTypes::default(),
     }));
     scope.as_mut().set_slot(registry.clone());
@@ -383,15 +385,50 @@ pub fn register_web_api_interfaces<C>(
     Ok(())
 }
 
+/// Reserve field zero for identity on two-field instances of one native
+/// template family. Other embedders use the same field count for unrelated
+/// data, so only V8's native template ancestry can opt an object in.
+pub fn register_web_api_type_field(
+    scope: &mut v8::PinScope<'_, '_, ()>,
+    root: v8::Local<'_, v8::FunctionTemplate>,
+) -> Result<(), BindError> {
+    let registry = registry(scope);
+    let mut registry = registry.borrow_mut();
+    if registry.field_root.is_some() {
+        return Err(BindError::new(
+            "Web API identity field template is already registered",
+        ));
+    }
+    registry.field_root = Some(v8::Global::new(scope, root));
+    Ok(())
+}
+
+fn uses_type_field(
+    scope: &mut v8::PinScope<'_, '_>,
+    object: v8::Local<'_, v8::Object>,
+    registry: &RefCell<TypeRegistry>,
+) -> bool {
+    object.internal_field_count() == 2
+        && registry
+            .borrow()
+            .field_root
+            .as_ref()
+            .is_some_and(|root| v8::Local::new(scope, root).has_instance(object.into()))
+}
+
 // Callers have already unwrapped a registered proxy or rejected proxies.
 fn target_type_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
     registry: &Rc<RefCell<TypeRegistry>>,
 ) -> Option<usize> {
-    let key = v8::Local::new(scope, &registry.borrow().key);
-    let value = target.get_private(scope, key)?;
-    let id = v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize;
+    let value = if uses_type_field(scope, target, registry) {
+        v8::Local::<v8::Uint32>::try_from(target.get_internal_field(scope, 0)?).ok()?
+    } else {
+        let key = v8::Local::new(scope, &registry.borrow().key);
+        v8::Local::<v8::Uint32>::try_from(target.get_private(scope, key)?).ok()?
+    };
+    let id = value.value() as usize;
     (id < registry.borrow().types.len()).then_some(id)
 }
 
@@ -528,9 +565,14 @@ fn set_identity<'s>(
     id: u32,
     interface: &'static str,
 ) -> Result<(), BindError> {
-    let key = v8::Local::new(scope, &registry.borrow().key);
     let value = v8::Integer::new_from_unsigned(scope, id);
-    if object.set_private(scope, key, value.into()) != Some(true) {
+    let installed = if uses_type_field(scope, object, registry) {
+        object.set_internal_field(0, value.into())
+    } else {
+        let key = v8::Local::new(scope, &registry.borrow().key);
+        object.set_private(scope, key, value.into()) == Some(true)
+    };
+    if !installed {
         return Err(BindError::new(format!(
             "failed to initialize `{interface}` identity"
         )));

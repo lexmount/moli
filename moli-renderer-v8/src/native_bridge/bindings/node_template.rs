@@ -16,8 +16,6 @@ pub(super) fn install_node_wrapper_template<'s, 'i>(
     template: v8::Local<'s, v8::ObjectTemplate>,
     descriptor: &BridgeDescriptor,
 ) {
-    assert!(template.set_internal_field_count(1));
-
     if descriptor.interface.name() == "HTMLDocument" {
         named_access::install_document_named_property_handler(template);
     }
