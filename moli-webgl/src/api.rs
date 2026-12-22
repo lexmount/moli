@@ -2,7 +2,7 @@
 //! Overloads with a source offset or length are handled when copying their payload.
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Kind {
     Buffer,
     Texture,

@@ -37,6 +37,8 @@ pub(super) fn notify<'s>(
 ) {
     if s.phase.get() == Phase::Active {
         s.phase.set(Phase::Notify { explicit });
+        s.resources.reset();
+        resources::clear_links(scope, ctx);
         s.error.set(0x9242); // CONTEXT_LOST_WEBGL, reported once.
         queue(scope, ctx);
     }
@@ -120,9 +122,8 @@ fn run_task<'s>(
             s.discard_before_use.set(false);
             s.dirty.set(false);
             s.phase.set(Phase::Active);
-            let registry = v8::Map::new(scope);
+            let registry = v8::Object::new(scope);
             set_private_value(scope, ctx, OBJECTS, registry.into());
-            set_private_value(scope, ctx, PROGRAM, v8::null(scope).into());
             s.changed(scope, canvas);
             dispatch_context_event(scope, canvas, "webglcontextrestored", "");
         }
