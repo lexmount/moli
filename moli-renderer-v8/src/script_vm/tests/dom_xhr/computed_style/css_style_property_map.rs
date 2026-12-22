@@ -534,6 +534,15 @@ fn css_style_declarations_commit_before_custom_element_reactions() {
 }
 
 #[test]
+fn css_style_property_maps_preserve_typed_column_rules_until_css_replaces_them() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-column-rules.test/",
+        "<!doctype html><style>.test {}</style><div></div>",
+    );
+    assert_eq!(vm.eval(include_str!("css_column_rules.js")).unwrap(), "ok");
+}
+
+#[test]
 fn css_style_property_maps_defer_percentage_ranges_until_computed_values() {
     let mut vm = new_parsed_test_vm(
         "https://css-percentage-ranges.test/",
