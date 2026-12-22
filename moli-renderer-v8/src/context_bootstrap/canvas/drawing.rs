@@ -18,6 +18,7 @@ struct ShadowStyle {
     sigma: f64,
 }
 
+#[derive(Default)]
 pub(super) struct CanvasDrawingState {
     operation: CompositeOperation,
     filter: Option<std::rc::Rc<super::filters::CanvasFilter>>,

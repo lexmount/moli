@@ -1,6 +1,7 @@
 //! Native Path2D construction and shared CanvasPath bindings.
 
 use super::*;
+mod focus;
 mod hit_testing;
 mod round_rect;
 use super::{path::Canvas2dPathState, state::canvas_path_state};
@@ -80,6 +81,13 @@ canvas_draw_path_declaration!(
 );
 
 #[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable)]
+struct CanvasUserInterfaceDeclaration {
+    #[webapi(method = "drawFocusIfNeeded", length = 1, callback = focus::draw_focus_if_needed)]
+    draw_focus_if_needed: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Path2D, enumerable)]
 struct Path2dPrototypeDeclaration {
     #[webapi(method = "addPath", length = 1, resolved_callback = add_path_callback)]
@@ -99,6 +107,7 @@ pub(crate) fn install_canvas_path_bindings<'s>(
         "CanvasRenderingContext2D" => {
             CanvasPathDeclaration::initialize_prototype_template(scope, prototype);
             CanvasDrawPathDeclaration::initialize_prototype_template(scope, prototype);
+            CanvasUserInterfaceDeclaration::initialize_prototype_template(scope, prototype);
         }
         "OffscreenCanvasRenderingContext2D" => {
             OffscreenCanvasPathDeclaration::initialize_prototype_template(scope, prototype);

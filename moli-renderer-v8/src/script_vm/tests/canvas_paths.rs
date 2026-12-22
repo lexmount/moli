@@ -1,6 +1,92 @@
 use super::*;
 
 #[test]
+fn canvas_draw_focus_if_needed_requires_a_focused_descendant() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-focus.test/",
+        "<!doctype html><canvas width=40 height=40><label><button>inside</button></label></canvas><input>",
+    );
+    vm.eval(
+        r#"
+const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d');
+const inside = canvas.querySelector('button'), outside = document.querySelector('input');
+const draw = CanvasRenderingContext2D.prototype.drawFocusIfNeeded;
+if (draw.length !== 1 || 'drawFocusIfNeeded' in OffscreenCanvasRenderingContext2D.prototype)
+  throw Error('CanvasUserInterface exposure');
+ctx.rect(5, 5, 20, 20);
+const painted = () => ctx.getImageData(0, 0, 40, 40).data.some(Boolean);
+outside.focus();
+ctx.drawFocusIfNeeded(inside);
+ctx.drawFocusIfNeeded(outside);
+if (painted()) throw Error('unexpected focus ring');
+inside.focus();
+ctx.drawFocusIfNeeded(inside);
+if (!painted()) throw Error('missing focus ring');
+ctx.clearRect(0, 0, 40, 40);
+outside.focus();
+ctx.drawFocusIfNeeded(inside);
+if (painted()) throw Error('stale focus');
+for (const invoke of [
+  () => draw.call({}, inside), () => ctx.drawFocusIfNeeded(),
+  () => ctx.drawFocusIfNeeded({}), () => ctx.drawFocusIfNeeded(inside, inside),
+  () => ctx.drawFocusIfNeeded(new Path2D(), document)
+]) {
+  try { invoke(); throw Error('accepted an invalid call'); }
+  catch (e) { if (!(e instanceof TypeError)) throw e; }
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn canvas_draw_focus_if_needed_uses_the_path_and_clip_without_author_styles() {
+    let mut vm = new_parsed_test_vm(
+        "https://canvas-focus.test/",
+        "<!doctype html><canvas width=48 height=40><p tabindex=1>focus</p></canvas>",
+    );
+    vm.eval(
+        r#"
+const ctx = document.querySelector('canvas').getContext('2d');
+const element = document.querySelector('p');
+element.focus();
+const pixel = (x, y) => ctx.getImageData(x, y, 1, 1).data[3] > 0;
+const path = new Path2D();
+path.rect(5, 5, 20, 20);
+ctx.beginLayer();
+ctx.save();
+ctx.rect(0, 0, 24, 40);
+ctx.clip();
+ctx.beginPath();
+ctx.rect(5, 5, 20, 20);
+ctx.translate(12, 0);
+ctx.globalAlpha = 0;
+ctx.globalCompositeOperation = 'destination-out';
+ctx.lineWidth = 30;
+ctx.filter = 'opacity(0)';
+ctx.drawFocusIfNeeded(path, element);
+if (ctx.globalAlpha !== 0 || ctx.lineWidth !== 30 || ctx.getTransform().e !== 12)
+  throw Error('drawing a ring changed context state');
+ctx.restore();
+ctx.endLayer();
+if (!pixel(17, 15) || pixel(5, 15) || pixel(37, 15) || pixel(28, 5))
+  throw Error('explicit path transform or clip');
+ctx.clearRect(0, 0, 48, 40);
+ctx.translate(12, 0);
+ctx.drawFocusIfNeeded(element);
+if (!pixel(5, 15) || pixel(17, 15)) throw Error('transformed the default path twice');
+ctx.reset();
+ctx.moveTo(5, 5);
+ctx.lineTo(25, 5);
+ctx.lineTo(25, 25);
+ctx.drawFocusIfNeeded(element);
+if (!pixel(15, 5) || pixel(15, 15)) throw Error('implicitly closed an open path');
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn canvas_clipping_registered_native_proxies_share_identity_and_reject_author_wrappers() {
     let mut vm = new_storage_page_task_executor_test_vm("https://canvas-clip-proxy.test/");
     vm.eval("globalThis.clipContext=new OffscreenCanvas(8,8).getContext('2d');globalThis.clipPath=new Path2D();clipPath.rect(0,0,4,8);clipContext.fillStyle='red';clipContext.fillRect(0,0,8,8);").unwrap();
