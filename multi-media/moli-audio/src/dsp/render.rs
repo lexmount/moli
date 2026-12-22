@@ -337,14 +337,11 @@ fn prepare(
                 ChannelMode::Explicit => node.channels.count,
             },
         };
-        // These processors have stereo output even when their input is mono.
-        let output = if matches!(
-            node.processor,
-            Processor::Compressor(_) | Processor::StereoPanner(_) | Processor::Panner(_)
-        ) {
-            2
-        } else {
-            input
+        let output = match &node.processor {
+            Processor::Compressor(_) | Processor::StereoPanner(_) | Processor::Panner(_) => 2,
+            // A previously wider input may still have filter history in a retired channel.
+            Processor::WaveShaper(shaper) => input.max(shaper.tail_width()),
+            _ => input,
         };
         widths[id] = ChannelWidths { input, output };
         // Connected silence still affects mixing format. Prune those edges
@@ -638,6 +635,48 @@ mod tests {
         let rendered = render(vec![destination], 0, frames, 8192.0).ok().unwrap();
         assert_eq!(rendered.channels[0].len(), 270 * size_of::<f32>());
         assert_eq!(rendered.duration, 288.0 / 8192.0);
+    }
+
+    #[test]
+    fn offline_wave_shaper_preserves_a_retired_stereo_channel_until_its_tail_drains() {
+        use crate::dsp::{Oversampling, WaveShaper};
+        for mode in [Oversampling::Twice, Oversampling::FourTimes] {
+            let mut shaper = WaveShaper::new(Some(Box::new([-1.0, 0.0, 1.0])), mode);
+            let mut channels = [[0.0; 128]; 2];
+            channels[1][127] = 1.0;
+            shaper.render(128, 2, &mut channels);
+            let mut nodes = [Node {
+                processor: Processor::WaveShaper(Box::new(shaper)),
+                inputs: vec![],
+                channels: Channels {
+                    count: 1,
+                    mode: ChannelMode::Max,
+                    speakers: false,
+                },
+            }];
+            let (active, widths, _) = prepare(
+                &mut nodes,
+                &[0],
+                &[false],
+                0,
+                128,
+                8000.0,
+                &mut WaveTables::new(8000.0),
+            )
+            .ok()
+            .unwrap();
+            assert!(active[0]);
+            assert_eq!((widths[0].input, widths[0].output), (1, 2));
+            let Processor::WaveShaper(shaper) = &mut nodes[0].processor else {
+                unreachable!()
+            };
+            let mut tail = [[0.0; 128]; 2];
+            shaper.render(128, 1, &mut tail);
+            assert!(tail[1].iter().any(|&v| v != 0.0));
+            assert_eq!(tail[0], [0.0; 128]);
+            assert_eq!(shaper.tail_width(), 0);
+            assert!(!shaper.generates_signal());
+        }
     }
 
     #[test]
