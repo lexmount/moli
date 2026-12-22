@@ -357,3 +357,48 @@ fn canceled_fragment_hyperlink_does_not_reveal_closed_details() {
         .expect("canceled fragment activation");
     assert_eq!(result, r#"[false,""]"#);
 }
+
+#[tokio::test]
+async fn parsed_details_coalesce_with_close_then_reopen_in_separate_turns() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm("https://details-parser.test/");
+    let count = vm.eval(r#"
+        globalThis.log = [];
+        globalThis.node = new DOMParser().parseFromString("<details open></details>", "text/html").querySelector("details");
+        node.addEventListener("toggle", e => log.push([e.oldState, e.newState, e.source === null].join("/")));
+        node.open = false;
+        String(log.length)
+    "#).unwrap();
+    assert_eq!(count, "0");
+    assert!(
+        vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::ElementToggle,
+            &loader
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(vm.eval("log.join()").unwrap(), "closed/closed/true");
+    vm.eval("node.open = true; node.setAttribute('open', 'changed')")
+        .unwrap();
+    assert!(
+        vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::ElementToggle,
+            &loader
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        vm.eval("log.join()").unwrap(),
+        "closed/closed/true,closed/open/true"
+    );
+    assert!(
+        !vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::ElementToggle,
+            &loader
+        )
+        .await
+        .unwrap()
+    );
+}
