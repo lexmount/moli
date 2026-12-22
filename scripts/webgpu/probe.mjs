@@ -16,25 +16,73 @@ export async function probe() {
         canSwitchTo2D: !!canvas.getContext('2d'),
     };
     if (!api) return out;
+    out.globals = Object.getOwnPropertyNames(globalThis).filter(k => /^(GPU|WGSL)/.test(k));
+    out.namespace = [Object.prototype.toString.call(GPUBufferUsage), GPUBufferUsage.MAP_READ];
+    out.labelSetter = Object.getOwnPropertyDescriptor(GPUBuffer.prototype, 'label').set.name;
     out.sameGPU = api === navigator.gpu;
     out.preferred = api.getPreferredCanvasFormat();
-    const adapter = await api.requestAdapter();
+    const features = api.wgslLanguageFeatures;
+    const visited = [];
+    features.forEach(function (value, key, owner) {
+        if (key === value && owner === features && this === api) visited.push(value);
+    }, api);
+    out.language = {
+        tag: Object.prototype.toString.call(features),
+        same: features === api.wgslLanguageFeatures,
+        readonly: !('add' in features || 'delete' in features || 'clear' in features),
+        iterable: features[Symbol.iterator] === features.values,
+        entries: [...features.entries()].every(([k, v]) => k === v && features.has(k)),
+        values: [...features],
+        size: features.size,
+        visited,
+    };
+    out.canvasOwner = ctx.canvas === canvas;
+    out.configuration = ctx.getConfiguration();
+    try {
+        ctx.getCurrentTexture();
+    } catch (e) {
+        out.beforeConfigure = e.name;
+    }
+    const error = new GPUValidationError('test');
+    const event = new GPUUncapturedErrorEvent('uncapturederror', { error });
+    out.errors = [
+        error instanceof GPUError,
+        event.error === error,
+        event.error.message,
+        new GPUPipelineError('test', { reason: 'validation' }).reason,
+    ];
+    const request = api.requestAdapter();
+    out.promise = request instanceof Promise;
+    const adapter = await request;
     out.adapter = adapter?.constructor.name ?? null;
-    if (!adapter) return out;
+    if (!adapter) {
+        try {
+            const invalid = api.requestAdapter({ powerPreference: 'invalid' });
+            out.rejected = invalid instanceof Promise;
+            await invalid;
+        } catch (e) {
+            out.badPreference = e.name;
+        }
+        out.fallback = await api.requestAdapter({ forceFallbackAdapter: true });
+        out.compatibility = await api.requestAdapter({ featureLevel: 'compatibility' });
+        return out;
+    }
     out.fallback = adapter.info.isFallbackAdapter;
     const dev = await adapter.requestDevice();
     try {
-        try {
-            ctx.getCurrentTexture();
-        } catch (e) {
-            out.beforeConfigure = e.name;
-        }
+        out.capabilities = [adapter.features, dev.features].every(
+            (set) => set instanceof GPUSupportedFeatures && !('add' in set),
+        );
+        out.limit = adapter.limits.maxTextureDimension2D;
         ctx.configure({ device: dev, format: out.preferred });
         dev.pushErrorScope('validation');
         dev.createShaderModule({ code: 'invalid shader' });
         out.invalidWGSL = (await dev.popErrorScope())?.constructor.name;
+        // The native build must accept the language extensions it advertises.
+        const requires = [...features].map(name => 'requires ' + name + ';').join('\n');
         const module = dev.createShaderModule({
-            code: `@group(0) @binding(0) var<storage, read_write> dst: array<u32>;
+            code: `${requires}
+@group(0) @binding(0) var<storage, read_write> dst: array<u32>;
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     dst[id.x] = id.x * id.x + 1u;

@@ -17,6 +17,8 @@ on:
       - moli-renderer-v8/src/context_bootstrap/navigator_runtime/navigator.rs
       - moli-renderer-v8/src/worker/global_scope/async_tasks.rs
       - moli-webapi/src/webgpu.rs
+      - moli-webapi/src/webidl_iterator.rs
+      - moli-renderer-v8/src/worker/global_scope/bootstrap.rs
       - moli-renderer-v8/src/context_bootstrap/webgpu/**
       - moli-renderer-v8/src/context_bootstrap/owner_promise.rs
       - moli-renderer-v8/src/context_bootstrap/canvas/**
@@ -69,7 +71,14 @@ jobs:
       - name: Default build keeps the facade
         run: |
           cargo build --locked -p moli
-          node scripts/webgpu/smoke.mjs target/debug/moli disabled
+          for package in moli moli-headless; do
+            graph=$(cargo tree --locked -p "$package" --edges normal --prefix none)
+            if grep -E '^(moli-webgpu|wgpu-core|wgpu-hal|naga) ' <<< "$graph"; then
+              echo "Default $package must not link the GPU backend"
+              exit 1
+            fi
+          done
+          node scripts/webgpu/smoke.mjs target/debug/moli facade
       - name: Exercise GPU and no-adapter paths
         run: |
           cargo test --locked -p moli-webgpu --features webgpu -- --nocapture
