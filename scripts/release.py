@@ -117,7 +117,7 @@ def verify_release_features(target: str) -> None:
         ],
         capture_output=True,
     ).stdout
-    desktop = re.compile(r'\bfeature "molio"|\bmolio v|\bgpui(?:[-_]ce[\w-]*)? (?:v|feature\b)')
+    desktop = re.compile(r'\bfeature "molio"|\bmolio v|\bmoli-webgl (?:v|feature\b)|\bgpui(?:[-_]ce[\w-]*)? (?:v|feature\b)')
     for line in output.splitlines():
         if desktop.search(line):
             raise ReleaseError(f"desktop dependency in moli release build: {line.strip()}")

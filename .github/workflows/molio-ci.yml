@@ -5,6 +5,11 @@ on:
     types: [opened, synchronize, reopened]
     paths: &build_paths
       - client/**
+      - moli/tests/fetch_cli/webgl.rs
+      - moli/Cargo.toml
+      - scripts/prepare-webgl.py
+      - scripts/check-webgl-conformance.py
+      - scripts/fixtures/webgl-canvases.js
       - moli-*/**
       - multi-media/**
       - '!moli-benchmark/**'
@@ -41,7 +46,10 @@ jobs:
     name: molio Linux
     runs-on: ubuntu-latest
     container: public.ecr.aws/docker/library/rust:1.100.0-bookworm
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -58,7 +66,7 @@ jobs:
         run: |
           set -eu
           apt-get update
-          apt-get install --yes --no-install-recommends cmake libclang-dev pkg-config \
+          apt-get install --yes --no-install-recommends cmake libclang-dev pkg-config python3 unzip ca-certificates \
             libfontconfig1-dev libwayland-dev libx11-dev libxcb1-dev libxcb-shape0-dev \
             libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
 
@@ -74,3 +82,39 @@ jobs:
 
       - name: Run desktop tests
         run: cargo nextest run --locked -p molio -p moli-core --bins --test viewport --profile ci
+
+      - name: Build native WebGL and package desktop Molio
+        run: |
+          set -eu
+          cargo build --locked -p molio -p moli --features moli/webgl
+          python3 scripts/prepare-webgl.py target/debug --package-molio target/molio-linux64.zip
+          unzip -q target/molio-linux64.zip -d target/mol-verify
+
+      - name: Exercise packaged helper, canvas lifecycle and V8 garbage collection
+        env:
+          MOLI_WEBGL_BACKEND: swiftshader
+        run: |
+          set -eu
+          export MOLI_WEBGL_EXECUTABLE="$PWD/target/mol-verify/molio"
+          cargo nextest run --locked -p moli-webgl -p moli-renderer-v8 -p moli \
+            --features moli/webgl,moli-renderer-v8/webgl --lib --test angle --test fetch_cli \
+            --run-ignored all --no-tests fail --test-threads 4 --no-fail-fast \
+            -E 'test(webgl) | test(canvas_factories) | test(readback_respects_pack_bounds)'
+
+      - name: Check Khronos WebGL regression groups
+        run: python3 scripts/check-webgl-conformance.py target/debug/moli --jobs 2
+
+      - name: Save conformance results
+        if: always() && hashFiles('target/webgl-conformance.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: webgl-conformance
+          path: target/webgl-conformance.json
+
+      - name: Save tested desktop bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: molio-linux64-debug
+          path: target/molio-linux64.zip
+          compression-level: 0
+          retention-days: 7
