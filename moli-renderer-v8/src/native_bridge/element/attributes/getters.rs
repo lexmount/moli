@@ -31,6 +31,26 @@ pub(super) fn element_method_receiver<'s>(
     Some((runtime_ptr, handle))
 }
 
+fn parse_attribute_lookup<'s, T: webidl::WebIdlArguments<'s>>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    runtime: *mut super::super::super::PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+) -> Option<(
+    *mut super::super::super::PageScriptHost,
+    crate::document_runtime::DomHandle,
+    T,
+)> {
+    let parsed = webidl::parse_args::<T>(scope, args)?;
+    // Only object coercion can run script and move the receiver to another tree.
+    let (runtime, handle) = if args.get(0).is_object() || args.get(1).is_object() {
+        node_runtime_and_handle_from_args_or_detached(scope, args).ok()?
+    } else {
+        (runtime, handle)
+    };
+    Some((runtime, handle, parsed))
+}
+
 pub(in crate::native_bridge) fn node_has_attribute_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -44,7 +64,9 @@ pub(in crate::native_bridge) fn node_has_attribute_callback<'s>(
         document::detached_has_attribute_method_callback(scope, args, rv);
         return;
     }
-    let Some(parsed) = webidl::parse_args::<AttributeNameArgs>(scope, &args) else {
+    let Some((runtime_ptr, handle, parsed)) =
+        parse_attribute_lookup::<AttributeNameArgs>(scope, &args, runtime_ptr, handle)
+    else {
         rv.set_bool(false);
         return;
     };
@@ -69,7 +91,9 @@ pub(in crate::native_bridge) fn node_has_attribute_ns_callback<'s>(
         document::detached_has_attribute_ns_method_callback(scope, args, rv);
         return;
     }
-    let Some(parsed) = webidl::parse_args::<AttributeNamespaceNameArgs>(scope, &args) else {
+    let Some((runtime_ptr, handle, parsed)) =
+        parse_attribute_lookup::<AttributeNamespaceNameArgs>(scope, &args, runtime_ptr, handle)
+    else {
         rv.set_bool(false);
         return;
     };
@@ -133,7 +157,9 @@ pub(in crate::native_bridge) fn node_get_attribute_callback<'s>(
         document::detached_get_attribute_method_callback(scope, args, rv);
         return;
     }
-    let Some(parsed) = webidl::parse_args::<AttributeNameArgs>(scope, &args) else {
+    let Some((runtime_ptr, handle, parsed)) =
+        parse_attribute_lookup::<AttributeNameArgs>(scope, &args, runtime_ptr, handle)
+    else {
         rv.set_null();
         return;
     };
@@ -165,7 +191,9 @@ pub(in crate::native_bridge) fn node_get_attribute_ns_callback<'s>(
         document::detached_get_attribute_ns_method_callback(scope, args, rv);
         return;
     }
-    let Some(parsed) = webidl::parse_args::<AttributeNamespaceNameArgs>(scope, &args) else {
+    let Some((runtime_ptr, handle, parsed)) =
+        parse_attribute_lookup::<AttributeNamespaceNameArgs>(scope, &args, runtime_ptr, handle)
+    else {
         rv.set_null();
         return;
     };

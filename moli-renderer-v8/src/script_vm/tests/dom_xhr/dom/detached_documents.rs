@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn attribute_name_conversion_follows_adoption_without_repeating_user_code() {
+    let mut vm = new_storage_html_test_vm("https://attribute-lookup.test/");
+    vm.eval(
+        r#"
+      (() => {
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const other = frame.contentDocument;
+        const el = document.body.appendChild(document.createElement('div'));
+        let calls = 0;
+        const adopt = (doc, key) => ({
+          toString() {
+            calls++;
+            doc.adoptNode(el);
+            doc.body.appendChild(el);
+            el.setAttribute('data-label', 'value' + calls);
+            el.setAttributeNS('urn:item', 'item:id', 'item' + calls);
+            return key;
+          }
+        });
+        if (el.getAttribute(adopt(other, 'data-label')) !== 'value1') throw Error('get');
+        if (el.getAttributeNS('urn:item', adopt(document, 'id')) !== 'item2') throw Error('getNS');
+        if (!el.hasAttribute(adopt(other, 'data-label'))) throw Error('has');
+        if (!el.hasAttributeNS(adopt(document, 'urn:item'), 'id')) throw Error('hasNS');
+        if (calls !== 4 || el.ownerDocument !== document) throw Error('conversion count');
+        const marker = {};
+        try { el.getAttribute({toString() { throw marker; }}); }
+        catch (error) { if (error === marker) return; }
+        throw Error('lost conversion exception');
+      })()
+    "#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn detached_document_write_continues_inside_adopted_open_elements() {
     let mut vm = new_storage_html_test_vm("https://detached-document-write.test/");
     let result = vm
