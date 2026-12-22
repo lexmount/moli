@@ -1023,6 +1023,40 @@ fn top_level_native_mutations_preserve_nested_rule_tree() {
 }
 
 #[test]
+fn replacing_a_nested_group_notifies_its_enclosing_selector_once() {
+    let registry = LiveStylesheetRegistry::default();
+    let sheet = registry.create_inline_with_shared_initial_contents(
+        ".owner { @media all { color: red; } }",
+        url::Url::parse("https://example.test/nested.css").unwrap(),
+        QuirksMode::NoQuirks,
+        SharedRwLock::new(),
+    );
+    sheet
+        .replace_nested_rule(
+            &[0],
+            "@media print { color: blue; }",
+            0,
+            CssRuleType::Style.bit(),
+            Some(CssRuleType::Style),
+        )
+        .unwrap();
+    let journal = sheet.cascade_mutation_journal();
+    let journal = journal.lock();
+    let LiveStylesheetCascadeMutation::Rules(changes) = journal.back().unwrap().mutation() else {
+        panic!("expected exact mutations");
+    };
+    assert_eq!(changes.len(), 3);
+    assert_eq!(changes[0].change_kind(), RuleChangeKind::Removal);
+    assert_eq!(changes[1].change_kind(), RuleChangeKind::Insertion);
+    assert_eq!(
+        changes[2].change_kind(),
+        RuleChangeKind::StyleRuleDeclarations
+    );
+    assert!(matches!(changes[2].rule(), CssRule::Style(_)));
+    assert!(changes[2].ancestors().is_empty());
+}
+
+#[test]
 fn nested_native_mutations_are_transactional_and_preserve_wrapper_paths() {
     let registry = LiveStylesheetRegistry::default();
     let shared_lock = SharedRwLock::new();
