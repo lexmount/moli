@@ -20,6 +20,41 @@ impl WebApiType {
     }
 }
 
+/// A native target and its most-derived Web IDL type from the same lookup.
+#[derive(Clone, Copy)]
+pub struct WebApiInstance<'s> {
+    target: v8::Local<'s, v8::Object>,
+    ty: WebApiType,
+}
+
+impl<'s> WebApiInstance<'s> {
+    pub fn target(self) -> v8::Local<'s, v8::Object> {
+        self.target
+    }
+
+    pub fn ty(self) -> WebApiType {
+        self.ty
+    }
+
+    pub(crate) fn resolve(
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        expected: Option<&str>,
+    ) -> Option<Self> {
+        let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>().cloned()?;
+        let target = native_identity_target(scope, object, &registry)?;
+        let id = target_type_id(scope, target, &registry)?;
+        let registry = registry.borrow();
+        if expected.is_some_and(|name| !registry.implements(id, name)) {
+            return None;
+        }
+        let ty = WebApiType {
+            name: registry.entries[id].name,
+        };
+        Some(Self { target, ty })
+    }
+}
+
 #[derive(Clone)]
 struct TypeEntry {
     name: &'static str,
@@ -153,16 +188,16 @@ pub fn register_web_api_interfaces<C>(
     Ok(())
 }
 
-fn object_identity<'s>(
+// Callers have already unwrapped a registered proxy or rejected proxies.
+fn target_type_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    target: v8::Local<'s, v8::Object>,
     registry: &Rc<RefCell<TypeRegistry>>,
-) -> Option<(v8::Local<'s, v8::Object>, usize)> {
-    let object = native_identity_target(scope, object, registry)?;
+) -> Option<usize> {
     let key = v8::Local::new(scope, &registry.borrow().key);
-    let value = object.get_private(scope, key)?;
+    let value = target.get_private(scope, key)?;
     let id = v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize;
-    (id < registry.borrow().entries.len()).then_some((object, id))
+    (id < registry.borrow().entries.len()).then_some(id)
 }
 
 /// Reads the object's own native identity, or the target identity of an
@@ -172,11 +207,7 @@ pub fn web_api_object_type<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<WebApiType> {
-    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.clone();
-    let (_, id) = object_identity(scope, object, &registry)?;
-    Some(WebApiType {
-        name: registry.borrow().entries[id].name,
-    })
+    WebApiInstance::resolve(scope, object, None).map(WebApiInstance::ty)
 }
 
 /// Returns the native backing object for a branded instance. Only explicitly
@@ -186,8 +217,7 @@ pub fn web_api_object_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>().cloned()?;
-    object_identity(scope, object, &registry).map(|(target, _)| target)
+    WebApiInstance::resolve(scope, object, None).map(WebApiInstance::target)
 }
 
 pub fn implements_interface<'s>(
@@ -195,17 +225,7 @@ pub fn implements_interface<'s>(
     object: v8::Local<'s, v8::Object>,
     expected: &str,
 ) -> bool {
-    interface_target(scope, object, expected).is_some()
-}
-
-pub(crate) fn interface_target<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    expected: &str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>().cloned()?;
-    let (target, id) = object_identity(scope, object, &registry)?;
-    registry.borrow().implements(id, expected).then_some(target)
+    WebApiInstance::resolve(scope, object, Some(expected)).is_some()
 }
 
 /// Attaches identity to an initialized native instance. Generated declarations
@@ -226,7 +246,7 @@ pub fn initialize_web_api_object<'s>(
     let object = native_identity_target(scope, object, &registry)
         .ok_or_else(|| BindError::new("author proxies cannot carry platform identity"))?;
     let id = registry.borrow_mut().intern(interface);
-    if let Some((_, existing)) = object_identity(scope, object, &registry) {
+    if let Some(existing) = target_type_id(scope, object, &registry) {
         let registry = registry.borrow();
         if registry.implements(existing, interface) {
             return Ok(());
@@ -285,7 +305,7 @@ pub fn register_web_api_proxy<'s>(
     let registry = registry(scope);
     let target = v8::Local::<v8::Object>::try_from(proxy.get_target(scope))
         .map_err(|_| BindError::new("native proxy requires an object target"))?;
-    if target.is_proxy() || object_identity(scope, target, &registry).is_none() {
+    if target.is_proxy() || target_type_id(scope, target, &registry).is_none() {
         return Err(BindError::new("native proxy requires a branded target"));
     }
     let handler = v8::Local::<v8::Object>::try_from(proxy.get_handler(scope))

@@ -626,9 +626,12 @@ fn node_receiver_reads_only_branded_targets_and_preserves_attr_and_detached_node
     let mut vm = native_node_alias_test_vm(
         r#"
         const doc = document.implementation.createHTMLDocument('');
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const owner = frame.contentDocument.createElement('div');
+        owner.setAttribute('data-y', 'attached');
         globalThis.nodeAliasTargets = [
           document.body, document.createTextNode('x'), document.createAttribute('data-x'),
-          doc.createElement('span'), doc.createDocumentFragment()
+          doc.createElement('span'), doc.createDocumentFragment(), owner.getAttributeNode('data-y')
         ];
         "#,
     );
@@ -636,14 +639,21 @@ fn node_receiver_reads_only_branded_targets_and_preserves_attr_and_detached_node
         r#"
         const type = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType').get;
         const name = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName').get;
-        const types = [1, 3, 2, 1, 11];
-        const names = ['BODY', '#text', 'data-x', 'SPAN', '#document-fragment'];
+        const types = [1, 3, 2, 1, 11, 2];
+        const names = ['BODY', '#text', 'data-x', 'SPAN', '#document-fragment', 'data-y'];
+        Object.setPrototypeOf(nodeAliasTargets[2], null);
         for (const nodes of [nodeAliasTargets, nodeAliases]) {
           nodes.forEach((node, i) => {
             assertAlias(type.call(node) === types[i], 'wrong type ' + i);
             assertAlias(name.call(node) === names[i], 'wrong name ' + i);
           });
         }
+        const value = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeValue').get;
+        const attr = nodeAliasTargets[5];
+        assertAlias(value.call(nodeAliases[5]) === 'attached', 'foreign Attr value');
+        attr.ownerElement.removeAttributeNode(attr);
+        assertAlias(attr.ownerElement === null && value.call(nodeAliases[5]) === 'attached',
+                    'detached Attr value');
         for (const invalid of [Object.create(document.body), new Proxy(document.body, aliasHandlerTemplate),
                                revokedNodeAlias, document.body.classList]) {
           let rejected = false;

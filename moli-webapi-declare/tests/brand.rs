@@ -78,6 +78,11 @@ fn declarations_brand_instances_and_preserve_derived_identity_across_realms() {
     );
     assert!(implements_interface(scope, object, "TestBase"));
     assert_eq!(web_api_object_target(scope, object), Some(object));
+    let instance = interfaces::TestBase::DESCRIPTOR
+        .resolve_instance(scope, object)
+        .unwrap();
+    assert_eq!(instance.target(), object);
+    assert_eq!(instance.ty().name(), interfaces::TestDerived::NAME);
 }
 
 #[test]
@@ -237,15 +242,25 @@ fn only_explicitly_registered_native_proxies_share_target_identity() {
     let scope = &mut scope.init();
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
-    let target = Base::new().bind(scope).unwrap();
+    let target = Derived::new().bind(scope).unwrap();
     let handler = v8::Object::new(scope);
     let native = v8::Proxy::new(scope, target, handler).unwrap();
     let native_object = v8::Local::<v8::Object>::from(native);
+    let base = interfaces::TestBase::DESCRIPTOR;
+    assert!(base.resolve_instance(scope, native_object).is_none());
     assert_eq!(web_api_object_type(scope, native_object), None);
     assert_eq!(web_api_object_target(scope, native_object), None);
     moli_webapi_declare::register_web_api_proxy(scope, native).unwrap();
     assert!(implements_interface(scope, native_object, "TestBase"));
     assert_eq!(web_api_object_target(scope, native_object), Some(target));
+    let instance = base.resolve_instance(scope, native_object).unwrap();
+    assert_eq!(instance.target(), target);
+    assert_eq!(instance.ty().name(), interfaces::TestDerived::NAME);
+    assert!(
+        interfaces::NativeConstructor::DESCRIPTOR
+            .resolve_instance(scope, native_object)
+            .is_none()
+    );
     initialize_web_api_object(scope, native_object, "TestBase").unwrap();
     let impostor = v8::Proxy::new(scope, target, handler).unwrap();
     assert_eq!(web_api_object_type(scope, impostor.into()), None);
@@ -256,6 +271,7 @@ fn only_explicitly_registered_native_proxies_share_target_identity() {
     assert_eq!(web_api_object_target(scope, outer.into()), None);
     assert!(moli_webapi_declare::register_web_api_proxy(scope, outer).is_err());
     native.revoke();
+    assert!(base.resolve_instance(scope, native_object).is_none());
     assert_eq!(web_api_object_type(scope, native_object), None);
     assert_eq!(web_api_object_target(scope, native_object), None);
 }
