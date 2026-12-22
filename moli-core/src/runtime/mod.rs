@@ -332,7 +332,8 @@ impl Browser {
             config.subframe_loading_enabled(),
             config.author_styles_disabled(),
         )
-        .with_xhr_response_bodies(config.retain_xhr_response_bodies);
+        .with_xhr_response_bodies(config.retain_xhr_response_bodies)
+        .with_local_media_response_bodies(true);
         // A script-disabled CLI fetch must not execute site-owned JavaScript
         // through a previously registered Service Worker before the new
         // Document's own execution policy can take effect.
