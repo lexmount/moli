@@ -1427,9 +1427,7 @@ impl Element {
     }
 
     pub(crate) fn optgroup_label(&self, dom: &NativeDom, handle: NativeNodeId) -> Option<String> {
-        if let Some(first) = dom
-            .child_ids(handle)
-            .find(|id| dom.node(*id).is_some_and(|node| node.is_element()))
+        if let Some(first) = dom.node(handle)?.first_element_child(dom)
             && dom.is_html_element_named(first, "legend")
         {
             return Some(html_aware_text_content(dom, first, true));
