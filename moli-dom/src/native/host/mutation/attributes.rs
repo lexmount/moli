@@ -450,9 +450,18 @@ impl DomHost {
             })
             .unwrap_or_default();
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
+        let open_popover = content_name == Some("popover")
+            && self
+                .element(handle)
+                .is_some_and(|element| element.popover_open());
         let selected =
             self.selected_option_before_select_attribute_change(handle, namespace, local_name);
         let effects = if apply(&mut self.dom) {
+            // Changing the effective popover mode can implicitly close it.
+            if open_popover && !self.is_in_top_layer(handle) {
+                self.dom
+                    .update_top_layer(self.owner_document_handle(handle), handle, false);
+            }
             self.preserve_select_attribute_selection(selected);
             // Changing display size or returning to single selection runs the
             // selectedness algorithm even if script explicitly cleared it.

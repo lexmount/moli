@@ -134,6 +134,13 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         self.root
     }
 
+    fn top_layer(&self) -> &[DomHandle] {
+        self.document
+            .and_then(|document| self.host().node(document))
+            .and_then(Node::as_document)
+            .map_or(&[], |document| document.top_layer())
+    }
+
     fn root_is_document_element(&self) -> bool {
         self.document.and_then(|document| {
             self.host()

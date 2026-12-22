@@ -480,13 +480,22 @@ impl DomHost {
         if !did_change {
             return DomMutationEffects::default();
         }
-        // Popover visibility is an input to :popover-open matching. Keep
-        // the node for reconstruction if style comparison finds real damage.
-        self.record_mutation_with_layout_input(
-            MutationScope::LocalState,
-            [handle],
-            LayoutInputChange::Style(LayoutTargetChange::Node),
-        );
+        let owner = self.owner_document_handle(handle);
+        // A hide/show pair can move a popover above another top-layer entry
+        // without changing its final style. A lone popover can still reuse
+        // the publication when :popover-open settles back to its old value.
+        let stacks_above_another = open
+            && owner
+                .and_then(|document| self.node(document))
+                .and_then(Node::as_document)
+                .is_some_and(|document| !document.top_layer().is_empty());
+        self.dom.update_top_layer(owner, handle, open);
+        let change = if stacks_above_another {
+            LayoutInputChange::Native(LayoutTargetChange::Node)
+        } else {
+            LayoutInputChange::Style(LayoutTargetChange::Node)
+        };
+        self.record_mutation_with_layout_input(MutationScope::LocalState, [handle], change);
         let mut effects = DomMutationEffects::changed();
         self.finish_focus_mutation(focus_before, &mut effects);
         effects

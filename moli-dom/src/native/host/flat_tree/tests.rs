@@ -7,6 +7,46 @@ fn test_host() -> DomHost {
 }
 
 #[test]
+fn top_layer_tracks_popover_reopening_and_implicit_removal_alongside_dialogs() {
+    let mut host = test_host();
+    let document = host.document_handle();
+    let other = host.create_detached_html_document();
+    host.mark_subtree_connected_preserving_owner_document(other);
+    let dialog = host.create_element("dialog");
+    let tip = host.create_element("div");
+    assert!(host.append_child(document, dialog));
+    assert!(host.append_child(document, tip));
+    host.set_attribute(tip, "popover", "manual");
+    host.set_attribute(dialog, "open", "");
+    let layer = |host: &DomHost| {
+        host.node(document)
+            .unwrap()
+            .as_document()
+            .unwrap()
+            .top_layer()
+            .to_vec()
+    };
+
+    host.set_popover_open(tip, true);
+    host.set_dialog_modal(dialog, true);
+    assert_eq!(layer(&host), [tip, dialog]);
+    host.set_popover_open(tip, false);
+    host.set_popover_open(tip, true);
+    assert_eq!(layer(&host), [dialog, tip]);
+    assert_eq!(
+        host.active_modal_dialog_for_document(document),
+        Some(dialog)
+    );
+
+    host.set_attribute(tip, "popover", "auto");
+    assert_eq!(layer(&host), [dialog]);
+    host.set_popover_open(tip, true);
+    assert!(host.append_child(other, tip));
+    assert_eq!(layer(&host), [dialog]);
+    assert!(!host.is_in_top_layer(tip));
+}
+
+#[test]
 fn removing_modal_subtrees_clears_registration_and_inertness() {
     for shadow in [false, true] {
         let mut host = test_host();
@@ -51,7 +91,7 @@ fn removing_modal_subtrees_clears_registration_and_inertness() {
                 .unwrap()
                 .as_document()
                 .unwrap()
-                .modal_dialogs()
+                .top_layer()
                 .is_empty()
         );
         assert_eq!(host.active_modal_dialog_for_document(document), None);
@@ -89,7 +129,7 @@ fn modal_adoption_reopens_only_in_destination_document() {
                 .unwrap()
                 .as_document()
                 .unwrap()
-                .modal_dialogs()
+                .top_layer()
                 .is_empty()
         );
         assert_eq!(host.active_modal_dialog_for_document(destination), None);
@@ -200,7 +240,7 @@ fn removing_only_open_attribute_does_not_run_dialog_removing_steps() {
             .unwrap()
             .as_document()
             .unwrap()
-            .modal_dialogs(),
+            .top_layer(),
         &[dialog]
     );
 }

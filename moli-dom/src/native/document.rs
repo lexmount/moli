@@ -90,8 +90,7 @@ struct DocumentArenaState {
     associated_inert_template_document: Option<NativeNodeId>,
     css_target: Option<NativeNodeId>,
     svg_use_resource: Option<Arc<SvgUseResourceDocument>>,
-    // Modal entries in top-layer insertion order, independent of DOM order.
-    modal_dialogs: Vec<NativeNodeId>,
+    top_layer: Vec<NativeNodeId>,
 }
 
 #[derive(Debug)]
@@ -202,16 +201,15 @@ impl Document {
         self.arena_state.css_target
     }
 
-    pub(super) fn modal_dialogs(&self) -> &[NativeNodeId] {
-        &self.arena_state.modal_dialogs
+    /// Open popovers and modal dialogs, from the bottom of the top layer up.
+    pub fn top_layer(&self) -> &[NativeNodeId] {
+        &self.arena_state.top_layer
     }
 
-    pub(super) fn update_modal_dialog(&mut self, dialog: NativeNodeId, modal: bool) {
-        self.arena_state
-            .modal_dialogs
-            .retain(|entry| *entry != dialog);
-        if modal {
-            self.arena_state.modal_dialogs.push(dialog);
+    pub(super) fn update_top_layer(&mut self, element: NativeNodeId, open: bool) {
+        self.arena_state.top_layer.retain(|entry| *entry != element);
+        if open {
+            self.arena_state.top_layer.push(element);
         }
     }
 

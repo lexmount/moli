@@ -129,7 +129,11 @@ impl DomHost {
             self.reset_parser_form_owners_after_subtree_removal(child, &parser_form_owner_resets);
             let mut effects = DomMutationEffects::changed();
             effects.extend_stylesheet_candidate_changes(candidate_changes);
-            self.clear_popover_open_states(&removal_context.open_popovers, &mut effects);
+            self.clear_popover_open_states(
+                owner_document,
+                &removal_context.open_popovers,
+                &mut effects,
+            );
             if !is_atomic_move {
                 effects.extend_stylesheet_owner_changes(
                     self.sync_shadow_tree_scopes_for_removed_subtree(
@@ -213,6 +217,7 @@ impl DomHost {
 
     fn clear_popover_open_states(
         &mut self,
+        owner_document: Option<DomHandle>,
         open_popovers: &[DomHandle],
         effects: &mut DomMutationEffects,
     ) {
@@ -225,6 +230,7 @@ impl DomHost {
                 continue;
             };
             if element.set_popover_open(false) {
+                self.dom.update_top_layer(owner_document, handle, false);
                 did_change = true;
                 effects.mark_removed_open_popover(handle);
             }
@@ -484,14 +490,16 @@ impl DomHost {
             effects.extend_stylesheet_owner_changes(shadow_stylesheet_owner_changes);
             if single_child_was_connected_before_insert && !self.is_connected(child) {
                 effects.mark_disconnected_root(child);
-                if let Some((_, _, removal_context, _)) = implicit_removal_slot_state.as_ref() {
-                    self.clear_popover_open_states(&removal_context.open_popovers, &mut effects);
-                }
-            } else if single_child_was_connected_before_insert
-                && new_owner_document != old_owner_document
+            }
+            if single_child_was_connected_before_insert
+                && (!self.is_connected(child) || new_owner_document != old_owner_document)
                 && let Some((_, _, removal_context, _)) = implicit_removal_slot_state.as_ref()
             {
-                self.clear_popover_open_states(&removal_context.open_popovers, &mut effects);
+                self.clear_popover_open_states(
+                    old_owner_document,
+                    &removal_context.open_popovers,
+                    &mut effects,
+                );
             }
             if let Some((old_parent, removed_nodes, previous_sibling, next_sibling)) =
                 removal_record

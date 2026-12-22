@@ -776,11 +776,11 @@ async fn realtime_hover_controls_order_positioned_groups_across_nested_clips() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let session = RendererScreencastPaintSession::default();
-            for (extra, expected) in [
-                ("z-index:5; opacity:.8", "tip"),
-                ("z-index:5; pointer-events:none", "under"),
-                ("z-index:-1", "under"),
-                ("z-index:auto", "under"),
+            for (extra, positioned, top_layer) in [
+                ("z-index:5; opacity:.8", "tip", "tip"),
+                ("z-index:5; pointer-events:none", "under", "under"),
+                ("z-index:-1", "under", "tip"),
+                ("z-index:auto", "under", "tip"),
             ] {
                 let mut vm = realtime_vm(&format!(
                     r#"<!doctype html><style>
@@ -797,8 +797,9 @@ async fn realtime_hover_controls_order_positioned_groups_across_nested_clips() {
                 ));
                 paint(&mut vm, &session);
                 for (edit, hit) in [
-                    ("tip.showPopover()", expected),
+                    ("tip.showPopover()", top_layer),
                     ("tip.hidePopover()", "under"),
+                    ("tip.style.display='block'", positioned),
                 ] {
                     let actual = vm.eval(&format!("{edit}; document.elementFromPoint(16, 48).id")).unwrap();
                     assert_eq!(actual, hit, "{extra}: {edit}");
@@ -1102,6 +1103,64 @@ async fn realtime_hover_controls_retain_results_when_an_earlier_sibling_retires(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn realtime_hover_controls_top_layer_paints_over_positioned_cells() {
+    use moli_layout::{PaintBrush, PaintColor, PaintFragment};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(
+                r#"<!doctype html><style>
+                    body { margin:0 }
+                    section { position:relative; z-index:0; overflow:hidden }
+                    #tip { position:absolute; inset:0 auto auto 0; margin:0; padding:0;
+                        border:0; width:80px; height:24px; background:blue; pointer-events:none }
+                    table { border-spacing:0 }
+                    td { position:relative; z-index:2147483647; background:lime;
+                        width:100px; height:30px }
+                </style><section><x-hint id=tip popover=manual>Hint</x-hint></section>
+                <table><tr><td id=day></td></tr></table>"#,
+            );
+            let session = RendererScreencastPaintSession::default();
+            paint(&mut vm, &session);
+            for (edit, hit) in [
+                ("tip.showPopover()", "day"),
+                ("tip.style.pointerEvents='auto'", "tip"),
+                ("tip.style.zIndex='-1'", "tip"),
+                ("tip.hidePopover()", "day"),
+                ("tip.showPopover()", "tip"),
+            ] {
+                assert_eq!(
+                    vm.eval(&format!("{edit}; document.elementFromPoint(10,10).id"))
+                        .unwrap(),
+                    hit,
+                    "{edit}"
+                );
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, edit);
+                let fills = snapshot
+                    .fragments
+                    .iter()
+                    .filter_map(|fragment| match fragment {
+                        PaintFragment::Fill {
+                            brush: PaintBrush::Solid(color),
+                            ..
+                        } => Some(*color),
+                        _ => None,
+                    });
+                let cell = PaintColor::new(0., 1., 0., 1.);
+                let hint = PaintColor::new(0., 0., 1., 1.);
+                let colors: Vec<_> = fills.filter(|&c| c == cell || c == hint).collect();
+                if edit == "tip.hidePopover()" {
+                    assert_eq!(colors, [cell], "{edit}");
+                } else {
+                    assert_eq!(colors, [cell, hint], "{edit}");
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_hover_controls_retain_groups_open_before_the_first_capture() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -1133,7 +1192,7 @@ async fn realtime_hover_controls_retain_groups_open_before_the_first_capture() {
                 for _ in 0..2 {
                     for (edit, hit) in [
                         ("first.hidePopover()", "second"),
-                        ("first.showPopover()", "second"),
+                        ("first.showPopover()", "first"),
                         ("second.hidePopover()", "first"),
                         ("second.showPopover()", "second"),
                     ] {
@@ -1151,6 +1210,14 @@ async fn realtime_hover_controls_retain_groups_open_before_the_first_capture() {
                         );
                     }
                 }
+                // There may be no intervening layout to observe a closed state.
+                let reopen = "first.hidePopover(); first.showPopover()";
+                assert_eq!(
+                    vm.eval(&format!("{reopen}; document.elementFromPoint(20,54).id")).unwrap(),
+                    "first"
+                );
+                let snapshot = paint(&mut vm, &session);
+                check_fresh_paint(&vm, &snapshot, reopen);
             }
         }).await;
 }
@@ -1238,10 +1305,9 @@ async fn realtime_hover_controls_reconnect_inline_geometry_before_the_first_capt
                 assert!(metrics.retained_numeric_tree, "{metrics:?}");
                 assert!(!vm.has_screencast_paint_for_test());
             }
-            // The first edit seeds the index with a visible popover.
-            // Reopening after the first removal must keep the anonymous
-            // button text item and publish each subsequent edit locally.
-            assert_eq!(host.borrow().fragment_updates_for_test(), before + 3);
+            // The first edit seeds the index with a visible top-layer group.
+            // Even the first removal can reuse the anonymous button text.
+            assert_eq!(host.borrow().fragment_updates_for_test(), before + 4);
             let session = RendererScreencastPaintSession::default();
             let snapshot = paint(&mut vm, &session);
             check_fresh_paint(&vm, &snapshot, "first capture after inline changes");
@@ -1513,22 +1579,24 @@ async fn realtime_hover_controls_patch_scrolled_groups_without_moving_siblings()
                 </style><header id=bar>sticky</header><aside id=side>fixed</aside>
                 <nav><div><a><span>Action</span></a><span id=tip popover>Hint</span></div></nav>
                 <section id=scroller><p style="height:150px">scroll</p></section>
-                <footer>Later in hit order</footer>"#,
+                <footer id=last>Last ordinary context</footer>"#,
             );
             let host = vm.context_host_weak_for_test().upgrade().unwrap();
             let session = RendererScreencastPaintSession::default();
             vm.eval("tip.showPopover(); scroller.scrollTop=13").unwrap();
             paint(&mut vm, &session);
+            let footer = vm.document_runtime.get_element_by_id("last").unwrap();
             let unchanged = || {
                 let host = host.borrow();
                 host.with_latest_layout_tree_for_document(host.document_handle(), |tree| {
                     // Warm storage has room for either state. An edit must not
-                    // replace the arrays or renumber the later hit targets.
+                    // replace the arrays or renumber the footer below the top layer.
+                    let (_, last) = tree.principal_box_for_source(footer).unwrap();
                     (
                         tree.boxes.as_ptr(),
                         std::ptr::from_ref(tree.fragments.iter().next().unwrap()),
                         tree.clip_chain.as_ptr(),
-                        tree.fragments.iter().filter_map(|f| f.paint_order).max(),
+                        tree.fragment(last.fragments[0]).unwrap().paint_order.unwrap(),
                     )
                 }).unwrap()
             };
@@ -1877,19 +1945,19 @@ async fn realtime_large_paint_group_does_not_consume_the_next_contexts_hit_order
     tokio::task::LocalSet::new().run_until(async {
         let html = format!(r#"<!doctype html><style>
             body {{margin:0}} nav {{display:flex}} a {{display:inline-flex;height:30px}}
-            [popover] {{position:absolute;left:8px;top:44px;width:144px;height:40px;
+            #tip {{position:absolute;left:8px;top:44px;width:144px;height:40px;
                          padding:0;border:0;margin:0;z-index:5;background:green}}
             i {{display:block;height:1px}}
             #front {{position:absolute;left:70px;top:44px;width:30px;height:25px;z-index:6;background:blue}}
             </style><nav><div><a><span>Action</span></a>
-            <div id=tip popover=manual>{}</div></div></nav><div id=front></div>"#, "<i></i>".repeat(320));
+            <div id=tip hidden>{}</div></div></nav><div id=front></div>"#, "<i></i>".repeat(320));
         let mut vm = realtime_vm(&html);
         let host = vm.context_host_weak_for_test().upgrade().unwrap();
         let session = RendererScreencastPaintSession::default();
         paint(&mut vm, &session);
         for open in [true,false,true] {
             let before = host.borrow().fragment_updates_for_test();
-            let edit = if open {"tip.showPopover()"} else {"tip.hidePopover()"};
+            let edit = if open {"tip.hidden=false"} else {"tip.hidden=true"};
             assert_eq!(vm.eval(&format!("{edit};document.elementFromPoint(80,52).id")).unwrap(),"front");
             assert_eq!(vm.eval("document.elementFromPoint(15,52).closest('#tip')!==null").unwrap(),open.to_string());
             assert_eq!(host.borrow().fragment_updates_for_test(),before+1);

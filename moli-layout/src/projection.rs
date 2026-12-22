@@ -103,6 +103,15 @@ where
     F: crate::EmbeddedFrameRenderer<N>,
 {
     let projection_started = Instant::now();
+    world.top_layer.clear();
+    for &node in source.top_layer() {
+        if let Some(id) = world.source_box(node)
+            && id != world.root
+            && world.boxes[id].style.is_in_top_layer()
+        {
+            world.top_layer.push(id);
+        }
+    }
     // Reuse the overflow geometry refreshed by a retained numeric pass.
     let overflow = overflow_projection.unwrap_or_else(|| LayoutResults::new(&world, viewport));
     // A geometry reader pays for the publication index only once a local
@@ -1335,9 +1344,9 @@ where
             viewport_clip,
             &mut Vec::new(),
         );
-        let (events, sequence) = build_paint_order(self.world);
+        let (events, sequence, root_end) = build_paint_order(self.world);
         self.paint_metadata.events = events;
-        self.place_scrollbar_events();
+        self.place_scrollbar_events(root_end);
         if let Some(index) = &mut self.paint_metadata.index {
             index
                 .order
@@ -1494,14 +1503,14 @@ where
     /// that context after the outlines. Other controls follow clipped content
     /// and local paint group ends. Deferred outlines can paint after unrelated
     /// stacking contexts.
-    fn place_scrollbar_events(&mut self) {
+    fn place_scrollbar_events(&mut self, root_end: usize) {
         let root = self.world.root;
         let root_owner = self.world.output_id(root);
         let events = &self.paint_metadata.events;
         if self.scrollbar_controls.is_empty() {
             return;
         }
-        let root_outline = events.len() - 2;
+        let root_outline = root_end - 2;
         debug_assert_eq!(events[root_outline], PaintOrderEvent::BoxOutline(root));
         if self.scrollbar_controls.len() == 1 && self.scrollbar_controls[0].owner == root_owner {
             self.paint_metadata
