@@ -641,35 +641,31 @@ pub(in crate::native_bridge) fn table_v_align_getter_function<'s>(
     html_dom_string_attribute_getter(scope, args, "valign", rv);
 }
 
-fn html_unsigned_long_attribute_getter_for_receiver<'s, F>(
+fn html_unsigned_long_attribute_getter_for_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
     content_attr: &str,
-    default_value: u32,
-    coerce: F,
-) where
-    F: FnOnce(u32) -> u32,
-{
+) {
     let Ok((runtime_ptr, handle)) =
         node_runtime_and_handle_from_object_or_detached(scope, receiver)
     else {
-        rv.set_uint32(default_value);
+        rv.set_uint32(0);
         return;
     };
     if !node_is_element(unsafe { &*runtime_ptr }, handle) {
         rv.set_undefined();
         return;
     }
-    let raw = (unsafe { &*runtime_ptr })
+    let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute(handle, content_attr)
-        .unwrap_or_default();
-    let parsed = parse_non_negative_integer(&raw)
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute(content_attr))
+        .and_then(parse_non_negative_integer)
         .filter(|value| *value <= i32::MAX as u32)
-        .map(coerce)
-        .unwrap_or(default_value);
-    rv.set_uint32(parsed);
+        .unwrap_or(0);
+    rv.set_uint32(value);
 }
 
 fn set_html_unsigned_long_attribute_for_receiver<'s>(
@@ -702,6 +698,9 @@ fn set_html_unsigned_long_attribute_for_receiver<'s>(
     else {
         return;
     };
+    if !node_is_element(unsafe { &*runtime_ptr }, handle) {
+        return;
+    }
     set_reflected_attribute(scope, runtime_ptr, handle, content_attr, &value.to_string());
 }
 
@@ -1503,9 +1502,7 @@ pub(in crate::native_bridge) fn source_width_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    html_unsigned_long_attribute_getter_for_receiver(scope, args.this(), rv, "width", 0, |value| {
-        value
-    });
+    html_unsigned_long_attribute_getter_for_receiver(scope, args.this(), rv, "width");
 }
 
 pub(in crate::native_bridge) fn source_width_setter_function<'s>(
@@ -1530,14 +1527,7 @@ pub(in crate::native_bridge) fn source_height_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    html_unsigned_long_attribute_getter_for_receiver(
-        scope,
-        args.this(),
-        rv,
-        "height",
-        0,
-        |value| value,
-    );
+    html_unsigned_long_attribute_getter_for_receiver(scope, args.this(), rv, "height");
 }
 
 pub(in crate::native_bridge) fn source_height_setter_function<'s>(
@@ -1729,96 +1719,20 @@ fn parse_non_negative_integer(value: &str) -> Option<u32> {
     }
 }
 
-fn unsigned_long_attribute_getter_from_object_or_detached<'s, F>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    rv: &mut v8::ReturnValue<'s, v8::Value>,
-    content_attr: &str,
-    default_value: u32,
-    coerce: F,
-) where
-    F: FnOnce(u32) -> u32,
-{
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
-    else {
-        rv.set_uint32(default_value);
-        return;
-    };
-    if !node_is_element(unsafe { &*runtime_ptr }, handle) {
-        rv.set_undefined();
-        return;
-    }
-    let raw = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, content_attr)
-        .unwrap_or_default();
-    let parsed = parse_non_negative_integer(&raw)
-        .filter(|value| *value <= i32::MAX as u32)
-        .map(coerce)
-        .unwrap_or(default_value);
-    rv.set_uint32(parsed);
-}
-
 pub(in crate::native_bridge) fn html_hspace_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    unsigned_long_attribute_getter_from_object_or_detached(
-        scope,
-        args.this(),
-        &mut rv,
-        "hspace",
-        0,
-        |v| v,
-    );
+    html_unsigned_long_attribute_getter_for_receiver(scope, args.this(), rv, "hspace");
 }
 
 pub(in crate::native_bridge) fn html_vspace_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    unsigned_long_attribute_getter_from_object_or_detached(
-        scope,
-        args.this(),
-        &mut rv,
-        "vspace",
-        0,
-        |v| v,
-    );
-}
-
-fn set_unsigned_long_attribute_on_object_or_detached<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    content_attr: &str,
-    value: v8::Local<'s, v8::Value>,
-    interface: &'static str,
-    member: &'static str,
-) {
-    // Per HTML reflection rules, the unsigned-long setter coerces via the
-    // [EnforceRange]-free path and serialises with String(value).
-    let value = match webidl::convert::<webidl::UnsignedLong>(
-        scope,
-        value,
-        webidl::Context::member(interface, member),
-    ) {
-        Ok(value) => value.0,
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            return;
-        }
-    };
-    let value = if value <= i32::MAX as u32 { value } else { 0 };
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
-    else {
-        return;
-    };
-    if !node_is_element(unsafe { &*runtime_ptr }, handle) {
-        return;
-    }
-    set_reflected_attribute(scope, runtime_ptr, handle, content_attr, &value.to_string());
+    html_unsigned_long_attribute_getter_for_receiver(scope, args.this(), rv, "vspace");
 }
 
 pub(in crate::native_bridge) fn unsigned_long_reflection_setter_function<'s>(
@@ -1829,11 +1743,12 @@ pub(in crate::native_bridge) fn unsigned_long_reflection_setter_function<'s>(
     if let Some(descriptor) =
         UnsignedLongReflection::descriptor_from_callback_data(scope, args.data())
     {
-        set_unsigned_long_attribute_on_object_or_detached(
+        set_html_unsigned_long_attribute_for_receiver(
             scope,
             args.this(),
             descriptor.attribute,
             args.get(0),
+            0,
             descriptor.interface,
             descriptor.member,
         );
