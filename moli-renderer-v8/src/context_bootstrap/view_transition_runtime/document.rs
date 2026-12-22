@@ -1,4 +1,5 @@
 use moli_webapi::window_values::options::parse_start_view_transition_options;
+use moli_webapi_declare::WebApiInstance;
 
 use super::{
     lifecycle::{
@@ -11,11 +12,13 @@ use crate::{dom::native::Node, native_bridge::node_runtime_and_handle_from_objec
 
 pub(super) fn document_start_view_transition_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let document = receiver.target();
     let Ok((host_ptr, document_handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+        node_runtime_and_handle_from_object_or_detached(scope, document)
     else {
         throw_type_error(
             scope,
@@ -38,18 +41,18 @@ pub(super) fn document_start_view_transition_callback<'s>(
     let Some(options) = parse_start_view_transition_options(scope, &args) else {
         return;
     };
-    if let Some(active) = active_view_transition(scope, args.this()) {
+    if let Some(active) = active_view_transition(scope, document) {
         skip_view_transition(scope, active);
     }
 
-    let Some(transition) = new_view_transition(scope, args.this(), &options.types) else {
+    let Some(transition) = new_view_transition(scope, document, &options.types) else {
         return;
     };
     let has_live_document = unsafe { &*host_ptr }
         .owner_dispatch_scope_for_node(document_handle)
         .is_some();
     if has_live_document {
-        set_active_view_transition(scope, args.this(), transition.into());
+        set_active_view_transition(scope, document, transition.into());
     } else {
         skip_view_transition(scope, transition);
     }
@@ -72,11 +75,12 @@ pub(super) fn document_start_view_transition_callback<'s>(
 
 pub(super) fn document_active_view_transition_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    receiver: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+        node_runtime_and_handle_from_object_or_detached(scope, receiver.target())
     else {
         throw_type_error(
             scope,
@@ -96,7 +100,7 @@ pub(super) fn document_active_view_transition_getter<'s>(
         return;
     }
     rv.set(
-        active_view_transition(scope, args.this())
+        active_view_transition(scope, receiver.target())
             .map(v8::Local::<v8::Value>::from)
             .unwrap_or_else(|| v8::null(scope).into()),
     );

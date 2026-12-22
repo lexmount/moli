@@ -6,7 +6,7 @@ use crate::{
     webidl_callback_execution::WebIdlCallbackExecutionOutcome,
     window_webidl_callback::WindowWebIdlCallbackFunction,
 };
-use moli_webapi_declare::WebApiObject;
+use moli_webapi_declare::{WebApiInstance, WebApiObject};
 
 const DOCUMENT_ACTIVE_VIEW_TRANSITION_SLOT: &str = "__lmDocumentActiveViewTransition";
 const VIEW_TRANSITION_DOCUMENT_SLOT: &str = "__lmViewTransitionDocument";
@@ -104,25 +104,21 @@ pub(super) fn new_view_transition<'s>(
 
 pub(super) fn view_transition_skip_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    receiver: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_view_transition_receiver(scope, args.this(), "skipTransition") {
-        return;
-    }
-    skip_view_transition(scope, args.this());
+    skip_view_transition(scope, receiver.target());
     rv.set_undefined();
 }
 
 pub(super) fn view_transition_wait_until_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_view_transition_receiver(scope, args.this(), "waitUntil") {
-        return;
-    }
-    let transition = args.this();
+    let transition = receiver.target();
     let next_wait_count = wait_count(scope, transition) + 1;
     set_wait_count(scope, transition, next_wait_count);
 
@@ -168,88 +164,49 @@ fn view_transition_wait_until_settled_callback<'s>(
 
 pub(super) fn view_transition_ready_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    receiver: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    return_view_transition_slot(
-        scope,
-        args.this(),
-        "ready",
-        VIEW_TRANSITION_READY_SLOT,
-        &mut rv,
-    );
-}
-
-pub(super) fn view_transition_finished_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    return_view_transition_slot(
-        scope,
-        args.this(),
-        "finished",
-        VIEW_TRANSITION_FINISHED_SLOT,
-        &mut rv,
-    );
-}
-
-pub(super) fn view_transition_update_callback_done_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    return_view_transition_slot(
-        scope,
-        args.this(),
-        "updateCallbackDone",
-        VIEW_TRANSITION_UPDATE_DONE_SLOT,
-        &mut rv,
-    );
-}
-
-pub(super) fn view_transition_types_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    return_view_transition_slot(
-        scope,
-        args.this(),
-        "types",
-        VIEW_TRANSITION_TYPES_SLOT,
-        &mut rv,
-    );
-}
-
-fn return_view_transition_slot<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    member: &str,
-    slot: &str,
-    rv: &mut v8::ReturnValue<'_, v8::Value>,
-) {
-    if !require_view_transition_receiver(scope, receiver, member) {
-        return;
-    }
-    if let Some(value) = get_private_value(scope, receiver, slot) {
+    if let Some(value) = get_private_value(scope, receiver.target(), VIEW_TRANSITION_READY_SLOT) {
         rv.set(value);
     }
 }
 
-fn require_view_transition_receiver<'s>(
+pub(super) fn view_transition_finished_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    member: &str,
-) -> bool {
-    if web_api_interfaces::ViewTransition::is_instance(scope, receiver) {
-        return true;
+    receiver: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(value) = get_private_value(scope, receiver.target(), VIEW_TRANSITION_FINISHED_SLOT)
+    {
+        rv.set(value);
     }
-    throw_type_error(
-        scope,
-        &format!("Failed to execute '{member}' on 'ViewTransition': Illegal invocation."),
-    );
-    false
+}
+
+pub(super) fn view_transition_update_callback_done_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(value) =
+        get_private_value(scope, receiver.target(), VIEW_TRANSITION_UPDATE_DONE_SLOT)
+    {
+        rv.set(value);
+    }
+}
+
+pub(super) fn view_transition_types_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(value) = get_private_value(scope, receiver.target(), VIEW_TRANSITION_TYPES_SLOT) {
+        rv.set(value);
+    }
 }
 
 pub(super) fn skip_view_transition<'s>(
