@@ -4981,6 +4981,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "moli-angle"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "gl_generator",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "moli-animation"
 version = "0.1.0"
 
@@ -6406,9 +6415,8 @@ dependencies = [
 name = "moli-webgl"
 version = "0.1.0"
 dependencies = [
- "gl_generator",
  "khronos_api",
- "libloading",
+ "moli-angle",
  "postcard",
  "serde",
  "serde_bytes",

@@ -1,4 +1,4 @@
-// Even when built alongside Molio with ANGLE installed, the default CLI
+// Even when built alongside a statically linked Molio, the default CLI
 // exposes the WebGL API and leaves the caller's readback buffer untouched.
 (() => {
     for (const version of ["webgl", "webgl2"]) {

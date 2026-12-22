@@ -85,7 +85,7 @@ impl Device {
 
     fn integer(&self, key: u32) -> i32 {
         let mut v = 0;
-        unsafe { (self.surface.angle.glGetIntegervRobustANGLE)(key, 1, null_mut(), &mut v) };
+        unsafe { moli_angle::glGetIntegervRobustANGLE(key, 1, null_mut(), &mut v) };
         v
     }
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Stage a matched ANGLE runtime beside a feature-enabled Moli executable.
+"""Stage the optional SwiftShader Vulkan driver for WebGL tests and software bundles.
 
-The application never downloads a driver. Builders can instead supply their
-own ANGLE build using MOLI_ANGLE_DIR. SwiftShader is opt-in even when staged.
+Native GPU builds link ANGLE statically and do not need this step. The helper
+only selects this driver when MOLI_WEBGL_BACKEND=swiftshader is requested.
 """
 
 import argparse
@@ -22,10 +22,10 @@ SHA256 = {
     "mac-x64": "a5e76785486e955d2fad96b3d626a7eaa5b047c0366a353894a8fdddb3ecd21b",
     "mac-arm64": "c40545c6a1bb89cf8d50dfaaa7d02aa414b063fe05bd21bf7a0b66205e4122e9",
 }
-RUNTIME = {
-    "linux64": ["libEGL.so", "libGLESv2.so", "libvulkan.so.1", "libvk_swiftshader.so"],
-    "win64": ["libEGL.dll", "libGLESv2.dll", "vulkan-1.dll", "vk_swiftshader.dll"],
-    "mac": ["libEGL.dylib", "libGLESv2.dylib", "libvk_swiftshader.dylib"],
+SWIFTSHADER = {
+    "linux64": "libvk_swiftshader.so",
+    "win64": "vk_swiftshader.dll",
+    "mac": "libvk_swiftshader.dylib",
 }
 
 
@@ -46,9 +46,9 @@ def package_molio(directory, target, members, path):
                     Path(__file__).resolve().parents[1] / license_name, license_name
                 )
             for name in sorted(members):
-                out.write(directory / "angle" / name, f"angle/{name}")
+                out.write(directory / "swiftshader" / name, f"swiftshader/{name}")
         package.replace(path)
-    print(f"Packaged Molio and ANGLE {VERSION} for {target} in {path}")
+    print(f"Packaged Molio and SwiftShader {VERSION} for {target} in {path}")
 
 
 def main():
@@ -66,7 +66,7 @@ def main():
         "--package-molio",
         type=Path,
         metavar="ZIP",
-        help="Also bundle the existing desktop molio executable and verified ANGLE runtime",
+        help="Also bundle the existing desktop molio executable and verified SwiftShader driver",
     )
     opts = parser.parse_args()
     arch = platform.machine().lower().replace("amd64", "x86_64")
@@ -77,14 +77,14 @@ def main():
         ("darwin", "arm64"): "mac-arm64",
     }.get((sys.platform, arch))
     if not target:
-        parser.error("Use MOLI_ANGLE_DIR to supply an ANGLE build for this platform")
+        parser.error("No pinned SwiftShader driver for this platform")
     root = f"chrome-headless-shell-{target}"
     url = f"https://storage.googleapis.com/chrome-for-testing-public/{VERSION}/{target}/{root}.zip"
     opts.directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=opts.directory) as tmp:
         archive = opts.archive
         if not archive:
-            archive = Path(tmp) / "angle.zip"
+            archive = Path(tmp) / "headless-shell.zip"
             with (
                 urllib.request.urlopen(url, timeout=120) as stream,
                 archive.open("wb") as out,
@@ -96,12 +96,12 @@ def main():
                 hasher.update(chunk)
         if hasher.hexdigest() != SHA256[target]:
             raise SystemExit("Chrome for Testing archive checksum mismatch")
-        stage = Path(tmp) / "angle"
+        stage = Path(tmp) / "swiftshader"
         stage.mkdir()
-        libraries = RUNTIME["mac" if target.startswith("mac-") else target]
+        driver = SWIFTSHADER["mac" if target.startswith("mac-") else target]
         with zipfile.ZipFile(archive) as files:
             for name in [
-                *libraries,
+                driver,
                 "LICENSE.headless_shell",
                 "vk_swiftshader_icd.json",
             ]:
@@ -111,11 +111,11 @@ def main():
                 ):
                     shutil.copyfileobj(src, dst)
         (stage / "VERSION").write_text(f"{url}\n{SHA256[target]}\n")
-        dest = opts.directory / "angle"
+        dest = opts.directory / "swiftshader"
         members = [p.name for p in stage.iterdir()]
         if not dest.exists():
             stage.rename(dest)
-            print(f"ANGLE {VERSION} for {target} staged in {dest}")
+            print(f"SwiftShader {VERSION} for {target} staged in {dest}")
         elif not (
             (dest / "VERSION").is_file()
             and (dest / "VERSION").read_bytes() == (stage / "VERSION").read_bytes()

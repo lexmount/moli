@@ -1,14 +1,4 @@
-#[allow(
-    unsafe_op_in_unsafe_fn,
-    clippy::all,
-    dead_code,
-    non_snake_case,
-    non_camel_case_types,
-    non_upper_case_globals
-)]
-mod gl {
-    include!(concat!(env!("OUT_DIR"), "/gles.rs"));
-}
+use moli_angle::gl;
 include!(concat!(env!("OUT_DIR"), "/constants.rs"));
 
 /// Binding points used to keep JavaScript objects reachable in the renderer.
