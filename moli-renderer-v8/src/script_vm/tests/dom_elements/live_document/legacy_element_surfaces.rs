@@ -1851,6 +1851,37 @@ fn table_cell_span_writes_preserve_values_outside_the_getter_limits() {
 }
 
 #[test]
+fn image_and_input_dimensions_use_unqualified_attributes_on_each_read() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        for (const tag of ['img', 'input']) {
+            const node = document.createElement(tag);
+            if (tag === 'input') node.type = 'image';
+            for (const key of ['width','height']) {
+                const initial = node[key];
+                node.setAttributeNS('urn:example', 'p:' + key, '17');
+                if (node[key] !== initial) return tag + key + ' namespace';
+                node.setAttribute(key, ' 42 ');
+                if (node[key] !== 42) return tag + key + ' value';
+                node[key] = 9;
+                if (node[key] !== 9) return tag + key + ' setter';
+                node.removeAttribute(key);
+                if (node[key] !== initial) return tag + key + ' fallback';
+            }
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn source_dimensions_and_legacy_spacing_share_unsigned_reflection() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm.eval(r##"

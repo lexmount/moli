@@ -332,8 +332,7 @@ fn input_unsigned_long_attribute_getter_from_object<'s>(
         rv.set_uint32(0);
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, attribute)
-        .map(|value| parse_non_negative_dimension(Some(value)))
+    let value = parse_non_negative_dimension(unsafe { &*runtime_ptr }, handle, attribute)
         .filter(|value| *value <= i32::MAX as u32)
         .unwrap_or(0);
     rv.set_uint32(value);
