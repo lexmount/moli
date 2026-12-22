@@ -37,21 +37,25 @@ enum BodyStorage {
 impl From<Vec<u8>> for BodyData {
     fn from(bytes: Vec<u8>) -> Self {
         let retained = bytes.capacity();
-        Self(Arc::new(BodyStorage::Memory {
-            bytes: bytes.into(),
-            retained,
-        }))
+        Self::from_shared_bytes(bytes.into(), retained)
     }
 }
 
 impl From<Bytes> for BodyData {
     fn from(bytes: Bytes) -> Self {
         let retained = bytes.len();
-        Self(Arc::new(BodyStorage::Memory { bytes, retained }))
+        Self::from_shared_bytes(bytes, retained)
     }
 }
 
 impl BodyData {
+    /// A shared slice may keep a larger allocation alive. Charge its backing
+    /// capacity even when only a small prefix is visible to the reader.
+    pub fn from_shared_bytes(bytes: Bytes, retained: usize) -> Self {
+        let retained = retained.max(bytes.len());
+        Self(Arc::new(BodyStorage::Memory { bytes, retained }))
+    }
+
     /// Keep a read-only cache entry valid even after it has been evicted.
     pub fn from_file(file: File) -> io::Result<Self> {
         let len = file

@@ -507,13 +507,84 @@ impl ResponseBody {
     }
 }
 
-#[derive(Debug)]
+/// Immutable body shared by Fetch, navigation and response observers.
+/// UTF-8 payloads use the String allocation directly. When decoding changed
+/// the bytes, a raw capture must be able to outlive the decoded text alone.
+#[derive(Clone, Debug, Default)]
+pub struct MaterializedResponseBody {
+    text: Arc<String>,
+    exact_bytes: Option<bytes::Bytes>,
+    retained: usize,
+}
+
+impl TryFrom<ResponseBody> for MaterializedResponseBody {
+    type Error = ResponseBody;
+
+    fn try_from(body: ResponseBody) -> std::result::Result<Self, Self::Error> {
+        let ResponseBody::MaterializedText { text, exact_bytes } =
+            body.try_into_materialized_text_body()?
+        else {
+            unreachable!("materialized text conversion always yields text")
+        };
+        Ok(Self {
+            retained: exact_bytes.as_ref().map_or(text.capacity(), Vec::capacity),
+            text: Arc::new(text),
+            exact_bytes: exact_bytes.map(bytes::Bytes::from),
+        })
+    }
+}
+
+impl AsRef<[u8]> for MaterializedResponseBody {
+    fn as_ref(&self) -> &[u8] {
+        self.exact_bytes.as_deref().unwrap_or(self.text.as_bytes())
+    }
+}
+
+impl MaterializedResponseBody {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn shared_bytes(&self) -> bytes::Bytes {
+        match &self.exact_bytes {
+            Some(bytes) => bytes.clone(),
+            None if self.retained == 0 => bytes::Bytes::new(),
+            None => bytes::Bytes::from_owner(self.clone()),
+        }
+    }
+
+    pub fn shared_data(&self) -> moli_file_api::body_data::BodyData {
+        moli_file_api::body_data::BodyData::from_shared_bytes(self.shared_bytes(), self.retained)
+    }
+
+    pub fn into_text(self) -> String {
+        Arc::unwrap_or_clone(self.text)
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        match self.exact_bytes {
+            Some(bytes) => bytes.into(),
+            None => Arc::unwrap_or_clone(self.text).into_bytes(),
+        }
+    }
+}
+
+impl From<MaterializedResponseBody> for ResponseBody {
+    fn from(body: MaterializedResponseBody) -> Self {
+        Self::MaterializedText {
+            text: Arc::unwrap_or_clone(body.text),
+            exact_bytes: body.exact_bytes.map(Vec::from),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Response {
     pub final_url: Url,
     pub status: u16,
     pub status_text: Option<String>,
     pub headers: Vec<(String, Vec<u8>)>,
-    body: ResponseBody,
+    body: MaterializedResponseBody,
     pub request_cookie_report: Option<StoredCookieQueryReport>,
     pub cookie_set_reports: Vec<StoredCookieSetReport>,
     pub redirected: bool,
@@ -522,29 +593,6 @@ pub struct Response {
     pub cache_state: crate::ResponseCacheState,
     pub network_metadata: NetworkResponseMetadata,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
-}
-
-impl Clone for Response {
-    fn clone(&self) -> Self {
-        Self {
-            final_url: self.final_url.clone(),
-            status: self.status,
-            status_text: self.status_text.clone(),
-            headers: self.headers.clone(),
-            body: self
-                .body
-                .clone_materialized()
-                .expect("Response body should remain materialized"),
-            request_cookie_report: self.request_cookie_report.clone(),
-            cookie_set_reports: self.cookie_set_reports.clone(),
-            redirected: self.redirected,
-            redirect_chain: self.redirect_chain.clone(),
-            from_cache: self.from_cache,
-            cache_state: self.cache_state,
-            network_metadata: self.network_metadata.clone(),
-            network_request_extra_info: self.network_request_extra_info.clone(),
-        }
-    }
 }
 
 impl Response {
@@ -561,15 +609,15 @@ impl Response {
     }
 
     pub fn body_text(&self) -> &str {
-        self.body
-            .as_materialized_text()
-            .expect("Response body should remain materialized text")
+        self.body.text()
     }
 
     pub fn body_bytes(&self) -> &[u8] {
-        self.body
-            .as_materialized_bytes()
-            .expect("Response body should remain materialized")
+        self.body.as_ref()
+    }
+
+    pub fn shared_body(&self) -> &MaterializedResponseBody {
+        &self.body
     }
 
     /// Clones the complete materialized byte payload for compatibility callers
@@ -579,9 +627,7 @@ impl Response {
     }
 
     pub fn materialized_body(&self) -> ResponseBody {
-        self.body
-            .clone_materialized()
-            .expect("Response body should remain materialized")
+        self.body.clone().into()
     }
 
     pub fn head(&self) -> ResponseHead {
@@ -620,29 +666,18 @@ impl Response {
     }
 
     pub fn from_head_and_materialized_body(head: ResponseHead, body: ResponseBody) -> Result<Self> {
-        let body = body.try_into_materialized_text_body().map_err(|_| {
+        let body = MaterializedResponseBody::try_from(body).map_err(|_| {
             anyhow!("cannot build materialized Response from streaming response body")
         })?;
-        Ok(Self {
-            final_url: head.final_url,
-            status: head.status,
-            status_text: head.status_text,
-            headers: head.headers,
-            body,
-            request_cookie_report: head.request_cookie_report,
-            cookie_set_reports: head.cookie_set_reports,
-            redirected: head.redirected,
-            redirect_chain: head.redirect_chain,
-            from_cache: head.from_cache,
-            cache_state: head.cache_state,
-            network_metadata: head.network_metadata,
-            network_request_extra_info: None,
-        })
+        Ok(Self::from_shared_body(head, body))
     }
 
     pub async fn from_head_and_body_source(head: ResponseHead, body: ResponseBody) -> Result<Self> {
-        let body = body.into_materialized_text_body().await?;
-        Ok(Self {
+        Self::from_head_and_materialized_body(head, body.into_materialized_text_body().await?)
+    }
+
+    pub fn from_shared_body(head: ResponseHead, body: MaterializedResponseBody) -> Self {
+        Self {
             final_url: head.final_url,
             status: head.status,
             status_text: head.status_text,
@@ -656,48 +691,34 @@ impl Response {
             cache_state: head.cache_state,
             network_metadata: head.network_metadata,
             network_request_extra_info: None,
-        })
+        }
     }
 
     pub fn into_parts(self) -> (ResponseHead, String, Vec<u8>) {
-        let head = ResponseHead {
-            final_url: self.final_url,
-            status: self.status,
-            status_text: self.status_text,
-            headers: self.headers,
-            request_cookie_report: self.request_cookie_report,
-            cookie_set_reports: self.cookie_set_reports,
-            redirected: self.redirected,
-            redirect_chain: self.redirect_chain,
-            from_cache: self.from_cache,
-            cache_state: self.cache_state,
-            network_metadata: self.network_metadata,
-        };
-        let (body, body_bytes) = self
-            .body
-            .try_into_lossy_materialized_text()
-            .expect("Response body should remain materialized text");
-        (head, body, body_bytes)
-    }
-
-    /// Consumes a materialized response when the next layer only accepts text
-    /// and intentionally discards the exact byte payload.
-    pub fn into_text_parts(self) -> (ResponseHead, String) {
-        let (head, body, _) = self.into_parts();
-        (head, body)
-    }
-
-    /// Consumes a materialized response and transfers its exact byte payload
-    /// without retaining the text view or copying UTF-8 text storage.
-    pub fn into_byte_parts(self) -> (ResponseHead, Vec<u8>) {
         let (head, body) = self.into_body();
-        let bytes = body
-            .try_into_materialized_bytes()
-            .expect("Response body should remain materialized");
-        (head, bytes)
+        let (text, bytes) = body
+            .try_into_lossy_materialized_text()
+            .expect("materialized response contains text");
+        (head, text, bytes)
+    }
+
+    pub fn into_text_parts(self) -> (ResponseHead, String) {
+        let (head, body) = self.into_shared_body();
+        (head, body.into_text())
+    }
+
+    /// Reuses the exact byte allocation when uniquely owned.
+    pub fn into_byte_parts(self) -> (ResponseHead, Vec<u8>) {
+        let (head, body) = self.into_shared_body();
+        (head, body.into_bytes())
     }
 
     pub fn into_body(self) -> (ResponseHead, ResponseBody) {
+        let (head, body) = self.into_shared_body();
+        (head, body.into())
+    }
+
+    pub fn into_shared_body(self) -> (ResponseHead, MaterializedResponseBody) {
         let head = ResponseHead {
             final_url: self.final_url,
             status: self.status,

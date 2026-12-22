@@ -44,7 +44,7 @@ pub(crate) struct PreparedScriptRunInput {
 pub(crate) enum PreparedScriptRunBody {
     LoadedSource {
         source: String,
-        source_bytes: Option<Vec<u8>>,
+        source_bytes: Option<bytes::Bytes>,
     },
     ExternalModuleGraph,
 }
