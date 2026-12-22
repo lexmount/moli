@@ -54,8 +54,7 @@ pub(super) fn exec_command_insert_html(
     };
     let scope = &mut v8::ContextScope::new(scope, context);
     if let EditingInsertionTarget::TextControl(_) = target {
-        let text = text_control_text_from_html(unsafe { &*runtime_ptr }, handle, markup);
-        return replace_text_control_selection_for_insert_html(scope, runtime_ptr, handle, &text);
+        return insert_html_into_text_control(scope, runtime_ptr, handle, markup);
     }
     insert_html_into_editing_host(scope, runtime_ptr, document, handle, markup).is_some()
 }
@@ -229,22 +228,39 @@ fn parse_body_fragment(
     (parsed, root)
 }
 
-fn text_control_text_from_html(
-    runtime: &PageScriptHost,
+fn insert_html_into_text_control(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
     target: DomHandle,
     markup: &str,
-) -> String {
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
     let (parsed, root) = parse_body_fragment(runtime, target, markup);
+    // A single Text node is inserted directly, including any final newline.
+    // Check the parsed tree so character references take the same path.
+    if let Some(child) = parsed.first_child(root)
+        && parsed.last_child(root) == Some(child)
+        && let Some(text) = parsed.node(child).and_then(Node::as_text)
+    {
+        return replace_text_control_selection_for_insert_html(
+            scope,
+            runtime_ptr,
+            target,
+            text.data(),
+            true,
+        );
+    }
     let multiline = runtime
         .dom_host()
         .node(target)
         .and_then(Node::as_element)
         .is_some_and(|element| element.is_html_textarea());
-    if multiline {
+    let text = if multiline {
         rendered_fragment_text(parsed, root, FragmentTextMode::Textarea)
     } else {
         input_fragment_text(&parsed, root)
-    }
+    };
+    replace_text_control_selection_for_insert_html(scope, runtime_ptr, target, &text, false)
 }
 
 fn input_fragment_text(dom: &NativeDom, root: DomHandle) -> String {
@@ -294,6 +310,7 @@ fn rendered_fragment_text(dom: NativeDom, root: DomHandle, mode: FragmentTextMod
         ..FullStyleWorldSnapshot::default()
     };
     let mut writer = RenderedFragmentText::default();
+    let textarea = matches!(mode, FragmentTextMode::Textarea);
     let root_white_space = match mode {
         FragmentTextMode::Textarea => ComputedWhiteSpaceCollapseKind::Preserve,
         FragmentTextMode::Plaintext { .. } => ComputedWhiteSpaceCollapseKind::Collapse,
@@ -305,8 +322,8 @@ fn rendered_fragment_text(dom: NativeDom, root: DomHandle, mode: FragmentTextMod
     while let Some(task) = pending.pop() {
         let (handle, white_space) = match task {
             FragmentTextTask::Node(handle, white_space) => (handle, white_space),
-            FragmentTextTask::Break(count) => {
-                writer.require_breaks(count);
+            FragmentTextTask::EndBlock { breaks, joined_at } => {
+                writer.end_block(mode, breaks, joined_at);
                 continue;
             }
             FragmentTextTask::EndCell => {
@@ -352,6 +369,30 @@ fn rendered_fragment_text(dom: NativeDom, root: DomHandle, mode: FragmentTextMod
             writer.push_br();
             continue;
         }
+        // Controls with rendered children enter the text stream at their
+        // current position. Only their trailing block boundary adds a break.
+        let mut leading_break = true;
+        if textarea && element.namespace() == super::XHTML_NS {
+            match element.local_name() {
+                "hr" if style.display == ComputedDisplayKind::Block => {
+                    writer.require_breaks(1);
+                    writer.flush_boundaries();
+                    writer.end = FragmentTextEnd::Boundary;
+                    continue;
+                }
+                "img" | "input" | "textarea" | "select" | "meter" | "progress" | "iframe"
+                | "object" => {
+                    writer.push_replaced();
+                    continue;
+                }
+                "button" | "fieldset" => {
+                    writer.push_replaced();
+                    leading_break = false;
+                }
+                "legend" => leading_break = false,
+                _ => {}
+            }
+        }
         // Retain the source text's characters and ignore visibility and
         // text-transform. Textareas additionally preserve source whitespace.
         let breaks = match style.display {
@@ -363,8 +404,15 @@ fn rendered_fragment_text(dom: NativeDom, root: DomHandle, mode: FragmentTextMod
             _ => 0,
         };
         if breaks != 0 {
-            writer.require_breaks(breaks);
-            pending.push(FragmentTextTask::Break(breaks));
+            let joined_at = if leading_break {
+                writer.require_breaks(if textarea { 1 } else { breaks });
+                None
+            } else {
+                Some(writer.text.len())
+            };
+            if !textarea || host.first_child(handle).is_some() {
+                pending.push(FragmentTextTask::EndBlock { breaks, joined_at });
+            }
         } else if style.display == ComputedDisplayKind::TableCell {
             pending.push(FragmentTextTask::EndCell);
         }
@@ -378,43 +426,79 @@ fn rendered_fragment_text(dom: NativeDom, root: DomHandle, mode: FragmentTextMod
             )
         }));
     }
-    writer.finish()
+    writer.finish(mode)
 }
 
 enum FragmentTextTask {
     Node(DomHandle, ComputedWhiteSpaceCollapseKind),
-    Break(u8),
+    EndBlock {
+        breaks: usize,
+        joined_at: Option<usize>,
+    },
     EndCell,
+}
+
+#[derive(Default, PartialEq)]
+enum FragmentTextEnd {
+    #[default]
+    Text,
+    Br,
+    Boundary,
+    Replaced,
 }
 
 #[derive(Default)]
 struct RenderedFragmentText {
     text: String,
-    pending_breaks: u8,
+    pending_breaks: usize,
     pending_tab: bool,
     pending_space: bool,
-    ends_with_br: bool,
+    has_text: bool,
+    end: FragmentTextEnd,
 }
 
 impl RenderedFragmentText {
-    fn require_breaks(&mut self, count: u8) {
-        self.pending_breaks = self.pending_breaks.max(count);
+    fn end_block(&mut self, mode: FragmentTextMode, breaks: usize, joined_at: Option<usize>) {
+        if matches!(mode, FragmentTextMode::Plaintext { .. }) {
+            self.require_breaks(breaks);
+            return;
+        }
+        // Without an opening separator, the only break in a blank control
+        // is the line boundary itself. Keep it even at the end of the fragment.
+        if let Some(start) = joined_at
+            && &self.text[start..] == "\n"
+        {
+            self.end = FragmentTextEnd::Boundary;
+        }
+        if self.has_text {
+            self.require_breaks(1);
+            // Paragraph spacing is added on exit, even after an authored break.
+            if breaks == 2 {
+                self.pending_breaks += 1;
+            }
+        }
+    }
+
+    fn require_breaks(&mut self, count: usize) {
+        let trailing = if self.end == FragmentTextEnd::Replaced {
+            0
+        } else {
+            self.text
+                .bytes()
+                .rev()
+                .take(count)
+                .take_while(|&b| b == b'\n')
+                .count()
+        };
+        self.pending_breaks = self.pending_breaks.max(count - trailing);
         self.pending_tab = false;
         self.pending_space = false;
     }
 
     fn flush_boundaries(&mut self) {
-        if !self.text.is_empty() {
-            let trailing_breaks = self
-                .text
-                .chars()
-                .rev()
-                .take(self.pending_breaks as usize)
-                .take_while(|ch| *ch == '\n')
-                .count();
-            for _ in trailing_breaks..self.pending_breaks as usize {
-                self.text.push('\n');
-            }
+        if !self.text.is_empty() || self.end == FragmentTextEnd::Replaced {
+            self.text
+                .extend(std::iter::repeat_n('\n', self.pending_breaks));
             if self.pending_tab {
                 self.text.push('\t');
             }
@@ -431,15 +515,23 @@ impl RenderedFragmentText {
         if !text.is_empty() {
             self.flush_boundaries();
             self.text.push_str(text);
-            self.ends_with_br = false;
+            self.has_text = true;
+            self.end = FragmentTextEnd::Text;
         }
+    }
+
+    fn push_replaced(&mut self) {
+        // A replaced element occupies a position without contributing text.
+        // Keep the preceding newline even if no more text follows.
+        self.flush_boundaries();
+        self.end = FragmentTextEnd::Replaced;
     }
 
     fn push_br(&mut self) {
         self.pending_space = false;
         self.flush_boundaries();
         self.text.push('\n');
-        self.ends_with_br = true;
+        self.end = FragmentTextEnd::Br;
     }
 
     fn push_with_white_space(&mut self, text: &str, white_space: ComputedWhiteSpaceCollapseKind) {
@@ -455,7 +547,7 @@ impl RenderedFragmentText {
             self.push_text(&text[start..index]);
             if character == '\n' && white_space == ComputedWhiteSpaceCollapseKind::PreserveBreaks {
                 self.push_br();
-                self.ends_with_br = false;
+                self.end = FragmentTextEnd::Text;
             } else {
                 self.pending_space = true;
             }
@@ -464,10 +556,14 @@ impl RenderedFragmentText {
         self.push_text(&text[start..]);
     }
 
-    fn finish(mut self) -> String {
-        // A final br in a rendered fragment is the last line's placeholder;
-        // authored newlines in a text node remain part of the inserted value.
-        if self.ends_with_br {
+    fn finish(mut self, mode: FragmentTextMode) -> String {
+        // A rendered textarea fragment uses its final line break as a
+        // placeholder whether it came from a br or a text node.
+        if self.end == FragmentTextEnd::Br
+            || (matches!(mode, FragmentTextMode::Textarea)
+                && self.end == FragmentTextEnd::Text
+                && self.text.ends_with('\n'))
+        {
             self.text.pop();
         }
         self.text
