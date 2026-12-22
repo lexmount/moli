@@ -1443,35 +1443,14 @@ fn access_key_target(
     document: DomHandle,
     key: &str,
 ) -> Option<DomHandle> {
-    let needle = key.to_ascii_lowercase();
-    let mut stack = runtime
-        .dom_host()
-        .child_handles(document)
-        .collect::<Vec<_>>();
-    stack.reverse();
-    while let Some(handle) = stack.pop() {
-        if runtime.dom_host().is_connected(handle)
-            && runtime
-                .dom_host()
-                .get_attribute(handle, "accesskey")
-                .is_some_and(|value| access_key_attribute_matches(&value, &needle))
-        {
-            return Some(handle);
-        }
-
-        let mut children = runtime.dom_host().child_handles(handle).collect::<Vec<_>>();
-        children.reverse();
-        stack.extend(children);
-        if let Some(shadow_root) = runtime.dom_host().shadow_root_handle(handle) {
-            let mut shadow_children = runtime
-                .dom_host()
-                .child_handles(shadow_root)
-                .collect::<Vec<_>>();
-            shadow_children.reverse();
-            stack.extend(shadow_children);
-        }
-    }
-    None
+    let host = runtime.dom_host();
+    host.shadow_including_subtree(document).find(|&handle| {
+        host.node(handle)
+            .filter(|node| node.is_connected())
+            .and_then(Node::as_element)
+            .and_then(|element| element.attribute("accesskey"))
+            .is_some_and(|value| access_key_attribute_matches(value, key))
+    })
 }
 
 fn access_key_attribute_matches(value: &str, needle: &str) -> bool {

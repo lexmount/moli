@@ -620,3 +620,42 @@ for (let index = 0; index < realms.length; index++) {
         }
     }
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn access_key_lookup_visits_shadow_descendants_before_light_children() {
+    let mut vm = new_storage_html_test_vm("https://access-key-attribute.test/");
+    vm.eval(
+        r#"
+        const host = document.body.appendChild(document.createElement('div'));
+        const light = host.appendChild(document.createElement('button'));
+        const shadow = host.attachShadow({mode: 'closed'});
+        const slot = shadow.appendChild(document.createElement('slot'));
+        const inner = shadow.appendChild(document.createElement('button'));
+        const after = document.body.appendChild(document.createElement('button'));
+        globalThis.clicked = [];
+        for (const [name, button] of [['shadow', inner], ['light', light], ['after', after]]) {
+            button.setAttribute('accesskey', 'b G');
+            button.onclick = () => clicked.push(name);
+        }
+    "#,
+    )
+    .unwrap();
+    let modifiers = if cfg!(target_os = "macos") { 3 } else { 1 };
+    for (mutation, target) in [
+        ("", "shadow"),
+        ("inner.remove()", "light"),
+        ("host.remove()", "after"),
+    ] {
+        vm.eval(mutation).unwrap();
+        vm.dispatch_key_event("keydown", "g", "KeyG", "", modifiers, false, false)
+            .unwrap();
+        vm.dispatch_key_event("keyup", "g", "KeyG", "", modifiers, false, false)
+            .unwrap();
+        assert_eq!(
+            vm.eval("clicked.splice(0).join(',')").unwrap(),
+            target,
+            "{mutation}"
+        );
+    }
+}
