@@ -199,6 +199,32 @@ fn canvas_resize_discards_the_current_path_even_when_size_is_unchanged() {
 }
 
 #[test]
+fn canvas_pixel_bounds_follow_the_same_dimension_prefixes_as_the_idl() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const canvas = document.createElement('canvas');
+        canvas.setAttribute('width', ' +3px');
+        canvas.setAttribute('height', '2rows');
+        if (canvas.width !== 3 || canvas.height !== 2) return 'dimensions';
+        const ctx = canvas.getContext('2d');
+        ctx.fillRect(0, 0, 4, 3);
+        if (ctx.getImageData(2, 1, 1, 1).data[3] !== 255 ||
+            ctx.getImageData(3, 1, 1, 1).data[3] !== 0) return 'pixels';
+        canvas.setAttribute('width', '-0px');
+        canvas.setAttribute('height', '-1');
+        return canvas.width === 0 && canvas.height === 150 ? 'ok' : 'defaults';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_dimension_attribute_mutation_resets_path_and_transform() {
     let mut vm = new_storage_test_vm("https://canvas-reset.test/");
     let result = vm.eval(r#"(() => {
