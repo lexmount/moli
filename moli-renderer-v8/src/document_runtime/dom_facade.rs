@@ -345,7 +345,7 @@ impl DocumentRuntime {
         text: String,
     ) -> DomHandle {
         self.dom_host_mut_for_active_parser_step()
-            .create_text_node_for_document(document_handle, &text)
+            .create_text_node_for_document(document_handle, text)
     }
 
     pub(crate) fn create_comment_for_document_in_live_dom_host(

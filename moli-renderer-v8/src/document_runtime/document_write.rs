@@ -247,7 +247,7 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
     fn create_text_node(&mut self, document_handle: DomHandle, text: String) -> DomHandle {
         self.runtime
             .dom_host_mut_for_active_parser_step()
-            .create_text_node_for_document(document_handle, &text)
+            .create_text_node_for_document(document_handle, text)
     }
 
     fn create_comment(&mut self, document_handle: DomHandle, text: String) -> DomHandle {

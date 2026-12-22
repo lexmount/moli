@@ -458,7 +458,7 @@ impl<'a> XmlLiveTreeSinkTarget<'a> {
 
         let text_node = self
             .dom_host
-            .create_text_node_for_document(self.document_handle, &text);
+            .create_text_node_for_document(self.document_handle, text);
         if let Some(reference_child) = reference_child {
             let Some(parent) = self
                 .dom_host
