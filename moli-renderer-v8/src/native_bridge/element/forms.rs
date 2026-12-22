@@ -32,8 +32,8 @@ use super::{
     html_element_setter_receiver, navigate_form_target_browsing_context,
     parse_non_negative_dimension, queue_deferred_named_iframe_target_navigation_from_document,
     queue_deferred_named_iframe_target_request, reflected_element_attribute_handle,
-    resolve_url_like_attribute, set_attribute_property_on_object_or_detached,
-    set_reflected_attribute, set_reflected_boolean_attribute, update_focus,
+    set_attribute_property_on_object_or_detached, set_reflected_attribute,
+    set_reflected_boolean_attribute, update_focus,
 };
 use std::str::FromStr;
 
@@ -278,17 +278,34 @@ fn reflected_form_action(
     attribute: &str,
     default_url: impl FnOnce() -> String,
 ) -> String {
-    if runtime
+    let value = form_action_value(runtime, handle, attribute).unwrap_or_default();
+    resolve_form_action_value(runtime, handle, value, default_url)
+}
+
+fn form_action_value<'a>(
+    runtime: &'a PageScriptHost,
+    handle: DomHandle,
+    attribute: &str,
+) -> Option<&'a str> {
+    runtime
         .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .and_then(|element| element.attribute(attribute))
-        .is_some_and(|value| !value.is_empty())
-    {
-        resolve_url_like_attribute(runtime, handle, attribute)
-    } else {
-        default_url()
+        .dom()
+        .element(handle)?
+        .attribute(attribute)
+}
+
+fn resolve_form_action_value(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    value: &str,
+    default_url: impl FnOnce() -> String,
+) -> String {
+    if value.is_empty() {
+        return default_url();
     }
+    super::url_attributes::parsed_url_attribute_value(runtime, handle, value)
+        .map(|url| url.to_string())
+        .unwrap_or_else(|| value.to_owned())
 }
 
 fn normalized_form_method(value: &str) -> &'static str {

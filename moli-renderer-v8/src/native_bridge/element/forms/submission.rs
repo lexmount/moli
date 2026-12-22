@@ -1289,22 +1289,13 @@ fn resolve_form_submission_action(
     form_handle: DomHandle,
     submitter: Option<DomHandle>,
 ) -> String {
-    submitter
-        .and_then(|handle| {
-            element_attribute(runtime, handle, "formaction").map(|value| {
-                if value.is_empty() {
-                    form_owner_document_url(runtime, form_handle)
-                } else {
-                    resolve_url_like_attribute(runtime, handle, "formaction")
-                }
-            })
-        })
-        .or_else(|| {
-            element_attribute(runtime, form_handle, "action")
-                .filter(|value| !value.is_empty())
-                .map(|_| resolve_url_like_attribute(runtime, form_handle, "action"))
-        })
-        .unwrap_or_else(|| form_owner_document_url(runtime, form_handle))
+    let document_url = || form_owner_document_url(runtime, form_handle);
+    if let Some(submitter) = submitter
+        && let Some(value) = form_action_value(runtime, submitter, "formaction")
+    {
+        return resolve_form_action_value(runtime, submitter, value, document_url);
+    }
+    reflected_form_action(runtime, form_handle, "action", document_url)
 }
 
 fn form_owner_document_url(runtime: &PageScriptHost, form_handle: DomHandle) -> String {
