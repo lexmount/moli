@@ -982,3 +982,46 @@ fn ax_embedded_combobox_contributes_its_value_without_replacing_its_own_name() {
         "Move Paris to Berlin"
     );
 }
+
+#[test]
+fn an_unsourced_image_needs_a_name_or_focus_support() {
+    let (mut document, host) = document_with_host();
+    let image = append_element(&mut document, host, "img");
+    assert_control_name(&document, image, "none", "");
+    document.set_attribute(image, "src", "");
+    document.set_attribute(image, "srcset", " ");
+    document.set_attribute(image, "title", "");
+    assert_control_name(&document, image, "none", "");
+    for (attr, value) in [("src", "a.png"), ("srcset", "b.png 2x")] {
+        document.set_attribute(image, attr, value);
+        assert_control_name(&document, image, "image", "");
+        document.remove_attribute(image, attr);
+        assert_control_name(&document, image, "none", "");
+    }
+    for attr in ["aria-label", "title", "alt"] {
+        document.set_attribute(image, attr, "Logo");
+        assert_control_name(&document, image, "image", "Logo");
+        document.remove_attribute(image, attr);
+    }
+    document.set_attribute(image, "tabindex", "-1");
+    assert_control_name(&document, image, "image", "");
+    document.remove_attribute(image, "tabindex");
+    document.set_attribute(image, "role", "button");
+    assert_control_name(&document, image, "button", "");
+}
+
+#[test]
+fn an_image_uses_only_preceding_sources_in_an_html_picture() {
+    let (mut document, host) = document_with_host();
+    let picture = append_element(&mut document, host, "picture");
+    let source = append_element(&mut document, picture, "source");
+    let image = append_element(&mut document, picture, "img");
+    assert_control_name(&document, image, "none", "");
+    document.set_attribute(source, "srcset", "chart.png 2x");
+    assert_control_name(&document, image, "image", "");
+    assert!(document.append_child(picture, source));
+    assert_control_name(&document, image, "none", "");
+    assert!(document.append_child(host, source));
+    assert!(document.append_child(host, image));
+    assert_control_name(&document, image, "none", "");
+}
