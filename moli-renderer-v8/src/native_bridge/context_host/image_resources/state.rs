@@ -40,7 +40,11 @@ struct ImageResourceSlot {
 
 enum ImageResourceState {
     Pending,
-    DecodeQueued(ImageResponseDescriptor, Arc<DecodeInbox>),
+    DecodeQueued {
+        descriptor: ImageResponseDescriptor,
+        inbox: Arc<DecodeInbox>,
+        layout_size_ready: bool,
+    },
     Ready(Arc<ReadyImageResource>),
     Failed,
 }
@@ -71,6 +75,21 @@ pub(super) struct LayoutImageSize {
 }
 
 impl LayoutImageSize {
+    fn from_descriptor(descriptor: &ImageResponseDescriptor, density: f64) -> Self {
+        let ratio_only = match descriptor.decode_metadata {
+            super::ImageDecodeMetadata::Svg(metadata)
+                if metadata.intrinsic_width.is_none() && metadata.intrinsic_height.is_none() =>
+            {
+                metadata.intrinsic_ratio
+            }
+            _ => None,
+        };
+        Self {
+            concrete: intrinsic_dimensions(descriptor, density),
+            ratio_only,
+        }
+    }
+
     pub(super) fn replaced_metrics(self) -> ReplacedMetrics {
         if let Some(ratio) = self.ratio_only {
             return ReplacedMetrics {
@@ -91,20 +110,12 @@ impl ImageResourceSlot {
         let ImageResourceState::Ready(resource) = &self.state else {
             return None;
         };
-        let ratio_only = match resource.descriptor.decode_metadata {
-            super::ImageDecodeMetadata::Svg(metadata)
-                if metadata.intrinsic_width.is_none() && metadata.intrinsic_height.is_none() =>
-            {
-                metadata.intrinsic_ratio
-            }
-            _ => None,
-        };
         Some(LayoutImage {
             source: resource.render_source().cloned(),
-            size: LayoutImageSize {
-                concrete: intrinsic_dimensions(resource, self.identity.request_key.density()),
-                ratio_only,
-            },
+            size: LayoutImageSize::from_descriptor(
+                &resource.descriptor,
+                self.identity.request_key.density(),
+            ),
         })
     }
 }
@@ -149,7 +160,7 @@ impl ReadyImageResource {
     pub(super) fn for_layout(&self, density: f64) -> Option<LayoutImageResource> {
         Some(layout_image(
             self.render_source()?,
-            intrinsic_dimensions(self, density),
+            intrinsic_dimensions(&self.descriptor, density),
         ))
     }
 }
@@ -376,8 +387,27 @@ impl ImageResourceStore {
         // decoder can post a message, but never access a display binding.
         let inbox = Arc::default();
         let sender = Arc::downgrade(&inbox);
-        slot.state = ImageResourceState::DecodeQueued(descriptor, inbox);
+        slot.state = ImageResourceState::DecodeQueued {
+            descriptor,
+            inbox,
+            layout_size_ready: false,
+        };
         Some(sender)
+    }
+
+    pub(super) fn publish_layout_size(
+        &mut self,
+        element: DomHandle,
+        sequence: super::super::ImageLoadEventId,
+    ) {
+        if let Some(slot) = self.slots.get_mut(&element)
+            && slot.identity.sequence == sequence
+            && let ImageResourceState::DecodeQueued {
+                layout_size_ready, ..
+            } = &mut slot.state
+        {
+            *layout_size_ready = true;
+        }
     }
 
     pub(super) fn decode_inbox(
@@ -387,7 +417,9 @@ impl ImageResourceStore {
     ) -> Option<&DecodeInbox> {
         let slot = self.slots.get(&element)?;
         match &slot.state {
-            ImageResourceState::DecodeQueued(_, inbox) if slot.identity.sequence == sequence => {
+            ImageResourceState::DecodeQueued { inbox, .. }
+                if slot.identity.sequence == sequence =>
+            {
                 Some(inbox)
             }
             _ => None,
@@ -477,7 +509,7 @@ impl ImageResourceStore {
         let descriptor = match self.slots.get(&identity.element) {
             Some(ImageResourceSlot {
                 identity: current,
-                state: ImageResourceState::DecodeQueued(descriptor, _),
+                state: ImageResourceState::DecodeQueued { descriptor, .. },
                 ..
             }) if current == identity => descriptor.clone(),
             _ => return false,
@@ -636,7 +668,25 @@ impl ImageResourceStore {
     }
 
     pub(super) fn layout_size(&self, element: DomHandle) -> Option<LayoutImageSize> {
-        Some(self.layout_image(element)?.size)
+        // Keep a displayed image's dimensions during reselection. For the
+        // first image the response already supplies the intrinsic size, even
+        // while decoding still owns the pixels and the load event.
+        if let Some(image) = self.layout_image(element) {
+            return Some(image.size);
+        }
+        let slot = self.slots.get(&element)?;
+        let ImageResourceState::DecodeQueued {
+            descriptor,
+            layout_size_ready: true,
+            ..
+        } = &slot.state
+        else {
+            return None;
+        };
+        Some(LayoutImageSize::from_descriptor(
+            descriptor,
+            slot.identity.request_key.density(),
+        ))
     }
 
     pub(super) fn intrinsic_dimensions(&self, element: DomHandle) -> Option<(f32, f32)> {
@@ -650,7 +700,9 @@ impl ImageResourceStore {
         };
         let density = slot.identity.request_key.density();
         let (width, height) = match resource.descriptor.decode_metadata {
-            super::ImageDecodeMetadata::Raster(_) => intrinsic_dimensions(resource, density),
+            super::ImageDecodeMetadata::Raster(_) => {
+                intrinsic_dimensions(&resource.descriptor, density)
+            }
             super::ImageDecodeMetadata::Svg(metadata) => {
                 let (width, height) = metadata.density_corrected_natural_size(density);
                 (width.round(), height.round())
@@ -906,7 +958,7 @@ fn svg_canvas_sizes(
     }
 }
 
-pub(super) fn intrinsic_dimensions(resource: &ReadyImageResource, density: f64) -> (f32, f32) {
+fn intrinsic_dimensions(descriptor: &ImageResponseDescriptor, density: f64) -> (f32, f32) {
     let density = if density > 0.0 { density as f32 } else { 1.0 };
     // `ImageResponseDescriptor::{width,height}` deliberately stores integer
     // dimensions for the HTMLImageElement naturalWidth/naturalHeight surface.
@@ -914,7 +966,7 @@ pub(super) fn intrinsic_dimensions(resource: &ReadyImageResource, density: f64) 
     // has a 300x37.5 concrete object size even though the DOM reports 300x38.
     // Preserve the metadata's fractional concrete size until the DOM getter's
     // explicit integer conversion boundary.
-    let (width, height) = match resource.descriptor.decode_metadata {
+    let (width, height) = match descriptor.decode_metadata {
         super::ImageDecodeMetadata::Raster(metadata) => {
             let (width, height) = metadata.presentation_dimensions();
             (width as f32, height as f32)
@@ -1025,6 +1077,35 @@ mod tests {
     }
 
     #[test]
+    fn first_decode_exposes_layout_metrics_without_publishing_pixels() {
+        let mut store = ImageResourceStore::default();
+        let request = identity(11, 1, 10, 0, "https://example.test/first.png");
+        let element = request.element;
+        store.begin(request.clone());
+        store.accept_layout(
+            request.document_handle,
+            std::iter::once((element, None)),
+            |_| false,
+        );
+        assert!(store.layout_size(element).is_none());
+        store
+            .mark_decode_queued(&request, one_pixel_descriptor())
+            .unwrap();
+
+        let stale = identity(11, 2, 10, 0, "https://example.test/other.png");
+        store.publish_layout_size(element, stale.sequence);
+        assert!(store.layout_size(element).is_none());
+        store.publish_layout_size(element, request.sequence);
+        let metrics = store.layout_size(element).unwrap().replaced_metrics();
+        assert_eq!(metrics.intrinsic_width, Some(1.0));
+        assert_eq!(metrics.intrinsic_height, Some(1.0));
+        assert!(store.ready_for_layout(element).is_none());
+        assert!(!store.is_ready(element));
+        assert!(store.fail(&request));
+        assert!(store.layout_size(element).is_none());
+    }
+
+    #[test]
     fn replacement_keeps_the_displayed_decode_charged_until_it_is_discarded() {
         use super::super::decode::SvgDecodeBudgetRequest;
         use crate::resource::image_budget::MAX_RETAINED_IMAGE_DECODED_BYTES;
@@ -1095,6 +1176,8 @@ mod tests {
         let route = store
             .mark_decode_queued(&next, one_pixel_descriptor())
             .unwrap();
+        store.publish_layout_size(next.element, next.sequence);
+        check_display(&store);
         let post = || {
             let (reply, result) = tokio::sync::oneshot::channel();
             *route.upgrade().unwrap().lock() =
@@ -1213,9 +1296,8 @@ mod tests {
         let descriptor = ImageResponseDescriptor::svg(metadata).expect("valid SVG descriptor");
         assert_eq!((descriptor.width, descriptor.height), (300, 38));
 
-        let resource = ReadyImageResource::metadata_only(descriptor);
-        assert_eq!(intrinsic_dimensions(&resource, 1.0), (300.0, 37.5));
-        assert_eq!(intrinsic_dimensions(&resource, 2.0), (150.0, 18.75));
-        assert_eq!(intrinsic_dimensions(&resource, f64::INFINITY), (0.0, 0.0));
+        assert_eq!(intrinsic_dimensions(&descriptor, 1.0), (300.0, 37.5));
+        assert_eq!(intrinsic_dimensions(&descriptor, 2.0), (150.0, 18.75));
+        assert_eq!(intrinsic_dimensions(&descriptor, f64::INFINITY), (0.0, 0.0));
     }
 }

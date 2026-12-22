@@ -158,36 +158,20 @@ fn queue_image_load_event(
             if matches!(trigger, ImageLoadQueueTrigger::LazyUpdateMicrotask { .. }) {
                 runtime.defer_image_update(handle, document);
             } else {
-                // The callback resolves the pending entry through its creation
-                // realm. Bind it to the image's owner even for borrowed setters.
-                let dispatch_scope = target.dispatch_scope();
-                let Some((_, context)) = runtime
-                    .current_window_execution_context_owner(dispatch_scope)
-                    .and_then(|owner| {
-                        runtime.window_execution_context(scope, owner, dispatch_scope)
-                    })
-                else {
-                    return;
-                };
-                let scope = &mut v8::ContextScope::new(scope, context);
                 let id = runtime.next_image_load_event_id();
-                if let Some(data) =
-                    v8::BigInt::new_from_words(scope, false, &[handle.index() as u64, id.get()])
-                    && let Some(callback) = v8::Function::builder(apply_lazy_image_update)
-                        .data(data.into())
-                        .build(scope)
-                    && runtime.register_queued_image_update(
-                        handle,
-                        QueuedImageUpdate {
-                            id,
-                            owner_document_handle: document,
-                            request_initiator_type,
-                            after_document_adoption,
-                        },
-                    )
-                {
-                    scope.enqueue_microtask(callback);
-                }
+                queue_image_update_microtask(
+                    scope,
+                    runtime,
+                    target,
+                    handle,
+                    id,
+                    Some(QueuedImageUpdate {
+                        id,
+                        owner_document_handle: document,
+                        request_initiator_type,
+                        after_document_adoption,
+                    }),
+                );
             }
         }
         return;
@@ -292,6 +276,9 @@ fn queue_image_load_event(
                 pending.id(),
                 descriptor.map(|descriptor| (descriptor, encoded)),
             );
+            if completion.needs_image_update() {
+                queue_image_update_microtask(scope, runtime, target, handle, pending.id(), None);
+            }
             queue_image_load_terminal_followup_if_ready(
                 runtime_ptr,
                 handle,
@@ -438,7 +425,35 @@ fn image_load_is_suppressed_for_non_active_parent(
         .is_some_and(|node| !node.is_connected() && node.parent_node().is_some())
 }
 
-fn apply_lazy_image_update<'s>(
+fn queue_image_update_microtask(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime: &mut PageScriptHost,
+    target: WindowDocumentTaskTarget,
+    handle: DomHandle,
+    id: ImageLoadEventId,
+    lazy_update: Option<QueuedImageUpdate>,
+) {
+    // Bind both lazy selection and local response metadata to the image's
+    // owner even for borrowed setters. A replacement gets a new sequence.
+    let dispatch_scope = target.dispatch_scope();
+    let Some((_, context)) = runtime
+        .current_window_execution_context_owner(dispatch_scope)
+        .and_then(|owner| runtime.window_execution_context(scope, owner, dispatch_scope))
+    else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if let Some(data) = v8::BigInt::new_from_words(scope, false, &[handle.index() as u64, id.get()])
+        && let Some(callback) = v8::Function::builder(apply_image_update)
+            .data(data.into())
+            .build(scope)
+        && lazy_update.is_none_or(|update| runtime.register_queued_image_update(handle, update))
+    {
+        scope.enqueue_microtask(callback);
+    }
+}
+
+fn apply_image_update<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
@@ -456,8 +471,9 @@ fn apply_lazy_image_update<'s>(
     };
     let handle = DomHandle::new(element as usize);
     let runtime = unsafe { &mut *runtime_ptr };
-    let Some(update) = runtime.take_queued_image_update(handle, ImageLoadEventId::new(sequence))
-    else {
+    let id = ImageLoadEventId::new(sequence);
+    let Some(update) = runtime.take_queued_image_update(handle, id) else {
+        runtime.publish_pending_image_layout_size(handle, id);
         return;
     };
     // Scrolling can reveal the image while its update is still queued.
