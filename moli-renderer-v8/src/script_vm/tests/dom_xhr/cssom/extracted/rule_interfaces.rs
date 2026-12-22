@@ -558,6 +558,18 @@ fn css_rule_list_serialization_uses_rule_owned_pdb_block() {
 }
 #[cfg(feature = "devtools")]
 #[test]
+fn css_private_declarations_follow_lexical_scope_and_element_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-private-scopes.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("css_private_scopes.js")).unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn css_rule_mixed_style_serialization_uses_rule_owned_pdb_segment() {
     let mut vm = new_storage_test_vm("https://rule-mixed-pdb-serialization.test/");
 
