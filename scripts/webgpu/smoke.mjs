@@ -86,6 +86,27 @@ async function inspectPixels(source) {
     return [...ctx.getImageData(4, 4, 1, 1).data];
 }
 
+async function bitmapFrames(readPixel) {
+    const canvas = document.body.appendChild(document.createElement('canvas'));
+    canvas.width = canvas.height = 8;
+    const offscreen = canvas.transferControlToOffscreen();
+    const ctx = offscreen.getContext('2d');
+    const frames = [];
+    for (const [size, color] of [
+        [9, 'red'],
+        [10, 'blue'],
+    ]) {
+        offscreen.width = size;
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, size, offscreen.height);
+        for (let i = 0; i < 60 && canvas.width !== size; i++) {
+            await new Promise(requestAnimationFrame);
+        }
+        frames.push([canvas.width, await readPixel(canvas)]);
+    }
+    return frames;
+}
+
 await runBrowser(
     binary,
     (_, res) => {
@@ -193,8 +214,11 @@ await runBrowser(
                 [255, 0, 0, 255],
             );
             console.log('Transferred OffscreenCanvas and CDP screenshot passed');
-        }
-        if (mode === 'enabled') {
+            assert.deepEqual(await evaluate('(' + bitmapFrames + ')(' + inspectPixels + ')'), [
+                [9, [255, 0, 0, 255]],
+                [10, [0, 0, 255, 255]],
+            ]);
+            console.log('Repeated OffscreenCanvas 2D bitmap and dimension updates passed');
             // Retire a realm with a device and an unobserved, pending loss
             // notification. A new page must still be able to run GPU work.
             await evaluate(
