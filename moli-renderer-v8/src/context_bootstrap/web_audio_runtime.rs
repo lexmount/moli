@@ -6,7 +6,7 @@ use crate::util::{
 };
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 
 use moli_webapi::web_audio::{
     context, graph, listener, set_web_audio_number_slot, web_audio_array_slot,
@@ -147,9 +147,9 @@ struct AudioWorkletNodeTemplateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::BaseAudioContext, enumerable)]
 struct BaseAudioContextPrototypeDeclaration {
-    #[webapi(accessor_property = "currentTime", getter = context::current_time_getter)]
+    #[webapi(accessor_property = "currentTime", resolved_getter = context::current_time_getter)]
     current_time: (),
-    #[webapi(accessor_property, getter = audio_context_state_getter)]
+    #[webapi(accessor_property, resolved_getter = audio_context_state_getter)]
     state: (),
     #[webapi(accessor_property, getter = listener::get, enumerable)]
     listener: (),
@@ -258,11 +258,11 @@ pub(in crate::context_bootstrap) fn is_audio_context_object<'s>(
 
 fn audio_context_state_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated audio context");
+    let context = instance.target();
     let active = offline_context::owner_document_is_active(scope, context);
     rv.set(context::state(scope, context, active));
 }

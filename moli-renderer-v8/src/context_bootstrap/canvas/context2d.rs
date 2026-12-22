@@ -1,5 +1,6 @@
 use cssparser::color::clamp_unit_f32;
 use moli_webapi::canvas_context_values::ImageSmoothingQuality;
+use moli_webapi_declare::WebApiInstance;
 
 use super::backing_store::{
     canvas_like_dimensions, canvas_like_origin_clean, canvas_like_pixels, canvas_like_pixels_copy,
@@ -52,9 +53,9 @@ macro_rules! canvas_rect_declaration {
         #[derive(WebApiFunctionTemplate)]
         #[webapi(interface = $interface, enumerable)]
         struct $name {
-            #[webapi(method = "fillRect", length = 4, callback = canvas_context_fill_rect_callback)]
+            #[webapi(method = "fillRect", length = 4, resolved_callback = canvas_context_fill_rect_callback)]
             fill_rect: (),
-            #[webapi(method = "clearRect", length = 4, callback = canvas_context_clear_rect_callback)]
+            #[webapi(method = "clearRect", length = 4, resolved_callback = canvas_context_clear_rect_callback)]
             clear_rect: (),
         }
     };
@@ -790,11 +791,11 @@ fn set_context_number_slot(
 
 pub(crate) fn canvas_context_fill_rect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated fillRect binding validates the receiver");
+    let context = instance.target();
     let Some(parsed) = webidl::parse_args::<CanvasContextFillRectArgs>(scope, &args) else {
         return;
     };
@@ -857,11 +858,11 @@ pub(crate) fn canvas_context_fill_rect_callback<'s>(
 
 fn canvas_context_clear_rect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated clearRect binding validates the receiver");
+    let context = instance.target();
     let Some(parsed) = webidl::parse_args::<CanvasContextClearRectArgs>(scope, &args) else {
         return;
     };

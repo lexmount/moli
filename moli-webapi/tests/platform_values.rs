@@ -756,6 +756,14 @@ fn raw_video_frame_conversion_and_clone_without_a_renderer() {
           const output = new Uint8Array(4);
           cloned.copyTo(output, {format: 'RGBA'});
           check(output.join() === '40,20,30,50', 'identity color and alpha');
+          const victim = cloned.clone();
+          let error;
+          try {
+            victim.allocationSize({get format() { victim.close(); return 'RGBA'; }});
+          } catch (e) { error = e; }
+          check(error?.name === 'InvalidStateError', 'frame closed during conversion');
+          check(victim.codedWidth === 0 && victim.timestamp === 9 && cloned.codedWidth === 1,
+                'resource state must be read after argument conversion');
         "#,
         );
     });
