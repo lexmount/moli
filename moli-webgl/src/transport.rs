@@ -18,7 +18,7 @@ static HOST: OnceLock<Option<PathBuf>> = OnceLock::new();
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
 /// Call before initializing the VM or the asynchronous runtime. Only the
-/// helper loads graphics libraries. It receives no script, URL or JS handles.
+/// helper initializes the graphics driver. It receives no script, URL or JS handles.
 pub fn initialize_executable() -> Option<bool> {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == MODE) {
         return Some(serve().is_ok());

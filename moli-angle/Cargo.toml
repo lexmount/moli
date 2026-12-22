@@ -1,0 +1,15 @@
+[package]
+name = "moli-angle"
+version = "0.1.0"
+license.workspace = true
+# gl_generator emits pre-2024 extern blocks.
+edition = "2021"
+links = "moli_angle"
+
+[build-dependencies]
+flate2 = "1.1.9"
+gl_generator = "0.14"
+sha2 = "0.10.9"
+
+[lints]
+workspace = true

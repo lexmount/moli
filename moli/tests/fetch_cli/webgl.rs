@@ -1,11 +1,11 @@
 use serde_json::{Value, json};
 use std::process::Command;
 
-fn run(script: &str, without_runtime: bool) -> Value {
+fn run(script: &str, invalid_backend: bool) -> Value {
     // Exercise the real executable, which also hosts the graphics helper.
     let mut command = Command::new(env!("CARGO_BIN_EXE_moli"));
-    if without_runtime {
-        command.env("MOLI_ANGLE_DIR", env!("CARGO_BIN_EXE_moli"));
+    if invalid_backend {
+        command.env("MOLI_WEBGL_BACKEND", "unsupported");
         // A joint build with Molio can share a WebGL-capable renderer. Even
         // a configured helper path must not opt the default CLI into it.
         command.env("MOLI_WEBGL_EXECUTABLE", env!("CARGO_BIN_EXE_moli"));
@@ -23,7 +23,7 @@ fn run(script: &str, without_runtime: bool) -> Value {
 }
 
 #[test]
-fn webgl_acquisition_without_graphics_libraries() {
+fn webgl_acquisition_with_an_unavailable_backend() {
     let result = run(
         r#"(() => {
         return ["webgl", "webgl2"].map(version => {
@@ -52,7 +52,7 @@ fn webgl_acquisition_without_graphics_libraries() {
 
 #[cfg(feature = "webgl")]
 #[test]
-#[ignore = "requires an ANGLE runtime"]
+#[ignore = "requires a working graphics driver"]
 fn webgl_native_canvas_pixels_and_lifetime() {
     let result = run(
         include_str!("../../../scripts/fixtures/webgl-canvases.js"),

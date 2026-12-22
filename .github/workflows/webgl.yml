@@ -14,6 +14,7 @@ on:
       - moli/tests/fetch_cli.rs
       - moli/tests/fetch_cli/webgl.rs
       - moli-core/Cargo.toml
+      - moli-angle/**
       - moli-webgl/**
       - moli-canvas/**
       - moli-renderer-v8/Cargo.toml
@@ -41,6 +42,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  angle:
+    name: Link ANGLE on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p moli-angle --lib
+
   native:
     name: WebGL ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
@@ -89,10 +104,20 @@ jobs:
 
       - name: Build default Moli alongside native Molio and unpack the desktop bundle
         run: |
+          cargo test --locked -p moli-angle --lib
           cargo build --locked -p moli -p molio
           python3 scripts/prepare-webgl.py target/debug --target ${{ matrix.target }} \
             --package-molio target/molio-${{ matrix.target }}.zip
           unzip -q target/molio-${{ matrix.target }}.zip -d target/mol-verify
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            deps=$(otool -L target/mol-verify/molio)
+          else
+            deps=$(readelf -d target/mol-verify/molio)
+          fi
+          if grep -E 'lib(EGL|GLESv2|vulkan)\.' <<< "$deps"; then
+            echo "::error::Unexpected dynamic dependency in Molio"
+            exit 1
+          fi
 
       - name: Check the default CLI keeps the facade even with a working helper
         run: |
@@ -104,13 +129,20 @@ jobs:
         run: |
           cargo build --locked -p moli -p molio --features moli/webgl
           backends=(swiftshader)
-          device=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice()?.name ?? "")')
+          # DisplayMtl requires Apple family 1 or Mac family 2. Some Intel
+          # runners expose a virtual device without either capability.
+          device=$(xcrun swift -e '
+            import Metal
+            if let d = MTLCreateSystemDefaultDevice(),
+               d.supportsFamily(.apple1) || d.supportsFamily(.mac2) {
+              print(d.name)
+            }')
           if [[ -n "$device" ]]; then
             echo "Testing Metal on $device"
             backends+=(metal)
           else
-            echo "::notice::No Metal device on this runner. Only SwiftShader will run."
-            echo "Metal skipped because the runner reported no device." >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::No ANGLE-compatible Metal family on this runner. Only SwiftShader will run."
+            echo "Metal skipped because the runner lacks a supported GPU family." >> "$GITHUB_STEP_SUMMARY"
           fi
           for backend in "${backends[@]}"; do
             export MOLI_WEBGL_BACKEND="$backend"

@@ -52,7 +52,7 @@ impl Device {
                 }
             }
             g.PixelStorei(gl::PACK_ALIGNMENT, 1);
-            (self.surface.angle.glReadPixelsRobustANGLE)(
+            moli_angle::glReadPixelsRobustANGLE(
                 0,
                 0,
                 w as i32,
@@ -183,7 +183,7 @@ impl Device {
         // The ANGLE robust entry checks the complete pack range (alignment,
         // skip rows, skip pixels and row length) against the supplied slice.
         unsafe {
-            (self.surface.angle.glReadPixelsRobustANGLE)(
+            moli_angle::glReadPixelsRobustANGLE(
                 x as i32,
                 y as i32,
                 w as i32,
@@ -391,7 +391,6 @@ impl Device {
             Source::Data | Source::Image { .. } => c.bytes.as_ptr().cast(),
         };
         let len = c.bytes.len() as i32;
-        let a = &self.surface.angle;
         unsafe {
             if image {
                 for key in [
@@ -412,13 +411,31 @@ impl Device {
                 }
             }
             match c.op {
-                TexImage2D => {
-                    (a.glTexImage2DRobustANGLE)(u(0), i(1), i(2), w, h, i(5), u(6), ty, len, ptr)
-                }
-                TexSubImage2D => {
-                    (a.glTexSubImage2DRobustANGLE)(u(0), i(1), i(2), i(3), w, h, u(6), ty, len, ptr)
-                }
-                TexImage3D => (a.glTexImage3DRobustANGLE)(
+                TexImage2D => moli_angle::glTexImage2DRobustANGLE(
+                    u(0),
+                    i(1),
+                    i(2),
+                    w,
+                    h,
+                    i(5),
+                    u(6),
+                    ty,
+                    len,
+                    ptr,
+                ),
+                TexSubImage2D => moli_angle::glTexSubImage2DRobustANGLE(
+                    u(0),
+                    i(1),
+                    i(2),
+                    i(3),
+                    w,
+                    h,
+                    u(6),
+                    ty,
+                    len,
+                    ptr,
+                ),
+                TexImage3D => moli_angle::glTexImage3DRobustANGLE(
                     u(0),
                     i(1),
                     i(2),
@@ -431,7 +448,7 @@ impl Device {
                     len,
                     ptr,
                 ),
-                TexSubImage3D => (a.glTexSubImage3DRobustANGLE)(
+                TexSubImage3D => moli_angle::glTexSubImage3DRobustANGLE(
                     u(0),
                     i(1),
                     i(2),

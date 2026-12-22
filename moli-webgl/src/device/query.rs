@@ -59,7 +59,6 @@ impl Device {
         let Some(&ty) = types.get(&location) else {
             return self.fail(INVALID_OPERATION);
         };
-        let angle = &self.surface.angle;
         // ANGLE takes the destination capacity in bytes for GetUniform.
         // Each read returns just one element, at most a mat4.
         macro_rules! read {
@@ -68,7 +67,7 @@ impl Device {
                 let mut len = 0;
                 // SAFETY: values is live for the complete robust query.
                 unsafe {
-                    (angle.$get)(
+                    moli_angle::$get(
                         program,
                         location,
                         size_of_val(&values) as i32,
@@ -153,13 +152,6 @@ impl Device {
             (1, 2, "EXT_texture_filter_anisotropic"),
         ] {
             if (min..=max).contains(&self.cfg.version)
-                && (name != "OES_vertex_array_object" || {
-                    let g = &self.surface.gl;
-                    g.GenVertexArraysOES.is_loaded()
-                        && g.DeleteVertexArraysOES.is_loaded()
-                        && g.BindVertexArrayOES.is_loaded()
-                        && g.IsVertexArrayOES.is_loaded()
-                })
                 && available
                     .split_ascii_whitespace()
                     .any(|e| e.strip_prefix("GL_") == Some(name))
@@ -276,7 +268,7 @@ impl Device {
             _ => {
                 let mut v = 0;
                 let mut len = 0;
-                unsafe { (self.surface.angle.glGetIntegervRobustANGLE)(key, 1, &mut len, &mut v) }
+                unsafe { moli_angle::glGetIntegervRobustANGLE(key, 1, &mut len, &mut v) }
                 if len == 0 { Value::Null } else { v.into() }
             }
         }
@@ -355,7 +347,7 @@ impl Device {
                             .split_ascii_whitespace()
                             .any(|e| e.as_bytes() == ext.as_bytes())
                         {
-                            (self.surface.angle.glRequestExtensionANGLE)(ext.as_ptr());
+                            moli_angle::glRequestExtensionANGLE(ext.as_ptr());
                             if !self
                                 .surface
                                 .string(gl::EXTENSIONS)

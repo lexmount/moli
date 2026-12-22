@@ -5,13 +5,12 @@ license.workspace = true
 edition = "2024"
 
 [dependencies]
-libloading = "0.8.9"
+moli-angle = { path = "../moli-angle" }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 
 [build-dependencies]
-gl_generator = "0.14"
 khronos_api = "3.1"
 
 [lints]

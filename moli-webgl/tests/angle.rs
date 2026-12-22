@@ -1,9 +1,7 @@
 use moli_webgl::{Call, Client, Config, Op, Value};
 
-// The graphics executable and ANGLE bundle are release artifacts, not
-// dependencies of the default workspace test environment.
 #[test]
-#[ignore = "requires MOLI_WEBGL_EXECUTABLE and an ANGLE runtime"]
+#[ignore = "requires MOLI_WEBGL_EXECUTABLE and a working graphics driver"]
 fn readback_respects_pack_bounds_and_resize() {
     assert!(moli_webgl::initialize_external_helper());
     for version in [1, 2] {
