@@ -70,6 +70,7 @@ fn renders_after_redirect_and_selector_with_repeated_error_response_headers() {
     let url = CString::new(origin.as_str()).unwrap();
     let req = MoliHeadlessRequest {
         wait_selector: c"#done".as_ptr(),
+        javascript: c"const p = document.querySelector('#done'); new Promise(resolve => setTimeout(() => { p.textContent += ' ✓'; resolve(p); }, 10))".as_ptr(),
         temporary_root: root.as_ptr(),
         ..request(&url)
     };
@@ -91,7 +92,7 @@ fn renders_after_redirect_and_selector_with_repeated_error_response_headers() {
     assert!(
         String::from_utf8(copy(response.html))
             .unwrap()
-            .contains(r#"<p id="done">42</p>"#)
+            .contains(r#"<p id="done">42 ✓</p>"#)
     );
     let headers: Vec<_> = (0..response.header_count)
         .map(|i| {
@@ -116,6 +117,56 @@ fn renders_after_redirect_and_selector_with_repeated_error_response_headers() {
         0
     );
     assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn script_failures_and_pending_promises_do_not_return_partial_html() {
+    for (script, expected) in [
+        (c"throw new Error('test failure')", SCRIPT_ERROR),
+        (c"Promise.reject(new Error('test failure'))", SCRIPT_ERROR),
+        (c"new Promise(() => {})", TIMEOUT),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = CString::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = thread::spawn(move || {
+            serve(&listener, "/").write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<body>initial").unwrap();
+        });
+        let req = MoliHeadlessRequest {
+            javascript: script.as_ptr(),
+            timeout_ms: if expected == TIMEOUT { 1500 } else { 10000 },
+            ..request(&url)
+        };
+        let job = &MoliHeadless::default();
+        let code = unsafe { moli_headless_render(Some(job), &req, REQUEST_SIZE) };
+        server.join().unwrap();
+        let response = moli_headless_response(Some(job));
+        let error = String::from_utf8(copy(response.error)).unwrap();
+        assert_eq!(code, expected, "{script:?}: {error}");
+        assert_eq!(response.html.len, 0);
+        if expected == SCRIPT_ERROR {
+            assert!(error.contains("test failure"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn cancelling_while_awaiting_a_script_drops_the_job() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = CString::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let job = &MoliHeadless::default();
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let req = MoliHeadlessRequest {
+                javascript: c"new Promise(() => { fetch('/started'); })".as_ptr(),
+                ..request(&url)
+            };
+            unsafe { moli_headless_render(Some(job), &req, REQUEST_SIZE) }
+        });
+        serve(&listener, "/").write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<body>initial").unwrap();
+        let _held = serve(&listener, "/started");
+        moli_headless_cancel(Some(job));
+        assert_eq!(worker.join().unwrap(), CANCELLED);
+    });
 }
 
 #[test]
@@ -288,6 +339,34 @@ fn absent_selector_consumes_the_render_budget() {
         TIMEOUT
     );
     server.join().unwrap();
+}
+
+#[test]
+fn original_request_size_includes_timeout_but_omits_script() {
+    #[repr(C)]
+    struct Original {
+        url: *const c_char,
+        wait_selector: *const c_char,
+        temporary_root: *const c_char,
+        ca_bundle: *const c_char,
+        timeout_ms: u32,
+    }
+    let req = MoliHeadlessRequest {
+        javascript: c"\xff".as_ptr(),
+        ..request(c"https://unused.invalid/")
+    };
+    assert_eq!(
+        size_of::<Original>(),
+        offset_of!(MoliHeadlessRequest, javascript)
+    );
+    let prefix = unsafe { MoliHeadlessRequest::read_prefix(&req, size_of::<Original>()) }.unwrap();
+    let options = unsafe { Options::parse(&prefix) }.unwrap();
+    assert_eq!(options.timeout, Duration::from_secs(10));
+    assert!(options.javascript.is_none());
+    assert!(matches!(
+        unsafe { Options::parse(&req) },
+        Err(Failure(INVALID_ARGUMENT, _))
+    ));
 }
 
 #[test]

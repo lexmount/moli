@@ -73,6 +73,9 @@ int main(int argc, char **argv) {
     MoliHeadlessRequest request = {
         .url = url, .wait_selector = "#ready",
         .temporary_root = argc > 1 ? argv[1] : NULL, .timeout_ms = 15000,
+        .javascript = "new Promise(resolve => setTimeout(() => {"
+                      "document.querySelector('#ready').textContent += ' done';"
+                      "resolve(); }, 10))",
     };
     MoliHeadless *job = moli_headless_create();
     int32_t code = moli_headless_render(job, &request, sizeof request);
@@ -81,7 +84,7 @@ int main(int argc, char **argv) {
     CHECK(code == MOLI_HEADLESS_OK);
     CHECK(page.http_status == 418);
     CHECK(page.final_url.len == strlen(url) && !memcmp(page.final_url.data, url, strlen(url)));
-    const char expected[] = "<p id=\"ready\">42</p>";
+    const char expected[] = "<p id=\"ready\">42 done</p>";
     size_t offset = 0;
     while (offset + sizeof(expected) - 1 <= page.html.len &&
            memcmp(page.html.data + offset, expected, sizeof(expected) - 1)) ++offset;
