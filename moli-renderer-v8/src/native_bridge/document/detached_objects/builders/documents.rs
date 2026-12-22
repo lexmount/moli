@@ -49,7 +49,7 @@ fn new_detached_document_object<'s>(
         let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
         let document = unsafe { &mut *runtime_ptr }
             .native_bridge_mut()
-            .node_wrapper_template("HTMLDocument")?
+            .node_wrapper_template(scope, "HTMLDocument")?
             .new_instance(scope)?;
         declaration.bind_into(scope, document).ok()?;
         document

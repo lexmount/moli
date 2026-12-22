@@ -1,4 +1,8 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use moli_v8_util::v8str;
 
@@ -313,7 +317,7 @@ pub fn implements_interface<'s>(
 pub struct WebApiObjectTemplate {
     template: v8::Global<v8::ObjectTemplate>,
     interface: crate::WebApiInterfaceDescriptor,
-    brand: Option<(Rc<RefCell<TypeRegistry>>, u32)>,
+    brand: OnceCell<(Rc<RefCell<TypeRegistry>>, u32)>,
 }
 
 impl WebApiObjectTemplate {
@@ -324,7 +328,7 @@ impl WebApiObjectTemplate {
         Self {
             template,
             interface,
-            brand: None,
+            brand: OnceCell::new(),
         }
     }
 
@@ -333,21 +337,21 @@ impl WebApiObjectTemplate {
     }
 
     pub fn new_instance<'s>(
-        &mut self,
+        &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Result<v8::Local<'s, v8::Object>, BindError> {
         // Opening the template checks its isolate. The registry belongs to
         // that isolate, while the object belongs to the current realm.
         let template = v8::Local::new(scope, &self.template);
         let name = self.interface.name();
-        let (registry, id) = match &self.brand {
+        let (registry, id) = match self.brand.get() {
             Some(brand) => brand,
             None => {
                 self.interface.register(scope)?;
                 let registry = registry(scope);
                 let id = registry.borrow_mut().intern(name);
                 let id = u32::try_from(id).map_err(|_| BindError::new("too many Web API types"))?;
-                self.brand.insert((registry, id))
+                self.brand.get_or_init(|| (registry, id))
             }
         };
         let object = template

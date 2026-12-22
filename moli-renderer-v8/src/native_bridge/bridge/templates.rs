@@ -1,11 +1,12 @@
 use super::NativeDomBridge;
 
 impl NativeDomBridge {
-    pub(crate) fn node_wrapper_template(
-        &mut self,
+    pub(crate) fn node_wrapper_template<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
         interface: &'static str,
-    ) -> Option<&v8::ObjectTemplate> {
-        self.bindings.node_wrapper_template(interface)
+    ) -> Option<v8::Local<'s, v8::ObjectTemplate>> {
+        self.bindings.node_wrapper_template(scope, interface)
     }
 
     pub(crate) fn collection_wrapper_template(&mut self) -> &v8::ObjectTemplate {

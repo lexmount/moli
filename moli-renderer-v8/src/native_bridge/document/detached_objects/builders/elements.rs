@@ -501,7 +501,7 @@ pub(in crate::native_bridge::document) fn build_detached_element_object<'s>(
             let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
             let object = unsafe { &mut *runtime_ptr }
                 .native_bridge_mut()
-                .node_wrapper_template("HTMLFormElement")?
+                .node_wrapper_template(scope, "HTMLFormElement")?
                 .new_instance(scope)?;
             declaration.bind_into(scope, object).ok()?;
             object
