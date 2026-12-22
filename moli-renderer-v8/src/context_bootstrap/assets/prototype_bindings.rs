@@ -591,8 +591,6 @@ pub(super) fn install_constructor_template_bindings<'s>(
     install_performance_template_bindings(scope, template, spec.interface.name());
     install_crypto_template_bindings(scope, template, spec.interface.name());
     install_navigator_template_bindings(scope, template, spec.interface.name());
-    #[cfg(feature = "webgpu")]
-    crate::context_bootstrap::webgpu::install(scope, template, spec.interface.name());
     install_screen_template_bindings(scope, template, spec.interface.name());
     crate::context_bootstrap::bar_prop::install_bar_prop_template_bindings(
         scope,

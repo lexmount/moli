@@ -107,6 +107,8 @@ impl SnapshotWebIdlIteratorKind {
 pub enum SetlikeWebIdlIteratorKind {
     ViewTransitionTypeSet,
     CustomStateSet,
+    WgslLanguageFeatures,
+    GpuSupportedFeatures,
 }
 
 impl SetlikeWebIdlIteratorKind {
@@ -114,6 +116,8 @@ impl SetlikeWebIdlIteratorKind {
         match self {
             Self::ViewTransitionTypeSet => "ViewTransitionTypeSet Iterator",
             Self::CustomStateSet => "CustomStateSet Iterator",
+            Self::WgslLanguageFeatures => crate::webgpu::WGSLLanguageFeaturesIterator::NAME,
+            Self::GpuSupportedFeatures => crate::webgpu::GPUSupportedFeaturesIterator::NAME,
         }
     }
 
@@ -121,6 +125,8 @@ impl SetlikeWebIdlIteratorKind {
         match self {
             Self::ViewTransitionTypeSet => VIEW_TRANSITION_TYPE_SET_ITERATOR_PROTOTYPE_SLOT,
             Self::CustomStateSet => CUSTOM_STATE_SET_ITERATOR_PROTOTYPE_SLOT,
+            Self::WgslLanguageFeatures => "__moliWgslLanguageFeaturesIteratorPrototype",
+            Self::GpuSupportedFeatures => "__moliGpuSupportedFeaturesIteratorPrototype",
         }
     }
 
@@ -133,6 +139,8 @@ impl SetlikeWebIdlIteratorKind {
                 ViewTransitionTypeSetIteratorPrototypeDeclaration::build(scope)
             }
             Self::CustomStateSet => CustomStateSetIteratorPrototypeDeclaration::build(scope),
+            Self::WgslLanguageFeatures => WgslLanguageFeaturesIterator::build(scope),
+            Self::GpuSupportedFeatures => GpuSupportedFeaturesIterator::build(scope),
         }
     }
 }
@@ -256,6 +264,32 @@ struct CustomStateSetIteratorPrototypeDeclaration {
         length = 0,
         callback = native_collection_webidl_iterator_next_callback
     )]
+    next: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(
+    interface = crate::webgpu::WGSLLanguageFeaturesIterator,
+    intrinsic_prototype_parent = v8::Intrinsic::SetIteratorPrototype,
+    prototype_to_string_tag = "WGSLLanguageFeatures Iterator",
+    readonly_prototype,
+    enumerable
+)]
+struct WgslLanguageFeaturesIterator {
+    #[webapi(method, length = 0, callback = native_collection_webidl_iterator_next_callback)]
+    next: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(
+    interface = crate::webgpu::GPUSupportedFeaturesIterator,
+    intrinsic_prototype_parent = v8::Intrinsic::SetIteratorPrototype,
+    prototype_to_string_tag = "GPUSupportedFeatures Iterator",
+    readonly_prototype,
+    enumerable
+)]
+struct GpuSupportedFeaturesIterator {
+    #[webapi(method, length = 0, callback = native_collection_webidl_iterator_next_callback)]
     next: (),
 }
 

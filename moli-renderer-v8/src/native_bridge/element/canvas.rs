@@ -48,10 +48,7 @@ fn canvas_context_slot(kind: CanvasContextKind) -> Option<&'static str> {
         CanvasContextKind::TwoD => CANVAS_CONTEXT_2D_SLOT,
         CanvasContextKind::WebGl => CANVAS_CONTEXT_WEBGL_SLOT,
         CanvasContextKind::WebGl2 => CANVAS_CONTEXT_WEBGL2_SLOT,
-        #[cfg(feature = "webgpu")]
         CanvasContextKind::WebGpu => "__moliCanvasContextWebGPU",
-        #[cfg(not(feature = "webgpu"))]
-        CanvasContextKind::WebGpu => return None,
         CanvasContextKind::BitmapRenderer => return None,
     })
 }
@@ -267,14 +264,11 @@ pub(crate) fn canvas_get_context_callback<'s>(
     let relevant_context =
         node_relevant_context(scope, canvas).unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
-    #[cfg(feature = "webgpu")]
     let context = if kind == CanvasContextKind::WebGpu {
         crate::context_bootstrap::webgpu::canvas::build(target_scope, canvas).map(Into::into)
     } else {
         build_canvas_context_for_kind(target_scope, kind)
     };
-    #[cfg(not(feature = "webgpu"))]
-    let context = build_canvas_context_for_kind(target_scope, kind);
     let Some(value) = context else {
         rv.set_null();
         return;
@@ -332,17 +326,15 @@ pub(crate) fn canvas_transfer_control_to_offscreen_callback<'s>(
         .node(handle)
         .and_then(Node::as_element)
         .map_or((300, 150), canvas_dimensions);
+    if crate::context_bootstrap::canvas::canvas_like_has_context(scope, args.this()) {
+        webidl::throw_dom_exception(scope, "InvalidStateError", "Canvas already has a context");
+        return;
+    }
     #[cfg(feature = "webgpu")]
     {
         use crate::context_bootstrap::webgpu::canvas;
-        if canvas::is_placeholder(scope, args.this())
-            || crate::context_bootstrap::canvas::canvas_like_has_context(scope, args.this())
-        {
-            webidl::throw_dom_exception(
-                scope,
-                "InvalidStateError",
-                "Canvas already has a context or has been transferred",
-            );
+        if canvas::is_placeholder(scope, args.this()) {
+            webidl::throw_dom_exception(scope, "InvalidStateError", "Canvas already transferred");
             return;
         }
         let Some(offscreen) = build_offscreen_canvas_object(scope, width, height) else {

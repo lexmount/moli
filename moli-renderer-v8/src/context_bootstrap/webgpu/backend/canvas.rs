@@ -1,5 +1,5 @@
-use super::super::canvas::{CanvasPixels, canvas_like_dimensions};
 use super::*;
+use crate::context_bootstrap::canvas::{CanvasPixels, canvas_like_dimensions};
 
 use webidl::WebIdlDictionarySerialize;
 
@@ -63,7 +63,9 @@ impl Context {
 pub(crate) fn build<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> Option<Obj<'s>> {
     let ctx = new(scope, "GPUCanvasContext")?;
     let surface = surface(scope, canvas).unwrap_or_default();
-    if let Some((host, handle)) = super::super::canvas::html_canvas_identity(scope, canvas) {
+    if let Some((host, handle)) =
+        crate::context_bootstrap::canvas::html_canvas_identity(scope, canvas)
+    {
         // The native canvas bridge verified both the host and the node.
         unsafe { &mut *host }.register_gpu_canvas(handle, surface.clone());
     }
@@ -172,7 +174,7 @@ fn expire_texture<'s>(scope: &mut Scope<'s, '_>, ctx: Obj<'s>) {
     attr(scope, ctx, CURRENT, v8::undefined(scope).into());
 }
 
-pub(super) fn call<'s>(
+pub(in crate::context_bootstrap::webgpu) fn call<'s>(
     scope: &mut Scope<'s, '_>,
     method: &str,
     args: &Args<'s>,
@@ -296,7 +298,7 @@ pub(crate) struct Transfer {
 
 impl Transfer {
     pub(crate) fn take<'s>(scope: &mut Scope<'s, '_>, canvas: Obj<'s>) -> Option<Self> {
-        use super::super::canvas::{
+        use crate::context_bootstrap::canvas::{
             OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT, canvas_like_has_context,
         };
         if get_private_value(scope, canvas, DETACHED).is_some() {
@@ -333,8 +335,11 @@ impl Transfer {
         })
     }
     pub(crate) fn receive<'s>(&self, scope: &mut Scope<'s, '_>) -> Option<Obj<'s>> {
-        let canvas =
-            super::super::canvas::build_offscreen_canvas_object(scope, self.width, self.height)?;
+        let canvas = crate::context_bootstrap::canvas::build_offscreen_canvas_object(
+            scope,
+            self.width,
+            self.height,
+        )?;
         if let Some(surface) = &self.surface {
             attach_placeholder(scope, canvas, surface.clone());
         }

@@ -6,7 +6,7 @@ edition = "2024"
 
 [features]
 webgl = ["dep:moli-webgl"]
-webgpu = ["moli-webapi/webgpu", "dep:moli-webgpu", "moli-webgpu/webgpu"]
+webgpu = ["dep:moli-webgpu", "moli-webgpu/webgpu"]
 default = ["devtools"]
 devtools = ["moli-command-types/devtools", "dep:moli-protocol-cdp"]
 media-ext = ["dep:moli-video", "moli-video?/media-ext", "moli-webapi/media-ext"]

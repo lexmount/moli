@@ -310,7 +310,6 @@ impl TemplateBuildProfile {
     }
 
     fn supports_name(self, name: &str) -> bool {
-        #[cfg(feature = "webgpu")]
         if moli_webapi::webgpu::descriptor(name).is_some() {
             return true;
         }
@@ -459,7 +458,7 @@ impl ExposedInterfaceMetadataTable {
                 parent,
                 exposure,
                 secure_context_only: is_storage
-                    || spec.interface.name().starts_with("GPU")
+                    || moli_webapi::webgpu::descriptor(spec.interface.name()).is_some()
                     || SECURE_CONTEXT_ONLY_INTERFACE_NAMES.contains(&spec.interface.name()),
                 installation: installation_for_spec(*spec),
                 prototype_property,
@@ -522,7 +521,6 @@ fn exposure_for_name(name: &str) -> ExposureSet {
         _ if DEDICATED_AND_SHARED_WORKER_INTERFACE_NAMES.contains(&name) => {
             ExposureSet::DEDICATED_AND_SHARED_WORKER
         }
-        #[cfg(feature = "webgpu")]
         _ if moli_webapi::webgpu::descriptor(name).is_some() => ExposureSet::ALL_REALMS,
         "VideoDecoder" | "VideoEncoder" => ExposureSet::WINDOW_AND_DEDICATED_WORKER,
         _ if WORKER_ONLY_INTERFACE_NAMES.contains(&name) => ExposureSet::WORKERS,

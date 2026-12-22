@@ -11,7 +11,7 @@ use super::metadata::STORAGE_INTERFACE_NAMES;
 use super::metadata::{GlobalInstallation, RealmKind, TemplateBuildProfile};
 use super::realm_registry::{IntrinsicInterfaceRegistry, RealmInterfaceEntry};
 use super::template_registry::ExposedInterfaceTemplateRegistry;
-use crate::context_bootstrap::specs::ConstructorSpec;
+use crate::context_bootstrap::specs::{ConstructorKind, ConstructorSpec};
 use crate::util::{
     constructor_object, constructor_prototype_object, initialize_ecmascript_intrinsic_registry,
     register_ecmascript_intrinsic, registered_ecmascript_constructor,
@@ -37,7 +37,9 @@ pub(in crate::context_bootstrap) fn install_window_exposed_interfaces<'s>(
     let mut interfaces = registry
         .metadata_entries()
         .iter()
-        .filter(|entry| entry.exposure.contains(RealmKind::Window))
+        .filter(|entry| {
+            entry.exposure.contains(RealmKind::Window) && entry.kind != ConstructorKind::WebGpu
+        })
         .collect::<Vec<_>>();
     // V8 installs global-template members in reverse order. Submit interface
     // names in ascending order so Window exposes the descending name order
@@ -95,29 +97,89 @@ pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(
 
     for metadata in registry.metadata_entries() {
         if metadata.installation != GlobalInstallation::Lazy
+            || metadata.kind == ConstructorKind::WebGpu
             || !metadata.is_exposed(realm_kind, secure_context)
             || !registry.supports_interface(metadata.id)
         {
             continue;
         }
-        let data = v8::Integer::new_from_unsigned(scope, metadata.id.callback_data());
-        global
-            .set_lazy_data_property_with_configuration(
-                scope,
-                v8str(scope, metadata.name).into(),
-                v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter)
-                    .data(data.into())
-                    .property_attribute(v8::PropertyAttribute::DONT_ENUM)
-                    .getter_side_effect_type(v8::SideEffectType::HasNoSideEffect),
-            )
-            .unwrap_or(false)
-            .then_some(())
-            .ok_or_else(|| {
-                anyhow!(
-                    "failed to install lazy worker interface `{}`",
-                    metadata.name
+        install_lazy_global(
+            scope,
+            global,
+            metadata.name,
+            metadata.id.callback_data(),
+            v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter),
+        )?;
+    }
+    if secure_context {
+        install_webgpu_globals(scope, global, &registry)?;
+    }
+    Ok(())
+}
+
+fn install_lazy_global<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    global: v8::Local<'s, v8::Object>,
+    name: &'static str,
+    data: u32,
+    getter: v8::LazyDataPropertyConfiguration<'s>,
+) -> Result<()> {
+    let data = v8::Integer::new_from_unsigned(scope, data);
+    global
+        .set_lazy_data_property_with_configuration(
+            scope,
+            v8str(scope, name).into(),
+            getter
+                .data(data.into())
+                .property_attribute(v8::PropertyAttribute::DONT_ENUM)
+                .getter_side_effect_type(v8::SideEffectType::HasNoSideEffect),
+        )
+        .unwrap_or(false)
+        .then_some(())
+        .ok_or_else(|| anyhow!("failed to install lazy global `{name}`"))
+}
+
+/// Blink installs secure WebGPU globals together, in IDL name order. Defer
+/// both constructors and constant objects until a page actually reads one.
+fn install_webgpu_globals<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    global: v8::Local<'s, v8::Object>,
+    registry: &ExposedInterfaceTemplateRegistry,
+) -> Result<()> {
+    use moli_webapi::webgpu::{INTERFACES, NAMESPACES};
+    static GLOBALS: std::sync::LazyLock<Vec<(&str, Option<u32>)>> =
+        std::sync::LazyLock::new(|| {
+            let mut names = INTERFACES
+                .iter()
+                .map(|d| (d.name(), None))
+                .chain(
+                    NAMESPACES
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &(name, _))| (name, Some(i as u32))),
                 )
-            })?;
+                .collect::<Vec<_>>();
+            names.sort_unstable_by_key(|&(name, _)| name);
+            names
+        });
+    for &(name, namespace) in GLOBALS.iter() {
+        if let Some(index) = namespace {
+            install_lazy_global(
+                scope,
+                global,
+                name,
+                index,
+                v8::LazyDataPropertyConfiguration::new(super::super::webgpu::namespace_getter),
+            )?;
+        } else if let Some(id) = registry.id_by_name(name) {
+            install_lazy_global(
+                scope,
+                global,
+                name,
+                id.callback_data(),
+                v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter),
+            )?;
+        }
     }
     Ok(())
 }
@@ -164,8 +226,12 @@ pub(crate) fn filter_window_exposed_interfaces<'s>(
     );
     let registry = ExposedInterfaceTemplateRegistry::current(scope)
         .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
+    if secure_context {
+        install_webgpu_globals(scope, global, &registry)?;
+    }
     for metadata in registry.metadata_entries() {
         if metadata.installation == GlobalInstallation::Lazy
+            && metadata.kind != ConstructorKind::WebGpu
             && !metadata.is_exposed(RealmKind::Window, secure_context)
         {
             global

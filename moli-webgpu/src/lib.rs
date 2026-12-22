@@ -20,6 +20,20 @@ type Command = Box<dyn FnOnce(&Global) + Send>;
 
 pub const BACKENDS: types::Backends = types::Backends::PRIMARY;
 
+/// Intersect the stable browser surface with what our WGSL frontend
+/// accepts. No adapter or GPU thread is needed to read this property.
+pub fn wgsl_language_features() -> impl Iterator<Item = &'static str> {
+    use wgpu_core::naga::front::wgsl::ImplementedLanguageExtension as Extension;
+    Extension::all()
+        .iter()
+        .filter_map(|&extension| match extension {
+            Extension::ReadOnlyAndReadWriteStorageTextures
+            | Extension::Packed4x8IntegerDotProduct
+            | Extension::PointerCompositeAccess => Some(extension.to_ident()),
+            _ => None,
+        })
+}
+
 fn instance() -> Arc<Instance> {
     static INSTANCE: Mutex<Weak<Instance>> = Mutex::new(Weak::new());
     let mut slot = INSTANCE.lock();

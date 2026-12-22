@@ -211,10 +211,7 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
         CanvasContextKind::TwoD => build_offscreen_canvas_rendering_context_2d_object(scope),
         CanvasContextKind::WebGl => build_webgl_context_object(scope),
         CanvasContextKind::WebGl2 => build_webgl2_context_object(scope),
-        #[cfg(feature = "webgpu")]
         CanvasContextKind::WebGpu => super::super::webgpu::canvas::build(scope, args.this()),
-        #[cfg(not(feature = "webgpu"))]
-        CanvasContextKind::WebGpu => None,
         CanvasContextKind::BitmapRenderer => None,
     };
     let Some(context) = context else {

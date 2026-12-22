@@ -8,50 +8,84 @@ struct Interface {
 }
 
 macro_rules! members {
-    ($($name:literal => [$($field:literal),*], [$($method:literal : $len:literal),*];)*) => {
-        const MEMBERS:&[Interface]=&[$(Interface{name:$name,properties:&[$($field),*], methods:&[$(($method,$len)),*]}),*];
+    ($($name:literal => $fields:expr, [$($method:literal : $len:literal),*];)*) => {
+        const MEMBERS:&[Interface]=&[$(Interface{name:$name,properties:$fields, methods:&[$(($method,$len)),*]}),*];
     }
 }
 members! {
-    "Navigator" => ["gpu"], [];
-    "WorkerNavigator" => ["gpu"], [];
-    "GPU" => ["wgslLanguageFeatures"], ["requestAdapter":0,"getPreferredCanvasFormat":0];
-    "GPUAdapter" => ["features","limits","info"], ["requestDevice":0];
-    "GPUAdapterInfo" => ["vendor","architecture","device","description","isFallbackAdapter","subgroupMinSize","subgroupMaxSize"], [];
-    "GPUDevice" => ["label","features","limits","adapterInfo","queue","lost","onuncapturederror"], [
-        "destroy":0,"createBuffer":1,"createTexture":1,"createSampler":0,"createShaderModule":1,
-        "createComputePipeline":1,"createRenderPipeline":1,"createComputePipelineAsync":1,"createRenderPipelineAsync":1,
-        "createBindGroupLayout":1,"createPipelineLayout":1,"createBindGroup":1,"createCommandEncoder":0,
-        "pushErrorScope":1,"popErrorScope":0];
-    "GPUQueue" => ["label"], ["submit":1,"writeBuffer":3,"writeTexture":4,"onSubmittedWorkDone":0,"copyExternalImageToTexture":3];
-    "GPUBuffer" => ["label","size","usage","mapState"], ["mapAsync":1,"getMappedRange":0,"unmap":0,"destroy":0];
-    "GPUTexture" => ["label","width","height","depthOrArrayLayers","mipLevelCount","sampleCount","dimension","format","usage"], ["createView":0,"destroy":0];
-    "GPUTextureView" => ["label"], [];
-    "GPUSampler" => ["label"], [];
-    "GPUShaderModule" => ["label"], ["getCompilationInfo":0];
-    "GPUCompilationInfo" => ["messages"], [];
-    "GPUCompilationMessage" => ["message","type","lineNum","linePos","offset","length"], [];
-    "GPUComputePipeline" => ["label"], ["getBindGroupLayout":1];
-    "GPURenderPipeline" => ["label"], ["getBindGroupLayout":1];
-    "GPUBindGroupLayout" => ["label"], [];
-    "GPUPipelineLayout" => ["label"], [];
-    "GPUBindGroup" => ["label"], [];
-    "GPUCommandEncoder" => ["label"], [
-        "beginComputePass":0,"beginRenderPass":1,"copyBufferToBuffer":2,"copyTextureToBuffer":3,
-        "copyBufferToTexture":3,"copyTextureToTexture":3,"clearBuffer":1,"finish":0,
-        "pushDebugGroup":1,"popDebugGroup":0,"insertDebugMarker":1];
-    "GPUComputePassEncoder" => ["label"], ["setPipeline":1,"setBindGroup":2,"dispatchWorkgroups":1,"dispatchWorkgroupsIndirect":2,"end":0,
-        "pushDebugGroup":1,"popDebugGroup":0,"insertDebugMarker":1];
-    "GPURenderPassEncoder" => ["label"], ["setPipeline":1,"setBindGroup":2,"setIndexBuffer":2,"setVertexBuffer":2,
-        "setViewport":6,"setScissorRect":4,"setBlendConstant":1,"setStencilReference":1,
-        "draw":1,"drawIndexed":1,"drawIndirect":2,"drawIndexedIndirect":2,"end":0,
-        "pushDebugGroup":1,"popDebugGroup":0,"insertDebugMarker":1];
-    "GPUCommandBuffer" => ["label"], [];
-    "GPUCanvasContext" => ["canvas"], ["configure":1,"unconfigure":0,"getConfiguration":0,"getCurrentTexture":0];
-    "GPUDeviceLostInfo" => ["message","reason"], [];
-    "GPUPipelineError" => ["reason"], [];
-    "GPUError" => ["message"], [];
-    "GPUUncapturedErrorEvent" => ["error"], [];
+    "Navigator" => &["gpu"], [];
+    "WorkerNavigator" => &["gpu"], [];
+    "GPU" => &["wgslLanguageFeatures"], ["getPreferredCanvasFormat":0, "requestAdapter":0];
+    "WGSLLanguageFeatures" => &["size"], ["entries":0, "forEach":1, "has":1, "keys":0, "values":0];
+    "GPUSupportedFeatures" => &["size"], ["entries":0, "forEach":1, "has":1, "keys":0, "values":0];
+    "GPUSupportedLimits" => limits::LIMIT_NAMES, [];
+    "GPUAdapter" => &["features", "limits", "info"], ["requestDevice":0];
+    "GPUAdapterInfo" => &["vendor", "architecture", "device", "description", "subgroupMinSize", "subgroupMaxSize", "isFallbackAdapter"], [];
+    "GPUDevice" => &["features", "limits", "adapterInfo", "lost", "queue", "onuncapturederror", "label"], [
+        "createBindGroup":1, "createBindGroupLayout":1, "createBuffer":1,
+        "createCommandEncoder":0, "createComputePipeline":1, "createComputePipelineAsync":1,
+        "createPipelineLayout":1, "createQuerySet":1, "createRenderBundleEncoder":1,
+        "createRenderPipeline":1, "createRenderPipelineAsync":1,
+        "createSampler":0, "createShaderModule":1, "createTexture":1,
+        "destroy":0, "importExternalTexture":1, "popErrorScope":0, "pushErrorScope":1
+    ];
+    "GPUQueue" => &["label"], [
+        "copyExternalImageToTexture":3, "onSubmittedWorkDone":0, "submit":1,
+        "writeBuffer":3, "writeTexture":4
+    ];
+    "GPUBuffer" => &["size", "usage", "mapState", "label"], [
+        "destroy":0, "getMappedRange":0, "mapAsync":1,
+        "unmap":0
+    ];
+    "GPUTexture" => &["width", "height", "depthOrArrayLayers", "mipLevelCount", "sampleCount", "dimension", "format", "usage", "label"], [
+        "createView":0, "destroy":0
+    ];
+    "GPUExternalTexture" => &["label"], [];
+    "GPUQuerySet" => &["type", "count", "label"], ["destroy":0];
+    "GPURenderBundle" => &["label"], [];
+    "GPURenderBundleEncoder" => &["label"], [
+        "finish":0, "insertDebugMarker":1, "pushDebugGroup":1, "setIndexBuffer":2,
+        "draw":1, "drawIndexed":1, "drawIndexedIndirect":2, "drawIndirect":2,
+        "popDebugGroup":0, "setBindGroup":2, "setPipeline":1, "setVertexBuffer":2
+    ];
+    "GPUTextureView" => &["label"], [];
+    "GPUSampler" => &["label"], [];
+    "GPUShaderModule" => &["label"], ["getCompilationInfo":0];
+    "GPUCompilationInfo" => &["messages"], [];
+    "GPUCompilationMessage" => &["message", "type", "lineNum", "linePos", "offset", "length"], [];
+    "GPUComputePipeline" => &["label"], ["getBindGroupLayout":1];
+    "GPURenderPipeline" => &["label"], ["getBindGroupLayout":1];
+    "GPUBindGroupLayout" => &["label"], [];
+    "GPUPipelineLayout" => &["label"], [];
+    "GPUBindGroup" => &["label"], [];
+    "GPUCommandEncoder" => &["label"], [
+        "beginComputePass":0, "beginRenderPass":1, "copyBufferToTexture":3,
+        "copyTextureToBuffer":3, "copyTextureToTexture":3, "finish":0,
+        "insertDebugMarker":1, "pushDebugGroup":1, "clearBuffer":1,
+        "copyBufferToBuffer":2, "popDebugGroup":0, "resolveQuerySet":5
+    ];
+    "GPUComputePassEncoder" => &["label"], [
+        "insertDebugMarker":1, "pushDebugGroup":1, "dispatchWorkgroups":1,
+        "dispatchWorkgroupsIndirect":2, "end":0, "popDebugGroup":0,
+        "setBindGroup":2, "setPipeline":1, "writeTimestamp":2
+    ];
+    "GPURenderPassEncoder" => &["label"], [
+        "executeBundles":1, "insertDebugMarker":1, "pushDebugGroup":1, "setBlendConstant":1,
+        "setIndexBuffer":2, "beginOcclusionQuery":1, "draw":1, "drawIndexed":1,
+        "drawIndexedIndirect":2, "drawIndirect":2, "end":0, "endOcclusionQuery":0,
+        "popDebugGroup":0, "setBindGroup":2, "setPipeline":1,
+        "setScissorRect":4, "setStencilReference":1, "setVertexBuffer":2,
+        "setViewport":6, "writeTimestamp":2
+    ];
+    "GPUCommandBuffer" => &["label"], [];
+    "GPUCanvasContext" => &["canvas"], [
+        "configure":1, "getConfiguration":0, "getCurrentTexture":0,
+        "unconfigure":0
+    ];
+    "GPUDeviceLostInfo" => &["reason", "message"], [];
+    "GPUPipelineError" => &["reason"], [];
+    "GPUError" => &["message"], [];
+    "GPUUncapturedErrorEvent" => &["error"], [];
 }
 
 pub(crate) fn install<'s>(
@@ -73,11 +107,15 @@ pub(crate) fn install<'s>(
             getter.set_class_name(label);
         }
         let setter = matches!(name, "label" | "onuncapturederror").then(|| {
-            v8::FunctionTemplate::builder(set)
+            let setter = v8::FunctionTemplate::builder(set)
                 .length(1)
                 .data(index.into())
                 .constructor_behavior(v8::ConstructorBehavior::Throw)
-                .build(scope)
+                .build(scope);
+            if let Some(label) = v8_string(scope, &format!("set {name}")) {
+                setter.set_class_name(label);
+            }
+            setter
         });
         proto.set_accessor_property(
             v8str(scope, name).into(),
@@ -99,28 +137,47 @@ pub(crate) fn install<'s>(
             method.into(),
             v8::PropertyAttribute::NONE,
         );
+        if name == "values" {
+            proto.set_with_attr(
+                v8::Symbol::get_iterator(scope).into(),
+                method.into(),
+                v8::PropertyAttribute::DONT_ENUM,
+            );
+        }
     }
 }
 
-pub(crate) fn install_constants<'s>(scope: &mut Scope<'s, '_>, global: Obj<'s>) {
-    for &(name, values) in api::NAMESPACES {
-        let obj = v8::Object::new(scope);
-        for &(name, n) in values {
-            let value = v8::Integer::new_from_unsigned(scope, n);
-            let _ = obj.define_own_property(
-                scope,
-                v8str(scope, name).into(),
-                value.into(),
-                v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
-            );
-        }
-        let _ = global.define_own_property(
+pub(crate) fn namespace_getter<'s>(
+    scope: &mut Scope<'s, '_>,
+    _: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(index) = args.data().uint32_value(scope) else {
+        return;
+    };
+    let Some(context) = args.holder().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let (name, values) = api::NAMESPACES[index as usize];
+    let obj = v8::Object::new(scope);
+    let _ = obj.define_own_property(
+        scope,
+        v8::Symbol::get_to_string_tag(scope).into(),
+        v8str(scope, name).into(),
+        v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
+    );
+    for &(name, n) in values {
+        let value = v8::Integer::new_from_unsigned(scope, n);
+        let _ = obj.define_own_property(
             scope,
             v8str(scope, name).into(),
-            obj.into(),
-            v8::PropertyAttribute::DONT_ENUM,
+            value.into(),
+            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
         );
     }
+    rv.set(obj.into());
 }
 
 fn member_info<'s>(
@@ -155,8 +212,13 @@ fn get<'s>(scope: &mut Scope<'s, '_>, args: Args<'s>, mut rv: v8::ReturnValue<'s
             if !super::super::exposed_interfaces::is_realm_interface_exposed(scope, "GPU") {
                 return;
             }
-            if let Some(gpu) = new(scope, "GPU") {
-                let features = v8::Set::new(scope);
+            if let Some(gpu) = new(scope, "GPU")
+                && let Some(features) = feature_set::create(
+                    scope,
+                    "WGSLLanguageFeatures",
+                    feature_set::language_features(),
+                )
+            {
                 attr(scope, gpu, "wgslLanguageFeatures", features.into());
                 attr(scope, obj, "gpu", gpu.into());
                 rv.set(gpu.into());
@@ -164,11 +226,10 @@ fn get<'s>(scope: &mut Scope<'s, '_>, args: Args<'s>, mut rv: v8::ReturnValue<'s
         }
         "label" => rv.set(v8str(scope, "").into()),
         "onuncapturederror" => rv.set_null(),
+        #[cfg(feature = "webgpu")]
         "mapState" => {
-            if let Some(obj) = lookup(scope, obj)
-                && let State::Buffer(buffer) = &obj.state
-            {
-                rv.set(v8str(scope, buffer.map_state()).into());
+            if let Some(state) = backend::map_state(scope, obj) {
+                rv.set(v8str(scope, state).into());
             }
         }
         _ => {}
@@ -239,24 +300,44 @@ fn dispatch<'s>(
     if args.length() < len {
         return invalid(scope, "Not enough arguments for WebGPU method");
     }
-    match api.name {
-        "GPU" => device::gpu(scope, method, args),
-        "GPUCanvasContext" => canvas::call(scope, method, args),
-        _ => {
-            let Some(obj) = lookup(scope, args.this()) else {
-                return invalid(scope, "Illegal invocation");
-            };
-            match api.name {
-                "GPUAdapter" | "GPUDevice" | "GPUShaderModule" => {
-                    device::call(scope, &obj, method, args)
-                }
-                "GPUBuffer" => buffer::call(scope, &obj, method, args),
-                "GPUTexture" => texture::call(scope, &obj, method, args),
-                "GPUComputePipeline" | "GPURenderPipeline" => {
-                    pipeline::group_layout(scope, &obj, args)
-                }
-                _ => commands::call(scope, &obj, method, args),
-            }
+    match (api.name, method) {
+        ("GPU", "getPreferredCanvasFormat") => Some(
+            v8str(
+                scope,
+                if cfg!(target_vendor = "apple") {
+                    "bgra8unorm"
+                } else {
+                    "rgba8unorm"
+                },
+            )
+            .into(),
+        ),
+        ("GPU", "requestAdapter") => request_adapter(scope, args.get(0)),
+        ("WGSLLanguageFeatures" | "GPUSupportedFeatures", _) => {
+            feature_set::call(scope, api.name, method, args)
         }
+        ("GPUCanvasContext", _) => backend::canvas::call(scope, method, args),
+        _ => backend::dispatch(scope, api.name, method, args),
     }
+}
+
+fn request_adapter<'s>(scope: &mut Scope<'s, '_>, value: Val<'s>) -> Option<Val<'s>> {
+    // Perform the same WebIDL conversions before returning a promise in both builds.
+    let opts = dict(scope, value)?;
+    let level = text(scope, opts, "featureLevel", "core")?;
+    let fallback = flag(scope, opts, "forceFallbackAdapter")?;
+    let preference = field(scope, opts, "powerPreference")?;
+    let power = if preference.is_undefined() {
+        None
+    } else {
+        let power = string(scope, preference)?;
+        if !matches!(power.as_str(), "low-power" | "high-performance") {
+            return invalid(scope, "Invalid powerPreference");
+        }
+        Some(power)
+    };
+    if !matches!(level.as_str(), "core" | "compatibility") {
+        return unavailable(scope);
+    }
+    backend::request_adapter(scope, power.as_deref(), fallback)
 }

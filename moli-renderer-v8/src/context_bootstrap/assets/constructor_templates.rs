@@ -87,6 +87,9 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
     profile: TemplateBuildProfile,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
     let template = match spec.kind {
+        ConstructorKind::WebGpu => {
+            super::super::webgpu::constructor_template(scope, spec.interface)
+        }
         ConstructorKind::Illegal => spec.interface.illegal_constructor_template(scope),
         ConstructorKind::Shell { length } => {
             v8::FunctionTemplate::builder(shell_constructor_callback)
@@ -1270,6 +1273,7 @@ fn finalize_constructor_template<'s>(
 
     install_constructor_template_bindings(scope, template, spec, profile);
     install_interface_template_metadata(scope, template, spec.interface.name());
+    super::super::webgpu::install(scope, template, spec.interface.name());
 
     Ok(template)
 }

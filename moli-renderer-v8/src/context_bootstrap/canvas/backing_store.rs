@@ -45,11 +45,10 @@ pub(crate) fn attach_canvas_like_context_object<'s>(
     if super::webgl::for_canvas(scope, canvas).is_some() {
         return;
     }
-    #[cfg(feature = "webgpu")]
-    if super::super::webgpu::canvas::active(scope, canvas) {
-        return;
+    // An unconfigured GPU canvas has no pixel buffer.
+    if !moli_webapi::webgpu::GPUCanvasContext::is_instance(scope, context) {
+        let _ = ensure_canvas_like_backing_store(scope, canvas);
     }
-    let _ = ensure_canvas_like_backing_store(scope, canvas);
 }
 
 pub(crate) fn canvas_like_has_context<'s>(
