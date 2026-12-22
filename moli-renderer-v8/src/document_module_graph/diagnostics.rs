@@ -30,6 +30,11 @@ impl ModuleLoadError {
         }
     }
 
+    pub(crate) fn with_message(mut self, message: String) -> Self {
+        self.message = message;
+        self
+    }
+
     pub(crate) fn with_failed_resource(mut self, key: ModuleMapKey) -> Self {
         self.failed_resource = Some(Box::new(key));
         self

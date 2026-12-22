@@ -446,14 +446,8 @@ fn wrap_native_esm_module_load_error(
     prefix: &str,
     error: crate::module_runtime::ModuleLoadError,
 ) -> crate::module_runtime::ModuleLoadError {
-    let wrapped = crate::module_runtime::ModuleLoadError::new(
-        error.stage(),
-        format!("{prefix}: {}", error.message()),
-    );
-    match error.error_constructor() {
-        Some(error_constructor) => wrapped.with_error_constructor(error_constructor),
-        None => wrapped,
-    }
+    let message = format!("{prefix}: {}", error.message());
+    error.with_message(message)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
