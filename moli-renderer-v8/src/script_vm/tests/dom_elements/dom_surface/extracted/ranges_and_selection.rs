@@ -698,6 +698,39 @@ fn selection_contains_node_tracks_slot_assignment_without_changing_dom_ranges() 
     );
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn beforeinput_exposes_the_prospective_edit_only_during_dispatch() {
+    let mut vm = new_parsed_test_vm(
+        "https://editable-range.test/",
+        "<!doctype html><div contenteditable>a😀b</div>",
+    );
+    vm.eval(r#"
+        const host=document.querySelector('div');
+        host.focus();
+        const text=host.firstChild, s=getSelection(), log=[];
+        let saved;
+        host.onbeforeinput=e=>{
+            saved=e;
+            const [r]=e.getTargetRanges();
+            log.push([e.inputType,r instanceof StaticRange,r!==e.getTargetRanges()[0],r?.startContainer===text,r?.startOffset,r?.endOffset].join('/'));
+            e.preventDefault();
+        };
+        s.setBaseAndExtent(text,4,text,1);
+    "#).unwrap();
+    vm.dispatch_key_event("keydown", "x", "KeyX", "x", 0, false, true)
+        .unwrap();
+    assert_eq!(vm.eval("saved.getTargetRanges().length").unwrap(), "0");
+    vm.eval("s.collapse(text,3)").unwrap();
+    vm.dispatch_key_event("keydown", "Backspace", "Backspace", "", 0, false, false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("log.join(',')").unwrap(),
+        "insertText/true/true/true/1/4,deleteContentBackward/true/true/true/1/3"
+    );
+    assert_eq!(vm.eval("host.textContent").unwrap(), "a😀b");
+}
+
 #[test]
 fn selection_methods_validate_node_arguments_before_inspecting_ranges() {
     let mut vm = new_storage_html_test_vm("https://selection-boundary-nodes.test/");

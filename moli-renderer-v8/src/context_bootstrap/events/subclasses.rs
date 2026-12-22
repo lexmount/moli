@@ -26,8 +26,10 @@ pub(crate) use moli_webapi::events::subclasses::error::construct_original_error_
 pub(in crate::context_bootstrap) use moli_webapi::events::subclasses::keyboard_event_init_callback;
 pub(crate) use security_policy::initialize_native_security_policy_violation_event;
 
-pub(crate) use input::clear_input_event_target_ranges;
 pub(in crate::context_bootstrap) use input::input_event_get_target_ranges_callback;
+pub(crate) use input::{
+    bind_input_event_range_target, clear_input_event_target_ranges, set_beforeinput_target_range,
+};
 
 mod interaction;
 pub(in crate::context_bootstrap) use interaction::interaction_event_source_getter;
