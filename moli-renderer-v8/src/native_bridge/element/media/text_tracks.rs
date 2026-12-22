@@ -522,8 +522,8 @@ pub(in crate::native_bridge) fn track_text_track_getter_function<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let holder = args.this();
-    if let Some(cached) = get_private_value(scope, holder, TEXT_TRACK_CACHE_SLOT) {
-        rv.set(cached);
+    if let Some(cached) = cached_text_track(scope, holder) {
+        rv.set(cached.into());
         return;
     }
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, holder)
@@ -539,15 +539,21 @@ pub(in crate::native_bridge) fn track_text_track_getter_function<'s>(
     rv.set(track.into());
 }
 
+fn cached_text_track<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    wrapper: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    get_private_value(scope, wrapper, TEXT_TRACK_CACHE_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+}
+
 fn ensure_track_element_text_track<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     runtime: &PageScriptHost,
     wrapper: v8::Local<'s, v8::Object>,
     handle: DomHandle,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(cached) = get_private_value(scope, wrapper, TEXT_TRACK_CACHE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
+    if let Some(cached) = cached_text_track(scope, wrapper) {
         return Some(cached);
     }
     let kind = runtime
@@ -1792,9 +1798,7 @@ fn clear_track_cues_for_handle(scope: &mut v8::PinScope<'_, '_>, handle: DomHand
     let Some(wrapper) = node_wrapper_from_handle(scope, handle) else {
         return;
     };
-    let Some(track) = get_private_value(scope, wrapper, TEXT_TRACK_CACHE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
+    let Some(track) = cached_text_track(scope, wrapper) else {
         return;
     };
     clear_track_cues(scope, track);
