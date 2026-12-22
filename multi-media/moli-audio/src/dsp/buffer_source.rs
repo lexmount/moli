@@ -35,8 +35,7 @@ pub struct BufferSourceOptions {
 pub struct BufferSource {
     samples: Arc<[Vec<f32>]>,
     length: f64,
-    playback_rate: Param,
-    detune: Param,
+    parameters: [Param; 2],
     rate_ratio: f64,
     schedule: BufferSourceSchedule,
     loop_points: Option<(f64, f64)>,
@@ -54,7 +53,6 @@ impl BufferSource {
         options: BufferSourceOptions,
     ) -> Self {
         let samples = samples.into();
-        let [playback_rate, detune] = parameters;
         let length = samples.first().map_or(0, Vec::len) as f64;
         let to_frames = |time| sample_position(time, options.sample_rate);
         let loop_points = options.loop_points.map(|(start, end)| {
@@ -77,8 +75,7 @@ impl BufferSource {
         Self {
             samples,
             length,
-            playback_rate,
-            detune,
+            parameters,
             rate_ratio: options.sample_rate / options.context_rate,
             schedule,
             loop_points,
@@ -103,10 +100,7 @@ impl BufferSource {
     }
 
     pub(super) fn parameter_values(&self) -> [f32; 2] {
-        [
-            self.playback_rate.current_value(),
-            self.detune.current_value(),
-        ]
+        self.parameters.each_ref().map(Param::current_value)
     }
 
     pub(super) fn ended_at(&self, frames: usize) -> Option<usize> {
@@ -115,17 +109,17 @@ impl BufferSource {
     }
 
     pub(super) fn begin_quantum(&mut self, start: usize, end: usize) -> usize {
-        self.playback_rate.begin_quantum(start);
-        self.detune.begin_quantum(start);
+        for param in &mut self.parameters {
+            param.begin_quantum(start);
+        }
         if !self.generates_signal() || self.schedule.first >= end || self.schedule.stop <= start {
             return 1;
         }
-        let rate = f64::from(self.playback_rate.current_value());
+        let [rate, detune] = self.parameter_values().map(f64::from);
         self.step = if rate == 0.0 {
             0.0
         } else {
-            (rate * (f64::from(self.detune.current_value()) / 1200.0).exp2() * self.rate_ratio)
-                .clamp(-f64::MAX, f64::MAX)
+            (rate * (detune / 1200.0).exp2() * self.rate_ratio).clamp(-f64::MAX, f64::MAX)
         };
         if start <= self.schedule.first {
             if let Some((loop_start, loop_end)) = self.loop_points {
@@ -274,6 +268,36 @@ mod tests {
         a.render(0, 2, &mut data);
         assert_eq!(data[0], [1.0, 2.0]);
         assert_eq!(samples[0], [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn buffer_source_samples_rate_and_detune_once_per_quantum() {
+        let mut source = BufferSource::new(
+            vec![(0..10).map(|i| i as f32).collect()],
+            [
+                Param::new(1.0, vec![(2, 2.0)], true),
+                Param::new(0.0, vec![(4, -1200.0)], true),
+            ],
+            BufferSourceOptions {
+                schedule: BufferSourceSchedule::new(0.0, f64::INFINITY, 8000.0),
+                sample_rate: 8000.0,
+                context_rate: 8000.0,
+                offset: 0.0,
+                duration: f64::INFINITY,
+                loop_points: None,
+            },
+        );
+        for (start, expected, values) in [
+            (0, [0.0, 1.0], [1.0, 0.0]),
+            (2, [2.0, 4.0], [2.0, 0.0]),
+            (4, [6.0, 7.0], [2.0, -1200.0]),
+        ] {
+            let mut output = [[0.0; 2]];
+            source.begin_quantum(start, start + 2);
+            source.render(start, 2, &mut output);
+            assert_eq!(source.parameter_values(), values);
+            assert_eq!(output[0], expected);
+        }
     }
 
     #[test]
