@@ -2,6 +2,17 @@ use super::*;
 use crate::forms::{ButtonTypeState, InputType};
 
 impl DomHost {
+    pub fn form_control_has_datalist_ancestor(&self, handle: DomHandle) -> bool {
+        let mut current = self.parent_node(handle);
+        while let Some(parent) = current {
+            if self.is_html_element_named(parent, "datalist") {
+                return true;
+            }
+            current = self.parent_node(parent);
+        }
+        false
+    }
+
     pub fn option_value(&self, handle: DomHandle) -> Option<String> {
         self.dom.option_value(handle)
     }

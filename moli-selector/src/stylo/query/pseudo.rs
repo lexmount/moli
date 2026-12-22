@@ -183,7 +183,7 @@ impl<'a> QueryElement<'a> {
     }
 
     fn is_locally_invalid(self) -> bool {
-        if self.is_readonly_barred_from_constraint_validation() {
+        if !self.is_constraint_validation_candidate() {
             return false;
         }
         if !self.element().custom_validation_message().is_empty() {
@@ -387,7 +387,7 @@ impl<'a> QueryElement<'a> {
                 .is_html_input()
                 .then(|| self.element().input_type()),
             self.host.button_is_submit_button(self.handle),
-        )
+        ) && !self.host.form_control_has_datalist_ancestor(self.handle)
     }
 
     pub(super) fn is_readonly_barred_from_constraint_validation(self) -> bool {
@@ -407,10 +407,7 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn numeric_input_value(self) -> Option<f64> {
-        if self.element().local_name() != "input"
-            || !self.is_constraint_validation_candidate()
-            || self.is_readonly_barred_from_constraint_validation()
-        {
+        if self.element().local_name() != "input" || !self.is_constraint_validation_candidate() {
             return None;
         }
         let input_type = self.input_type();
