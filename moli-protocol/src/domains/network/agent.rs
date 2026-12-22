@@ -15,7 +15,13 @@ use super::{
     TargetNetworkBacklogRequestIdResolver, TargetNetworkOutputQueue, TargetSubresourcePlanOutput,
 };
 
-pub(super) const DEFAULT_RESPONSE_BODY_LIMITS: ByteLimits = ByteLimits::new(20_000_000, 2_000_000);
+// Match Blink's InspectorNetworkAgent defaults (decimal bytes). These limits
+// apply to retained bodies per inspector, independently of transport queues.
+pub(super) const DEFAULT_RESPONSE_BODY_LIMITS: ByteLimits = if cfg!(target_os = "android") {
+    ByteLimits::new(10_000_000, 5_000_000)
+} else {
+    ByteLimits::new(200_000_000, 20_000_000)
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RendererSubresourceTeardownDisposition {
@@ -2508,13 +2514,19 @@ mod tests {
     }
 
     #[test]
-    fn response_body_store_defaults_to_one_tenth_of_chromium_desktop_budget() {
-        let store = CapturedResponseBodyStore::default();
-
+    fn response_body_store_accepts_chromium_default_resource_boundary() {
+        let mut store = CapturedResponseBodyStore::default();
+        let (total, resource) = if cfg!(target_os = "android") {
+            (10_000_000, 5_000_000)
+        } else {
+            (200_000_000, 20_000_000)
+        };
         assert_eq!(
             store.buffered_bodies.limits(),
-            moli_bounded_buffer::ByteLimits::new(20_000_000, 2_000_000)
+            moli_bounded_buffer::ByteLimits::new(total, resource)
         );
+        store.finish("boundary", CapturedBody::from_bytes(vec![0; resource]));
+        assert_eq!(store.buffered_body_bytes(), resource);
     }
 
     #[test]

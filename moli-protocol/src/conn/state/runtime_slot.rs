@@ -1912,12 +1912,17 @@ mod tests {
 
     #[test]
     fn network_capture_follows_primary_and_attached_listeners_until_the_last_detach() {
+        let default_limit = if cfg!(target_os = "android") {
+            5_000_000
+        } else {
+            20_000_000
+        };
         let subscription = moli_core::network::NetworkEventSubscription::default();
         let mut slot = TargetRuntimeSlot::default();
         slot.enable_primary_network_events();
         slot.bind_network_subscription(subscription.clone());
         assert!(subscription.enabled());
-        assert_eq!(subscription.response_body_limit(), 2_000_000);
+        assert_eq!(subscription.response_body_limit(), default_limit);
         slot.set_response_body_limits(None, moli_bounded_buffer::ByteLimits::new(100, 8));
         assert_eq!(subscription.response_body_limit(), 8);
         slot.enable_attached_network_events("a");
@@ -1938,7 +1943,7 @@ mod tests {
         assert_eq!(subscription.response_body_limit(), 0);
         slot.enable_primary_network_events();
         assert!(subscription.enabled());
-        assert_eq!(subscription.response_body_limit(), 2_000_000);
+        assert_eq!(subscription.response_body_limit(), default_limit);
         slot.disable_primary_network_events();
         assert!(!subscription.enabled());
     }
