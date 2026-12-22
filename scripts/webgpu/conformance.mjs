@@ -63,6 +63,10 @@ const operations = [
 ];
 
 const validation = [
+    'buffer,destroy:*',
+    'buffer,mapping:mapAsync,*',
+    'buffer,mapping:getMappedRange,*',
+    'buffer,mapping:unmap,*',
     'queue,submit:*',
     'queue,buffer_mapped:*',
     'queue,writeBuffer:*',

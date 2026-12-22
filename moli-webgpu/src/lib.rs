@@ -4,7 +4,7 @@
 
 mod readback;
 pub use readback::Readback;
-pub use wgpu_core_remote::global::Global;
+pub use wgpu_core_remote::{global::Global, map_buffer_access_error};
 pub use wgpu_core_remote_types::{self as remote, id};
 pub use wgpu_types as types;
 
