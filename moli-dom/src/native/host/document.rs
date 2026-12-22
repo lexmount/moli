@@ -2626,7 +2626,7 @@ impl DomHost {
         None
     }
 
-    pub(super) fn shadow_including_root_handle(&self, handle: DomHandle) -> Option<DomHandle> {
+    pub fn shadow_including_root_handle(&self, handle: DomHandle) -> Option<DomHandle> {
         let mut root = self.root_node_handle(handle)?;
         while self.is_shadow_root(root) {
             root = self.root_node_handle(self.shadow_root_host(root)?)?;
