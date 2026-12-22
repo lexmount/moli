@@ -2074,6 +2074,43 @@ fn css_stylesheet_add_rule_preserves_live_stylesheet() {
     );
 }
 #[test]
+fn preferred_title_filter_keeps_untitled_sheets_and_rechecks_candidates() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const parent = document.head || document.documentElement;
+        const target = document.createElement('p');
+        (document.body || document.documentElement).appendChild(target);
+        function sheet(title, css) {
+            const style = document.createElement('style');
+            if (title) style.title = title;
+            style.textContent = 'p {' + css + '}';
+            return parent.appendChild(style);
+        }
+        sheet('', '--base: yes;');
+        const first = sheet('one', '--choice: one;');
+        sheet('two', '--choice: two;');
+        const read = () => ['--base','--choice'].map(name =>
+            getComputedStyle(target).getPropertyValue(name).trim()).join('/');
+        const values = [read()];
+        first.remove();
+        values.push(read());
+        parent.appendChild(first);
+        values.push(read());
+        const result = values.join();
+        return document.styleSheets.length === 3 && result === 'yes/one,yes/two,yes/one'
+            ? 'ok' : result;
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn preferred_stylesheet_title_filters_cascade_only() {
     let mut vm = new_storage_test_vm("https://stylesheet-title.test/");
 

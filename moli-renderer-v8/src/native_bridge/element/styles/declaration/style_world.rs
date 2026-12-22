@@ -365,32 +365,27 @@ pub(super) fn active_stylesheet_handles(
                 return false;
             };
             let style = element.is_inline_style_element();
-            let link =
-                element.is_html_element("link") && link_stylesheet_is_enabled(runtime, *handle);
+            let link = element.is_html_element("link") && link_stylesheet_is_enabled(element);
             (style || link)
                 && (include_detached || stylesheet_is_active_in_scope(runtime, root, *handle))
                 && stylesheet_owner_type_is_supported(element)
         })
         .collect::<Vec<_>>();
+    let title = |handle: DomHandle| {
+        runtime
+            .dom_host()
+            .dom()
+            .element(handle)?
+            .attribute("title")
+            .filter(|title| !title.is_empty())
+    };
     let preferred_title = handles
         .iter()
-        .filter_map(|handle| {
-            runtime
-                .dom_host()
-                .get_attribute(*handle, "title")
-                .filter(|title| !title.is_empty())
-                .map(|title| (*handle, title))
-        })
+        .filter_map(|&handle| title(handle).map(|name| (handle, name)))
         .min_by_key(|(handle, _)| handle.index())
-        .map(|(_, title)| title);
+        .map(|(_, name)| name);
     if let Some(preferred_title) = preferred_title {
-        handles.retain(|handle| {
-            runtime
-                .dom_host()
-                .get_attribute(*handle, "title")
-                .filter(|title| !title.is_empty())
-                .is_none_or(|title| title == preferred_title)
-        });
+        handles.retain(|&handle| title(handle).is_none_or(|name| name == preferred_title));
     }
     handles
 }
@@ -437,28 +432,15 @@ fn stylesheet_source(runtime: &PageScriptHost, handle: DomHandle) -> StyloStyles
         .with_owner_media_text(&media)
 }
 
-fn link_stylesheet_is_enabled(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    if runtime
-        .dom_host()
-        .get_attribute(handle, "disabled")
-        .is_some()
-    {
+fn link_stylesheet_is_enabled(element: &crate::dom::native::Element) -> bool {
+    if element.attribute("disabled").is_some() {
         return false;
     }
-    let rel = runtime.dom_host().get_attribute(handle, "rel");
-    let Some(rel) = rel.as_deref() else {
+    let Some(rel) = element.attribute("rel") else {
         return false;
     };
-    let title = runtime.dom_host().get_attribute(handle, "title");
-    if !link_rel_qualifies_as_stylesheet(Some(rel), title.as_deref()) {
-        return false;
-    }
-    !link_rel_includes_token(rel, "alternate")
-        || runtime
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.link_explicitly_enabled())
+    link_rel_qualifies_as_stylesheet(Some(rel), element.attribute("title"))
+        && (!link_rel_includes_token(rel, "alternate") || element.link_explicitly_enabled())
 }
 
 fn stylesheet_is_active_in_scope(
