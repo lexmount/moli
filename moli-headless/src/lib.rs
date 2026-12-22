@@ -375,5 +375,17 @@ pub unsafe extern "C" fn moli_headless_destroy(job: *mut MoliHeadless) {
     }
 }
 
+/// # Safety
+/// Called by Android with the process JavaVM when the app loads this library.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn JNI_OnLoad(
+    vm: *mut std::ffi::c_void,
+    _reserved: *mut std::ffi::c_void,
+) -> i32 {
+    // SAFETY: the Android VM outlives the embedded browser and its workers.
+    unsafe { moli_fetch::CurlTlsConfig::register_android_vm(vm) }
+}
+
 #[cfg(test)]
 mod tests;

@@ -4,6 +4,9 @@ use anyhow::{Context, Result};
 use curl::easy::{Easy2, Handler};
 use url::Url;
 
+#[cfg(any(target_os = "android", test))]
+mod android;
+
 #[cfg(feature = "tls-certificate-exceptions")]
 mod exceptions;
 
@@ -101,9 +104,17 @@ impl CurlTlsConfig {
                 )
             })?;
             // An explicit file also overrides SSL_CERT_DIR on these platforms.
-            #[cfg(any(target_os = "macos", target_env = "ohos"))]
+            #[cfg(any(target_os = "macos", target_env = "ohos", target_os = "android"))]
             clear_ca_directory(easy, curl_sys::CURLOPT_CAPATH)?;
             return Ok(());
+        }
+        #[cfg(target_os = "android")]
+        if std::env::var_os("SSL_CERT_FILE").is_none()
+            && std::env::var_os("SSL_CERT_DIR").is_none()
+            && let Some(roots) = android::system_roots()?
+        {
+            easy.ssl_cainfo_blob(roots)
+                .context("configure Android CA certificates")?;
         }
         #[cfg(target_env = "ohos")]
         if std::env::var_os("SSL_CERT_FILE").is_none() && std::env::var_os("SSL_CERT_DIR").is_none()
@@ -192,7 +203,7 @@ impl CurlTlsConfig {
                 )
             })?;
         }
-        #[cfg(any(target_os = "macos", target_env = "ohos"))]
+        #[cfg(any(target_os = "macos", target_env = "ohos", target_os = "android"))]
         if self.ca_cert.is_some() {
             clear_ca_directory(easy, curl_sys::CURLOPT_PROXY_CAPATH)?;
         } else if self.verify {
@@ -208,6 +219,14 @@ impl CurlTlsConfig {
                 easy.proxy_capath(std::path::Path::new(directory))
                     .context("failed to configure HTTPS proxy SSL_CERT_DIR")?;
             }
+            #[cfg(target_os = "android")]
+            if file.is_none()
+                && directory.is_none()
+                && let Some(roots) = android::system_roots()?
+            {
+                easy.proxy_ssl_cainfo_blob(roots)
+                    .context("configure Android CA certificates for the proxy")?;
+            }
             #[cfg(target_env = "ohos")]
             if file.is_none() && directory.is_none() {
                 easy.proxy_capath(OHOS_SYSTEM_CA_PATH)
@@ -218,7 +237,7 @@ impl CurlTlsConfig {
     }
 }
 
-#[cfg(any(target_os = "macos", target_env = "ohos"))]
+#[cfg(any(target_os = "macos", target_env = "ohos", target_os = "android"))]
 fn clear_ca_directory<H: Handler>(easy: &mut Easy2<H>, option: curl_sys::CURLoption) -> Result<()> {
     // SAFETY: the caller supplies a CA directory string option, `easy` is
     // exclusively borrowed, and libcurl accepts NULL to clear this setting.

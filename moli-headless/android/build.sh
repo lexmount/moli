@@ -22,6 +22,8 @@ sed 's|([.][.]/README.md)|(README.md)|g' moli-headless/android/README.md > "$out
 python3 moli-headless/copy-v8-licenses.py "$target" "$out/licenses"
 cp "$tool/NOTICE" "$out/licenses/android-ndk"
 "$tool/bin/llvm-strip" --strip-unneeded -o "$dir/$lib" "$CARGO_TARGET_DIR/$target/release/$lib"
+# Android calls this entry point when the app loads the packaged library.
+"$tool/bin/llvm-nm" -D --defined-only "$dir/$lib" | grep -E '[[:space:]]JNI_OnLoad$'
 "$tool/bin/llvm-readelf" -d "$dir/$lib" > "$work/$abi-dynamic.txt"
 if grep -Fq '[libc++_shared.so]' "$work/$abi-dynamic.txt"; then
     cp "$tool/sysroot/usr/lib/$target/libc++_shared.so" "$dir/"

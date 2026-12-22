@@ -14,15 +14,34 @@ Each ZIP contains a C header, a stripped shared library in
    The embedding app maps [the C API](../README.md) to Kotlin types and
    coroutine cancellation.
 3. Declare `android.permission.INTERNET`. Pass an absolute path to the
-   application's writable cache directory in `temporary_root` and provide an
-   app-managed CA bundle in PEM format via `ca_bundle` for HTTPS. Ensure both
-   files and directories are accessible to the app process. Keep certificate
-   verification enabled. The library creates a separate profile under the
-   supplied cache directory for each job and removes it when the browser
-   closes.
+   application's writable cache directory in `temporary_root`. The library
+   creates a separate profile under this directory for each job and removes
+   it when the browser closes.
 4. Call `moli_headless_render(job, &request, sizeof request)` on a worker
    thread. Call `moli_headless_cancel` from the cancel handler, wait for the
    worker and copy all output before releasing the job.
+
+## HTTPS trust
+
+Load the library directly from Kotlin or Java before using the JNI bridge.
+This lets Android call Moli's `JNI_OnLoad` even if your bridge also links
+the library as a native dependency.
+
+```kotlin
+System.loadLibrary("moli_headless")
+```
+
+Leave `ca_bundle` NULL for the default Android trust anchors. On first use
+a worker reads the default `X509TrustManager`'s accepted issuers. Moli
+keeps the successful snapshot in memory for the process lifetime, so the
+app does not have to export a PEM file. Restart the process to pick up
+trust store changes. libcurl verifies the chain and hostname. This imports
+CA certificates only. Domain-specific Android Network Security Config rules
+and pinning are not applied by this integration.
+
+A supplied `ca_bundle` PEM path takes precedence. An explicit `SSL_CERT_FILE`
+or `SSL_CERT_DIR` also suppresses automatic discovery. Native processes
+without a Java VM keep libcurl's defaults and can pass a CA file explicitly.
 
 ## Reproduce the libraries
 

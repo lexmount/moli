@@ -5238,6 +5238,7 @@ dependencies = [
  "curl",
  "curl-sys",
  "hashbrown 0.17.1",
+ "jni",
  "moli-dns-resolver",
  "moli-header-field",
  "openssl",
