@@ -97,6 +97,7 @@ infrastructure/expected-fail/timeout.html
 navigation-api/navigate-event/defer/tentative/defer-back.html
 navigation-api/navigate-event/defer/tentative/defer-restore-callback-abort.html
 navigation-api/navigate-event/defer/tentative/defer-same-document.html
+navigation-api/navigate-event/intercept-cross-origin.html
 navigation-api/navigate-event/navigate-form-requestSubmit.html
 navigation-api/navigate-event/navigate-history-back-noop.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-cross-document-before-navigate-event.html
@@ -148,6 +149,11 @@ svg/linking/scripted/href-animate-element.html
 svg/linking/scripted/href-mpath-element.html
 svg/linking/scripted/href-script-element.html
 trusted-types/DOMParser-parseFromString-regression.html
+trusted-types/trusted-types-navigation.html?01-05
+trusted-types/trusted-types-navigation.html?06-10
+trusted-types/trusted-types-navigation.html?11-15
+trusted-types/trusted-types-navigation.html?21-25
 trusted-types/trusted-types-navigation.html?26-30
 trusted-types/trusted-types-navigation.html?31-35
+trusted-types/trusted-types-navigation.html?36-last
 xhr/open-url-multi-window-4.htm
