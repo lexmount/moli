@@ -1,7 +1,9 @@
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{get_private_value, throw_type_error, v8_string, v8str};
 use moli_web_errors::{DOM_EXCEPTION_CONSTANTS, dom_exception_legacy_code};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiTemplateValue};
+use moli_webapi_declare::{
+    WebApiFunctionTemplate, WebApiInstance, WebApiObject, WebApiTemplateValue,
+};
 use moli_webidl as webidl;
 use webidl::WebIdlDictionarySerialize;
 
@@ -90,20 +92,20 @@ struct DomErrorObjectDeclaration<'scope> {
     intrinsic_prototype_parent = v8::Intrinsic::ErrorPrototype
 )]
 struct DomExceptionPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = dom_exception_message_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = dom_exception_message_getter_callback, enumerable)]
     message: (),
-    #[webapi(accessor_property, getter = dom_exception_name_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = dom_exception_name_getter_callback, enumerable)]
     name: (),
-    #[webapi(accessor_property, getter = dom_exception_code_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = dom_exception_code_getter_callback, enumerable)]
     code: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DOMError)]
 struct DomErrorPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = dom_error_name_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = dom_error_name_getter_callback, enumerable)]
     name: (),
-    #[webapi(accessor_property, getter = dom_error_message_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = dom_error_message_getter_callback, enumerable)]
     message: (),
 }
 
@@ -121,11 +123,11 @@ struct QuotaExceededErrorObjectDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::QuotaExceededError)]
 struct QuotaExceededErrorPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = quota_exceeded_error_quota_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = quota_exceeded_error_quota_getter_callback, enumerable)]
     quota: (),
     #[webapi(
         accessor_property,
-        getter = quota_exceeded_error_requested_getter_callback,
+        resolved_getter = quota_exceeded_error_requested_getter_callback,
         enumerable
     )]
     requested: (),
@@ -149,9 +151,9 @@ struct WebSocketErrorObjectDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WebSocketError)]
 struct WebSocketErrorPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = websocket_error_close_code_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = websocket_error_close_code_getter_callback, enumerable)]
     close_code: (),
-    #[webapi(accessor_property, getter = websocket_error_reason_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = websocket_error_reason_getter_callback, enumerable)]
     reason: (),
 }
 
@@ -204,42 +206,14 @@ pub fn install_dom_exception_template_bindings<'s>(
     }
 }
 
-fn dom_exception_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if web_api_interfaces::DOMException::is_instance(scope, receiver) {
-        moli_webapi_declare::web_api_object_target(scope, receiver)
-    } else {
-        throw_type_error(
-            scope,
-            "DOMException getter called on incompatible receiver.",
-        );
-        None
-    }
-}
-
-fn dom_error_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if web_api_interfaces::DOMError::is_instance(scope, receiver) {
-        Some(receiver)
-    } else {
-        throw_type_error(scope, "DOMError getter called on incompatible receiver.");
-        None
-    }
-}
-
 pub fn dom_exception_clone_fields<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(String, String)> {
-    web_api_interfaces::DOMException::is_instance(scope, object).then_some(())?;
-    let message = get_private_value(scope, object, DOM_EXCEPTION_MESSAGE_SLOT)
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
+    let object = web_api_interfaces::DOMException::DESCRIPTOR
+        .resolve_instance(scope, object)?
+        .target();
+    let message = exception_message(scope, object);
     let name = get_private_value(scope, object, DOM_EXCEPTION_NAME_SLOT)
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
@@ -247,12 +221,24 @@ pub fn dom_exception_clone_fields<'s>(
     Some((message, name))
 }
 
+fn exception_message<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> String {
+    get_private_value(scope, object, DOM_EXCEPTION_MESSAGE_SLOT)
+        .and_then(|value| value.to_string(scope))
+        .map(|value| value.to_rust_string_lossy(scope))
+        .unwrap_or_default()
+}
+
 pub fn quota_exceeded_error_clone_fields<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(String, Option<f64>, Option<f64>)> {
-    web_api_interfaces::QuotaExceededError::is_instance(scope, object).then_some(())?;
-    let (message, _) = dom_exception_clone_fields(scope, object)?;
+    let object = web_api_interfaces::QuotaExceededError::DESCRIPTOR
+        .resolve_instance(scope, object)?
+        .target();
+    let message = exception_message(scope, object);
     let quota = nullable_double_clone_slot(scope, object, QUOTA_EXCEEDED_ERROR_QUOTA_SLOT)?;
     let requested = nullable_double_clone_slot(scope, object, QUOTA_EXCEEDED_ERROR_REQUESTED_SLOT)?;
     Some((message, quota, requested))
@@ -273,12 +259,11 @@ fn nullable_double_clone_slot<'s>(
 
 fn dom_exception_message_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(receiver) = dom_exception_receiver(scope, args.this()) else {
-        return;
-    };
+    let receiver = instance.target();
     if let Some(message) = get_private_value(scope, receiver, DOM_EXCEPTION_MESSAGE_SLOT)
         .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
     {
@@ -290,12 +275,11 @@ fn dom_exception_message_getter_callback<'s>(
 
 fn dom_exception_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(receiver) = dom_exception_receiver(scope, args.this()) else {
-        return;
-    };
+    let receiver = instance.target();
     let name = get_private_value(scope, receiver, DOM_EXCEPTION_NAME_SLOT)
         .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
         .unwrap_or_else(|| v8str(scope, "Error"));
@@ -304,12 +288,11 @@ fn dom_exception_name_getter_callback<'s>(
 
 fn dom_exception_code_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(receiver) = dom_exception_receiver(scope, args.this()) else {
-        return;
-    };
+    let receiver = instance.target();
     let code = get_private_value(scope, receiver, DOM_EXCEPTION_CODE_SLOT)
         .and_then(|value| value.number_value(scope))
         .unwrap_or(0.0);
@@ -318,12 +301,11 @@ fn dom_exception_code_getter_callback<'s>(
 
 fn dom_error_name_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(receiver) = dom_error_receiver(scope, args.this()) else {
-        return;
-    };
+    let receiver = instance.target();
     let name = get_private_value(scope, receiver, DOM_ERROR_NAME_SLOT)
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
@@ -337,12 +319,11 @@ fn dom_error_name_getter_callback<'s>(
 
 fn dom_error_message_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(receiver) = dom_error_receiver(scope, args.this()) else {
-        return;
-    };
+    let receiver = instance.target();
     let message = get_private_value(scope, receiver, DOM_ERROR_MESSAGE_SLOT)
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
@@ -354,47 +335,13 @@ fn dom_error_message_getter_callback<'s>(
     }
 }
 
-fn quota_exceeded_error_receiver<'s>(
+fn error_slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    dom_exception_subclass_receiver(scope, receiver, "QuotaExceededError")
-}
-
-fn websocket_error_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    dom_exception_subclass_receiver(scope, receiver, "WebSocketError")
-}
-
-fn dom_exception_subclass_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    interface_name: &'static str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if web_api_interfaces::descriptor(interface_name)
-        .is_some_and(|interface| interface.is_instance(scope, receiver))
-    {
-        moli_webapi_declare::web_api_object_target(scope, receiver)
-    } else {
-        throw_type_error(
-            scope,
-            &format!("{interface_name} getter called on incompatible receiver."),
-        );
-        None
-    }
-}
-
-fn quota_exceeded_error_slot_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
     slot: &'static str,
 ) {
-    let Some(receiver) = quota_exceeded_error_receiver(scope, args.this()) else {
-        return;
-    };
+    let receiver = instance.target();
     match get_private_value(scope, receiver, slot) {
         Some(value) => rv.set(value),
         None => rv.set_null(),
@@ -403,51 +350,38 @@ fn quota_exceeded_error_slot_getter<'s>(
 
 fn quota_exceeded_error_quota_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    quota_exceeded_error_slot_getter(scope, args, rv, QUOTA_EXCEEDED_ERROR_QUOTA_SLOT);
+    error_slot_getter(scope, instance, rv, QUOTA_EXCEEDED_ERROR_QUOTA_SLOT);
 }
 
 fn quota_exceeded_error_requested_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    quota_exceeded_error_slot_getter(scope, args, rv, QUOTA_EXCEEDED_ERROR_REQUESTED_SLOT);
-}
-
-fn websocket_error_slot_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-    slot: &'static str,
-) {
-    let Some(receiver) = websocket_error_receiver(scope, args.this()) else {
-        return;
-    };
-    match get_private_value(scope, receiver, slot) {
-        Some(value) => rv.set(value),
-        None => rv.set_null(),
-    }
+    error_slot_getter(scope, instance, rv, QUOTA_EXCEEDED_ERROR_REQUESTED_SLOT);
 }
 
 fn websocket_error_close_code_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    websocket_error_slot_getter(scope, args, rv, WEBSOCKET_ERROR_CLOSE_CODE_SLOT);
+    error_slot_getter(scope, instance, rv, WEBSOCKET_ERROR_CLOSE_CODE_SLOT);
 }
 
 fn websocket_error_reason_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(receiver) = websocket_error_receiver(scope, args.this()) else {
-        return;
-    };
+    let receiver = instance.target();
     let reason = get_private_value(scope, receiver, WEBSOCKET_ERROR_REASON_SLOT)
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
@@ -713,7 +647,9 @@ pub fn websocket_error_close_info<'s>(
     value: v8::Local<'s, v8::Value>,
 ) -> Option<(Option<u16>, String)> {
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
-    web_api_interfaces::WebSocketError::is_instance(scope, object).then_some(())?;
+    let object = web_api_interfaces::WebSocketError::DESCRIPTOR
+        .resolve_instance(scope, object)?
+        .target();
     let close_code_value = get_private_value(scope, object, WEBSOCKET_ERROR_CLOSE_CODE_SLOT)?;
     let reason_value = get_private_value(scope, object, WEBSOCKET_ERROR_REASON_SLOT)?;
     let close_code = if close_code_value.is_null_or_undefined() {

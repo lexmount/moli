@@ -3,7 +3,9 @@
 use crate::interfaces as web_api_interfaces;
 use moli_file_api::{BlobData, BlobId, blob_slice_relative_index, normalize_blob_mime_type};
 use moli_v8_util::{get_private_value, throw_type_error, v8_string};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, WebApiObjectDeclaration};
+use moli_webapi_declare::{
+    WebApiFunctionTemplate, WebApiInstance, WebApiObject, WebApiObjectDeclaration,
+};
 use moli_webidl as webidl;
 
 const BLOB_ID_SLOT: &str = "__lmBlobId";
@@ -124,9 +126,9 @@ struct BlobInstanceDeclaration<'scope> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Blob, enumerable)]
 struct BlobPrototypeDeclaration {
-    #[webapi(accessor_property, getter = blob_size_attribute_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = blob_size_attribute_getter_callback)]
     size: (),
-    #[webapi(accessor_property, getter = blob_type_attribute_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = blob_type_attribute_getter_callback)]
     r#type: (),
 }
 
@@ -174,10 +176,11 @@ pub fn install_blob_template_bindings<'s>(
 
 fn blob_size_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let size = blob_size_from_object(scope, args.this())
+    let size = blob_size_from_instance(scope, instance)
         .map(|size| size as f64)
         .unwrap_or(0.0);
     rv.set(v8::Number::new(scope, size).into());
@@ -185,10 +188,11 @@ fn blob_size_attribute_getter_callback<'s>(
 
 fn blob_type_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let mime_type = blob_mime_type_from_object(scope, args.this()).unwrap_or_default();
+    let mime_type = blob_mime_type_from_instance(scope, instance).unwrap_or_default();
     if let Some(value) = v8_string(scope, &mime_type) {
         rv.set(value.into());
     } else {
@@ -362,8 +366,15 @@ pub fn blob_id_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<BlobId> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
-    let value = get_private_value(scope, object, BLOB_ID_SLOT)?;
+    let instance = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)?;
+    blob_id_from_instance(scope, instance)
+}
+
+fn blob_id_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<BlobId> {
+    let value = get_private_value(scope, instance.target(), BLOB_ID_SLOT)?;
     blob_id_from_value(scope, value)
 }
 
@@ -406,7 +417,15 @@ pub fn blob_data_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<BlobData> {
-    (runtime(scope)?.data)(blob_id_from_object(scope, object)?)
+    let instance = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)?;
+    blob_data_from_instance(scope, instance)
+}
+
+fn blob_data_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<BlobData> {
+    (runtime(scope)?.data)(blob_id_from_instance(scope, instance)?)
 }
 
 pub fn is_blob_object<'s>(
@@ -420,12 +439,28 @@ pub fn blob_size_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<usize> {
-    (runtime(scope)?.size)(blob_id_from_object(scope, object)?)
+    let instance = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)?;
+    blob_size_from_instance(scope, instance)
+}
+
+fn blob_size_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<usize> {
+    (runtime(scope)?.size)(blob_id_from_instance(scope, instance)?)
 }
 
 pub fn blob_mime_type_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    (runtime(scope)?.mime_type)(blob_id_from_object(scope, object)?)
+    let instance = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)?;
+    blob_mime_type_from_instance(scope, instance)
+}
+
+fn blob_mime_type_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<String> {
+    (runtime(scope)?.mime_type)(blob_id_from_instance(scope, instance)?)
 }
