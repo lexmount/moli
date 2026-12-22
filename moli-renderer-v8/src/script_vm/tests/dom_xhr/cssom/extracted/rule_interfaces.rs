@@ -40,6 +40,18 @@ fn css_mixins_bind_parameters_on_the_applying_element_without_exposing_them() {
 }
 
 #[test]
+fn css_private_declarations_follow_lexical_scope_and_element_inheritance() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-private-scopes.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(include_str!("css_private_scopes.js")).unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn css_font_palette_values_rules_preserve_native_values_and_lifecycle() {
     let mut vm = new_parsed_test_vm(
         "https://css-font-palette-values.test/",
