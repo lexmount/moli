@@ -574,6 +574,7 @@ pub struct RendererInputDispatchOutcome {
 pub use moli_webapi::events::subclasses::PointerEventProperties as RendererPointerEventProperties;
 
 /// One mouse position in viewport CSS pixels, timed when the host received it.
+#[cfg(feature = "devtools")]
 #[derive(Clone, Copy, Debug)]
 pub struct RendererViewportPointerSample {
     pub position: (f64, f64),

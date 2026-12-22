@@ -386,6 +386,8 @@ use self::page_surface::RendererPageTable;
 pub use self::page_surface::RendererPopupActivationParts;
 #[cfg(feature = "devtools")]
 pub(crate) use self::page_surface::RendererRuntimeInspectorSessionResponseSettlement;
+#[cfg(feature = "devtools")]
+pub use self::page_surface::RendererViewportPointerSample;
 pub use self::page_surface::{
     CompletedWorkerRuntimeInspectorCommandDispatch, DevToolsSessionKey,
     PendingWorkerRuntimeInspectorSessionResponse, RendererAccessibilityPayloadsForObjectId,
@@ -445,8 +447,7 @@ pub use self::page_surface::{
     RendererSharedWorkerConsoleMessage, RendererSharedWorkerTargetEvent,
     RendererSharedWorkerTargetInfo, RendererStyleSheetHeader, RendererStyleSheetInventoryUpdate,
     RendererStyleSheetPayload, RendererSyntheticResponseBody, RendererTextSearchMatch,
-    RendererTouchPoint, RendererViewportPointerSample, RendererWindowDocumentSource,
-    RuntimeConsoleMessageSnapshot,
+    RendererTouchPoint, RendererWindowDocumentSource, RuntimeConsoleMessageSnapshot,
 };
 pub(crate) use self::page_surface::{
     RendererCommandTurnOutputRecorder, RendererRuntimeCommandOutputRecorder,
