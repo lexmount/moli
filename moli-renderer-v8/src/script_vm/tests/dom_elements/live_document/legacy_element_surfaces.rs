@@ -940,6 +940,32 @@ fn global_touch_event_handlers_are_absent_without_touch_points() {
 }
 
 #[test]
+fn media_loading_hints_follow_live_html_attribute_values() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        for (const tag of ['audio','video']) {
+            const node = document.createElement(tag);
+            for (const [member, token, fallback] of [['loading','lazy','eager'], ['preload','metadata','auto']]) {
+                if (node[member] !== fallback) return tag + member + ' missing';
+                node.setAttribute(member, token.toUpperCase());
+                if (node[member] !== token) return tag + member + ' case';
+                node.setAttribute(member, ' ' + token);
+                if (node[member] !== fallback) return tag + member + ' padded';
+                node[member] = token;
+                if (node[member] !== token) return tag + member + ' set';
+                node.removeAttribute(member);
+                if (node[member] !== fallback) return tag + member + ' removal';
+            }
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_accessors_live_on_owner_prototypes() {
     let mut vm = new_parsed_test_vm(
         "https://example.com/base/page.html",
