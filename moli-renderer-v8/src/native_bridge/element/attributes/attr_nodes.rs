@@ -131,7 +131,7 @@ pub(in crate::native_bridge) fn node_set_attribute_node_callback<'s>(
     let Some(parsed) = webidl::parse_args::<SetAttrNodeArgs>(scope, &args) else {
         return;
     };
-    match document::set_attribute_node(scope, args.this(), parsed.attr.into()) {
+    match document::set_attribute_node(scope, args.this(), parsed.attr) {
         Some(value) => rv.set(value),
         None => rv.set_null(),
     }
@@ -159,7 +159,7 @@ pub(in crate::native_bridge) fn node_remove_attribute_node_callback<'s>(
     let Some(parsed) = webidl::parse_args::<RemoveAttrNodeArgs>(scope, &args) else {
         return;
     };
-    match document::remove_attribute_node(scope, args.this(), parsed.attr.into()) {
+    match document::remove_attribute_node(scope, args.this(), parsed.attr) {
         Some(value) => rv.set(value),
         None => rv.set_null(),
     }
