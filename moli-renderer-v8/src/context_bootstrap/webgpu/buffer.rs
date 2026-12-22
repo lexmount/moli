@@ -67,7 +67,7 @@ impl Buffer {
     pub(super) fn complete(
         &self,
         serial: u64,
-        result: Result<Vec<u8>, String>,
+        result: Result<Vec<u8>, rt::BufferMapError>,
     ) -> Result<(), (&'static str, String)> {
         let mut current = self.mapping.borrow_mut();
         let Some(m) = current.as_mut().filter(|m| m.serial == serial) else {
@@ -79,9 +79,12 @@ impl Buffer {
                 m.pending = false;
                 Ok(())
             }
-            Err(message) => {
+            Err(error) => {
                 *current = None;
-                Err(("OperationError", message))
+                Err(match error {
+                    rt::BufferMapError::Aborted(message) => ("AbortError", message),
+                    rt::BufferMapError::Operation(message) => ("OperationError", message),
+                })
             }
         }
     }
@@ -288,9 +291,20 @@ pub(super) fn call<'s>(
             let mode = integer(scope, args.get(0), 0u32)?;
             let offset = integer(scope, args.get(1), 0u64)?;
             let size = integer(scope, args.get(2), buffer.size.saturating_sub(offset))?;
+            // The content timeline already knows if a mapping is active.
+            // Reject before the next microtask, leaving the first map intact.
+            if buffer.mapping.borrow().is_some() {
+                obj.device()?
+                    .validation_error("GPUBuffer.mapAsync", "Mapping already active");
+                moli_webapi::dom_exception::throw_dom_exception_value(
+                    scope,
+                    "Mapping already active",
+                    "OperationError",
+                );
+                return None;
+            }
             let (promise, reply) = Pending::create(scope, Some(args.this()))?;
             if !matches!(mode, 1 | 2)
-                || buffer.mapping.borrow().is_some()
                 || buffer.destroyed.get()
                 || size > 256 * 1024 * 1024
                 || offset + size > buffer.size
@@ -329,15 +343,17 @@ pub(super) fn call<'s>(
                     offset,
                     Some(size),
                     Some(Box::new(move |result| {
-                        let data = result.map_err(|e| e.to_string()).and_then(|_| {
-                            if write || size == 0 {
-                                return Ok(vec![]);
-                            }
-                            native
-                                .get_mapped_range(offset, Some(size))
-                                .map(|mapping| mapping.read_slice().to_vec())
-                                .map_err(|e| e.to_string())
-                        });
+                        let data = result
+                            .map_err(moli_webgpu::map_buffer_access_error)
+                            .and_then(|_| {
+                                if write || size == 0 {
+                                    return Ok(vec![]);
+                                }
+                                native
+                                    .get_mapped_range(offset, Some(size))
+                                    .map(|mapping| mapping.read_slice().to_vec())
+                                    .map_err(moli_webgpu::map_buffer_access_error)
+                            });
                         reply.send(Reply::Mapped(serial, data));
                     })),
                 );

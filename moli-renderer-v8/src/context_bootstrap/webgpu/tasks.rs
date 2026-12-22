@@ -39,7 +39,7 @@ pub(crate) enum Reply {
     Uncaptured(u64),
     Scope(Option<t::error::Error>),
     Compilation(t::CompilationInfo),
-    Mapped(u64, Result<Vec<u8>, String>),
+    Mapped(u64, Result<Vec<u8>, rt::BufferMapError>),
     Created,
     PipelineError(&'static str, String),
     Present(u64),
