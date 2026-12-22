@@ -74,7 +74,9 @@ impl RasterDecodePlan {
             RasterImageFormat::Jpeg => Method::Jpeg(divisor.min(8)),
             RasterImageFormat::WebP => Method::WebP,
             RasterImageFormat::Png
-                if RasterRegion::level_size((source.width, source.height), divisor).is_some() =>
+                if source.orientation == crate::RasterOrientation::NoTransforms
+                    && RasterRegion::level_size((source.width, source.height), divisor)
+                        .is_some() =>
             {
                 Method::PngRows
             }
@@ -93,6 +95,7 @@ impl RasterDecodePlan {
     pub fn for_region(source: RasterImageMetadata, region: RasterRegion) -> Option<Self> {
         let level = RasterRegion::level_size((source.width, source.height), region.divisor)?;
         if source.format != RasterImageFormat::Png
+            || source.orientation != crate::RasterOrientation::NoTransforms
             || region.width == 0
             || region.height == 0
             || region.x.checked_add(region.width)? > level.0
@@ -151,7 +154,13 @@ impl RasterDecodePlan {
             _ if self.intermediate() != self.output => bytes(self.intermediate()),
             _ => 0,
         };
-        self.output_bytes().saturating_add(scratch)
+        let peak = self.output_bytes().saturating_add(scratch);
+        // Axis exchanges need a second buffer before area reduction starts.
+        if crate::orientation::swaps_axes(self.source.orientation) {
+            peak.max(bytes(self.intermediate()).saturating_mul(2))
+        } else {
+            peak
+        }
     }
 
     pub fn full_decode_fallback(self) -> Option<Self> {

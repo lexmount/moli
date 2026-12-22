@@ -24,20 +24,23 @@ pub(super) struct PngIcon<'a> {
 impl PngIcon<'_> {
     pub(super) fn metadata(&self) -> Result<RasterImageMetadata, IcoDecodeError> {
         let metadata = crate::png::png_metadata(self.bytes)?;
+        // Icon frames use the directory's encoded pixels, independent of EXIF.
+        let (width, height) =
+            crate::orientation::dimensions((metadata.width, metadata.height), metadata.orientation);
         // A zero directory byte denotes 256, including larger embedded PNGs.
-        if metadata.width.min(256) != self.width || metadata.height.min(256) != self.height {
+        if width.min(256) != self.width || height.min(256) != self.height {
             return Err(IcoDecodeError::DimensionMismatch);
         }
         Ok(RasterImageMetadata::from_codec(
             RasterImageFormat::Ico,
-            (metadata.width, metadata.height),
+            (width, height),
             None,
         ))
     }
 
     pub(super) fn decode(&self) -> Result<crate::RgbaImage, IcoDecodeError> {
         self.metadata()?;
-        Ok(crate::decode_png(self.bytes)?)
+        Ok(crate::png::decode_frame(self.bytes, false)?)
     }
 }
 
