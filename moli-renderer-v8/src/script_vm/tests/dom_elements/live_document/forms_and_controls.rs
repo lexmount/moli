@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn form_and_label_string_writes_preserve_attribute_on_conversion_failure() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const form = document.createElement('form');
+        const label = document.createElement('label');
+        for (const [el, member, attr] of [
+            [form,'name','name'], [form,'action','action'], [form,'acceptCharset','accept-charset'],
+            [form,'autocomplete','autocomplete'], [form,'encoding','enctype'], [form,'enctype','enctype'],
+            [label,'htmlFor','for']
+        ]) {
+            el[member] = null;
+            if (el.getAttribute(attr) !== 'null') return member + ' null';
+            const marker = {};
+            let calls = 0;
+            try {
+                el[member] = { toString() { calls++; throw marker; } };
+                return member + ' throw';
+            } catch (e) { if (e !== marker || calls !== 1) return member + ' exception'; }
+            if (el.getAttribute(attr) !== 'null') return member + ' changed';
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_autocomplete_content_reflection() {
     let mut vm =
         new_storage_test_vm("https://reflected-form-autocomplete-content-reflection.test/");

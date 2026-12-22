@@ -1,5 +1,6 @@
 use super::*;
 use crate::native_bridge::document::{detached_form_owner_object, detached_label_control_object};
+use crate::native_bridge::element::set_dom_string_attribute_property_on_object;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
 
 fn is_labelable_element(element: &Element) -> bool {
@@ -351,7 +352,7 @@ pub(in crate::native_bridge) fn label_html_for_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "for",
