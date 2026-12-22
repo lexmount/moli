@@ -152,8 +152,10 @@ fn text_control_length_getter_from_object<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute(handle, attribute)
-        .and_then(|value| parse_non_negative_length_attribute(&value))
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute(attribute))
+        .and_then(parse_non_negative_length_attribute)
         .and_then(|value| i32::try_from(value).ok())
         .unwrap_or(-1);
     rv.set_int32(value);
@@ -216,8 +218,10 @@ fn input_size_getter_from_object<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute(handle, "size")
-        .and_then(|value| parse_positive_integer_prefix(&value))
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("size"))
+        .and_then(parse_positive_integer_prefix)
         .unwrap_or(20);
     rv.set_uint32(value);
 }

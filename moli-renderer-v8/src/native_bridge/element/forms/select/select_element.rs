@@ -867,24 +867,18 @@ pub(in crate::native_bridge) fn select_size_getter_function<'s>(
     };
     let size = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute(handle, "size")
-        .map(|value| parse_non_negative_integer_prefix(&value))
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("size"))
+        .map(parse_non_negative_integer_prefix)
         .unwrap_or(0);
     rv.set_int32(size);
 }
 
 fn parse_non_negative_integer_prefix(value: &str) -> i32 {
-    let value = value.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
-    let value = value.strip_prefix('+').unwrap_or(value);
-    let end = value
-        .bytes()
-        .position(|byte| !byte.is_ascii_digit())
-        .unwrap_or(value.len());
-    let digits = &value[..end];
-    if digits.is_empty() {
-        return 0;
-    }
-    digits.parse::<i32>().unwrap_or(0)
+    moli_dom::forms::parse_html_integer_prefix(value)
+        .filter(|value| *value >= 0)
+        .unwrap_or(0)
 }
 
 pub(in crate::native_bridge) fn select_size_setter_function<'s>(

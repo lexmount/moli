@@ -3471,3 +3471,28 @@ fn token_list_updates_distinguish_absence_and_normalize_after_coercion() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn control_integer_reflection_retains_property_specific_defaults() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const [tag, name, fallback] of [['textarea','cols',20], ['textarea','rows',2],
+                    ['input','size',20], ['select','size',0], ['input','maxLength',-1]]) {
+                const node = document.createElement(tag);
+                node.setAttribute(name, '  +7rest');
+                if (node[name] !== 7) return false;
+                for (const raw of ['-2', '2147483648', ' 8']) {
+                    node.setAttribute(name, raw);
+                    if (node[name] !== fallback) return false;
+                }
+            }
+            return true;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}

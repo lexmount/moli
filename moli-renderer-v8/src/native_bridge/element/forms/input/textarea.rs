@@ -273,9 +273,10 @@ fn textarea_limited_unsigned_getter<'s>(
     };
     let value = (unsafe { &*runtime_ptr })
         .dom_host()
-        .get_attribute(handle, attribute)
-        .and_then(|value| parse_positive_integer_prefix(&value))
-        .filter(|value| *value <= i32::MAX as u32)
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute(attribute))
+        .and_then(parse_positive_integer_prefix)
         .unwrap_or(default_value);
     rv.set_uint32(value);
 }
