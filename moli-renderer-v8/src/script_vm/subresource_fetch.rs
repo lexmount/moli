@@ -562,10 +562,6 @@ fn async_subresource_trace_fields_for_event(
                 ..AsyncSubresourceTraceFields::default()
             }
         }
-        AsyncSubresourceFetchEvent::InterceptionOutputReady(_) => AsyncSubresourceTraceFields {
-            event_kind: Some("native_interception_output"),
-            ..Default::default()
-        },
         AsyncSubresourceFetchEvent::ObservedNetworkRecord(record) => AsyncSubresourceTraceFields {
             event_kind: Some("observed_network_record"),
             resource_type: Some(record.resource_type()),

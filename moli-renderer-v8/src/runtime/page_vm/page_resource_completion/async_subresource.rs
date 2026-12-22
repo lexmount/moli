@@ -12,6 +12,25 @@ use crate::{
 use super::super::PageVm;
 
 impl PageVm {
+    /// Historical output belongs to the producing Document even after
+    /// replacement. Journal admission publishes its weak Page sources and
+    /// fixes the observation order without entering a JavaScript realm.
+    pub(super) fn apply_resource_output(
+        &self,
+        source: RendererOwnerResourceActivitySource,
+        owner: RendererPageResourceCompletionOwner,
+        wake: crate::network::interception_output::InterceptionOutputWake,
+    ) -> PageResourceCompletionTurnAction {
+        wake.deliver();
+        let current = self.current_page_resource_completion_owner(owner);
+        let capture = PageResourceCompletionOutputEffect::CaptureRequired;
+        if current == Some(owner) {
+            PageResourceCompletionTurnAction::applied(source, owner, capture)
+        } else {
+            PageResourceCompletionTurnAction::discarded_stale(source, owner, current, capture)
+        }
+    }
+
     pub(super) fn apply_async_subresource_terminal(
         &mut self,
         source: RendererOwnerResourceActivitySource,
