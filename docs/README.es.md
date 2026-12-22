@@ -254,7 +254,7 @@ Las siguientes mediciones muestran las capacidades actuales de Moli. Cubren siti
 
 | Tema | Pruebas | Moli |
 | --- | --- | --- |
-| [Rastreo web y Web Fetch](#rastreo-web-y-web-fetch) | Rastreo mixto de la web pública, 192 URL; Web Fetch, 532 tareas en sitios activos y 545 páginas guardadas | 103 páginas útiles (53,6 %), 75,6 % de tareas superadas en sitios activos y 55,53 puntos de extracción en páginas guardadas |
+| [Rastreo web y Web Fetch](#rastreo-web-y-web-fetch) | Rastreo mixto de la web pública, 192 URL; Web Fetch, 532 tareas en sitios activos y 545 páginas guardadas | 103 páginas útiles (53,6 %), 75,8 % de tareas superadas en sitios activos y 55,53 puntos de extracción en páginas guardadas |
 | [Automatización del navegador](#automatización-del-navegador) | Lexbench-Headless-Browser, 1.308 tareas comparables | 81,9 % de éxito; Chrome 99,8 % |
 | [Uso de recursos](#uso-de-recursos) | 557 tareas completadas por los cuatro motores locales; un episodio de agente de ejemplo | 15 % del tiempo de CPU y 13 % de la memoria pico de Chrome |
 | [Estándares web](#estándares-web) | Pruebas WPT seleccionadas | 1.612.000 pruebas superadas |
@@ -281,7 +281,7 @@ Selecciona un título para cambiar de gráfico. El punto verde indica el resulta
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/webfetch-live-dark.svg">
-  <img alt="Tareas superadas (532) · Moli 402/532 (75,6 %), Chromium 312, Lightpanda 308, Obscura 301, Kitesurf 231" src="../assets/webfetch-live-light.svg" width="100%">
+  <img alt="Tareas superadas (532) · Moli 403/532 (75,8 %), Chromium 313, Lightpanda 309, Obscura 302, Kitesurf 231" src="../assets/webfetch-live-light.svg" width="100%">
 </picture>
 
 El navegador debe acceder a la página y devolver el contenido correcto.
@@ -293,10 +293,10 @@ El navegador debe acceder a la página y devolver el contenido correcto.
 
 | Navegador | Global | Estáticas /102 | Dinámicas /100 | Populares /100 | Acceso restringido /100 | Artículos /100 | Documentos y medios /30 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | **402/532 · 75,6 %** | **91** | **80** | 53 | **72** | **90** | **16** |
-| Chromium | 312/532 · 58,6 % | 89 | 71 | **57** | 15 | 69 | 11 |
-| Lightpanda | 308/532 · 57,9 % | 83 | 57 | 55 | 24 | 77 | 12 |
-| Obscura | 301/532 · 56,6 % | 87 | 44 | 56 | 16 | 84 | 14 |
+| Moli | **403/532 · 75,8 %** | **91** | **80** | 53 | **72** | **90** | **17** |
+| Chromium | 313/532 · 58,8 % | 89 | 71 | **57** | 15 | 69 | 12 |
+| Lightpanda | 309/532 · 58,1 % | 83 | 57 | 55 | 24 | 77 | 13 |
+| Obscura | 302/532 · 56,8 % | 87 | 44 | 56 | 16 | 84 | 15 |
 | Kitesurf | 231/532 · 43,4 % | 71 | 30 | 22 | 18 | 77 | 13 |
 
 La última columna agrupa 10 documentos, 17 medios incrustados y 3 archivos multimedia con enlace directo. Las pruebas se realizaron en fechas distintas y Obscura usó otra versión del evaluador.
