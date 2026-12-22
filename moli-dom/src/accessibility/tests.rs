@@ -431,6 +431,37 @@ fn ax_tree_names_shadow_controls_from_assigned_text_and_scoped_labels() {
     );
 }
 
+fn assert_aside_name(document: &DomHost, id: NodeId, role: &str, name: &str) {
+    let nodes = tree(document);
+    let value = node_by_id(&nodes, id);
+    assert_eq!(value["role"]["value"], role);
+    assert_eq!(value["name"]["value"].as_str().unwrap_or_default(), name);
+}
+
+#[test]
+fn aside_landmarks_follow_live_ancestry_and_names() {
+    let (mut document, host) = document_with_host();
+    let main = append_element(&mut document, host, "main");
+    let wrapper = append_element(&mut document, host, "div");
+    let aside = append_element(&mut document, wrapper, "aside");
+    assert_aside_name(&document, aside, "complementary", "");
+    assert!(document.append_child(main, wrapper));
+    assert_aside_name(&document, aside, "complementary", "");
+    for tag in ["article", "aside", "nav", "section"] {
+        let section = append_element(&mut document, main, tag);
+        assert!(document.append_child(section, wrapper));
+        assert_aside_name(&document, aside, "generic", "");
+        document.set_attribute(aside, "aria-label", "Tools");
+        assert_aside_name(&document, aside, "complementary", "Tools");
+        document.remove_attribute(aside, "aria-label");
+        document.set_attribute(aside, "role", "complementary");
+        assert_aside_name(&document, aside, "complementary", "");
+        document.remove_attribute(aside, "role");
+    }
+    assert!(document.append_child(host, wrapper));
+    assert_aside_name(&document, aside, "complementary", "");
+}
+
 #[test]
 fn ax_tree_inherits_aria_hidden_from_shadow_host() {
     let (mut document, host) = document_with_host();
