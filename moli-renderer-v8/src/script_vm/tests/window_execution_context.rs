@@ -493,6 +493,60 @@ fn chromium_discarded_window_fetch_rejects_in_the_detached_function_realm() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn parent_request_uses_its_own_base_during_child_fetch_reactions() {
+    let server = StaticHttpServer::spawn(1).await;
+    let origin = server.base_url().origin().ascii_serialization();
+    let loader = static_http_loader([]);
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        &format!("{origin}/page/index.html"),
+        r#"<!doctype html><base href="/parent/"><body>"#,
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const child = frame.contentWindow;
+        const base = child.document.createElement('base');
+        base.href = 'https://child-base.test/frame/';
+        child.document.head.appendChild(base);
+        // The parent callback runs at the child fetch's microtask checkpoint.
+        globalThis.urls = null;
+        child.fetch(location.origin + '/completion').then(() => {
+            const request = new Request('item', {referrer: 'source'});
+            urls = [
+                document.baseURI, new Request('/api').url, request.url, request.referrer,
+                Response.redirect('next').headers.get('Location'),
+                new child.Request('item').url
+            ];
+        }).catch(error => { urls = String(error); });
+        "#,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(urls !== null)",
+        "true",
+        "parent reaction to child Fetch should run",
+    )
+    .await;
+    let actual: serde_json::Value =
+        serde_json::from_str(&vm.eval("JSON.stringify(urls)").unwrap()).unwrap();
+    assert_eq!(
+        actual,
+        serde_json::json!([
+            format!("{origin}/parent/"),
+            format!("{origin}/api"),
+            format!("{origin}/parent/item"),
+            format!("{origin}/parent/source"),
+            format!("{origin}/parent/next"),
+            "https://child-base.test/frame/item",
+        ])
+    );
+    assert_eq!(server.finish_targets().await, ["/completion"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn borrowed_fetch_uses_receiver_realm_and_keeps_reaction_realm_independent() {
     let (mut vm, loader) =
         new_promise_rejection_test_page("https://borrowed-fetch-context.test/top/");

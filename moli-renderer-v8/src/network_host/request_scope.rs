@@ -69,25 +69,17 @@ pub(crate) fn effective_subresource_policy_context(
     }
 }
 
-/// Select request attribution without using a document's mutable base URL.
+/// A child Fetch completion keeps its task attribution through the microtask
+/// checkpoint. A reaction in another Window still resolves Request URLs and
+/// referrers using the realm of the API being called.
 pub(in crate::network_host) fn effective_subresource_request_owner(
     scope: &mut v8::PinScope<'_, '_>,
     host: &PageScriptHost,
 ) -> crate::native_bridge::OwnerDispatchScope {
-    let handle = host.active_child_subresource_request_handle().or_else(|| {
-        crate::context_bootstrap::current_child_browsing_context_handle_for_runtime_scope(scope)
-    });
-    if let Some(handle) = handle
-        && host.frame_owner_frame_id_for_child_handle(handle).is_some()
-    {
-        return crate::native_bridge::OwnerDispatchScope::Child(handle);
-    }
-    if let Some(popup_id) = crate::native_bridge::active_lightweight_popup_id(scope)
-        && host.lightweight_popup_document_url(popup_id).is_some()
-    {
-        return crate::native_bridge::OwnerDispatchScope::LightweightPopup(popup_id);
-    }
-    crate::native_bridge::OwnerDispatchScope::Top
+    host.current_runtime_window_execution_context_identity(scope)
+        .map_or(crate::native_bridge::OwnerDispatchScope::Top, |identity| {
+            identity.dispatch_scope()
+        })
 }
 
 /// The API base URL resolves relative input; it is neither the document URL
