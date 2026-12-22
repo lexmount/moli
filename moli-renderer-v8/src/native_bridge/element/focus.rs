@@ -819,8 +819,7 @@ pub(crate) fn dispatch_system_focus_change(
         if !runtime.document_is_fully_active(document) {
             return false;
         }
-        let Some(event) = super::construct_simple_event(scope, event_type, false, false, false)
-        else {
+        let Some(event) = super::construct_window_focus_event(scope, event_type) else {
             return false;
         };
         runtime
