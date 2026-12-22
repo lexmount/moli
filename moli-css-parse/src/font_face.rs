@@ -135,9 +135,30 @@ pub fn font_load_query_contains_css_wide_keyword(query: &str) -> bool {
     false
 }
 
+fn parse_system_font_shorthand(css_text: &str) -> Option<&'static str> {
+    let mut parser = Parser::new(css_text);
+    let name = parser.expect_ident_cloned().ok()?;
+    if !parser.is_exhausted() {
+        return None;
+    }
+    [
+        "caption",
+        "icon",
+        "menu",
+        "message-box",
+        "small-caption",
+        "status-bar",
+    ]
+    .into_iter()
+    .find(|keyword| name.eq_ignore_ascii_case(keyword))
+}
+
 /// FontFaceSet queries use the font shorthand grammar, without cascade or
 /// custom-property substitution. Keep parsing shared with CSS declarations.
 pub fn font_load_query_is_valid(query: &str) -> bool {
+    if parse_system_font_shorthand(query).is_some() {
+        return true;
+    }
     if font_load_query_contains_css_wide_keyword(query) {
         return false;
     }
@@ -437,6 +458,31 @@ mod tests {
         assert!(!font_load_query_contains_css_wide_keyword(
             r#"12px "\69 nherit""#
         ));
+    }
+
+    #[test]
+    fn font_load_queries_accept_single_system_keywords_including_css_escapes() {
+        for name in [
+            "caption",
+            "ICON",
+            "menu",
+            "message-box",
+            "small-caption",
+            "status-bar",
+            r"m\65 nu",
+            "/*a*/ caption /**/",
+        ] {
+            assert!(font_load_query_is_valid(name), "{name}");
+        }
+        for invalid in [
+            "menu trailing",
+            "menu !important",
+            "'menu'",
+            "caption, serif",
+            "system-ui",
+        ] {
+            assert!(!font_load_query_is_valid(invalid), "{invalid}");
+        }
     }
 
     #[test]
