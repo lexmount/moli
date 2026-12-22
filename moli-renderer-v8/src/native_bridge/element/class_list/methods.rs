@@ -173,20 +173,16 @@ pub(super) fn class_list_add_callback<'s>(
     let current = existing_tokens(unsafe { &*runtime_ptr }, handle, kind);
     let had_attribute = current.is_some();
     let mut tokens = current.unwrap_or_default();
-    let mut changed = false;
     for token in parsed.tokens {
         if let Err((name, code, message)) = validate_class_list_token(&token) {
             throw_dom_exception(scope, name, code, message);
             return;
         }
-        if !tokens.iter().any(|value| value == &token) {
-            tokens.push(token);
-            changed = true;
-        }
+        tokens.insert(token);
     }
     // Spec: DOMTokenList update steps run only when something changed OR the
     // attribute already existed (the latter still re-serialises to normalise).
-    if changed || had_attribute {
+    if !tokens.is_empty() || had_attribute {
         set_class_list_tokens(scope, runtime_ptr, handle, kind, &tokens);
     }
 }
@@ -204,22 +200,18 @@ pub(super) fn class_list_remove_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ClassListRemoveArgs>(scope, &args) else {
         return;
     };
-    let current = existing_tokens(unsafe { &*runtime_ptr }, handle, kind);
-    let had_attribute = current.is_some();
-    let mut tokens = current.unwrap_or_default();
-    for token in parsed.tokens {
-        if let Err((name, code, message)) = validate_class_list_token(&token) {
+    for token in &parsed.tokens {
+        if let Err((name, code, message)) = validate_class_list_token(token) {
             throw_dom_exception(scope, name, code, message);
             return;
         }
-        tokens.retain(|value| value != &token);
     }
-    // Spec: only re-serialise when the attribute previously existed (or when
-    // we have content to write). If the class attribute was null and remove()
-    // is a no-op, keep it null.
-    if had_attribute || !tokens.is_empty() {
-        set_class_list_tokens(scope, runtime_ptr, handle, kind, &tokens);
-    }
+    let Some(mut tokens) = existing_tokens(unsafe { &*runtime_ptr }, handle, kind) else {
+        return;
+    };
+    let removed = parsed.tokens.into_iter().collect::<IndexSet<_>>();
+    tokens.retain(|token| !removed.contains(token));
+    set_class_list_tokens(scope, runtime_ptr, handle, kind, &tokens);
 }
 
 pub(super) fn class_list_toggle_callback<'s>(
@@ -243,22 +235,12 @@ pub(super) fn class_list_toggle_callback<'s>(
         return;
     }
     let mut tokens = class_list_tokens(unsafe { &*runtime_ptr }, handle, kind);
-    let contains = tokens.iter().any(|value| value == &token);
-    let next_value = parsed.force.unwrap_or(!contains);
-    let mutated;
-    if next_value {
-        if !contains {
-            tokens.push(token);
-            mutated = true;
-        } else {
-            mutated = false;
-        }
-    } else if contains {
-        tokens.retain(|value| value != &token);
-        mutated = true;
+    let next_value = parsed.force.unwrap_or_else(|| !tokens.contains(&token));
+    let mutated = if next_value {
+        tokens.insert(token)
     } else {
-        mutated = false;
-    }
+        tokens.shift_remove(&token)
+    };
     // Spec: only update the attribute when the token list actually changed.
     // This preserves the original `class` attribute value (including
     // non-normalised whitespace) when toggle() is a no-op.
@@ -290,25 +272,22 @@ pub(super) fn class_list_replace_callback<'s>(
         return;
     }
     let mut tokens = class_list_tokens(unsafe { &*runtime_ptr }, handle, kind);
-    let Some(position) = tokens.iter().position(|value| value == &from) else {
+    let Some(position) = tokens.get_index_of(&from) else {
         rv.set_bool(false);
         return;
     };
     // Per DOM spec, replace() always re-serializes the attribute when from
     // is found — even if from == to or to is already present. This is the
     // distinguishing behaviour from toggle()'s no-op-skip optimisation.
-    tokens[position] = to;
-    tokens = dedupe_tokens(tokens);
+    if let Err((other, _)) = tokens.replace_index(position, to) {
+        // Keep the earlier position regardless of which spelling came first.
+        if position < other {
+            tokens.swap_indices(position, other);
+        }
+        tokens.shift_remove_index(position.max(other));
+    }
     set_class_list_tokens(scope, runtime_ptr, handle, kind, &tokens);
     rv.set_bool(true);
-}
-
-fn dedupe_tokens(tokens: Vec<String>) -> Vec<String> {
-    tokens
-        .into_iter()
-        .collect::<IndexSet<_>>()
-        .into_iter()
-        .collect()
 }
 
 pub(super) fn class_list_supports_callback<'s>(
