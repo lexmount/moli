@@ -5,7 +5,7 @@ pub(super) fn class_list_tokens(
     runtime: &PageScriptHost,
     handle: DomHandle,
     kind: DomTokenListKind,
-) -> Vec<String> {
+) -> IndexSet<String> {
     existing_tokens(runtime, handle, kind).unwrap_or_default()
 }
 
@@ -13,7 +13,7 @@ pub(super) fn existing_tokens(
     runtime: &PageScriptHost,
     handle: DomHandle,
     kind: DomTokenListKind,
-) -> Option<Vec<String>> {
+) -> Option<IndexSet<String>> {
     runtime
         .dom_host()
         .dom()
@@ -21,8 +21,6 @@ pub(super) fn existing_tokens(
         .map(|attr| {
             attr.value()
                 .split_ascii_whitespace()
-                .collect::<IndexSet<_>>()
-                .into_iter()
                 .map(str::to_owned)
                 .collect()
         })
@@ -33,9 +31,15 @@ pub(super) fn set_class_list_tokens(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
     kind: DomTokenListKind,
-    tokens: &[String],
+    tokens: &IndexSet<String>,
 ) {
-    let value = tokens.join(" ");
+    let mut value = String::new();
+    for token in tokens {
+        if !value.is_empty() {
+            value.push(' ');
+        }
+        value.push_str(token);
+    }
     set_reflected_attribute(
         scope,
         runtime_ptr,

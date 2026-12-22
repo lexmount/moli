@@ -2460,6 +2460,34 @@ fn svg_list_matrix_and_transform_declared_methods_keep_descriptors() {
     );
 }
 #[test]
+fn token_mutations_keep_first_position_and_validate_the_whole_batch() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const el = document.createElement('div'), tokens = el.classList;
+        tokens.add('a', 'b', 'c', 'a', 'c', 'd');
+        if (el.className !== 'a b c d') return 'order';
+        if (!tokens.replace('a','c') || el.className !== 'c b d') return 'forward';
+        if (!tokens.replace('d','c') || el.className !== 'c b') return 'backward';
+        el.className = '  c c  b ';
+        if (!tokens.toggle('c',true) || el.className !== '  c c  b ') return 'toggle';
+        try { tokens.remove('c','bad token'); return 'accepted'; }
+        catch(e) { if (e.name !== 'InvalidCharacterError') return e.name; }
+        if (el.className !== '  c c  b ') return 'partial update';
+        if (!tokens.replace('b','b') || el.className !== 'c b') return 'same token';
+        tokens.remove('b','missing','b');
+        return el.className === 'c' ? 'ok' : 'remove';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn dom_token_list_uses_array_iteration_methods() {
     let mut vm = new_storage_test_vm("https://dom-token-list-iterators.test/");
 
