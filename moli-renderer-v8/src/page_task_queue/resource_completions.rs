@@ -464,6 +464,15 @@ impl RendererResourceCompletionSender {
         route.sender.send(make_completion(route.root_document))
     }
 
+    pub(crate) fn send_css_image_decode(
+        &self,
+        completion: crate::native_bridge::CssImageDecodeCompletion,
+    ) -> Result<(), RendererResourceCompletionRouteClosed> {
+        self.send_page_completion(|root| {
+            RendererPageResourceCompletion::css_image_decode(root, completion)
+        })
+    }
+
     pub(crate) fn send_async_subresource(
         &self,
         completion: AsyncSubresourceFetchCompletion,
@@ -1669,12 +1678,10 @@ mod tests {
                 Vec::new(),
             )
             .expect("typed child stylesheet completion should enqueue");
-        let (_, super::super::RendererPageNetworkingTask::StylesheetCompletion(task)) = page_queue
-            .pop_front_task()
-            .expect("page queue should retain the stylesheet completion")
-        else {
-            panic!("stylesheet must use the shared Networking source");
-        };
+        let (_, completion) = page_queue
+            .pop_front()
+            .expect("stylesheet resource completion");
+        let task = completion.into_stylesheet_for_test();
         assert_eq!(task.owner().document_owner(), owner);
         assert_eq!(task.owner().root_document(), root_document);
         assert_eq!(

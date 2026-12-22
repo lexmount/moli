@@ -44,11 +44,9 @@ fn has_ready_stylesheet_completion(residence: &PendingPhaseOneResidence) -> bool
                 descriptor,
                 crate::page_task_queue::RendererPageReadyDescriptor::Networking {
                     owner:
-                        crate::page_task_queue::RendererPageNetworkingOwner::StylesheetCompletion(
-                            _
-                        ),
+                        crate::page_task_queue::RendererPageNetworkingOwner::ResourceCompletion(owner),
                     ..
-                }
+                } if owner.is_stylesheet()
             )
         })
 }

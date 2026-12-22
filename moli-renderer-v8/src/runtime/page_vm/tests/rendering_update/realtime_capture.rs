@@ -129,38 +129,6 @@ fn paused_screencast_repaints_after_a_scanned_preload_decodes() {
     });
 }
 
-async fn wait_for_css_image(
-    page: &mut PageVm,
-    loader: &crate::network::ResourceRequestClient,
-    wake: &mut tokio::sync::mpsc::UnboundedReceiver<crate::page_task_queue::RendererOwnerWake>,
-    image_url: &str,
-) {
-    let completion = page.vm().css_image_completion_notify_for_test();
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        loop {
-            let notified = completion.notified();
-            if page.vm().css_image_resource_is_ready_for_test(image_url) {
-                break;
-            }
-            if !page
-                .run_exact_selected_page_task_for_test(
-                    PageSelectedTaskTestSelector::ResourceCompletion,
-                    loader,
-                )
-                .await
-                .unwrap()
-            {
-                tokio::select! {
-                    _ = notified => {},
-                    message = wake.recv() => assert!(message.is_some()),
-                }
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("CSS image must decode: {image_url}"));
-}
-
 #[test]
 fn lazy_captures_release_svg_scenes_and_rasters_between_frames() {
     use crate::runtime::RendererDevToolsPageReply;

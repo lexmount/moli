@@ -555,15 +555,6 @@ impl ScriptVm {
     }
 
     #[cfg(test)]
-    pub(crate) fn css_image_completion_notify_for_test(
-        &self,
-    ) -> std::sync::Arc<tokio::sync::Notify> {
-        self._context_host
-            .borrow()
-            .css_image_completion_notify_for_test()
-    }
-
-    #[cfg(test)]
     pub(crate) fn layout_snapshot_cache_observability_for_test(
         &self,
     ) -> (

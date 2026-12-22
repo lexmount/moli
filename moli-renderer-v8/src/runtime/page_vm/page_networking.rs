@@ -25,9 +25,6 @@ impl PageVm {
             RendererPageNetworkingTask::WorkerHostBridge(task) => self
                 .apply_selected_page_worker_host_bridge_turn(task)
                 .map(|outcome| outcome.map_action(PageNetworkingTurnAction::WorkerHostBridge)),
-            RendererPageNetworkingTask::StylesheetCompletion(task) => self
-                .apply_selected_page_stylesheet_networking_turn(task)
-                .map(|outcome| outcome.map_action(PageNetworkingTurnAction::StylesheetCompletion)),
         }
     }
 }

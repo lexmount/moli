@@ -15,9 +15,8 @@ async fn ready_css_image_snapshot(
         loader.set_optional_resource_fetch_mask(
             crate::protocol_types::OptionalResourceFetchMask::IMAGE,
         );
-        let mut page = test_page_vm_with_loader_and_document_url(
+        let (mut page, _, mut wake) = page_vm_with_bound_task_sources_and_owner_wake(
             &loader,
-            Vec::new(),
             Url::parse("https://example.com/raster-background-repeat.html")?,
         );
         page.vm_mut()
@@ -38,17 +37,7 @@ async fn ready_css_image_snapshot(
                 page.vm_mut()
                     .screenshot_layout_snapshot(viewport)?
                     .expect("image fixture has a layout root");
-                let completion = page.vm().css_image_completion_notify_for_test();
-                tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                    loop {
-                        let notified = completion.notified();
-                        if page.vm().css_image_resource_is_ready_for_test(&image_url) {
-                            break;
-                        }
-                        notified.await;
-                    }
-                })
-                .await?;
+                wait_for_css_image(&mut page, &loader, &mut wake, &image_url).await;
                 let snapshot = page
                     .vm_mut()
                     .screenshot_layout_snapshot(viewport)?
@@ -234,4 +223,52 @@ border:1px solid lime; border-image:url('__IMAGE_URL__') 64 1 / 1px repeat}
     }
     assert_eq!(image_pixel(&result, 8, 8), [255, 0, 0, 255]);
     assert_eq!(image_pixel(&result, 40, 9), [255; 4]);
+}
+
+#[tokio::test]
+async fn css_decode_stays_pending_until_the_renderer_accepts_the_exact_document() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(crate::protocol_types::OptionalResourceFetchMask::IMAGE);
+        let image_url = format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2"/></svg>"#,
+            )
+        );
+        for replace in [false, true] {
+            let (mut page, _, mut wake) = page_vm_with_bound_task_sources_and_owner_wake(
+                &loader, Url::parse("https://example.com/paint.html")?,
+            );
+            page.vm_mut().set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+            page.vm_mut().eval(&format!(
+                "document.body.style.backgroundImage = 'url({image_url})'; 'ok'"
+            ))?;
+            page.vm_mut().screenshot_layout_snapshot(
+                moli_layout::PaintViewport::new(32, 32, 1.0),
+            )?.expect("fixture has a layout root");
+
+            let claimed = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    if let Some(task) = page.claim_exact_selected_page_task_for_test(
+                        PageSelectedTaskTestSelector::ResourceCompletion,
+                    ) {
+                        break task;
+                    }
+                    assert!(wake.recv().await.is_some());
+                }
+            }).await?;
+            // At this point the actual decoder has finished, but even a new
+            // paint must still see the pending version.
+            assert_eq!(page.vm().css_image_resource_observability_for_test().1, 1);
+            assert!(!page.vm().css_image_resource_is_ready_for_test(&image_url));
+            if replace {
+                page.vm_mut().eval("document.open(); document.write('<body>new</body>'); document.close(); 'ok'")?;
+            }
+            page.run_claimed_selected_page_task_for_test(claimed, &loader).await?;
+            assert_eq!(page.vm().css_image_resource_is_ready_for_test(&image_url), !replace);
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await.expect("CSS decoding is admitted only by the owning renderer task");
 }

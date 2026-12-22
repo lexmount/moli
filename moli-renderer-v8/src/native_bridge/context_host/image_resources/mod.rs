@@ -3,6 +3,25 @@ mod decode;
 mod preload;
 mod state;
 
+pub(crate) struct CssImageDecodeCompletion {
+    identity: CssImageResourceRequestIdentity,
+    result: decode::ImageDecodeResult,
+}
+
+impl CssImageDecodeCompletion {
+    pub(crate) fn owner(&self) -> FrameDocumentTaskOwner {
+        self.identity.document_owner
+    }
+}
+
+impl std::fmt::Debug for CssImageDecodeCompletion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CssImageDecodeCompletion")
+            .field("identity", &self.identity)
+            .finish_non_exhaustive()
+    }
+}
+
 use crate::{
     document_runtime::{DocumentRuntime, DomHandle},
     frame_owner_model::FrameDocumentTaskOwner,
@@ -342,13 +361,6 @@ impl super::PageScriptHost {
         self.image_resources.css.observability_for_test()
     }
 
-    #[cfg(test)]
-    pub(crate) fn css_image_completion_notify_for_test(
-        &self,
-    ) -> std::sync::Arc<tokio::sync::Notify> {
-        self.image_resources.css.completion_notify_for_test()
-    }
-
     pub(crate) fn admit_stylesheet_css_image(
         &mut self,
         binding: crate::frame_owner_model::StylesheetSubresourceLoadDelayBinding,
@@ -426,12 +438,16 @@ impl super::PageScriptHost {
             .map(|loader| loader.task_runner())
             .ok_or(decode::ImageDecodeQueueError::MissingTaskRunner)
             .and_then(|runner| {
-                self.image_resources.decode.submit_css(
+                let sender = self.resource_completion_sender();
+                let identity = identity.clone();
+                self.image_resources.decode.submit_resource(
                     runner,
-                    self.image_resources.css.clone(),
-                    identity.clone(),
                     descriptor,
                     encoded,
+                    move |result| {
+                        let _ = sender
+                            .send_css_image_decode(CssImageDecodeCompletion { identity, result });
+                    },
                 )
             });
         if submission.is_ok() {
@@ -450,6 +466,24 @@ impl super::PageScriptHost {
             "CSS image decode queue rejected the resource"
         );
         self.image_resources.css.fail(identity)
+    }
+
+    pub(crate) fn apply_css_image_decode(&mut self, completion: CssImageDecodeCompletion) -> bool {
+        let CssImageDecodeCompletion { identity, result } = completion;
+        match result {
+            decode::ImageDecodeResult::Ready(ready) => {
+                self.image_resources.css.complete_decode(&identity, ready)
+            }
+            decode::ImageDecodeResult::Failed(error) => {
+                tracing::debug!(
+                    document = identity.document_handle.index(),
+                    request_id = identity.request_id,
+                    %error,
+                    "CSS image resource decode failed"
+                );
+                self.image_resources.css.fail(&identity)
+            }
+        }
     }
 
     pub(crate) fn fail_stylesheet_css_image(

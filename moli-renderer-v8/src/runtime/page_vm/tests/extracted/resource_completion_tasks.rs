@@ -172,14 +172,17 @@ async fn stale_child_stylesheet_graph_has_no_network_or_document_effect() {
             stale_owner,
             crate::document_runtime::LiveStylesheetImportLoadCompletion::for_test(results),
         );
+        let task = RendererPageResourceCompletion::stylesheet(task);
         let owner = task.owner();
         let outcome = page_vm
-            .apply_selected_page_stylesheet_networking_turn(task)
+            .apply_selected_page_resource_completion_turn(task)
             .unwrap();
         assert_eq!(outcome.action.owner, owner);
         assert_eq!(
-            outcome.action.target_effect,
-            PageStylesheetNetworkingTargetEffect::RecordedForStaleOwner
+            outcome.action.document_effect,
+            PageResourceCompletionDocumentEffect::DiscardedStaleOwner {
+                current_owner: None
+            }
         );
         assert_eq!(
             page_vm.vm().subresource_activity_epoch(),
