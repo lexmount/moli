@@ -3712,6 +3712,7 @@ async fn protocol_neutral_query_selector_targets_child_frame_context() {
     let AutomationResult::QuerySelector(result) = result else {
         panic!("expected query selector result");
     };
+    let query_backend_ids = result.backend_node_ids;
     let node_id = result.node_ids[0];
     assert!(node_id > 0);
 
@@ -3739,6 +3740,7 @@ async fn protocol_neutral_query_selector_targets_child_frame_context() {
         .as_u64()
         .and_then(|id| u32::try_from(id).ok())
         .unwrap_or_else(|| panic!("queried child frame node should have backend id: {result:?}"));
+    assert_eq!(query_backend_ids, [backend_node_id]);
     assert!(
         moli_core::page::is_renderer_backend_node_id(backend_node_id),
         "child frame querySelector should bind queried nodes to renderer backend ids: {result:?}"

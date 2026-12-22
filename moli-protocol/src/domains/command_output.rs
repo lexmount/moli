@@ -2549,6 +2549,7 @@ mod tests {
             crate::automation::AutomationResult::QuerySelector(
                 crate::automation::DevToolsQuerySelectorResult {
                     node_ids: vec![7, 9],
+                    backend_node_ids: vec![71, 92],
                     multiple: true,
                 },
             ),
@@ -2570,6 +2571,7 @@ mod tests {
             crate::automation::AutomationResult::QuerySelector(
                 crate::automation::DevToolsQuerySelectorResult {
                     node_ids: Vec::new(),
+                    backend_node_ids: Vec::new(),
                     multiple: false,
                 },
             ),

@@ -1754,7 +1754,11 @@ pub struct DevToolsSetCookiesResult {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DevToolsQuerySelectorResult {
+    /// Frontend node IDs for the inspector protocol.
     pub node_ids: Vec<u32>,
+    /// Renderer IDs in the same match order. A miss is always empty here,
+    /// even when the inspector returns a single zero sentinel.
+    pub backend_node_ids: Vec<u32>,
     pub multiple: bool,
 }
 

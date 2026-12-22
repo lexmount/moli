@@ -4744,6 +4744,10 @@ async fn query_selector_accepts_renderer_backend_shadow_root_reference() {
     let AutomationResult::DescribeNode(described) = described else {
         panic!("expected describe node result");
     };
+    assert_eq!(
+        json!(result.backend_node_ids),
+        json!([described.node["backendNodeId"]])
+    );
     assert_eq!(described.node["attributes"][0], "id");
     assert_eq!(described.node["attributes"][1], "inside");
 }

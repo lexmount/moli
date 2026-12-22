@@ -615,13 +615,17 @@ pub(in crate::domains::dom) fn query_selector_result_from_renderer_resolution(
     multiple: bool,
 ) -> Result<DevToolsQuerySelectorResult, PendingDomCommandStartError> {
     match resolution {
-        RendererDocumentQuerySelectorResolution::Found(nodes) => Ok(DevToolsQuerySelectorResult {
-            node_ids: nodes
+        RendererDocumentQuerySelectorResolution::Found(nodes) => {
+            let (node_ids, backend_node_ids) = nodes
                 .into_iter()
-                .map(|node| node.frontend_node_id)
-                .collect(),
-            multiple,
-        }),
+                .map(|node| (node.frontend_node_id, node.backend_node_id))
+                .unzip();
+            Ok(DevToolsQuerySelectorResult {
+                node_ids,
+                backend_node_ids,
+                multiple,
+            })
+        }
         RendererDocumentQuerySelectorResolution::MissingRoot => {
             Err(PendingDomCommandStartError::node_not_found())
         }
@@ -1227,29 +1231,11 @@ pub(super) fn query_selector_set_child_nodes_result_from_renderer_resolution(
     resolution: RendererDocumentQuerySelectorResolution,
     multiple: bool,
 ) -> Result<DevToolsQuerySelectorResult, PendingDomCommandStartError> {
-    match resolution {
-        RendererDocumentQuerySelectorResolution::Found(nodes) => {
-            if !multiple && nodes.is_empty() {
-                return Ok(DevToolsQuerySelectorResult {
-                    node_ids: vec![0],
-                    multiple,
-                });
-            }
-            Ok(DevToolsQuerySelectorResult {
-                node_ids: nodes
-                    .into_iter()
-                    .map(|node| node.frontend_node_id)
-                    .collect(),
-                multiple,
-            })
-        }
-        RendererDocumentQuerySelectorResolution::MissingRoot => {
-            Err(PendingDomCommandStartError::node_not_found())
-        }
-        RendererDocumentQuerySelectorResolution::InvalidSelector(message) => {
-            Err(PendingDomCommandStartError::invalid_selector(message))
-        }
+    let mut result = query_selector_result_from_renderer_resolution(resolution, multiple)?;
+    if !multiple && result.node_ids.is_empty() {
+        result.node_ids.push(0);
     }
+    Ok(result)
 }
 
 pub(in crate::domains::dom) fn push_set_child_nodes_event_from_snapshots(
