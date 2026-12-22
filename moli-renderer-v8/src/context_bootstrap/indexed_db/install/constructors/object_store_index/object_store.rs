@@ -6,7 +6,7 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::IDBObjectStore, enumerable)]
 struct IdbObjectStorePrototypeDeclaration {
-    #[webapi(accessor_property, resolved_getter = idb_schema_attribute_getter, setter = idb_object_store_name_setter, data = v8str(scope, SCHEMA_NAME_SLOT))]
+    #[webapi(accessor_property, resolved_getter = idb_schema_attribute_getter, resolved_setter = idb_object_store_name_setter, data = v8str(scope, SCHEMA_NAME_SLOT))]
     name: (),
     #[webapi(accessor_property, resolved_getter = idb_schema_attribute_getter, data = v8str(scope, SCHEMA_KEY_PATH_SLOT))]
     key_path: (),

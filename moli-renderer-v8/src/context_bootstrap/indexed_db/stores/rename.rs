@@ -28,6 +28,7 @@ fn name_value<'s>(
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_name_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -36,7 +37,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_name_setter<'s>
     };
     let result = (|| {
         let (transaction, database, handle, metadata) =
-            object_store_versionchange_common(scope, args.this())?;
+            object_store_versionchange_common(scope, instance.target())?;
         let store_id = metadata.id();
         if metadata.info().name == new_name {
             return Ok(());
@@ -74,6 +75,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_object_store_name_setter<'s>
 
 pub(in crate::context_bootstrap::indexed_db) fn idb_index_name_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
@@ -82,7 +84,7 @@ pub(in crate::context_bootstrap::indexed_db) fn idb_index_name_setter<'s>(
     };
     let result = (|| {
         let invalid = || IndexedDbError::InvalidState("The index is unavailable".into());
-        let index = args.this();
+        let index = instance.target();
         let store = indexed_db_index_object_store(scope, index).ok_or_else(invalid)?;
         let transaction = indexed_db_object_store_transaction(scope, store).ok_or_else(invalid)?;
         // Index.name checks transaction mode and activity before deletion;
