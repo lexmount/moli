@@ -820,8 +820,15 @@ fn exec_command_insert_html(
     let Some(target) = exec_command_insert_html_target(runtime) else {
         return false;
     };
-    let insertion_text = super::insert_html::text_control_text_from_html(runtime, target, value);
-    replace_text_control_selection_for_insert_html(scope, runtime_ptr, target, &insertion_text)
+    let (insertion_text, single_text_node) =
+        super::insert_html::text_control_text_from_html(runtime, target, value);
+    replace_text_control_selection_for_insert_html(
+        scope,
+        runtime_ptr,
+        target,
+        &insertion_text,
+        single_text_node,
+    )
 }
 
 fn exec_command_insert_html_target(runtime: &PageScriptHost) -> Option<DomHandle> {
