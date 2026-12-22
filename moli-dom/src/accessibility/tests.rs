@@ -301,6 +301,29 @@ fn ax_tree_includes_nested_shadow_controls_and_host_ancestors() {
 }
 
 #[test]
+fn section_landmarks_follow_live_ancestry() {
+    let (mut document, host) = document_with_host();
+    let wrapper = append_element(&mut document, host, "div");
+    let header = append_element(&mut document, wrapper, "header");
+    let footer = append_element(&mut document, wrapper, "footer");
+    let check = |document: &DomHost, top: &str, bottom: &str| {
+        let nodes = tree(document);
+        assert_eq!(node_by_id(&nodes, header)["role"]["value"], top);
+        assert_eq!(node_by_id(&nodes, footer)["role"]["value"], bottom);
+    };
+    check(&document, "banner", "contentinfo");
+    for tag in ["main", "article", "aside", "nav", "section"] {
+        let section = append_element(&mut document, host, tag);
+        assert!(document.append_child(section, wrapper));
+        check(&document, "sectionheader", "sectionfooter");
+    }
+    document.set_attribute(header, "role", "banner");
+    check(&document, "banner", "sectionfooter");
+    assert!(document.append_child(host, wrapper));
+    check(&document, "banner", "contentinfo");
+}
+
+#[test]
 fn ax_tree_uses_slot_order_and_replaces_fallback_after_assignment_changes() {
     let (mut document, host) = document_with_host();
     let first = append_element(&mut document, host, "button");
