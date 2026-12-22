@@ -99,6 +99,36 @@ fn html_name_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn button_value_descriptor_checks_receiver_and_reloads_after_removal() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const button = document.createElement('button');
+        const {get, set} = Object.getOwnPropertyDescriptor(HTMLButtonElement.prototype, 'value');
+        const marker = {};
+        let calls = 0;
+        const value = { toString() { calls++; throw marker; } };
+        try { set.call(document.createElement('input'), value); return 'receiver'; }
+        catch (e) { if (!(e instanceof TypeError) || calls) return 'order'; }
+        button.value = null;
+        try { set.call(button, value); return 'conversion'; }
+        catch (e) { if (e !== marker || calls !== 1) return 'exception'; }
+        if (button.getAttribute('value') !== 'null') return 'mutation';
+        button.setAttribute('value', ' a  b ');
+        if (get.call(button) !== ' a  b ') return 'live';
+        button.removeAttribute('value');
+        return get.call(button) === '' ? 'ok' : 'removed';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn button_value_accessor_live_on_owner_prototype() {
     let mut vm = new_parsed_test_vm(
         "https://button-value-owner-prototype.test/",
