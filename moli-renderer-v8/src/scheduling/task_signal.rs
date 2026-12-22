@@ -8,7 +8,7 @@ use moli_webapi::{
     dom_exception::throw_dom_exception_value,
     events::{self, task_priority_change_event},
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl::WebIdlEnumSnapshot;
 
 use super::TaskPriority;
@@ -90,7 +90,7 @@ struct AnyArgs<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::TaskController, enumerable)]
 struct TaskControllerPrototype {
-    #[webapi(method, length = 1, callback = set_priority)]
+    #[webapi(method, length = 1, resolved_callback = set_priority)]
     set_priority: (),
 }
 
@@ -99,9 +99,9 @@ struct TaskControllerPrototype {
 struct TaskSignalBindings {
     #[webapi(static_method, length = 1, callback = any)]
     any: (),
-    #[webapi(accessor_property, getter = priority)]
+    #[webapi(accessor_property, resolved_getter = priority)]
     priority: (),
-    #[webapi(accessor_property, getter = onprioritychange_getter, setter = onprioritychange_setter)]
+    #[webapi(accessor_property, resolved_getter = onprioritychange_getter, resolved_setter = onprioritychange_setter)]
     onprioritychange: (),
 }
 
@@ -156,7 +156,6 @@ fn priority_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     signal: v8::Local<'s, v8::Object>,
 ) -> Option<Rc<PriorityState>> {
-    let signal = moli_webapi_declare::web_api_object_target(scope, signal)?;
     let key = get_private_value(scope, signal, PRIORITY_STATE_SLOT)?;
     let key = v8::Local::<v8::External>::try_from(key).ok()?.value() as usize;
     scope
@@ -170,6 +169,8 @@ pub(super) fn priority_cell<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     signal: v8::Local<'s, v8::Object>,
 ) -> Option<Rc<Cell<TaskPriority>>> {
+    // The Web IDL argument converter preserves the caller's wrapper.
+    let signal = moli_webapi_declare::web_api_object_target(scope, signal)?;
     priority_state(scope, signal).map(|state| Rc::clone(&state.value))
 }
 
@@ -212,11 +213,11 @@ pub(crate) fn task_controller_constructor<'s>(
 
 fn set_priority<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let controller = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("the TaskController receiver was checked");
+    let controller = instance.target();
     let Some(parsed) = webidl::parse_args::<SetPriorityArgs>(scope, &args) else {
         return;
     };
@@ -280,10 +281,11 @@ fn dispatch_priority_change<'s>(
 
 fn priority<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(state) = priority_state(scope, args.this()) {
+    if let Some(state) = priority_state(scope, instance.target()) {
         rv.set(v8str(scope, state.value.get().snapshot_token()).into());
     }
 }
@@ -299,10 +301,12 @@ fn any<'s>(
     let (priority, source) = match parsed.init.priority {
         None => (TaskPriority::UserVisible, None),
         Some(value) => {
-            let signal = v8::Local::<v8::Object>::try_from(value).ok();
-            if let Some((signal, state)) =
-                signal.and_then(|signal| Some((signal, priority_state(scope, signal)?)))
+            if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
+                && let Some(instance) =
+                    web_api_interfaces::TaskSignal::DESCRIPTOR.resolve_instance(scope, object)
+                && let Some(state) = priority_state(scope, instance.target())
             {
+                let signal = instance.target();
                 let source = match &state.origin {
                     PriorityOrigin::Controller => Some(signal),
                     PriorityOrigin::Fixed => None,

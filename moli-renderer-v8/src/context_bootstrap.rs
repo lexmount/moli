@@ -924,20 +924,20 @@ struct WorkerAbortSignalTemplateDeclaration {
     #[webapi(
         method = "throwIfAborted",
         length = 0,
-        callback = crate::worker::abort::worker_abort_signal_throw_if_aborted_callback
+        resolved_callback = crate::worker::abort::worker_abort_signal_throw_if_aborted_callback
     )]
     throw_if_aborted: (),
 
-    #[webapi(accessor_property, getter = crate::worker::abort::worker_abort_signal_aborted_getter_function)]
+    #[webapi(accessor_property, resolved_getter = crate::worker::abort::worker_abort_signal_aborted_getter_function)]
     aborted: (),
 
-    #[webapi(accessor_property, getter = crate::worker::abort::worker_abort_signal_reason_getter_function)]
+    #[webapi(accessor_property, resolved_getter = crate::worker::abort::worker_abort_signal_reason_getter_function)]
     reason: (),
 
     #[webapi(
         accessor_property,
-        getter = abort_signal_events::onabort_getter,
-        setter = abort_signal_events::onabort_setter
+        resolved_getter = abort_signal_events::onabort_getter,
+        resolved_setter = abort_signal_events::onabort_setter
     )]
     onabort: (),
 }
@@ -951,14 +951,14 @@ struct WorkerAbortSignalTemplateDeclaration {
 struct WorkerAbortControllerTemplateDeclaration {
     #[webapi(
         accessor_property,
-        getter = crate::worker::abort::worker_abort_controller_signal_getter
+        resolved_getter = crate::worker::abort::worker_abort_controller_signal_getter
     )]
     signal: (),
 
     #[webapi(
         method = "abort",
         length = 0,
-        callback = crate::worker::abort::worker_abort_controller_abort_callback
+        resolved_callback = crate::worker::abort::worker_abort_controller_abort_callback
     )]
     abort: (),
 }

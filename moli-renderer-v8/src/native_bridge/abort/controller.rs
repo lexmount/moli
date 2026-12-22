@@ -1,5 +1,6 @@
 use super::{ABORT_CONTROLLER_SIGNAL_SLOT, AbortStore, abort_error_value, create_signal};
 use crate::util::{context_host_ptr_from_global_bridge, get_private_value, v8str};
+use moli_webapi_declare::WebApiInstance;
 
 pub(crate) fn abort_controller_constructor_callback(
     scope: &mut v8::PinScope<'_, '_>,
@@ -33,11 +34,11 @@ pub(crate) fn abort_controller_constructor_callback(
 
 pub(crate) fn abort_controller_signal_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let controller = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("AbortController receiver is checked by the binding");
+    let controller = instance.target();
     match get_private_value(scope, controller, ABORT_CONTROLLER_SIGNAL_SLOT) {
         Some(value) => rv.set(value),
         None => rv.set_null(),
@@ -46,6 +47,7 @@ pub(crate) fn abort_controller_signal_getter_callback<'s>(
 
 pub(crate) fn abort_controller_abort_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -53,8 +55,7 @@ pub(crate) fn abort_controller_abort_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let controller = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("AbortController receiver is checked by the binding");
+    let controller = instance.target();
     let Some(_) = AbortStore::controller_id_from_object(scope, controller) else {
         rv.set_undefined();
         return;

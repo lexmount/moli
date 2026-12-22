@@ -1,8 +1,9 @@
 use super::{
     construct_original_event, dispatch_simple_event_target_event, initialize_simple_event_target,
-    shared_event_targets::resolve_event_target, simple_object_event_set_handler,
+    simple_object_event_set_handler,
 };
 use crate::util::{get_private_value, set_private_value};
+use moli_webapi_declare::WebApiInstance;
 
 const ONABORT_SLOT: &str = "__moliAbortSignalOnabort";
 const ONPRIORITYCHANGE_SLOT: &str = "__moliTaskSignalOnprioritychange";
@@ -31,59 +32,53 @@ pub(crate) fn dispatch_abort<'s>(
 
 pub(crate) fn onabort_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    signal_handler_getter(scope, args, rv, ONABORT_SLOT);
+    signal_handler_getter(scope, instance, rv, ONABORT_SLOT);
 }
 
 pub(crate) fn onprioritychange_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    signal_handler_getter(scope, args, rv, ONPRIORITYCHANGE_SLOT);
+    signal_handler_getter(scope, instance, rv, ONPRIORITYCHANGE_SLOT);
 }
 
 fn signal_handler_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    signal: WebApiInstance<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
     slot: &'static str,
 ) {
-    let Some(signal) = resolve_event_target(scope, args.this()) else {
-        return;
-    };
     rv.set(
-        get_private_value(scope, signal.handler_owner, slot)
-            .unwrap_or_else(|| v8::null(scope).into()),
+        get_private_value(scope, signal.target(), slot).unwrap_or_else(|| v8::null(scope).into()),
     );
 }
 
 pub(crate) fn onabort_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    signal_handler_setter(scope, args, "abort", ONABORT_SLOT);
+    simple_object_event_set_handler(scope, instance.target(), "abort", ONABORT_SLOT, args.get(0));
 }
 
 pub(crate) fn onprioritychange_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _: v8::ReturnValue<'_, v8::Value>,
 ) {
-    signal_handler_setter(scope, args, "prioritychange", ONPRIORITYCHANGE_SLOT);
-}
-
-fn signal_handler_setter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    event_type: &'static str,
-    slot: &'static str,
-) {
-    let Some(signal) = resolve_event_target(scope, args.this()) else {
-        return;
-    };
-    simple_object_event_set_handler(scope, signal.handler_owner, event_type, slot, args.get(0));
+    simple_object_event_set_handler(
+        scope,
+        instance.target(),
+        "prioritychange",
+        ONPRIORITYCHANGE_SLOT,
+        args.get(0),
+    );
 }
