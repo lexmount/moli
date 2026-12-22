@@ -383,3 +383,20 @@ fn bind_media_source<'s>(
     set_private_value(scope, element, BOUND, node.into());
     Some(node)
 }
+
+#[test]
+fn audio_port_counts_bound_connect_and_disconnect_indices() {
+    run(r#"
+      for (const ctx of [context, offline]) {
+        const source = ctx.createBufferSource();
+        const split = ctx.createChannelSplitter(3);
+        const merge = ctx.createChannelMerger(2);
+        check(source.numberOfInputs === 0 && source.numberOfOutputs === 1, 'source ports');
+        check(ctx.destination.numberOfInputs === 1 && ctx.destination.numberOfOutputs === 0, 'sink ports');
+        split.connect(merge, 2, 1);
+        throws('IndexSizeError', () => split.connect(merge, 3, 1));
+        throws('IndexSizeError', () => split.disconnect(merge, 2, 2));
+        split.disconnect(merge, 2, 1);
+      }
+    "#);
+}
