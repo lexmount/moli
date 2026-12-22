@@ -5798,3 +5798,36 @@ fn webgl_collects_unbound_objects_but_preserves_gl_references() {
         "true"
     );
 }
+
+#[test]
+fn canvas_pattern_matrix_arguments_observe_dictionary_order_and_alias_validation() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 2; canvas.height = 1;
+            const ctx = canvas.getContext('2d');
+            const pattern = ctx.createPattern(canvas, 'repeat');
+            const order = [];
+            const dictionary = {};
+            for (const name of ['f', 'm11', 'a', 'd']) {
+                Object.defineProperty(dictionary, name, {get() {
+                    order.push(name);
+                    return name === 'm11' ? 2 : 1;
+                }});
+            }
+            try { pattern.setTransform(dictionary); return false; }
+            catch (e) { if (!(e instanceof TypeError)) return false; }
+            pattern.setTransform();
+            pattern.setTransform(null);
+            pattern.setTransform({a: NaN, m11: NaN});
+            pattern.setTransform({a: 2, m11: 2, m42: 3});
+            return order.join() === 'a,d,f,m11';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
