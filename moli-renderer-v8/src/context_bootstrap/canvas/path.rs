@@ -72,7 +72,7 @@ impl Canvas2dPathState {
     }
 
     pub(super) fn move_to(&mut self, x: f64, y: f64) {
-        if ![x, y].into_iter().all(f64::is_finite) {
+        if ![x, y].into_iter().all(f64::is_finite) || !self.transform_is_finite() {
             return;
         }
         let (x, y) = self.map_point(x, y);
@@ -100,7 +100,7 @@ impl Canvas2dPathState {
     }
 
     pub(super) fn line_to(&mut self, x: f64, y: f64) {
-        if ![x, y].into_iter().all(f64::is_finite) {
+        if ![x, y].into_iter().all(f64::is_finite) || !self.transform_is_finite() {
             return;
         }
         if !self.ensure_open_subpath() {
@@ -113,7 +113,7 @@ impl Canvas2dPathState {
     }
 
     pub(super) fn quadratic_curve_to(&mut self, cpx: f64, cpy: f64, x: f64, y: f64) {
-        if ![cpx, cpy, x, y].into_iter().all(f64::is_finite) {
+        if ![cpx, cpy, x, y].into_iter().all(f64::is_finite) || !self.transform_is_finite() {
             return;
         }
         if !self.ensure_open_subpath() {
@@ -135,7 +135,9 @@ impl Canvas2dPathState {
         x: f64,
         y: f64,
     ) {
-        if ![c1x, c1y, c2x, c2y, x, y].into_iter().all(f64::is_finite) {
+        if ![c1x, c1y, c2x, c2y, x, y].into_iter().all(f64::is_finite)
+            || !self.transform_is_finite()
+        {
             return;
         }
         if !self.ensure_open_subpath() {
@@ -385,6 +387,10 @@ impl Canvas2dPathState {
         (p.x, p.y)
     }
 
+    fn transform_is_finite(&self) -> bool {
+        self.transform.coefficients.into_iter().all(f64::is_finite)
+    }
+
     pub(super) fn inverse_transform(&self) -> Option<kurbo::Affine> {
         let [a, b, c, d, e, f] = self.transform.coefficients;
         if b == 0.0 && c == 0.0 {
@@ -539,6 +545,29 @@ fn arc_angles(start: f64, end: f64, ccw: bool) -> (f64, f64) {
 mod tests {
     use super::*;
     use std::f64::consts::FRAC_PI_2;
+
+    #[test]
+    fn overflowed_transform_leaves_the_closed_subpath_intact() {
+        let mut path = Canvas2dPathState::default();
+        path.move_to(1., 2.);
+        path.line_to(3., 4.);
+        path.close_path();
+        let count = path.elements.len();
+        path.scale(f64::MAX, 1.);
+        path.scale(2., 1.);
+        assert!(!path.transform_is_finite());
+        path.line_to(5., 6.);
+        path.quadratic_curve_to(1., 2., 3., 4.);
+        path.bezier_curve_to(1., 2., 3., 4., 5., 6.);
+        path.move_to(7., 8.);
+        assert_eq!(path.elements.len(), count);
+        assert!(path.just_closed);
+        assert_eq!(path.current, (1., 2.));
+        path.reset_transform();
+        path.line_to(9., 10.);
+        assert_eq!(path.elements.len(), count + 2);
+        assert_eq!(path.current, (9., 10.));
+    }
 
     #[test]
     fn inverse_of_scaled_axes_survives_extreme_determinants() {
