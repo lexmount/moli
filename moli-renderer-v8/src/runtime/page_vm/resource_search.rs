@@ -246,7 +246,7 @@ fn select_subresource(
     {
         return RendererResourceOutcome::ContentUnavailable;
     }
-    let Ok(bytes) = response_body.materialize_bytes() else {
+    let Ok(bytes) = response_body.materialize_page_resource() else {
         return RendererResourceOutcome::ContentUnavailable;
     };
     decode_resource_content(

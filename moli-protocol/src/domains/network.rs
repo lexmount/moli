@@ -39,6 +39,10 @@ pub fn cdp_request_headers_object(
 
 mod activity;
 mod agent;
+
+// Give all Page sessions on one target a shared source cache bounded by
+// one default inspector resource. Network.enable budgets stay independent.
+pub(crate) const PAGE_RESOURCE_BUDGET: usize = agent::DEFAULT_RESPONSE_BODY_LIMITS.max_entry_bytes;
 mod backlog;
 mod certificate;
 pub(crate) use certificate::DocumentCertificate;

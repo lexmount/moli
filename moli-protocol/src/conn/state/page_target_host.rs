@@ -510,6 +510,20 @@ impl PageTargetHost {
         self.runtime_slot
             .bind_network_subscription(engine.network_event_subscription());
         self.navigation_engine = Some(engine);
+        self.sync_page_resource_capture();
+    }
+
+    pub(crate) fn sync_page_resource_capture(&self) {
+        if let Some(engine) = self.navigation_engine() {
+            let bytes = if self.has_page_domain_enabled_session() {
+                crate::domains::network::PAGE_RESOURCE_BUDGET
+            } else {
+                0
+            };
+            engine
+                .network_event_subscription()
+                .set_page_resource_budget(bytes);
+        }
     }
 
     pub(crate) fn set_base_cache_disabled(&mut self, disabled: bool) {

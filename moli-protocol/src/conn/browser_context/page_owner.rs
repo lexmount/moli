@@ -262,10 +262,11 @@ impl TargetSessionOwnerMut<'_> {
         true
     }
 
-    fn set_page_domain_enabled(self, enabled: bool, subscription_generation: u64) -> bool {
-        self.mutate_session_state(|state| {
+    fn set_page_domain_enabled(mut self, enabled: bool, subscription_generation: u64) -> bool {
+        self.mutate_session_state_ref(|state| {
             state.set_page_domain_enabled(enabled, subscription_generation);
         });
+        self.target().sync_page_resource_capture();
         true
     }
 
@@ -276,10 +277,11 @@ impl TargetSessionOwnerMut<'_> {
         true
     }
 
-    fn disable_page_domain(self) -> bool {
-        self.mutate_session_state(|state| {
+    fn disable_page_domain(mut self) -> bool {
+        self.mutate_session_state_ref(|state| {
             state.disable_page_domain();
         });
+        self.target().sync_page_resource_capture();
         true
     }
 
