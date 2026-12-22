@@ -178,15 +178,7 @@ impl ElementQueryScope {
                 if handle == root {
                     return root_inclusion == QueryRootInclusion::Inclusive;
                 }
-                let mut current = host.parent_node(handle);
-                let mut seen = HashSet::new();
-                while let Some(candidate) = current.filter(|candidate| seen.insert(*candidate)) {
-                    if candidate == root {
-                        return true;
-                    }
-                    current = host.parent_node(candidate);
-                }
-                false
+                host.is_ancestor(root, handle)
             }
         }
     }
@@ -932,6 +924,23 @@ mod tests {
             host.html_elements_by_local_name_in_shadow_including_subtree(document, "form"),
             vec![shadow_form]
         );
+    }
+
+    #[test]
+    fn light_subtree_membership_stops_on_a_cyclic_parent_chain() {
+        let mut host = test_host();
+        let root = host.create_element("section");
+        let a = host.create_element("div");
+        let b = host.create_element("span");
+        // Construct invalid links directly. Ordinary insertion rejects cycles.
+        host.node_mut(a).unwrap().adopt_into(b, None, None);
+        host.node_mut(b).unwrap().adopt_into(a, None, None);
+
+        let outside = ElementQueryScope::for_root(&host, root, false).unwrap();
+        assert!(!outside.contains(&host, a));
+        let inside = ElementQueryScope::for_root(&host, b, false).unwrap();
+        assert!(inside.contains(&host, a));
+        assert!(!inside.contains(&host, b));
     }
 
     #[test]

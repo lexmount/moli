@@ -692,12 +692,17 @@ impl NativeDom {
     }
 
     pub fn is_ancestor(&self, candidate_ancestor: NativeNodeId, node_id: NativeNodeId) -> bool {
-        let mut current = self.parent_node(node_id);
-        while let Some(parent) = current {
+        // A valid parent chain cannot visit more nodes than the DOM owns.
+        // Bound malformed chains without allocating a visited set per query.
+        let mut current = node_id;
+        for _ in 0..self.len() {
+            let Some(parent) = self.parent_node(current) else {
+                return false;
+            };
             if parent == candidate_ancestor {
                 return true;
             }
-            current = self.parent_node(parent);
+            current = parent;
         }
         false
     }
