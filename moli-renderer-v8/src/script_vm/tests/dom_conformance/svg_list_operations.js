@@ -245,19 +245,21 @@
               a = base[0];
             e.setAttribute(attr, replacement);
             return (
-              a.unitType === 5 &&
-              a.valueAsString === '10px' &&
-              base[0].unitType === 6 &&
-              base[0].valueAsString === '30cm' &&
+              base[0] === a &&
+              a.unitType === 6 &&
+              a.valueAsString === '30cm' &&
+              a.valueInSpecifiedUnits === 30 &&
               base[1].unitType === 7
             );
           };
           tests['length/convert-after-sync'] = () => {
             const { e, base } = setup(),
               a = base[0];
+            e.removeAttribute(attr);
             e.setAttribute(attr, '1in 2in');
             a.convertToSpecifiedUnits(6);
             return (
+              base[0] !== a &&
               a.unitType === 6 &&
               Math.abs(a.value - 10) < 1e-5 &&
               base[0].value === 96 &&
@@ -267,9 +269,11 @@
           tests['length/string-after-sync'] = () => {
             const { e, base } = setup(),
               a = base[0];
+            e.removeAttribute(attr);
             e.setAttribute(attr, '1in 2in');
             a.valueAsString = '9mm';
             return (
+              base[0] !== a &&
               a.valueAsString === '9mm' &&
               base[0].valueAsString === '1in' &&
               base[1].valueAsString === '2in'

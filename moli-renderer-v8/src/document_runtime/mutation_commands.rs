@@ -2335,8 +2335,7 @@ pub(crate) struct RuntimeMutationApplyResult {
     option_selectedness_changes: Vec<DomHandle>,
     radio_checkedness_changes: Vec<DomHandle>,
     media_selection_resumes: Vec<DomHandle>,
-    number_list_attribute_projections:
-        Vec<context_bootstrap::svg_runtime::NumberListAttributeProjection>,
+    svg_list_attribute_projections: Vec<context_bootstrap::svg_runtime::SvgListAttributeProjection>,
     svg_animation_documents: Vec<DomHandle>,
 }
 
@@ -2375,7 +2374,7 @@ pub(super) fn finish_runtime_mutation_effects(
         option_selectedness_changes,
         radio_checkedness_changes,
         media_selection_resumes,
-        number_list_attribute_projections,
+        svg_list_attribute_projections,
         svg_animation_documents,
         ..
     } = result;
@@ -2396,9 +2395,9 @@ pub(super) fn finish_runtime_mutation_effects(
         }
     }
 
-    context_bootstrap::svg_runtime::apply_number_list_attribute_projections(
+    context_bootstrap::svg_runtime::apply_svg_list_attribute_projections(
         scope,
-        number_list_attribute_projections,
+        svg_list_attribute_projections,
     );
 
     for (control, selection_changed) in changed_text_controls {
@@ -2895,7 +2894,7 @@ pub(super) fn prepare_runtime_mutation_effects(
         option_selectedness_changes: effects.style().option_selectedness_changes().to_vec(),
         radio_checkedness_changes: effects.style().radio_checkedness_changes().to_vec(),
         media_selection_resumes: Vec::new(),
-        number_list_attribute_projections: Vec::new(),
+        svg_list_attribute_projections: Vec::new(),
         svg_animation_documents: PageScriptHost::svg_animation_mutation_documents(
             dom_host,
             effects,
@@ -2930,8 +2929,9 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
         unsafe { &mut *host_ptr }.reconcile_media_source_mutations(&effects);
     // Collection only copies weak registrations and captured attribute values.
     // Project them into V8 after all mutable DOM borrows have been released.
-    result.number_list_attribute_projections =
-        context_bootstrap::svg_runtime::collect_number_list_attribute_projections(
+    result.svg_list_attribute_projections =
+        context_bootstrap::svg_runtime::collect_svg_list_attribute_projections(
+            scope,
             host_ptr,
             effects.style().attribute_mutations(),
         );

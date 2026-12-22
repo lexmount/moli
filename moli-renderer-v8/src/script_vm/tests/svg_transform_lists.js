@@ -27,9 +27,19 @@
           'list/indices':()=>{const {base}=setup(),d=Object.getOwnPropertyDescriptor(base,'0');return Object.keys(base).filter(k=>/^\d+$/.test(k)).join(',')==='0,1' && 0 in base && !(2 in base) && base[2]===undefined && d.value===base.getItem(0) && d.enumerable && d.configurable && d.writable;},
           'list/delete':()=>{const {base}=setup();return Reflect.deleteProperty(base,'0')===false && base.length===2;},
           'list/sync':()=>{const {e,base,anim}=setup();e.setAttribute(attribute,'scale(6 7)');return base.length===1 && anim.length===1 && base[0].type===3 && base[0].matrix.a===6 && anim[0].matrix.d===7;},
-          'list/item-sync':()=>{const {e,base}=setup(),t=base.getItem(0),m=t.matrix;e.setAttribute(attribute,'scale(6 7)');return t.type===2 && t.matrix===m && m.e===2 && m.f===3 && base.getItem(0)!==t && base[0].matrix.d===7;},
-          'list/matrix-sync-first':()=>{const {e,base}=setup(),m=base.getItem(0).matrix;e.setAttribute(attribute,'scale(6 7)');return m.e===2 && m.f===3 && base[0].matrix.a===6 && base[0].matrix.d===7;},
-          'list/grow':()=>{const {e,base}=setup(),t=base.getItem(0);e.setAttribute(attribute,'translate(7 8) scale(2 3) skewX(45)');return base.length===3 && base.getItem(0)!==t && t.matrix.e===2 && base[0].matrix.e===7 && base[2].type===5;},
+          'list/item-sync':()=>{const {e,base}=setup(),t=base.getItem(0),m=t.matrix;e.setAttribute(attribute,'scale(6 7)');return t.type===3 && t.matrix===m && m.e===0 && m.f===0 && base.getItem(0)===t && m.d===7;},
+          'list/matrix-sync-first':()=>{const {e,base}=setup(),m=base.getItem(0).matrix;e.setAttribute(attribute,'scale(6 7)');return m.a===6 && m.d===7 && m.e===0 && m.f===0 && base[0].matrix===m;},
+          'list/grow':()=>{const {e,base}=setup(),t=base.getItem(0);e.setAttribute(attribute,'translate(7 8) scale(2 3) skewX(45)');return base.length===3 && base.getItem(0)===t && t.matrix.e===7 && t.matrix.f===8 && base[2].type===5;},
+          'list/shrink-and-restore':()=>{
+            const {e,base,anim}=setup(),t=base[0],m=t.matrix,tail=base[1],other=anim[1].matrix;
+            e.setAttribute(attribute,'rotate(45 2 3) translate(6 7)');
+            e.setAttribute(attribute,'scale(2)');
+            e.setAttribute(attribute,'translate(2 3) scale(4 5)');
+            if(base[0]!==t || t.matrix!==m || base[1]===tail || anim[1].matrix===other)return false;
+            if(tail.matrix.e!==6 || other.f!==7)return false;
+            other.e=9;tail.setTranslate(8,9);
+            return other.e===9 && tail.matrix.e===8 && base[1].matrix.a===4 && anim[1].matrix.e===0;
+          },
           'list/truncate':()=>{const {e,base}=setup(),t=base.getItem(1),m=t.matrix;e.setAttribute(attribute,'translate(8 9)');return base.length===1 && t.type===3 && m.a===4 && (t.setTranslate(20,30),base.length===1 && base[0].matrix.e===8);},
           'list/invalid-clears':()=>{const {e,base,anim}=setup();e.setAttribute(attribute,'nonsense');return base.length===0 && anim.length===0 && base[0]===undefined && throws(()=>base.getItem(0),realm.DOMException,'IndexSizeError');},
           'list/remove-attribute':()=>{const {e,base,anim}=setup();e.removeAttribute(attribute);return base.length===0 && anim.length===0;},

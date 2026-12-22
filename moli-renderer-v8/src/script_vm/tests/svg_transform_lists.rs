@@ -24,13 +24,13 @@ fn svg_transform_lists_synchronize_items_and_validate_receivers() {
         .unwrap();
     vm.eval(include_str!("svg_transform_lists.js")).unwrap();
     assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "7350");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "7392");
     assert_eq!(
         vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 20))")
             .unwrap(),
         "[]"
     );
-    assert_eq!(vm.eval("__uiEventResults.passed").unwrap(), "7350");
+    assert_eq!(vm.eval("__uiEventResults.passed").unwrap(), "7392");
 }
 
 #[test]

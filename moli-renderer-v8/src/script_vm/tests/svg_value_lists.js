@@ -30,26 +30,35 @@
           'sync/identity':()=>{
             const {e,base,anim}=setup(),a=base[0],b=base[1],aa=anim[0];
             e.setAttribute(attr,replacement);
-            return (base[0]===a)===(type==='Number') && (base[1]===b)===(type==='Number') &&
+            return base[0]===a && base[1]===b &&
               anim[0]===aa && value(base[0])===(type==='Point'?50:30) && value(base[1])===(type==='Point'?70:40);
           },
           'sync/retained-direct':()=>{
             const {e,base,anim}=setup(),a=base[0],aa=anim[0];
             e.setAttribute(attr,replacement);
-            return value(a)===(type==='Number'?30:10) && value(aa)===(type==='Point'?50:30);
+            return value(a)===(type==='Point'?50:30) && value(aa)===(type==='Point'?50:30);
           },
           'sync/write-current':()=>{
             const {e,base,anim}=setup(),a=base[0];
             e.setAttribute(attr,replacement);
             write(a,9);
-            const first=type==='Number'?9:type==='Point'?50:30;
-            return value(a)===9 && value(base[0])===first && value(anim[0])===first &&
-              value(base[1])===(type==='Point'?70:40) && (type!=='Point'||(a.y===20 && base[0].y===60));
+            return base[0]===a && value(a)===9 && value(anim[0])===9 &&
+              value(base[1])===(type==='Point'?70:40) && (type!=='Point'||(a.y===60 && anim[0].y===60));
           },
           'sync/grow':()=>{
             const {e,base}=setup(),a=base[0];
             e.setAttribute(attr,type==='Point'?'50 60 70 80 90 100':'30 40 50');
-            return base.length===3 && (base[0]===a)===(type==='Number') && value(base[2])===(type==='Point'?90:50);
+            return base.length===3 && base[0]===a && value(base[2])===(type==='Point'?90:50);
+          },
+          'sync/shrink-and-restore':()=>{
+            const {e,base,anim}=setup(),a=base[0],b=base[1],ab=anim[1];
+            e.setAttribute(attr,replacement);
+            e.setAttribute(attr,type==='Point'?'1 2':'1');
+            e.setAttribute(attr,raw);
+            const end=type==='Point'?70:40;
+            if(base[0]!==a || base[1]===b || anim[1]===ab || value(b)!==end || value(ab)!==end)return false;
+            write(b,8);write(ab,9);
+            return value(b)===8 && value(ab)===9 && value(base[1])===(type==='Point'?30:20);
           },
           'sync/truncate':()=>{const {e,base}=setup(),a=base[1];e.setAttribute(attr,type==='Point'?'50 60':'30');return base.length===1 && (write(a,9),value(base[0])===(type==='Point'?50:30));},
           'sync/invalid':()=>{const {e,base,anim}=setup(),a=base[0];e.setAttribute(attr,'invalid');return base.length===0&&anim.length===0 && (write(a,9),base.length===0);},
@@ -76,17 +85,22 @@
           'owner/clone-isolation':()=>{const {e,base}=setup(),clone=e.cloneNode(false),copy=type==='Point'?clone.points:clone[attr].baseVal;copy.clear();return base.length===2&&copy.length===0;},
         };
         if(type==='Length'){
-          tests['length/sync-units']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,replacement);return a.unitType===5&&a.valueAsString==='10px'&&base[0].unitType===6&&base[0].valueAsString==='30cm'&&base[1].unitType===7;};
+          tests['length/sync-units']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,replacement);return a.unitType===6&&a.valueAsString==='30cm'&&base[0]===a&&base[1].unitType===7;};
           tests['length/float']=()=>{const {base}=setup(),a=base[0];a.valueInSpecifiedUnits=.1;return a.valueInSpecifiedUnits===Math.fround(.1)&&throws(()=>a.valueInSpecifiedUnits=1e40,realm.TypeError);};
           tests['length/new-units']=()=>{const {base,anim}=setup(),a=base[0];a.newValueSpecifiedUnits(6,.1);return a.valueInSpecifiedUnits===Math.fround(.1)&&a.unitType===6&&anim[0].unitType===6;};
-          tests['length/convert-after-sync']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,'1in 2in');a.convertToSpecifiedUnits(6);return a.unitType===6&&Math.abs(a.value-10)<1e-5&&base[0].value===96&&base[1].valueInSpecifiedUnits===2;};
+          tests['length/convert-after-sync']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,'1in 2in');a.convertToSpecifiedUnits(6);return a.unitType===6&&Math.abs(a.value-96)<1e-5&&base[0]===a&&base[1].valueInSpecifiedUnits===2;};
           tests['length/readonly-float-first']=()=>{const {anim}=setup();return throws(()=>anim[0].value=1e40,realm.TypeError)&&throws(()=>anim[0].newValueSpecifiedUnits(5,1e40),realm.TypeError);};
-          tests['length/string-after-sync']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,'1in 2in');a.valueAsString='9mm';return a.valueAsString==='9mm'&&base[0].valueAsString==='1in'&&base[1].valueAsString==='2in';};
+          tests['length/string-after-sync']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,'1in 2in');a.valueAsString='9mm';return a.valueAsString==='9mm'&&base[0]===a&&base[1].valueAsString==='2in';};
         }
         if(type==='Point'){
-          tests['point/sync-all-coordinates']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,replacement);return a.x===10&&a.y===20&&base[0].x===50&&base[0].y===60&&a.z===0&&a.w===1;};
-          tests['point/json-sync']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,replacement);const json=a.toJSON();return json.x===10&&json.y===20&&base[0].x===50&&base[0].y===60;};
-          tests['point/matrix-sync']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,replacement);const copy=a.matrixTransform();return copy.x===10&&copy.y===20&&base[0].x===50&&base[0].y===60&&copy instanceof realm.DOMPoint;};
+          tests['point/sync-all-coordinates']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,replacement);return a.x===50&&a.y===60&&base[0]===a&&a.z===0&&a.w===1;};
+          tests['point/json-sync']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,replacement);const json=a.toJSON();return json.x===50&&json.y===60&&base[0]===a;};
+          tests['point/matrix-sync']=()=>{const {e,base}=setup(),a=base[0];e.setAttribute(attr,replacement);const copy=a.matrixTransform();return copy.x===50&&copy.y===60&&base[0]===a&&copy instanceof realm.DOMPoint;};
+          tests['point/own-reflection']=()=>{
+            const {base,anim}=setup(),p=base[0];
+            p.z=7;p.w=8;p.x=5;
+            return base[0]===p && p.z===7 && p.w===8 && anim[0].x===5;
+          };
           tests['point/extra-coordinate-copy']=()=>{const a=setup(),b=setup(),p=a.base[0];p.z=7;p.w=8;const copy=b.base.appendItem(p);return copy!==p&&copy.x===10&&copy.y===20&&copy.z===7&&copy.w===8;};
         }
         for(const [name,fn] of Object.entries(tests))check(label+'/'+name,fn);
