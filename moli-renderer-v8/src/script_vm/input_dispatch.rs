@@ -3089,6 +3089,30 @@ impl ScriptVm {
                 None
             };
             let dispatched = dispatch_public_event(scope, runtime_ptr, handle, event);
+            // The keyup listener still sees :active. Consume the press even
+            // when keyup is canceled, and clear it before firing a click.
+            if is_space_key(&key_lower) && matches!(event_name, "keydown" | "keyup") {
+                let runtime = unsafe { &mut *runtime_ptr };
+                let target = key_target_info(runtime, handle);
+                let can_activate = dispatched.allows_default()
+                    && (target.is_checkbox || target.is_button_like || target.is_radio)
+                    && runtime.dom_host().active_element_handle() == Some(handle)
+                    && !is_disabled_form_control(runtime, handle);
+                if event_name == "keyup" {
+                    let pressed = runtime.dom_host().space_pressed_control();
+                    runtime.set_space_pressed_control(None);
+                    if can_activate && pressed == Some(handle) {
+                        return Ok(activate_handle_via_keyboard(
+                            scope,
+                            runtime_ptr,
+                            handle,
+                            modifiers,
+                        ));
+                    }
+                } else if can_activate {
+                    runtime.set_space_pressed_control(Some(handle));
+                }
+            }
             if !dispatched.allows_default() {
                 if event_name == "keydown" && !should_insert_text {
                     canceled_raw_keydown.set(true);
@@ -3200,18 +3224,6 @@ impl ScriptVm {
                         TextEditInputType::InsertText,
                         TextInputSource::Keyboard,
                     )));
-                }
-                return Ok(input_dispatch_outcome(true));
-            }
-
-            if event_name == "keyup" && is_space_key(&key_lower) {
-                if target.is_checkbox || target.is_button_like || target.is_radio {
-                    return Ok(activate_handle_via_keyboard(
-                        scope,
-                        runtime_ptr,
-                        handle,
-                        modifiers,
-                    ));
                 }
                 return Ok(input_dispatch_outcome(true));
             }

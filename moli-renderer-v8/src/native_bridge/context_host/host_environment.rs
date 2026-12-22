@@ -2169,6 +2169,11 @@ impl PageScriptHost {
         let dom_host = self.dom_host() as *const _;
         self.style_engine
             .invalidate_focus_state_changes(unsafe { &*dom_host }, changes);
+        if let Some(pressed) = self.dom_host().space_pressed_control()
+            && self.dom_host().active_element_handle() != Some(pressed)
+        {
+            self.set_space_pressed_control(None);
+        }
         self.queue_animation_transition_scan_for_style_invalidation();
     }
 
@@ -2232,6 +2237,26 @@ impl PageScriptHost {
             old_state,
         );
         self.queue_animation_transition_scan_for_style_invalidation();
+    }
+
+    pub(crate) fn set_space_pressed_control(&mut self, next: Option<DomHandle>) {
+        let previous = self.dom_host().space_pressed_control();
+        if previous == next {
+            return;
+        }
+        let changes = [previous, next].map(|handle| {
+            handle.map(|element| (element, self.retained_current_element_state(element)))
+        });
+        self.dom_host().set_space_pressed_control(next);
+        for (element, old_state) in changes.into_iter().flatten() {
+            self.invalidate_style_for_element_state_change(
+                element,
+                StyloElementState::ACTIVE,
+                old_state,
+            );
+        }
+        self.invalidate_layout_projection();
+        self.request_realtime_rendering_opportunity();
     }
 
     #[cfg(feature = "devtools")]
