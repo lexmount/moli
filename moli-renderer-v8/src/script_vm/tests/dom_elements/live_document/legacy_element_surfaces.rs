@@ -1734,3 +1734,24 @@ fn table_cell_span_writes_preserve_values_outside_the_getter_limits() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn source_dimensions_and_legacy_spacing_share_unsigned_reflection() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const [tag, name] of [['source','width'], ['source','height'], ['img','hspace'], ['marquee','vspace']]) {
+                const node = document.createElement(tag);
+                if (node[name] !== 0) return false;
+                node.setAttribute(name, ' +17px');
+                if (node[name] !== 17) return false;
+                node.setAttribute(name, '2147483648');
+                if (node[name] !== 0) return false;
+                node[name] = 9;
+                if (node.getAttribute(name) !== '9') return false;
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
