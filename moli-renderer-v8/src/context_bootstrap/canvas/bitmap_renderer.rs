@@ -16,7 +16,7 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_t
 
 #[derive(webidl::WebIdlDictionary)]
 #[webidl(prefix = "ImageBitmapRenderingContextSettings")]
-struct Settings {
+pub(crate) struct BitmapRendererSettings {
     #[webidl(default = true)]
     alpha: bool,
 }
@@ -52,22 +52,29 @@ pub(super) fn install<'s>(
     Prototype::initialize_prototype_template(scope, prototype);
 }
 
+impl BitmapRendererSettings {
+    pub(crate) fn parse<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        options: v8::Local<'s, v8::Value>,
+    ) -> Option<Self> {
+        // getContext takes `any`. Ignore primitives before dictionary conversion.
+        let options = v8::Local::<v8::Object>::try_from(options)
+            .unwrap_or_else(|_| new_null_prototype_object(scope));
+        match webidl::parse_dictionary_object::<Self>(scope, options) {
+            Ok(settings) => Some(settings),
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                None
+            }
+        }
+    }
+}
+
 pub(crate) fn build_bitmap_renderer_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
-    options: v8::Local<'s, v8::Value>,
+    settings: BitmapRendererSettings,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    // getContext takes `any`: primitive settings are ignored before converting
-    // the API-specific dictionary. Reacquiring a context never reaches here.
-    let options = v8::Local::<v8::Object>::try_from(options)
-        .unwrap_or_else(|_| new_null_prototype_object(scope));
-    let settings = match webidl::parse_dictionary_object::<Settings>(scope, options) {
-        Ok(settings) => settings,
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            return None;
-        }
-    };
     let realm = canvas
         .get_creation_context(scope)
         .unwrap_or_else(|| scope.get_current_context());

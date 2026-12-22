@@ -4500,6 +4500,83 @@ fn html_canvas_get_image_data_out_of_bounds_returns_transparent_black() {
 }
 
 #[test]
+fn html_canvas_transfer_reserves_the_placeholder() {
+    let mut vm = new_storage_html_test_vm("https://canvas-transfer.test/");
+    vm.eval(
+        r#"
+const invalidState = (fn, Exception = DOMException) => {
+    try { fn(); }
+    catch (e) {
+        if (e instanceof Exception && e.name === 'InvalidStateError') return;
+        throw e;
+    }
+    throw Error('expected InvalidStateError');
+};
+const frame = document.body.appendChild(document.createElement('iframe'));
+for (const doc of [document, frame.contentDocument]) {
+    const make = () => doc.createElement('canvas');
+    const {getContext, transferControlToOffscreen: transfer} = HTMLCanvasElement.prototype;
+    const c = make();
+    c.width = 3;
+    c.height = 2;
+    if (getContext.call(c, 'placeholder') !== null) throw Error('unknown context');
+    const o = transfer.call(c);
+    invalidState(() => transfer.call(c));
+    for (const id of ['2d', 'webgl', 'webgl2', 'bitmaprenderer', 'unknown']) {
+        invalidState(() => getContext.call(c, id));
+        if (id === 'unknown') continue;
+        const other = make();
+        const ctx = getContext.call(other, id);
+        if (!ctx) throw Error(id);
+        invalidState(() => transfer.call(other));
+        if (getContext.call(other, id) !== ctx) throw Error('lost ' + id);
+    }
+    invalidState(() => { c.width = 3; }, doc.defaultView.DOMException);
+    invalidState(() => { c.height = 5; }, doc.defaultView.DOMException);
+    if (c.width !== 3 || c.height !== 2) throw Error('size changed');
+    c.setAttribute('width', '9');
+    if (c.getAttribute('width') !== '9' || o.width !== 3) throw Error('content attribute');
+    const moved = structuredClone(o, {transfer: [o]});
+    invalidState(() => transfer.call(c));
+    if (moved.getContext('2d').canvas !== moved) throw Error('offscreen context');
+}
+frame.remove();
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn html_canvas_transfer_during_argument_conversion() {
+    let mut vm = new_storage_html_test_vm("https://canvas-transfer-conversion.test/");
+    vm.eval(
+        r#"
+for (const operation of ['width', 'contextId', '2d', 'bitmaprenderer']) {
+    const c = document.createElement('canvas');
+    let offscreen;
+    function transfer() { offscreen = c.transferControlToOffscreen(); }
+    try {
+        if (operation === 'width') {
+            c.width = {valueOf() { transfer(); return 5; }};
+        } else if (operation === 'contextId') {
+            c.getContext({toString() { transfer(); return '2d'; }});
+        } else {
+            c.getContext(operation, {get alpha() { transfer(); return true; }});
+        }
+        throw Error('operation succeeded: ' + operation);
+    } catch (e) {
+        if (!offscreen || !(e instanceof DOMException) || e.name !== 'InvalidStateError') throw e;
+    }
+    if (c.width !== 300 || offscreen.width !== 300) throw Error('width changed');
+    try { c.getContext('2d'); throw Error('lost placeholder'); }
+    catch (e) { if (e.name !== 'InvalidStateError') throw e; }
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn html_canvas_dimension_reset_clears_backing_store() {
     let mut vm = new_storage_test_vm("https://canvas-dimension-reset.test/");
 

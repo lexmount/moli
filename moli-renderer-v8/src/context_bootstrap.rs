@@ -404,9 +404,10 @@ pub(crate) use self::broadcast_channel::{
     dispatch_authorized_page_broadcast_channel_event, dispatch_broadcast_channel_events_for_channel,
 };
 pub(crate) use self::canvas::{
-    BitmapRejection, BitmapTaskResult, Canvas2dSettings, CanvasBlobCompletion, CanvasBlobEncodeJob,
-    CanvasBlobFile, CanvasBlobPromise, CanvasBlobTask, CanvasBlobTaskEffect, CanvasContextKind,
-    ImageBitmapClonePayload, OffscreenCanvasTransferPayload, attach_canvas_like_context_object,
+    BitmapRejection, BitmapRendererSettings, BitmapTaskResult, Canvas2dSettings,
+    CanvasBlobCompletion, CanvasBlobEncodeJob, CanvasBlobFile, CanvasBlobPromise, CanvasBlobTask,
+    CanvasBlobTaskEffect, CanvasContextKind, ImageBitmapClonePayload,
+    OffscreenCanvasTransferPayload, attach_canvas_like_context_object,
     build_bitmap_renderer_context, build_canvas_rendering_context_2d_object,
     build_image_bitmap_from_clone_payload, build_offscreen_canvas_object,
     build_webgl_context_object, build_webgl2_context_object, canvas_like_to_data_url,

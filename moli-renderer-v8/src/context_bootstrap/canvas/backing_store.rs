@@ -119,6 +119,7 @@ pub(crate) fn attach_canvas_like_context_object<'s>(
     }
 }
 
+#[cfg(feature = "webgpu")]
 pub(crate) fn canvas_like_has_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,

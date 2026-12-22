@@ -1,9 +1,10 @@
 use crate::{
     context_bootstrap::{
-        Canvas2dSettings, CanvasContextKind, attach_canvas_like_context_object,
-        build_bitmap_renderer_context, build_canvas_rendering_context_2d_object,
-        build_offscreen_canvas_object, build_webgl_context_object, build_webgl2_context_object,
-        canvas_like_to_data_url, parse_canvas_2d_settings,
+        BitmapRendererSettings, Canvas2dSettings, CanvasContextKind,
+        attach_canvas_like_context_object, build_bitmap_renderer_context,
+        build_canvas_rendering_context_2d_object, build_offscreen_canvas_object,
+        build_webgl_context_object, build_webgl2_context_object, canvas_like_to_data_url,
+        parse_canvas_2d_settings,
     },
     dom::native::{Element, Node},
     util::{get_private_value, set_private_value, v8_string},
@@ -11,9 +12,11 @@ use crate::{
 };
 
 use super::super::node::{node_relevant_context, node_runtime_and_handle_from_object_or_detached};
+use super::super::throw_dom_exception;
 use super::set_reflected_attribute;
 
 const CANVAS_CONTEXT_KIND_SLOT: &str = "__moliCanvasContextKind";
+// A placeholder is an HTML canvas mode, never a context ID accepted by getContext.
 const PLACEHOLDER_MODE: &str = "placeholder";
 const CANVAS_CONTEXT_2D_SLOT: &str = "__moliCanvasContext2D";
 const CANVAS_CONTEXT_BITMAP_RENDERER_SLOT: &str = "__moliCanvasContextBitmapRenderer";
@@ -55,7 +58,12 @@ fn canvas_context_mode<'s>(
 
 fn require_canvas_control(scope: &mut v8::PinScope<'_, '_>, mode: Option<&str>) -> bool {
     if mode == Some(PLACEHOLDER_MODE) {
-        webidl::throw_dom_exception(scope, "InvalidStateError", "Canvas control was transferred");
+        throw_dom_exception(
+            scope,
+            "InvalidStateError",
+            11,
+            "Control of the canvas has been transferred to an OffscreenCanvas.",
+        );
         return false;
     }
     true
@@ -65,7 +73,7 @@ fn build_canvas_context_for_kind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     kind: CanvasContextKind,
     canvas: v8::Local<'s, v8::Object>,
-    options: v8::Local<'s, v8::Value>,
+    bitmap: Option<BitmapRendererSettings>,
     settings: Option<Canvas2dSettings>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     match kind {
@@ -75,7 +83,7 @@ fn build_canvas_context_for_kind<'s>(
             settings.initialize(scope, context).map(Into::into)
         }
         CanvasContextKind::BitmapRenderer => {
-            build_bitmap_renderer_context(scope, canvas, options).map(Into::into)
+            build_bitmap_renderer_context(scope, canvas, bitmap?).map(Into::into)
         }
         CanvasContextKind::WebGl => build_webgl_context_object(scope).map(Into::into),
         CanvasContextKind::WebGl2 => build_webgl2_context_object(scope).map(Into::into),
@@ -224,24 +232,34 @@ pub(crate) fn canvas_get_context_callback<'s>(
         None
     };
     let mut mode = canvas_context_mode(scope, canvas);
-    // Even when reusing a context, object options can run getters or throw.
+    let mut settings = None;
+    let mut bitmap = None;
+    // Even when reusing a 2D context, object options can run getters or throw.
     let options = args.get(1);
-    let settings = if kind == Some(CanvasContextKind::TwoD)
-        && (mode.is_none() || options.is_object())
+    if matches!(mode.as_deref(), None | Some(PLACEHOLDER_MODE))
+        || (kind == Some(CanvasContextKind::TwoD) && options.is_object())
     {
-        let Some(settings) =
-            parse_canvas_2d_settings(scope, options)
-        else {
-            return;
-        };
-        // Parsing a dictionary can run script that acquires or transfers the canvas.
+        // Option getters can transfer the canvas or acquire a context. Check
+        // the resulting mode before creating a context or modifying the bitmap.
+        match kind {
+            Some(CanvasContextKind::TwoD) => {
+                settings = parse_canvas_2d_settings(scope, options);
+                if settings.is_none() {
+                    return;
+                }
+            }
+            Some(CanvasContextKind::BitmapRenderer) => {
+                bitmap = BitmapRendererSettings::parse(scope, options);
+                if bitmap.is_none() {
+                    return;
+                }
+            }
+            _ => {}
+        }
         if mode.is_none() && options.is_object() {
             mode = canvas_context_mode(scope, canvas);
         }
-        Some(settings)
-    } else {
-        None
-    };
+    }
     if !require_canvas_control(scope, mode.as_deref()) {
         return;
     }
@@ -267,8 +285,7 @@ pub(crate) fn canvas_get_context_callback<'s>(
     let relevant_context =
         node_relevant_context(scope, canvas).unwrap_or_else(|| scope.get_current_context());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
-    let Some(value) =
-        build_canvas_context_for_kind(target_scope, kind, canvas, args.get(1), settings)
+    let Some(value) = build_canvas_context_for_kind(target_scope, kind, canvas, bitmap, settings)
     else {
         rv.set_null();
         return;
@@ -309,10 +326,11 @@ pub(crate) fn canvas_transfer_control_to_offscreen_callback<'s>(
 ) {
     let canvas = args.this();
     if get_private_value(scope, canvas, CANVAS_CONTEXT_KIND_SLOT).is_some() {
-        webidl::throw_dom_exception(
+        throw_dom_exception(
             scope,
             "InvalidStateError",
-            "Canvas already has a context or was transferred",
+            11,
+            "The canvas already has a rendering context or has been transferred.",
         );
         return;
     }
