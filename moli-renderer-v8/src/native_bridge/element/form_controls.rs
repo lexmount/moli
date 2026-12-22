@@ -131,8 +131,9 @@ pub(super) struct HtmlButtonElementValuePrototypeDeclaration {
     interest_for_element: (),
     #[webapi(
         accessor_property,
-        getter = button_value_getter_function,
-        setter = button_value_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::ButtonValue
     )]
     value: (),
 }

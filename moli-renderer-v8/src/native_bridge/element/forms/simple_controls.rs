@@ -27,25 +27,6 @@ fn button_setter_receiver<'s>(
     html_element_setter_receiver(scope, receiver, "HTMLButtonElement", member, "button")
 }
 
-fn button_string_attribute_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-    attribute: &str,
-    property: &'static str,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Some((runtime_ptr, handle)) = button_getter_receiver(scope, receiver, property) else {
-        rv.set_empty_string();
-        return;
-    };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, attribute).unwrap_or_default();
-    if let Some(value) = v8_string(scope, &value) {
-        rv.set(value.into());
-    } else {
-        rv.set_empty_string();
-    }
-}
-
 fn set_button_dom_string_attribute_on_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
@@ -743,23 +724,6 @@ pub(in crate::native_bridge) fn button_disabled_setter_function<'s>(
         args.get(0),
         "disabled",
     );
-    rv.set_undefined();
-}
-
-pub(in crate::native_bridge) fn button_value_getter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    button_string_attribute_getter(scope, args.this(), "value", "value", rv);
-}
-
-pub(in crate::native_bridge) fn button_value_setter_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    set_button_dom_string_attribute_on_receiver(scope, args.this(), "value", args.get(0), "value");
     rv.set_undefined();
 }
 
