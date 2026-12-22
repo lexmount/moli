@@ -3,6 +3,7 @@
 pub mod settings;
 pub mod transform;
 
+use crate::event_target::SIMPLE_EVENT_TARGET_LISTENERS_SLOT;
 use crate::image_data::new_uint8_clamped_array_from_bytes;
 use crate::interfaces as web_api_interfaces;
 use moli_canvas::DEFAULT_FONT;
@@ -106,6 +107,8 @@ struct CanvasLikeContextObjectDeclaration {
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::OffscreenCanvas, require_prototype)]
 struct OffscreenCanvasObjectDeclaration {
+    #[webapi(slot = SIMPLE_EVENT_TARGET_LISTENERS_SLOT, init = "null_object")]
+    event_listeners: (),
     #[webapi(slot = OFFSCREEN_CANVAS_WIDTH_SLOT)]
     width: f64,
     #[webapi(slot = OFFSCREEN_CANVAS_HEIGHT_SLOT)]

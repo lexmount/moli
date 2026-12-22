@@ -485,7 +485,7 @@ interfaces! {
     OfflineAudioCompletionEvent: Event;
     AudioProcessingEvent: Event;
     OfflineAudioContext: BaseAudioContext;
-    OffscreenCanvas;
+    OffscreenCanvas: EventTarget;
     OffscreenCanvasRenderingContext2D;
     Option;
     OscillatorNode: AudioScheduledSourceNode;
