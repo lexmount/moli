@@ -67,7 +67,7 @@ pub(crate) fn sanitize_input_value_for_type_with_context(
         // URL — strip newlines AND trim leading/trailing ASCII whitespace.
         InputType::Url => {
             let stripped = strip_input_value_line_breaks(value);
-            stripped.trim_matches(is_ascii_whitespace_char).to_owned()
+            stripped.trim_ascii().to_owned()
         }
         InputType::Email => sanitize_email_input_value(value, context.multiple),
         InputType::Number if !is_valid_number_input_value(value) => String::new(),
@@ -93,11 +93,11 @@ pub(crate) fn sanitize_input_value_for_type_with_context(
 fn sanitize_email_input_value(value: &str, multiple: bool) -> String {
     let stripped = strip_input_value_line_breaks(value);
     if !multiple {
-        return sanitize_email_address(stripped.trim_matches(is_ascii_whitespace_char));
+        return sanitize_email_address(stripped.trim_ascii());
     }
     stripped
         .split(',')
-        .map(|address| address.trim_matches(is_ascii_whitespace_char))
+        .map(str::trim_ascii)
         .map(sanitize_email_address)
         .collect::<Vec<String>>()
         .join(",")
@@ -123,10 +123,6 @@ fn strip_input_value_line_breaks(value: &str) -> String {
         .chars()
         .filter(|ch| !matches!(ch, '\n' | '\r'))
         .collect()
-}
-
-fn is_ascii_whitespace_char(ch: char) -> bool {
-    matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0C')
 }
 
 fn sanitize_range_value(value: &str, context: InputValueSanitizationContext<'_>) -> String {
@@ -245,10 +241,10 @@ pub fn email_value_type_mismatch(value: &str, multiple: bool) -> bool {
     if multiple {
         return value
             .split(',')
-            .map(|address| address.trim_matches(is_ascii_whitespace_char))
+            .map(str::trim_ascii)
             .any(|address| address.is_empty() || !is_valid_email_address(address));
     }
-    !is_valid_email_address(value.trim_matches(is_ascii_whitespace_char))
+    !is_valid_email_address(value.trim_ascii())
 }
 
 pub fn is_valid_email_address(value: &str) -> bool {
@@ -328,6 +324,27 @@ mod tests {
                 sanitize_input_value_for_type(input_type, INITIAL),
                 "  foobar  ",
                 "{input_type}: surrounding whitespace must survive"
+            );
+        }
+    }
+
+    #[test]
+    fn form_trimming_distinguishes_html_spaces_from_other_unicode_whitespace() {
+        for edge in [
+            ' ', '\t', '\n', '\r', '\u{c}', '\u{b}', '\u{a0}', '\u{2002}',
+        ] {
+            let raw = format!("{edge}a@b.com{edge}");
+            let trimmed = matches!(edge, ' ' | '\t' | '\n' | '\r' | '\u{c}');
+            for ty in [InputType::Email, InputType::Url] {
+                assert_eq!(
+                    sanitize_input_value_for_type(ty, &raw),
+                    if trimmed { "a@b.com" } else { &raw },
+                );
+            }
+            assert_eq!(super::email_value_type_mismatch(&raw, false), !trimmed);
+            assert_eq!(
+                super::email_value_type_mismatch(&format!("x@y.org,{raw}"), true),
+                !trimmed
             );
         }
     }
