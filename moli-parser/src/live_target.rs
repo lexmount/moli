@@ -1554,7 +1554,7 @@ impl ParserDomMutationConsumer for TestMutationEffectCollector<'_> {
     fn create_text_node(&mut self, document_handle: NativeNodeId, text: String) -> NativeNodeId {
         // SAFETY: tests keep the borrowed DomHost pointer alive and route the
         // parser pump through this collector for the duration of the step.
-        unsafe { &mut *self.host }.create_text_node_for_document(document_handle, &text)
+        unsafe { &mut *self.host }.create_text_node_for_document(document_handle, text)
     }
 
     fn create_comment(&mut self, document_handle: NativeNodeId, text: String) -> NativeNodeId {
@@ -1952,7 +1952,7 @@ impl ParserDomMutationConsumer for TestReadTrackingCollector<'_> {
     fn create_text_node(&mut self, document_handle: NativeNodeId, text: String) -> NativeNodeId {
         // SAFETY: tests keep the borrowed DomHost pointer alive and route the
         // parser pump through this collector for the duration of the step.
-        unsafe { &mut *self.host }.create_text_node_for_document(document_handle, &text)
+        unsafe { &mut *self.host }.create_text_node_for_document(document_handle, text)
     }
 
     fn create_comment(&mut self, document_handle: NativeNodeId, text: String) -> NativeNodeId {
@@ -2900,7 +2900,7 @@ impl ParserStreamHtmlTreeSinkTarget {
                 .create_text_node(document_handle, text)
         } else {
             self.dom_host_mut()
-                .create_text_node_for_document(document_handle, &text)
+                .create_text_node_for_document(document_handle, text)
         }
     }
 

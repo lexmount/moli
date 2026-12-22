@@ -1782,7 +1782,7 @@ impl DomHost {
     pub fn create_text_node_for_document(
         &mut self,
         document_handle: DomHandle,
-        data: &str,
+        data: impl Into<String>,
     ) -> DomHandle {
         self.dom
             .create_text_node_for_document(document_handle, data)

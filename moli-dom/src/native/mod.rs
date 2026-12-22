@@ -497,10 +497,10 @@ impl NativeDom {
     pub fn create_text_node_for_document(
         &mut self,
         owner_document: NativeNodeId,
-        data: &str,
+        data: impl Into<String>,
     ) -> NativeNodeId {
         self.create_node(
-            NodeData::Text(Text::new(data.to_owned())),
+            NodeData::Text(Text::new(data.into())),
             Some(owner_document),
             false,
             false,
@@ -1068,6 +1068,21 @@ mod tests {
                 assert_eq!(host.query_version(), replacement.query_version());
             }
         }
+    }
+
+    #[test]
+    fn creating_text_in_another_document_reuses_the_owned_buffer() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let owner = host.create_detached_html_document();
+        let data = String::from("before🙂追加");
+        let buffer = data.as_ptr();
+        let text = host.create_text_node_for_document(owner, data);
+        let node = host.node(text).unwrap();
+        assert_eq!(node.owner_document(), Some(owner));
+        assert_eq!(node.parent_node(), None);
+        let stored = node.as_text().unwrap().data();
+        assert_eq!(stored, "before🙂追加");
+        assert_eq!(stored.as_ptr(), buffer);
     }
 
     #[test]

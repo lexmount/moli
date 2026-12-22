@@ -464,7 +464,7 @@ impl ParserDomMutationConsumer for ChildFrameLiveParserOwner<'_, '_, '_> {
     fn create_text_node(&mut self, document_handle: DomHandle, text: String) -> DomHandle {
         self.host
             .dom_host_mut()
-            .create_text_node_for_document(document_handle, &text)
+            .create_text_node_for_document(document_handle, text)
     }
 
     fn create_comment(&mut self, document_handle: DomHandle, text: String) -> DomHandle {
