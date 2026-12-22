@@ -6,7 +6,7 @@ use std::{
 };
 
 use moli_time::TimerId;
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 
 use super::*;
 use crate::{
@@ -39,9 +39,9 @@ struct SchedulerObject<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Scheduler, enumerable)]
 struct SchedulerPrototype {
-    #[webapi(method, length = 1, callback = post_task, returns_promise)]
+    #[webapi(method, length = 1, resolved_callback = post_task, returns_promise)]
     post_task: (),
-    #[webapi(method = "yield", length = 0, callback = yield_task, returns_promise)]
+    #[webapi(method = "yield", length = 0, resolved_callback = yield_task, returns_promise)]
     yield_task: (),
 }
 
@@ -230,11 +230,11 @@ fn worker_scheduler_setter<'s>(
 
 fn post_task<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let scheduler = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("the Scheduler receiver was checked");
+    let scheduler = instance.target();
     let Some(parsed) = webidl::parse_args::<PostTaskArgs>(scope, &args) else {
         return;
     };
@@ -261,11 +261,11 @@ fn post_task<'s>(
 
 fn yield_task<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let scheduler = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("the Scheduler receiver was checked");
+    let scheduler = instance.target();
     let id = scheduler_id(scope, scheduler);
     let priority = scope
         .get_slot::<SchedulingState>()

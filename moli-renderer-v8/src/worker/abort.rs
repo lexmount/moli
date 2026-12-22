@@ -1,4 +1,5 @@
 use crate::abort_signal_route::AbortAlgorithm;
+use moli_webapi_declare::WebApiInstance;
 use std::collections::HashMap;
 use std::{cell::RefCell, rc::Rc};
 
@@ -470,11 +471,11 @@ pub(crate) fn worker_abort_controller_constructor_callback<'s>(
 
 pub(crate) fn worker_abort_controller_signal_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let controller = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("AbortController receiver is checked by the binding");
+    let controller = instance.target();
     match get_private_value(scope, controller, WORKER_ABORT_CONTROLLER_SIGNAL_SLOT) {
         Some(value) => rv.set(value),
         None => {
@@ -488,6 +489,7 @@ pub(crate) fn worker_abort_controller_signal_getter<'s>(
 
 pub(crate) fn worker_abort_controller_abort_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -495,8 +497,7 @@ pub(crate) fn worker_abort_controller_abort_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let controller = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("AbortController receiver is checked by the binding");
+    let controller = instance.target();
     let Some(controller_id) = WorkerAbortStore::controller_id_from_object(scope, controller) else {
         rv.set_undefined();
         return;
@@ -642,18 +643,20 @@ pub(crate) fn initialize_worker_dependent_abort_signal<'s>(
 
 pub(crate) fn worker_abort_signal_aborted_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set_bool(worker_abort_signal_aborted(scope, args.this()));
+    rv.set_bool(worker_abort_signal_aborted(scope, instance.target()));
 }
 
 pub(crate) fn worker_abort_signal_reason_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(reason) = worker_abort_signal_reason(scope, args.this()) else {
+    let Some(reason) = worker_abort_signal_reason(scope, instance.target()) else {
         rv.set_undefined();
         return;
     };
@@ -662,10 +665,11 @@ pub(crate) fn worker_abort_signal_reason_getter_function<'s>(
 
 pub(crate) fn worker_abort_signal_throw_if_aborted_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let signal = args.this();
+    let signal = instance.target();
     let Some(reason) =
         worker_abort_store(scope).and_then(|store| store.borrow().signal_reason(scope, signal))
     else {
