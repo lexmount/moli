@@ -1,12 +1,10 @@
 //! WebGPU interface and namespace declarations. No backend dependency here.
-use crate::interfaces::EventTarget;
+pub use crate::interfaces::{GPUSupportedFeaturesIterator, WGSLLanguageFeaturesIterator};
 use moli_webapi_declare::WebApiInterfaceDescriptor;
 
 macro_rules! gpu_interfaces {
-    ($($name:ident $(: $parent:path)?;)+) => {
-        moli_webapi_declare::declare_web_api_interfaces! {
-            $(pub $name $(: $parent)?;)+
-        }
+    ($($name:ident;)+) => {
+        pub use crate::interfaces::{$($name,)+};
         pub const INTERFACES: &[WebApiInterfaceDescriptor] = &[$($name::DESCRIPTOR,)+];
         pub fn descriptor(name: &str) -> Option<WebApiInterfaceDescriptor> {
             match name {
@@ -19,12 +17,8 @@ macro_rules! gpu_interfaces {
     };
 }
 
-// Iterator prototypes are realm-local and have no global constructor.
-moli_webapi_declare::declare_web_api_interfaces! {
-    pub WGSLLanguageFeaturesIterator = "WGSLLanguageFeatures Iterator";
-    pub GPUSupportedFeaturesIterator = "GPUSupportedFeatures Iterator";
-}
-
+// These are the WebGPU interfaces exposed on the global object. The
+// native catalog also includes iterator prototypes with no constructor.
 gpu_interfaces! {
     GPU;
     WGSLLanguageFeatures;
@@ -32,7 +26,7 @@ gpu_interfaces! {
     GPUAdapter;
     GPUAdapterInfo;
     GPUSupportedLimits;
-    GPUDevice: EventTarget;
+    GPUDevice;
     GPUQueue;
     GPUBuffer;
     GPUTexture;
@@ -56,12 +50,12 @@ gpu_interfaces! {
     GPUCommandBuffer;
     GPUCanvasContext;
     GPUDeviceLostInfo;
-    GPUPipelineError: crate::interfaces::DOMException;
+    GPUPipelineError;
     GPUError;
-    GPUValidationError: GPUError;
-    GPUOutOfMemoryError: GPUError;
-    GPUInternalError: GPUError;
-    GPUUncapturedErrorEvent: crate::interfaces::Event;
+    GPUValidationError;
+    GPUOutOfMemoryError;
+    GPUInternalError;
+    GPUUncapturedErrorEvent;
 }
 
 pub const NAMESPACES: &[(&str, &[(&str, u32)])] = &[

@@ -1,8 +1,18 @@
 mod attrs;
+mod catalog;
 mod expand;
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
+
+/// Generate a closed interface forest with contiguous descendant ranges.
+#[proc_macro]
+pub fn declare_web_api_catalog(input: TokenStream) -> TokenStream {
+    parse_macro_input!(input as catalog::Catalog)
+        .expand()
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Declares native cross-origin methods and accessors without an intermediate
 /// JavaScript object. Accessor callbacks return Option<Value> / Option<()> and
