@@ -28,6 +28,34 @@ pub struct WebApiInstance<'s> {
 }
 
 impl<'s> WebApiInstance<'s> {
+    /// Resolve a branded object for dispatch when the interface is not yet known.
+    pub fn from_object(
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+    ) -> Option<Self> {
+        Self::resolve(scope, object, None)
+    }
+
+    /// Check ancestry without inspecting the V8 object or unwrapping it again.
+    pub fn implements(
+        self,
+        scope: &v8::PinScope<'s, '_>,
+        interface: crate::WebApiInterfaceDescriptor,
+    ) -> bool {
+        let name = self.ty.name();
+        if name == interface.name() {
+            return true;
+        }
+        let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() else {
+            return false;
+        };
+        let registry = registry.borrow();
+        registry
+            .names
+            .get(name)
+            .is_some_and(|&id| registry.implements(id, interface.name()))
+    }
+
     pub fn target(self) -> v8::Local<'s, v8::Object> {
         self.target
     }
@@ -207,7 +235,7 @@ pub fn web_api_object_type<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<WebApiType> {
-    WebApiInstance::resolve(scope, object, None).map(WebApiInstance::ty)
+    WebApiInstance::from_object(scope, object).map(WebApiInstance::ty)
 }
 
 /// Returns the native backing object for a branded instance. Only explicitly
@@ -217,7 +245,7 @@ pub fn web_api_object_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    WebApiInstance::resolve(scope, object, None).map(WebApiInstance::target)
+    WebApiInstance::from_object(scope, object).map(WebApiInstance::target)
 }
 
 pub fn implements_interface<'s>(

@@ -28,8 +28,8 @@ use crate::{
         detach_message_port_owner_for_transfer, detach_transferred_message_port,
         discard_message_port_channel, dom_exception_clone_fields,
         ensure_message_port_wrapper_for_id, file_system_file_snapshot_clone_payload_from_object,
-        file_system_handle_clone_payload_from_object, geometry_clone_payload_from_object,
-        geometry_quad_clone_points, image_data_clone_payload_from_object,
+        file_system_handle_clone_payload_from_object, geometry_clone_payload_from_instance,
+        geometry_quad_clone_points_from_instance, image_data_clone_payload_from_object,
         initialize_readable_stream_clone_shell, initialize_transform_stream_clone_shell,
         initialize_writable_stream_clone_shell, message_port_transfer_from_object,
         new_disconnected_message_port_object, new_dom_exception_value,
@@ -538,7 +538,8 @@ impl v8::ValueSerializerImpl for WireSerializer {
         object: v8::Local<'s, v8::Object>,
         serializer: &dyn v8::ValueSerializerHelper,
     ) -> Option<bool> {
-        match moli_webapi_declare::web_api_object_type(scope, object).map(|kind| kind.name()) {
+        let instance = moli_webapi_declare::WebApiInstance::from_object(scope, object);
+        match instance.map(|instance| instance.ty().name()) {
             Some("WebTransportError") => {
                 if let Some(payload) = web_transport_error_clone_payload_from_object(scope, object)
                 {
@@ -547,7 +548,7 @@ impl v8::ValueSerializerImpl for WireSerializer {
                 }
             }
             Some("MessagePort") => {
-                let target = moli_webapi_declare::web_api_object_target(scope, object)?;
+                let target = instance?.target();
                 let Some(index) = self
                     .transferred_message_ports
                     .iter()
@@ -567,7 +568,7 @@ impl v8::ValueSerializerImpl for WireSerializer {
                 "DOMPoint" | "DOMPointReadOnly" | "DOMRect" | "DOMRectReadOnly" | "DOMQuad"
                 | "DOMMatrix" | "DOMMatrixReadOnly",
             ) => {
-                return write_geometry_clone_object(scope, object, serializer);
+                return write_geometry_clone_object(scope, instance?, serializer);
             }
             Some("ImageData") => {
                 if let Some(payload) = image_data_clone_payload_from_object(scope, object) {
@@ -2209,10 +2210,11 @@ fn deserialize_from_wire_impl<'s>(
 
 pub(crate) fn write_geometry_clone_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     serializer: &dyn v8::ValueSerializerHelper,
 ) -> Option<bool> {
-    if let Some(points) = geometry_quad_clone_points(scope, object) {
+    if instance.ty().name() == crate::web_api_interfaces::DOMQuad::NAME {
+        let points = geometry_quad_clone_points_from_instance(scope, instance)?;
         serializer.write_uint32(HOST_OBJECT_TAG_GEOMETRY);
         serializer.write_uint32(GEOMETRY_KIND_DOM_QUAD_REFERENCES);
         let context = scope.get_current_context();
@@ -2223,7 +2225,7 @@ pub(crate) fn write_geometry_clone_object<'s>(
         }
         return Some(true);
     }
-    let payload = geometry_clone_payload_from_object(scope, object)?;
+    let payload = geometry_clone_payload_from_instance(scope, instance)?;
     write_geometry_clone_payload(serializer, payload);
     Some(true)
 }

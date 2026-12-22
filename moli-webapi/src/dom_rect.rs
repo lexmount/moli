@@ -5,7 +5,7 @@ use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value,
     throw_type_error,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 use webidl::WebIdlDictionarySerialize;
 
@@ -581,11 +581,19 @@ pub fn dom_rect_clone_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(bool, [f64; 4])> {
-    if !web_api_interfaces::DOMRectReadOnly::is_instance(scope, object) {
+    let instance = WebApiInstance::from_object(scope, object)?;
+    dom_rect_clone_data_from_instance(scope, instance)
+}
+
+pub(crate) fn dom_rect_clone_data_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<(bool, [f64; 4])> {
+    if !instance.implements(scope, web_api_interfaces::DOMRectReadOnly::DESCRIPTOR) {
         return None;
     }
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
-    let mutable = web_api_interfaces::DOMRect::is_instance(scope, object);
+    let object = instance.target();
+    let mutable = instance.implements(scope, web_api_interfaces::DOMRect::DESCRIPTOR);
     Some((
         mutable,
         [

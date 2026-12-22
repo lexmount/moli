@@ -201,6 +201,8 @@ fn geometry_clone_helpers_use_the_destination_realm() {
         [
             ("point", "new DOMPoint(1, 2, 3, 4)"),
             ("readonlyPoint", "new DOMPointReadOnly(5, 6)"),
+            ("rect", "new DOMRect(3, 5, 8, 13)"),
+            ("readonlyRect", "new DOMRectReadOnly(2, 4, 6, 8)"),
             ("matrix", "new DOMMatrix([2, 0, 0, 3, 4, 5])"),
             (
                 "readonlyMatrix",
@@ -230,6 +232,8 @@ fn geometry_clone_helpers_use_the_destination_realm() {
     assert!(eval(scope, r#"(() => {
         if (Object.getPrototypeOf(point) !== DOMPoint.prototype || point.w !== 4 ||
             Object.getPrototypeOf(readonlyPoint) !== DOMPointReadOnly.prototype || readonlyPoint.x !== 5 ||
+            Object.getPrototypeOf(rect) !== DOMRect.prototype || rect.width !== 8 ||
+            Object.getPrototypeOf(readonlyRect) !== DOMRectReadOnly.prototype || readonlyRect.bottom !== 12 ||
             Object.getPrototypeOf(matrix) !== DOMMatrix.prototype || matrix.f !== 5 ||
             Object.getPrototypeOf(readonlyMatrix) !== DOMMatrixReadOnly.prototype || readonlyMatrix.e !== 7 ||
             Object.getPrototypeOf(quad) !== DOMQuad.prototype ||
@@ -238,6 +242,43 @@ fn geometry_clone_helpers_use_the_destination_realm() {
         }
         return true;
     })()"#).is_true());
+}
+
+#[test]
+fn geometry_serialization_uses_registered_targets_and_native_inheritance() {
+    use moli_webapi_declare::{WebApiInstance, register_web_api_proxy};
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    install_values(scope, geometry::GeometryRealm::Window);
+    let matrix =
+        v8::Local::<v8::Object>::try_from(eval(scope, "new DOMMatrix([2,0,0,3,4,5])")).unwrap();
+    interfaces::SVGMatrix::DESCRIPTOR
+        .initialize(scope, matrix)
+        .unwrap();
+    let handler = v8::Object::new(scope);
+    let proxy = v8::Proxy::new(scope, matrix, handler).unwrap();
+    assert!(geometry_clone::geometry_clone_payload_from_object(scope, proxy.into()).is_none());
+    register_web_api_proxy(scope, proxy).unwrap();
+    let instance = WebApiInstance::from_object(scope, proxy.into()).unwrap();
+    assert_eq!(instance.ty().name(), interfaces::SVGMatrix::NAME);
+    let Some(geometry_clone::GeometryClonePayload::Matrix {
+        mutable: true,
+        is_2d: true,
+        values,
+    }) = geometry_clone::geometry_clone_payload_from_instance(scope, instance)
+    else {
+        panic!("derived matrix must retain its mutable matrix state");
+    };
+    assert_eq!(
+        (values[0], values[5], values[12], values[13]),
+        (2., 3., 4., 5.)
+    );
+    proxy.revoke();
+    assert!(geometry_clone::geometry_clone_payload_from_object(scope, proxy.into()).is_none());
 }
 
 #[test]

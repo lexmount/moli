@@ -1,4 +1,5 @@
 use crate::{dom_quad, dom_rect, geometry as geometry_runtime};
+use moli_webapi_declare::WebApiInstance;
 
 #[derive(Clone, Copy, Debug)]
 pub enum GeometryClonePayload {
@@ -24,23 +25,33 @@ pub fn geometry_clone_payload_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<GeometryClonePayload> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
-    if let Some((mutable, values)) = geometry_runtime::dom_point_clone_data(scope, object) {
+    let instance = WebApiInstance::from_object(scope, object)?;
+    geometry_clone_payload_from_instance(scope, instance)
+}
+
+/// Reuse the serializer's native identity, including the target of a registered proxy.
+pub fn geometry_clone_payload_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<GeometryClonePayload> {
+    if let Some((mutable, values)) =
+        geometry_runtime::dom_point_clone_data_from_instance(scope, instance)
+    {
         return Some(GeometryClonePayload::Point { mutable, values });
     }
-    if let Some((mutable, values)) = dom_rect::dom_rect_clone_data(scope, object) {
+    if let Some((mutable, values)) = dom_rect::dom_rect_clone_data_from_instance(scope, instance) {
         return Some(GeometryClonePayload::Rect { mutable, values });
     }
-    if let Some(points) = dom_quad::dom_quad_clone_data(scope, object) {
+    if let Some(points) = dom_quad::dom_quad_clone_data_from_instance(scope, instance) {
         return Some(GeometryClonePayload::Quad { points });
     }
-    geometry_runtime::dom_matrix_clone_data(scope, object).map(|(mutable, is_2d, values)| {
-        GeometryClonePayload::Matrix {
+    geometry_runtime::dom_matrix_clone_data_from_instance(scope, instance).map(
+        |(mutable, is_2d, values)| GeometryClonePayload::Matrix {
             mutable,
             is_2d,
             values,
-        }
-    })
+        },
+    )
 }
 
 pub fn build_geometry_object_from_clone_payload<'s>(
@@ -70,6 +81,13 @@ pub fn geometry_quad_clone_points<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> Option<[v8::Local<'s, v8::Object>; 4]> {
     dom_quad::dom_quad_points(scope, object)
+}
+
+pub fn geometry_quad_clone_points_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<[v8::Local<'s, v8::Object>; 4]> {
+    dom_quad::dom_quad_points_from_instance(scope, instance)
 }
 
 pub fn build_geometry_quad_from_cloned_points<'s>(

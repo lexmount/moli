@@ -411,8 +411,8 @@ pub(crate) use self::file_api::{
 pub(crate) use self::form_data_runtime::form_data_request_body;
 pub(crate) use self::geometry_clone::{
     GeometryClonePayload, build_geometry_object_from_clone_payload,
-    build_geometry_quad_from_cloned_points, geometry_clone_payload_from_object,
-    geometry_quad_clone_points,
+    build_geometry_quad_from_cloned_points, geometry_clone_payload_from_instance,
+    geometry_quad_clone_points_from_instance,
 };
 use self::geometry_runtime::{build_dom_point_object, optional_dom_point_init_arg};
 pub(crate) use self::image_data::{

@@ -4,7 +4,9 @@ use crate::{dom_rect, geometry as geometry_runtime, interfaces as web_api_interf
 use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_object, throw_type_error,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use moli_webapi_declare::{
+    WebApiFunctionTemplate, WebApiInstance, WebApiObject, web_api_object_target,
+};
 use moli_webidl as webidl;
 
 const DOM_QUAD_P1_SLOT: &str = "__moliDomQuadP1";
@@ -278,10 +280,18 @@ pub fn dom_quad_points<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<[v8::Local<'s, v8::Object>; 4]> {
-    if !web_api_interfaces::DOMQuad::is_instance(scope, receiver) {
+    let instance = WebApiInstance::from_object(scope, receiver)?;
+    dom_quad_points_from_instance(scope, instance)
+}
+
+pub(crate) fn dom_quad_points_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<[v8::Local<'s, v8::Object>; 4]> {
+    if !instance.implements(scope, web_api_interfaces::DOMQuad::DESCRIPTOR) {
         return None;
     }
-    let receiver = web_api_object_target(scope, receiver)?;
+    let receiver = instance.target();
     Some([
         get_private_object(scope, receiver, DOM_QUAD_P1_SLOT)?,
         get_private_object(scope, receiver, DOM_QUAD_P2_SLOT)?,
@@ -294,7 +304,15 @@ pub fn dom_quad_clone_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<[[f64; 4]; 4]> {
-    let points = dom_quad_points(scope, object)?;
+    let instance = WebApiInstance::from_object(scope, object)?;
+    dom_quad_clone_data_from_instance(scope, instance)
+}
+
+pub(crate) fn dom_quad_clone_data_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<[[f64; 4]; 4]> {
+    let points = dom_quad_points_from_instance(scope, instance)?;
     Some(points.map(|point| {
         let point = geometry_runtime::dom_point_init_from_object(scope, point);
         [point.x, point.y, point.z, point.w]
