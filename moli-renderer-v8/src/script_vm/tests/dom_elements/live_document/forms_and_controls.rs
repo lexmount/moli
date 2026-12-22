@@ -1655,6 +1655,39 @@ fn cleared_select_recovers_only_on_dropdown_state_changes() {
 }
 
 #[test]
+fn button_activation_reads_the_current_unqualified_command_token() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const b = document.createElement('button');
+        const target = document.createElement('div');
+        target.id = 'command-receiver';
+        document.body.appendChild(target);
+        document.body.appendChild(b);
+        b.setAttribute('commandfor', target.id);
+        const seen = [];
+        target.addEventListener('command', e => seen.push(e.command));
+        b.setAttributeNS('urn:test', 'n:command', '--foreign');
+        if (b.command !== '') return 'foreign';
+        b.click();
+        b.command = 'SHOW-POPOVER';
+        if (b.command !== 'show-popover') return 'built-in';
+        b.setAttribute('command', '--CaseSensitive');
+        b.click();
+        b.command = 'unknown';
+        b.click();
+        return b.command === '' && seen.join() === '--CaseSensitive' ? 'ok' : seen.join();
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn custom_command_consumes_button_activation_before_popover_fallback() {
     let mut vm = new_storage_html_test_vm("https://web-api.test/");
     let result = vm
