@@ -4,7 +4,7 @@ use super::state::canvas_path_state;
 use crate::{util::throw_range_error, webidl};
 use kurbo::Vec2;
 use moli_webapi::geometry::DomPointInit;
-use moli_webapi_declare::web_api_object_target;
+use moli_webapi_declare::WebApiInstance;
 
 struct Radius(Vec2);
 
@@ -69,11 +69,11 @@ struct RoundRectArgs {
 
 pub(crate) fn round_rect_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = web_api_object_target(scope, args.this())
-        .expect("generated CanvasPath binding validates the receiver");
+    let receiver = instance.target();
     let Some(RoundRectArgs {
         x,
         y,

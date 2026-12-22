@@ -3,17 +3,8 @@ use syn::{Error, Expr, ExprLit, Field, Lit, LitBool, LitInt, LitStr, Path, Token
 
 #[derive(Clone)]
 pub(crate) enum ReceiverAttr {
-    Interface(Path),
+    Interfaces(Vec<Path>),
     Predicate(Path),
-}
-
-impl quote::ToTokens for ReceiverAttr {
-    fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
-        match self {
-            Self::Interface(path) => tokens.extend(quote::quote!(#path::is_instance)),
-            Self::Predicate(path) => path.to_tokens(tokens),
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -45,7 +36,7 @@ impl ObjectRole {
 }
 
 enum ReceiverOverride {
-    Custom(Path),
+    Checked(ReceiverAttr),
     Unchecked,
 }
 
@@ -62,12 +53,20 @@ fn parse_receiver_override(
         if value.value {
             return Err(Error::new(
                 value.span(),
-                "receiver expects a predicate path or false",
+                "receiver expects an interface list, a predicate path or false",
             ));
         }
         ReceiverOverride::Unchecked
+    } else if value.peek(syn::token::Bracket) {
+        let content;
+        syn::bracketed!(content in value);
+        let interfaces = content.parse_terminated(Path::parse_mod_style, Token![,])?;
+        if interfaces.is_empty() {
+            return Err(meta.error("receiver requires at least one interface"));
+        }
+        ReceiverOverride::Checked(ReceiverAttr::Interfaces(interfaces.into_iter().collect()))
     } else {
-        ReceiverOverride::Custom(value.parse()?)
+        ReceiverOverride::Checked(ReceiverAttr::Predicate(value.parse()?))
     });
     Ok(())
 }
@@ -77,7 +76,7 @@ fn resolve_receiver(
     default: impl FnOnce() -> Option<ReceiverAttr>,
 ) -> Option<ReceiverAttr> {
     match receiver {
-        Some(ReceiverOverride::Custom(predicate)) => Some(ReceiverAttr::Predicate(predicate)),
+        Some(ReceiverOverride::Checked(receiver)) => Some(receiver),
         Some(ReceiverOverride::Unchecked) => None,
         None => default(),
     }
@@ -378,7 +377,7 @@ pub(crate) fn parse_object_attrs(attrs: &[syn::Attribute]) -> Result<ObjectAttrs
             .as_ref()?
             .interface()
             .cloned()
-            .map(ReceiverAttr::Interface)
+            .map(|interface| ReceiverAttr::Interfaces(vec![interface]))
     });
     Ok(parsed)
 }
@@ -469,7 +468,7 @@ pub(crate) fn parse_function_template_attrs(
             .interface
             .as_ref()
             .cloned()
-            .map(ReceiverAttr::Interface)
+            .map(|interface| ReceiverAttr::Interfaces(vec![interface]))
     });
     Ok(parsed)
 }
@@ -751,7 +750,7 @@ pub(crate) fn parse_field_attrs_with_defaults(
             "receiver is only supported on instance methods and accessor_property fields",
         ));
     }
-    if !matches!(parsed.receiver, Some(ReceiverAttr::Interface(_)))
+    if !matches!(parsed.receiver, Some(ReceiverAttr::Interfaces(_)))
         && [&parsed.callback, &parsed.getter, &parsed.setter]
             .into_iter()
             .flatten()
@@ -759,7 +758,7 @@ pub(crate) fn parse_field_attrs_with_defaults(
     {
         return Err(Error::new(
             field.span(),
-            "a resolved callback requires the default interface receiver check",
+            "a resolved callback requires an interface receiver check",
         ));
     }
     if parsed.returns_promise
@@ -1208,11 +1207,12 @@ mod tests {
             parse_object_attrs(&attrs).unwrap().receiver,
             parse_function_template_attrs(&attrs).unwrap().receiver,
         ] {
-            let receiver = receiver.expect("resolved receiver");
-            assert_eq!(
-                quote::quote!(#receiver).to_string(),
-                "interfaces :: Event :: is_instance"
-            );
+            let Some(super::ReceiverAttr::Interfaces(interfaces)) = receiver else {
+                panic!("expected the declared interface");
+            };
+            assert_eq!(interfaces.len(), 1);
+            let interface = &interfaces[0];
+            assert_eq!(quote::quote!(#interface).to_string(), "interfaces :: Event");
         }
         let attrs: Vec<syn::Attribute> =
             syn::parse_quote!(#[webapi(interface = interfaces::Event, receiver = false)]);

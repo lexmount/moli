@@ -219,8 +219,12 @@
 //! Use `resolved_getter`, `resolved_setter` or `resolved_callback` in place of
 //! `getter`, `setter` or `callback` to receive the checked [`WebApiInstance`]
 //! immediately after the scope argument. The original `args.this()` remains
-//! available for JavaScript identity. These forms require the default interface
-//! check and can be selected independently for each half of an accessor.
+//! available for JavaScript identity. Each half of an accessor can opt in.
+//! A shared member can name the accepted interfaces explicitly with
+//! `receiver = [interfaces::A, interfaces::B]`. The binding resolves the
+//! target once, accepts inherited interfaces, and preserves the concrete type.
+//! A fragment can use a one-element list. Custom predicates and unchecked
+//! receivers cannot supply a resolved instance.
 //! Resolve mutable host state after any argument conversions that can run JS.
 //!
 //! Custom native predicates have signature

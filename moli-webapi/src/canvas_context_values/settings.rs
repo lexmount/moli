@@ -1,6 +1,6 @@
 use crate::image_data::ImageDataColorSpace;
 use moli_v8_util::{get_private_value, new_null_prototype_object, set_private_value};
-use moli_webapi_declare::{WebApiObject, web_api_object_target};
+use moli_webapi_declare::{WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 use std::str::FromStr;
 
@@ -76,10 +76,11 @@ impl Canvas2dSettings {
 
 pub fn get_context_attributes<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let context = web_api_object_target(scope, args.this()).expect("validated Canvas receiver");
+    let context = instance.target();
     let hint = get_private_value(scope, context, WILL_READ_FREQUENTLY)
         .is_some_and(|value| value.boolean_value(scope));
     // Report the format the CPU backing store actually provides.

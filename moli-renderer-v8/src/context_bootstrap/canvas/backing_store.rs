@@ -1,3 +1,4 @@
+use moli_webapi_declare::WebApiInstance;
 use std::{cell::Cell, ptr::NonNull};
 
 use super::super::image_data::new_uint8_clamped_array_from_bytes;
@@ -187,11 +188,11 @@ pub(crate) fn canvas_like_to_blob<'s>(
 
 pub(crate) fn canvas_context_owner_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let owner = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .and_then(|context| canvas_owner_from_context(scope, context));
+    let owner = canvas_owner_from_context(scope, instance.target());
     if let Some(canvas) = owner {
         rv.set(canvas.into());
     }
