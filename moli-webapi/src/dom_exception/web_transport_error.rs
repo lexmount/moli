@@ -1,5 +1,6 @@
 use super::*;
 use moli_v8_util::apply_webidl_constructor_prototype_fallback;
+use moli_webapi_declare::WebApiInstance;
 use webidl::WebIdlEnum;
 
 const SOURCE_SLOT: &str = "__moliWebTransportErrorSource";
@@ -57,9 +58,9 @@ struct ObjectDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WebTransportError, enumerable)]
 struct PrototypeDeclaration {
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, SOURCE_SLOT))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, SOURCE_SLOT))]
     source: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, STREAM_ERROR_CODE_SLOT))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, STREAM_ERROR_CODE_SLOT))]
     stream_error_code: (),
 }
 
@@ -103,12 +104,12 @@ pub fn web_transport_error_constructor_callback<'s>(
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("WebTransportError receiver was validated");
+    let receiver = instance.target();
     if let Some(value) = get_private_value(scope, receiver, &slot) {
         rv.set(value);
     }
@@ -125,8 +126,9 @@ pub fn web_transport_error_clone_payload_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<WebTransportErrorClonePayload> {
-    web_api_interfaces::WebTransportError::is_instance(scope, object).then_some(())?;
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
+    let object = web_api_interfaces::WebTransportError::DESCRIPTOR
+        .resolve_instance(scope, object)?
+        .target();
     let message = get_private_value(scope, object, DOM_EXCEPTION_MESSAGE_SLOT)?;
     let message = webidl::convert::<webidl::DomString16>(
         scope,

@@ -56,34 +56,34 @@ struct OffscreenCanvasTemplateMethodsDeclaration {
     #[webapi(method, length = 0, callback = offscreen_canvas_transfer_to_image_bitmap_callback)]
     transfer_to_image_bitmap: (),
 
-    #[webapi(method, length = 0, returns_promise, callback = offscreen_canvas_convert_to_blob_callback)]
+    #[webapi(method, length = 0, returns_promise, resolved_callback = offscreen_canvas_convert_to_blob_callback)]
     convert_to_blob: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::FileReader, enumerable)]
 struct FileReaderTemplateMethodsDeclaration {
-    #[webapi(method, length = 1, callback = file_reader_read_as_text_callback)]
+    #[webapi(method, length = 1, resolved_callback = file_reader_read_as_text_callback)]
     read_as_text: (),
 
-    #[webapi(method = "readAsDataURL", length = 1, callback = file_reader_read_as_data_url_callback)]
+    #[webapi(method = "readAsDataURL", length = 1, resolved_callback = file_reader_read_as_data_url_callback)]
     read_as_data_url: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = file_reader_read_as_array_buffer_callback
+        resolved_callback = file_reader_read_as_array_buffer_callback
     )]
     read_as_array_buffer: (),
 
     #[webapi(
         method,
         length = 1,
-        callback = file_reader_read_as_binary_string_callback
+        resolved_callback = file_reader_read_as_binary_string_callback
     )]
     read_as_binary_string: (),
 
-    #[webapi(method, length = 0, callback = file_reader_abort_callback)]
+    #[webapi(method, length = 0, resolved_callback = file_reader_abort_callback)]
     abort: (),
 }
 

@@ -6,7 +6,7 @@ use moli_webidl as webidl;
 pub(crate) struct BlobParts<'s>(Vec<BlobPart<'s>>);
 
 enum BlobPart<'s> {
-    Blob(v8::Local<'s, v8::Object>),
+    Blob(moli_webapi_declare::WebApiInstance<'s>),
     Buffer(webidl::NonSharedBufferSource<'s>),
     Text(String),
 }
@@ -21,11 +21,9 @@ impl<'s> webidl::WebIdlConverter<'s> for BlobPart<'s> {
         _options: &Self::Options,
     ) -> Result<Self, webidl::WebIdlError> {
         if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
-            && web_api_interfaces::Blob::is_instance(scope, object)
+            && let Some(blob) = web_api_interfaces::Blob::DESCRIPTOR.resolve_instance(scope, object)
         {
-            let target = moli_webapi_declare::web_api_object_target(scope, object)
-                .expect("converted Blob part");
-            return Ok(Self::Blob(target));
+            return Ok(Self::Blob(blob));
         }
         if value.is_array_buffer() || value.is_shared_array_buffer() || value.is_array_buffer_view()
         {
@@ -46,7 +44,7 @@ impl<'s> BlobParts<'s> {
         for part in self.0 {
             match part {
                 BlobPart::Blob(object) => {
-                    let data = super::blob_data_from_object(scope, object).ok_or_else(|| {
+                    let data = super::blob_data_from_instance(scope, object).ok_or_else(|| {
                         webidl::WebIdlError::cannot_convert(
                             webidl::Context::member("BlobPart", "value"),
                             "Blob",

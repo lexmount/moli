@@ -141,10 +141,9 @@ pub(super) fn media_source_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if !web_api_interfaces::MediaSource::is_instance(scope, object) {
-        return None;
-    }
-    moli_webapi_declare::web_api_object_target(scope, object)
+    web_api_interfaces::MediaSource::DESCRIPTOR
+        .resolve_instance(scope, object)
+        .map(|instance| instance.target())
 }
 
 pub(crate) fn attached_media<'s>(

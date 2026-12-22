@@ -93,10 +93,9 @@ pub fn image_bitmap_pixels_copy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     bitmap: v8::Local<'s, v8::Object>,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    if !web_api_interfaces::ImageBitmap::is_instance(scope, bitmap) {
-        return None;
-    }
-    let bitmap = moli_webapi_declare::web_api_object_target(scope, bitmap)?;
+    let bitmap = web_api_interfaces::ImageBitmap::DESCRIPTOR
+        .resolve_instance(scope, bitmap)?
+        .target();
     let rgba = get_private_value(scope, bitmap, IMAGE_BITMAP_RGBA_SLOT)?
         .try_cast::<v8::ArrayBuffer>()
         .ok()?;

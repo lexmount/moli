@@ -15,7 +15,7 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use moli_webapi::canvas_context_values::build_offscreen_canvas_rendering_context_2d_object;
 use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 const OFFSCREEN_CANVAS_CONTEXT_SLOT: &str = "__moliOffscreenCanvasContext";
 const OFFSCREEN_CANVAS_CONTEXT_KIND_SLOT: &str = "__moliOffscreenCanvasContextKind";
@@ -249,14 +249,14 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
 
 pub(crate) fn offscreen_canvas_convert_to_blob_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<ConvertToBlobArgs>(scope, &args) else {
         return;
     };
-    let canvas = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated OffscreenCanvas");
+    let canvas = instance.target();
     if !canvas_like_origin_clean(scope, canvas) {
         webidl::throw_dom_exception(scope, "SecurityError", "Canvas is not origin-clean.");
         return;

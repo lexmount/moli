@@ -4,7 +4,7 @@ use crate::{blob, interfaces as web_api_interfaces};
 use moli_file_api::file::normalize_file_last_modified;
 use moli_time::unix_epoch_millis;
 use moli_v8_util::{get_private_value, set_private_value, throw_type_error, v8_string};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 
 const FILE_NAME_SLOT: &str = "__lmFileName";
@@ -16,11 +16,8 @@ pub fn bind_file_world_wrapper<'s>(
     source: v8::Local<'s, v8::Object>,
     wrapper: v8::Local<'s, v8::Object>,
 ) -> Option<()> {
-    let name = file_name_from_object(scope, source)?;
-    let modified =
-        get_private_value(scope, source, FILE_LAST_MODIFIED_SLOT)?.number_value(scope)?;
+    let (name, modified, relative_path) = file_clone_metadata(scope, source)?;
     initialize_file_metadata(scope, wrapper, &name, modified);
-    let relative_path = file_relative_path_from_object(scope, source).unwrap_or_default();
     set_file_relative_path(scope, wrapper, &relative_path);
     Some(())
 }
@@ -39,15 +36,15 @@ struct FileMetadataDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::File)]
 struct FilePrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = file_name_attribute_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = file_name_attribute_getter_callback, enumerable)]
     name: (),
     #[webapi(
         accessor_property,
-        getter = file_last_modified_attribute_getter_callback,
+        resolved_getter = file_last_modified_attribute_getter_callback,
         enumerable
     )]
     last_modified: (),
-    #[webapi(accessor_property, getter = file_relative_path_attribute_getter_callback, enumerable)]
+    #[webapi(accessor_property, resolved_getter = file_relative_path_attribute_getter_callback, enumerable)]
     webkit_relative_path: (),
 }
 
@@ -96,10 +93,11 @@ pub fn install_file_template_bindings<'s>(
 
 fn file_name_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let name = file_name_from_object(scope, args.this()).unwrap_or_default();
+    let name = private_string_value(scope, instance.target(), FILE_NAME_SLOT).unwrap_or_default();
     if let Some(value) = v8_string(scope, &name) {
         rv.set(value.into());
     } else {
@@ -111,16 +109,17 @@ pub fn file_name_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    private_string_value(scope, object, FILE_NAME_SLOT)
+    let file = web_api_interfaces::File::DESCRIPTOR.resolve_instance(scope, object)?;
+    private_string_value(scope, file.target(), FILE_NAME_SLOT)
 }
 
 fn file_last_modified_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let last_modified =
-        file_last_modified_from_object(scope, args.this()).unwrap_or_else(unix_epoch_millis);
+    let last_modified = last_modified(scope, instance.target()).unwrap_or_else(unix_epoch_millis);
     rv.set(v8::Number::new(scope, last_modified).into());
 }
 
@@ -128,7 +127,14 @@ pub fn file_last_modified_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<f64> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
+    let file = web_api_interfaces::File::DESCRIPTOR.resolve_instance(scope, object)?;
+    last_modified(scope, file.target())
+}
+
+fn last_modified<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<f64> {
     get_private_value(scope, object, FILE_LAST_MODIFIED_SLOT)?.number_value(scope)
 }
 
@@ -137,7 +143,6 @@ fn private_string_value<'s>(
     object: v8::Local<'s, v8::Object>,
     slot: &'static str,
 ) -> Option<String> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
     get_private_value(scope, object, slot)
         .and_then(|value| value.to_string(scope))
         .map(|value| value.to_rust_string_lossy(scope))
@@ -205,10 +210,12 @@ pub fn file_constructor_callback<'s>(
 
 fn file_relative_path_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let relative_path = file_relative_path_from_object(scope, args.this()).unwrap_or_default();
+    let relative_path =
+        private_string_value(scope, instance.target(), FILE_RELATIVE_PATH_SLOT).unwrap_or_default();
     rv.set(
         v8::String::new(scope, &relative_path)
             .expect("File path string allocation")
@@ -220,7 +227,8 @@ pub fn file_relative_path_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
-    private_string_value(scope, object, FILE_RELATIVE_PATH_SLOT)
+    let file = web_api_interfaces::File::DESCRIPTOR.resolve_instance(scope, object)?;
+    private_string_value(scope, file.target(), FILE_RELATIVE_PATH_SLOT)
 }
 
 pub fn set_file_relative_path<'s>(
@@ -236,16 +244,13 @@ pub fn file_clone_metadata<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(String, f64, String)> {
-    if !web_api_interfaces::File::is_instance(scope, object) {
-        return None;
-    }
-    let name = file_name_from_object(scope, object)?;
-    let modified =
-        get_private_value(scope, object, FILE_LAST_MODIFIED_SLOT)?.number_value(scope)?;
+    let file = web_api_interfaces::File::DESCRIPTOR
+        .resolve_instance(scope, object)?
+        .target();
     Some((
-        name,
-        modified,
-        file_relative_path_from_object(scope, object).unwrap_or_default(),
+        private_string_value(scope, file, FILE_NAME_SLOT)?,
+        last_modified(scope, file)?,
+        private_string_value(scope, file, FILE_RELATIVE_PATH_SLOT).unwrap_or_default(),
     ))
 }
 
