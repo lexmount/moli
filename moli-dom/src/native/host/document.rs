@@ -1568,24 +1568,21 @@ impl DomHost {
         namespace: String,
         prefix: Option<String>,
     ) -> DomHandle {
-        self.allocate_element_for_document(document_handle, local_name, namespace, prefix, false)
+        self.allocate_element_for_document(
+            document_handle,
+            Element::new(local_name, namespace, prefix, Vec::new()),
+            false,
+        )
     }
 
-    pub(super) fn allocate_element_for_document(
+    pub(in crate::native) fn allocate_element_for_document(
         &mut self,
         document_handle: DomHandle,
-        local_name: String,
-        namespace: String,
-        prefix: Option<String>,
+        element: Element,
         parser_created: bool,
     ) -> DomHandle {
         let is_child_browsing_context_host_candidate =
-            is_html_frame_owner_candidate(&local_name, &namespace);
-        let element = if parser_created {
-            Element::new_parser_created(local_name, namespace, prefix, Vec::new())
-        } else {
-            Element::new(local_name, namespace, prefix, Vec::new())
-        };
+            is_html_frame_owner_candidate(element.local_name(), element.namespace());
         let node_id = self
             .dom
             .allocate_element_for_document(document_handle, element);

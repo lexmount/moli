@@ -1,4 +1,4 @@
-use std::{ptr::NonNull, rc::Rc};
+use std::ptr::NonNull;
 
 use html5ever::{
     Attribute, QualName,
@@ -619,6 +619,23 @@ pub trait ParserDomMutationConsumer {
         prefix: Option<String>,
     ) -> NativeNodeId;
 
+    /// Token delivery keeps interned names intact. Consumers that only
+    /// implement the string API still receive the same name components.
+    fn create_parser_element_with_name(
+        &mut self,
+        construction: &ParserConstruction,
+        document_handle: NativeNodeId,
+        name: QualName,
+    ) -> NativeNodeId {
+        self.create_parser_element_for_document_without_attributes(
+            construction,
+            document_handle,
+            name.local.to_string(),
+            name.ns.to_string(),
+            name.prefix.map(|prefix| prefix.to_string()),
+        )
+    }
+
     fn add_attrs_if_missing_for_parser(
         &mut self,
         node_id: NativeNodeId,
@@ -686,14 +703,8 @@ struct ParserDomMutationSink {
     apply: unsafe fn(NonNull<()>, ParserDomMutation),
     create_element_for_document_without_attributes:
         unsafe fn(NonNull<()>, NativeNodeId, String, String, Option<String>) -> NativeNodeId,
-    create_parser_element_for_document_without_attributes: unsafe fn(
-        NonNull<()>,
-        &ParserConstruction,
-        NativeNodeId,
-        String,
-        String,
-        Option<String>,
-    ) -> NativeNodeId,
+    create_parser_element_with_name:
+        unsafe fn(NonNull<()>, &ParserConstruction, NativeNodeId, QualName) -> NativeNodeId,
     add_attrs_if_missing_for_parser: unsafe fn(NonNull<()>, NativeNodeId, Vec<NativeAttribute>),
     create_text_node: unsafe fn(NonNull<()>, NativeNodeId, String) -> NativeNodeId,
     create_comment: unsafe fn(NonNull<()>, NativeNodeId, String) -> NativeNodeId,
@@ -741,26 +752,19 @@ impl ParserDomMutationSink {
                 prefix,
             )
         }
-        unsafe fn create_parser_element_for_document_without_attributes_impl<
-            T: ParserDomMutationConsumer,
-        >(
+        unsafe fn create_parser_element_with_name_impl<T: ParserDomMutationConsumer>(
             data: NonNull<()>,
             construction: &ParserConstruction,
             document_handle: NativeNodeId,
-            local_name: String,
-            namespace: String,
-            prefix: Option<String>,
+            name: QualName,
         ) -> NativeNodeId {
             // SAFETY: ParserDomMutationSink::from_consumer_unchecked requires the
             // pointed-to consumer to remain live and exclusive for the pump step.
-            unsafe { data.cast::<T>().as_mut() }
-                .create_parser_element_for_document_without_attributes(
-                    construction,
-                    document_handle,
-                    local_name,
-                    namespace,
-                    prefix,
-                )
+            unsafe { data.cast::<T>().as_mut() }.create_parser_element_with_name(
+                construction,
+                document_handle,
+                name,
+            )
         }
         unsafe fn add_attrs_if_missing_for_parser_impl<T: ParserDomMutationConsumer>(
             data: NonNull<()>,
@@ -908,8 +912,7 @@ impl ParserDomMutationSink {
             apply: apply_impl::<T>,
             create_element_for_document_without_attributes:
                 create_element_for_document_without_attributes_impl::<T>,
-            create_parser_element_for_document_without_attributes:
-                create_parser_element_for_document_without_attributes_impl::<T>,
+            create_parser_element_with_name: create_parser_element_with_name_impl::<T>,
             add_attrs_if_missing_for_parser: add_attrs_if_missing_for_parser_impl::<T>,
             create_text_node: create_text_node_impl::<T>,
             create_comment: create_comment_impl::<T>,
@@ -953,25 +956,16 @@ impl ParserDomMutationSink {
         }
     }
 
-    fn create_parser_element_for_document_without_attributes(
+    fn create_parser_element_with_name(
         self,
         construction: &ParserConstruction,
         document_handle: NativeNodeId,
-        local_name: String,
-        namespace: String,
-        prefix: Option<String>,
+        name: QualName,
     ) -> NativeNodeId {
         // SAFETY: construction ties the raw pointer and callback to the same
         // consumer remains live for the current runtime-DOM sink step.
         unsafe {
-            (self.create_parser_element_for_document_without_attributes)(
-                self.data,
-                construction,
-                document_handle,
-                local_name,
-                namespace,
-                prefix,
-            )
+            (self.create_parser_element_with_name)(self.data, construction, document_handle, name)
         }
     }
 
@@ -2153,7 +2147,7 @@ pub(super) struct ParserStreamHtmlTreeSinkTarget {
 
 struct OpenParserElement {
     node_id: NativeNodeId,
-    name: Rc<QualName>,
+    name: QualName,
 }
 
 #[cfg(test)]
@@ -2822,30 +2816,22 @@ impl ParserStreamHtmlTreeSinkTarget {
         svg_script.then_some(node_id)
     }
 
-    fn create_parser_element_without_attributes_for_document(
+    fn create_parser_element_with_name(
         &mut self,
         document_handle: NativeNodeId,
-        local_name: String,
-        namespace: String,
-        prefix: Option<String>,
+        name: QualName,
     ) -> NativeNodeId {
         if let Some(owner) = &self.runtime_dom_sinks {
-            owner
-                .dom_mutation_sink()
-                .create_parser_element_for_document_without_attributes(
-                    &self.construction,
-                    document_handle,
-                    local_name,
-                    namespace,
-                    prefix,
-                )
+            owner.dom_mutation_sink().create_parser_element_with_name(
+                &self.construction,
+                document_handle,
+                name,
+            )
         } else {
-            self.construction.create_element(
+            self.construction.create_element_with_name(
                 self.owned_dom_host.as_mut().expect("owned parser DOM"),
                 document_handle,
-                local_name,
-                namespace,
-                prefix,
+                name,
             )
         }
     }
@@ -3423,12 +3409,7 @@ impl ParserStreamHtmlTreeSinkTarget {
         let (node_id, snapshot) = if let Some(node) = created {
             (node, needs_snapshot.then_some(attributes))
         } else {
-            let node = self.create_parser_element_without_attributes_for_document(
-                document_handle,
-                local_name.to_owned(),
-                namespace.to_owned(),
-                prefix.map(str::to_owned),
-            );
+            let node = self.create_parser_element_with_name(document_handle, name.clone());
             let snapshot = needs_snapshot.then(|| attributes.clone());
             self.add_attrs_if_missing_for_parser(node, attributes);
             (node, snapshot)
@@ -3467,7 +3448,7 @@ impl ParserStreamHtmlTreeSinkTarget {
                 .pending_custom_element_construction_handoffs
                 .push_back(handoff);
         }
-        ParseHandle::new_element(node_id, Rc::new(name), parser_flags)
+        ParseHandle::new_element(node_id, name, parser_flags)
     }
 
     pub(super) fn create_comment(&mut self, text: String) -> ParseHandle {
@@ -4178,11 +4159,9 @@ fn parser_stream_runtime_dom_sinks_routes_parser_state_writes_through_sink() {
         script = target.with_runtime_dom_consumer_for_test(&mut collector, |target| {
             target.push_parse_error("state write through sink".to_owned());
             target.set_html_quirks_mode(QuirksMode::Quirks);
-            let script = target.create_parser_element_without_attributes_for_document(
+            let script = target.create_parser_element_with_name(
                 document,
-                "script".to_owned(),
-                "http://www.w3.org/1999/xhtml".to_owned(),
-                None,
+                QualName::new(None, "http://www.w3.org/1999/xhtml".into(), "script".into()),
             );
             target.mark_script_already_started(script);
             script

@@ -89,7 +89,11 @@ impl DomHost {
         namespace: String,
         prefix: Option<String>,
     ) -> DomHandle {
-        self.allocate_element_for_document(document_handle, local_name, namespace, prefix, true)
+        self.allocate_element_for_document(
+            document_handle,
+            Element::new_parser_created(local_name, namespace, prefix, Vec::new()),
+            true,
+        )
     }
 
     pub(in crate::native) fn begin_parsing_children(&mut self, node: DomHandle) -> bool {
