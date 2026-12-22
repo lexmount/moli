@@ -4457,7 +4457,7 @@ fn parser_stream_live_document_root_writes_detached_document() {
 }
 
 #[test]
-fn parser_stream_live_fragment_root_writes_fragment() {
+fn live_fragment_links_children_directly_during_the_first_pump() {
     let url = Url::parse("https://example.test/").expect("test url");
     let mut dom_host = DomHost::from_dom(NativeDom::new_html(url.clone()));
     let document = dom_host.document_handle();
@@ -4467,6 +4467,7 @@ fn parser_stream_live_fragment_root_writes_fragment() {
         "http://www.w3.org/1999/xhtml".to_owned(),
         None,
     );
+    let before = dom_host.dom().len();
     let ptr = &mut dom_host as *mut DomHost;
     let mut effects = DomMutationEffects::default();
 
@@ -4496,36 +4497,19 @@ fn parser_stream_live_fragment_root_writes_fragment() {
         effects.did_change(),
         "live fragment root parse should emit runtime mutation effects"
     );
-    let fragment_children = dom_host.child_handles(fragment).collect::<Vec<_>>();
+    // There is no finish/normalization step in this test. Only the span
+    // and its text may have acquired DOM slots during parsing.
+    assert_eq!(dom_host.dom().len(), before + 2);
+    let span = dom_host.first_child(fragment).expect("parsed span");
+    assert_eq!(dom_host.last_child(fragment), Some(span));
+    assert_eq!(dom_host.parent_node(span), Some(fragment));
+    assert!(dom_host.is_html_element_named(span, "span"));
     assert_eq!(
-        fragment_children.len(),
-        1,
-        "fragment parser should append its synthetic html root under the live fragment root"
-    );
-    assert!(
-        dom_host
-            .node(fragment_children[0])
-            .is_some_and(|node| node.is_html_element_named("html"))
-    );
-    let root_children = dom_host
-        .child_handles(fragment_children[0])
-        .collect::<Vec<_>>();
-    assert_eq!(
-        root_children.len(),
-        1,
-        "fragment parser should append parsed roots under the synthetic html root"
-    );
-    assert!(
-        dom_host
-            .node(root_children[0])
-            .is_some_and(|node| node.is_html_element_named("span"))
-    );
-    assert_eq!(
-        dom_host.text_content(root_children[0]).as_deref(),
+        dom_host.text_content(span).as_deref(),
         Some("fragment text")
     );
     assert_eq!(
-        dom_host.owner_document_handle(root_children[0]),
+        dom_host.owner_document_handle(span),
         Some(document),
         "live fragment nodes must be owned by the target Document, not by the fragment root"
     );
@@ -4535,6 +4519,68 @@ fn parser_stream_live_fragment_root_writes_fragment() {
             .is_empty(),
         "live fragment root parse must not append roots under the document"
     );
+}
+
+#[test]
+fn live_fragment_matches_children_of_the_standalone_html_root() {
+    let url = Url::parse("https://example.test/").unwrap();
+    let parser = crate::HtmlParser::SCRIPTING_ENABLED;
+    let html = "http://www.w3.org/1999/xhtml";
+    let svg = "http://www.w3.org/2000/svg";
+    for (namespace, context, input) in [
+        (html, "div", ""),
+        (html, "div", "<html lang=en>lead<!--note--><b>x</b>tail"),
+        (html, "div", "<table>before<tr><td>cell</table>after"),
+        (html, "table", "lead<tr><td>one<td>two"),
+        (html, "div", "<b><i>one</b>two</i>three"),
+        (html, "html", "<title>title</title><p>body"),
+        (html, "template", "<tr><td>cell"),
+        (
+            svg,
+            "svg",
+            "<html/><foreignObject><p>text</p></foreignObject>",
+        ),
+    ] {
+        let standalone = parser.parse_fragment_without_declarative_shadow_roots(
+            url.clone(),
+            namespace,
+            context,
+            input.to_owned(),
+        );
+        let root = standalone
+            .document_element_handle()
+            .expect("standalone root");
+        let expected = standalone.inner_html(root).expect("standalone children");
+        let mut host = DomHost::from_dom(NativeDom::new_html(url.clone()));
+        let document = host.document_handle();
+        let fragment = host.create_document_fragment();
+        let before = host.dom().len();
+        let mut effects = DomMutationEffects::default();
+        let mut collector = TestMutationEffectCollector {
+            host: &mut host,
+            effects: &mut effects,
+            panic_on_mutation: false,
+            finish_texts: None,
+        };
+        parser.parse_fragment_into_live_dom(
+            url.clone(),
+            fragment,
+            document,
+            HtmlFragmentContext::new(None, namespace, context),
+            input,
+            &mut collector,
+            false,
+        );
+        assert_eq!(
+            host.inner_html(fragment).as_deref(),
+            Some(expected.as_str()),
+            "{context}: {input}"
+        );
+        if input.is_empty() {
+            assert_eq!(host.dom().len(), before);
+            assert!(!effects.did_change());
+        }
+    }
 }
 
 #[test]

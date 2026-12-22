@@ -486,7 +486,7 @@ pub(super) fn new_fragment_html_tree_sink_session(
     context: HtmlFragmentContext,
     scripting_enabled: bool,
 ) -> HtmlTreeSinkSession {
-    let sink = DocumentSink::new(target);
+    let sink = DocumentSink::for_live_fragment(target);
     let context_handle = context.into_parse_handle();
     let parser = HtmlParserSession::new_fragment(
         sink,

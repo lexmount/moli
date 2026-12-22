@@ -584,10 +584,6 @@ impl DocumentRuntime {
         true
     }
 
-    fn frameset_fragment_child_is_ignored(is_frameset_context: bool, child: &Node) -> bool {
-        is_frameset_context && child.is_html_element_named("template")
-    }
-
     fn inner_html_document_handle(&self, handle: DomHandle) -> Option<DomHandle> {
         if self.dom_host().node(handle).is_some_and(Node::is_document) {
             Some(handle)
@@ -682,30 +678,14 @@ impl DocumentRuntime {
                 allow_declarative_shadow_roots,
             )
         });
-        let synthetic_html_root = self.dom_host().child_handles(fragment).find(|child| {
-            self.dom_host()
-                .node(*child)
-                .is_some_and(|node| node.is_html_element_named("html"))
-        });
-        let source_root = synthetic_html_root.unwrap_or(fragment);
-        let source_children = self
-            .dom_host()
-            .child_handles(source_root)
-            .collect::<Vec<_>>();
-        let mut fragment_roots = Vec::with_capacity(source_children.len());
-        for child in source_children {
-            if self.dom_host().node(child).is_some_and(|node| {
-                Self::frameset_fragment_child_is_ignored(is_frameset_context, node)
-            }) {
-                let _ = self.dom_host_mut().remove_child(source_root, child);
+        // The parser already linked the final roots into this detached
+        // fragment. Save the next sibling before filtering a frameset child.
+        let mut next = self.dom_host().first_child(fragment);
+        while let Some(child) = next {
+            next = self.dom_host().next_sibling(child);
+            if is_frameset_context && self.dom_host().is_html_element_named(child, "template") {
+                let _ = self.dom_host_mut().remove_child(fragment, child);
                 continue;
-            }
-            if source_root != fragment
-                && !self
-                    .dom_host_mut()
-                    .append_detached_parser_child(fragment, child)
-            {
-                return None;
             }
             self.set_fragment_root_custom_element_registry_association(
                 host_ptr,
@@ -714,10 +694,6 @@ impl DocumentRuntime {
             );
             self.dom_host_mut()
                 .set_subtree_script_already_started(child, scripts_already_started);
-            fragment_roots.push(child);
-        }
-        if source_root != fragment {
-            let _ = self.dom_host_mut().remove_child(fragment, source_root);
         }
         custom_elements::apply_parser_created_null_registry_associations(
             host_ptr,
@@ -726,6 +702,9 @@ impl DocumentRuntime {
         if custom_element_upgrade_timing
             == HtmlFragmentCustomElementUpgradeTiming::InReturnedFragment
         {
+            // Constructors can move siblings. Snapshot the upgrade order
+            // only for callers that upgrade before returning the fragment.
+            let fragment_roots = self.dom_host().child_handles(fragment).collect::<Vec<_>>();
             let upgraded =
                 custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
                     for root in fragment_roots {

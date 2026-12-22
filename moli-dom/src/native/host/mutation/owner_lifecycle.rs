@@ -294,11 +294,7 @@ impl NativeDom {
         }
     }
 
-    pub(in crate::native::host) fn unlink_child(
-        &mut self,
-        parent: NativeNodeId,
-        child: NativeNodeId,
-    ) {
+    fn unlink_child(&mut self, parent: NativeNodeId, child: NativeNodeId) {
         let previous = self.previous_sibling(child);
         let next = self.next_sibling(child);
 
