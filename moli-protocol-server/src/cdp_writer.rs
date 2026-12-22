@@ -16,8 +16,10 @@ mod tests;
 // Keep the outbound boundary bounded. A slow frontend is detached instead of
 // growing protocol output without limit or blocking the target owner.
 const DEFAULT_WRITER_QUEUE_CAPACITY: usize = 1024;
-const DEFAULT_MAX_PENDING_WRITER_BYTES: usize = 64 * 1024 * 1024;
-const DEFAULT_MAX_WRITER_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+// Match Chromium's DevTools HTTP handler. This is a per-frontend high
+// water mark, not a preallocation or an inspector response cache.
+const DEFAULT_MAX_PENDING_WRITER_BYTES: usize = 256 * 1024 * 1024;
+const DEFAULT_MAX_WRITER_MESSAGE_BYTES: usize = DEFAULT_MAX_PENDING_WRITER_BYTES;
 
 #[derive(Clone)]
 pub(crate) struct CdpSocketSink {
@@ -47,6 +49,14 @@ pub(crate) fn spawn_socket_sink<S: Sink<Message> + Unpin + Send + 'static>(
         DEFAULT_MAX_PENDING_WRITER_BYTES,
         DEFAULT_MAX_WRITER_MESSAGE_BYTES,
     )
+}
+
+#[cfg(unix)]
+pub(crate) fn spawn_pipe_sink<S: Sink<Message> + Unpin + Send + 'static>(
+    pipe: S,
+    limit: usize,
+) -> (CdpSocketSink, oneshot::Receiver<S>) {
+    spawn_socket_sink_with_limits(pipe, DEFAULT_WRITER_QUEUE_CAPACITY, limit, limit)
 }
 
 fn spawn_socket_sink_with_limits<S: Sink<Message> + Unpin + Send + 'static>(
@@ -149,7 +159,17 @@ impl CdpSocketSink {
     pub(crate) fn enqueue_owned_message(&self, message: impl Into<InspectorJson>) -> bool {
         let available_pending_bytes = self.pending_byte_budget.available();
         let serialization_limit = self.max_message_bytes.min(available_pending_bytes);
-        let message = match serialize_owned_message_with_limit(message, serialization_limit) {
+        let message = message.into();
+        let reply = ReplyRoute::from_message(&message, serialization_limit);
+        let serialized = serialize_owned_message_with_limit(message, serialization_limit);
+        let message = match (serialized, reply) {
+            (Err(BoundedJsonError::LimitExceeded { .. }), Some(route)) => {
+                tracing::warn!(id = %route.id, serialization_limit, "CDP response exceeds writer budget");
+                route.size_error(serialization_limit)
+            }
+            (result, _) => result,
+        };
+        let message = match message {
             Ok(message) => message,
             Err(BoundedJsonError::LimitExceeded { .. }) => {
                 tracing::warn!(
@@ -234,6 +254,43 @@ impl CdpSocketSink {
                 close_rx,
             },
         )
+    }
+}
+
+// Serialization consumes the response (including the outerHTML fast path).
+// Keep just the routing fields. Never parse a raw inspector payload here.
+struct ReplyRoute {
+    id: Number,
+    session_id: Option<String>,
+}
+
+impl ReplyRoute {
+    fn from_message(message: &InspectorJson, limit: usize) -> Option<Self> {
+        if message.has_field("method")
+            || !(message.has_field("result") || message.has_field("error"))
+            || message.session_id().is_some_and(|id| id.len() > limit)
+        {
+            return None;
+        }
+        let id = message
+            .id_i64()
+            .map(Number::from)
+            .or_else(|| message.id_u64().map(Number::from))?;
+        Some(Self {
+            id,
+            session_id: message.session_id().map(str::to_owned),
+        })
+    }
+
+    fn size_error(self, limit: usize) -> Result<String, BoundedJsonError> {
+        let mut reply = serde_json::json!({
+            "id": self.id,
+            "error": { "code": -32000, "message": "Response exceeds CDP output buffer limit" }
+        });
+        if let Some(session_id) = self.session_id {
+            reply["sessionId"] = Value::String(session_id);
+        }
+        to_string_with_limit(&reply, limit)
     }
 }
 

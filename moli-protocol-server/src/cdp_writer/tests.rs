@@ -269,9 +269,16 @@ fn raw_inspector_output_preserves_utf16_and_enforces_exact_wire_byte_limits() {
         "the first output still reserves the exact byte budget"
     );
     drop(envelope);
-    let (sink, _output, close) = test_sink_with_limits(2, expected.len(), expected.len() - 1);
-    assert!(!sink.enqueue_owned_message(message.clone()));
-    assert!(*close.borrow());
+    let (sink, mut output, close) = test_sink_with_limits(2, expected.len(), expected.len() - 1);
+    assert!(sink.enqueue_owned_message(message.clone()));
+    let Ok(SocketWriterCommand::Output(envelope)) = output.try_recv() else {
+        panic!("expected a CDP command error")
+    };
+    let reply: Value = serde_json::from_str(&envelope.message).unwrap();
+    assert_eq!(reply["id"], u64::MAX);
+    assert_eq!(reply["sessionId"], "SID-\"");
+    assert_eq!(reply["error"]["code"], -32000);
+    assert!(!*close.borrow());
     assert!(!message.is_materialized());
 }
 
@@ -294,4 +301,37 @@ fn raw_utf16_serialization_obeys_the_same_exact_wire_byte_limit() {
     assert!(
         message.retained_bytes(|_| panic!("raw payload must use raw accounting")) >= text.len()
     );
+}
+
+#[test]
+fn oversized_response_releases_budget_and_next_command_succeeds() {
+    let (sink, mut out, close) = test_sink_with_limits(2, 256, 256);
+    for (id, result) in [
+        (-1, json!({"outerHTML": "x".repeat(1024)})),
+        (2, json!({"body": "x".repeat(1024)})),
+    ] {
+        assert!(sink.enqueue_owned_message(json!({"id": id, "result": result})));
+        let Ok(SocketWriterCommand::Output(envelope)) = out.try_recv() else {
+            panic!("expected a response")
+        };
+        let reply: Value = serde_json::from_str(&envelope.message).unwrap();
+        assert_eq!(reply["id"], id);
+        assert!(reply.get("sessionId").is_none());
+        assert_eq!(reply["error"]["code"], -32000);
+        assert_eq!(sink.pending_byte_budget.current(), envelope.message.len());
+    }
+    assert_eq!(sink.pending_byte_budget.current(), 0);
+    assert!(sink.enqueue_owned_message(json!({"id": 3, "result": {}})));
+    assert!(!*close.borrow());
+}
+
+#[test]
+fn oversized_event_cannot_be_substituted_with_a_command_error() {
+    let (sink, mut output, close) = test_sink_with_limits(2, 256, 256);
+    assert!(!sink.enqueue_owned_message(json!({
+        "method": "Network.dataReceived",
+        "params": {"data": "A".repeat(512)}
+    })));
+    assert!(*close.borrow());
+    assert!(output.try_recv().is_err());
 }

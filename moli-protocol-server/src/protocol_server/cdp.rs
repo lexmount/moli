@@ -233,13 +233,21 @@ fn requests_tab_targets(uri: &Uri) -> bool {
         .is_some_and(|query| query.split('&').any(|component| component == "for_tab"))
 }
 
+fn devtools_websocket(ws: WebSocketUpgrade) -> WebSocketUpgrade {
+    // Match kReceiveBufferSizeForDevTools for both single-frame and
+    // fragmented CDP messages. Leave unrelated WebSockets unchanged.
+    const MAX_RECEIVE_BYTES: usize = 100 * 1024 * 1024;
+    ws.max_frame_size(MAX_RECEIVE_BYTES)
+        .max_message_size(MAX_RECEIVE_BYTES)
+}
+
 pub(super) async fn ws_browser_upgrade_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
 ) -> Response {
     let owner_registry = state.cdp_owner_registry;
     let control = state.control;
-    ws.on_upgrade(move |socket| {
+    devtools_websocket(ws).on_upgrade(move |socket| {
         run_shared_frontend_socket(
             socket,
             owner_registry,
@@ -282,7 +290,7 @@ fn target_ws_upgrade_response(
     endpoint: crate::cdp_frontend::CdpFrontendEndpoint,
     control: super::BrowserInstanceControl,
 ) -> Response {
-    ws.on_upgrade(move |socket| async move {
+    devtools_websocket(ws).on_upgrade(move |socket| async move {
         run_cdp_frontend_socket(
             socket,
             endpoint,
