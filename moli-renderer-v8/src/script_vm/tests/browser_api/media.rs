@@ -2909,6 +2909,43 @@ fn cue_line_and_position_convert_objects_as_keywords() {
 }
 
 #[test]
+fn script_created_vtt_regions_validate_values_and_keep_cue_identity() {
+    let mut vm = new_storage_html_test_vm("https://vtt-region.test/");
+    vm.eval(r#"
+      (() => {
+        const assert = (ok, message) => { if (!ok) throw Error(message); };
+        const throws = (fn, name) => {
+          try { fn(); } catch (e) { assert(e.name === name, e); return; }
+          throw Error('Expected ' + name);
+        };
+        const foreign = document.body.appendChild(document.createElement('iframe')).contentWindow;
+        const cue = new VTTCue(0, 1, 'text');
+        const region = new foreign.VTTRegion();
+        assert(cue.region === null && region.id === '' && region.lines === 3 && region.scroll === '', 'defaults');
+        for (const [key, initial] of Object.entries({
+          width: 100, regionAnchorX: 0, regionAnchorY: 100, viewportAnchorX: 0, viewportAnchorY: 100
+        })) {
+          assert(region[key] === initial, key);
+          region[key] = 12.5;
+          for (const value of [-1, 101]) throws(() => region[key] = value, 'IndexSizeError');
+          throws(() => region[key] = Infinity, 'TypeError');
+          assert(region[key] === 12.5, 'failed write to ' + key);
+        }
+        region.lines = -1;
+        region.id = '\udc00';
+        region.scroll = 'up';
+        region.scroll = 'invalid';
+        assert(region.id === '\udc00' && region.lines === 4294967295 && region.scroll === 'up', 'conversion');
+        cue.region = region;
+        throws(() => cue.region = {}, 'TypeError');
+        assert(cue.region === region, 'foreign region identity');
+        cue.region = undefined;
+        assert(cue.region === null, 'clear');
+      })()
+    "#).unwrap();
+}
+
+#[test]
 fn vtt_cue_accessors_follow_webidl_and_resort_track_cues() {
     let mut vm = new_storage_test_vm("https://vtt-cue-accessors.test/");
 

@@ -727,6 +727,7 @@ interfaces! {
 
 
     VTTCue: TextTrackCue;
+    VTTRegion;
     ValidityState;
     ViewTransition;
     ViewTransitionTypeSet;

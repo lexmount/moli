@@ -19,7 +19,11 @@ use crate::native_bridge::throw_dom_exception;
 use crate::util::{get_private_value, set_private_value, v8str};
 use crate::web_api_interfaces;
 use crate::webidl;
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi::media_cue_values::TEXT_TRACK_CUE_REGION_SLOT;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
+
+mod region;
+pub(super) use region::vtt_region_constructor_callback;
 
 pub(crate) fn text_track_cue_times<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -106,6 +110,9 @@ struct TextTrackCueTemplateDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::VTTCue, enumerable)]
 struct VttCueTemplateDeclaration {
+    #[webapi(accessor_property, resolved_getter = cue_region_getter, resolved_setter = cue_region_setter)]
+    region: (),
+
     #[webapi(
         accessor_property,
         getter = text_track_cue_vertical_getter,
@@ -614,6 +621,41 @@ fn text_track_cue_id_setter<'s>(
     set_private_string(scope, receiver, TEXT_TRACK_CUE_ID_SLOT, &value);
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "VTTCue.region")]
+struct RegionSetterArgs<'s> {
+    #[webidl(required, nullable, interface = web_api_interfaces::VTTRegion)]
+    region: Option<v8::Local<'s, v8::Object>>,
+}
+
+fn cue_region_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    rv.set(
+        get_private_value(scope, instance.target(), TEXT_TRACK_CUE_REGION_SLOT)
+            .expect("initialized VTTCue region"),
+    );
+}
+
+fn cue_region_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(parsed) = webidl::parse_args::<RegionSetterArgs>(scope, &args) else {
+        return;
+    };
+    let value = parsed
+        .region
+        .map(Into::into)
+        .unwrap_or_else(|| v8::null(scope).into());
+    set_private_value(scope, instance.target(), TEXT_TRACK_CUE_REGION_SLOT, value);
+}
+
 fn text_track_cue_vertical_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1050,6 +1092,7 @@ pub(super) fn install_media_cue_template_bindings<'s>(
         "TextTrackCue" => {
             TextTrackCueTemplateDeclaration::initialize_prototype_template(scope, prototype)
         }
+        "VTTRegion" => region::install(scope, prototype),
         "VTTCue" => VttCueTemplateDeclaration::initialize_prototype_template(scope, prototype),
         _ => {}
     }
