@@ -3433,6 +3433,7 @@ fn wrap_typing_text(
             wrap(runtime, wrapper)?;
         }
     }
+    let mut font = None;
     for change in styles
         .changes()
         .rev()
@@ -3443,8 +3444,21 @@ fn wrap_typing_text(
         {
             continue;
         }
+        // Legacy font commands target the same run. Keep one outer font
+        // around its semantic tags and styles that require a CSS span.
+        if !css && let Some((name, value)) = change.font_attribute() {
+            let wrapper =
+                *font.get_or_insert_with(|| create_editing_element(runtime, document, "font"));
+            runtime
+                .dom_host_mut()
+                .set_attribute_ns(wrapper, None, None, name, value);
+            continue;
+        }
         let wrapper = create_inline_style_wrapper(runtime, document, change, css, None);
         wrap(runtime, wrapper)?;
+    }
+    if let Some(font) = font {
+        wrap(runtime, font)?;
     }
     Some(root)
 }

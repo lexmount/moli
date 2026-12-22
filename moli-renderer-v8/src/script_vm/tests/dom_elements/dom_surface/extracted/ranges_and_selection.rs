@@ -9805,6 +9805,54 @@ fn exec_command_forecolor_joins_compatible_runs_across_selection_boundaries() {
 }
 
 #[test]
+fn exec_command_typing_combines_pending_legacy_font_attributes() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing-legacy-font.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r##"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const exec = (command, value = "") => document.execCommand(command, false, value);
+  const family = ["fontName", "monospace"], size = ["fontSize", "5"], color = ["foreColor", "#ff0000"];
+  box.focus();
+  for (const [commands, check] of [
+    [[color, ["bold"], size, family],
+      font => font.color === "#ff0000" && font.innerHTML === "<b>b</b>"],
+    [[family, color, size, ["backColor", "#00dddd"]],
+      font => font.color === "#ff0000" && font.firstElementChild?.style.backgroundColor === "rgb(0, 221, 221)"],
+    [[size, family, ["foreColor", "rgba(0, 0, 255, 0.5)"]],
+      font => !font.hasAttribute("color") && font.firstElementChild?.style.color === "rgba(0, 0, 255, 0.5)"]
+  ]) {
+    box.textContent = "ac";
+    selection.collapse(box.firstChild, 1);
+    exec("styleWithCSS", "false");
+    if (!commands.every(args => exec(...args)) || box.innerHTML !== "ac" ||
+        !exec("insertText", "b")) return "commands";
+    const after = box.innerHTML;
+    const font = box.firstElementChild;
+    if (box.querySelectorAll("font").length !== 1 || font.localName !== "font" ||
+        font.face !== "monospace" || font.size !== "5" || font.textContent !== "b" ||
+        box.textContent !== "abc" || !selection.isCollapsed || !font.contains(selection.anchorNode) ||
+        selection.anchorOffset !== 1 || !check(font)) return after;
+    if (!exec("undo") || box.innerHTML !== "ac" || !exec("redo") || box.innerHTML !== after)
+      return "history";
+  }
+
+  box.textContent = "ac";
+  selection.collapse(box.firstChild, 1);
+  exec("styleWithCSS", "true");
+  if (![family, size, color].every(args => exec(...args)) || !exec("insertText", "b") ||
+      box.querySelector("font") || document.queryCommandValue("fontSize") !== "5" ||
+      document.queryCommandValue("foreColor") !== "rgb(255, 0, 0)") return box.innerHTML;
+  return "ok";
+})()
+"##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_combines_legacy_font_attributes_and_reuses_inherited_color() {
     let mut vm = new_parsed_test_vm(
         "https://inline-font-editing.test/",
