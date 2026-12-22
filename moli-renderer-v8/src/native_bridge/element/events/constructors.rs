@@ -407,6 +407,16 @@ pub(crate) fn construct_focus_event<'s>(
     Some(event)
 }
 
+/// The caller enters the target Window's realm before dispatch. The Window
+/// itself is the view, and there is no related element across documents.
+pub(crate) fn construct_window_focus_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    event_type: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let view = scope.get_current_context().global(scope);
+    construct_focus_event(scope, event_type, None, false, Some(view))
+}
+
 /// An element's focus event carries its Document's Window as `view` and is
 /// created in that Document's Realm.
 pub(crate) fn construct_element_focus_event<'s>(

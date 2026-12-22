@@ -282,7 +282,6 @@ use event_handlers::{
 };
 pub(crate) use events::ClickEventSource;
 use events::construct_click_event;
-pub(crate) use events::construct_element_focus_event;
 #[cfg(test)]
 pub(crate) use events::construct_focus_event;
 #[cfg(any(test, feature = "devtools"))]
@@ -302,6 +301,7 @@ pub(crate) use events::{
     construct_mouse_event_with_related_target_for_target, construct_pointer_event,
     construct_wheel_event_for_target,
 };
+pub(crate) use events::{construct_element_focus_event, construct_window_focus_event};
 #[cfg(feature = "devtools")]
 pub(crate) use focus::focus_live_element_for_inspector;
 pub(crate) use focus::is_disabled_form_control;
