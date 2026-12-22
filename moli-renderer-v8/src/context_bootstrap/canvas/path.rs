@@ -162,15 +162,17 @@ impl Canvas2dPathState {
     }
 
     pub(super) fn rect(&mut self, x: f64, y: f64, width: f64, height: f64) {
-        if ![x, y, width, height].into_iter().all(f64::is_finite)
+        let right = x + width;
+        let bottom = y + height;
+        if ![x, y, right, bottom].into_iter().all(f64::is_finite)
             || self.inverse_transform().is_none()
         {
             return;
         }
         self.move_to(x, y);
-        self.line_to(x + width, y);
-        self.line_to(x + width, y + height);
-        self.line_to(x, y + height);
+        self.line_to(right, y);
+        self.line_to(right, bottom);
+        self.line_to(x, bottom);
         self.close_path();
     }
 
@@ -622,6 +624,22 @@ mod tests {
         ));
         assert_eq!(path.elements.len(), 2);
         assert_eq!(path.current, (4.0, 5.0));
+    }
+
+    #[test]
+    fn rect_rejects_overflow_before_opening_a_new_subpath() {
+        let mut path = Canvas2dPathState::default();
+        path.move_to(1., 2.);
+        path.line_to(3., 4.);
+        let count = path.elements.len();
+        path.rect(f64::MAX, 1., f64::MAX, 2.);
+        path.rect(1., -f64::MAX, 2., -f64::MAX);
+        assert_eq!(path.elements.len(), count);
+        assert_eq!(path.current, (3., 4.));
+        assert!(!path.just_closed);
+        path.rect(6., 8., -3., -2.);
+        assert!(path.just_closed);
+        assert_eq!(path.current, (6., 8.));
     }
 
     #[test]
