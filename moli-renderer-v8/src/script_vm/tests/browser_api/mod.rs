@@ -68,6 +68,8 @@ mod performance;
 mod performance_memory;
 mod platform_identity;
 mod pointer_capture;
+#[cfg(feature = "devtools")]
+mod pointer_drag_release;
 mod pointer_lock;
 mod pointing_event_init;
 mod popup_hyperlinks;

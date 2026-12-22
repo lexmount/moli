@@ -2142,20 +2142,27 @@ impl ScriptVm {
                         position,
                         modifiers,
                     });
+                    // A threshold-crossing move can already be over a drop target.
+                    // Give capture precedence, then the original press if it survived dragstart.
+                    let cancel_target = runtime()
+                        .active_pointer_capture_target(pointer_id)
+                        .or_else(|| runtime().mouse_button_press_handle(0))
+                        .or_else(|| runtime().pointer_origin(pointer_id).target())
+                        .unwrap_or(drag_start_handle);
                     unsafe { &mut *runtime_ptr }.clear_mouse_presses();
-                    // dragstart can remove the pressed node before cancellation.
-                    let cancel_target = runtime().pointer_origin(pointer_id).target();
+                    let mut cancel_pointer = pointer.clone();
+                    cancel_pointer.pressure = 0.0;
                     let cancel = PreparedPointerEvent {
-                        coordinates: cancel_target.map(coordinates_for).unwrap_or_default(),
+                        coordinates: coordinates_for(cancel_target),
                         button: -1,
                         buttons: 0,
-                        pointer: &pointer,
+                        pointer: &cancel_pointer,
                         modifiers,
                     };
                     unsafe { &mut *runtime_ptr }.set_pointer_buttons_active(pointer_id, false);
                     let event = cancel.construct(scope, "pointercancel");
-                    if let (Some(target), Some(event)) = (cancel_target, event) {
-                        let _ = dispatch_public_event(scope, runtime_ptr, target, event);
+                    if let Some(event) = event {
+                        let _ = dispatch_public_event(scope, runtime_ptr, cancel_target, event);
                     }
                     cancel.release_capture(scope, runtime_ptr, event);
                     cancel.update_boundary(scope, runtime_ptr, None, position, sampled.as_deref());
