@@ -54,3 +54,20 @@ pub(super) fn token_list_attribute_name(kind: DomTokenListKind) -> &'static str 
         DomTokenListKind::Sizes => "sizes",
     }
 }
+
+/// Read-only indexed operations need unique tokens in source order. Stop
+/// scanning as soon as the requested position is reached.
+pub(super) fn indexed_tokens(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    kind: DomTokenListKind,
+) -> impl Iterator<Item = &str> {
+    let mut seen = std::collections::HashSet::new();
+    runtime
+        .dom_host()
+        .dom()
+        .find_attribute(handle, token_list_attribute_name(kind))
+        .into_iter()
+        .flat_map(|attribute| attribute.value().split_ascii_whitespace())
+        .filter(move |&token| seen.insert(token))
+}

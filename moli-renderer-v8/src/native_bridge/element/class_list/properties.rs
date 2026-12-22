@@ -1,6 +1,6 @@
 use super::{
     identity::class_list_runtime_handle_and_kind_from_object,
-    tokens::{class_list_tokens, token_list_attribute_name},
+    tokens::{indexed_tokens, token_list_attribute_name},
     *,
 };
 
@@ -15,7 +15,7 @@ pub(super) fn class_list_length_getter_callback(
         rv.set_null();
         return;
     };
-    let length = class_list_tokens(unsafe { &*runtime_ptr }, handle, kind).len() as i32;
+    let length = indexed_tokens(unsafe { &*runtime_ptr }, handle, kind).count() as i32;
     rv.set(v8::Integer::new(scope, length).into());
 }
 
