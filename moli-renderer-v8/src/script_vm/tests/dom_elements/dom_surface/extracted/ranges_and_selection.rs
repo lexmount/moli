@@ -1727,6 +1727,53 @@ fn select_all_start_honors_command_listeners() {
 }
 
 #[test]
+fn typing_across_inline_runs_ignores_a_replaced_selection_range_method() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = '<b>ab</b><i>cd</i>';
+            el.focus();
+            const s = getSelection();
+            s.setBaseAndExtent(el.firstChild.firstChild, 1, el.lastChild.firstChild, 1);
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+            el.contains = fail;
+            s.getRangeAt = fail;
+            return document.execCommand('insertText', false, 'T') && el.textContent === 'aTd';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
+fn typing_uses_native_boundaries_even_if_selection_properties_are_shadowed() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = 'abc';
+            el.focus();
+            const s = getSelection();
+            s.setBaseAndExtent(el.firstChild, 2, el.firstChild, 1);
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+            el.contains = fail;
+            for (const name of ['anchorNode','anchorOffset','focusNode','focusOffset','rangeCount']) {
+                Object.defineProperty(s, name, {get: fail, configurable: true});
+            }
+            s.getRangeAt = fail;
+            return document.execCommand('insertText', false, 'X') && el.textContent === 'aXc';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn select_all_start_respects_control_selection() {
     let mut vm = new_parsed_test_vm(
         "https://select-all-control-event.test/",
@@ -1757,6 +1804,32 @@ fn select_all_start_respects_control_selection() {
         "1"
     );
     assert_eq!(vm.eval("field.value = ''; report()").unwrap(), "true,1,0,0");
+}
+
+#[test]
+fn typing_collapses_the_native_caret_after_a_supplementary_character() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const el = document.body.appendChild(document.createElement('div'));
+            el.contentEditable = 'true';
+            el.innerHTML = 'abc';
+            el.focus();
+            const s = getSelection();
+            s.setBaseAndExtent(el.firstChild, 2, el.firstChild, 1);
+            const fail = () => { throw new Error('unexpected public DOM hook'); };
+            const previous = s.getRangeAt(0);
+            s.collapse = fail;
+            return document.execCommand('insertText', false, '🌿') &&
+                el.textContent === 'a🌿c' && s.getRangeAt(0) !== previous &&
+                s.isCollapsed && s.anchorNode === el.firstChild && s.anchorOffset === 3;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
 }
 
 #[test]

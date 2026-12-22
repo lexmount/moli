@@ -6,7 +6,7 @@ pub(crate) use devtools::{
     perform_auxiliary_link_default_action, perform_drop_default_action,
 };
 
-use crate::context_bootstrap::selection_value_for_window;
+use crate::context_bootstrap::{collapse_selection_to, selection_value_for_window};
 use crate::dom::{
     forms::{ButtonTypeState, InputType},
     native::{Element, Node},
@@ -51,41 +51,9 @@ use super::targets::{
     navigate_target_browsing_context, queue_top_level_location_navigation,
 };
 
-fn call_node_contains(
-    scope: &mut v8::PinScope<'_, '_>,
-    target: v8::Local<'_, v8::Object>,
-    candidate: v8::Local<'_, v8::Object>,
-) -> bool {
-    let Some(contains) = target.get(scope, v8str(scope, "contains").into()) else {
-        return false;
-    };
-    let Ok(contains) = v8::Local::<v8::Function>::try_from(contains) else {
-        return false;
-    };
-    contains
-        .call(scope, target.into(), &[candidate.into()])
-        .is_some_and(|value| value.boolean_value(scope))
-}
-
 fn window_selection<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
     selection_value_for_window(scope, global)
-}
-
-fn collapse_selection_to(
-    scope: &mut v8::PinScope<'_, '_>,
-    selection: v8::Local<'_, v8::Object>,
-    node: v8::Local<'_, v8::Object>,
-    offset: u32,
-) {
-    let Some(collapse) = selection.get(scope, v8str(scope, "collapse").into()) else {
-        return;
-    };
-    let Ok(collapse) = v8::Local::<v8::Function>::try_from(collapse) else {
-        return;
-    };
-    let offset = v8::Integer::new_from_unsigned(scope, offset);
-    let _ = collapse.call(scope, selection.into(), &[node.into(), offset.into()]);
 }
 
 fn selected_text_node_range<'s>(
@@ -93,34 +61,9 @@ fn selected_text_node_range<'s>(
     target: v8::Local<'s, v8::Object>,
     selection: v8::Local<'s, v8::Object>,
 ) -> Option<(v8::Local<'s, v8::Object>, usize, usize)> {
-    let anchor_node = selection.get(scope, v8str(scope, "anchorNode").into())?;
-    let focus_node = selection.get(scope, v8str(scope, "focusNode").into())?;
-    if anchor_node.is_null_or_undefined()
-        || focus_node.is_null_or_undefined()
-        || !anchor_node.strict_equals(focus_node)
-    {
-        return None;
-    }
-    let node = v8::Local::<v8::Object>::try_from(anchor_node).ok()?;
-    if object_number_property(scope, node, "nodeType")? as u32 != 3 {
-        return None;
-    }
-    if !call_node_contains(scope, target, node) {
-        return None;
-    }
-    let anchor_offset = object_number_property(scope, selection, "anchorOffset")?;
-    let focus_offset = object_number_property(scope, selection, "focusOffset")?;
-    if !anchor_offset.is_finite()
-        || !focus_offset.is_finite()
-        || anchor_offset < 0.0
-        || focus_offset < 0.0
-    {
-        return None;
-    }
-    // Selection offsets address UTF-16 code units, including within text nodes.
-    let start = anchor_offset.min(focus_offset) as usize;
-    let end = anchor_offset.max(focus_offset) as usize;
-    Some((node, start, end))
+    let range = crate::context_bootstrap::editing_host_range(scope, target, selection)?;
+    let (node, start, end) = range.text?;
+    Some((node, start as usize, end as usize))
 }
 
 fn replace_text_node_range(
@@ -153,19 +96,7 @@ fn selected_dom_range<'s>(
     target: v8::Local<'s, v8::Object>,
     selection: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if object_number_property(scope, selection, "rangeCount")? < 1.0 {
-        return None;
-    }
-    let anchor_node = object_property_as_object(scope, selection, "anchorNode")?;
-    let focus_node = object_property_as_object(scope, selection, "focusNode")?;
-    if !call_node_contains(scope, target, anchor_node)
-        || !call_node_contains(scope, target, focus_node)
-    {
-        return None;
-    }
-    let zero = v8::Integer::new_from_unsigned(scope, 0);
-    call_object_method(scope, selection, "getRangeAt", &[zero.into()])
-        .and_then(|range| v8::Local::<v8::Object>::try_from(range).ok())
+    Some(crate::context_bootstrap::editing_host_range(scope, target, selection)?.range)
 }
 
 fn create_text_node<'s>(

@@ -21,7 +21,7 @@ mod edit;
 mod ranges;
 
 pub(super) use accessors::selection_attribute_getter_callback;
-pub(crate) use collapse::select_all_children;
+pub(crate) use collapse::{collapse_selection_to, select_all_children};
 pub(super) use collapse::{
     selection_collapse_callback, selection_collapse_to_end_callback,
     selection_collapse_to_start_callback, selection_extend_callback,
@@ -35,3 +35,36 @@ pub(super) use ranges::{
     selection_get_composed_ranges_callback, selection_get_range_at_callback,
     selection_remove_all_ranges_callback, selection_remove_range_callback,
 };
+
+pub(crate) struct EditingHostRange<'s> {
+    pub(crate) range: v8::Local<'s, v8::Object>,
+    pub(crate) text: Option<(v8::Local<'s, v8::Object>, u32, u32)>,
+}
+
+/// Use ordered endpoints from the live Range even for backward selections.
+pub(crate) fn editing_host_range<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    selection: v8::Local<'s, v8::Object>,
+) -> Option<EditingHostRange<'s>> {
+    let target = crate::native_bridge::callback_value_dom_handle(scope, target.into())?;
+    let range = selection_range(scope, selection)?;
+    let bounds = super::range::native_range_boundary_handles(scope, range)?;
+    let host = unsafe { &*context_host_ptr_from_global_bridge(scope)? };
+    let dom = host.dom_host().dom();
+    let start = bounds.start.container;
+    let end = bounds.end.container;
+    if !dom.contains(target, start) || !dom.contains(target, end) {
+        return None;
+    }
+    let text = if start == end && dom.node(start)?.as_text().is_some() {
+        Some((
+            crate::util::node_wrapper_from_handle(scope, start)?,
+            bounds.start.offset,
+            bounds.end.offset,
+        ))
+    } else {
+        None
+    };
+    Some(EditingHostRange { range, text })
+}
