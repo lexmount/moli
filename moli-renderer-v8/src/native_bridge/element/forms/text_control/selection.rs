@@ -9,6 +9,8 @@ use super::*;
 use crate::dom::forms::parse_non_negative_length_attribute;
 use crate::native_bridge::element::{
     TextEditInputType, construct_input_event, dispatch_beforeinput,
+    form_control_is_effectively_disabled,
+    rendered_state::{ElementBoxState, ElementRenderedState},
 };
 #[cfg(feature = "devtools")]
 use crate::util::{
@@ -199,14 +201,24 @@ enum TextControlEditEvents {
 }
 
 pub(crate) fn is_text_control_user_editable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    is_text_control(runtime, handle)
-        && runtime.dom_host().is_connected(handle)
-        && !crate::native_bridge::element::form_control_is_effectively_disabled(runtime, handle)
-        && runtime
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_none_or(|element| !element.has_attribute("readonly"))
+    let dom = runtime.dom_host();
+    if !is_text_control(runtime, handle)
+        || !dom.is_connected(handle)
+        || form_control_is_effectively_disabled(runtime, handle)
+        || dom
+            .element(handle)
+            .is_none_or(|element| element.has_attribute("readonly"))
+    {
+        return false;
+    }
+
+    // Focus can outlive the editor until the next rendering update. Check
+    // the current style again after event listeners have had a chance to hide it.
+    let rendered = ElementRenderedState::read(runtime, handle);
+    rendered.box_state() == ElementBoxState::Box
+        && rendered
+            .target_style()
+            .is_some_and(|style| style.visibility_visible && !style.hides_contents)
 }
 
 fn replace_text_control_selection_with_events(

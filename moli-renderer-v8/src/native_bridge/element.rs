@@ -322,6 +322,8 @@ pub(crate) use focus::{perform_mouse_focus_default_action, update_focus_preservi
 pub(crate) use forms::cache_input_files_from_selected_files;
 #[cfg(feature = "devtools")]
 pub(crate) use forms::perform_implicit_submission_from_control;
+#[cfg(feature = "molio")]
+pub(crate) use forms::replace_text_control_selection_after_beforeinput;
 #[cfg(feature = "devtools")]
 pub(crate) use forms::text_control_set_selection_range_with_direction_internal;
 pub(super) use forms::{
@@ -427,15 +429,12 @@ pub(super) use forms::{
 };
 pub(crate) use forms::{control_label_handles, v8_pattern_is_usable};
 pub(crate) use forms::{
-    dispatch_text_control_event, is_text_control, queue_text_control_selection_change_event,
-    replace_text_control_selection, replace_text_control_selection_for_insert_html,
-    text_control_set_selection_range_internal, text_control_value,
+    dispatch_text_control_event, is_text_control, is_text_control_user_editable,
+    queue_text_control_selection_change_event, replace_text_control_selection,
+    replace_text_control_selection_for_insert_html, text_control_set_selection_range_internal,
+    text_control_value,
 };
 pub(crate) use forms::{form_control_is_effectively_disabled, input_files_for_object};
-#[cfg(feature = "molio")]
-pub(crate) use forms::{
-    is_text_control_user_editable, replace_text_control_selection_after_beforeinput,
-};
 pub(in crate::native_bridge) use forms::{
     resize_select_options, select_add_insertion_point, select_options_resize_target,
 };
