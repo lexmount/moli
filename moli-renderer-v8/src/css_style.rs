@@ -70,7 +70,7 @@ impl<'a> CssPropertyInput<'a> {
                 priority,
             } => match property {
                 CssomProperty::Name(name) => {
-                    ParsedCssomProperty::parse(name, value, priority, context)
+                    moli_css_parse::parse_cssom_property_in_context(name, value, priority, context)
                 }
                 CssomProperty::Id(id) => {
                     ParsedCssomProperty::parse_by_id(id.clone(), value, priority, context)

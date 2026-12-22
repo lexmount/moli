@@ -10,9 +10,10 @@ pub use moli_webapi::css_stylesheet::{
     CSS_RULE_PARENT_STYLE_SHEET_SLOT, CSS_RULE_STYLE_RULE_TYPE, CSS_RULE_SUPPORTS_RULE_TYPE,
     CSS_RULE_UNKNOWN_RULE_TYPE, CSS_STYLE_SHEET_RULES_SLOT, CssAtRuleDeclaration,
     CssFontFeatureValuesRuleDeclaration, CssKeyframeRuleDeclaration, CssMarginRuleDeclaration,
-    CssNestedDeclarationsRuleDeclaration, CssPropertyRuleDeclaration, CssRuleConstantsDeclaration,
-    CssRuleListDeclaration, CssStyleRuleDeclaration, CssStyleSheetDeclaration,
-    MediaListDeclaration, STYLE_SHEET_LIST_LENGTH_SLOT, StyleSheetListDeclaration,
+    CssNestedDeclarationsRuleDeclaration, CssPrivateRuleDeclaration, CssPropertyRuleDeclaration,
+    CssRuleConstantsDeclaration, CssRuleListDeclaration, CssStyleRuleDeclaration,
+    CssStyleSheetDeclaration, MediaListDeclaration, STYLE_SHEET_LIST_LENGTH_SLOT,
+    StyleSheetListDeclaration,
 };
 
 pub const CSS_STYLE_SHEET_OWNER_RULE_SLOT: &str = "__moliCssStyleSheetOwnerRule";
@@ -478,7 +479,7 @@ pub struct CssStyleRulePrototypeDeclaration {
         resolved_setter = css_style_rule_style_setter_callback
     )]
     pub style: (),
-    #[webapi(accessor_property, resolved_getter = css_style_rule_css_rules_getter_callback)]
+    #[webapi(accessor_property, getter = css_grouping_rule_css_rules_getter_callback)]
     pub css_rules: (),
 }
 

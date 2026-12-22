@@ -30,7 +30,7 @@ pub(crate) fn css_rule_nested_rules_slot_for_stylo_rule_type(
 ) -> Option<&'static str> {
     match rule_type {
         CssRuleType::Keyframes => Some(CSS_KEYFRAMES_RULE_RULES_SLOT),
-        CssRuleType::Style => Some(CSS_STYLE_RULE_NESTED_RULES_SLOT),
+        CssRuleType::Style | CssRuleType::Private => Some(CSS_STYLE_RULE_NESTED_RULES_SLOT),
         CssRuleType::Media
         | CssRuleType::Supports
         | CssRuleType::Container
@@ -201,6 +201,7 @@ fn css_at_rule_interface(rule_type: CssRuleType) -> moli_webapi_declare::WebApiI
         CssRuleType::Scope => web_api_interfaces::CSSScopeRule::DESCRIPTOR,
         CssRuleType::StartingStyle => web_api_interfaces::CSSStartingStyleRule::DESCRIPTOR,
         CssRuleType::Function => web_api_interfaces::CSSFunctionRule::DESCRIPTOR,
+        CssRuleType::Private => web_api_interfaces::CSSPrivateRule::DESCRIPTOR,
         CssRuleType::Mixin => web_api_interfaces::CSSMixinRule::DESCRIPTOR,
         CssRuleType::ApplyBlock => web_api_interfaces::CSSApplyBlockRule::DESCRIPTOR,
         CssRuleType::ContentsBlock => web_api_interfaces::CSSContentsBlockRule::DESCRIPTOR,

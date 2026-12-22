@@ -43,6 +43,7 @@ pub(crate) fn rule_nesting_for_parent<'s>(
         let rule_type = if matches!(
             rule_type,
             CssRuleType::Mixin
+                | CssRuleType::Private
                 | CssRuleType::ApplyBlock
                 | CssRuleType::ContentsBlock
         ) {

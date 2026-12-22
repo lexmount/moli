@@ -75,6 +75,17 @@ pub struct CssFontFeatureValuesRuleDeclaration<'scope> {
 }
 
 #[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::CSSPrivateRule)]
+pub struct CssPrivateRuleDeclaration<'scope> {
+    #[webapi(slot = CSS_AT_RULE_TYPE_SLOT)]
+    pub rule_type: u32,
+    #[webapi(slot = CSS_RULE_PARENT_RULE_SLOT)]
+    pub parent_rule: Option<v8::Local<'scope, v8::Object>>,
+    #[webapi(slot = CSS_RULE_PARENT_STYLE_SHEET_SLOT)]
+    pub parent_style_sheet: Option<v8::Local<'scope, v8::Object>>,
+}
+
+#[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSPropertyRule)]
 pub struct CssPropertyRuleDeclaration<'scope> {
     #[webapi(slot = CSS_AT_RULE_TYPE_SLOT)]

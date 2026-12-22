@@ -1323,6 +1323,7 @@ pub(crate) fn finish_context_bootstrap(
         ("CSSNamespaceRule", "CSSNamespaceRule"),
         ("CSSCounterStyleRule", "CSSCounterStyleRule"),
         ("CSSStyleRule", "CSSStyleRule"),
+        ("CSSPrivateRule", "CSSPrivateRule"),
         ("CSSNestedDeclarations", "CSSNestedDeclarations"),
         ("CSSFunctionRule", "CSSFunctionRule"),
         ("CSSMixinRule", "CSSMixinRule"),

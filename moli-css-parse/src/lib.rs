@@ -35,7 +35,9 @@ pub use color::{
     parse_css_color_to_srgb_bytes, parse_specified_color, serialize_color_well_value,
 };
 pub use counter_style::CssCounterStyleProperty;
-pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
+pub use cssom_block::{
+    CssDeclarationBlock, parse_cssom_property_in_context, parse_declaration_block,
+};
 pub use cssom_property::parse_typed_property;
 pub use declaration::{
     CssDeclaration, parse_inspector_declarations, recover_stylesheet_eof_open_var_declaration_text,

@@ -75,6 +75,13 @@ pub(crate) fn build_css_rule_object_from_native_binding<'s>(
             parent_style_sheet,
             parent_rule,
         ),
+        CssRuleType::Private => CssPrivateRuleDeclaration {
+            rule_type: CSS_RULE_UNKNOWN_RULE_TYPE,
+            parent_style_sheet,
+            parent_rule,
+        }
+        .bind(scope)
+        .ok()?,
         CssRuleType::Property => CssPropertyRuleDeclaration {
             rule_type: CSS_RULE_UNKNOWN_RULE_TYPE,
             parent_style_sheet,
