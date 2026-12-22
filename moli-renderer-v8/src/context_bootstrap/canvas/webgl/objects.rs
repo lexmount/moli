@@ -40,24 +40,13 @@ pub(super) fn attributes<'s>(
     obj
 }
 
-fn map<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    ctx: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Map>> {
-    get_private_value(scope, ctx, OBJECTS)?.try_cast().ok()
-}
-
-fn key<'s>(scope: &mut v8::PinScope<'s, '_>, kind: Kind, id: u32) -> v8::Local<'s, v8::Value> {
-    v8::Number::new(scope, ((kind as u64) << 32 | u64::from(id)) as f64).into()
-}
-
 pub(super) fn current_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     obj: v8::Local<'s, v8::Object>,
     ctx: v8::Local<'s, v8::Object>,
 ) -> bool {
     get_private_value(scope, obj, OWNER)
-        .zip(map(scope, ctx))
+        .zip(get_private_object(scope, ctx, OBJECTS))
         .is_some_and(|(owner, registry)| owner.strict_equals(registry.into()))
 }
 
@@ -84,7 +73,6 @@ pub(super) fn handle<'s>(
     }
     let deleting = METHODS[op as usize].name.starts_with("delete");
     if get_private_value(scope, obj, DELETED).is_some() {
-        let object_key = key(scope, kind, id);
         if deleting {
             return None;
         }
@@ -98,7 +86,10 @@ pub(super) fn handle<'s>(
                     | Op::GetShaderSource
                     | Op::DetachShader
             )
-            && !map(scope, ctx)?.has(scope, object_key)?
+            && state
+                .resources
+                .get(scope, (kind, id))
+                .is_some_and(|o| o.strict_equals(obj.into()))
         {
             return Some(id);
         }
@@ -125,8 +116,7 @@ pub(super) fn handle<'s>(
         }
     }
     if deleting {
-        let k = key(scope, kind, id);
-        map(scope, ctx)?.delete(scope, k);
+        state.resources.deleted((kind, id));
         set_private_value(scope, obj, DELETED, v8::Boolean::new(scope, true).into());
     }
     Some(id)
@@ -143,17 +133,15 @@ fn object<'s>(
     if id == 0 && kind != Kind::UniformLocation {
         return Some(v8::null(scope).into());
     }
-    let registry = map(scope, ctx)?;
-    let k = key(scope, kind, id);
+    let registry = get_private_object(scope, ctx, OBJECTS)?;
+    let state = state(scope, ctx)?;
     if kind != Kind::UniformLocation
         && !METHODS[op as usize].name.starts_with("create")
         && op != Op::FenceSync
     {
-        let existing = registry.get(scope, k)?;
-        return Some(if existing.is_undefined() {
-            v8::null(scope).into()
-        } else {
-            existing
+        return Some(match state.resources.get(scope, (kind, id)) {
+            Some(existing) => existing.into(),
+            None => v8::null(scope).into(),
         });
     }
     let obj = wrapper(scope, kind, id)?;
@@ -164,7 +152,7 @@ fn object<'s>(
         set_private_value(scope, obj, PROGRAM, program.into());
         set_private_value(scope, obj, GENERATION, generation);
     } else {
-        registry.set(scope, k, obj.into())?;
+        state.resources.register(scope, obj, (kind, id));
     }
     Some(obj.into())
 }
@@ -213,7 +201,7 @@ fn extension<'s>(
     let owner = if name == "WEBGL_lose_context" {
         ctx
     } else {
-        map(scope, ctx)?.into()
+        get_private_object(scope, ctx, OBJECTS)?
     };
     if let Some(ext) = get_private_value(scope, owner, &key) {
         return Some(ext);

@@ -5687,3 +5687,68 @@ fn create_image_data_resolves_the_source_overload_only_for_one_argument() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[cfg(feature = "webgl")]
+#[test]
+#[ignore = "requires MOLI_WEBGL_EXECUTABLE and an ANGLE runtime"]
+fn webgl_collects_unbound_objects_but_preserves_gl_references() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://webgl-gc.test/");
+    let collect = |vm: &mut crate::runtime::PageVmTaskExecutorTestHarness| {
+        vm.renderer_document_isolate
+            .clone()
+            .with_entered_renderer_document_isolate(|isolate| {
+                isolate.clear_kept_objects();
+                isolate.low_memory_notification();
+                Ok(())
+            })
+            .unwrap();
+    };
+    vm.eval(
+        r#"
+        globalThis.gl = new OffscreenCanvas(2, 2).getContext("webgl2");
+        (() => {
+          const unused = gl.createBuffer();
+          unused.context = gl;
+          globalThis.weakUnused = new WeakRef(unused);
+          const bound = gl.createBuffer();
+          bound.tag = 42;
+          gl.bindBuffer(gl.ARRAY_BUFFER, bound);
+          globalThis.weakBound = new WeakRef(bound);
+          const texture = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 2, 2);
+          gl.bindTexture(gl.TEXTURE_2D, null);
+          globalThis.fbo = gl.createFramebuffer();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          globalThis.weakTexture = new WeakRef(texture);
+        })()
+        "#,
+    )
+    .unwrap();
+    collect(&mut vm);
+    assert_eq!(
+        vm.eval(
+            r#"
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        !weakUnused.deref() && weakBound.deref()?.tag === 42 &&
+          weakBound.deref() === gl.getParameter(gl.ARRAY_BUFFER_BINDING) &&
+          !!weakTexture.deref() &&
+          weakTexture.deref() === gl.getFramebufferAttachmentParameter(
+            gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) &&
+          gl.getError() === gl.NO_ERROR
+    "#
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.eval("gl.bindBuffer(gl.ARRAY_BUFFER, null); gl.deleteFramebuffer(fbo); fbo = null;")
+        .unwrap();
+    collect(&mut vm);
+    assert_eq!(
+        vm.eval("!weakTexture.deref() && !weakBound.deref() && gl.getError() === gl.NO_ERROR")
+            .unwrap(),
+        "true"
+    );
+}

@@ -3,6 +3,7 @@
 mod args;
 mod loss;
 mod objects;
+mod resources;
 
 use super::{
     CanvasContextKind,
@@ -30,6 +31,7 @@ pub(crate) struct State {
     client: RefCell<Client>,
     error: Cell<u32>,
     phase: Cell<loss::Phase>,
+    resources: resources::Resources,
     draw_framebuffer: Cell<u32>,
     discard_before_use: Cell<bool>,
     dirty: Cell<bool>,
@@ -187,6 +189,7 @@ pub(crate) fn open<'s>(
         client: RefCell::new(client),
         error: Cell::new(0),
         phase: Cell::new(loss::Phase::Active),
+        resources: Default::default(),
         dirty: Cell::new(false),
         discard_before_use: Cell::new(false),
         draw_framebuffer: Cell::new(0),
@@ -203,7 +206,7 @@ pub(crate) fn open<'s>(
     let external = v8::External::new(scope, key as *mut std::ffi::c_void);
     set_private_value(scope, ctx, STATE, external.into());
     set_private_value(scope, canvas, CANVAS_GL, ctx.into());
-    let objects = v8::Map::new(scope);
+    let objects = v8::Object::new(scope);
     set_private_value(scope, ctx, OBJECTS, objects.into());
     crate::v8_finalizer::track_context_owned_v8_finalizer(scope, ctx, move || {
         registry.borrow_mut().remove(&key);
@@ -368,6 +371,7 @@ fn invoke<'s>(
         rv.set(objects::attributes(scope, state.cfg.get()).into());
         return;
     }
+    state.resources.sweep(&state.client);
     let Some((call, output)) = args::convert(scope, &args, ctx, &state, m) else {
         if m.name.starts_with("is") {
             rv.set_bool(false);
@@ -380,6 +384,13 @@ fn invoke<'s>(
     let a = call.args;
     // A JS conversion can reenter this context. Borrow the client only after
     // all argument and image-source conversions have finished.
+    if state.client.borrow().lost() {
+        return loss::result(scope, op, rv);
+    }
+    if let Err(code) = state.resources.bind(scope, ctx, &args, &call) {
+        state.error(code);
+        return;
+    }
     if op == BindFramebuffer && matches!(a[0] as u32, 0x8d40 | 0x8ca9) {
         state.draw_framebuffer.set(a[1] as u32);
     } else if op == DeleteFramebuffer && state.draw_framebuffer.get() == a[0] as u32 {
@@ -429,6 +440,14 @@ fn invoke<'s>(
         if !out.write_bytes_at(scope, start, bytes) {
             state.error(INVALID_OPERATION)
         }
+        return;
+    }
+    if op == GetVertexAttrib
+        && a[1] as u32 == moli_webgl::binding::VERTEX_ATTRIB_ARRAY_NORMALIZED
+        && matches!(result, Value::Bool(_))
+        && let Some(value) = resources::normalized(scope, ctx, a[0] as u32)
+    {
+        rv.set_bool(value);
         return;
     }
     if m.query

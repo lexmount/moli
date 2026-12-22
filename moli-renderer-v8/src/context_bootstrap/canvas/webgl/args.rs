@@ -68,7 +68,15 @@ pub(super) fn convert<'s>(
                     value
                 }
             }
-            Offset => v.number_value(scope)?.trunc(),
+            Offset => {
+                let offset = v.number_value(scope)?.trunc();
+                if matches!(m.op, VertexAttribPointer | VertexAttribIPointer)
+                    && !(0.0..=i32::MAX as f64).contains(&offset)
+                {
+                    return invalid(INVALID_VALUE);
+                }
+                offset
+            }
             Text => {
                 let text = v.to_string(scope)?;
                 if matches!(
@@ -248,6 +256,10 @@ pub(super) fn convert<'s>(
                 }
                 if texture && !extended {
                     throw_type_error(scope, "Missing texture dimensions");
+                    return None;
+                }
+                if m.op == GetBufferSubData && !v.is_array_buffer_view() {
+                    throw_type_error(scope, "Expected a destination ArrayBufferView");
                     return None;
                 }
                 let buffer = match webidl::convert::<Buffer>(
