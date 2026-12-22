@@ -19,6 +19,15 @@ fn css_mixins_expand_at_the_application_site_without_mutating_shared_rules() {
 }
 
 #[test]
+fn css_mixins_resolve_outer_definitions_per_shadow_tree_and_follow_edits() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-mixin-shadow.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(vm.eval(include_str!("css_mixin_shadow.js")).unwrap(), "ok");
+}
+
+#[test]
 fn css_font_palette_values_rules_preserve_native_values_and_lifecycle() {
     let mut vm = new_parsed_test_vm(
         "https://css-font-palette-values.test/",
