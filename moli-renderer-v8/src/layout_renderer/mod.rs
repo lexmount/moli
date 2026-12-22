@@ -25,6 +25,40 @@ pub(crate) use source_view::native_replaced_image;
 pub(crate) use source_view::native_scroll_offset;
 mod style_resolver;
 pub(crate) use style_resolver::layout_style_read_scope;
+
+pub(crate) fn inline_svg_update_source<'a>(
+    runtime: &'a PageScriptHost,
+    root: DomHandle,
+    viewport: LayoutViewport,
+    targets: Vec<(DomHandle, LayoutTargetChange)>,
+    work: &RetainedLayoutWorld<DomHandle>,
+) -> Option<(
+    impl LayoutSource<NodeId = DomHandle> + use<'a>,
+    Vec<moli_layout::LayoutSourceChange<DomHandle>>,
+)> {
+    let document = runtime.document_handle();
+    let mut styles = layout_style_read_scope(runtime, document, viewport, None);
+    // Settle presentation attributes before collecting style damage. Otherwise
+    // the deferred scene solve can dirty the same SVG again on the next read.
+    for &(node, change) in &targets {
+        if change == LayoutTargetChange::Node && runtime.dom_host().svg_element(node).is_some() {
+            styles.read(node).computed_values()?;
+        }
+    }
+    let changes =
+        style_resolver::with_layout_style_observation(&mut styles, document, None, |resolver| {
+            let (changes, _) =
+                runtime.retained_box_tree_updates(document, root, targets, |samples| {
+                    resolver.screen_layout_style_targets(work, samples, &mut HashMap::new())
+                })?;
+            Some(changes)
+        })?;
+    let source = source_view::NativeLayoutSourceView::with_paint_resources(
+        runtime, root, styles, false, None,
+    );
+    (!source.has_text_selection()).then_some((source, changes))
+}
+
 pub(crate) fn with_screen_styles<T>(
     runtime: &PageScriptHost,
     document: DomHandle,
@@ -54,6 +88,7 @@ use std::{
     rc::Rc,
 };
 
+use moli_dom::native::LayoutTargetChange;
 use moli_layout::{
     DocumentLayoutServices, EmbeddedFrameRenderer, FrozenLayoutTree, LayoutError,
     LayoutPassRequest, LayoutPassResult, LayoutSource, LayoutViewport, MeasuredLayoutPass,
@@ -417,8 +452,9 @@ fn measure_document_layout_pass<'host, R>(
                 let mut local_damage = std::collections::HashMap::new();
                 let mut updates = if let Some(work) = &retained
                     && !source.has_text_selection()
+                    && let Some(targets) = runtime.dom_host().tracked_layout_targets(document)
                 {
-                    runtime.retained_box_tree_updates(document, root, |samples| {
+                    runtime.retained_box_tree_updates(document, root, targets, |samples| {
                         styles.screen_layout_style_targets(work, samples, &mut local_damage)
                     })
                 } else {

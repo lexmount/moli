@@ -468,6 +468,62 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         self.world.inline_svg_layouts.get_mut().clear();
     }
 
+    /// Keep a paired CSS publication if every changed input belongs strictly
+    /// inside a measured SVG viewport. The viewport itself is a replaced box
+    /// whose style and intrinsic dimensions still require normal CSS layout.
+    pub fn refresh_inline_svg_contents(
+        &mut self,
+        tree: &mut FrozenLayoutTree<N>,
+        source: &impl crate::LayoutSource<NodeId = N>,
+        changes: &[crate::LayoutSourceChange<N>],
+    ) -> bool {
+        if !self.can_reuse_layout()
+            || source.root() != tree.source_root()
+            || tree.viewport != self.viewport
+            || !tree.has_svg_viewports()
+            || changes.is_empty()
+        {
+            return false;
+        }
+        for &change in changes {
+            let node = change.node();
+            if matches!(change, crate::LayoutSourceChange::Scroll(_))
+                || self.world.source_box(node).is_some()
+                || self.world.display_contents_mapping.contains_key(&node)
+            {
+                return false;
+            }
+            let ancestors =
+                std::iter::successors(source.flat_parent(node), |&n| source.flat_parent(n));
+            let inside_svg = ancestors
+                .enumerate()
+                .take_while(|(depth, _)| crate::error::check_layout_depth(*depth).is_ok())
+                .map(|(_, ancestor)| ancestor)
+                .find(|&ancestor| self.world.source_box(ancestor).is_some())
+                .is_some_and(|ancestor| tree.svg_viewport(ancestor).is_some());
+            if !inside_svg {
+                return false;
+            }
+        }
+
+        // Use the ordinary dependency walk so a definition shared by several
+        // viewports also retires the geometry of every affected consumer.
+        self.world
+            .invalidate_inline_svg_layouts(source, Some(changes));
+        let layouts = self.world.inline_svg_layouts.borrow();
+        let invalidated = tree
+            .svg_viewports()
+            .filter(|(root, _)| {
+                self.world
+                    .source_box(*root)
+                    .is_none_or(|id| !layouts.is_current(id))
+            })
+            .map(|(_, viewport)| viewport.owner)
+            .collect::<Vec<_>>();
+        tree.invalidate_svg_layouts(invalidated.into_iter());
+        true
+    }
+
     /// Resolve a deferred SVG query through the same measured box used by paint.
     pub fn resolve_inline_svg_input(
         &self,

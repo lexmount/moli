@@ -967,7 +967,10 @@ fn record_screen_restyle<E: TElement>(
             );
             let decoration = ComputedValueFlags::HAS_TEXT_DECORATION_LINES;
             if !(changed_flags - decoration).is_empty()
-                || (child_hint.will_recascade_subtree()
+                // First styles request recascade too. The reconstruction
+                // damage below already covers that entire new subtree.
+                || (old_primary.is_some()
+                    && child_hint.will_recascade_subtree()
                     && !changed_flags.contains(decoration)
                     && element
                         .traversal_children()

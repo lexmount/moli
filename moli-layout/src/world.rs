@@ -866,6 +866,12 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgLayouts<N> {
         self.layouts.contains_key(&id)
     }
 
+    pub(crate) fn is_current(&self, id: LayoutBoxId) -> bool {
+        self.layouts.get(&id).is_some_and(|layout| {
+            layout.input.is_some() && matches!(layout.invalidation, InlineSvgInvalidation::Clean)
+        })
+    }
+
     /// Embedded CSS and references from other viewports require the layout
     /// pass to propagate changes beyond this SVG's own rendering.
     pub(crate) fn can_refresh(&self, id: LayoutBoxId, root: N) -> bool {

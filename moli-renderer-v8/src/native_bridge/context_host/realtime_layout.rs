@@ -746,6 +746,7 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
         root: DomHandle,
+        targets: Vec<(DomHandle, LayoutTargetChange)>,
         resolve: impl FnOnce(
             HashSet<DomHandle>,
         ) -> Option<indexmap::IndexMap<DomHandle, StyleInvalidationScope>>,
@@ -755,8 +756,7 @@ impl PageScriptHost {
     )> {
         let host = self.dom_host();
         drop(host.tracked_layout_updates(document, root)?);
-        let mut changes: indexmap::IndexMap<_, _> = host
-            .tracked_layout_targets(document)?
+        let mut changes: indexmap::IndexMap<_, _> = targets
             .into_iter()
             .map(|(target, change)| {
                 (

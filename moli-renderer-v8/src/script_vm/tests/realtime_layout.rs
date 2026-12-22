@@ -6,6 +6,7 @@ mod arena_identity;
 mod hover_controls;
 mod inline_compaction;
 mod subgrid;
+mod svg_contents;
 #[cfg(feature = "devtools")]
 mod svg_queries;
 mod viewport_reuse;

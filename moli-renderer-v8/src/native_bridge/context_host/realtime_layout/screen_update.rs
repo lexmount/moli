@@ -304,16 +304,17 @@ impl PageScriptHost {
             }
             // A style attribute edit also advances the DOM revision. Give
             // it the same style validation as a full geometry query before
-            // resorting to numeric layout. Native edits still go straight
-            // to the tracked damage path.
+            // resorting to numeric layout. Edits inside an inline SVG can
+            // also reuse the outer layout after checking their scope.
             (style_dirty
                 && self
                     .dom_host()
                     .tracked_layout_changes_allow_projection(document))
                 || layout.latest_layout.main().is_some_and(|member| {
-                    member
-                        .revisions
-                        .is_some_and(|old| old.dom == input.revisions.dom)
+                    member.tree.has_svg_viewports()
+                        || member
+                            .revisions
+                            .is_some_and(|old| old.dom == input.revisions.dom)
                 })
         } else {
             true
@@ -891,7 +892,7 @@ impl PageScriptHost {
     ) -> anyhow::Result<ScreenReuse> {
         ensure!(input.revisions.permits_reuse(), "untracked_inputs");
         let document = input.document;
-        let (old, can_project) = {
+        let (old, can_project, has_svg) = {
             let layout = self.document_layout_state.borrow();
             if layout
                 .latest_layout
@@ -917,7 +918,7 @@ impl PageScriptHost {
             }
             let old = member.revisions.context("missing_revisions")?;
             let can_project = document == self.document_handle() && layout.has_reusable_layout();
-            (old, can_project)
+            (old, can_project, member.tree.has_svg_viewports())
         };
         let clock_changed = old.animation_sample != input.revisions.animation_sample;
         let resample =
@@ -926,6 +927,20 @@ impl PageScriptHost {
             return Ok(ScreenReuse::Current);
         }
         let host = self.dom_host();
+        if can_project
+            && has_svg
+            && old.dom != input.revisions.dom
+            && (DocumentLayoutRevisions {
+                dom: input.revisions.dom,
+                ..old
+            }) == input.revisions
+            && self.refresh_inline_svg_contents(input, viewport).is_some()
+        {
+            self.style_engine.consume_screen_style_work(document);
+            host.track_layout_changes(Some(document));
+            self.clear_layout_rect_cache();
+            return Ok(ScreenReuse::Projection);
+        }
         let tracked_changes = can_project && host.tracked_layout_changes_allow_projection(document);
         if old != input.revisions {
             ensure!(can_project && (style_dirty || resample), "document_inputs");
@@ -975,6 +990,43 @@ impl PageScriptHost {
             self.note_realtime_animation_sample();
         }
         Ok(action)
+    }
+
+    fn refresh_inline_svg_contents(
+        &self,
+        input: DocumentLayoutInputs,
+        viewport: LayoutViewport,
+    ) -> Option<()> {
+        let root = input.root?;
+        let host = self.dom_host();
+        let mut targets = host.tracked_layout_targets(input.document)?;
+        let &(first, _) = targets.first()?;
+        if !std::iter::successors(host.flat_tree_parent(first), |&n| host.flat_tree_parent(n))
+            .any(|n| host.svg_element(n).is_some())
+        {
+            return None;
+        }
+        // A text node added and replaced between two reads can already be
+        // detached. Its parent's child list was tracked independently.
+        targets.retain(|&(node, change)| {
+            change != super::LayoutTargetChange::Subtree
+                || !host.node(node).is_some_and(|n| n.is_text())
+                || host.is_connected(node)
+        });
+        let (source, changes) = {
+            let layout = self.document_layout_state.borrow();
+            let work = layout.latest_layout.work(input.document)?;
+            crate::layout_renderer::inline_svg_update_source(self, root, viewport, targets, work)?
+        };
+        let mut layout = self.document_layout_state.borrow_mut();
+        let (member, work) = layout.latest_layout.main.publication_with_work_mut()?;
+        if !work?.refresh_inline_svg_contents(&mut member.tree, &source, &changes) {
+            return None;
+        }
+        member.revisions = Some(input.revisions);
+        member.retention = member.tree.retention_metrics();
+        layout.mark_visual_state_dirty();
+        Some(())
     }
 
     fn refresh_screen_document_styles(
