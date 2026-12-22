@@ -17,21 +17,17 @@ pub(crate) fn css_grouping_rule_css_rules_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let this = args.this();
-    let rules =
-        if css_rule_current_stylo_rule_type_from_object(scope, this) == Some(CssRuleType::Style) {
-            css_style_rule_rules_array(scope, this)
-        } else {
-            css_grouping_rule_rules_array(scope, this)
-        };
-    rv.set(rules.into());
+    rv.set(css_grouping_rule_rules_array(scope, args.this()).into());
 }
 
 pub(crate) fn css_grouping_rule_rules_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    if let Some(existing) = get_private_value(scope, rule, CSS_AT_RULE_NESTED_RULES_SLOT)
+    let slot = css_rule_current_stylo_rule_type_from_object(scope, rule)
+        .and_then(css_rule_nested_rules_slot_for_stylo_rule_type)
+        .unwrap_or(CSS_AT_RULE_NESTED_RULES_SLOT);
+    if let Some(existing) = get_private_value(scope, rule, slot)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
         install_css_rule_list_surface(scope, existing);
@@ -39,7 +35,7 @@ pub(crate) fn css_grouping_rule_rules_array<'s>(
     }
     let rules = new_css_rule_list_object(scope);
     initialize_native_css_rule_child_list(scope, rule, rules);
-    set_private_value(scope, rule, CSS_AT_RULE_NESTED_RULES_SLOT, rules.into());
+    set_private_value(scope, rule, slot, rules.into());
     rules
 }
 
@@ -116,13 +112,7 @@ pub(crate) fn css_grouping_rule_insert_rule_callback<'s>(
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let this = args.this();
-    let is_style_rule =
-        css_rule_current_stylo_rule_type_from_object(scope, this) == Some(CssRuleType::Style);
-    let rules = if is_style_rule {
-        css_style_rule_rules_array(scope, this)
-    } else {
-        css_grouping_rule_rules_array(scope, this)
-    };
+    let rules = css_grouping_rule_rules_array(scope, this);
     let rules_len = css_rule_list_length(scope, rules);
     let Some(parsed) = parse_grouping_rule_insert_rule_args(scope, &args, rules_len) else {
         return;
@@ -185,13 +175,7 @@ pub(crate) fn css_grouping_rule_delete_rule_callback<'s>(
         return;
     };
     let this = args.this();
-    let is_style_rule =
-        css_rule_current_stylo_rule_type_from_object(scope, this) == Some(CssRuleType::Style);
-    let rules = if is_style_rule {
-        css_style_rule_rules_array(scope, this)
-    } else {
-        css_grouping_rule_rules_array(scope, this)
-    };
+    let rules = css_grouping_rule_rules_array(scope, this);
     if parsed.index >= css_rule_list_length(scope, rules) {
         webidl::throw_index_size_error(scope);
         return;

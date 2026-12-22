@@ -1418,23 +1418,7 @@ pub(crate) fn css_style_rule_css_rules_getter_callback<'s>(
     if !ensure_css_rule_object(scope, args.this(), "CSSStyleRule", "cssRules") {
         return;
     }
-    rv.set(css_style_rule_rules_array(scope, args.this()).into());
-}
-
-pub(crate) fn css_style_rule_rules_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    rule: v8::Local<'s, v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    if let Some(rules) = get_private_value(scope, rule, CSS_STYLE_RULE_NESTED_RULES_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        install_css_rule_list_surface(scope, rules);
-        return rules;
-    }
-    let rules = new_css_rule_list_object(scope);
-    initialize_native_css_rule_child_list(scope, rule, rules);
-    set_private_value(scope, rule, CSS_STYLE_RULE_NESTED_RULES_SLOT, rules.into());
-    rules
+    rv.set(css_grouping_rule_rules_array(scope, args.this()).into());
 }
 
 pub(crate) fn css_nested_declarations_style_getter_callback<'s>(

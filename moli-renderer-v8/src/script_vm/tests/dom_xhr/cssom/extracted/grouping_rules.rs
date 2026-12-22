@@ -106,6 +106,34 @@ fn css_grouping_rule_native_receivers_share_child_lists() {
 }
 
 #[test]
+fn nested_style_and_media_rule_lists_stay_live_and_independent() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync('.parent {} @media all {}');
+        const style = sheet.cssRules[0], media = sheet.cssRules[1];
+        const a = style.cssRules, b = media.cssRules;
+        if (a === b || a.length || b.length) return 'initial';
+        style.insertRule('& .child { color: red }', 0);
+        media.insertRule('.other { color: blue }', 0);
+        if (a !== style.cssRules || b !== media.cssRules) return 'list changed';
+        if (a[0].parentRule !== style || b[0].parentRule !== media) return 'owner';
+        style.deleteRule(0);
+        if (a.length || b.length !== 1) return 'shared';
+        media.deleteRule(0);
+        return !b.length && media.cssRules === b && style.cssRules === a ? 'ok' : 'delete';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_grouping_rule_insert_delete_materializes_stylo_mutation_children() {
     let mut vm = new_storage_test_vm("https://css-grouping-rule-mutation-tree.test/");
 
