@@ -3422,3 +3422,29 @@ fn link_sizes_and_output_html_for_are_distinct_live_forwarding_token_lists() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn token_list_updates_distinguish_absence_and_normalize_after_coercion() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const el = document.createElement('div');
+            const list = el.classList;
+            list.add();
+            list.remove('no');
+            if (el.hasAttribute('class')) return false;
+            el.className = '  ';
+            list.remove('no');
+            if (el.getAttribute('class') !== '') return false;
+            list.add({toString() { el.className = '  b a b   '; return 'a'; }}, 'c');
+            if (el.className !== 'b a c' || !list.contains('c')) return false;
+            list.remove('b', 'c');
+            return el.className === 'a';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
