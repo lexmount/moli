@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const RELEASE: &str = "moli-145.0.7632.116-1";
+const RELEASE: &str = "moli-145.0.7632.116-2";
 
 fn download(target: &str, archive: &Path) {
     let (platform, expected) = match target {
@@ -19,9 +19,17 @@ fn download(target: &str, archive: &Path) {
             "linux-arm64",
             "3bc280260581789d007ffc3916af4183656e7b35b1053ed8647d98a1af7aa92e",
         ),
+        "armv7-unknown-linux-gnueabihf" => (
+            "linux-armv7",
+            "f0a537c5dfcf5cb4d41f219c56fb5c0bd4b431df9d0dc73628954ca43e9b5885",
+        ),
         "x86_64-pc-windows-msvc" => (
             "windows-amd64",
             "aaa288e95a57d0cbadaa8a6fef35bcb7f11deccbba6b7f73b21a9164b7f8709e",
+        ),
+        "aarch64-pc-windows-msvc" => (
+            "windows-arm64",
+            "ee3dca08d67041e37945385855b02bf41e5ac4e63be6981089f4f7228c8907a1",
         ),
         "x86_64-apple-darwin" => (
             "mac-amd64",
