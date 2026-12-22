@@ -120,7 +120,7 @@ impl ScriptVm {
         let (source, source_bytes) = match &script.source {
             crate::planning::ScriptSource::Loaded(source) => (source.clone(), None),
             crate::planning::ScriptSource::LoadedBinary { source, bytes } => {
-                (source.clone(), Some(bytes.clone()))
+                (source.clone(), Some(bytes.clone().into()))
             }
             _ => {
                 let document_character_set =

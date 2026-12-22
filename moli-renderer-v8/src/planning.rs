@@ -237,13 +237,13 @@ impl SharedScriptSourceLoad {
 pub(crate) fn prepared_script_with_loaded_source(
     script: PreparedScript,
     source: String,
-    source_bytes: Option<Vec<u8>>,
+    source_bytes: Option<bytes::Bytes>,
 ) -> PreparedScript {
     if script.kind == ScriptKind::Module
         && is_webassembly_module_script_url(&script.url)
         && let Some(bytes) = source_bytes
     {
-        return script.with_loaded_binary_source(source, bytes);
+        return script.with_loaded_binary_source(source, bytes.into());
     }
     script.with_loaded_source(source)
 }
@@ -255,7 +255,7 @@ pub(crate) fn is_webassembly_module_script_url(url: &url::Url) -> bool {
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedScriptSourceLoadOutcome {
     pub(crate) source_result: std::result::Result<String, String>,
-    pub(crate) source_bytes: Option<Vec<u8>>,
+    pub(crate) source_bytes: Option<bytes::Bytes>,
     pub(crate) network_result: Option<SharedNavigationResponseResult>,
 }
 
@@ -301,7 +301,7 @@ async fn load_prepared_script_source_outcome_with_optional_load(
         }
         ScriptSource::LoadedBinary { source, bytes } => PreparedScriptSourceLoadOutcome {
             source_result: Ok(source.clone()),
-            source_bytes: Some(bytes.clone()),
+            source_bytes: Some(bytes.clone().into()),
             network_result: None,
         },
         ScriptSource::External => {
@@ -572,7 +572,7 @@ fn external_script_source_load_outcome_from_response_inner(
     response_filter: Option<crate::types::AsyncSubresourceFetchResponseFilter>,
     cors_error: Option<String>,
 ) -> PreparedScriptSourceLoadOutcome {
-    let response_bytes = response.body_bytes().to_vec();
+    let response_bytes = response.shared_body().shared_bytes();
     let opaque_status_zero = response_filter
         .as_ref()
         .is_some_and(|filter| filter.response_type() == crate::types::FetchResponseType::Opaque)
@@ -1343,10 +1343,11 @@ mod tests {
         );
 
         assert_eq!(outcome.source_result.expect("opaque script source"), source);
-        assert_eq!(
-            outcome.source_bytes.expect("opaque script source bytes"),
-            source.as_bytes()
-        );
+        let bytes = outcome.source_bytes.expect("opaque script source bytes");
+        assert_eq!(bytes, source.as_bytes());
+        let network = outcome.network_result.expect("network response");
+        let response = network.as_ref().as_ref().expect("opaque response");
+        assert_eq!(bytes.as_ptr(), response.body_bytes().as_ptr());
     }
 
     #[test]

@@ -45,8 +45,9 @@ use http_auth::parser::ChallengeParser;
 use moli_cookie_jar::{StoredCookieQueryReport, StoredCookieSetReport};
 use moli_dom::NodeId;
 use moli_fetch::{
-    NetworkRequestExtraInfo, NetworkResponseExtraInfo, NetworkResponseMetadata, RedirectInfo,
-    RequestAuth, RequestAuthScheme, RequestAuthTarget, Response, ResponseBody, ResponseHead,
+    MaterializedResponseBody, NetworkRequestExtraInfo, NetworkResponseExtraInfo,
+    NetworkResponseMetadata, RedirectInfo, RequestAuth, RequestAuthScheme, RequestAuthTarget,
+    Response, ResponseBody, ResponseHead,
 };
 use moli_web_mime::{extract_response_mime_essence, is_json_mime};
 
@@ -266,13 +267,13 @@ impl DomScrollIntoViewRect {
 /// Document navigations retain the loader's per-hop metadata directly.
 pub type NavigationRedirect = RedirectInfo;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct NavigationResponse {
     pub final_url: Url,
     pub status: u16,
     pub status_text: Option<String>,
     pub headers: Vec<(String, Vec<u8>)>,
-    body: ResponseBody,
+    body: MaterializedResponseBody,
     pub request_cookie_report: Option<StoredCookieQueryReport>,
     pub cookie_set_reports: Vec<StoredCookieSetReport>,
     pub redirected: bool,
@@ -285,42 +286,17 @@ pub struct NavigationResponse {
     network_response_extra_info: Option<Box<NetworkResponseExtraInfo>>,
 }
 
-impl Clone for NavigationResponse {
-    fn clone(&self) -> Self {
-        Self {
-            final_url: self.final_url.clone(),
-            status: self.status,
-            status_text: self.status_text.clone(),
-            headers: self.headers.clone(),
-            body: self
-                .body
-                .clone_materialized()
-                .expect("NavigationResponse body should remain materialized"),
-            request_cookie_report: self.request_cookie_report.clone(),
-            cookie_set_reports: self.cookie_set_reports.clone(),
-            redirected: self.redirected,
-            redirect_chain: self.redirect_chain.clone(),
-            from_cache: self.from_cache,
-            cache_state: self.cache_state,
-            network_metadata: self.network_metadata.clone(),
-            redirect_source: self.redirect_source,
-            network_request_extra_info: self.network_request_extra_info.clone(),
-            network_response_extra_info: self.network_response_extra_info.clone(),
-        }
-    }
-}
-
 impl NavigationResponse {
     pub fn body_text(&self) -> &str {
-        self.body
-            .as_materialized_text()
-            .expect("NavigationResponse body should remain materialized text")
+        self.body.text()
     }
 
     pub fn body_bytes(&self) -> &[u8] {
-        self.body
-            .as_materialized_bytes()
-            .expect("NavigationResponse body should remain materialized")
+        self.body.as_ref()
+    }
+
+    pub fn shared_body(&self) -> &MaterializedResponseBody {
+        &self.body
     }
 
     /// Clones the complete materialized byte payload for compatibility callers
@@ -329,24 +305,13 @@ impl NavigationResponse {
         self.body_bytes().to_vec()
     }
 
-    /// Moves the complete materialized payload out of this response.
-    ///
-    /// The response head remains usable and the response body becomes empty.
-    /// This is intended for handing large payloads to an owning backing store
-    /// without briefly retaining both the response buffer and a clone.
+    /// Leaves the body empty and reuses the allocation when uniquely owned.
     pub fn take_body_bytes(&mut self) -> Vec<u8> {
-        std::mem::replace(
-            &mut self.body,
-            ResponseBody::materialized_text(String::new(), Vec::new()),
-        )
-        .try_into_materialized_bytes()
-        .expect("NavigationResponse body should remain materialized")
+        std::mem::take(&mut self.body).into_bytes()
     }
 
     pub fn materialized_body(&self) -> ResponseBody {
-        self.body
-            .clone_materialized()
-            .expect("NavigationResponse body should remain materialized")
+        self.body.clone().into()
     }
 
     pub fn head(&self) -> ResponseHead {
@@ -428,9 +393,12 @@ impl NavigationResponse {
     }
 
     pub fn from_head_and_materialized_body(head: ResponseHead, body: ResponseBody) -> Self {
-        let body = body
-            .try_into_materialized_text_body()
+        let body = MaterializedResponseBody::try_from(body)
             .expect("NavigationResponse body should remain materialized text");
+        Self::from_shared_body(head, body)
+    }
+
+    fn from_shared_body(head: ResponseHead, body: MaterializedResponseBody) -> Self {
         Self {
             final_url: head.final_url,
             status: head.status,
@@ -496,44 +464,30 @@ impl NavigationResponse {
     }
 
     pub fn into_parts(self) -> (ResponseHead, String, Vec<u8>) {
-        let head = ResponseHead {
-            final_url: self.final_url,
-            status: self.status,
-            status_text: self.status_text,
-            headers: self.headers,
-            request_cookie_report: self.request_cookie_report,
-            cookie_set_reports: self.cookie_set_reports,
-            redirected: self.redirected,
-            redirect_chain: self.redirect_chain,
-            from_cache: self.from_cache,
-            cache_state: self.cache_state,
-            network_metadata: self.network_metadata,
-        };
-        let (body, body_bytes) = self
-            .body
-            .try_into_lossy_materialized_text()
-            .expect("NavigationResponse body should remain materialized text");
-        (head, body, body_bytes)
-    }
-
-    /// Consumes a materialized navigation response when the next renderer step
-    /// only accepts text and intentionally discards the exact byte payload.
-    pub fn into_text_parts(self) -> (ResponseHead, String) {
-        let (head, body, _) = self.into_parts();
-        (head, body)
-    }
-
-    /// Consumes a materialized response and transfers its exact byte payload
-    /// without retaining the text view or copying UTF-8 text storage.
-    pub fn into_byte_parts(self) -> (ResponseHead, Vec<u8>) {
         let (head, body) = self.into_body();
-        let bytes = body
-            .try_into_materialized_bytes()
-            .expect("NavigationResponse body should remain materialized");
-        (head, bytes)
+        let (text, bytes) = body
+            .try_into_lossy_materialized_text()
+            .expect("materialized response contains text");
+        (head, text, bytes)
+    }
+
+    pub fn into_text_parts(self) -> (ResponseHead, String) {
+        let (head, body) = self.into_shared_body();
+        (head, body.into_text())
+    }
+
+    /// Reuses the exact byte allocation when uniquely owned.
+    pub fn into_byte_parts(self) -> (ResponseHead, Vec<u8>) {
+        let (head, body) = self.into_shared_body();
+        (head, body.into_bytes())
     }
 
     pub fn into_body(self) -> (ResponseHead, ResponseBody) {
+        let (head, body) = self.into_shared_body();
+        (head, body.into())
+    }
+
+    fn into_shared_body(self) -> (ResponseHead, MaterializedResponseBody) {
         let head = ResponseHead {
             final_url: self.final_url,
             status: self.status,
@@ -554,19 +508,16 @@ impl NavigationResponse {
 impl From<Response> for NavigationResponse {
     fn from(value: Response) -> Self {
         let extra_info = value.network_request_extra_info().cloned();
-        let (head, body) = value.into_body();
-        Self::from_head_and_materialized_body(head, body)
-            .with_network_request_extra_info(extra_info)
+        let (head, body) = value.into_shared_body();
+        Self::from_shared_body(head, body).with_network_request_extra_info(extra_info)
     }
 }
 
 impl From<NavigationResponse> for Response {
     fn from(value: NavigationResponse) -> Self {
         let extra_info = value.network_request_extra_info.clone();
-        let (head, body) = value.into_body();
-        Self::from_head_and_materialized_body(head, body)
-            .expect("NavigationResponse body should remain materialized at Response boundary")
-            .with_network_request_extra_info(extra_info)
+        let (head, body) = value.into_shared_body();
+        Self::from_shared_body(head, body).with_network_request_extra_info(extra_info)
     }
 }
 
@@ -1862,16 +1813,14 @@ impl SubresourceResponseBody {
         }
     }
 
-    /// Copies the exact bytes from a materialized fetch response into the
-    /// renderer-neutral subresource body carrier.
+    /// Shares the original Fetch allocation, including its budget charge.
     pub fn from_fetch_response(response: &Response) -> Self {
-        Self::from_bytes(response.body_bytes().to_vec())
+        Self::from_body_data(response.shared_body().shared_data())
     }
 
-    /// Copies the exact bytes from a materialized navigation response into the
-    /// renderer-neutral subresource body carrier.
+    /// Shares the original navigation allocation, including its budget charge.
     pub fn from_navigation_response(response: &NavigationResponse) -> Self {
-        Self::from_bytes(response.body_bytes().to_vec())
+        Self::from_body_data(response.shared_body().shared_data())
     }
 
     pub fn bytes(&self) -> Cow<'_, [u8]> {
@@ -4773,6 +4722,35 @@ mod tests {
         assert_eq!(body.try_bytes().unwrap().as_ref(), b"hello world");
         assert_eq!(body.clone_body_bytes(), b"hello world");
         assert_eq!(pool.diagnostics().disk_footprint_bytes, 0);
+    }
+
+    #[test]
+    fn fetch_navigation_and_observers_share_exact_bytes_and_charge_the_backing() {
+        let head =
+            NavigationResponse::from_text_body(test_url("/script.js"), 200, vec![], String::new())
+                .head();
+        for raw in [&b"let x = 1;"[..], &[0xff, 0x00, b'a']] {
+            let mut payload = Vec::with_capacity(4096);
+            payload.extend_from_slice(raw);
+            let original = payload.as_ptr();
+            let capacity = payload.capacity();
+            let response = Response::from_head_and_lossy_body_bytes(head.clone(), payload);
+            let fetch_capture = SubresourceResponseBody::from_fetch_response(&response);
+            let navigation = NavigationResponse::from(response);
+            let page_capture = SubresourceResponseBody::from_navigation_response(&navigation);
+            let clone = Response::from(navigation.clone());
+            assert_eq!(clone.body_bytes().as_ptr(), original);
+            assert_eq!(clone.body_text(), String::from_utf8_lossy(raw));
+            let mut owned = navigation.into_byte_parts().1;
+            owned[0] ^= 1;
+            drop(clone);
+            for capture in [fetch_capture, page_capture] {
+                let bytes = capture.try_bytes().unwrap();
+                assert_eq!(bytes.as_ptr(), original);
+                assert_eq!(bytes.as_ref(), raw);
+                assert_eq!(capture.prefix(1).retained_size_bytes(), capacity);
+            }
+        }
     }
 
     #[test]
