@@ -729,3 +729,5 @@ fn ax_embedded_combobox_contributes_its_value_without_replacing_its_own_name() {
         "Move Paris to Berlin"
     );
 }
+
+mod focusgroup;
