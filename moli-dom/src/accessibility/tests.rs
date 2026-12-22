@@ -166,6 +166,49 @@ fn ax_hidden_reference_names_cross_transparent_shadow_roots() {
 }
 
 #[test]
+fn empty_alt_is_presentational_unless_the_image_is_named_or_focusable() {
+    let check_role_and_name = |document: &DomHost, id, role: &str, name: &str| {
+        let nodes = tree(document);
+        let value = node_by_id(&nodes, id);
+        assert_eq!(value["role"]["value"], role);
+        assert_eq!(value["ignored"], role == "none");
+        assert_eq!(value["name"]["value"].as_str().unwrap_or_default(), name);
+    };
+    let (mut document, host) = document_with_host();
+    let image = append_element(&mut document, host, "img");
+    let label = append_element(&mut document, host, "span");
+    document.set_attribute(label, "id", "label");
+    append_text(&mut document, label, "Portrait");
+    check_role_and_name(&document, image, "image", "");
+    document.set_attribute(image, "title", "Tooltip");
+    check_role_and_name(&document, image, "image", "Tooltip");
+    for alt in ["", " \t\n"] {
+        document.set_attribute(image, "alt", alt);
+        check_role_and_name(&document, image, "none", "");
+        document.set_attribute(image, "aria-label", "  ");
+        check_role_and_name(&document, image, "none", "");
+        document.set_attribute(image, "aria-label", " Avatar ");
+        check_role_and_name(&document, image, "image", "Avatar");
+        document.set_attribute(image, "aria-labelledby", "label");
+        check_role_and_name(&document, image, "image", "Portrait");
+        document.remove_attribute(image, "aria-label");
+        document.set_attribute(image, "aria-labelledby", "missing");
+        check_role_and_name(&document, image, "none", "");
+        document.remove_attribute(image, "aria-labelledby");
+    }
+    document.set_attribute(image, "tabindex", "0");
+    check_role_and_name(&document, image, "image", "");
+    document.remove_attribute(image, "tabindex");
+    document.set_attribute(image, "role", "button");
+    check_role_and_name(&document, image, "button", "");
+    document.set_attribute(image, "role", "img");
+    check_role_and_name(&document, image, "image", "");
+    document.remove_attribute(image, "role");
+    document.set_attribute(image, "alt", " Logo ");
+    check_role_and_name(&document, image, "image", "Logo");
+}
+
+#[test]
 fn ax_tree_queries_shadow_roots_from_hosts() {
     for mode in ["open", "closed"] {
         let (mut document, host) = document_with_host();

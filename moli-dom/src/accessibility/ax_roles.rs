@@ -21,6 +21,7 @@ pub(super) fn is_image(role: &str) -> bool {
 pub(super) enum AxRole {
     Fixed(&'static str),
     NamedRegion,
+    DecorativeImage,
     Presentational,
 }
 
@@ -29,6 +30,7 @@ impl AxRole {
         match self {
             Self::Fixed(role) => role,
             Self::NamedRegion => "region",
+            Self::DecorativeImage => "image",
             Self::Presentational => "none",
         }
     }
@@ -49,6 +51,14 @@ pub(super) fn ax_role(document: &NativeDom, node: &Node) -> AxRole {
         NodeData::DocumentType(_) => "none",
         NodeData::Element(element) => {
             let role = match explicit_aria_role(document, node, element) {
+                None if element.is_html_element("img")
+                    && element
+                        .attribute("alt")
+                        .is_some_and(|alt| alt.trim_ascii().is_empty())
+                    && document.focus_support(node.id()) != FocusSupport::Supported =>
+                {
+                    return AxRole::DecorativeImage;
+                }
                 Some("none") => return AxRole::Presentational,
                 Some(role) => role,
                 None => native_ax_role(element),
