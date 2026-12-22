@@ -54,6 +54,7 @@ fn stream_dictionary_arguments_preserve_required_members_and_staged_strategy_val
 
 mod compression;
 mod intrinsic_promises;
+mod owning;
 mod transform_finish;
 
 fn stream_test_vm() -> StandaloneScriptVmHarness {

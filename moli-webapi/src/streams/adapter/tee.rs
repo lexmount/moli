@@ -97,6 +97,7 @@ fn tee_readable_stream_in_current_realm<'s>(
         TeeEntryPlan::Start => {}
     }
 
+    let clone_branch2 = clone_branch2 || readable_stream_is_owning(scope, stream);
     let kind = TeeKind::from_byte_stream(readable_stream_is_byte_stream(scope, stream));
     let branch1 = if matches!(kind, TeeKind::Byte) {
         new_readable_byte_stream_object(scope)

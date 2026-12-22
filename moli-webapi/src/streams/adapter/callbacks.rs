@@ -18,6 +18,8 @@ use crate::embedding::{WebIdlCallbackInvocation, WebIdlCallbackResult, realm_run
 enum ReadableStreamType {
     #[webidl(token = "bytes")]
     Bytes,
+    #[webidl(token = "owning")]
+    Owning,
 }
 
 /// Members are declared in Web IDL lexicographic order. The non-callback
@@ -93,7 +95,17 @@ pub struct WebIdlReadableStreamSource<'s> {
     pub(in crate::streams) pull: Option<webidl::WebIdlCallbackFunction>,
     pub(in crate::streams) cancel: Option<webidl::WebIdlCallbackFunction>,
     pub(in crate::streams) auto_allocate_chunk_size: Option<u64>,
-    pub(in crate::streams) byte_stream: bool,
+    stream_type: Option<ReadableStreamType>,
+}
+
+impl WebIdlReadableStreamSource<'_> {
+    pub(in crate::streams) fn is_byte_stream(&self) -> bool {
+        matches!(self.stream_type, Some(ReadableStreamType::Bytes))
+    }
+
+    pub(super) fn is_owning(&self) -> bool {
+        matches!(self.stream_type, Some(ReadableStreamType::Owning))
+    }
 }
 
 pub struct WebIdlWritableStreamSink<'s> {
@@ -164,7 +176,7 @@ pub fn parse_readable_stream_source_object<'s>(
         pull: members.pull,
         cancel: members.cancel,
         auto_allocate_chunk_size: members.auto_allocate_chunk_size,
-        byte_stream: matches!(members.stream_type, Some(ReadableStreamType::Bytes)),
+        stream_type: members.stream_type,
     })
 }
 
