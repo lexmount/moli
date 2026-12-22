@@ -1895,3 +1895,29 @@ fn import_node_checks_its_required_node_before_inspecting_options() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn legacy_html_integers_use_current_unqualified_attribute_values() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const [tag, property, name, fallback] of [
+                    ['ol','start','start',1], ['li','value','value',0], ['pre','width','width',0],
+                    ['marquee','scrollAmount','scrollamount',6], ['marquee','loop','loop',-1]]) {
+                const el = document.createElement(tag);
+                el.setAttributeNS('urn:example', 'x:' + name, '21');
+                if (el[property] !== fallback) return false;
+                el.setAttribute(name, '13px');
+                if (el[property] !== 13) return false;
+                el.removeAttribute(name);
+                if (el[property] !== fallback) return false;
+            }
+            return true;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
