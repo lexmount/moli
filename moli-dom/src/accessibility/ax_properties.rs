@@ -346,20 +346,28 @@ fn ax_native_element_name(
         }
     }
 
-    // An empty alt or title still takes precedence over the caption.
-    if element.is_html_element("img")
+    let label = if element.is_html_element("fieldset") {
+        first_visible_label_child(document, projection, node_id, "legend")?
+    } else if element.is_html_element("table") {
+        first_visible_label_child(document, projection, node_id, "caption")?
+    } else if element.is_html_element("img")
         && !element.has_attribute("alt")
         && !element.has_attribute("title")
-        && let Some(caption) = sole_image_caption(document, node_id)
     {
+        // An empty alt or title still takes precedence over the caption.
+        sole_image_caption(document, node_id)
+    } else {
+        None
+    };
+    if let Some(label) = label {
         let name = ax_node_name(
             document,
             projection,
-            caption,
+            label,
             AxNameTraversal::NativeLabel,
             visited,
         )?;
-        return Ok(Some(name.value));
+        return Ok((!name.value.trim_ascii().is_empty()).then_some(name.value));
     }
 
     Ok(match element.local_name() {
@@ -380,6 +388,21 @@ fn ax_native_element_name(
         "img" | "area" => element.attribute("alt").map(normalize_ax_whitespace),
         _ => None,
     })
+}
+
+fn first_visible_label_child(
+    document: &NativeDom,
+    projection: &mut AxTreeProjection<'_, '_>,
+    owner: NodeId,
+    tag: &str,
+) -> Result<Option<NodeId>, AxUnavailable> {
+    for child in document.child_ids(owner) {
+        if document.is_html_element_named(child, tag) && !projection.state(child)?.hidden_for_name()
+        {
+            return Ok(Some(child));
+        }
+    }
+    Ok(None)
 }
 
 // A figure with additional flow content describes the group as a whole.
