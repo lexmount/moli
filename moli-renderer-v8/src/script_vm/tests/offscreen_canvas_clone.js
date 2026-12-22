@@ -28,6 +28,40 @@
             detached(source);
         });
     }
+    await check('transferred canvas dispatches through the receiving EventTarget prototype', () => {
+        const source = make();
+        assert(source instanceof owner.EventTarget);
+        const canvas = clone(source, [source]);
+        assert(Object.getPrototypeOf(callee.OffscreenCanvas.prototype) === callee.EventTarget.prototype);
+        const calls = [];
+        canvas.addEventListener('test', () => calls.push('capture'), {capture: true});
+        canvas.addEventListener('test', () => calls.push('bubble'));
+        const event = new callee.Event('test', {bubbles: true});
+        event.stopPropagation();
+        canvas.dispatchEvent(event);
+        assert(calls.length === 0);
+        canvas.dispatchEvent(event);
+        assert(calls.join() === 'capture,bubble' && event.target === canvas);
+    });
+    await check('context event handlers and listeners stay on the original canvas', () => {
+        const source = make(), calls = [];
+        const lost = function (event) {
+            calls.push(this === source && event.target === source ? 'lost' : 'wrong target');
+            return false;
+        };
+        source.oncontextlost = lost;
+        source.addEventListener('contextlost', () => calls.push('listener'));
+        const canvas = clone(source, [source]);
+        assert(source.oncontextlost === lost && canvas.oncontextlost === null);
+        assert(canvas.dispatchEvent(new callee.Event('contextlost', {cancelable: true})));
+        assert(!source.dispatchEvent(new owner.Event('contextlost', {cancelable: true})));
+        assert(canvas.oncontextrestored === null);
+        canvas.oncontextrestored = () => calls.push('restored');
+        canvas.dispatchEvent(new callee.Event('contextrestored'));
+        canvas.oncontextrestored = null;
+        canvas.dispatchEvent(new callee.Event('contextrestored'));
+        assert(calls.join() === 'lost,listener,restored', calls.join());
+    });
     await check('received canvas acquires a fresh drawing context', () => {
         const source = make(), result = clone(source, [source]);
         const context = getContext.call(result, '2d');
