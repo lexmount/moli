@@ -17,7 +17,9 @@ use crate::parser_module_evaluation::{
     ParserModuleEvaluationContinuation, ParserModuleEvaluationStore,
 };
 use crate::parser_script::action::ParserClassicScriptNextOwnerAction;
-use crate::planning::{PreparedScript, SharedScriptSourceLoad};
+use crate::planning::PreparedScript;
+#[cfg(test)]
+use crate::planning::SharedScriptSourceLoad;
 use crate::stylesheet_blocking::DocumentBlockingStylesheetSignature;
 use crate::types::ScriptErrorConstructorKind;
 
@@ -185,7 +187,7 @@ where
         &mut self,
         owner: Owner,
         script: PreparedScript,
-        shared_load: Option<SharedScriptSourceLoad>,
+        preload: Option<crate::parser_script::main_document::MainParserClassicSource>,
         document_character_set: Option<&str>,
         blocking_signatures_before: std::collections::HashSet<DocumentBlockingStylesheetSignature>,
         load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId,
@@ -196,9 +198,9 @@ where
             .documents
             .entry(owner)
             .or_default()
-            .claim_parser_non_async_post_parse_script_with_shared_load_and_document_character_set(
+            .claim_parser_deferred_pending_script(
                 script,
-                shared_load,
+                preload,
                 document_character_set,
                 blocking_signatures_before,
                 load_delay_token,
@@ -226,21 +228,19 @@ where
     ) {
         let load_delay_token =
             crate::frame_owner_model::DocumentLoadDelayTokenId(script.position as u64 + 1);
-        let shared_load = (script.kind == crate::types::ScriptKind::Classic
-            && script.source_kind == crate::types::ScriptSourceKind::External
-            && matches!(&script.source, crate::planning::ScriptSource::External))
-        .then(|| SharedScriptSourceLoad::ready_err("synthetic parser-deferred source miss"));
         let start_action = self.claim_parser_deferred_script(
             owner,
             script,
-            shared_load,
+            None,
             None,
             blocking_signatures_before,
             load_delay_token,
         );
         match start_action {
             Some(ParserDeferredScriptStartAction::ClassicSource(source_load_request)) => {
-                let source_load = source_load_request.start_with_injected_source_load_for_test();
+                let source_load = source_load_request.start(|_, _| {
+                    SharedScriptSourceLoad::ready_err("synthetic parser-deferred source miss")
+                });
                 let (pending_script_id, source_load) = source_load.into_parts();
                 let outcome = source_load
                     .try_outcome()
@@ -2050,9 +2050,7 @@ mod tests {
             .claim_parser_deferred_script(
                 owner,
                 script.clone(),
-                Some(SharedScriptSourceLoad::ready_ok(
-                    "globalThis.__pendingClassic = 1;",
-                )),
+                None,
                 None,
                 Default::default(),
                 parser_deferred_load_delay_token(31),
@@ -2076,7 +2074,7 @@ mod tests {
         );
 
         let (pending_script_id, source_load) = source_request
-            .start_with_injected_source_load_for_test()
+            .start(|_, _| SharedScriptSourceLoad::ready_ok("globalThis.__pendingClassic = 1;"))
             .into_parts();
         let outcome = source_load
             .try_outcome()
@@ -2111,7 +2109,7 @@ mod tests {
                     32,
                     10,
                 ),
-                Some(SharedScriptSourceLoad::ready_ok("stale source")),
+                None,
                 None,
                 Default::default(),
                 parser_deferred_load_delay_token(32),
@@ -2120,7 +2118,7 @@ mod tests {
             panic!("external classic defer should return a source-start request");
         };
         let (pending_script_id, source_load) = source_request
-            .start_with_injected_source_load_for_test()
+            .start(|_, _| SharedScriptSourceLoad::ready_ok("stale source"))
             .into_parts();
         store.remove_document(owner);
 

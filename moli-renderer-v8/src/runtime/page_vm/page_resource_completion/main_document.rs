@@ -6,7 +6,7 @@ use crate::{
         PageResourceCompletionOutputEffect, PageResourceCompletionTurnAction,
         RendererPageResourceCompletionOwner,
     },
-    parser_script::main_document::{MainParserBlockingSource, MainParserBlockingSourceCompletion},
+    parser_script::main_document::{MainParserClassicSource, MainParserClassicSourceCompletion},
     planning::SharedScriptSourceLoad,
     runtime::RendererOwnerResourceActivitySource,
     types::DocumentWriteExternalScriptLoadCompletion,
@@ -88,27 +88,22 @@ impl PageVm {
 
     /// Bind after speculative Network output has been adopted. Even a load
     /// that already finished must take its own place in the Networking FIFO.
-    pub(in crate::runtime) fn observe_main_parser_blocking_source(
+    pub(in crate::runtime) fn observe_main_parser_classic_source(
         &self,
         load: &SharedScriptSourceLoad,
-    ) -> MainParserBlockingSource {
+    ) -> MainParserClassicSource {
         let vm = self.vm();
         let owner = vm
             .current_main_document_task_owner()
             .expect("parser Document");
-        let sender = vm.resource_completion_sender();
-        let (source, complete) = MainParserBlockingSource::pending(owner);
-        load.on_complete(move |outcome| {
-            let _ = sender.send_main_parser_blocking_source(complete(outcome.clone()));
-        });
-        source
+        MainParserClassicSource::observe(owner, vm.resource_completion_sender(), load)
     }
 
-    pub(super) fn apply_main_parser_blocking_source_terminal(
+    pub(super) fn apply_main_parser_classic_source_terminal(
         &mut self,
         source: RendererOwnerResourceActivitySource,
         owner: RendererPageResourceCompletionOwner,
-        completion: MainParserBlockingSourceCompletion,
+        completion: MainParserClassicSourceCompletion,
     ) -> PageResourceCompletionTurnAction {
         let current_owner = self.current_page_resource_completion_owner(owner);
         if current_owner != Some(owner) {

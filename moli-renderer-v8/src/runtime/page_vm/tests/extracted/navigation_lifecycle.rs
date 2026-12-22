@@ -776,6 +776,7 @@ async fn dcl_lifecycle_yields_parser_deferred_source_wait_to_page_vm_resource_qu
             .vm()
             .current_main_document_task_owner()
             .expect("defer test requires a document owner");
+        let source_load = page_vm.observe_main_parser_classic_source(&source_load);
         assert!(
             page_vm
                 .vm_mut()
@@ -864,7 +865,7 @@ async fn dcl_lifecycle_yields_parser_deferred_source_wait_to_page_vm_resource_qu
             .expect("deferred source terminal should apply");
         assert_eq!(
             deferred_source.action.source,
-            RendererOwnerResourceActivitySource::MainParserDeferredClassicSource
+            RendererOwnerResourceActivitySource::MainParserClassicSource
         );
 
         let advance = {

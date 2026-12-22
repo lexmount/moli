@@ -916,15 +916,16 @@ async fn main_parser_classic_defer_source_failure_dispatches_typed_error_without
             .vm()
             .current_main_document_task_owner()
             .expect("failure test requires a document owner");
+        let preload = page_vm.observe_main_parser_classic_source(
+            &SharedScriptSourceLoad::ready_err("prepared source failure"),
+        );
         assert!(
             page_vm
                 .vm_mut()
                 .claim_main_parser_deferred_script(
                     task_owner,
                     failed,
-                    Some(crate::planning::SharedScriptSourceLoad::ready_err(
-                        "prepared source failure",
-                    )),
+                    Some(preload),
                     None,
                     Default::default(),
                 )
@@ -954,7 +955,7 @@ async fn main_parser_classic_defer_source_failure_dispatches_typed_error_without
             .expect("source terminal should apply");
         assert_eq!(
             source_failure.action.source,
-            RendererOwnerResourceActivitySource::MainParserDeferredClassicSource
+            RendererOwnerResourceActivitySource::MainParserClassicSource
         );
         assert_eq!(
             page_vm

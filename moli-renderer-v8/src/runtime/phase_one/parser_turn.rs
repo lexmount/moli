@@ -1145,15 +1145,6 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
                     .note_parser_script_start_position(handle, start_line, start_column);
                 self.buffered_document_preloads
                     .claim_pending_script_preload_for_parser(&script);
-                let shared_preload = if script.kind == crate::types::ScriptKind::Module {
-                    None
-                } else {
-                    self.buffered_document_preloads
-                        .shared_preload_for_script(&script)
-                };
-                // Keep a deferred classic external until its source completion
-                // reaches the renderer. Even an already downloaded preload can
-                // still have its Network output waiting in the same FIFO.
                 bind_parser_owned_script_handle(page_vm, &mut script);
                 let _ = page_vm
                     .vm_mut()
@@ -1179,10 +1170,16 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
                     .document_runtime
                     .document_character_set()
                     .to_owned();
+                let preload = self
+                    .buffered_document_preloads
+                    .entries
+                    .classic_source_for_script(&script, |load| {
+                        page_vm.observe_main_parser_classic_source(load)
+                    });
                 let accepted = page_vm.vm_mut().claim_main_parser_deferred_script(
                     parser_document_owner,
                     script,
-                    shared_preload,
+                    preload,
                     Some(&document_character_set),
                     blocking_signatures_before,
                 )?;

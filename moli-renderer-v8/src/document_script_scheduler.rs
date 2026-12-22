@@ -1144,7 +1144,7 @@ mod tests {
     async fn classic_defer_without_shared_preload_returns_source_start_work() {
         let mut scheduler = DocumentScriptScheduler::new();
         let claim = scheduler
-            .claim_parser_non_async_post_parse_script_with_shared_load_and_document_character_set(
+            .claim_parser_deferred_pending_script(
                 prepared_external_data_script(1, ScriptMode::Defer),
                 None,
                 None,

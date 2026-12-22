@@ -44,8 +44,8 @@ impl PageVm {
             RendererPageResourceTerminal::DocumentWriteExternalScript { completion } => {
                 self.apply_document_write_external_script_terminal(source, owner, completion)?
             }
-            RendererPageResourceTerminal::MainParserBlockingSource { completion } => {
-                self.apply_main_parser_blocking_source_terminal(source, owner, completion)
+            RendererPageResourceTerminal::MainParserClassicSource { completion } => {
+                self.apply_main_parser_classic_source_terminal(source, owner, completion)
             }
             RendererPageResourceTerminal::MainParserDeferredClassicSource { completion } => {
                 self.apply_main_parser_deferred_classic_source_terminal(source, owner, completion)?

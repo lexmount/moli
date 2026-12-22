@@ -12,9 +12,25 @@ use crate::parser_script::context::{
 use crate::parser_script::item::ParserClassicScriptRunnerItem;
 use crate::planning::PreparedScriptSourceLoadOutcome;
 
-pub(crate) type MainParserBlockingSource = DocumentResource<Arc<PreparedScriptSourceLoadOutcome>>;
-pub(crate) type MainParserBlockingSourceCompletion =
+pub(crate) type MainParserClassicSource = DocumentResource<Arc<PreparedScriptSourceLoadOutcome>>;
+pub(crate) type MainParserClassicSourceCompletion =
     DocumentResourceCompletion<Arc<PreparedScriptSourceLoadOutcome>>;
+
+impl MainParserClassicSource {
+    /// Download completion publishes only a task. The document may read the
+    /// result once its owner has accepted that task on the Networking queue.
+    pub(crate) fn observe(
+        owner: FrameDocumentTaskOwner,
+        sender: crate::page_task_queue::RendererResourceCompletionSender,
+        load: &crate::planning::SharedScriptSourceLoad,
+    ) -> Self {
+        let (source, complete) = Self::pending(owner);
+        load.on_complete(move |outcome| {
+            let _ = sender.send_main_parser_classic_source(complete(outcome.clone()));
+        });
+        source
+    }
+}
 
 pub(crate) type PendingMainParserScript =
     ParserClassicScriptRunnerItem<PendingParsingBlockingClassicScriptContext>;
@@ -29,12 +45,12 @@ pub(crate) struct PendingParsingBlockingClassicScriptContext {
 
 #[derive(Debug, Clone)]
 pub(crate) enum PendingParserBlockingSourceLoad {
-    ReusablePreload(MainParserBlockingSource),
-    ParserDiscovered(MainParserBlockingSource),
+    ReusablePreload(MainParserClassicSource),
+    ParserDiscovered(MainParserClassicSource),
 }
 
 impl PendingParserBlockingSourceLoad {
-    pub(crate) fn source(&self) -> &MainParserBlockingSource {
+    pub(crate) fn source(&self) -> &MainParserClassicSource {
         match self {
             Self::ReusablePreload(source) | Self::ParserDiscovered(source) => source,
         }
