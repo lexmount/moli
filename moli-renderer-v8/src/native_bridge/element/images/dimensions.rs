@@ -63,10 +63,7 @@ fn image_dimension<'s>(
         let size = metrics.content_size;
         return (if width { size.width } else { size.height }).round() as u32;
     }
-    runtime
-        .dom_host()
-        .get_attribute(handle, attribute)
-        .map(|value| parse_non_negative_dimension(Some(value)))
+    parse_non_negative_dimension(runtime, handle, attribute)
         .filter(|value| *value > 0)
         .or_else(|| {
             image_intrinsic_dimensions(runtime, handle).map(|(natural_width, natural_height)| {

@@ -1575,8 +1575,17 @@ pub(super) fn set_boolean_attribute_property_on_object_or_detached<'s>(
     set_reflected_boolean_attribute(scope, runtime_ptr, handle, name, value.boolean_value(scope));
 }
 
-pub(super) fn parse_non_negative_dimension(value: Option<String>) -> u32 {
-    value
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .unwrap_or(0)
+pub(super) fn parse_non_negative_dimension(
+    runtime: &super::super::PageScriptHost,
+    handle: DomHandle,
+    name: &str,
+) -> Option<u32> {
+    runtime
+        .dom_host()
+        .dom()
+        .element(handle)?
+        .attribute(name)?
+        .trim()
+        .parse()
+        .ok()
 }
