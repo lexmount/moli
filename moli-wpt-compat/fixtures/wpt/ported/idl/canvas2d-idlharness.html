@@ -60,8 +60,11 @@ test(function () {
   assert_equals(canvas.height, 150);
   assert_equals(canvas.getContext("2d"), context);
   assert_true(canvas.toDataURL().startsWith("data:image/png;base64,"));
-  const transferable = document.createElement("canvas");
-  assert_true(transferable.transferControlToOffscreen() instanceof OffscreenCanvas);
+  assert_throws_dom("InvalidStateError", () => canvas.transferControlToOffscreen());
+  const placeholder = document.createElement("canvas");
+  assert_true(placeholder.transferControlToOffscreen() instanceof OffscreenCanvas);
+  assert_throws_dom("InvalidStateError", () => placeholder.getContext("2d"));
+  assert_throws_dom("InvalidStateError", () => placeholder.transferControlToOffscreen());
 
   context.fillStyle = "red";
   assert_equals(context.fillStyle, "#ff0000");

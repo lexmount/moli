@@ -261,9 +261,8 @@ pub(crate) fn offscreen_canvas_get_context_callback<'s>(
             build_offscreen_canvas_rendering_context_2d_object(scope)
                 .and_then(|context| settings.initialize(scope, context))
         }
-        CanvasContextKind::BitmapRenderer => {
-            build_bitmap_renderer_context(scope, canvas, args.get(1))
-        }
+        CanvasContextKind::BitmapRenderer => BitmapRendererSettings::parse(scope, args.get(1))
+            .and_then(|settings| build_bitmap_renderer_context(scope, canvas, settings)),
         CanvasContextKind::WebGl => build_webgl_context_object(scope),
         CanvasContextKind::WebGl2 => build_webgl2_context_object(scope),
         CanvasContextKind::WebGpu => super::super::webgpu::canvas::build(scope, canvas),

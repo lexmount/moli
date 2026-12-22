@@ -61,7 +61,7 @@ mod style_state;
 mod text;
 pub(crate) use style_state::install_canvas_style_state_bindings;
 mod bitmap_renderer;
-pub(crate) use bitmap_renderer::build_bitmap_renderer_context;
+pub(crate) use bitmap_renderer::{BitmapRendererSettings, build_bitmap_renderer_context};
 mod blob_serialization;
 pub(crate) use blob_serialization::{
     CanvasBlobCompletion, CanvasBlobEncodeJob, CanvasBlobFile, CanvasBlobPromise, CanvasBlobTask,
