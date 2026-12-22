@@ -14,11 +14,10 @@ use tokio::io::{
 };
 
 use super::{AppState, BrowserInstanceControl, InstanceCommand, ProtocolServer, SHUTDOWN_BUDGET};
-use crate::{cdp_frontend::CdpFrontendEndpoint, cdp_writer::spawn_socket_sink};
+use crate::{cdp_frontend::CdpFrontendEndpoint, cdp_writer::spawn_pipe_sink};
 
-/// Largest inbound CDP message, excluding its NUL terminator. This is the
-/// WebSocket transport's inbound limit (axum's default maximum message size).
-const MAX_INBOUND_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+/// Preserve the pipe's independent byte limit, excluding the NUL terminator.
+const MAX_PIPE_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 struct PipeFd(tokio::io::unix::AsyncFd<std::fs::File>);
 
@@ -144,7 +143,7 @@ pub(super) async fn run_pipe(
         }
         Ok::<_, std::io::Error>(output)
     });
-    let (sink, mut finished) = spawn_socket_sink(Box::pin(writer));
+    let (sink, mut finished) = spawn_pipe_sink(Box::pin(writer), MAX_PIPE_MESSAGE_BYTES);
     let frontend_id = endpoint.attach_browser(sink.clone()).await?;
     let mut reader = BufReader::new(input);
     let result = tokio::select! {
@@ -154,7 +153,7 @@ pub(super) async fn run_pipe(
         _ = endpoint.wait_for_shutdown() => Ok(()),
         result = async {
             let mut frame = Vec::new();
-            while read_frame(&mut reader, &mut frame, MAX_INBOUND_MESSAGE_BYTES).await? {
+            while read_frame(&mut reader, &mut frame, MAX_PIPE_MESSAGE_BYTES).await? {
                 let text = String::from_utf8(frame.clone()).context("CDP pipe message is not UTF-8")?;
                 if !endpoint
                     .command(frontend_id, CdpFrontendRequest::parse_str(&text))
