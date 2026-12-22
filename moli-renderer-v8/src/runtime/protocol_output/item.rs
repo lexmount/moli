@@ -158,6 +158,7 @@ pub enum RendererOutputItem {
 pub(crate) struct PendingRendererOutputRecord {
     causal_command: Option<RendererRuntimeCommandCausalIdentity>,
     item: RendererOutputItem,
+    network_body: Option<crate::network::PendingBody>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,6 +177,7 @@ impl PendingRendererOutputRecord {
         Self {
             causal_command,
             item,
+            network_body: None,
         }
     }
 
@@ -183,9 +185,23 @@ impl PendingRendererOutputRecord {
         causal_command: Option<RendererRuntimeCommandCausalIdentity>,
         observation: RendererProtocolObservation,
     ) -> Self {
+        Self::from_parts(causal_command, RendererOutputItem::Observation(observation))
+    }
+
+    pub(crate) fn network(
+        causal_command: Option<RendererRuntimeCommandCausalIdentity>,
+        source_document: RendererDocumentLifecycleIdentity,
+        item: &mut ScriptNetworkOutputItem,
+        observers: &crate::network::NetworkEventSubscription,
+    ) -> Self {
+        let network_body = observers.stage_response_body(item);
         Self {
             causal_command,
-            item: RendererOutputItem::Observation(observation),
+            item: RendererOutputItem::Observation(RendererProtocolObservation::Network {
+                source_document,
+                item: item.clone(),
+            }),
+            network_body,
         }
     }
 
@@ -193,10 +209,7 @@ impl PendingRendererOutputRecord {
         causal_command: Option<RendererRuntimeCommandCausalIdentity>,
         action: RendererOwnerAction,
     ) -> Self {
-        Self {
-            causal_command,
-            item: RendererOutputItem::OwnerAction(action),
-        }
+        Self::from_parts(causal_command, RendererOutputItem::OwnerAction(action))
     }
 
     pub(crate) fn item(&self) -> &RendererOutputItem {
@@ -266,6 +279,7 @@ impl PendingRendererOutputRecord {
         Ok(RendererOutputRecord {
             causal_command: self.causal_command,
             item: self.item,
+            network_body: self.network_body,
         })
     }
 }
@@ -279,6 +293,7 @@ impl PendingRendererOutputRecord {
 pub struct RendererOutputRecord {
     causal_command: Option<RendererRuntimeCommandCausalIdentity>,
     item: RendererOutputItem,
+    network_body: Option<crate::network::PendingBody>,
 }
 
 impl RendererOutputRecord {
@@ -295,22 +310,29 @@ impl RendererOutputRecord {
     }
 
     pub fn into_parts(
-        self,
+        mut self,
     ) -> (
         Option<RendererRuntimeCommandCausalIdentity>,
         RendererOutputItem,
     ) {
+        // Only the protocol consumer resolves captures. The journal and
+        // transport carry metadata even when a large capture is available.
+        if let Some(body) = self.network_body
+            && let RendererOutputItem::Observation(RendererProtocolObservation::Network {
+                item,
+                ..
+            }) = &mut self.item
+        {
+            body.restore(item);
+        }
         (self.causal_command, self.item)
     }
 
     #[doc(hidden)]
     pub fn new_for_test(item: RendererOutputItem) -> Self {
-        PendingRendererOutputRecord {
-            causal_command: None,
-            item,
-        }
-        .resolve()
-        .unwrap_or_else(|_| panic!("test RendererOutputRecord must carry resolved identities"))
+        PendingRendererOutputRecord::from_parts(None, item)
+            .resolve()
+            .unwrap_or_else(|_| panic!("test RendererOutputRecord must carry resolved identities"))
     }
 }
 

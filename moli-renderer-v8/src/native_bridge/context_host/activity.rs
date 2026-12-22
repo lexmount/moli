@@ -204,18 +204,24 @@ impl PageScriptHost {
         &self,
         observation: crate::runtime::RendererProtocolObservation,
     ) -> bool {
-        let causal_command = self.active_runtime_command_cause.clone();
+        self.append_live_turn_record(crate::runtime::PendingRendererOutputRecord::observation(
+            self.active_runtime_command_cause.clone(),
+            observation,
+        ))
+    }
+
+    pub(super) fn append_live_turn_record(
+        &self,
+        record: crate::runtime::PendingRendererOutputRecord,
+    ) -> bool {
         if let Some(recorder) = self.command_turn_output.as_ref() {
-            recorder.push_observation(causal_command, observation);
+            recorder.push_record(record);
             return true;
         }
         let Some(output_journal) = self.output_journal.as_ref() else {
             return false;
         };
-        output_journal.append(crate::runtime::PendingRendererOutputRecord::observation(
-            causal_command,
-            observation,
-        ));
+        output_journal.append(record);
         self.enqueue_related_page_turn_completion();
         true
     }
@@ -577,6 +583,7 @@ impl PageScriptHost {
                 crate::network::interception_output::InterceptionOutput::new(
                     self.output_journal.clone()?,
                     self.resource_completion_sender(),
+                    self.page_network_policy.network_event_subscription(),
                 ),
             ));
         }

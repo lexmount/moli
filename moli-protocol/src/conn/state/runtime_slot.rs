@@ -1426,13 +1426,16 @@ impl TargetRuntimeSlot {
                 // the next subscriber's document certificate.
                 self.document_certificate = Default::default();
             }
-            subscription.set_response_body_limit(if enabled {
-                self.network_agent
-                    .response_body_limit()
-                    .max(self.network_collector_limit)
+            let limits = self.network_agent.response_body_limits();
+            let collector = if enabled {
+                self.network_collector_limit
             } else {
                 0
-            });
+            };
+            subscription.set_inspector_capture_limits(
+                limits.max_total_bytes.max(collector),
+                limits.max_entry_bytes.max(collector),
+            );
             subscription.set_enabled(enabled);
         }
     }

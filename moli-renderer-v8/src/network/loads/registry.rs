@@ -876,6 +876,7 @@ mod tests {
                     queue.sender(),
                     source_document.document,
                 ),
+                Default::default(),
             );
             let mut output = crate::network::ResourceNetworkOutput::default();
             output.set_protocol(Some(ResourceInterceptionContext::Document {

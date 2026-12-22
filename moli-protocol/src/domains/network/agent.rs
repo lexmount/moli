@@ -390,7 +390,7 @@ impl TargetNetworkAgentState {
 
     /// The transport captures once for the largest interested reader. Each
     /// session separately admits and evicts its references to that capture.
-    pub(crate) fn response_body_limit(&self) -> usize {
+    pub(crate) fn response_body_limits(&self) -> ByteLimits {
         let sessions = &self.artifacts.body_artifacts.captured_response_bodies;
         self.primary_enabled
             .then(|| self.primary_body_session_id.clone())
@@ -402,10 +402,17 @@ impl TargetNetworkAgentState {
                     .map_or(DEFAULT_RESPONSE_BODY_LIMITS, |store| {
                         store.buffered_bodies.limits()
                     });
-                limits.max_entry_bytes.min(limits.max_total_bytes)
+                ByteLimits::new(
+                    limits.max_total_bytes,
+                    limits.max_entry_bytes.min(limits.max_total_bytes),
+                )
             })
-            .max()
-            .unwrap_or(0)
+            .fold(ByteLimits::new(0, 0), |all, limits| {
+                ByteLimits::new(
+                    all.max_total_bytes.max(limits.max_total_bytes),
+                    all.max_entry_bytes.max(limits.max_entry_bytes),
+                )
+            })
     }
 
     pub(crate) fn charge_response_body_chunk(
@@ -2475,7 +2482,7 @@ mod tests {
                 .response_body_for_session("second", Some("main"))
                 .is_none()
         );
-        assert_eq!(agent.response_body_limit(), 3);
+        assert_eq!(agent.response_body_limits().max_entry_bytes, 3);
     }
 
     #[test]

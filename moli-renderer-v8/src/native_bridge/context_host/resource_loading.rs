@@ -275,23 +275,40 @@ impl PageScriptHost {
     }
 
     fn publish_network_observation(&self, item: &ScriptNetworkOutputItem) {
+        self.stage_network_observation(&mut item.clone());
+    }
+
+    fn stage_network_observation(&self, item: &mut ScriptNetworkOutputItem) {
         if let Some(source_document) = self.root_document_lifecycle_identity() {
-            self.append_live_turn_observation(
-                crate::runtime::RendererProtocolObservation::Network {
-                    source_document,
-                    item: item.clone(),
-                },
-            );
+            self.append_live_turn_record(crate::runtime::PendingRendererOutputRecord::network(
+                self.active_runtime_command_cause.clone(),
+                source_document,
+                item,
+                &self.page_network_policy.network_events,
+            ));
         }
     }
 
-    pub(crate) fn push_network_output_item(&mut self, item: ScriptNetworkOutputItem) {
-        self.publish_network_observation(&item);
-        // The page report remains authoritative diagnostic state used by CLI
-        // and benchmark consumers. Protocol live delivery is owned solely by
-        // the concrete output record above and no longer rediscovers this
-        // item from the accumulated report.
+    pub(crate) fn push_network_output_item(&mut self, mut item: ScriptNetworkOutputItem) {
+        self.stage_network_observation(&mut item);
+        // Only standalone pages retain captures in their cumulative report.
         self.resource_network_output.record(item);
+    }
+
+    fn diagnostic_response_body(
+        &self,
+        response: &crate::protocol_types::NavigationResponse,
+    ) -> SubresourceResponseBody {
+        let len = response.body_bytes().len();
+        if self
+            .page_network_policy
+            .network_events
+            .needs_response_body(len)
+        {
+            SubresourceResponseBody::from_navigation_response(response)
+        } else {
+            SubresourceResponseBody::uncaptured(len)
+        }
     }
 
     pub(crate) fn record_get_subresource_network_result_with_initiator(
@@ -303,7 +320,7 @@ impl PageScriptHost {
         request_initiator_type: SubresourceRequestInitiatorType,
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
     ) {
-        let record = Self::get_subresource_network_record_with_initiator(
+        let record = self.get_subresource_network_record_with_initiator(
             frame_id,
             document_url,
             request_url,
@@ -325,7 +342,7 @@ impl PageScriptHost {
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
         response_body: SubresourceResponseBody,
     ) {
-        let record = Self::get_subresource_network_record_with_initiator(
+        let record = self.get_subresource_network_record_with_initiator(
             frame_id,
             document_url,
             request_url,
@@ -338,6 +355,7 @@ impl PageScriptHost {
     }
 
     fn get_subresource_network_record_with_initiator(
+        &self,
         frame_id: Option<String>,
         document_url: url::Url,
         request_url: url::Url,
@@ -363,8 +381,7 @@ impl PageScriptHost {
                 response.final_url.clone(),
                 response.status,
                 response.headers.clone(),
-                response_body
-                    .unwrap_or_else(|| SubresourceResponseBody::from_navigation_response(response)),
+                response_body.unwrap_or_else(|| self.diagnostic_response_body(response)),
                 response.cookie_set_reports.clone(),
             )
             .with_request_initiator_type(request_initiator_type)
@@ -431,7 +448,7 @@ impl PageScriptHost {
                 );
                 self.record_subresource_body_finished(SubresourceBodyFinished::ready(
                     handle,
-                    SubresourceResponseBody::from_navigation_response(response),
+                    self.diagnostic_response_body(response),
                 ));
             }
             Err(error_text) => {
@@ -1866,7 +1883,7 @@ impl PageScriptHost {
                 SubresourceBodyFinished::failed_with_partial_body(
                     handle,
                     error_text,
-                    SubresourceResponseBody::from_navigation_response(&pending.response),
+                    self.diagnostic_response_body(&pending.response),
                 ),
             );
         } else {
