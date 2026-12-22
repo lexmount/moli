@@ -257,22 +257,6 @@ fn html_table_cell_setter_receiver<'s>(
     )
 }
 
-fn clamp_col_span(value: i32) -> i32 {
-    value.clamp(1, 1000)
-}
-
-fn parse_col_span(runtime: &PageScriptHost, handle: DomHandle) -> i32 {
-    clamp_col_span(table_span_value(runtime, handle, "colspan"))
-}
-
-fn clamp_row_span(value: i32) -> i32 {
-    if value == 0 { 0 } else { value.clamp(1, 65534) }
-}
-
-fn parse_row_span(runtime: &PageScriptHost, handle: DomHandle) -> i32 {
-    clamp_row_span(table_span_value(runtime, handle, "rowspan"))
-}
-
 pub(in crate::native_bridge::element) fn table_cell_col_span_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -284,7 +268,13 @@ pub(in crate::native_bridge::element) fn table_cell_col_span_getter_function<'s>
         rv.set_int32(1);
         return;
     };
-    rv.set_int32(parse_col_span(unsafe { &*runtime_ptr }, handle));
+    rv.set_uint32(table_span_value(
+        unsafe { &*runtime_ptr },
+        handle,
+        "colspan",
+        1,
+        1000,
+    ));
 }
 
 pub(in crate::native_bridge::element) fn table_cell_col_span_setter_function<'s>(
@@ -306,7 +296,13 @@ pub(in crate::native_bridge::element) fn table_cell_row_span_getter_function<'s>
         rv.set_int32(1);
         return;
     };
-    rv.set_int32(parse_row_span(unsafe { &*runtime_ptr }, handle));
+    rv.set_uint32(table_span_value(
+        unsafe { &*runtime_ptr },
+        handle,
+        "rowspan",
+        0,
+        65534,
+    ));
 }
 
 pub(in crate::native_bridge::element) fn table_cell_row_span_setter_function<'s>(

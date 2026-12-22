@@ -1608,6 +1608,37 @@ fn detached_iframe_windows_do_not_create_document_browsing_contexts() {
 }
 
 #[test]
+fn table_span_bounds_are_applied_after_reading_the_complete_prefix() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        for (const [tag, key, min, max] of [
+            ['col','span',1,1000], ['colgroup','span',1,1000],
+            ['td','colSpan',1,1000], ['th','rowSpan',0,65534]
+        ]) {
+            const node = document.createElement(tag);
+            const name = key.toLowerCase();
+            for (const [attr, want] of [['0', min], ['-1', 1], [' +7px',7],
+                                        ['9999999999999999999999',max], ['bad',1]]) {
+                node.setAttribute(name, attr);
+                if (node[key] !== want || node.getAttribute(name) !== attr)
+                    return tag + key + attr;
+            }
+            node.removeAttribute(name);
+            if (node[key] !== 1) return 'default';
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn table_native_span_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-table-native-span-reflection.test/");
     let result = vm
