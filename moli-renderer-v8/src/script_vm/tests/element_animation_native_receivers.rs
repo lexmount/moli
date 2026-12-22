@@ -47,3 +47,57 @@ fn element_animation_native_receivers_reject_forgery_before_conversion_in_the_ca
     "#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn registered_animation_and_transition_wrappers_share_state_and_keep_set_identity() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://animation-receiver-targets.test/");
+    vm.eval(r#"
+        globalThis.animation = document.body.animate([{opacity: 0}, {opacity: 1}], {duration: 1000});
+        globalThis.effect = animation.effect;
+        globalThis.transition = document.startViewTransition(() => {});
+        globalThis.types = transition.types;
+    "#).unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        for (name, wrapped) in [
+            ("animation", "animationProxy"),
+            ("effect", "effectProxy"),
+            ("transition", "transitionProxy"),
+            ("types", "typesProxy"),
+        ] {
+            let key = crate::util::v8str(scope, name);
+            let value = global.get(scope, key.into()).unwrap();
+            let target = v8::Local::<v8::Object>::try_from(value).unwrap();
+            let handler = v8::Object::new(scope);
+            let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+            let key = crate::util::v8str(scope, wrapped);
+            assert_eq!(
+                global.create_data_property(scope, key.into(), proxy.into()),
+                Some(true)
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        animationProxy.id = 'shared';
+        animationProxy.pause();
+        effectProxy.updateTiming({duration: 350});
+        if (animation.id !== 'shared' || animation.playState !== 'paused' ||
+            effect.getTiming().duration !== 350 || animationProxy.effect !== effect) return false;
+        if (transitionProxy.types !== types || transitionProxy.finished !== transition.finished ||
+            typesProxy.add('slide') !== typesProxy || !types.has('slide')) return false;
+        let seen = false;
+        typesProxy.forEach((value, key, self) => {
+            seen = self === typesProxy && value === 'slide' && value === key;
+        });
+        return seen && typesProxy.delete('slide') && types.size === 0;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}

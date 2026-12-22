@@ -8,6 +8,7 @@ use crate::{
         new_setlike_webidl_iterator,
     },
 };
+use moli_webapi_declare::WebApiInstance;
 
 const VIEW_TRANSITION_TYPE_SET_BACKING_SLOT: &str = "__lmViewTransitionTypeSetBacking";
 
@@ -37,31 +38,35 @@ pub(super) fn new_view_transition_type_set<'s>(
     Some(object)
 }
 
-fn require_view_transition_type_set_receiver<'s>(
+fn type_set_backing<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
+    receiver: WebApiInstance<'s>,
     member: &str,
 ) -> Option<v8::Local<'s, v8::Set>> {
-    let branded = web_api_interfaces::ViewTransitionTypeSet::is_instance(scope, receiver);
-    let backing = get_private_value(scope, receiver, VIEW_TRANSITION_TYPE_SET_BACKING_SLOT)
-        .and_then(|value| v8::Local::<v8::Set>::try_from(value).ok());
-    if branded && backing.is_some() {
-        return backing;
-    }
-    throw_type_error(
+    let backing = get_private_value(
         scope,
-        &format!("Failed to execute '{member}' on 'ViewTransitionTypeSet': Illegal invocation."),
-    );
-    None
+        receiver.target(),
+        VIEW_TRANSITION_TYPE_SET_BACKING_SLOT,
+    )
+    .and_then(|value| v8::Local::<v8::Set>::try_from(value).ok());
+    if backing.is_none() {
+        throw_type_error(
+            scope,
+            &format!(
+                "Failed to execute '{member}' on 'ViewTransitionTypeSet': Illegal invocation."
+            ),
+        );
+    }
+    backing
 }
 
 pub(super) fn view_transition_type_set_size_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    receiver: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(set) = require_view_transition_type_set_receiver(scope, args.this(), "size getter")
-    else {
+    let Some(set) = type_set_backing(scope, receiver, "size getter") else {
         return;
     };
     rv.set_uint32(set.size() as u32);
@@ -69,10 +74,11 @@ pub(super) fn view_transition_type_set_size_getter<'s>(
 
 pub(super) fn view_transition_type_set_add_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(set) = require_view_transition_type_set_receiver(scope, args.this(), "add") else {
+    let Some(set) = type_set_backing(scope, receiver, "add") else {
         return;
     };
     let Some(value) = view_transition_type_set_string_argument(scope, &args, "add") else {
@@ -84,10 +90,11 @@ pub(super) fn view_transition_type_set_add_callback<'s>(
 
 pub(super) fn view_transition_type_set_clear_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    receiver: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(set) = require_view_transition_type_set_receiver(scope, args.this(), "clear") else {
+    let Some(set) = type_set_backing(scope, receiver, "clear") else {
         return;
     };
     set.clear();
@@ -96,10 +103,11 @@ pub(super) fn view_transition_type_set_clear_callback<'s>(
 
 pub(super) fn view_transition_type_set_delete_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(set) = require_view_transition_type_set_receiver(scope, args.this(), "delete") else {
+    let Some(set) = type_set_backing(scope, receiver, "delete") else {
         return;
     };
     let Some(value) = view_transition_type_set_string_argument(scope, &args, "delete") else {
@@ -110,10 +118,11 @@ pub(super) fn view_transition_type_set_delete_callback<'s>(
 
 pub(super) fn view_transition_type_set_has_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(set) = require_view_transition_type_set_receiver(scope, args.this(), "has") else {
+    let Some(set) = type_set_backing(scope, receiver, "has") else {
         return;
     };
     let Some(value) = view_transition_type_set_string_argument(scope, &args, "has") else {
@@ -124,11 +133,11 @@ pub(super) fn view_transition_type_set_has_callback<'s>(
 
 pub(super) fn view_transition_type_set_entries_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    receiver: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(backing) = require_view_transition_type_set_receiver(scope, args.this(), "entries")
-    else {
+    let Some(backing) = type_set_backing(scope, receiver, "entries") else {
         return;
     };
     set_view_transition_type_set_iterator(
@@ -141,11 +150,11 @@ pub(super) fn view_transition_type_set_entries_callback<'s>(
 
 pub(super) fn view_transition_type_set_for_each_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    receiver: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(backing) = require_view_transition_type_set_receiver(scope, args.this(), "forEach")
-    else {
+    let Some(backing) = type_set_backing(scope, receiver, "forEach") else {
         return;
     };
     if let Some(result) = call_setlike_webidl_for_each(
@@ -162,11 +171,11 @@ pub(super) fn view_transition_type_set_for_each_callback<'s>(
 
 pub(super) fn view_transition_type_set_keys_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    receiver: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(backing) = require_view_transition_type_set_receiver(scope, args.this(), "keys")
-    else {
+    let Some(backing) = type_set_backing(scope, receiver, "keys") else {
         return;
     };
     set_view_transition_type_set_iterator(
@@ -179,11 +188,11 @@ pub(super) fn view_transition_type_set_keys_callback<'s>(
 
 pub(super) fn view_transition_type_set_values_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    receiver: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(backing) = require_view_transition_type_set_receiver(scope, args.this(), "values")
-    else {
+    let Some(backing) = type_set_backing(scope, receiver, "values") else {
         return;
     };
     set_view_transition_type_set_iterator(

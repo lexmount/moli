@@ -127,36 +127,36 @@ struct HtmlDocumentTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Animation, enumerable)]
 struct AnimationTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "playState", getter = animation_play_state_getter)]
+    #[webapi(accessor_property = "playState", resolved_getter = animation_play_state_getter)]
     play_state: (),
 
-    #[webapi(accessor_property, getter = animation_pending_getter)]
+    #[webapi(accessor_property, resolved_getter = animation_pending_getter)]
     pending: (),
 
-    #[webapi(accessor_property, getter = animation_ready_getter)]
+    #[webapi(accessor_property, resolved_getter = animation_ready_getter)]
     ready: (),
 
-    #[webapi(accessor_property, getter = animation_finished_getter)]
+    #[webapi(accessor_property, resolved_getter = animation_finished_getter)]
     finished: (),
 
     #[webapi(
         accessor_property,
-        getter = animation_effect_getter,
-        setter = animation_effect_setter
+        resolved_getter = animation_effect_getter,
+        resolved_setter = animation_effect_setter
     )]
     effect: (),
 
     #[webapi(
         accessor_property,
-        getter = animation_timeline_getter,
-        setter = animation_timeline_setter
+        resolved_getter = animation_timeline_getter,
+        resolved_setter = animation_timeline_setter
     )]
     timeline: (),
 
     #[webapi(
         accessor_property = "startTime",
-        getter = animation_start_time_getter,
-        setter = animation_start_time_setter
+        resolved_getter = animation_start_time_getter,
+        resolved_setter = animation_start_time_setter
     )]
     start_time: (),
 }
