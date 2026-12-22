@@ -21,6 +21,16 @@ pub enum PatternRepetition {
     NoRepeat,
 }
 
+impl PatternRepetition {
+    pub fn repeats_x(self) -> bool {
+        matches!(self, Self::Repeat | Self::RepeatX)
+    }
+
+    pub fn repeats_y(self) -> bool {
+        matches!(self, Self::Repeat | Self::RepeatY)
+    }
+}
+
 /// A pattern retains its source snapshot and repetition mode across draws.
 #[derive(Clone)]
 pub struct PatternTile {
@@ -34,11 +44,10 @@ impl PatternTile {
         if image.rgba.is_empty() || !surface_matches_len(&image.rgba, image.width, image.height) {
             return None;
         }
-        use PatternRepetition::*;
         Some(Self {
             image,
-            repeat_x: matches!(repetition, Repeat | RepeatX),
-            repeat_y: matches!(repetition, Repeat | RepeatY),
+            repeat_x: repetition.repeats_x(),
+            repeat_y: repetition.repeats_y(),
         })
     }
 
@@ -140,6 +149,25 @@ mod tests {
     fn tile(repetition: PatternRepetition) -> PatternTile {
         let image = RgbaImage::try_new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128]).unwrap();
         PatternTile::new(Arc::new(image), repetition).unwrap()
+    }
+
+    #[test]
+    fn pattern_repetition_axes_match_the_pixels_outside_the_first_tile() {
+        for (keyword, x, y) in [
+            ("", true, true),
+            ("repeat", true, true),
+            ("repeat-x", true, false),
+            ("repeat-y", false, true),
+            ("no-repeat", false, false),
+        ] {
+            let repetition = keyword.parse::<PatternRepetition>().unwrap();
+            let sampler = tile(repetition).sampler([1., 0., 0., 1., 0., 0.]);
+            for (column, row, covered) in [(2, 0, x), (0, 1, y), (2, 1, x && y)] {
+                let mut pixel = [[0; 4]];
+                sampler.composite_row(&mut pixel, column, row, CompositeOperation::Copy, |_| 255);
+                assert_eq!(pixel[0][3] == 255, covered, "{keyword} ({column}, {row})");
+            }
+        }
     }
 
     #[test]
