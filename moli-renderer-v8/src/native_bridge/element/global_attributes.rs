@@ -670,13 +670,20 @@ fn set_html_unsigned_long_attribute_for_receiver<'s>(
     set_reflected_attribute(scope, runtime_ptr, handle, content_attr, &value.to_string());
 }
 
-pub(super) fn table_span_value(runtime: &PageScriptHost, handle: DomHandle, name: &str) -> i32 {
-    // Limit a large integer only after parsing its entire digit prefix.
+pub(super) fn table_span_value(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    name: &str,
+    min: u32,
+    max: u32,
+) -> u32 {
     runtime
         .dom_host()
-        .get_attribute_ns(handle, None, name)
-        .and_then(|raw| parse_non_negative_integer(&raw))
-        .map(|value| value.min(i32::MAX as u32) as i32)
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute(name))
+        .and_then(parse_non_negative_integer)
+        .map(|value| value.clamp(min, max))
         .unwrap_or(1)
 }
 
@@ -690,7 +697,13 @@ pub(in crate::native_bridge) fn table_col_span_getter_function<'s>(
     else {
         return;
     };
-    rv.set_int32(table_span_value(unsafe { &*runtime_ptr }, handle, "span").clamp(1, 1000));
+    rv.set_uint32(table_span_value(
+        unsafe { &*runtime_ptr },
+        handle,
+        "span",
+        1,
+        1000,
+    ));
 }
 
 pub(in crate::native_bridge) fn table_col_span_setter_function<'s>(
