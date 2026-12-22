@@ -1253,12 +1253,17 @@ where
         let old = &world.boxes[id];
         let display = style.display();
         let previous_display = old.style.display();
+        // A block list item rebuilds its marker and generated content in
+        // build_element_child_stream. Keep the principal so that its ordinary
+        // children still have the same structural parent on the next pass.
+        let can_refresh_children = (display == previous_display
+            && (!has_eager_pseudos || display == LayoutDisplay::BlockListItem))
+            || (has_independent_child_stream(previous_display)
+                && has_independent_child_stream(display));
         if old.element_semantics() != Some(semantics)
             || !can_refresh_style(style)
             || old.style.is_out_of_flow() != style.is_out_of_flow()
-            || ((display != previous_display || has_eager_pseudos)
-                && !(has_independent_child_stream(previous_display)
-                    && has_independent_child_stream(display)))
+            || !can_refresh_children
         {
             return None;
         }

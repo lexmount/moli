@@ -441,6 +441,34 @@ fn unchanged_markers_keep_direct_item_paragraphs_and_rebuild_changed_text() {
 }
 
 #[test]
+fn block_list_items_with_generated_content_keep_nested_paragraphs() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>body{margin:0;font:16px sans-serif}",
+        "li{list-style:none}li::before,li::after{display:table;content:''}",
+        "li::after{clear:both}li.changed::before{content:'new'}",
+        "i{float:left;width:16px;height:16px}p{overflow:hidden}</style>",
+        "<div id=prefix style='height:10px'></div><ol id=items>",
+        "<li id=first><i></i><p id=one>first paragraph</p>",
+        "<li id=second><i></i><p id=two>second paragraph</p></ol>",
+    ));
+    vm.publish_layout_for_test().unwrap();
+    vm.eval("prefix.style.height='20px';first.getBoundingClientRect().height")
+        .unwrap();
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.reused_inline_contexts >= 2, "{metrics:?}");
+
+    for edit in [
+        "first.className='changed'",
+        "second.style.listStyle='decimal inside'",
+        "items.prepend(second)",
+        "first.className='';one.textContent='updated paragraph'",
+    ] {
+        vm.eval(edit).unwrap();
+        assert_published_layout_matches_fresh(&mut vm, &["first", "second", "one", "two"], edit);
+    }
+}
+
+#[test]
 fn realtime_fixed_size_formatting_contexts_replay_child_edits() {
     use moli_layout::{LayoutFlushReason, LayoutPassRequest};
 
