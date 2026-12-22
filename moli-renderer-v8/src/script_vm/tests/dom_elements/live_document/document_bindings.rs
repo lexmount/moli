@@ -1538,3 +1538,37 @@ fn select_show_picker_consumes_activation_only_after_rendering_checks() {
         .unwrap();
     assert_eq!(result, "NotSupportedError,ok,NotAllowedError");
 }
+
+#[test]
+fn translate_inherits_invalid_tokens_and_tracks_reparenting() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const off = document.createElement('div');
+            const on = document.createElement('div');
+            const mid = document.createElement('div');
+            const leaf = document.createElement('span');
+            off.setAttribute('translate', 'NO');
+            on.setAttribute('translate', '');
+            mid.setAttribute('translate', ' yes ');
+            mid.appendChild(leaf);
+            off.appendChild(mid);
+            leaf.setAttributeNS('urn:other', 'n:translate', 'yes');
+            if (leaf.translate) return false;
+            on.appendChild(mid);
+            if (!leaf.translate) return false;
+            off.appendChild(mid);
+            mid.setAttribute('translate', 'YeS');
+            if (!leaf.translate) return false;
+            mid.removeAttribute('translate');
+            if (leaf.translate) return false;
+            mid.remove();
+            return leaf.translate;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
