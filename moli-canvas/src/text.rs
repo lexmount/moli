@@ -51,6 +51,35 @@ impl TextBaseline {
     }
 }
 
+/// Vertical font metrics relative to the selected drawing baseline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextFontMetrics {
+    pub ascent: f64,
+    pub descent: f64,
+    pub em_ascent: f64,
+    pub em_descent: f64,
+    pub hanging: f64,
+    pub alphabetic: f64,
+    pub ideographic: f64,
+}
+
+pub fn measure_text_font_metrics(font: &str, baseline: TextBaseline) -> TextFontMetrics {
+    let scale = text_scale(font);
+    let row = f64::from(scale);
+    let top = baseline.top_offset(scale);
+    let em = parse_font_size_px(font);
+    let alphabetic = TextBaseline::Alphabetic.top_offset(scale) - top;
+    TextFontMetrics {
+        ascent: -top,
+        descent: 8.0 * row + top,
+        em_ascent: em * 7.0 / 8.0 + alphabetic,
+        em_descent: em / 8.0 - alphabetic,
+        hanging: TextBaseline::Hanging.top_offset(scale) - top,
+        alphabetic,
+        ideographic: TextBaseline::Ideographic.top_offset(scale) - top,
+    }
+}
+
 pub fn measure_text_width(text: &str, font: &str) -> f64 {
     let scale = text_scale(font);
     let glyph_advance = 8u32.saturating_mul(scale) + scale;
