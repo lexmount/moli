@@ -258,3 +258,80 @@ export async function explicitLayout() {
     device.destroy();
     return read;
 }
+
+// Exercise WebIDL conversion through real work. Treating a Set as an empty
+// array-like object would leave the sentinel in the mapped buffer.
+export async function conversions() {
+    const adapter = await navigator.gpu.requestAdapter();
+    const bad = await adapter.requestDevice({ requiredFeatures: new Set(['invalid-feature-name']) }).then(
+        () => 'accepted',
+        (e) => e.name,
+    );
+    const sentinel = new Error('iterator');
+    const throws = {
+        get [Symbol.iterator]() {
+            throw sentinel;
+        },
+    };
+    const rejected = await adapter.requestDevice({ requiredFeatures: throws }).then(
+        () => false,
+        (e) => e === sentinel,
+    );
+    const device = await adapter.requestDevice();
+    const buffer = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(buffer, 0, new Uint32Array([42]));
+    const encoder = device.createCommandEncoder();
+    encoder.clearBuffer(buffer);
+    device.queue.submit(new Set([encoder.finish()]));
+    await buffer.mapAsync(GPUMapMode.READ);
+    const cleared = new Uint32Array(buffer.getMappedRange())[0];
+    buffer.unmap();
+    let reads = 0;
+    const texture = (size) =>
+        device.createTexture({
+            size,
+            format: 'rgba8unorm',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+    const sized = texture({
+        get [Symbol.iterator]() {
+            reads++;
+            return function* () {
+                yield 5;
+                yield 2;
+            };
+        },
+        get width() {
+            throw new Error('unexpected dictionary conversion');
+        },
+    });
+    const errors = [
+        () => device.queue.submit({ length: 0 }),
+        () => device.queue.submit([{}]),
+        () => texture([]),
+        () => texture({ height: 2 }),
+        () => texture([-1]),
+        () => texture([1, 2, 3, 4]),
+        () =>
+            device.createCommandEncoder().beginRenderPass({
+                colorAttachments: [
+                    {
+                        view: sized.createView(),
+                        loadOp: 'clear',
+                        storeOp: 'store',
+                        clearValue: [1, 2],
+                    },
+                ],
+            }),
+    ].map((fn) => {
+        try {
+            fn();
+            return 'accepted';
+        } catch (e) {
+            return e.name;
+        }
+    });
+    const result = { bad, rejected, cleared, reads, size: [sized.width, sized.height], errors };
+    device.destroy();
+    return result;
+}

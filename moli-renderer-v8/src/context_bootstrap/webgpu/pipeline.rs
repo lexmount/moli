@@ -19,14 +19,13 @@ fn stage<'s>(
         entry_point,
         constants: Default::default(),
     };
-    let c = member(scope, desc, "constants")?;
-    let keys = c.get_own_property_names(scope, Default::default())?;
-    for i in 0..keys.length() {
-        let k = keys.get_index(scope, i)?;
-        let value = c.get(scope, k)?;
+    let constants = field(scope, desc, "constants")?;
+    if !constants.is_undefined() {
+        let record =
+            convert::<webidl::Record<webidl::UsvString, webidl::Double>>(scope, constants)?;
         stage
             .constants
-            .insert(string(scope, k)?, number(scope, value, 0.)?);
+            .extend(record.0.into_iter().map(|(key, value)| (key.0, value.0)));
     }
     Some(stage)
 }
@@ -71,7 +70,7 @@ fn render<'s>(
 ) -> Option<p::RenderPipelineDescriptor<'static>> {
     let v = member(scope, desc, "vertex")?;
     let mut buffers = vec![];
-    for value in items(scope, v, "buffers")? {
+    for value in optional_items::<Val>(scope, v, "buffers")? {
         buffers.push(if value.is_null() {
             None
         } else {

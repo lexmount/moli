@@ -10,12 +10,9 @@ pub(super) fn view_formats<'s>(
     scope: &mut Scope<'s, '_>,
     desc: Obj<'s>,
 ) -> Option<Vec<t::TextureFormat>> {
-    items(scope, desc, "viewFormats")?
+    optional_items::<webidl::DomString>(scope, desc, "viewFormats")?
         .into_iter()
-        .map(|v| {
-            let name = string(scope, v)?;
-            choice(scope, &name)
-        })
+        .map(|name| choice(scope, &name.0))
         .collect()
 }
 
@@ -40,8 +37,8 @@ pub(super) fn create<'s>(
             mag_filter: option(scope, desc, "magFilter", "nearest")?,
             mipmap_filter: option(scope, desc, "mipmapFilter", "nearest")?,
             compare: optional(scope, desc, "compare")?,
-            lod_min_clamp: number(scope, min, 0.)? as f32,
-            lod_max_clamp: number(scope, max, 32.)? as f32,
+            lod_min_clamp: float(scope, min, 0.)?,
+            lod_max_clamp: float(scope, max, 32.)?,
             anisotropy_clamp: uint(scope, desc, "maxAnisotropy", 1u16)?,
         };
         let sampler = dev.client.allocate(|h| h.samplers.process());
