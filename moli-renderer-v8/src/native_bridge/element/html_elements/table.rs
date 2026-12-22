@@ -1,6 +1,5 @@
 use crate::custom_elements;
 use crate::dom::native::Node;
-use crate::native_bridge::document::XHTML_NS;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
 use crate::util::throw_type_error;
 use crate::webidl;
@@ -637,19 +636,8 @@ pub(in crate::native_bridge::element) fn table_insert_row_callback<'s>(
             rv.set_null();
             return;
         };
-        let dom = runtime.dom_host_mut();
-        let row = dom.create_element_without_attributes_for_document(
-            document,
-            "tr".to_owned(),
-            XHTML_NS.to_owned(),
-            None,
-        );
-        let tbody = dom.create_element_without_attributes_for_document(
-            document,
-            "tbody".to_owned(),
-            XHTML_NS.to_owned(),
-            None,
-        );
+        let row = runtime.create_html_element_for_document(document, "tr");
+        let tbody = runtime.create_html_element_for_document(document, "tbody");
         let inserted =
             custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
                 append_child_to_current_reaction_queue(scope, runtime_ptr, table, tbody)
@@ -1110,14 +1098,7 @@ fn create_and_insert_table_child<'s>(
         rv.set_null();
         return;
     };
-    let child = runtime
-        .dom_host_mut()
-        .create_element_without_attributes_for_document(
-            document,
-            local_name.to_owned(),
-            XHTML_NS.to_owned(),
-            None,
-        );
+    let child = runtime.create_html_element_for_document(document, local_name);
     let inserted =
         custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
             insert_table_child_to_current_reaction_queue(

@@ -1689,3 +1689,27 @@ fn table_insert_row_reuses_the_last_empty_tbody_and_keeps_collections_live() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn implicit_html_children_are_created_in_the_containing_document() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const other = document.implementation.createHTMLDocument('other');
+            const table = other.createElement('table');
+            const row = table.insertRow();
+            const cell = row.insertCell();
+            const select = other.createElement('select');
+            select.length = 2;
+            const children = [row.parentNode, row, cell, select.options[0], select.options[1]];
+            return children.map(el => el.localName).join() === 'tbody,tr,td,option,option' &&
+                children.every(el => el.ownerDocument === other &&
+                    el.namespaceURI === 'http://www.w3.org/1999/xhtml');
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
