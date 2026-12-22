@@ -275,6 +275,25 @@ enum FormMethod {
     Dialog,
 }
 
+fn reflected_form_action(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    attribute: &str,
+    default_url: impl FnOnce() -> String,
+) -> String {
+    if runtime
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .and_then(|element| element.attribute(attribute))
+        .is_some_and(|value| !value.is_empty())
+    {
+        resolve_url_like_attribute(runtime, handle, attribute)
+    } else {
+        default_url()
+    }
+}
+
 fn normalized_form_method(value: &str) -> &'static str {
     FormMethod::from_str(value.trim())
         .map(Into::into)

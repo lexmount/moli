@@ -774,12 +774,9 @@ pub(in crate::native_bridge) fn button_form_action_getter_function<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let value = runtime
-        .dom_host()
-        .get_attribute(handle, "formaction")
-        .filter(|value| !value.is_empty())
-        .map(|_| resolve_url_like_attribute(runtime, handle, "formaction"))
-        .unwrap_or_else(|| runtime.document_url().to_string());
+    let value = reflected_form_action(runtime, handle, "formaction", || {
+        runtime.document_url().to_string()
+    });
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {
