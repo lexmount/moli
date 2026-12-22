@@ -431,6 +431,36 @@ fn select_element_members_reject_incompatible_receivers() {
 }
 
 #[test]
+fn option_value_reflection_preserves_text_fallback_and_conversion_errors() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const o = document.createElement('option');
+        o.textContent = '  one   two  ';
+        if (o.value !== 'one two') return 'fallback';
+        o.value = '';
+        if (o.value !== '' || o.getAttribute('value') !== '') return 'empty';
+        o.value = null;
+        if (o.getAttribute('value') !== 'null') return 'null';
+        const marker = {};
+        try {
+            o.value = { toString() { throw marker; } };
+            return 'no exception';
+        } catch (e) { if (e !== marker) return 'exception'; }
+        if (o.value !== 'null') return 'mutation';
+        o.removeAttribute('value');
+        return o.value === 'one two' ? 'ok' : 'removed';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn option_element_accessors_reject_incompatible_receivers() {
     let mut vm = new_parsed_test_vm(
         "https://option-receiver-brand.test/",

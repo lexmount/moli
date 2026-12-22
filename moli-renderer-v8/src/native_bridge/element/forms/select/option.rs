@@ -131,16 +131,7 @@ pub(in crate::native_bridge) fn option_value_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = option_setter_receiver(scope, args.this(), "value") else {
-        rv.set_undefined();
-        return;
-    };
-    let Some(value) =
-        form_dom_string_property_value(scope, args.get(0), "HTMLOptionElement", "value", false)
-    else {
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, "value", &value);
+    set_option_dom_string_attribute_on_receiver(scope, args.this(), "value", "value", args.get(0));
     rv.set_undefined();
 }
 
