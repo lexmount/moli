@@ -184,27 +184,15 @@ fn html_cross_origin_setter_function<'s>(
 fn html_loading_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_null();
-        return;
-    };
-    if !node_is_element(unsafe { &*runtime_ptr }, handle) {
-        rv.set_undefined();
-        return;
-    }
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, "loading")
-        .unwrap_or_default();
-    let Some(value) = v8_string(scope, canonical_loading_value(&value)) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(value.into());
+    super::global_attributes::canonical_attribute_getter_from_object(
+        scope,
+        args.this(),
+        "loading",
+        canonical_loading_value,
+        rv,
+    );
 }
 
 fn image_loading_getter_function<'s>(
