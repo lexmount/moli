@@ -61,6 +61,34 @@ fn html_reflected_legacy_unsigned_attributes() {
 }
 
 #[test]
+fn meta_string_attributes_keep_member_spelling_and_conversion_order() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const meta = document.createElement('meta');
+        for (const [member, name] of [['content', 'content'], ['httpEquiv', 'http-equiv']]) {
+            if (meta[member] !== '') return member + ' missing';
+            meta[member] = { toString: () => 'a  b' };
+            if (meta.getAttribute(name) !== 'a  b') return member + ' set';
+            meta.setAttribute(name, 'other');
+            if (meta[member] !== 'other') return member + ' live';
+            meta.removeAttribute(name);
+            if (meta[member] !== '') return member + ' removal';
+            const {set} = Object.getOwnPropertyDescriptor(HTMLMetaElement.prototype, member);
+            let called = false;
+            try {
+                set.call(document.createElement('div'), { toString() { called = true; return ''; } });
+                return member + ' receiver';
+            } catch (e) { if (!(e instanceof TypeError) || called) return member + ' order'; }
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn meta_reflection_preserves_namespaced_metadata() {
     let mut vm =
         new_storage_html_test_vm("https://meta-reflection-preserves-namespaced-metadata.test/");

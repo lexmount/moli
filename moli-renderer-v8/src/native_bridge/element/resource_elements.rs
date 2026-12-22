@@ -2463,14 +2463,16 @@ pub(super) struct HtmlDialogElementPrototypeDeclaration {
 pub(super) struct HtmlMetaElementPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = meta_content_getter_function,
-        setter = meta_content_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MetaContent
     )]
     content: (),
     #[webapi(
         accessor_property = "httpEquiv",
-        getter = meta_http_equiv_getter_function,
-        setter = meta_http_equiv_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::MetaHttpEquiv
     )]
     http_equiv: (),
     #[webapi(
