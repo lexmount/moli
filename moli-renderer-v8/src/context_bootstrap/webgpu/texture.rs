@@ -27,6 +27,12 @@ pub(super) fn create<'s>(
     if method == "createSampler" {
         let min = field(scope, desc, "lodMinClamp")?;
         let max = field(scope, desc, "lodMaxClamp")?;
+        let anisotropy = field(scope, desc, "maxAnisotropy")?;
+        let anisotropy_clamp = if anisotropy.is_undefined() {
+            1
+        } else {
+            convert::<webidl::ClampedUnsignedShort>(scope, anisotropy)?.0
+        };
         let d = rt::SamplerDescriptor {
             label: None,
             address_modes: [
@@ -40,7 +46,7 @@ pub(super) fn create<'s>(
             compare: optional(scope, desc, "compare")?,
             lod_min_clamp: float(scope, min, 0.)?,
             lod_max_clamp: float(scope, max, 32.)?,
-            anisotropy_clamp: uint(scope, desc, "maxAnisotropy", 1u16)?,
+            anisotropy_clamp,
         };
         let sampler = dev.client.allocate(|h| h.samplers.process());
         dev.client
