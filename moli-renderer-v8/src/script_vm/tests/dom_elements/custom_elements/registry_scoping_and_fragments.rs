@@ -1682,3 +1682,44 @@ fn attaching_to_a_declarative_shadow_root_keeps_its_registry() {
         "true"
     );
 }
+
+#[test]
+fn fragment_adoption_keeps_nested_registry_boundaries_across_documents() {
+    let mut vm = new_storage_test_vm("https://example.com/");
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const outer = new CustomElementRegistry();
+              const inner = new CustomElementRegistry();
+              const host = document.createElement("div");
+              const shadow = host.attachShadow({mode: "open", customElementRegistry: outer});
+              const fragment = document.createDocumentFragment();
+              const root = document.createElement("section");
+              const nested = document.createElement("div", {customElementRegistry: inner});
+              const child = document.createElement("span");
+              const sibling = document.createElement("p");
+              const nullRoot = sibling.attachShadow({mode: "open", customElementRegistry: null});
+              const leaf = document.createElement("em");
+              nullRoot.appendChild(leaf);
+              nested.appendChild(child);
+              root.appendChild(nested);
+              root.appendChild(sibling);
+              fragment.appendChild(root);
+              shadow.appendChild(fragment);
+              const before = [
+                root.customElementRegistry === outer,
+                child.customElementRegistry === inner,
+                sibling.customElementRegistry === outer,
+                leaf.customElementRegistry === null
+              ];
+              const other = document.implementation.createHTMLDocument();
+              other.adoptNode(host);
+              return JSON.stringify([before, child.ownerDocument === other,
+                child.customElementRegistry === inner, leaf.customElementRegistry === null]);
+            })()
+            "#,
+        )
+        .expect("fragment registry probe should evaluate");
+    assert_eq!(result, "[[true,true,true,true],true,true,true]");
+}

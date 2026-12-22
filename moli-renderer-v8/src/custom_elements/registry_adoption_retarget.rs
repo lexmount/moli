@@ -15,6 +15,7 @@ pub(crate) fn adoption_plan_before_adoption(
     let host = unsafe { &*host_ptr };
     let mut plan = CustomElementAdoptionPlan::default();
     let mut descendant_policies: Vec<(bool, bool)> = Vec::with_capacity(adoption_targets.len());
+    let has_shadow_roots = host.dom_host().has_shadow_roots();
     for target in adoption_targets {
         let DomAdoptionTarget {
             handle,
@@ -38,14 +39,25 @@ pub(crate) fn adoption_plan_before_adoption(
                 new_document,
             });
         }
+        let should_retarget = crosses_document
+            || preserve_same_document_inherited
+            || host.custom_element_registry_association(handle).is_some();
+        let preserves_null_shadow_registry = preserve_null_shadow_registry
+            || (has_shadow_roots
+                && host
+                    .dom_host()
+                    .shadow_root_uses_null_custom_element_registry(handle)
+                    .unwrap_or(false));
+        // A descendant can start an explicit association even if this node
+        // inherits from its destination. Keep the parent policy for every
+        // target, but only walk ancestors when we will record a retarget.
+        descendant_policies.push((should_retarget, preserves_null_shadow_registry));
+        if !should_retarget {
+            continue;
+        }
         let current = host.effective_custom_element_registry_association(handle);
         let new_document_default =
             host.default_custom_element_registry_association_for_document(new_document);
-        let preserves_null_shadow_registry = preserve_null_shadow_registry
-            || host
-                .dom_host()
-                .shadow_root_uses_null_custom_element_registry(handle)
-                .unwrap_or(false);
         let association = match current {
             CustomElementRegistryAssociation::Registry(CustomElementRegistryKey::Scoped(_)) => {
                 current
@@ -59,19 +71,10 @@ pub(crate) fn adoption_plan_before_adoption(
             ) if current != new_document_default => new_document_default,
             _ => current,
         };
-        let has_explicit_association = host.custom_element_registry_association(handle).is_some();
-        let should_retarget =
-            crosses_document || preserve_same_document_inherited || has_explicit_association;
-        if should_retarget {
-            plan.registry_retargets.push(RegistryAssociationRetarget {
-                handle,
-                association,
-            });
-        }
-        descendant_policies.push((
-            preserve_same_document_inherited || has_explicit_association || should_retarget,
-            preserves_null_shadow_registry,
-        ));
+        plan.registry_retargets.push(RegistryAssociationRetarget {
+            handle,
+            association,
+        });
     }
     plan
 }

@@ -2927,6 +2927,9 @@ impl PageScriptHost {
     }
 
     pub(crate) fn clear_disconnected_shadow_roots_in_subtree(&mut self, root: DomHandle) {
+        if self.disconnected_shadow_roots.is_empty() {
+            return;
+        }
         for shadow_root in self.shadow_roots_in_subtree(root) {
             self.disconnected_shadow_roots.remove(&shadow_root);
         }
@@ -2936,21 +2939,14 @@ impl PageScriptHost {
         self.disconnected_shadow_roots.contains(&root)
     }
 
-    pub(crate) fn shadow_roots_in_subtree(&self, root: DomHandle) -> Vec<DomHandle> {
-        let mut roots = Vec::new();
-        let mut stack = vec![root];
-        while let Some(handle) = stack.pop() {
-            if let Some(shadow_root) = self.dom_host().shadow_root_handle(handle) {
-                roots.push(shadow_root);
-                stack.push(shadow_root);
-            }
-            let mut child = self.dom_host().first_child(handle);
-            while let Some(current) = child {
-                stack.push(current);
-                child = self.dom_host().next_sibling(current);
-            }
+    fn shadow_roots_in_subtree(&self, root: DomHandle) -> Vec<DomHandle> {
+        let dom = self.dom_host();
+        if !dom.has_shadow_roots() {
+            return Vec::new();
         }
-        roots
+        dom.shadow_including_subtree(root)
+            .filter_map(|handle| dom.shadow_root_handle(handle))
+            .collect()
     }
 
     pub(crate) fn permission_state(&self, permission_name: &str) -> &str {
