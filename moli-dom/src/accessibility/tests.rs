@@ -25,6 +25,7 @@ impl FixtureStyles {
                             visibility_visible: true,
                             hides_contents: false,
                             block_level: false,
+                            atomic_inline: false,
                         },
                     )
                 })
@@ -211,6 +212,7 @@ fn ax_hidden_reference_names_cross_transparent_shadow_roots() {
                 visibility_visible: true,
                 hides_contents: false,
                 block_level: true,
+                atomic_inline: false,
             },
         );
         let nodes = request(
@@ -768,6 +770,7 @@ fn local_names_can_read_hidden_shadow_labels_outside_the_projected_subtree() {
                 visibility_visible: true,
                 hides_contents: false,
                 block_level: true,
+                atomic_inline: false,
             };
             styles.facts.insert(label, hidden);
             styles.missing.insert(unrelated);
@@ -841,6 +844,7 @@ fn descendant_text_alternatives_read_only_required_external_styles() {
                 visibility_visible: true,
                 hides_contents: false,
                 block_level: false,
+                atomic_inline: false,
             },
         );
         styles.missing.insert(unrelated);
@@ -874,6 +878,7 @@ fn full_tree_does_not_read_styles_below_a_not_rendered_branch() {
             visibility_visible: true,
             hides_contents: false,
             block_level: true,
+            atomic_inline: false,
         },
     );
     styles.missing.insert(child);

@@ -300,9 +300,9 @@ fn ax_content_text(
             traversal.descendants(),
             visited,
         )?;
-        // Inline DOM text stays contiguous. Author-provided alternatives and
-        // block boundaries separate words, as in Blink's TextFromDescendants.
-        let separate = (!name.value.is_empty() && !name.from_contents)
+        // Ordinary inline text stays contiguous. An atomic inline contributes
+        // a separate run only when it has accessible text of its own.
+        let separate = (!name.value.is_empty() && (!name.from_contents || state.atomic_inline))
             || state.block_level
             || (traversal.includes_hidden() && state.not_rendered);
         if separate {
