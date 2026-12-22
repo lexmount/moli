@@ -29,14 +29,44 @@ RUNTIME = {
 }
 
 
+def package_molio(directory, target, members, path):
+    """Bundle just the desktop executable, notices and verified runtime files."""
+    exe = directory / ("molio.exe" if target == "win64" else "molio")
+    if not exe.is_file():
+        raise SystemExit(f"Build molio first, missing {exe}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        package = Path(tmp) / "molio.zip"
+        with zipfile.ZipFile(
+            package, "w", zipfile.ZIP_DEFLATED, compresslevel=2
+        ) as out:
+            out.write(exe, exe.name)
+            for license_name in ("LICENSE-APACHE", "LICENSE-MIT"):
+                out.write(
+                    Path(__file__).resolve().parents[1] / license_name, license_name
+                )
+            for name in sorted(members):
+                out.write(directory / "angle" / name, f"angle/{name}")
+        package.replace(path)
+    print(f"Packaged Molio and ANGLE {VERSION} for {target} in {path}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "directory", type=Path, help="Directory containing moli, e.g. target/release"
+        "directory",
+        type=Path,
+        help="Directory containing moli or molio, e.g. target/release",
     )
     parser.add_argument("--target", choices=SHA256)
     parser.add_argument(
         "--archive", type=Path, help="Use a local Chrome for Testing ZIP"
+    )
+    parser.add_argument(
+        "--package-molio",
+        type=Path,
+        metavar="ZIP",
+        help="Also bundle the existing desktop molio executable and verified ANGLE runtime",
     )
     opts = parser.parse_args()
     arch = platform.machine().lower().replace("amd64", "x86_64")
@@ -82,9 +112,12 @@ def main():
                     shutil.copyfileobj(src, dst)
         (stage / "VERSION").write_text(f"{url}\n{SHA256[target]}\n")
         dest = opts.directory / "angle"
-        if (
-            dest.exists()
-            and (dest / "VERSION").is_file()
+        members = [p.name for p in stage.iterdir()]
+        if not dest.exists():
+            stage.rename(dest)
+            print(f"ANGLE {VERSION} for {target} staged in {dest}")
+        elif not (
+            (dest / "VERSION").is_file()
             and (dest / "VERSION").read_bytes() == (stage / "VERSION").read_bytes()
             and all(
                 (dest / p.name).is_file()
@@ -92,11 +125,9 @@ def main():
                 for p in stage.iterdir()
             )
         ):
-            return
-        if dest.exists():
             raise SystemExit(f"{dest} already exists with different contents")
-        stage.rename(dest)
-        print(f"ANGLE {VERSION} for {target} staged in {dest}")
+    if opts.package_molio:
+        package_molio(opts.directory, target, members, opts.package_molio)
 
 
 if __name__ == "__main__":
