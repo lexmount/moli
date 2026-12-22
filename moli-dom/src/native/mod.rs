@@ -1363,10 +1363,14 @@ mod tests {
         assert!(dom.append_child(parent, after));
         let fragment = dom.create_document_fragment();
         let wrapper = dom.create_element("div");
+        let branch = dom.create_element("div");
         let nested = dom.create_element("style");
+        let sibling = dom.create_element("style");
         let text = dom.create_text_node("text");
         let style = dom.create_element("style");
-        assert!(dom.append_child(wrapper, nested));
+        assert!(dom.append_child(wrapper, branch));
+        assert!(dom.append_child(branch, nested));
+        assert!(dom.append_child(wrapper, sibling));
         for root in [wrapper, text, style] {
             assert!(dom.append_child(fragment, root));
         }
@@ -1388,7 +1392,7 @@ mod tests {
         assert_eq!(
             dom.stylesheet_candidate_handles_for_tree_scope(document)
                 .as_slice(),
-            [nested, style]
+            [nested, sibling, style]
         );
 
         let only = dom.create_text_node("first");

@@ -573,15 +573,14 @@ impl NativeDom {
         in_document_tree: bool,
         traversal: &mut OwnerLifecycleTraversal,
     ) {
-        let mut stack = Vec::with_capacity(roots.len());
-        stack.extend(
-            roots
-                .iter()
-                .rev()
-                .map(|&root| (root, owner_document, connected, in_document_tree, true)),
-        );
+        // Drain each subtree before taking the next root. Leaf-only walks
+        // never need to allocate a stack, even for a multi-root fragment.
+        let mut roots = roots
+            .iter()
+            .map(|&root| (root, owner_document, connected, in_document_tree, true));
+        let mut stack = Vec::new();
         while let Some((handle, owner_document, connected, in_document_tree, track_candidates)) =
-            stack.pop()
+            stack.pop().or_else(|| roots.next())
         {
             let registry_mutation = if track_candidates {
                 traversal.registry_mutation
