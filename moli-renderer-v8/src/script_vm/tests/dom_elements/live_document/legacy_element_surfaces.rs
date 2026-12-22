@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn iframe_loading_and_global_keywords_follow_live_attribute_changes() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            for (const [tag, prop, name, keyword, fallback] of [
+                ['iframe','loading','loading','lazy','eager'],
+                ['div','dir','dir','rtl',''],
+                ['input','inputMode','inputmode','tel',''],
+                ['input','enterKeyHint','enterkeyhint','next','']
+            ]) {
+                const el = document.createElement(tag);
+                el.setAttributeNS('urn:other', 'n:' + name, keyword);
+                if (el[prop] !== fallback) return false;
+                el.setAttribute(name, keyword.toUpperCase());
+                if (el[prop] !== keyword) return false;
+                el.setAttribute(name, keyword + ' ');
+                if (el[prop] !== fallback) return false;
+                el.removeAttribute(name);
+                if (el[prop] !== fallback) return false;
+            }
+            return true;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn html_reflected_legacy_unsigned_attributes() {
     let mut vm =
         new_storage_test_vm("https://reflected-html-reflected-legacy-unsigned-attributes.test/");
