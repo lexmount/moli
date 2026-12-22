@@ -129,7 +129,6 @@ pub(in crate::native_bridge) use self::form_element::{
     form_name_setter_function, form_named_control_matches, form_named_definer, form_named_deleter,
     form_named_descriptor, form_named_getter, form_named_image_matches, form_named_query,
     form_no_validate_getter_function, form_no_validate_setter_function,
-    form_target_getter_function, form_target_setter_function,
 };
 pub(crate) use self::form_element::{form_control_elements, form_data_control_elements};
 #[cfg(feature = "devtools")]
@@ -146,7 +145,6 @@ pub(in crate::native_bridge) use self::input::{
     input_form_enctype_getter_function, input_form_enctype_setter_function,
     input_form_method_getter_function, input_form_method_setter_function,
     input_form_no_validate_getter_function, input_form_no_validate_setter_function,
-    input_form_target_getter_function, input_form_target_setter_function,
     input_height_getter_function, input_height_setter_function,
     input_indeterminate_getter_function, input_indeterminate_setter_function,
     input_list_getter_function, input_max_getter_function, input_max_length_getter_function,
@@ -212,7 +210,6 @@ pub(in crate::native_bridge) use self::simple_controls::{
     button_form_enctype_getter_function, button_form_enctype_setter_function,
     button_form_method_getter_function, button_form_method_setter_function,
     button_form_no_validate_getter_function, button_form_no_validate_setter_function,
-    button_form_target_getter_function, button_form_target_setter_function,
     button_interest_for_element_getter_function, button_interest_for_element_setter_function,
     button_popover_target_action_getter_function, button_popover_target_action_setter_function,
     button_popover_target_element_getter_function, button_popover_target_element_setter_function,

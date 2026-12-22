@@ -278,6 +278,12 @@ pub(super) enum DomStringReflection {
     SvgAnchorHreflang,
     SvgAnchorType,
     SvgAnchorReferrerPolicy,
+    ButtonFormTarget,
+
+    InputFormTarget,
+
+    FormTarget,
+
     SvgMarkerOrient,
     Count,
 }
@@ -900,6 +906,33 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::SvgAnchorReferrerPolicy,
             DomStringReflectionDescriptor::new("SVGAElement", "referrerpolicy", "referrerPolicy"),
+        ),
+        (
+            DomStringReflection::ButtonFormTarget,
+            DomStringReflectionDescriptor::new_html_element(
+                "HTMLButtonElement",
+                "button",
+                "formtarget",
+                "formTarget",
+            ),
+        ),
+        (
+            DomStringReflection::InputFormTarget,
+            DomStringReflectionDescriptor::new_html_element(
+                "HTMLInputElement",
+                "input",
+                "formtarget",
+                "formTarget",
+            ),
+        ),
+        (
+            DomStringReflection::FormTarget,
+            DomStringReflectionDescriptor::new_html_element(
+                "HTMLFormElement",
+                "form",
+                "target",
+                "target",
+            ),
         ),
         (
             DomStringReflection::SvgMarkerOrient,

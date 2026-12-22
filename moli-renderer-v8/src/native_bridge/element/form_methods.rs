@@ -78,8 +78,9 @@ struct HtmlFormElementPrototypeAccessorsDeclaration {
     no_validate: (),
     #[webapi(
         accessor_property,
-        getter = form_target_getter_function,
-        setter = form_target_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::FormTarget
     )]
     target: (),
 }

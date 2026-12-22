@@ -94,8 +94,9 @@ pub(super) struct HtmlButtonElementValuePrototypeDeclaration {
     form_no_validate: (),
     #[webapi(
         accessor_property,
-        getter = button_form_target_getter_function,
-        setter = button_form_target_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::ButtonFormTarget
     )]
     form_target: (),
     #[webapi(
@@ -207,8 +208,9 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
     form_no_validate: (),
     #[webapi(
         accessor_property,
-        getter = input_form_target_getter_function,
-        setter = input_form_target_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::InputFormTarget
     )]
     form_target: (),
     #[webapi(

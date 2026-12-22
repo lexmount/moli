@@ -37,7 +37,6 @@ pub(in crate::native_bridge) use self::reflected::{
     input_form_enctype_getter_function, input_form_enctype_setter_function,
     input_form_method_getter_function, input_form_method_setter_function,
     input_form_no_validate_getter_function, input_form_no_validate_setter_function,
-    input_form_target_getter_function, input_form_target_setter_function,
     input_height_getter_function, input_height_setter_function, input_max_getter_function,
     input_max_setter_function, input_min_getter_function, input_min_setter_function,
     input_multiple_getter_function, input_multiple_setter_function, input_pattern_getter_function,
