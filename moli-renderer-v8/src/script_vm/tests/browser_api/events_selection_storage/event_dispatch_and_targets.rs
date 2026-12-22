@@ -1629,6 +1629,78 @@ fn event_trusted_slot_ignores_legacy_reflection_and_spoofing() {
 }
 
 #[test]
+fn window_at_target_dispatch_takes_separate_listener_snapshots() {
+    let mut vm = new_storage_html_test_vm("https://window-dispatch.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const child = document.body.appendChild(document.createElement("iframe"));
+  function exercise(target) {
+    const calls = [];
+    const record = label => e => calls.push(label + e.eventPhase);
+    target.addEventListener("order", record("bubble"));
+    target.addEventListener("order", e => {
+      calls.push("capture" + e.eventPhase);
+      target.addEventListener("order", record("new"));
+    }, {capture: true, once: true});
+    target.dispatchEvent(new Event("order"));
+
+    target.addEventListener("stop", record("once"), {once: true});
+    target.addEventListener("stop", e => {
+      calls.push("stop" + e.eventPhase);
+      e.stopPropagation();
+    }, {capture: true, once: true});
+    target.addEventListener("stop", record("peer"), true);
+    const event = new Event("stop", {bubbles: true});
+    target.dispatchEvent(event);
+    target.dispatchEvent(event);
+    return calls.join(",");
+  }
+  try {
+    return [window, child.contentWindow].map(exercise).join("|");
+  } finally {
+    child.remove();
+  }
+})()
+"#,
+        )
+        .expect("top-level and child windows should dispatch at the target");
+    let expected = "capture2,bubble2,new2,stop2,peer2,peer2,once2";
+    assert_eq!(result, [expected; 2].join("|"));
+}
+
+#[tokio::test]
+async fn window_message_capture_can_skip_bubbling_without_consuming_a_once_listener() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://window-message-dispatch.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const calls = [];
+        addEventListener("message", e => calls.push("bubble:" + e.data), {once: true});
+        addEventListener("message", e => {
+          calls.push("capture:" + e.data);
+          e.stopPropagation();
+        }, {capture: true, once: true});
+        postMessage("first", "*");
+        postMessage("second", "*");
+        "#,
+    )
+    .unwrap();
+    for expected in ["capture:first", "capture:first,bubble:second"] {
+        assert!(
+            vm.run_one_window_message_executor_turn(&loader)
+                .await
+                .unwrap()
+        );
+        assert_eq!(vm.eval("calls.join(',')").unwrap(), expected);
+    }
+}
+
+#[test]
 fn stop_propagation_at_target_capture_skips_target_bubble_listeners() {
     let mut vm = new_storage_test_vm("https://event-target-stop-propagation.test/");
 

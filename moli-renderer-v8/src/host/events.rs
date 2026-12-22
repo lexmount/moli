@@ -51,7 +51,6 @@ struct HostTransitionEventInitDeclaration<'scope> {
 enum ListenerFilter {
     Capturing,
     Bubbling,
-    All,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,8 +288,8 @@ impl ListenerDispatch {
         (host, EventTargetHandle::Node(node))
     }
 
-    // A Node has a capture invocation and a bubble invocation, each taking
-    // its own snapshot. Direct Window dispatch takes one snapshot in list order.
+    // Both invocations report AT_TARGET. Take a new snapshot for bubbling
+    // so a capture listener can add or remove a later listener.
     pub(crate) fn invoke_at_target<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -299,12 +298,7 @@ impl ListenerDispatch {
         event_type: &str,
         event: v8::Local<'s, v8::Object>,
     ) -> DispatchStatus {
-        let phases: &[ListenerFilter] = if target.is_window() {
-            &[ListenerFilter::All]
-        } else {
-            &[ListenerFilter::Capturing, ListenerFilter::Bubbling]
-        };
-        for &filter in phases {
+        for filter in [ListenerFilter::Capturing, ListenerFilter::Bubbling] {
             let status = invoke_listener_phase(
                 scope,
                 self,
@@ -352,7 +346,6 @@ fn invoke_listener_phase<'s>(
         .filter(|entry| match filter {
             ListenerFilter::Capturing => entry.capture,
             ListenerFilter::Bubbling => !entry.capture,
-            ListenerFilter::All => true,
         })
         .filter(|entry| policy.allows(entry.world))
         .map(|entry| entry.id)
