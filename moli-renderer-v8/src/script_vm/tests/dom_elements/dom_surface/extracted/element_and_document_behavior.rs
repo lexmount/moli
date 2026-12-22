@@ -1863,3 +1863,37 @@ fn document_editing_commands_require_a_name_and_propagate_conversion_failures() 
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn html_inert_and_access_key_label_rely_on_the_html_interface_receiver() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const proto = HTMLElement.prototype;
+            const inert = Object.getOwnPropertyDescriptor(proto, 'inert');
+            const key = Object.getOwnPropertyDescriptor(proto, 'accessKeyLabel');
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            for (const receiver of [svg, document, {}, null]) {
+                for (const fn of [inert.get, inert.set, key.get]) {
+                    try { fn.call(receiver, true); return false; }
+                    catch (e) { if (!(e instanceof TypeError)) return false; }
+                }
+            }
+            const el = document.createElement('button');
+            el.setAttributeNS('urn:other', 'n:inert', '');
+            if (el.inert) return false;
+            inert.set.call(el, true);
+            if (!inert.get.call(el) || !el.hasAttribute('inert')) return false;
+            inert.set.call(el, false);
+            el.accessKey = 'g';
+            if (el.inert || key.get.call(el) !== 'Alt+g') return false;
+            el.accessKey = '😀';
+            return key.get.call(el) === '' && !svg.hasAttribute('inert');
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
