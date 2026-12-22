@@ -238,7 +238,11 @@ async fn get_response_body_reports_default_single_resource_budget_eviction() {
         .enable_primary_network_events();
     bc.record_captured_response_body_source(
         "REQ-over-budget".to_owned(),
-        CapturedBody::from_bytes(vec![b'x'; 2_000_001]),
+        CapturedBody::from_bytes(vec![
+            b'x';
+            crate::domains::network::agent::DEFAULT_RESPONSE_BODY_LIMITS.max_entry_bytes
+                + 1
+        ]),
         [None::<String>],
     );
     ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(bc));
