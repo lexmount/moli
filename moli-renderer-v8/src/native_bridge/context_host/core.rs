@@ -2552,6 +2552,13 @@ impl PageScriptHost {
         }
     }
 
+    pub(crate) fn upgraded_custom_element_handles(&self) -> impl Iterator<Item = DomHandle> + '_ {
+        std::iter::once(&self.custom_elements)
+            .chain(self.child_custom_elements.values())
+            .chain(self.scoped_custom_elements.values())
+            .flat_map(CustomElementStore::upgraded_handles)
+    }
+
     pub(crate) fn custom_elements_subtree_lifecycle_quiescent(&self) -> bool {
         self.custom_elements.is_subtree_lifecycle_quiescent()
             && self

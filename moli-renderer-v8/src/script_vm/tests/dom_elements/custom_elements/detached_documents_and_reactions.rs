@@ -519,6 +519,40 @@ fn reflected_form_id_changes_notify_associated_elements_with_a_foreign_id() {
 }
 
 #[test]
+fn late_form_associations_notify_each_upgraded_control_once_in_handle_order() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const events = [];
+        class Item extends HTMLElement {
+            static formAssociated = true;
+            constructor() { super(); this.internals = this.attachInternals(); }
+            formAssociatedCallback(owner) { events.push(this.id + '/' + (owner ? owner.id : '-')); }
+        }
+        customElements.define('owner-item', Item);
+        const box = document.createElement('div');
+        (document.body || document.documentElement).appendChild(box);
+        box.innerHTML = '<owner-item id="a" form="target"></owner-item><span></span>' +
+            '<owner-item id="b" form="target"></owner-item>';
+        events.length = 0;
+        const form = document.createElement('form');
+        form.id = 'target';
+        box.appendChild(form);
+        form.remove();
+        box.appendChild(form);
+        const result = events.join();
+        return result === 'a/target,b/target,a/-,b/-,a/target,b/target' ? 'ok' : result;
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn form_associated_custom_element_refreshes_later_form_owner() {
     let mut vm = new_storage_test_vm("https://example.com/");
 
