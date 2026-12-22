@@ -198,9 +198,41 @@ pub(super) fn is_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool 
     support == FocusSupport::Supported || element_is_scrollable(runtime, handle)
 }
 
+fn svg_element_is_non_renderable(element: &Element) -> bool {
+    // Only directly renderable SVG elements can receive focus. Definitions,
+    // effects, animation and unknown elements cannot opt in with display or
+    // tabindex. Source <symbol> elements are not <use> shadow-tree instances.
+    element.namespace() == "http://www.w3.org/2000/svg"
+        && !matches!(
+            element.local_name(),
+            "a" | "circle"
+                | "ellipse"
+                | "foreignObject"
+                | "g"
+                | "image"
+                | "line"
+                | "path"
+                | "polygon"
+                | "polyline"
+                | "rect"
+                | "svg"
+                | "switch"
+                | "text"
+                | "textPath"
+                | "tspan"
+                | "use"
+        )
+}
+
 fn focus_target_is_available(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let dom = runtime.dom_host();
-    if dom.is_inert_in_document(handle) {
+    if dom.is_inert_in_document(handle)
+        || std::iter::successors(Some(handle), |&node| dom.flat_tree_parent(node)).any(|node| {
+            dom.node(node)
+                .and_then(Node::as_element)
+                .is_some_and(svg_element_is_non_renderable)
+        })
+    {
         return false;
     }
     let render_target = if dom.is_html_element_named(handle, "area") {

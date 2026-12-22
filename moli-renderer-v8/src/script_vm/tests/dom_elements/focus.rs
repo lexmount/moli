@@ -1046,3 +1046,29 @@ fn focus_on_a_delegates_focus_host_with_a_focused_descendant_does_not_move_focus
         r#"{"revealed":true,"active":"focused","scrollY":0}"#
     );
 }
+
+#[test]
+fn focus_skips_controls_inside_svg_definition_trees() {
+    let mut vm = new_parsed_test_vm("https://web-api.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            document.body.innerHTML = '<button id="start"></button><svg>' +
+                '<defs><foreignObject><button id="hidden">H</button></foreignObject></defs>' +
+                '<symbol><foreignObject><button id="template">T</button></foreignObject></symbol>' +
+                '<g><foreignObject><button id="visible">V</button></foreignObject></g></svg>';
+            const byId = id => document.getElementById(id);
+            byId('start').focus();
+            for (const id of ['hidden', 'template']) {
+                byId(id).focus();
+                if (document.activeElement !== byId('start')) return false;
+            }
+            byId('visible').focus();
+            return document.activeElement === byId('visible');
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
