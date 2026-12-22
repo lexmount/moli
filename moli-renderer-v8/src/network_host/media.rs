@@ -1,3 +1,5 @@
+mod blob_preview;
+
 use super::cross_origin_request_modes as media_cross_origin_request_modes;
 use super::subresource::{PreparedSubresourceFetch, SubresourceFetchOptions};
 use super::*;
@@ -72,6 +74,19 @@ pub(crate) fn start_media_element_resource_fetch(
     ))]
     if host.try_attach_media_source(scope, media_handle, sequence, &request_url)? {
         return Ok(MediaElementResourceFetchStart::Pending);
+    }
+
+    if options.resource_type == SubresourceResourceType::Video
+        && request_url.scheme() == "blob"
+        && let Some(preview) = blob_preview::BlobPreview::resolve(
+            host,
+            media_handle,
+            &request_url,
+            &resource_loader,
+            &environment,
+        )?
+    {
+        return preview.start(scope, host, media_handle, sequence, &resource_loader);
     }
 
     if let Some(media) = LocalMedia::resolve(host, media_handle, &request_url)? {

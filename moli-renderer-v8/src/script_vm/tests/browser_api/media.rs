@@ -5819,3 +5819,61 @@ fn media_play_rejects_invalid_receivers_in_the_method_realm() {
     assert_eq!(result, "ok");
     assert_eq!(vm.eval("playRejections").unwrap(), "10");
 }
+
+#[tokio::test]
+async fn large_blob_video_preloads_one_range_and_keeps_standalone_reports_complete() {
+    use crate::types::{ScriptNetworkOutputItem, SubresourceNetworkOutcome};
+
+    let client = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for retain in [false, true] {
+        let loader = ResourceRequestClient::from_browser_resource_runtime_with_page_network_policy(
+            client.browser_resource_runtime(),
+            client
+                .page_network_policy()
+                .with_local_media_response_bodies(retain),
+        );
+        let mut vm = new_storage_test_vm_with_loader("https://media.test/", &loader);
+        vm.document_runtime
+            .dom_host_mut()
+            .reset_html_document_shell();
+        vm.eval(
+            r#"
+            const bytes = new Uint8Array(1024 * 1024);
+            bytes.set([0,0,0,24,102,116,121,112]);
+            const video = document.createElement('video');
+            document.body.appendChild(video);
+            video.src = URL.createObjectURL(new Blob([bytes], {type:'video/mp4'}));
+            URL.revokeObjectURL(video.src);
+        "#,
+        )
+        .unwrap();
+        let report = vm._context_host.borrow_mut().take_network_output();
+        let Some(ScriptNetworkOutputItem::SubresourceNetworkRecord(record)) =
+            report.into_items().next()
+        else {
+            panic!("missing Blob video request")
+        };
+        let SubresourceNetworkOutcome::Success {
+            status,
+            response_headers,
+            response_body,
+            ..
+        } = record.outcome()
+        else {
+            panic!("missing Blob video response")
+        };
+        if retain {
+            assert_eq!(*status, 200);
+            assert!(response_body.is_captured());
+            assert_eq!(response_body.len(), 1024 * 1024);
+        } else {
+            assert_eq!(*status, 206);
+            assert_eq!(response_body.len(), 256 * 1024);
+            assert!(!response_body.is_captured());
+            assert_eq!(
+                moli_web_mime::response_header_value(response_headers, "content-range").unwrap(),
+                "bytes 0-262143/1048576"
+            );
+        }
+    }
+}
