@@ -912,6 +912,28 @@ struct SelectedMediaSource {
     original_input: String,
 }
 
+fn matches_media_source_hints(runtime: &PageScriptHost, node: &Node, source: &Element) -> bool {
+    if let Some(media) = source.attribute("media")
+        && !media.trim().is_empty()
+        && !node
+            .owner_document()
+            .is_some_and(|document| runtime.media_query_matches_for_document(document, media))
+    {
+        return false;
+    }
+    if let Some(media_type) = source.attribute("type")
+        && let Some(parsed) = moli_web_mime::parse_mime_type(media_type)
+        && !(parsed.type_() == "application"
+            && parsed.subtype() == "octet-stream"
+            && parsed.parameters().is_empty())
+        && moli_web_mime::media_mime_support(media_type)
+            == moli_web_mime::MediaMimeSupport::Unsupported
+    {
+        return false;
+    }
+    true
+}
+
 fn selected_media_source(
     runtime: &PageScriptHost,
     handle: crate::document_runtime::DomHandle,
@@ -936,14 +958,18 @@ fn selected_media_source(
     }
     let mut invalid_source = false;
     for child in runtime.dom_host().child_handles(handle) {
-        let Some(source) = runtime
-            .dom_host()
-            .node(child)
-            .and_then(crate::dom::native::Node::as_element)
+        let Some(node) = runtime.dom_host().node(child) else {
+            continue;
+        };
+        let Some(source) = node
+            .as_element()
             .filter(|source| source.is_html_element("source"))
         else {
             continue;
         };
+        if !matches_media_source_hints(runtime, node, source) {
+            continue;
+        }
         let Some(src) = source.attribute("src") else {
             continue;
         };

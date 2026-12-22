@@ -4606,3 +4606,29 @@ fn remote_playback_opt_out_is_a_live_media_boolean_attribute() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn media_source_selection_skips_inapplicable_media_and_unsupported_types() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            function pick(first, second) {
+                const audio = document.createElement('audio');
+                audio.preload = 'none';
+                for (const [attrs, path] of [[first, 'first.wav'], [second, 'fallback.wav']]) {
+                    const candidate = document.createElement('source');
+                    for (const [key, value] of Object.entries(attrs)) candidate.setAttribute(key, value);
+                    candidate.src = path;
+                    audio.appendChild(candidate);
+                }
+                document.body.appendChild(audio);
+                return audio.currentSrc.split('/').pop();
+            }
+            return pick({media:'not all'}, {type:'audio/wav'}) === 'fallback.wav' &&
+                pick({type:'text/plain'}, {}) === 'fallback.wav' &&
+                pick({type:'application/octet-stream'}, {}) === 'first.wav' &&
+                pick({media:'all', type:'audio/wav'}, {}) === 'first.wav';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
