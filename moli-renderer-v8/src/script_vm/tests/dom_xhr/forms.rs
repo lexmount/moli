@@ -6048,6 +6048,37 @@ document.getElementById('editor').focus();
 }
 
 #[test]
+fn submitter_action_distinguishes_empty_override_from_missing_override() {
+    for (action, expected) in [
+        ("", "/submit"),
+        ("button.setAttribute('formaction', '')", "/dir/start"),
+        ("button.formAction = 'next'", "/dir/next"),
+        (
+            "button.setAttributeNS('urn:test', 'x:formaction', 'other')",
+            "/submit",
+        ),
+    ] {
+        let mut vm = new_storage_html_test_vm("https://form-action.test/dir/start");
+        vm.eval(&format!(
+            r#"
+            const form = document.createElement('form');
+            const button = form.appendChild(document.createElement('button'));
+            form.action = '/submit';
+            (document.body || document.documentElement).appendChild(form);
+            {action};
+            form.requestSubmit(button);
+            'submitted'
+        "#
+        ))
+        .unwrap();
+        let pending = vm
+            .take_pending_location_navigation_with_seed()
+            .expect("GET navigation");
+        assert_eq!(pending.url.path(), expected, "{action}");
+    }
+}
+
+#[test]
 fn empty_get_form_submit_replaces_existing_action_query() {
     let mut vm = new_storage_test_vm("https://form-empty-get.test/path/index.html");
 
