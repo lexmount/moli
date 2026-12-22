@@ -186,20 +186,16 @@ fn document_source_update_preserves_shadow_scope_cascade_data() {
         engine.with_retained_style_system_for_document_for_test(document, |retained| {
             retained
                 .shadow_cascade_data
-                .iter()
-                .find(|(root, _)| *root == active_shadow_root)
+                .get(&active_shadow_root)
                 .expect("active retained system should track the active shadow root")
-                .1
                 .clone()
         });
     let detached_cascade_data =
         engine.with_retained_style_system_for_document_for_test(detached_document, |retained| {
             retained
                 .shadow_cascade_data
-                .iter()
-                .find(|(root, _)| *root == detached_shadow_root)
+                .get(&detached_shadow_root)
                 .expect("detached retained system should track the detached shadow root")
-                .1
                 .clone()
         });
     engine
@@ -250,10 +246,8 @@ fn document_source_update_preserves_shadow_scope_cascade_data() {
         engine.with_retained_style_system_for_document_for_test(document, |retained| {
             retained
                 .shadow_cascade_data
-                .iter()
-                .find(|(root, _)| *root == active_shadow_root)
+                .get(&active_shadow_root)
                 .expect("active retained system should keep the active shadow root")
-                .1
                 .clone()
         });
     assert!(ServoArc::ptr_eq(

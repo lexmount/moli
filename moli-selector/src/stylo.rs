@@ -40,7 +40,7 @@ pub(crate) use selector_parse::{
     validate_supports_selector_condition_argument,
 };
 pub use style_traversal::{
-    InlineStyleSnapshot, QueryContainerSizes, StyloDocument, StyloDomHostBinding,
+    InlineStyleSnapshot, QueryContainerSizes, ShadowCascadeMap, StyloDocument, StyloDomHostBinding,
     StyloDomStyleAdapter, StyloElement, StyloElementDataStore, StyloNode, StyloShadowRoot,
     StyloStylePath, computed_style_references_attribute,
 };

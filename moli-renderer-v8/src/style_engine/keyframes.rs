@@ -92,11 +92,11 @@ impl MoliStyleEngine {
         let document = host.owner_document_handle(handle)?;
         let world = self.document_worlds.active_world(document)?;
         self.dom_adapter.with_bound_host(host, |adapter| {
-            super::computed::install_shadow_cascade_data_for_resolution(&world, adapter);
             let element = adapter.element(host, handle)?;
             let writing_mode = element.borrow_data()?.styles.primary().writing_mode;
             let guard = adapter.shared_lock().read();
             world.document_state.with_retained_style_system(|retained| {
+                adapter.use_shadow_cascades(&retained.shadow_cascade_data);
                 let animation = retained.stylist.lookup_keyframes(name, element)?;
                 let mut merged: Vec<(f64, TimingFunction, PropertyDeclarationBlock)> = Vec::new();
                 for step in &animation.steps {

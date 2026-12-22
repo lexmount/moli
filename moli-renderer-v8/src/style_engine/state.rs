@@ -1,10 +1,11 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
+    rc::Rc,
 };
 
 use indexmap::{IndexMap, IndexSet};
-use moli_selector::StyloDomStyleAdapter;
+use moli_selector::{ShadowCascadeMap, StyloDomStyleAdapter};
 use selectors::context::SelectorCaches;
 use style::{
     servo::restyle_damage::ServoRestyleDamage,
@@ -37,7 +38,7 @@ pub(super) struct RetainedStyleSystem {
     pub(super) stylesheet_resources: StylesheetResourceManifest,
     pub(super) stylesheet_resource_revision: u64,
     pub(super) user_agent_cascade_data: ServoArc<CascadeData>,
-    pub(super) shadow_cascade_data: Vec<(DomHandle, ServoArc<CascadeData>)>,
+    pub(super) shadow_cascade_data: Rc<ShadowCascadeMap>,
     pub(super) script_custom_property_registrations: Vec<CssCustomPropertyRegistrationRecord>,
 }
 
@@ -663,13 +664,6 @@ impl StyleDocumentState {
     #[cfg(test)]
     pub(super) fn ancestor_style_validation_visit_count(&self) -> u64 {
         self.ancestor_style_validation_visits.get()
-    }
-
-    pub(super) fn with_shadow_cascade_data<R>(
-        &self,
-        callback: impl FnOnce(&[(DomHandle, ServoArc<CascadeData>)]) -> R,
-    ) -> R {
-        self.with_retained_style_system(|retained| callback(&retained.shadow_cascade_data))
     }
 
     pub(super) fn try_with_retained_style_system<R>(

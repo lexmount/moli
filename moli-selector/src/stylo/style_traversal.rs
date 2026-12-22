@@ -161,6 +161,7 @@ pub struct InlineStyleSnapshot {
 
 #[derive(Default)]
 struct ShadowCascadeDataStore {
+    bound: RefCell<Option<Rc<ShadowCascadeMap>>>,
     root_documents: RefCell<HashMap<NodeId, NodeId>>,
     documents: RefCell<HashMap<NodeId, HashMap<NodeId, Arc<CascadeData>>>>,
 }
@@ -171,6 +172,7 @@ pub type StyloElement<'a> = StyleElement<'a>;
 pub type StyloNode<'a> = StyleNode<'a>;
 pub type StyloShadowRoot<'a> = StyleShadowRoot<'a>;
 pub type QueryContainerSizes = HashMap<NodeId, Size2D<Option<Au>>>;
+pub type ShadowCascadeMap = IndexMap<NodeId, Arc<CascadeData>>;
 
 #[derive(Debug)]
 struct StyleDomState {
@@ -689,6 +691,17 @@ impl<'binding> StyleDomHostBinding<'binding> {
             .replace(Some((document, sizes)));
     }
 
+    /// Pin the current style world's index for this traversal. Even a single
+    /// computed-style read can need shadow rules through a host or a slot.
+    pub fn use_shadow_cascades(&self, cascades: &Rc<ShadowCascadeMap>) {
+        if cascades.is_empty() {
+            return;
+        }
+        let mut bound = self.state.shadow_cascade_data.bound.borrow_mut();
+        assert!(bound.is_none(), "shadow cascades already bound");
+        *bound = Some(Rc::clone(cascades));
+    }
+
     fn ensure_bound_host(&self, host: &DomHost) {
         assert_eq!(
             self.state.host.get(),
@@ -702,6 +715,7 @@ impl Drop for StyleDomHostBinding<'_> {
     fn drop(&mut self) {
         self.state.bound_container_sizes.take();
         self.state.clear_node_data();
+        self.state.shadow_cascade_data.bound.take();
         self.state.clear_shadow_cascade_data_after_binding();
         self.state.host.set(std::ptr::null());
     }
@@ -1464,13 +1478,17 @@ impl ShadowCascadeDataStore {
 
     fn get(&self, root: NodeId) -> Option<&CascadeData> {
         let cascade_data = {
+            let bound = self.bound.borrow();
             let documents = self.documents.borrow();
-            self.find(&documents, root)
+            bound
+                .as_ref()
+                .and_then(|cascades| cascades.get(&root))
+                .or_else(|| self.find(&documents, root))
                 .map(|cascade_data| &**cascade_data as *const CascadeData)
         }?;
-        // SAFETY: The CascadeData is owned by a servo_arc::Arc stored in the
-        // shadow cascade side table. The side table must not be cleared while
-        // Stylo holds the returned reference.
+        // SAFETY: The binding pins the immutable index until all Stylo node
+        // wrappers expire. Individually installed entries likewise keep their
+        // owning Arc in the side table for the duration of traversal.
         Some(unsafe { &*cascade_data })
     }
 

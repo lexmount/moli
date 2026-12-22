@@ -65,10 +65,8 @@ fn attr_attribute_invalidation_preserves_unrelated_cached_styles() {
         engine.with_retained_style_system_for_document_for_test(document, |retained| {
             retained
                 .shadow_cascade_data
-                .iter()
-                .find(|(root, _)| *root == shadow_root)
+                .get(&shadow_root)
                 .unwrap()
-                .1
                 .clone()
         });
     engine

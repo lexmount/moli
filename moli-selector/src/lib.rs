@@ -21,10 +21,11 @@ pub use moli_dom as dom;
 pub use stylo::StyloStylePath;
 pub use stylo::html_auto_directionality_root;
 pub use stylo::{
-    InlineStyleSnapshot, QueryContainerSizes, StyleMutationSnapshots, StyloDocument,
-    StyloDomHostBinding, StyloDomStyleAdapter, StyloElement, StyloLayoutThreadGuard, StyloNode,
-    StyloShadowRoot, attribute_affects_presentational_hints, computed_style_references_attribute,
-    layout_style_context, stylo_shadow_root_host_participates_in_style_scope,
+    InlineStyleSnapshot, QueryContainerSizes, ShadowCascadeMap, StyleMutationSnapshots,
+    StyloDocument, StyloDomHostBinding, StyloDomStyleAdapter, StyloElement, StyloLayoutThreadGuard,
+    StyloNode, StyloShadowRoot, attribute_affects_presentational_hints,
+    computed_style_references_attribute, layout_style_context,
+    stylo_shadow_root_host_participates_in_style_scope,
 };
 
 use moli_dom::native::DomHost;
