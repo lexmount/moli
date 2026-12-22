@@ -5,6 +5,7 @@ use crate::context_bootstrap::{
 use crate::document_runtime::DomHandle;
 use crate::dom::native::Node;
 use crate::native_bridge::bridge::throw_dom_exception;
+use crate::native_bridge::element::html_elements::canonical_track_kind;
 use crate::native_bridge::{
     MediaLoadSequenceId, PageScriptHost, PendingMediaTextTrackGateRegistration,
     PendingTextTrackLoadTerminal, PendingTextTrackLoadTerminalFollowup, TextTrackLoadSequenceId,
@@ -245,21 +246,6 @@ fn valid_text_track_kind(value: &str) -> bool {
         value,
         "subtitles" | "captions" | "descriptions" | "chapters" | "metadata"
     )
-}
-
-fn canonical_text_track_kind(value: &str) -> &'static str {
-    for keyword in [
-        "subtitles",
-        "captions",
-        "descriptions",
-        "chapters",
-        "metadata",
-    ] {
-        if value.eq_ignore_ascii_case(keyword) {
-            return keyword;
-        }
-    }
-    "metadata"
 }
 
 fn private_string<'s>(
@@ -564,16 +550,20 @@ fn ensure_track_element_text_track<'s>(
     {
         return Some(cached);
     }
-    let kind = element_attribute(runtime, handle, "kind")
-        .map(|value| canonical_text_track_kind(&value).to_owned())
-        .unwrap_or_else(|| "subtitles".to_owned());
+    let kind = runtime
+        .dom_host()
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("kind"))
+        .map(canonical_track_kind)
+        .unwrap_or("subtitles");
     let label = element_attribute(runtime, handle, "label").unwrap_or_default();
     let language = element_attribute(runtime, handle, "srclang").unwrap_or_default();
     let context = crate::native_bridge::node_relevant_context(scope, wrapper)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     let track = make_text_track(
         scope,
-        &kind,
+        kind,
         &label,
         &language,
         "disabled",
@@ -766,7 +756,7 @@ fn text_track_kind_getter<'s>(
     let kind = text_track_metadata(scope, receiver, "kind", Some(TEXT_TRACK_KIND_SLOT));
     let value = kind
         .as_deref()
-        .map(canonical_text_track_kind)
+        .map(canonical_track_kind)
         .unwrap_or("subtitles");
     rv.set(
         v8_string(scope, value)
@@ -1338,7 +1328,7 @@ pub(crate) fn apply_default_text_track_mode_for_track(
         return false;
     }
     let kind = element_attribute(runtime, handle, "kind");
-    let mode = match kind.as_deref().map(canonical_text_track_kind) {
+    let mode = match kind.as_deref().map(canonical_track_kind) {
         Some("chapters" | "metadata") => "hidden",
         _ => "showing",
     };

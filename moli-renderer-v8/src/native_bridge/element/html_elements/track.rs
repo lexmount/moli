@@ -20,8 +20,8 @@ enum TrackKind {
     Metadata,
 }
 
-fn canonical_track_kind(value: &str) -> &'static str {
-    TrackKind::from_str(value.trim())
+pub(in crate::native_bridge::element) fn canonical_track_kind(value: &str) -> &'static str {
+    TrackKind::from_str(value)
         .map(Into::into)
         .unwrap_or("metadata")
 }
@@ -37,12 +37,14 @@ pub(in crate::native_bridge::element) fn track_kind_getter_function<'s>(
         rv.set_undefined();
         return;
     };
-    let kind = (unsafe { &*runtime_ptr })
+    let kind = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute(handle, "kind")
-        .map(|value| canonical_track_kind(&value).to_owned())
-        .unwrap_or_else(|| "subtitles".to_owned());
-    if let Some(kind) = v8_string(scope, &kind) {
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute("kind"))
+        .map(canonical_track_kind)
+        .unwrap_or("subtitles");
+    if let Some(kind) = v8_string(scope, kind) {
         rv.set(kind.into());
     } else {
         rv.set_empty_string();
@@ -182,7 +184,7 @@ mod tests {
     fn canonical_track_kind_uses_html_track_tokens() {
         assert_eq!(canonical_track_kind("subtitles"), "subtitles");
         assert_eq!(canonical_track_kind("CAPTIONS"), "captions");
-        assert_eq!(canonical_track_kind(" descriptions "), "descriptions");
+        assert_eq!(canonical_track_kind(" descriptions "), "metadata");
         assert_eq!(canonical_track_kind("chapters"), "chapters");
         assert_eq!(canonical_track_kind("metadata"), "metadata");
         assert_eq!(canonical_track_kind("invalid"), "metadata");

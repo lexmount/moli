@@ -1850,6 +1850,27 @@ fn text_track_metadata_follows_unqualified_owner_attributes() {
 }
 
 #[test]
+fn track_kind_tokens_match_the_public_track_for_missing_and_invalid_values() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const e = document.createElement('track');
+        e.kind = ' captions ';
+        const t = e.track;
+        for (const [raw, want] of [[' captions ', 'metadata'], ['CAPTIONS','captions'],
+                                   ['', 'metadata'], [null, 'subtitles'], ['ChApTeRs','chapters']]) {
+            if (raw === null) e.removeAttribute('kind');
+            else e.setAttribute('kind', raw);
+            if (e.kind !== want || t.kind !== want || t !== e.track) return String(raw);
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn element_text_track_kind_uses_the_current_attribute_and_its_missing_default() {
     let mut vm = new_storage_test_vm("https://text-track-kind.test/");
     let kinds = vm
