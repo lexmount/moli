@@ -386,21 +386,13 @@ impl RangeRecordRegistry {
             };
             let before = record.boundary_index_keys();
             record.for_each_boundary_mut(|boundary| {
-                if boundary.container() != target {
-                    return;
-                }
-                let Some(current) = boundary.offset(dom_host) else {
-                    return;
-                };
-                let next = update_boundary_offset_for_character_data(
-                    current,
+                boundary.update_for_character_data_edit(
+                    dom_host,
+                    target,
                     edit_offset,
                     removed_count,
                     inserted_count,
                 );
-                if let Some(next_boundary) = RangeBoundaryPoint::new(dom_host, target, next) {
-                    *boundary = next_boundary;
-                }
             });
             let after = record.boundary_index_keys();
             self.reindex_record_boundaries_if_changed(*id, before, after);
@@ -452,39 +444,13 @@ impl RangeRecordRegistry {
         new_text: DomHandle,
         offset: u32,
     ) {
-        let parent_and_after_original_index = dom_host
-            .node(original)
-            .and_then(|node| node.parent_node())
-            .and_then(|parent| {
-                dom_host
-                    .child_index(parent, original)
-                    .and_then(|index| u32::try_from(index).ok())
-                    .map(|index| (parent, index.saturating_add(1)))
-            });
         for id in ids {
             let Some(record) = self.records.get_mut(id).and_then(Option::as_mut) else {
                 continue;
             };
             let before = record.boundary_index_keys();
             record.for_each_boundary_mut(|boundary| {
-                let container = boundary.container();
-                let Some(current) = boundary.offset(dom_host) else {
-                    return;
-                };
-                if container == original && current > offset {
-                    if let Some(next_boundary) =
-                        RangeBoundaryPoint::new(dom_host, new_text, current - offset)
-                    {
-                        *boundary = next_boundary;
-                    }
-                } else if let Some((parent, after_original_index)) = parent_and_after_original_index
-                    && container == parent
-                    && current == after_original_index
-                    && let Some(next_boundary) =
-                        RangeBoundaryPoint::new(dom_host, parent, current.saturating_add(1))
-                {
-                    *boundary = next_boundary;
-                }
+                boundary.update_for_text_split(dom_host, original, new_text, offset);
             });
             let after = record.boundary_index_keys();
             self.reindex_record_boundaries_if_changed(*id, before, after);
@@ -663,24 +629,6 @@ impl RangeRecord {
             containers: [self.start.container(), self.end.container()],
             child_befores: [self.start.child_before(), self.end.child_before()],
         }
-    }
-}
-
-fn update_boundary_offset_for_character_data(
-    current: u32,
-    edit_offset: u32,
-    removed_count: u32,
-    inserted_count: u32,
-) -> u32 {
-    let removed_end = edit_offset.saturating_add(removed_count);
-    if current <= edit_offset {
-        current
-    } else if current <= removed_end {
-        edit_offset
-    } else {
-        current
-            .saturating_sub(removed_count)
-            .saturating_add(inserted_count)
     }
 }
 

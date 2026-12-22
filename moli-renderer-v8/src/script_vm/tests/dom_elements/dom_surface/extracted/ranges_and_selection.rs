@@ -1812,3 +1812,30 @@ fn selection_direction_clears_when_text_edits_collapse_both_boundaries() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn live_range_boundaries_track_text_edits_and_both_sides_of_a_split() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const host = document.createElement('div');
+            host.innerHTML = '<i></i>abcde<b></b>';
+            document.body.appendChild(host);
+            const text = host.childNodes[1];
+            const around = document.createRange();
+            around.selectNode(text);
+            const inner = document.createRange();
+            inner.setStart(text, 1);
+            inner.setEnd(text, 4);
+            const tail = text.splitText(1);
+            if (inner.startContainer !== text || inner.startOffset !== 1 ||
+                inner.endContainer !== tail || inner.endOffset !== 3 ||
+                around.startOffset !== 1 || around.endOffset !== 3) return false;
+            tail.replaceData(1, 1, 'XY');
+            if (inner.endOffset !== 4) return false;
+            tail.deleteData(2, 2);
+            return inner.endOffset === 2 && inner.toString() === 'bX' && around.toString() === 'abXe';
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
