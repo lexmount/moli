@@ -8232,6 +8232,57 @@ fn exec_command_font_size_inherits_through_a_legacy_size_override() {
 }
 
 #[test]
+fn exec_command_font_size_restores_inheritance_across_nested_size_runs() {
+    let mut vm = new_parsed_test_vm(
+        "https://exec-command-nested-font-size.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm.eval(r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const failures = [];
+  box.focus();
+  for (const css of [false, true]) {
+    document.execCommand("styleWithCSS", false, String(css));
+    const large = text => css
+      ? '<span style="font-size: xx-large;">' + text + '</span>'
+      : '<font size="6">' + text + '</font>';
+    for (const backward of [false, true]) {
+      box.innerHTML = '<font size="6">foo <span style="font-size: 2em">bar</span> baz</font>';
+      const text = box.firstChild.firstElementChild.firstChild;
+      const before = box.innerHTML;
+      selection.setBaseAndExtent(text, backward ? 2 : 1, text, backward ? 1 : 2);
+      const range = selection.getRangeAt(0);
+      const applied = document.execCommand("fontSize", false, "3");
+      const after = box.innerHTML;
+      if (!applied || after !== large("foo ") + '<span style="font-size: 2em">b</span>a' +
+              '<span style="font-size: 2em">r</span>' + large(" baz") ||
+          selection.getRangeAt(0) !== range || selection.toString() !== "a" ||
+          selection.direction !== (backward ? "backward" : "forward") ||
+          document.queryCommandValue("fontSize") !== "3" ||
+          !document.execCommand("undo") || box.innerHTML !== before ||
+          !document.execCommand("redo") || box.innerHTML !== after)
+        failures.push([css, backward, after, box.innerHTML]);
+    }
+
+    box.innerHTML = '<font size="6"><i style="font-size:50%">left</i><span style="font-size:2em">abc</span></font>';
+    const side = box.querySelector("i");
+    const previousSize = getComputedStyle(side).fontSize;
+    const text = side.nextSibling.firstChild;
+    selection.setBaseAndExtent(text, 1, text, 2);
+    if (!document.execCommand("fontSize", false, "3") ||
+        !side.isConnected || getComputedStyle(side).fontSize !== previousSize ||
+        selection.toString() !== "b" || document.queryCommandValue("fontSize") !== "3")
+      failures.push([css, "untouched relative size", box.innerHTML]);
+  }
+  return JSON.stringify(failures);
+})()
+"#).expect("reset nested font sizes");
+    assert_eq!(result, "[]");
+}
+
+#[test]
 fn exec_command_font_size_restores_the_inherited_size_without_wrapping_the_selection() {
     let mut vm = new_parsed_test_vm(
         "https://exec-command-font-size.test/",

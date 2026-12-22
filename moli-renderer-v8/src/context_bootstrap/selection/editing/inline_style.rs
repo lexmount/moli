@@ -562,6 +562,10 @@ enum InlineStyleChange<'a> {
 }
 
 impl<'a> InlineStyleChange<'a> {
+    fn is_font_size(self) -> bool {
+        matches!(self, Self::Value(EditingInlineProperty::FontSize, _))
+    }
+
     fn font_toggle(self) -> Option<(EditingInlineStyle, bool)> {
         match self {
             Self::Toggle(
@@ -1643,13 +1647,7 @@ impl InlineStyleEdit<'_, '_, '_> {
         if let Some(style) = self.change.removed_decoration() {
             return self.remove_decoration(style, style.decoration_line()?);
         }
-        let mut changed = self.split_endpoint(true)?;
-        changed |= self.split_endpoint(false)?;
-        if let Some((font, false)) = self.change.font_toggle() {
-            changed |= self.push_down_font(font)?;
-        } else if let InlineStyleChange::Value(EditingInlineProperty::FontSize, _) = self.change {
-            changed |= self.push_down_font_size()?;
-        }
+        let mut changed = self.split_endpoints()?;
         let added_decoration = match self.change {
             InlineStyleChange::Toggle(style, true) => {
                 style.decoration_line().map(|line| (style, line))
@@ -1795,7 +1793,19 @@ impl InlineStyleEdit<'_, '_, '_> {
         ])
     }
 
-    fn split_endpoint(&mut self, end: bool) -> Option<bool> {
+    fn split_endpoints(&mut self) -> Option<bool> {
+        let mut split_sizes = Vec::new();
+        let mut changed = self.split_endpoint(true, &mut split_sizes)?;
+        changed |= self.split_endpoint(false, &mut split_sizes)?;
+        if let Some((font, false)) = self.change.font_toggle() {
+            changed |= self.push_down_font(font)?;
+        } else if self.change.is_font_size() {
+            changed |= self.push_down_font_size(&split_sizes)?;
+        }
+        Some(changed)
+    }
+
+    fn split_endpoint(&mut self, end: bool, split_sizes: &mut Vec<DomHandle>) -> Option<bool> {
         let mut point = self.bookmarks[usize::from(end)].resolve(self.dom())?;
         let node = self.dom().node(point.container)?;
         let split_text = is_text(self.runtime(), point.container)
@@ -1833,8 +1843,7 @@ impl InlineStyleEdit<'_, '_, '_> {
                             || self.should_split_color_run(node))
                         // When the parent supplies the requested size, restore
                         // the old size on the unselected runs after both cuts.
-                        && !(matches!(self.change, InlineStyleChange::Value(EditingInlineProperty::FontSize, _))
-                            && self.font_size_to_push_down(node).is_some())
+                        && !(self.change.is_font_size() && self.font_size_to_push_down(node).is_some())
                         && (!self.change.paints_background()
                             || (self.parent_supplies_background(node)
                                 && self.subtree_is_editable(node)))
@@ -1844,10 +1853,11 @@ impl InlineStyleEdit<'_, '_, '_> {
             return Some(split_text);
         };
         let script_command = self.change.script_position().is_some();
+        let size_command = self.change.is_font_size();
         let cleared_font = self.change.font_toggle().filter(|&(_, enabled)| !enabled);
         loop {
             let element = point.container;
-            let splits_wrapper = (script_command || cleared_font.is_some())
+            let splits_wrapper = (script_command || cleared_font.is_some() || size_command)
                 && point.offset > 0
                 && (point.offset as usize) < self.dom().child_handles(element).count();
             point = split_bookmarked_element(self.scope, self.runtime_ptr, point, self.bookmarks)?;
@@ -1859,13 +1869,16 @@ impl InlineStyleEdit<'_, '_, '_> {
                 } else {
                     element
                 };
-                if let Some((font, _)) = cleared_font {
+                if size_command && self.change.specified(self.runtime(), outside) {
+                    split_sizes.push(outside);
+                } else if let Some((font, _)) = cleared_font {
                     self.normalize_split_font_wrapper(outside, font)?;
-                } else if self
-                    .dom()
-                    .node(element)
-                    .and_then(ScriptPosition::specified)
-                    .is_some()
+                } else if script_command
+                    && self
+                        .dom()
+                        .node(element)
+                        .and_then(ScriptPosition::specified)
+                        .is_some()
                 {
                     self.simplify_split_script_wrapper(outside)?;
                 }
@@ -2032,10 +2045,14 @@ impl InlineStyleEdit<'_, '_, '_> {
         })
     }
 
-    fn push_down_font_size(&mut self) -> Option<bool> {
+    fn push_down_font_size(&mut self, split_sizes: &[DomHandle]) -> Option<bool> {
         let mut changed = false;
         let property = EditingInlineProperty::FontSize;
-        for point in self.bounds()? {
+        for end in [false, true] {
+            // The selected part of a split wrapper will be cleared below.
+            // Look outside it for the size the selection would still inherit.
+            let point = self.bookmarks[usize::from(end)].resolve(self.dom())?;
+            let point = outward_boundary(self.dom(), self.host, point, end);
             let Some(node) =
                 std::iter::successors(Some(point.container), |&n| self.dom().parent_node(n))
                     .take_while(|&n| n != self.host && self.is_editable(n))
@@ -2046,10 +2063,13 @@ impl InlineStyleEdit<'_, '_, '_> {
             let Some(original) = self.font_size_to_push_down(node) else {
                 continue;
             };
-            let outside = self.unselected_children(node)?;
+            let mut outside = self.unselected_children(node)?;
             if outside.is_empty() {
                 continue;
             }
+            // Split runs keep their own declared size. Reapplying the outer
+            // size around them would nest the two overrides again.
+            outside.retain(|child| !split_sizes.contains(child));
             // An unselected child may have a size of its own. Relative sizes
             // still depend on this parent, absolute ones need no extra tag.
             let sizes = {
@@ -2166,8 +2186,7 @@ impl InlineStyleEdit<'_, '_, '_> {
         if sources.is_empty() {
             return Some(false);
         }
-        self.split_endpoint(true)?;
-        self.split_endpoint(false)?;
+        self.split_endpoints()?;
         for (node, declared) in sources {
             let source = self.dom().node(node)?.as_element()?;
             // When the selection crosses a strike boundary, keep the untouched
