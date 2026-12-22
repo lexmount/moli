@@ -52,6 +52,15 @@ fn css_private_declarations_follow_lexical_scope_and_element_inheritance() {
 }
 
 #[test]
+fn css_private_rules_share_style_rule_apis_without_exposing_private_properties() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-private-rules.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(vm.eval(include_str!("css_private_rules.js")).unwrap(), "ok");
+}
+
+#[test]
 fn css_font_palette_values_rules_preserve_native_values_and_lifecycle() {
     let mut vm = new_parsed_test_vm(
         "https://css-font-palette-values.test/",

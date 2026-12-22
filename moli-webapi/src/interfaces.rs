@@ -231,6 +231,7 @@ moli_webapi_declare::declare_web_api_catalog! {
     CSSCustomMediaRule: CSSRule;
     CSSNamespaceRule: CSSRule;
     CSSNestedDeclarations: CSSRule;
+    CSSPrivateRule: CSSStyleRule;
     CSSNumericValue: CSSStyleValue;
     CSSOKLab: CSSColorValue;
     CSSOKLCH: CSSColorValue;

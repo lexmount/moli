@@ -14,7 +14,9 @@ impl NativeStylesheetRule {
         guard: &SharedRwLockReadGuard<'_>,
     ) -> Option<ServoArc<Locked<CssRules>>> {
         match self {
-            Self::Css(CssRule::Style(rule)) => rule.read_with(guard).rules.clone(),
+            Self::Css(CssRule::Style(rule) | CssRule::Private(rule)) => {
+                rule.read_with(guard).rules.clone()
+            }
             Self::Css(CssRule::Media(rule)) => Some(rule.rules.clone()),
             Self::Css(CssRule::Container(rule)) => Some(rule.rules.clone()),
             Self::Css(CssRule::Supports(rule)) => Some(rule.rules.clone()),
@@ -35,7 +37,7 @@ impl NativeStylesheetRule {
         if let Some(rules) = self.nested_rules(&lock.read()) {
             return Some(rules);
         }
-        let Self::Css(CssRule::Style(rule)) = self else {
+        let Self::Css(CssRule::Style(rule) | CssRule::Private(rule)) = self else {
             return None;
         };
         let mut guard = lock.write();
@@ -59,7 +61,7 @@ impl NativeStylesheetRule {
         if let Some(rules) = self.nested_rules(guard) {
             return Some(rules.read_with(guard).0.len());
         }
-        matches!(self, Self::Css(CssRule::Style(_))).then_some(0)
+        matches!(self, Self::Css(CssRule::Style(_) | CssRule::Private(_))).then_some(0)
     }
 
     pub(super) fn find_keyframe_rule_index(
@@ -92,7 +94,7 @@ impl NativeStylesheetRule {
         let rules = self.nested_rules(&guard);
         let rules = match &rules {
             Some(rules) => rules.read_with(&guard),
-            None if matches!(self, Self::Css(CssRule::Style(_))) => &empty,
+            None if matches!(self, Self::Css(CssRule::Style(_) | CssRule::Private(_))) => &empty,
             None => return Err(CssRuleInsertError::HierarchyRequest),
         };
         rules.parse_rule_for_insert(

@@ -168,6 +168,14 @@ fn mutate<'s>(
         throw_type_error(scope, "Invalid CSS property");
         return;
     };
+    if !name.starts_with("--")
+        && let source::Owner::Rule(rule) = owner
+        && crate::context_bootstrap::css_stylesheet_runtime::css_rule_current_stylo_rule_type_from_object(scope, rule)
+            == Some(style::stylesheets::CssRuleType::Private)
+    {
+        throw_type_error(scope, "A private rule only accepts custom properties");
+        return;
+    }
     if append && input.values.is_empty() {
         return;
     }

@@ -51,7 +51,7 @@ impl<'a> CssPropertyInput<'a> {
                 name,
                 value,
                 priority,
-            } => ParsedCssomProperty::parse(name, value, *priority, context),
+            } => moli_css_parse::parse_cssom_property_in_context(name, value, *priority, context),
             Self::Typed {
                 name,
                 values,

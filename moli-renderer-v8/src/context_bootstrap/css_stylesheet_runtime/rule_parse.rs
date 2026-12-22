@@ -167,6 +167,11 @@ pub(crate) fn css_style_rule_selector_text_setter_callback<'s>(
     else {
         return;
     };
+    if css_rule_current_stylo_rule_type_from_object(scope, instance.target())
+        == Some(CssRuleType::Private)
+    {
+        return;
+    }
     apply_css_style_rule_selector_mutation(scope, instance.target(), &selector);
     rv.set_undefined();
 }

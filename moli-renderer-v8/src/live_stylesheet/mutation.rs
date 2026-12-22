@@ -605,6 +605,7 @@ impl LiveStylesheet {
         if !matches!(
             rule_type,
             CssRuleType::Style
+                | CssRuleType::Private
                 | CssRuleType::NestedDeclarations
                 | CssRuleType::Keyframe
                 | CssRuleType::Page
@@ -818,12 +819,12 @@ impl LiveStylesheet {
                 RuleChangeKind::Generic,
             );
         }
-        if matches!(&rule, CssRule::NestedDeclarations(_))
+        if matches!(&rule, CssRule::NestedDeclarations(_) | CssRule::Private(_))
             && let Some(style_index) = ancestors
                 .iter()
                 .rposition(|ancestor| matches!(ancestor, CssRule::Style(_)))
         {
-            // Nested declarations inherit their selector from the nearest
+            // Private and nested declarations inherit their selector from the nearest
             // enclosing style rule. Stylo therefore does not collect ordinary
             // element invalidations from the declaration rule itself. Report
             // the effective declaration change on that selector-bearing rule.

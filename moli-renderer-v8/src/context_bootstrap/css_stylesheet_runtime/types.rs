@@ -487,7 +487,7 @@ pub struct CssStyleRulePrototypeDeclaration {
         resolved_setter = css_style_rule_style_setter_callback
     )]
     pub style: (),
-    #[webapi(accessor_property, resolved_getter = css_style_rule_css_rules_getter_callback)]
+    #[webapi(accessor_property, resolved_getter = css_grouping_rule_css_rules_getter_callback)]
     pub css_rules: (),
 }
 

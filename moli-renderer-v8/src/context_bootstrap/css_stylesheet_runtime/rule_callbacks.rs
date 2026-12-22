@@ -30,7 +30,7 @@ pub(crate) fn css_rule_nested_rules_slot_for_stylo_rule_type(
 ) -> Option<&'static str> {
     match rule_type {
         CssRuleType::Keyframes => Some(CSS_KEYFRAMES_RULE_RULES_SLOT),
-        CssRuleType::Style => Some(CSS_STYLE_RULE_NESTED_RULES_SLOT),
+        CssRuleType::Style | CssRuleType::Private => Some(CSS_STYLE_RULE_NESTED_RULES_SLOT),
         CssRuleType::Media
         | CssRuleType::Supports
         | CssRuleType::SupportsCondition
@@ -237,6 +237,7 @@ pub(crate) fn css_at_rule_prototype_name_for_stylo_rule_type(
         CssRuleType::Scope => "CSSScopeRule",
         CssRuleType::StartingStyle => "CSSStartingStyleRule",
         CssRuleType::Function => "CSSFunctionRule",
+        CssRuleType::Private => "CSSPrivateRule",
         CssRuleType::Mixin => "CSSMixinRule",
         CssRuleType::ApplyBlock => "CSSApplyBlockRule",
         CssRuleType::ContentsBlock => "CSSContentsBlockRule",

@@ -1033,15 +1033,6 @@ pub(crate) fn css_style_rule_style_object<'s>(
     style
 }
 
-pub(crate) fn css_style_rule_css_rules_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    instance: moli_webapi_declare::WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    rv.set(css_grouping_rule_rules_array(scope, instance.target()).into());
-}
-
 pub(crate) fn css_nested_declarations_style_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: moli_webapi_declare::WebApiInstance<'s>,

@@ -306,7 +306,9 @@ impl NativeStylesheetRule {
     ) -> Option<ServoArc<Locked<PropertyDeclarationBlock>>> {
         let guard = lock.read();
         Some(match self {
-            Self::Css(CssRule::Style(rule)) => rule.read_with(&guard).block.clone(),
+            Self::Css(CssRule::Style(rule) | CssRule::Private(rule)) => {
+                rule.read_with(&guard).block.clone()
+            }
             Self::Css(CssRule::NestedDeclarations(rule)) => rule.read_with(&guard).block.clone(),
             Self::Keyframe(rule) => rule.read_with(&guard).block.clone(),
             Self::Css(CssRule::Page(rule)) => rule.read_with(&guard).block.clone(),

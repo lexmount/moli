@@ -11,6 +11,7 @@ use style::{
     },
     servo_arc::Arc,
     shared_lock::{Locked, SharedRwLock},
+    stylesheets::{CssRuleType, private_rule},
 };
 
 /// A writable CSSOM block or the immutable block already shared with Stylo.
@@ -56,10 +57,12 @@ impl CssDeclarationBlock {
 
     /// Parse the replacement supplied to a CSSStyleDeclaration's cssText setter.
     pub fn parse_css_text(text: &str, context: &ParserContext<'_>) -> Self {
-        Self::new(parse_cssom_declaration_list(
-            context,
-            &mut Parser::new(text),
-        ))
+        let mut input = Parser::new(text);
+        Self::new(if context.rule_types().contains(CssRuleType::Private) {
+            private_rule::parse_declarations(context, &mut input)
+        } else {
+            parse_cssom_declaration_list(context, &mut input)
+        })
     }
 
     pub fn into_inner(self) -> PropertyDeclarationBlock {
@@ -208,6 +211,21 @@ pub fn parse_declaration_block(text: &str) -> CssDeclarationBlock {
     CssDeclarationBlock::new(parse_declarations(text))
 }
 
+/// Use the destination rule's grammar and importance restrictions for
+/// CSSStyleDeclaration and StylePropertyMap writes alike.
+pub fn parse_cssom_property_in_context(
+    name: &str,
+    value: &str,
+    priority: bool,
+    context: &ParserContext<'_>,
+) -> Option<ParsedCssomProperty> {
+    let private = context.rule_types().contains(CssRuleType::Private);
+    if private && style::custom_properties::parse_name(name).is_err() {
+        return None;
+    }
+    ParsedCssomProperty::parse(name, value, priority && !private, context)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,7 +244,6 @@ mod tests {
             Some("12px sans-serif")
         );
     }
-
 
     fn parse_property(name: &str, value: &str, important: bool) -> ParsedCssomProperty {
         with_detached_style_context(|context| {
@@ -666,7 +683,7 @@ mod tests {
         use style::{
             context::QuirksMode,
             moli_declaration_block::style_context,
-            stylesheets::{CssRuleType, Origin, UrlExtraData},
+            stylesheets::{Origin, UrlExtraData},
         };
         use style_traits::ParsingMode;
 
