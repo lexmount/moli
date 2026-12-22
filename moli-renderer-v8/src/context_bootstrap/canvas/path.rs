@@ -286,6 +286,10 @@ impl Canvas2dPathState {
         // arcTo constructs a circular arc in the current user coordinate
         // system. The previous point was recorded under a possibly older CTM.
         let p0 = inverse * kurbo::Point::from(self.current);
+        if !p0.x.is_finite() || !p0.y.is_finite() {
+            self.line_to(x1, y1);
+            return true;
+        }
         let p1 = kurbo::Point::new(x1, y1);
         let p2 = kurbo::Point::new(x2, y2);
         let incoming = p0 - p1;
@@ -317,9 +321,21 @@ impl Canvas2dPathState {
     fn append_arc(&mut self, arc: kurbo::Arc) {
         use kurbo::{PathEl, Shape};
 
+        if ![arc.center.x, arc.center.y, arc.radii.x, arc.radii.y]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return;
+        }
+        let radius = arc.radii.x.max(arc.radii.y);
+        if radius == 0.0 {
+            self.line_to(arc.center.x, arc.center.y);
+            return;
+        }
+
         // A relative floor also bounds subdivision for enormous but finite
         // radii. It prevents resource usage growing without bound with radius.
-        let tolerance = 0.01_f64.max(arc.radii.x.max(arc.radii.y) / 4096.0);
+        let tolerance = 0.01_f64.max(radius / 4096.0);
         for element in arc.path_elements(tolerance) {
             match element {
                 PathEl::MoveTo(p) => self.line_to(p.x, p.y),
@@ -550,6 +566,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn zero_radius_connects_once_and_nonfinite_arc_geometry_is_discarded() {
+        let mut path = Canvas2dPathState::default();
+        path.move_to(1.0, 2.0);
+        assert!(path.arc(4.0, 5.0, 0.0, 0.0, TWO_PI, false));
+        assert_eq!(path.elements.len(), 2);
+        assert!(matches!(path.elements[1], PaintPathElement::LineTo(_)));
+        assert_eq!(path.current, (4.0, 5.0));
+        path.append_arc(kurbo::Arc::new(
+            (f64::INFINITY, 0.0),
+            (1.0, 1.0),
+            0.0,
+            TWO_PI,
+            0.0,
+        ));
+        assert_eq!(path.elements.len(), 2);
+        assert_eq!(path.current, (4.0, 5.0));
     }
 
     #[test]
