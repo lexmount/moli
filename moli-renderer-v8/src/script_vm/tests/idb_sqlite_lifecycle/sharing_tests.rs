@@ -168,10 +168,14 @@ async fn idb_sqlite_metadata_is_shared_across_aliases_realms_and_readonly_commit
         globalThis.indexAliases = aliases.map(store => store.index('compound'));
         return [Object.getPrototypeOf(indexAliases[0].keyPath) === Array.prototype,
             Object.getPrototypeOf(indexAliases[64].keyPath) === realm.Array.prototype,
-            indexAliases[0].keyPath !== indexAliases[1].keyPath].join(',');
-    })()"#).unwrap(), "true,true,true");
+            aliases[0] !== aliases[64] && indexAliases[0] !== indexAliases[64],
+            aliases.every((store, i) => store === aliases[i < 64 ? 0 : 64]),
+            indexAliases.every((index, i) => index === indexAliases[i < 64 ? 0 : 64]),
+            indexAliases[0].keyPath === indexAliases[1].keyPath,
+            indexAliases[0].keyPath !== indexAliases[64].keyPath].join(',');
+    })()"#).unwrap(), "true,true,true,true,true,true,true");
     let before = probe(&mut vm);
-    assert_eq!([before.store_handles, before.index_handles], [128, 128]);
+    assert_eq!([before.store_handles, before.index_handles], [2, 2]);
     assert_eq!(before.live_nodes(), [1, 1, 2]);
     backend.drain(&mut vm, &loader).await;
     // The same schema must survive a normal commit: refreshing surfaces must
@@ -300,4 +304,39 @@ async fn idb_sqlite_deleted_index_definition_is_released_at_last_wrapper_gc() {
         1,
         "a deleted index owns its definition until its final wrapper is collected"
     );
+}
+
+#[tokio::test]
+async fn schema_identity_survives_rename_and_stays_local_to_one_transaction() {
+    let (mut vm, loader, backend) = fixture();
+    let repeated = vm
+        .eval(
+            r#"
+        const tx = db.transaction('records');
+        const other = db.transaction('records');
+        const store = tx.objectStore('records');
+        const repeatedHandle = tx.objectStore("records") === store;
+        [repeatedHandle, store !== other.objectStore('records'),
+            store.index('unique') === store.index('unique')].join()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(repeated, "true,true,true");
+    backend.drain(&mut vm, &loader).await;
+
+    backend.upgrade(&mut vm);
+    let renamed = vm
+        .eval(
+            r#"
+        const live = upgrade.objectStore('records');
+        const index = live.index('unique');
+        index.name = 'renamed-index';
+        live.name = 'renamed-store';
+        [upgrade.objectStore('renamed-store') === live,
+         live.index('renamed-index') === index, index.objectStore === live].join()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(renamed, "true,true,true");
+    backend.drain(&mut vm, &loader).await;
 }
