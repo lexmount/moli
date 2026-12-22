@@ -33,6 +33,40 @@ use super::{
     normalize_css_integer_token, style_entries, transition_shorthand_longhands,
 };
 
+fn accessible_pseudo_text(style: Option<&ComputedValues>) -> String {
+    use style::{
+        computed_values::visibility::T as Visibility,
+        values::computed::{Content, ContentItem},
+    };
+    let Some(style) = style else {
+        return String::new();
+    };
+    if style.clone_display().is_none()
+        || style.clone_visibility() != Visibility::Visible
+        || crate::style_engine::hides_contents(style)
+    {
+        return String::new();
+    }
+    let Content::Items(content) = &style.get_counters().content else {
+        return String::new();
+    };
+    // A slash introduces an alternative for the entire content list, even
+    // when it is the empty string. Stylo has already resolved attr() here.
+    let (rendered, alternative) = content.items.split_at(content.alt_start);
+    let items = if alternative.is_empty() {
+        rendered
+    } else {
+        alternative
+    };
+    let mut text = String::new();
+    for item in items {
+        if let ContentItem::String(value) = item {
+            text.push_str(value);
+        }
+    }
+    text
+}
+
 #[derive(Clone, Copy)]
 struct StyleResolutionContext<'a> {
     computation: StyleComputationContext,
@@ -302,7 +336,22 @@ impl<'a> ComputedStyleRead<'a> {
         )
     }
 
-    /// Transfers the observation's owned Stylo handles into box construction.
+    pub(crate) fn accessibility_style_with_generated_text(
+        self,
+    ) -> Option<(
+        moli_dom::accessibility::AccessibilityStyle,
+        moli_dom::accessibility::AccessibilityGeneratedText,
+    )> {
+        let (primary, before, after) = self.into_element_computed_values()?;
+        let style = StyloComputedStyleSnapshot::from_primary(primary).accessibility_style();
+        let text = moli_dom::accessibility::AccessibilityGeneratedText {
+            before: accessible_pseudo_text(before.as_deref()),
+            after: accessible_pseudo_text(after.as_deref()),
+        };
+        Some((style, text))
+    }
+
+    /// Transfers the observation's owned Stylo handles into the consumer.
     /// The only reference-count increments happened when the canonical
     /// `ElementStyles` crossed the renderer borrow boundary.
     pub(crate) fn into_element_computed_values(

@@ -281,7 +281,12 @@ fn ax_content_text(
     if projection.state(node_id)?.hides_contents && !traversal.includes_hidden() {
         return Ok(String::new());
     }
+    // AccName joins pseudo-element text directly to the contents. Preserve
+    // authored spaces until the complete name is normalized.
     let mut text = String::new();
+    if let Some(generated) = projection.generated_text(node_id) {
+        text.push_str(&generated.before);
+    }
     for child in ax_child_ids(document, node_id) {
         if visited.len() > MAX_AX_NAME_VISITED_OBJECTS {
             break;
@@ -312,6 +317,9 @@ fn ax_content_text(
         if separate {
             text.push(' ');
         }
+    }
+    if let Some(generated) = projection.generated_text(node_id) {
+        text.push_str(&generated.after);
     }
     Ok(text)
 }

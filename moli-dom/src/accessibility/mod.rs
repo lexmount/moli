@@ -8,7 +8,8 @@ mod ax_tree;
 
 pub use ax_node::{AccessibilityNode, AccessibilityNodeId, AccessibilityValue};
 pub use ax_styles::{
-    AccessibilityFrameState, AccessibilityInput, AccessibilityStyle, AccessibilityStyleSource,
+    AccessibilityFrameState, AccessibilityGeneratedText, AccessibilityInput, AccessibilityStyle,
+    AccessibilityStyleSource,
 };
 
 pub use ax_tree::{

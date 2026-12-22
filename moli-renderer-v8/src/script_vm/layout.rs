@@ -12,6 +12,16 @@ impl moli_dom::accessibility::AccessibilityStyleSource
     ) -> Option<moli_dom::accessibility::AccessibilityStyle> {
         self.read(node_id).accessibility_style()
     }
+
+    fn element_style_with_generated_text(
+        &mut self,
+        node_id: DomHandle,
+    ) -> Option<(
+        moli_dom::accessibility::AccessibilityStyle,
+        moli_dom::accessibility::AccessibilityGeneratedText,
+    )> {
+        self.read(node_id).accessibility_style_with_generated_text()
+    }
 }
 
 impl ScriptVm {
