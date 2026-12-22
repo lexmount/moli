@@ -198,6 +198,12 @@ impl Device {
             return Value::Object(kind, self.integer(key) as u32);
         }
         match key {
+            NUM_COMPRESSED_TEXTURE_FORMATS
+            | SHADER_COMPILER
+            | SHADER_BINARY_FORMATS
+            | NUM_SHADER_BINARY_FORMATS
+            | NUM_PROGRAM_BINARY_FORMATS
+            | PROGRAM_BINARY_FORMATS => self.fail(INVALID_ENUM),
             VERSION => Value::Text(format!(
                 "WebGL {}.0 ({})",
                 self.cfg.version,
@@ -276,7 +282,53 @@ impl Device {
         }
     }
 
+    // Nullable object queries must distinguish a real zero from a failed
+    // GLES query. Preserve pending errors for getError before isolating this call.
     pub(super) fn query(&mut self, c: Call) -> Value {
+        use Op::*;
+        if !matches!(
+            c.op,
+            GetBufferParameter
+                | GetFramebufferAttachmentParameter
+                | GetProgramParameter
+                | GetRenderbufferParameter
+                | GetShaderParameter
+                | GetTexParameter
+                | GetSamplerParameter
+                | GetVertexAttrib
+                | GetInternalformatParameter
+                | GetActiveUniforms
+                | GetActiveUniformBlockName
+                | GetActiveUniformBlockParameter
+                | GetQueryParameter
+                | GetIndexedParameter
+                | GetQuery
+        ) {
+            return self.query_value(c);
+        }
+        let _ = self.capture_errors();
+        let value = self.query_value(c);
+        if self.capture_errors() {
+            Value::Null
+        } else {
+            value
+        }
+    }
+
+    fn capture_errors(&mut self) -> bool {
+        let mut failed = false;
+        // SAFETY: the helper owns the current GL context.
+        loop {
+            let code = unsafe { self.surface.gl.GetError() };
+            if code == gl::NO_ERROR {
+                return failed;
+            }
+            self.fail(code);
+            failed = true;
+        }
+    }
+
+    fn query_value(&mut self, c: Call) -> Value {
         use Op::*;
         let u = |n: usize| c.args[n] as u32;
         let g = &self.surface.gl;
@@ -361,7 +413,13 @@ impl Device {
                         GetShaderSource => g.GetShaderiv(a, gl::SHADER_SOURCE_LENGTH, &mut p),
                         GetProgramInfoLog => g.GetProgramiv(a, gl::INFO_LOG_LENGTH, &mut p),
                         GetShaderInfoLog => g.GetShaderiv(a, gl::INFO_LOG_LENGTH, &mut p),
-                        _ => p = 16384,
+                        _ => {
+                            g.GetProgramiv(a, gl::LINK_STATUS, &mut p);
+                            if p == 0 {
+                                return self.fail(INVALID_OPERATION);
+                            }
+                            p = 16384;
+                        }
                     }
                     let mut buf = vec![0; p.clamp(1, 4 * 1024 * 1024) as usize];
                     let n = buf.len() as i32;
@@ -401,12 +459,9 @@ impl Device {
                 }
                 GetShaderParameter | GetProgramParameter => {
                     if c.op == GetShaderParameter {
-                        g.GetShaderiv(a, b, &mut p)
+                        g.GetShaderiv(a, b, &mut p);
                     } else {
-                        // Some GLES program parameters have three components.
-                        let mut values = [0; 3];
-                        g.GetProgramiv(a, b, values.as_mut_ptr());
-                        p = values[0];
+                        g.GetProgramiv(a, b, &mut p);
                     }
                     if matches!(
                         b,
@@ -414,7 +469,6 @@ impl Device {
                             | gl::LINK_STATUS
                             | gl::VALIDATE_STATUS
                             | gl::DELETE_STATUS
-                            | 0x91b1
                     ) {
                         Value::Bool(p != 0)
                     } else {
@@ -430,6 +484,18 @@ impl Device {
                     p.into()
                 }
                 GetFramebufferAttachmentParameter => {
+                    let binding = if a == gl::READ_FRAMEBUFFER {
+                        gl::READ_FRAMEBUFFER_BINDING
+                    } else {
+                        gl::FRAMEBUFFER_BINDING
+                    };
+                    let default = self.integer(binding) == 0;
+                    if default && self.cfg.version == 1 {
+                        return self.fail(INVALID_OPERATION);
+                    }
+                    if default != matches!(b, gl::BACK | gl::DEPTH | gl::STENCIL) {
+                        return self.fail(INVALID_ENUM);
+                    }
                     g.GetFramebufferAttachmentParameteriv(a, b, u(2), &mut p);
                     if u(2) == gl::FRAMEBUFFER_ATTACHMENT_OBJECT_NAME {
                         let mut ty = 0;
@@ -466,6 +532,9 @@ impl Device {
                     }
                 }
                 GetVertexAttrib => {
+                    if a >= self.integer(gl::MAX_VERTEX_ATTRIBS) as u32 {
+                        return self.fail(INVALID_VALUE);
+                    }
                     if b == gl::CURRENT_VERTEX_ATTRIB {
                         let mut v = vec![0.; 4];
                         g.GetVertexAttribfv(a, b, v.as_mut_ptr());
@@ -502,25 +571,15 @@ impl Device {
                 }
                 GetQueryParameter => {
                     let mut x = 0;
-                    g.GetQueryObjectuiv(a, b, &mut x);
-                    if b == gl::QUERY_RESULT_AVAILABLE {
-                        Value::Bool(x != 0)
-                    } else {
-                        x.into()
+                    // A read of QUERY_RESULT must not wait on the driver.
+                    g.GetQueryObjectuiv(a, gl::QUERY_RESULT_AVAILABLE, &mut x);
+                    if b == gl::QUERY_RESULT_AVAILABLE || x == 0 {
+                        return Value::Bool(x != 0);
                     }
+                    g.GetQueryObjectuiv(a, b, &mut x);
+                    x.into()
                 }
                 GetIndexedParameter => {
-                    if !matches!(
-                        a,
-                        gl::UNIFORM_BUFFER_BINDING
-                            | gl::TRANSFORM_FEEDBACK_BUFFER_BINDING
-                            | gl::UNIFORM_BUFFER_START
-                            | gl::TRANSFORM_FEEDBACK_BUFFER_START
-                            | gl::UNIFORM_BUFFER_SIZE
-                            | gl::TRANSFORM_FEEDBACK_BUFFER_SIZE
-                    ) {
-                        return self.fail(INVALID_ENUM);
-                    }
                     let mut x = 0;
                     g.GetInteger64i_v(a, b, &mut x);
                     if matches!(
@@ -556,7 +615,11 @@ impl Device {
                         u(2),
                         out.as_mut_ptr(),
                     );
-                    Value::Ints(out)
+                    if u(2) == gl::UNIFORM_IS_ROW_MAJOR {
+                        Value::Bools(out.into_iter().map(|n| n != 0).collect())
+                    } else {
+                        Value::Ints(out)
+                    }
                 }
                 GetActiveUniformBlockParameter => {
                     if u(2) == gl::UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES {

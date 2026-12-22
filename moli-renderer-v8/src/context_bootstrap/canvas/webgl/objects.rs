@@ -76,16 +76,9 @@ pub(super) fn handle<'s>(
         if deleting {
             return None;
         }
-        // GLES defers destruction while a shader is attached. It remains
-        // queryable until detached, but a reused name belongs to a new wrapper.
-        if kind == Kind::Shader
-            && matches!(
-                op,
-                Op::GetShaderParameter
-                    | Op::GetShaderInfoLog
-                    | Op::GetShaderSource
-                    | Op::DetachShader
-            )
+        // A delete-marked program or shader remains usable in GLES until
+        // unbound or detached. Never send a name reused by another wrapper.
+        if matches!(kind, Kind::Program | Kind::Shader)
             && state
                 .resources
                 .get(scope, (kind, id))
@@ -96,7 +89,7 @@ pub(super) fn handle<'s>(
         if METHODS[op as usize].name.starts_with("is") {
             return Some(0);
         }
-        state.error(if op == Op::GetUniformLocation {
+        state.error(if matches!(kind, Kind::Program | Kind::Shader) {
             INVALID_VALUE
         } else {
             INVALID_OPERATION
@@ -241,7 +234,7 @@ fn extension<'s>(
                         Op::DeleteVertexArray,
                     ] {
                         let method = &METHODS[op as usize];
-                        let function = v8::Function::builder(invoke)
+                        let function = v8::Function::builder(invoke_vao_extension)
                             .data(v8::Integer::new(scope, op as i32).into())
                             .length(method.params.len() as i32)
                             .constructor_behavior(v8::ConstructorBehavior::Throw)

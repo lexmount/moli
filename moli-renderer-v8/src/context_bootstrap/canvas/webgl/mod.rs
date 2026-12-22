@@ -324,20 +324,61 @@ fn attribute<'s>(
     }
 }
 
+fn queue_canvas_task<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    ctx: v8::Local<'s, v8::Object>,
+    task: impl v8::MapFnTo<v8::FunctionCallback>,
+) {
+    let Some(realm) = ctx.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let Some(callback) = v8::Function::builder(task).data(ctx.into()).build(scope) else {
+        return;
+    };
+    if crate::worker::get_worker_state(scope).is_some() {
+        crate::worker::queue_worker_networking_task(scope, callback);
+    } else if let Some(host) = crate::util::context_host_ptr_from_global_bridge(scope) {
+        unsafe { &mut *host }.queue_internal_task(scope, callback);
+    }
+}
+
 fn invoke<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s>,
+) {
+    invoke_method(scope, args, rv, false);
+}
+
+fn invoke_vao_extension<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s>,
+) {
+    invoke_method(scope, args, rv, true);
+}
+
+fn invoke_method<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
+    extension: bool,
 ) {
     let Some(index) = args.data().uint32_value(scope) else {
         return;
     };
     let m = &METHODS[index as usize];
     let receiver = args.this();
-    let extension = get_private_object(scope, receiver, objects::EXTENSION_CONTEXT);
-    let ctx = extension.unwrap_or(receiver);
-    let Some(state) =
-        state(scope, ctx).filter(|s| extension.is_some() || s.cfg.get().version >= m.version)
+    let ctx = if extension {
+        let Some(ctx) = get_private_object(scope, receiver, objects::EXTENSION_CONTEXT) else {
+            return throw_type_error(scope, "Illegal invocation");
+        };
+        ctx
+    } else {
+        receiver
+    };
+    let Some(state) = state(scope, ctx).filter(|s| extension || s.cfg.get().version >= m.version)
     else {
         return throw_type_error(scope, "Illegal invocation");
     };
@@ -362,8 +403,7 @@ fn invoke<'s>(
         rv.set_uint32(state.error.replace(0));
         return;
     }
-    if state.client.borrow().lost()
-        || (extension.is_some() && !objects::current_owner(scope, receiver, ctx))
+    if state.client.borrow().lost() || (extension && !objects::current_owner(scope, receiver, ctx))
     {
         return loss::result(scope, m.op, rv);
     }
@@ -387,8 +427,14 @@ fn invoke<'s>(
     if state.client.borrow().lost() {
         return loss::result(scope, op, rv);
     }
-    if let Err(code) = state.resources.bind(scope, ctx, &args, &call) {
+    if let Err(code) = state
+        .resources
+        .bind(scope, ctx, &args, &call, state.cfg.get().version)
+    {
         state.error(code);
+        if m.query {
+            rv.set_null();
+        }
         return;
     }
     if op == BindFramebuffer && matches!(a[0] as u32, 0x8d40 | 0x8ca9) {
@@ -427,7 +473,11 @@ fn invoke<'s>(
     {
         state.before_use()
     }
-    let result = state.client.borrow_mut().call(call);
+    let result = if op == GetQueryParameter {
+        resources::query_parameter(scope, ctx, &state, args.get(0), call)
+    } else {
+        state.client.borrow_mut().call(call)
+    };
     if state.client.borrow().lost() {
         loss::notify(scope, ctx, &state, false);
         return loss::result(scope, op, rv);

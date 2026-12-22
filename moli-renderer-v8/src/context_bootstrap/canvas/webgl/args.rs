@@ -294,6 +294,9 @@ pub(super) fn convert<'s>(
             }
         };
     }
+    if m.query && !c.valid_query_enums(state.cfg.get().version) {
+        return invalid(moli_webgl::INVALID_ENUM);
+    }
     (!skip_uniform).then_some((c, output))
 }
 
