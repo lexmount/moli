@@ -4,6 +4,7 @@ use crate::{
     },
     webidl,
 };
+use moli_webapi_declare::WebApiInstance;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "SVGSVGElement.getElementById")]
@@ -14,14 +15,14 @@ struct GetElementByIdArgs {
 
 pub(super) fn get_element_by_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<GetElementByIdArgs>(scope, &args) else {
         return;
     };
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated receiver check validates native SVGSVGElement identity");
+    let receiver = instance.target();
     let Ok((runtime_ptr, handle)) =
         node_runtime_and_handle_from_object_or_detached(scope, receiver)
     else {

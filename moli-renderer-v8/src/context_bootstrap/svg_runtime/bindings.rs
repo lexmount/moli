@@ -98,44 +98,44 @@ struct SvgAngleTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGLengthList, enumerable)]
 struct SvgLengthListTemplateMethodsDeclaration {
-    #[webapi(method = "clear", length = 0, callback = svg_length_list_clear_callback)]
+    #[webapi(method = "clear", length = 0, resolved_callback = svg_length_list_clear_callback)]
     clear: (),
 
     #[webapi(
         method = "initialize",
         length = 1,
-        callback = svg_length_list_initialize_callback
+        resolved_callback = svg_length_list_initialize_callback
     )]
     initialize: (),
 
-    #[webapi(method = "getItem", length = 1, callback = svg_length_list_get_item_callback)]
+    #[webapi(method = "getItem", length = 1, resolved_callback = svg_length_list_get_item_callback)]
     get_item: (),
 
     #[webapi(
         method = "insertItemBefore",
         length = 2,
-        callback = svg_length_list_insert_item_before_callback
+        resolved_callback = svg_length_list_insert_item_before_callback
     )]
     insert_item_before: (),
 
     #[webapi(
         method = "replaceItem",
         length = 2,
-        callback = svg_length_list_replace_item_callback
+        resolved_callback = svg_length_list_replace_item_callback
     )]
     replace_item: (),
 
     #[webapi(
         method = "removeItem",
         length = 1,
-        callback = svg_length_list_remove_item_callback
+        resolved_callback = svg_length_list_remove_item_callback
     )]
     remove_item: (),
 
     #[webapi(
         method = "appendItem",
         length = 1,
-        callback = svg_length_list_append_item_callback
+        resolved_callback = svg_length_list_append_item_callback
     )]
     append_item: (),
 }
@@ -143,44 +143,44 @@ struct SvgLengthListTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGNumberList, enumerable)]
 struct SvgNumberListTemplateMethodsDeclaration {
-    #[webapi(method = "clear", length = 0, callback = svg_number_list_clear_callback)]
+    #[webapi(method = "clear", length = 0, resolved_callback = svg_number_list_clear_callback)]
     clear: (),
 
     #[webapi(
         method = "initialize",
         length = 1,
-        callback = svg_number_list_initialize_callback
+        resolved_callback = svg_number_list_initialize_callback
     )]
     initialize: (),
 
-    #[webapi(method = "getItem", length = 1, callback = svg_number_list_get_item_callback)]
+    #[webapi(method = "getItem", length = 1, resolved_callback = svg_number_list_get_item_callback)]
     get_item: (),
 
     #[webapi(
         method = "insertItemBefore",
         length = 2,
-        callback = svg_number_list_insert_item_before_callback
+        resolved_callback = svg_number_list_insert_item_before_callback
     )]
     insert_item_before: (),
 
     #[webapi(
         method = "replaceItem",
         length = 2,
-        callback = svg_number_list_replace_item_callback
+        resolved_callback = svg_number_list_replace_item_callback
     )]
     replace_item: (),
 
     #[webapi(
         method = "removeItem",
         length = 1,
-        callback = svg_number_list_remove_item_callback
+        resolved_callback = svg_number_list_remove_item_callback
     )]
     remove_item: (),
 
     #[webapi(
         method = "appendItem",
         length = 1,
-        callback = svg_number_list_append_item_callback
+        resolved_callback = svg_number_list_append_item_callback
     )]
     append_item: (),
 }
@@ -188,44 +188,44 @@ struct SvgNumberListTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGPointList, enumerable)]
 struct SvgPointListTemplateMethodsDeclaration {
-    #[webapi(method = "clear", length = 0, callback = svg_point_list_clear_callback)]
+    #[webapi(method = "clear", length = 0, resolved_callback = svg_point_list_clear_callback)]
     clear: (),
 
     #[webapi(
         method = "initialize",
         length = 1,
-        callback = svg_point_list_initialize_callback
+        resolved_callback = svg_point_list_initialize_callback
     )]
     initialize: (),
 
-    #[webapi(method = "getItem", length = 1, callback = svg_point_list_get_item_callback)]
+    #[webapi(method = "getItem", length = 1, resolved_callback = svg_point_list_get_item_callback)]
     get_item: (),
 
     #[webapi(
         method = "insertItemBefore",
         length = 2,
-        callback = svg_point_list_insert_item_before_callback
+        resolved_callback = svg_point_list_insert_item_before_callback
     )]
     insert_item_before: (),
 
     #[webapi(
         method = "replaceItem",
         length = 2,
-        callback = svg_point_list_replace_item_callback
+        resolved_callback = svg_point_list_replace_item_callback
     )]
     replace_item: (),
 
     #[webapi(
         method = "removeItem",
         length = 1,
-        callback = svg_point_list_remove_item_callback
+        resolved_callback = svg_point_list_remove_item_callback
     )]
     remove_item: (),
 
     #[webapi(
         method = "appendItem",
         length = 1,
-        callback = svg_point_list_append_item_callback
+        resolved_callback = svg_point_list_append_item_callback
     )]
     append_item: (),
 }
@@ -233,44 +233,44 @@ struct SvgPointListTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGStringList, enumerable)]
 struct SvgStringListTemplateMethodsDeclaration {
-    #[webapi(method = "clear", length = 0, callback = svg_string_list_clear_callback)]
+    #[webapi(method = "clear", length = 0, resolved_callback = svg_string_list_clear_callback)]
     clear: (),
 
     #[webapi(
         method = "initialize",
         length = 1,
-        callback = svg_string_list_initialize_callback
+        resolved_callback = svg_string_list_initialize_callback
     )]
     initialize: (),
 
-    #[webapi(method = "getItem", length = 1, callback = svg_string_list_get_item_callback)]
+    #[webapi(method = "getItem", length = 1, resolved_callback = svg_string_list_get_item_callback)]
     get_item: (),
 
     #[webapi(
         method = "insertItemBefore",
         length = 2,
-        callback = svg_string_list_insert_item_before_callback
+        resolved_callback = svg_string_list_insert_item_before_callback
     )]
     insert_item_before: (),
 
     #[webapi(
         method = "replaceItem",
         length = 2,
-        callback = svg_string_list_replace_item_callback
+        resolved_callback = svg_string_list_replace_item_callback
     )]
     replace_item: (),
 
     #[webapi(
         method = "removeItem",
         length = 1,
-        callback = svg_string_list_remove_item_callback
+        resolved_callback = svg_string_list_remove_item_callback
     )]
     remove_item: (),
 
     #[webapi(
         method = "appendItem",
         length = 1,
-        callback = svg_string_list_append_item_callback
+        resolved_callback = svg_string_list_append_item_callback
     )]
     append_item: (),
 }
@@ -278,58 +278,58 @@ struct SvgStringListTemplateMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGTransformList, enumerable)]
 struct SvgTransformListTemplateMethodsDeclaration {
-    #[webapi(method = "clear", length = 0, callback = svg_transform_list_clear_callback)]
+    #[webapi(method = "clear", length = 0, resolved_callback = svg_transform_list_clear_callback)]
     clear: (),
 
     #[webapi(
         method = "initialize",
         length = 1,
-        callback = svg_transform_list_initialize_callback
+        resolved_callback = svg_transform_list_initialize_callback
     )]
     initialize: (),
 
-    #[webapi(method = "getItem", length = 1, callback = svg_transform_list_get_item_callback)]
+    #[webapi(method = "getItem", length = 1, resolved_callback = svg_transform_list_get_item_callback)]
     get_item: (),
 
     #[webapi(
         method = "insertItemBefore",
         length = 2,
-        callback = svg_transform_list_insert_item_before_callback
+        resolved_callback = svg_transform_list_insert_item_before_callback
     )]
     insert_item_before: (),
 
     #[webapi(
         method = "replaceItem",
         length = 2,
-        callback = svg_transform_list_replace_item_callback
+        resolved_callback = svg_transform_list_replace_item_callback
     )]
     replace_item: (),
 
     #[webapi(
         method = "removeItem",
         length = 1,
-        callback = svg_transform_list_remove_item_callback
+        resolved_callback = svg_transform_list_remove_item_callback
     )]
     remove_item: (),
 
     #[webapi(
         method = "appendItem",
         length = 1,
-        callback = svg_transform_list_append_item_callback
+        resolved_callback = svg_transform_list_append_item_callback
     )]
     append_item: (),
 
     #[webapi(
         method = "createSVGTransformFromMatrix",
         length = 0,
-        callback = svg_transform_list_create_transform_from_matrix_callback
+        resolved_callback = svg_transform_list_create_transform_from_matrix_callback
     )]
     create_svg_transform_from_matrix: (),
 
     #[webapi(
         method = "consolidate",
         length = 0,
-        callback = svg_transform_list_consolidate_callback
+        resolved_callback = svg_transform_list_consolidate_callback
     )]
     consolidate: (),
 }
@@ -364,42 +364,42 @@ struct SvgTransformTemplateMethodsDeclaration {
     #[webapi(constant = "SVG_TRANSFORM_SKEWY", value = SVG_TRANSFORM_TYPE_SKEWY)]
     transform_skew_y: (),
 
-    #[webapi(method = "setMatrix", length = 0, callback = svg_transform_set_matrix_callback)]
+    #[webapi(method = "setMatrix", length = 0, resolved_callback = svg_transform_set_matrix_callback)]
     set_matrix: (),
 
     #[webapi(
         method = "setTranslate",
         length = 2,
-        callback = svg_transform_set_translate_callback
+        resolved_callback = svg_transform_set_translate_callback
     )]
     set_translate: (),
 
-    #[webapi(method = "setScale", length = 2, callback = svg_transform_set_scale_callback)]
+    #[webapi(method = "setScale", length = 2, resolved_callback = svg_transform_set_scale_callback)]
     set_scale: (),
 
-    #[webapi(method = "setRotate", length = 3, callback = svg_transform_set_rotate_callback)]
+    #[webapi(method = "setRotate", length = 3, resolved_callback = svg_transform_set_rotate_callback)]
     set_rotate: (),
 
-    #[webapi(method = "setSkewX", length = 1, callback = svg_transform_set_skew_x_callback)]
+    #[webapi(method = "setSkewX", length = 1, resolved_callback = svg_transform_set_skew_x_callback)]
     set_skew_x: (),
 
-    #[webapi(method = "setSkewY", length = 1, callback = svg_transform_set_skew_y_callback)]
+    #[webapi(method = "setSkewY", length = 1, resolved_callback = svg_transform_set_skew_y_callback)]
     set_skew_y: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGGraphicsElement, enumerable)]
 struct SvgGraphicsElementTemplateMethodsDeclaration {
-    #[webapi(method = "getBBox", length = 0, callback = svg_graphics_get_bbox_callback)]
+    #[webapi(method = "getBBox", length = 0, resolved_callback = svg_graphics_get_bbox_callback)]
     get_bbox: (),
 
-    #[webapi(method = "getCTM", length = 0, callback = svg_graphics_get_ctm_callback)]
+    #[webapi(method = "getCTM", length = 0, resolved_callback = svg_graphics_get_ctm_callback)]
     get_ctm: (),
 
     #[webapi(
         method = "getScreenCTM",
         length = 0,
-        callback = svg_graphics_get_screen_ctm_callback
+        resolved_callback = svg_graphics_get_screen_ctm_callback
     )]
     get_screen_ctm: (),
 }
@@ -410,28 +410,28 @@ struct SvgGeometryElementTemplateMethodsDeclaration {
     #[webapi(
         method = "isPointInFill",
         length = 0,
-        callback = svg_geometry_is_point_in_fill_callback
+        resolved_callback = svg_geometry_is_point_in_fill_callback
     )]
     is_point_in_fill: (),
 
     #[webapi(
         method = "isPointInStroke",
         length = 0,
-        callback = svg_geometry_is_point_in_stroke_callback
+        resolved_callback = svg_geometry_is_point_in_stroke_callback
     )]
     is_point_in_stroke: (),
 
     #[webapi(
         method = "getTotalLength",
         length = 0,
-        callback = svg_geometry_get_total_length_callback
+        resolved_callback = svg_geometry_get_total_length_callback
     )]
     get_total_length: (),
 
     #[webapi(
         method = "getPointAtLength",
         length = 1,
-        callback = svg_geometry_get_point_at_length_callback
+        resolved_callback = svg_geometry_get_point_at_length_callback
     )]
     get_point_at_length: (),
 }
@@ -454,14 +454,14 @@ struct SvgTextContentElementTemplateMethodsDeclaration {
     #[webapi(
         method = "getNumberOfChars",
         length = 0,
-        callback = svg_text_content_get_number_of_chars_callback
+        resolved_callback = svg_text_content_get_number_of_chars_callback
     )]
     get_number_of_chars: (),
 
     #[webapi(
         method = "getComputedTextLength",
         length = 0,
-        callback = svg_text_content_get_computed_text_length_callback
+        resolved_callback = svg_text_content_get_computed_text_length_callback
     )]
     get_computed_text_length: (),
 
@@ -563,14 +563,14 @@ struct SvgMarkerElementTemplateMethodsDeclaration {
     #[webapi(
         method = "setOrientToAuto",
         length = 0,
-        callback = svg_marker_set_orient_to_auto_callback
+        resolved_callback = svg_marker_set_orient_to_auto_callback
     )]
     set_orient_to_auto: (),
 
     #[webapi(
         method = "setOrientToAngle",
         length = 1,
-        callback = svg_marker_set_orient_to_angle_callback
+        resolved_callback = svg_marker_set_orient_to_angle_callback
     )]
     set_orient_to_angle: (),
 }
@@ -581,7 +581,7 @@ struct SvgSvgElementTemplateMethodsDeclaration {
     #[webapi(
         method = "getElementById",
         length = 1,
-        callback = super::tree::get_element_by_id
+        resolved_callback = super::tree::get_element_by_id
     )]
     get_element_by_id: (),
 
@@ -595,56 +595,56 @@ struct SvgSvgElementTemplateMethodsDeclaration {
     #[webapi(
         method = "deselectAll",
         length = 0,
-        callback = svg_svg_element_deselect_all_callback
+        resolved_callback = svg_svg_element_deselect_all_callback
     )]
     deselect_all: (),
 
     #[webapi(
         method = "createSVGNumber",
         length = 0,
-        callback = svg_svg_element_create_number_callback
+        resolved_callback = svg_svg_element_create_number_callback
     )]
     create_svg_number: (),
 
     #[webapi(
         method = "createSVGLength",
         length = 0,
-        callback = svg_svg_element_create_length_callback
+        resolved_callback = svg_svg_element_create_length_callback
     )]
     create_svg_length: (),
 
     #[webapi(
         method = "createSVGAngle",
         length = 0,
-        callback = svg_svg_element_create_angle_callback
+        resolved_callback = svg_svg_element_create_angle_callback
     )]
     create_svg_angle: (),
 
     #[webapi(
         method = "createSVGPoint",
         length = 0,
-        callback = svg_svg_element_create_point_callback
+        resolved_callback = svg_svg_element_create_point_callback
     )]
     create_svg_point: (),
 
     #[webapi(
         method = "createSVGMatrix",
         length = 0,
-        callback = svg_svg_element_create_matrix_callback
+        resolved_callback = svg_svg_element_create_matrix_callback
     )]
     create_svg_matrix: (),
 
     #[webapi(
         method = "createSVGTransform",
         length = 0,
-        callback = svg_svg_element_create_transform_callback
+        resolved_callback = svg_svg_element_create_transform_callback
     )]
     create_svg_transform: (),
 
     #[webapi(
         method = "createSVGTransformFromMatrix",
         length = 0,
-        callback = svg_svg_element_create_transform_from_matrix_callback
+        resolved_callback = svg_svg_element_create_transform_from_matrix_callback
     )]
     create_svg_transform_from_matrix: (),
 }
@@ -743,15 +743,15 @@ struct SvgAnimatedStringTemplateAccessorsDeclaration {
 struct SvgAnimatedBooleanTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_boolean_getter,
-        setter = svg_animated_boolean_setter,
+        resolved_getter = svg_animated_boolean_getter,
+        resolved_setter = svg_animated_boolean_setter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_boolean_getter,
+        resolved_getter = svg_animated_boolean_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -762,14 +762,14 @@ struct SvgAnimatedBooleanTemplateAccessorsDeclaration {
 struct SvgAnimatedLengthTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_length_getter,
+        resolved_getter = svg_animated_length_getter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_length_getter,
+        resolved_getter = svg_animated_length_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -816,16 +816,16 @@ struct SvgAnimatedRectTemplateAccessorsDeclaration {
 struct SvgPreserveAspectRatioTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "align",
-        getter = svg_preserve_aspect_ratio_getter,
-        setter = svg_preserve_aspect_ratio_setter,
+        resolved_getter = svg_preserve_aspect_ratio_getter,
+        resolved_setter = svg_preserve_aspect_ratio_setter,
         data = callback_data_index_value(scope, 0)
     )]
     align: (),
 
     #[webapi(
         accessor_property = "meetOrSlice",
-        getter = svg_preserve_aspect_ratio_getter,
-        setter = svg_preserve_aspect_ratio_setter,
+        resolved_getter = svg_preserve_aspect_ratio_getter,
+        resolved_setter = svg_preserve_aspect_ratio_setter,
         data = callback_data_index_value(scope, 1)
     )]
     meet_or_slice: (),
@@ -836,14 +836,14 @@ struct SvgPreserveAspectRatioTemplateAccessorsDeclaration {
 struct SvgAnimatedPreserveAspectRatioTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_preserve_aspect_ratio_getter,
+        resolved_getter = svg_animated_preserve_aspect_ratio_getter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_preserve_aspect_ratio_getter,
+        resolved_getter = svg_animated_preserve_aspect_ratio_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -855,7 +855,7 @@ struct SvgNumberTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "value",
         resolved_getter = svg_number_getter,
-        setter = svg_number_setter
+        resolved_setter = svg_number_setter
     )]
     value: (),
 }
@@ -921,14 +921,14 @@ struct SvgAnimatedIntegerTemplateAccessorsDeclaration {
 struct SvgAnimatedNumberListTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_number_list_getter,
+        resolved_getter = svg_animated_number_list_getter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_number_list_getter,
+        resolved_getter = svg_animated_number_list_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -940,7 +940,7 @@ struct SvgAnimatedEnumerationTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
         resolved_getter = svg_animated_enumeration_getter,
-        setter = svg_animated_enumeration_setter,
+        resolved_setter = svg_animated_enumeration_setter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
@@ -956,12 +956,12 @@ struct SvgAnimatedEnumerationTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGLengthList, enumerable)]
 struct SvgLengthListTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "length", getter = svg_length_list_length_getter)]
+    #[webapi(accessor_property = "length", resolved_getter = svg_length_list_length_getter)]
     length: (),
 
     #[webapi(
         accessor_property = "numberOfItems",
-        getter = svg_length_list_length_getter
+        resolved_getter = svg_length_list_length_getter
     )]
     number_of_items: (),
 }
@@ -969,12 +969,12 @@ struct SvgLengthListTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGNumberList, enumerable)]
 struct SvgNumberListTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "length", getter = svg_number_list_length_getter)]
+    #[webapi(accessor_property = "length", resolved_getter = svg_number_list_length_getter)]
     length: (),
 
     #[webapi(
         accessor_property = "numberOfItems",
-        getter = svg_number_list_length_getter
+        resolved_getter = svg_number_list_length_getter
     )]
     number_of_items: (),
 }
@@ -982,12 +982,12 @@ struct SvgNumberListTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGPointList, enumerable)]
 struct SvgPointListTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "length", getter = svg_point_list_length_getter)]
+    #[webapi(accessor_property = "length", resolved_getter = svg_point_list_length_getter)]
     length: (),
 
     #[webapi(
         accessor_property = "numberOfItems",
-        getter = svg_point_list_length_getter
+        resolved_getter = svg_point_list_length_getter
     )]
     number_of_items: (),
 }
@@ -995,12 +995,12 @@ struct SvgPointListTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGStringList, enumerable)]
 struct SvgStringListTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "length", getter = svg_string_list_length_getter)]
+    #[webapi(accessor_property = "length", resolved_getter = svg_string_list_length_getter)]
     length: (),
 
     #[webapi(
         accessor_property = "numberOfItems",
-        getter = svg_string_list_length_getter
+        resolved_getter = svg_string_list_length_getter
     )]
     number_of_items: (),
 }
@@ -1026,12 +1026,12 @@ struct SvgAnimatedTransformListTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGTransformList, enumerable)]
 struct SvgTransformListTemplateAccessorsDeclaration {
-    #[webapi(accessor_property = "length", getter = svg_transform_list_length_getter)]
+    #[webapi(accessor_property = "length", resolved_getter = svg_transform_list_length_getter)]
     length: (),
 
     #[webapi(
         accessor_property = "numberOfItems",
-        getter = svg_transform_list_length_getter
+        resolved_getter = svg_transform_list_length_getter
     )]
     number_of_items: (),
 }
@@ -1073,7 +1073,7 @@ macro_rules! define_svg_animated_number_accessors {
             $(
                 #[webapi(
                     accessor_property = $name,
-                    getter = svg_element_animated_number_getter,
+                    resolved_getter = svg_element_animated_number_getter,
                     data = callback_data_index_value(scope, $index)
                 )]
                 $field: (),
@@ -1212,29 +1212,29 @@ define_svg_animated_number_accessors!(
 struct SvgElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "ownerSVGElement",
-        getter = svg_element_owner_svg_element_getter
+        resolved_getter = svg_element_owner_svg_element_getter
     )]
     owner_svg_element: (),
-    #[webapi(accessor_property = "className", getter = svg_element_class_name_getter)]
+    #[webapi(accessor_property = "className", resolved_getter = svg_element_class_name_getter)]
     class_name: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGGraphicsElement, enumerable)]
 struct SvgGraphicsElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "transform", getter = svg_graphics_transform_getter)]
+    #[webapi(accessor_property = "transform", resolved_getter = svg_graphics_transform_getter)]
     transform: (),
 
     #[webapi(
         accessor_property = "requiredExtensions",
-        getter = svg_test_string_list_getter,
+        resolved_getter = svg_test_string_list_getter,
         data = callback_data_index_value(scope, 0)
     )]
     required_extensions: (),
 
     #[webapi(
         accessor_property = "systemLanguage",
-        getter = svg_test_string_list_getter,
+        resolved_getter = svg_test_string_list_getter,
         data = callback_data_index_value(scope, 1)
     )]
     system_language: (),
@@ -1243,41 +1243,41 @@ struct SvgGraphicsElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGGeometryElement, enumerable)]
 struct SvgGeometryElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "pathLength", getter = svg_geometry_path_length_getter)]
+    #[webapi(accessor_property = "pathLength", resolved_getter = svg_geometry_path_length_getter)]
     path_length: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(name = "SVGAnimatedPoints", enumerable)]
+#[webapi(name = "SVGAnimatedPoints", interface = web_api_interfaces::SVGElement, enumerable)]
 struct SvgAnimatedPointsPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "points",
-        getter = svg_animated_points_getter,
+        resolved_getter = svg_animated_points_getter,
         data = callback_data_index_value(scope, 0)
     )]
     points: (),
 
     #[webapi(
         accessor_property = "animatedPoints",
-        getter = svg_animated_points_getter,
+        resolved_getter = svg_animated_points_getter,
         data = callback_data_index_value(scope, 1)
     )]
     animated_points: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(name = "SVGFitToViewBox", enumerable)]
+#[webapi(name = "SVGFitToViewBox", interface = web_api_interfaces::SVGElement, enumerable)]
 struct SvgFitToViewBoxPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "viewBox",
-        getter = svg_fit_to_view_box_getter,
+        resolved_getter = svg_fit_to_view_box_getter,
         data = callback_data_index_value(scope, 0)
     )]
     view_box: (),
 
     #[webapi(
         accessor_property = "preserveAspectRatio",
-        getter = svg_fit_to_view_box_getter,
+        resolved_getter = svg_fit_to_view_box_getter,
         data = callback_data_index_value(scope, 1)
     )]
     preserve_aspect_ratio: (),
@@ -1288,7 +1288,7 @@ struct SvgFitToViewBoxPrototypeAccessorsDeclaration {
 struct SvgImagePreserveAspectRatioPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "preserveAspectRatio",
-        getter = svg_fit_to_view_box_getter,
+        resolved_getter = svg_fit_to_view_box_getter,
         data = callback_data_index_value(scope, 1)
     )]
     preserve_aspect_ratio: (),
@@ -1297,12 +1297,12 @@ struct SvgImagePreserveAspectRatioPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGTextContentElement, enumerable)]
 struct SvgTextContentElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "textLength", getter = svg_text_content_text_length_getter)]
+    #[webapi(accessor_property = "textLength", resolved_getter = svg_text_content_text_length_getter)]
     text_length: (),
 
     #[webapi(
         accessor_property = "lengthAdjust",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 9)
     )]
     length_adjust: (),
@@ -1311,141 +1311,141 @@ struct SvgTextContentElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGTextPositioningElement, enumerable)]
 struct SvgTextPositioningElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "x", getter = svg_text_positioning_list_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "x", resolved_getter = svg_text_positioning_list_getter, data = callback_data_index_value(scope, 0))]
     x: (),
 
-    #[webapi(accessor_property = "y", getter = svg_text_positioning_list_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "y", resolved_getter = svg_text_positioning_list_getter, data = callback_data_index_value(scope, 1))]
     y: (),
 
-    #[webapi(accessor_property = "dx", getter = svg_text_positioning_list_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "dx", resolved_getter = svg_text_positioning_list_getter, data = callback_data_index_value(scope, 2))]
     dx: (),
 
-    #[webapi(accessor_property = "dy", getter = svg_text_positioning_list_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "dy", resolved_getter = svg_text_positioning_list_getter, data = callback_data_index_value(scope, 3))]
     dy: (),
 
-    #[webapi(accessor_property = "rotate", getter = svg_text_positioning_list_getter, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property = "rotate", resolved_getter = svg_text_positioning_list_getter, data = callback_data_index_value(scope, 4))]
     rotate: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGPatternElement, enumerable)]
 struct SvgPatternElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "x", getter = svg_pattern_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "x", resolved_getter = svg_pattern_animated_length_getter, data = callback_data_index_value(scope, 0))]
     x: (),
 
-    #[webapi(accessor_property = "y", getter = svg_pattern_animated_length_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "y", resolved_getter = svg_pattern_animated_length_getter, data = callback_data_index_value(scope, 1))]
     y: (),
 
-    #[webapi(accessor_property = "width", getter = svg_pattern_animated_length_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "width", resolved_getter = svg_pattern_animated_length_getter, data = callback_data_index_value(scope, 2))]
     width: (),
 
-    #[webapi(accessor_property = "height", getter = svg_pattern_animated_length_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "height", resolved_getter = svg_pattern_animated_length_getter, data = callback_data_index_value(scope, 3))]
     height: (),
 
     #[webapi(
         accessor_property = "patternUnits",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 7)
     )]
     pattern_units: (),
 
     #[webapi(
         accessor_property = "patternContentUnits",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 8)
     )]
     pattern_content_units: (),
 
-    #[webapi(accessor_property = "patternTransform", getter = svg_pattern_transform_getter)]
+    #[webapi(accessor_property = "patternTransform", resolved_getter = svg_pattern_transform_getter)]
     pattern_transform: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGGradientElement, enumerable)]
 struct SvgGradientElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "href", getter = svg_uri_href_getter)]
+    #[webapi(accessor_property = "href", resolved_getter = svg_uri_href_getter)]
     href: (),
 
     #[webapi(
         accessor_property = "gradientUnits",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 3)
     )]
     gradient_units: (),
 
     #[webapi(
         accessor_property = "spreadMethod",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 4)
     )]
     spread_method: (),
 
-    #[webapi(accessor_property = "gradientTransform", getter = svg_gradient_transform_getter)]
+    #[webapi(accessor_property = "gradientTransform", resolved_getter = svg_gradient_transform_getter)]
     gradient_transform: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGLinearGradientElement, enumerable)]
 struct SvgLinearGradientElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "x1", getter = svg_linear_gradient_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "x1", resolved_getter = svg_linear_gradient_animated_length_getter, data = callback_data_index_value(scope, 0))]
     x1: (),
 
-    #[webapi(accessor_property = "y1", getter = svg_linear_gradient_animated_length_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "y1", resolved_getter = svg_linear_gradient_animated_length_getter, data = callback_data_index_value(scope, 1))]
     y1: (),
 
-    #[webapi(accessor_property = "x2", getter = svg_linear_gradient_animated_length_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "x2", resolved_getter = svg_linear_gradient_animated_length_getter, data = callback_data_index_value(scope, 2))]
     x2: (),
 
-    #[webapi(accessor_property = "y2", getter = svg_linear_gradient_animated_length_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "y2", resolved_getter = svg_linear_gradient_animated_length_getter, data = callback_data_index_value(scope, 3))]
     y2: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGRadialGradientElement, enumerable)]
 struct SvgRadialGradientElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "cx", getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "cx", resolved_getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 0))]
     cx: (),
 
-    #[webapi(accessor_property = "cy", getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "cy", resolved_getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 1))]
     cy: (),
 
-    #[webapi(accessor_property = "r", getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "r", resolved_getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 2))]
     r: (),
 
-    #[webapi(accessor_property = "fx", getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "fx", resolved_getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 3))]
     fx: (),
 
-    #[webapi(accessor_property = "fy", getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property = "fy", resolved_getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 4))]
     fy: (),
 
-    #[webapi(accessor_property = "fr", getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property = "fr", resolved_getter = svg_radial_gradient_animated_length_getter, data = callback_data_index_value(scope, 5))]
     fr: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGSVGElement, enumerable)]
 struct SvgSvgElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "x", getter = svg_svg_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "x", resolved_getter = svg_svg_animated_length_getter, data = callback_data_index_value(scope, 0))]
     x: (),
 
-    #[webapi(accessor_property = "y", getter = svg_svg_animated_length_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "y", resolved_getter = svg_svg_animated_length_getter, data = callback_data_index_value(scope, 1))]
     y: (),
 
-    #[webapi(accessor_property = "width", getter = svg_svg_animated_length_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "width", resolved_getter = svg_svg_animated_length_getter, data = callback_data_index_value(scope, 2))]
     width: (),
 
-    #[webapi(accessor_property = "height", getter = svg_svg_animated_length_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "height", resolved_getter = svg_svg_animated_length_getter, data = callback_data_index_value(scope, 3))]
     height: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGClipPathElement, enumerable)]
 struct SvgClipPathElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "transform", getter = svg_graphics_transform_getter)]
+    #[webapi(accessor_property = "transform", resolved_getter = svg_graphics_transform_getter)]
     transform: (),
     #[webapi(
         accessor_property = "clipPathUnits",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 0)
     )]
     clip_path_units: (),
@@ -1454,31 +1454,31 @@ struct SvgClipPathElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGFilterElement, enumerable)]
 struct SvgFilterElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "href", getter = svg_uri_href_getter)]
+    #[webapi(accessor_property = "href", resolved_getter = svg_uri_href_getter)]
     href: (),
 
-    #[webapi(accessor_property = "x", getter = svg_filter_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "x", resolved_getter = svg_filter_animated_length_getter, data = callback_data_index_value(scope, 0))]
     x: (),
 
-    #[webapi(accessor_property = "y", getter = svg_filter_animated_length_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "y", resolved_getter = svg_filter_animated_length_getter, data = callback_data_index_value(scope, 1))]
     y: (),
 
-    #[webapi(accessor_property = "width", getter = svg_filter_animated_length_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "width", resolved_getter = svg_filter_animated_length_getter, data = callback_data_index_value(scope, 2))]
     width: (),
 
-    #[webapi(accessor_property = "height", getter = svg_filter_animated_length_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "height", resolved_getter = svg_filter_animated_length_getter, data = callback_data_index_value(scope, 3))]
     height: (),
 
     #[webapi(
         accessor_property = "filterUnits",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 1)
     )]
     filter_units: (),
 
     #[webapi(
         accessor_property = "primitiveUnits",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 2)
     )]
     primitive_units: (),
@@ -1489,7 +1489,7 @@ struct SvgFilterElementPrototypeAccessorsDeclaration {
 struct SvgComponentTransferFunctionElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "type",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 12)
     )]
     transfer_type: (),
@@ -1500,7 +1500,7 @@ struct SvgComponentTransferFunctionElementPrototypeAccessorsDeclaration {
 struct SvgFeBlendElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "mode",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 13)
     )]
     mode: (),
@@ -1511,7 +1511,7 @@ struct SvgFeBlendElementPrototypeAccessorsDeclaration {
 struct SvgFeColorMatrixElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "type",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 14)
     )]
     color_matrix_type: (),
@@ -1522,7 +1522,7 @@ struct SvgFeColorMatrixElementPrototypeAccessorsDeclaration {
 struct SvgFeCompositeElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "operator",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 15)
     )]
     operator: (),
@@ -1533,7 +1533,7 @@ struct SvgFeCompositeElementPrototypeAccessorsDeclaration {
 struct SvgFeGaussianBlurElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "edgeMode",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 25)
     )]
     edge_mode: (),
@@ -1544,42 +1544,42 @@ struct SvgFeGaussianBlurElementPrototypeAccessorsDeclaration {
 struct SvgFeConvolveMatrixElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "orderX",
-        getter = svg_element_animated_integer_getter,
+        resolved_getter = svg_element_animated_integer_getter,
         data = callback_data_index_value(scope, 0)
     )]
     order_x: (),
 
     #[webapi(
         accessor_property = "orderY",
-        getter = svg_element_animated_integer_getter,
+        resolved_getter = svg_element_animated_integer_getter,
         data = callback_data_index_value(scope, 1)
     )]
     order_y: (),
 
     #[webapi(
         accessor_property = "targetX",
-        getter = svg_element_animated_integer_getter,
+        resolved_getter = svg_element_animated_integer_getter,
         data = callback_data_index_value(scope, 2)
     )]
     target_x: (),
 
     #[webapi(
         accessor_property = "targetY",
-        getter = svg_element_animated_integer_getter,
+        resolved_getter = svg_element_animated_integer_getter,
         data = callback_data_index_value(scope, 3)
     )]
     target_y: (),
 
     #[webapi(
         accessor_property = "edgeMode",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 16)
     )]
     edge_mode: (),
 
     #[webapi(
         accessor_property = "preserveAlpha",
-        getter = svg_fe_convolve_matrix_preserve_alpha_getter
+        resolved_getter = svg_fe_convolve_matrix_preserve_alpha_getter
     )]
     preserve_alpha: (),
 }
@@ -1589,14 +1589,14 @@ struct SvgFeConvolveMatrixElementPrototypeAccessorsDeclaration {
 struct SvgFeDisplacementMapElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "xChannelSelector",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 17)
     )]
     x_channel_selector: (),
 
     #[webapi(
         accessor_property = "yChannelSelector",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 18)
     )]
     y_channel_selector: (),
@@ -1607,7 +1607,7 @@ struct SvgFeDisplacementMapElementPrototypeAccessorsDeclaration {
 struct SvgFeMorphologyElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "operator",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 19)
     )]
     operator: (),
@@ -1618,21 +1618,21 @@ struct SvgFeMorphologyElementPrototypeAccessorsDeclaration {
 struct SvgFeTurbulenceElementPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property = "numOctaves",
-        getter = svg_element_animated_integer_getter,
+        resolved_getter = svg_element_animated_integer_getter,
         data = callback_data_index_value(scope, 4)
     )]
     num_octaves: (),
 
     #[webapi(
         accessor_property = "stitchTiles",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 20)
     )]
     stitch_tiles: (),
 
     #[webapi(
         accessor_property = "type",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 21)
     )]
     turbulence_type: (),
@@ -1641,26 +1641,26 @@ struct SvgFeTurbulenceElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGTextPathElement, enumerable)]
 struct SvgTextPathElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "startOffset", getter = svg_text_path_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "startOffset", resolved_getter = svg_text_path_animated_length_getter, data = callback_data_index_value(scope, 0))]
     start_offset: (),
 
     #[webapi(
         accessor_property = "method",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 22)
     )]
     method: (),
 
     #[webapi(
         accessor_property = "spacing",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 23)
     )]
     spacing: (),
 
     #[webapi(
         accessor_property = "side",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 24)
     )]
     side: (),
@@ -1669,28 +1669,28 @@ struct SvgTextPathElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGMaskElement, enumerable)]
 struct SvgMaskElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "x", getter = svg_mask_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "x", resolved_getter = svg_mask_animated_length_getter, data = callback_data_index_value(scope, 0))]
     x: (),
 
-    #[webapi(accessor_property = "y", getter = svg_mask_animated_length_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "y", resolved_getter = svg_mask_animated_length_getter, data = callback_data_index_value(scope, 1))]
     y: (),
 
-    #[webapi(accessor_property = "width", getter = svg_mask_animated_length_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "width", resolved_getter = svg_mask_animated_length_getter, data = callback_data_index_value(scope, 2))]
     width: (),
 
-    #[webapi(accessor_property = "height", getter = svg_mask_animated_length_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "height", resolved_getter = svg_mask_animated_length_getter, data = callback_data_index_value(scope, 3))]
     height: (),
 
     #[webapi(
         accessor_property = "maskUnits",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 5)
     )]
     mask_units: (),
 
     #[webapi(
         accessor_property = "maskContentUnits",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 6)
     )]
     mask_content_units: (),
@@ -1699,67 +1699,67 @@ struct SvgMaskElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGRectElement, enumerable)]
 struct SvgRectElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "x", getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "x", resolved_getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 0))]
     x: (),
 
-    #[webapi(accessor_property = "y", getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "y", resolved_getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 1))]
     y: (),
 
-    #[webapi(accessor_property = "width", getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "width", resolved_getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 2))]
     width: (),
 
-    #[webapi(accessor_property = "height", getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "height", resolved_getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 3))]
     height: (),
 
-    #[webapi(accessor_property = "rx", getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property = "rx", resolved_getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 4))]
     rx: (),
 
-    #[webapi(accessor_property = "ry", getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property = "ry", resolved_getter = svg_rect_animated_length_getter, data = callback_data_index_value(scope, 5))]
     ry: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGCircleElement, enumerable)]
 struct SvgCircleElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "cx", getter = svg_circle_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "cx", resolved_getter = svg_circle_animated_length_getter, data = callback_data_index_value(scope, 0))]
     cx: (),
 
-    #[webapi(accessor_property = "cy", getter = svg_circle_animated_length_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "cy", resolved_getter = svg_circle_animated_length_getter, data = callback_data_index_value(scope, 1))]
     cy: (),
 
-    #[webapi(accessor_property = "r", getter = svg_circle_animated_length_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "r", resolved_getter = svg_circle_animated_length_getter, data = callback_data_index_value(scope, 2))]
     r: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGEllipseElement, enumerable)]
 struct SvgEllipseElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "cx", getter = svg_ellipse_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "cx", resolved_getter = svg_ellipse_animated_length_getter, data = callback_data_index_value(scope, 0))]
     cx: (),
 
-    #[webapi(accessor_property = "cy", getter = svg_ellipse_animated_length_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "cy", resolved_getter = svg_ellipse_animated_length_getter, data = callback_data_index_value(scope, 1))]
     cy: (),
 
-    #[webapi(accessor_property = "rx", getter = svg_ellipse_animated_length_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "rx", resolved_getter = svg_ellipse_animated_length_getter, data = callback_data_index_value(scope, 2))]
     rx: (),
 
-    #[webapi(accessor_property = "ry", getter = svg_ellipse_animated_length_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "ry", resolved_getter = svg_ellipse_animated_length_getter, data = callback_data_index_value(scope, 3))]
     ry: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGLineElement, enumerable)]
 struct SvgLineElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "x1", getter = svg_line_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "x1", resolved_getter = svg_line_animated_length_getter, data = callback_data_index_value(scope, 0))]
     x1: (),
 
-    #[webapi(accessor_property = "y1", getter = svg_line_animated_length_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "y1", resolved_getter = svg_line_animated_length_getter, data = callback_data_index_value(scope, 1))]
     y1: (),
 
-    #[webapi(accessor_property = "x2", getter = svg_line_animated_length_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "x2", resolved_getter = svg_line_animated_length_getter, data = callback_data_index_value(scope, 2))]
     x2: (),
 
-    #[webapi(accessor_property = "y2", getter = svg_line_animated_length_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "y2", resolved_getter = svg_line_animated_length_getter, data = callback_data_index_value(scope, 3))]
     y2: (),
 }
 
@@ -1768,16 +1768,16 @@ macro_rules! define_svg_box_length_accessors {
         #[derive(WebApiFunctionTemplate)]
         #[webapi(interface = web_api_interfaces::$interface, enumerable)]
         struct $declaration {
-            #[webapi(accessor_property = "x", getter = svg_box_animated_length_getter, data = callback_data_index_value(scope, 0))]
+            #[webapi(accessor_property = "x", resolved_getter = svg_box_animated_length_getter, data = callback_data_index_value(scope, 0))]
             x: (),
 
-            #[webapi(accessor_property = "y", getter = svg_box_animated_length_getter, data = callback_data_index_value(scope, 1))]
+            #[webapi(accessor_property = "y", resolved_getter = svg_box_animated_length_getter, data = callback_data_index_value(scope, 1))]
             y: (),
 
-            #[webapi(accessor_property = "width", getter = svg_box_animated_length_getter, data = callback_data_index_value(scope, 2))]
+            #[webapi(accessor_property = "width", resolved_getter = svg_box_animated_length_getter, data = callback_data_index_value(scope, 2))]
             width: (),
 
-            #[webapi(accessor_property = "height", getter = svg_box_animated_length_getter, data = callback_data_index_value(scope, 3))]
+            #[webapi(accessor_property = "height", resolved_getter = svg_box_animated_length_getter, data = callback_data_index_value(scope, 3))]
             height: (),
         }
     };
@@ -1796,35 +1796,35 @@ define_svg_box_length_accessors!(
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGMarkerElement, enumerable)]
 struct SvgMarkerElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "refX", getter = svg_marker_animated_length_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "refX", resolved_getter = svg_marker_animated_length_getter, data = callback_data_index_value(scope, 0))]
     ref_x: (),
 
-    #[webapi(accessor_property = "refY", getter = svg_marker_animated_length_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property = "refY", resolved_getter = svg_marker_animated_length_getter, data = callback_data_index_value(scope, 1))]
     ref_y: (),
 
-    #[webapi(accessor_property = "markerWidth", getter = svg_marker_animated_length_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property = "markerWidth", resolved_getter = svg_marker_animated_length_getter, data = callback_data_index_value(scope, 2))]
     marker_width: (),
 
-    #[webapi(accessor_property = "markerHeight", getter = svg_marker_animated_length_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property = "markerHeight", resolved_getter = svg_marker_animated_length_getter, data = callback_data_index_value(scope, 3))]
     marker_height: (),
 
     #[webapi(
         accessor_property = "markerUnits",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 10)
     )]
     marker_units: (),
 
     #[webapi(
         accessor_property = "orientType",
-        getter = svg_element_animated_enumeration_getter,
+        resolved_getter = svg_element_animated_enumeration_getter,
         data = callback_data_index_value(scope, 11)
     )]
     orient_type: (),
 
     #[webapi(
         accessor_property = "orientAngle",
-        getter = svg_marker_orient_angle_getter
+        resolved_getter = svg_marker_orient_angle_getter
     )]
     orient_angle: (),
 }
@@ -1832,21 +1832,21 @@ struct SvgMarkerElementPrototypeAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGAElement, enumerable)]
 struct SvgAElementTargetAccessorsDeclaration {
-    #[webapi(accessor_property = "target", getter = svg_a_target_getter)]
+    #[webapi(accessor_property = "target", resolved_getter = svg_a_target_getter)]
     target: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(name = "SVGURIReference", enumerable)]
+#[webapi(name = "SVGURIReference", interface = web_api_interfaces::SVGElement, enumerable)]
 struct SvgUriReferencePrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "href", getter = svg_uri_href_getter)]
+    #[webapi(accessor_property = "href", resolved_getter = svg_uri_href_getter)]
     href: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGMPathElement, enumerable)]
 struct SvgMPathElementPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property = "href", getter = svg_mpath_href_getter)]
+    #[webapi(accessor_property = "href", resolved_getter = svg_mpath_href_getter)]
     href: (),
 }
 

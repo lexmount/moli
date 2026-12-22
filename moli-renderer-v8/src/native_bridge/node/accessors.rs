@@ -327,10 +327,11 @@ pub(super) fn node_child_nodes_getter_function<'s>(
 
 pub(in crate::native_bridge) fn node_text_content_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "textContent") else {
+    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "textContent") else {
         return;
     };
     let units = match node {

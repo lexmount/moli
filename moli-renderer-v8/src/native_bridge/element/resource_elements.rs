@@ -959,12 +959,13 @@ fn script_inner_text_setter_function<'s>(
 
 fn script_text_content_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     if html_element_getter_receiver(
         scope,
-        args.this(),
+        instance.target(),
         "HTMLScriptElement",
         "textContent",
         "script",
@@ -973,7 +974,7 @@ fn script_text_content_getter_function<'s>(
     {
         return;
     }
-    node_text_content_getter_function(scope, args, rv);
+    node_text_content_getter_function(scope, instance, args, rv);
 }
 
 fn script_text_content_setter_function<'s>(
@@ -1452,7 +1453,7 @@ pub(super) struct HtmlScriptElementPrototypeDeclaration {
     inner_text: (),
     #[webapi(
         accessor_property = "textContent",
-        getter = script_text_content_getter_function,
+        resolved_getter = script_text_content_getter_function,
         setter = script_text_content_setter_function
     )]
     text_content: (),

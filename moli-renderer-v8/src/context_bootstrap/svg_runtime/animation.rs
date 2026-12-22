@@ -1,4 +1,4 @@
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 use super::callbacks::svg_test_string_list_getter;
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGAnimationElement, enumerable)]
 struct SvgAnimationDeclaration {
-    #[webapi(accessor_property = "targetElement", getter = target_element_getter)]
+    #[webapi(accessor_property = "targetElement", resolved_getter = target_element_getter)]
     target_element: (),
     #[webapi(accessor_property = "onbegin", getter = node_event_handler_getter_function,
         setter = node_event_handler_setter_function, data = v8str(scope, "onbegin"))]
@@ -27,10 +27,10 @@ struct SvgAnimationDeclaration {
     #[webapi(accessor_property = "onrepeat", getter = node_event_handler_getter_function,
         setter = node_event_handler_setter_function, data = v8str(scope, "onrepeat"))]
     onrepeat: (),
-    #[webapi(accessor_property = "requiredExtensions", getter = svg_test_string_list_getter,
+    #[webapi(accessor_property = "requiredExtensions", resolved_getter = svg_test_string_list_getter,
         data = callback_data_index_value(scope, 0))]
     required_extensions: (),
-    #[webapi(accessor_property = "systemLanguage", getter = svg_test_string_list_getter,
+    #[webapi(accessor_property = "systemLanguage", resolved_getter = svg_test_string_list_getter,
         data = callback_data_index_value(scope, 1))]
     system_language: (),
     #[webapi(method = "getStartTime", length = 0, callback = get_start_time)]
@@ -103,11 +103,12 @@ fn target_element(runtime: &PageScriptHost, animation: DomHandle) -> Option<DomH
 
 fn target_element_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+        node_runtime_and_handle_from_object_or_detached(scope, instance.target())
     else {
         return;
     };

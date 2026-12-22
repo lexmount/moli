@@ -1601,12 +1601,12 @@ pub(super) fn serialize_svg_value_list_item<'s>(
     }
 }
 
+// List callbacks and indexed interceptors pass the native target. Internal owners
+// also store that target, so list operations never need to unwrap it again.
 pub(super) fn svg_transform_list_items<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)
-        .expect("validated SVGTransformList receiver");
     get_private_value(scope, object, SVG_TRANSFORM_LIST_ITEMS_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
         .unwrap_or_else(|| v8::Array::new(scope, 0))
@@ -1617,8 +1617,6 @@ pub(super) fn set_svg_transform_list_items<'s>(
     object: v8::Local<'s, v8::Object>,
     items: v8::Local<'s, v8::Array>,
 ) {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)
-        .expect("validated SVGTransformList receiver");
     if let Some(current) = get_private_value(scope, object, SVG_TRANSFORM_LIST_ITEMS_SLOT)
         .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
     {
@@ -1662,8 +1660,6 @@ pub(super) fn set_svg_transform_item_owner_list<'s>(
     item: v8::Local<'s, v8::Object>,
     list: v8::Local<'s, v8::Object>,
 ) {
-    let list = moli_webapi_declare::web_api_object_target(scope, list)
-        .expect("validated SVGTransformList receiver");
     set_private_value(
         scope,
         item,
@@ -1782,8 +1778,6 @@ pub(super) fn reflect_svg_transform_list_to_owner_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<'s, v8::Object>,
 ) {
-    let list = moli_webapi_declare::web_api_object_target(scope, list)
-        .expect("validated SVGTransformList receiver");
     let Some(owner) = get_private_value(scope, list, SVG_TRANSFORM_LIST_OWNER_ELEMENT_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1807,12 +1801,10 @@ pub(super) fn reflect_svg_transform_list_to_owner_attribute<'s>(
     set_svg_transform_list_synced_attribute_value(scope, list, &value);
 }
 
-pub(super) fn reflect_svg_transform_item_to_owner_list<'s>(
+fn reflect_svg_transform_item_to_owner_list<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     item: v8::Local<'s, v8::Object>,
 ) {
-    let item = moli_webapi_declare::web_api_object_target(scope, item)
-        .expect("validated SVGTransform receiver");
     let Some(list) = get_private_value(scope, item, SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1929,14 +1921,13 @@ fn svg_transform_for_serialization<'s>(
     }
 }
 
+// Both the binding and the matrix owner hook supply the native transform.
+// Reflect once after its matrix, type and angle agree.
 pub(super) fn set_svg_transform_state<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     transform: SvgTransform,
 ) {
-    let Some(object) = moli_webapi_declare::web_api_object_target(scope, object) else {
-        return;
-    };
     let Some(matrix) = get_private_value(scope, object, SVG_TRANSFORM_MATRIX_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1956,6 +1947,7 @@ pub(super) fn set_svg_transform_state<'s>(
         SVG_TRANSFORM_ANGLE_SLOT,
         v8::Number::new(scope, transform.angle).into(),
     );
+    reflect_svg_transform_item_to_owner_list(scope, object);
 }
 
 pub(super) fn svg_number_slot<'s>(
