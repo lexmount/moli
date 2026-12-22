@@ -213,6 +213,16 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
             )
     }
 
+    fn create_parser_element_with_name(
+        &mut self,
+        construction: &moli_dom::native::ParserConstruction,
+        document_handle: DomHandle,
+        name: html5ever::QualName,
+    ) -> DomHandle {
+        self.runtime
+            .create_parser_element_with_name_in_live_dom_host(construction, document_handle, name)
+    }
+
     fn create_parser_element_for_document_without_attributes(
         &mut self,
         construction: &moli_dom::native::ParserConstruction,

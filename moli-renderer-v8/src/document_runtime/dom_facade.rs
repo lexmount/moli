@@ -281,6 +281,19 @@ impl DocumentRuntime {
             )
     }
 
+    pub(crate) fn create_parser_element_with_name_in_live_dom_host(
+        &mut self,
+        construction: &moli_dom::native::ParserConstruction,
+        document_handle: DomHandle,
+        name: html5ever::QualName,
+    ) -> DomHandle {
+        construction.create_element_with_name(
+            self.dom_host_mut_for_active_parser_step(),
+            document_handle,
+            name,
+        )
+    }
+
     pub(crate) fn create_parser_element_for_document_without_attributes_in_live_dom_host(
         &mut self,
         construction: &moli_dom::native::ParserConstruction,

@@ -68,7 +68,7 @@ impl HtmlFragmentContext {
     }
 
     pub(super) fn into_parse_handle(self) -> ParseHandle {
-        let name = Rc::new(self.name);
+        let name = self.name;
         match self.element {
             Some(element) => ParseHandle::new(element, Some(name)),
             None => ParseHandle::new_synthetic_fragment_context(name),
@@ -371,7 +371,9 @@ pub enum ParserPumpStep {
 #[derive(Debug, Clone)]
 pub(super) struct ParseHandle {
     identity: ParseHandleIdentity,
-    pub(super) element_name: Option<Rc<QualName>>,
+    // QualName already holds atoms. Inline them so every token, even
+    // a void element, can be tracked without a separate Rc allocation.
+    pub(super) element_name: Option<QualName>,
     pub(super) parser_flags: ParserElementFlags,
 }
 
@@ -1426,7 +1428,7 @@ impl Drop for ParserInputContext {
 }
 
 impl ParseHandle {
-    pub(super) fn new(node_id: NativeNodeId, element_name: Option<Rc<QualName>>) -> Self {
+    pub(super) fn new(node_id: NativeNodeId, element_name: Option<QualName>) -> Self {
         Self {
             identity: ParseHandleIdentity::DomNode(node_id),
             element_name,
@@ -1434,7 +1436,7 @@ impl ParseHandle {
         }
     }
 
-    pub(super) fn new_synthetic_fragment_context(element_name: Rc<QualName>) -> Self {
+    pub(super) fn new_synthetic_fragment_context(element_name: QualName) -> Self {
         Self {
             identity: ParseHandleIdentity::SyntheticFragmentContext,
             element_name: Some(element_name),
@@ -1444,7 +1446,7 @@ impl ParseHandle {
 
     pub(super) fn new_element(
         node_id: NativeNodeId,
-        element_name: Rc<QualName>,
+        element_name: QualName,
         parser_flags: ParserElementFlags,
     ) -> Self {
         Self {
@@ -1770,7 +1772,7 @@ impl TreeSink for DocumentSink {
     fn elem_name<'a>(&'a self, target: &'a Self::Handle) -> Self::ElemName<'a> {
         target
             .element_name
-            .as_deref()
+            .as_ref()
             .expect("html5ever requested the name of a non-element node")
     }
 
@@ -1792,7 +1794,7 @@ impl TreeSink for DocumentSink {
             assert!(attrs.is_empty());
             return ParseHandle {
                 identity: ParseHandleIdentity::SyntheticFragmentRoot(fragment),
-                element_name: Some(Rc::new(name)),
+                element_name: Some(name),
                 parser_flags: ParserElementFlags::default(),
             };
         }
@@ -2012,7 +2014,6 @@ impl TreeSink for DocumentSink {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
 
     use super::{HtmlParser, ParseHandle, ParserInputQueue};
     use html5ever::{LocalName, Namespace, QualName};
@@ -2184,11 +2185,7 @@ mod tests {
     #[test]
     fn standalone_fragment_context_handle_is_not_the_document_handle() {
         let document = ParseHandle::new(NativeNodeId::new(0), None);
-        let context = Rc::new(QualName::new(
-            None,
-            Namespace::from(HTML_NS),
-            LocalName::from("body"),
-        ));
+        let context = QualName::new(None, Namespace::from(HTML_NS), LocalName::from("body"));
         let fragment_context = ParseHandle::new_synthetic_fragment_context(context);
 
         assert_ne!(fragment_context, document);
@@ -2197,7 +2194,7 @@ mod tests {
         assert_eq!(
             fragment_context
                 .element_name
-                .as_deref()
+                .as_ref()
                 .map(|name| AsRef::<str>::as_ref(&name.local)),
             Some("body")
         );

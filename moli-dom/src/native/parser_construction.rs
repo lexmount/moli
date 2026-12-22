@@ -29,10 +29,24 @@ impl ParserConstruction {
         namespace: String,
         prefix: Option<String>,
     ) -> NativeNodeId {
+        self.create_element_with_name(
+            host,
+            document,
+            html5ever::QualName::new(prefix.map(Into::into), namespace.into(), local_name.into()),
+        )
+    }
+
+    /// Keep the tokenizer's atoms through allocation and start the same
+    /// child-construction lifecycle as string-based parser callers.
+    pub fn create_element_with_name(
+        &self,
+        host: &mut DomHost,
+        document: NativeNodeId,
+        name: html5ever::QualName,
+    ) -> NativeNodeId {
         assert_eq!(self.state.get(), ConstructionState::Parsing);
-        let node = host.create_parser_element_without_attributes_for_document(
-            document, local_name, namespace, prefix,
-        );
+        let node =
+            host.allocate_element_for_document(document, super::Element::parser_token(name), true);
         if host.begin_parsing_children(node) {
             assert!(self.pending.borrow_mut().insert(node));
         }
@@ -110,6 +124,28 @@ mod tests {
         );
         assert!(host.node(style).unwrap().flags().parser_created());
         assert!(!host.is_style_element_parsing_children(style));
+    }
+
+    #[test]
+    fn token_names_preserve_foreign_case_prefix_and_parser_provenance() {
+        let mut host = host();
+        let construction = ParserConstruction::default();
+        let document = host.create_detached_html_document();
+        let name = html5ever::QualName::new(
+            Some("svg".into()),
+            "http://www.w3.org/2000/svg".into(),
+            "linearGradient".into(),
+        );
+        let id = construction.create_element_with_name(&mut host, document, name);
+        let node = host.node(id).unwrap();
+        let element = node.as_element().unwrap();
+        assert_eq!(element.local_name(), "linearGradient");
+        assert_eq!(element.namespace(), "http://www.w3.org/2000/svg");
+        assert_eq!(element.prefix(), Some("svg"));
+        assert_eq!(host.owner_document_handle(id), Some(document));
+        assert!(node.flags().parser_created());
+        construction.finish_children(&mut host, id);
+        construction.finish();
     }
 
     #[test]

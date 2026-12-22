@@ -18,7 +18,7 @@ pub use svg::{SvgElementRef, SvgGeometryRef};
 
 use super::inline_style::CssomStyleAttribute;
 use attribute::{html_aware_text_content, split_class_names};
-use html5ever::{LocalName, Namespace, Prefix};
+use html5ever::{LocalName, Namespace, Prefix, QualName};
 use indexmap::IndexSet;
 use rare_data::ElementRareData;
 use selectors::attr::CaseSensitivity;
@@ -108,9 +108,11 @@ impl Element {
         attributes: Vec<Attribute>,
     ) -> Self {
         Self::new_with_creation_source(
-            local_name,
-            namespace,
-            prefix,
+            QualName::new(
+                prefix.map(Prefix::from),
+                namespace.into(),
+                local_name.into(),
+            ),
             attributes,
             ElementCreationSource::Default,
         )
@@ -125,21 +127,30 @@ impl Element {
         attributes: Vec<Attribute>,
     ) -> Self {
         Self::new_with_creation_source(
-            local_name,
-            namespace,
-            prefix,
+            QualName::new(
+                prefix.map(Prefix::from),
+                namespace.into(),
+                local_name.into(),
+            ),
             attributes,
             ElementCreationSource::Parser,
         )
     }
 
+    pub(in crate::native) fn parser_token(name: QualName) -> Self {
+        Self::new_with_creation_source(name, Vec::new(), ElementCreationSource::Parser)
+    }
+
     fn new_with_creation_source(
-        local_name: String,
-        namespace: String,
-        prefix: Option<String>,
+        name: QualName,
         attributes: Vec<Attribute>,
         creation_source: ElementCreationSource,
     ) -> Self {
+        let QualName {
+            local: local_name,
+            ns: namespace,
+            prefix,
+        } = name;
         let custom_element_state =
             initial_custom_element_state_for_identity(&namespace, &local_name, &attributes);
         let mut rare_data = ElementRareData::from_element_parts(
@@ -149,18 +160,18 @@ impl Element {
             custom_element_state,
         );
         if creation_source == ElementCreationSource::Parser
-            && local_name == "script"
+            && local_name == html5ever::local_name!("script")
             && matches!(
-                namespace.as_str(),
+                &*namespace,
                 "http://www.w3.org/1999/xhtml" | "http://www.w3.org/2000/svg"
             )
         {
             rare_data.control_state_mut().note_parser_created_script();
         }
         Self {
-            local_name: LocalName::from(local_name),
-            namespace: Namespace::from(namespace),
-            prefix: prefix.map(Prefix::from),
+            local_name,
+            namespace,
+            prefix,
             attributes: attributes.into(),
             rare_data,
         }

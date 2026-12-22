@@ -257,6 +257,17 @@ impl ParserDomMutationConsumer for PhaseOneParserOwner<'_> {
             )
     }
 
+    fn create_parser_element_with_name(
+        &mut self,
+        construction: &moli_dom::native::ParserConstruction,
+        document_handle: NativeNodeId,
+        name: html5ever::QualName,
+    ) -> NativeNodeId {
+        self.vm
+            .document_runtime
+            .create_parser_element_with_name_in_live_dom_host(construction, document_handle, name)
+    }
+
     fn create_parser_element_for_document_without_attributes(
         &mut self,
         construction: &moli_dom::native::ParserConstruction,
