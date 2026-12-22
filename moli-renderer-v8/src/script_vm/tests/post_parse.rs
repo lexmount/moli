@@ -78,6 +78,45 @@ fn ready_dynamic_runtime_script(position: usize) -> PreparedScript {
 }
 
 #[tokio::test]
+async fn prepared_script_execution_borrows_loaded_source_and_bytes() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_test_vm_with_loader("https://example.com/", &loader);
+    let mut script = ready_dynamic_runtime_script(1);
+    script.node_id = vm.document_runtime.dom_host_mut().create_element("script");
+    script.host_script_handle = Some(
+        vm.document_runtime
+            .bind_runtime_owned_script_handle_for_node(script.node_id, "borrowed-script"),
+    );
+    for input in [
+        ScriptSource::Loaded("window.loaded = true".to_owned()),
+        ScriptSource::LoadedBinary {
+            source: "compiled".to_owned(),
+            bytes: vec![0, 97, 115, 109],
+        },
+    ] {
+        script.source = input;
+        let (original, original_bytes) = match &script.source {
+            ScriptSource::Loaded(text) => (text.as_str(), None),
+            ScriptSource::LoadedBinary { source, bytes } => {
+                (source.as_str(), Some(bytes.as_slice()))
+            }
+            _ => unreachable!(),
+        };
+        let input = vm
+            .prepare_prepared_script_run(&loader, &script)
+            .await
+            .expect("prepare source")
+            .expect("live script");
+        let (source, source_bytes) = input.body.source().expect("already loaded source");
+        assert!(std::ptr::eq(original, source));
+        assert_eq!(
+            original_bytes.map(<[u8]>::as_ptr),
+            source_bytes.map(<[u8]>::as_ptr)
+        );
+    }
+}
+
+#[tokio::test]
 async fn successful_external_classic_script_drains_microtasks_before_completion() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_test_vm_with_loader("https://example.com/", &loader);

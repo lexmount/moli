@@ -28,7 +28,7 @@ impl ParserClassicScriptExecutionGateState for () {
 pub(crate) enum ParserClassicScriptSourceLoadOutcomeState {
     NoSourceLoad,
     Waiting,
-    Ready(PreparedScriptSourceLoadOutcome),
+    Ready(std::sync::Arc<PreparedScriptSourceLoadOutcome>),
 }
 
 pub(crate) trait ParserClassicScriptSourceLoadState {

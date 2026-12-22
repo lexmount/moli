@@ -1,7 +1,7 @@
 use crate::document_runtime::DomHandle;
 use crate::parser_script::action::{
     ParserClassicScriptNetworkRecordUrls, ParserClassicScriptRunnerStep,
-    ParserPendingClassicScriptBeginExecutionAction, ParserPendingClassicScriptDisposedReadyAction,
+    ParserPendingClassicScriptDisposedReadyAction,
     ParserPendingClassicScriptFinishedExecutionAction, ParserPendingClassicScriptReadyAction,
     ParserPendingClassicScriptSourceFailureAction, ParserPendingClassicScriptSourceLoadAction,
     ParserPendingClassicScriptSourceLoadCandidate,
@@ -23,12 +23,10 @@ use crate::parser_script::owner::{
     ParserScriptSourceLoadClientOwner, ParserScriptSourceLoadCompletionOwner,
     ParserScriptSourceResultOwner,
 };
+use crate::parser_script::payload::ParserClassicScriptSourceResult;
 #[cfg(test)]
 use crate::parser_script::payload::{
     ParserClassicScriptMetadata, ParserClassicScriptSourceFailure, ParserPreparedClassicScript,
-};
-use crate::parser_script::payload::{
-    ParserClassicScriptSourceResult, ParserExecutableClassicScript,
 };
 #[cfg(test)]
 use crate::parser_script::pending::ParserPendingClassicScriptEntry;
@@ -209,7 +207,7 @@ where
         if !owner.is_current_parser_script_owner(script.context()) {
             return None;
         }
-        let (source_identity, _) = script.runner_external_load_identity()?;
+        let source_identity = script.runner_external_load_identity()?;
         let record = ParserPendingClassicScriptSourceLoadCompletionRecord::new(source_identity);
         let completion = ParserPendingClassicScriptSourceLoadCompletionAction::new(
             script.context().parser_classic_source_load_owner(),
@@ -230,7 +228,7 @@ where
             if !owner.is_current_parser_script_owner(script.context()) {
                 return None;
             }
-            let (source_identity, _) = script.runner_external_load_identity()?;
+            let source_identity = script.runner_external_load_identity()?;
             let record = ParserPendingClassicScriptSourceLoadCompletionRecord::new(source_identity);
             owner.parser_script_source_load_completion_action(
                 ParserPendingClassicScriptSourceLoadCompletionAction::new(
@@ -417,17 +415,8 @@ where
         if !owner.is_current_parser_script_owner(script.context()) {
             return None;
         }
-        let ParserClassicScriptRunnerStep::Ready(_) = script.runner_step()? else {
-            return None;
-        };
-        let executable_script = script
-            .runner_script()
-            .cloned()
-            .and_then(ParserExecutableClassicScript::from_prepared_script)?;
-        let execution = script.begin_runner_ready_execution(script_handle)?;
-        owner.parser_script_begin_execution_action(
-            ParserPendingClassicScriptBeginExecutionAction::new(execution, executable_script),
-        )
+        let action = script.begin_runner_ready_execution(script_handle)?;
+        owner.parser_script_begin_execution_action(action)
     }
 
     pub(crate) fn take_current_parser_blocking_disposed_ready_action_with_owner<Owner>(
@@ -597,7 +586,7 @@ where
         self.parser_blocking_scripts.update_current_and_keep(update)
     }
 
-    pub(crate) fn take_current_parser_blocking_source_result_action_with_owner<Owner>(
+    pub(crate) fn take_source_result_action_with_owner<Owner>(
         &mut self,
         source_result: ParserClassicScriptSourceResult,
         owner: &mut Owner,
@@ -606,60 +595,30 @@ where
         C: ParserClassicScriptSourceLoadState,
         Owner: ParserScriptSourceResultOwner<C>,
     {
-        self.update_current_parser_blocking_and_keep(|script| {
-            if !owner.is_current_parser_script_owner(script.context()) {
-                return None;
-            }
-            let network_record_urls = script
-                .runner_script()
-                .map(ParserClassicScriptNetworkRecordUrls::from_prepared_script);
-            let (notification, network_result) =
-                script.notify_runner_source_result_with_network_result(source_result)?;
-            script
-                .context_mut()
-                .clear_parser_classic_source_load_state();
-            let action = ParserPendingClassicScriptSourceResultAction::new(
-                notification,
-                network_result.as_ref(),
-                network_record_urls,
-            );
-            owner.parser_script_source_result_action(action)
-        })
-    }
-
-    pub(crate) fn take_deferred_source_result_action_with_owner<Owner>(
-        &mut self,
-        source_result: ParserClassicScriptSourceResult,
-        owner: &mut Owner,
-    ) -> Option<Owner::SourceResultAction>
-    where
-        C: ParserClassicScriptSourceLoadState,
-        Owner: ParserScriptSourceResultOwner<C>,
-    {
-        let source_result_to_match = source_result.clone();
-        self.deferred_scripts.update_first_matching_and_keep(
-            |script| script.runner_external_load_matches_source_result(&source_result_to_match),
-            |script| {
-                if !owner.is_current_parser_script_owner(script.context()) {
-                    return None;
-                }
-                let network_record_urls = script
-                    .runner_script()
-                    .map(ParserClassicScriptNetworkRecordUrls::from_prepared_script);
-                let (notification, network_result) =
-                    script.notify_runner_source_result_with_network_result(source_result)?;
-                script
-                    .context_mut()
-                    .clear_parser_classic_source_load_state();
-                owner.parser_script_source_result_action(
-                    ParserPendingClassicScriptSourceResultAction::new(
-                        notification,
-                        network_result.as_ref(),
-                        network_record_urls,
-                    ),
-                )
-            },
-        )
+        // Match the active blocker first, then any pending deferred load.
+        // Deferred loads can finish out of order without changing queue order.
+        let script = self
+            .parser_blocking_scripts
+            .current_mut()
+            .into_iter()
+            .chain(self.deferred_scripts.iter_mut())
+            .find(|script| script.runner_external_load_matches_source_result(&source_result))?;
+        if !owner.is_current_parser_script_owner(script.context()) {
+            return None;
+        }
+        let network_record_urls = script
+            .runner_script()
+            .map(ParserClassicScriptNetworkRecordUrls::from_prepared_script);
+        let (notification, network_result) =
+            script.notify_runner_source_result_with_network_result(source_result)?;
+        script
+            .context_mut()
+            .clear_parser_classic_source_load_state();
+        owner.parser_script_source_result_action(ParserPendingClassicScriptSourceResultAction::new(
+            notification,
+            network_result.as_ref(),
+            network_record_urls,
+        ))
     }
 
     pub(crate) fn apply_current_parser_blocking_source_result_if_ready_with_owner<Owner>(
@@ -684,21 +643,22 @@ where
                     }
                     ParserClassicScriptSourceLoadOutcomeState::Ready(outcome) => outcome,
                 };
-            let source_identity = script
-                .runner_external_load_identity()
-                .map(|(source_identity, _)| source_identity);
+            let source_identity = script.runner_external_load_identity();
             let network_record_urls = script
                 .runner_script()
                 .map(ParserClassicScriptNetworkRecordUrls::from_prepared_script);
             let Some(source_identity) = source_identity else {
                 return Some(ParserClassicScriptSourceResultApplication::Waiting);
             };
-            let source_result = source_identity.into_source_result(source_load_outcome);
-            let (notification, network_result) =
-                script.notify_runner_source_result_with_network_result(source_result)?;
+            // The current slot owns this exact load. Release its reference first
+            // so a one-shot fetch can move the decoded string into the script.
             script
                 .context_mut()
                 .clear_parser_classic_source_load_state();
+            let source_result = source_identity
+                .into_source_result(std::sync::Arc::unwrap_or_clone(source_load_outcome));
+            let (notification, network_result) =
+                script.notify_runner_source_result_with_network_result(source_result)?;
             let action = ParserPendingClassicScriptSourceResultAction::new(
                 notification,
                 network_result.as_ref(),

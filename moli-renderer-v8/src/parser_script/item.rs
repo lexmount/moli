@@ -1,8 +1,8 @@
 use crate::document_runtime::DomHandle;
 use crate::parser_script::action::{
-    ParserClassicScriptRunnerStep, ParserPendingClassicScriptExecution,
-    ParserPendingClassicScriptNotification, ParserPendingClassicScriptSourceLoadAction,
-    ParserPendingClassicScriptSourceLoadRequest,
+    ParserClassicScriptRunnerStep, ParserPendingClassicScriptBeginExecutionAction,
+    ParserPendingClassicScriptExecution, ParserPendingClassicScriptNotification,
+    ParserPendingClassicScriptSourceLoadAction, ParserPendingClassicScriptSourceLoadRequest,
 };
 use crate::parser_script::context::{
     ParserClassicScriptExecutionGateState, ParserClassicScriptSourceLoadStartState,
@@ -64,7 +64,7 @@ impl<C> ParserClassicScriptRunnerItem<C> {
     pub(crate) fn begin_runner_ready_execution(
         &mut self,
         script_handle: DomHandle,
-    ) -> Option<ParserPendingClassicScriptExecution> {
+    ) -> Option<ParserPendingClassicScriptBeginExecutionAction> {
         self.slot.begin_ready_execution(script_handle)
     }
 
@@ -141,7 +141,7 @@ impl<C> ParserClassicScriptRunnerItem<C> {
 
     pub(crate) fn runner_external_load_identity(
         &self,
-    ) -> Option<(ParserClassicScriptSourceIdentity, Url)> {
+    ) -> Option<ParserClassicScriptSourceIdentity> {
         self.slot.external_load_identity()
     }
 
@@ -150,7 +150,7 @@ impl<C> ParserClassicScriptRunnerItem<C> {
         source_result: &ParserClassicScriptSourceResult,
     ) -> bool {
         self.runner_external_load_identity()
-            .is_some_and(|(identity, _)| identity.matches_source_result(source_result))
+            .is_some_and(|identity| identity.matches_source_result(source_result))
     }
 
     pub(crate) fn runner_script(&self) -> Option<&PreparedScript> {
