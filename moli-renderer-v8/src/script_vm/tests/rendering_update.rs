@@ -854,10 +854,10 @@ async fn system_focus_events_reach_the_selected_child_once_and_preserve_its_sele
         const events = [];
         const record = event => {
             const target = event.target === childWindow ? 'child' : event.target.localName;
-            const prototype = Object.getPrototypeOf(event);
-            const expectedEvent = event.target === childWindow
-                ? prototype === childWindow.Event.prototype && !('relatedTarget' in event) && !('view' in event)
-                : prototype === childWindow.FocusEvent.prototype && event.relatedTarget === null && event.view === childWindow;
+            const expectedEvent = Object.getPrototypeOf(event) === childWindow.FocusEvent.prototype
+                && event.relatedTarget === null && event.view === childWindow
+                && event.composed && !event.cancelable
+                && event.bubbles === (event.type === 'focusin' || event.type === 'focusout');
             events.push([target, event.type, event.isTrusted, expectedEvent,
                          document.hasFocus(), child.hasFocus(), child.activeElement === input].join(':'));
         };
