@@ -5,7 +5,9 @@ use crate::native_bridge::identity::contexts_share_wrapper_world;
 use crate::native_bridge::node::reference::TreeNodeReference;
 use crate::native_bridge::wrapped_handle_value_for_receiver;
 use crate::util::{v8_string_from_utf16_units, v8_string_to_u16_string};
+use crate::web_api_interfaces;
 use moli_v8_util::get_private_object;
+use moli_webapi_declare::WebApiInstance;
 
 /// Read an Attr's internal identity and value without invoking author methods
 /// on its owner. Attached values live in the native Element; detached values
@@ -77,7 +79,15 @@ impl<'s> AttrReference<'s> {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
-        let object = moli_webapi_declare::web_api_object_target(scope, object)?;
+        let instance = web_api_interfaces::Attr::DESCRIPTOR.resolve_instance(scope, object)?;
+        Self::from_instance(scope, instance)
+    }
+
+    pub(in crate::native_bridge) fn from_instance(
+        scope: &mut v8::PinScope<'s, '_>,
+        instance: WebApiInstance<'s>,
+    ) -> Option<Self> {
+        let object = instance.target();
         let state = attr_state_object(scope, object)?;
         Some(Self {
             object,

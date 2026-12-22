@@ -1,5 +1,5 @@
 use crate::{
-    BindError, implements_interface, initialize_web_api_object, register_web_api_interfaces, v8,
+    BindError, WebApiInstance, initialize_web_api_object, register_web_api_interfaces, v8,
 };
 
 /// Native interface metadata shared by constructors, factories and receivers.
@@ -97,14 +97,14 @@ impl WebApiInterfaceDescriptor {
         initialize_web_api_object(scope, object, self.name)
     }
 
-    /// Validate the interface and return its native target in a single lookup.
-    /// Only proxies registered by the native factory can yield a backing object.
-    pub fn instance_target<'s>(
+    /// Validate the interface and retain the target's concrete type, even
+    /// when the requested interface is a base of the native object.
+    pub fn resolve_instance<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
-    ) -> Option<v8::Local<'s, v8::Object>> {
-        crate::brand::interface_target(scope, object, self.name)
+    ) -> Option<WebApiInstance<'s>> {
+        WebApiInstance::resolve(scope, object, Some(self.name))
     }
 
     pub fn is_instance<'s>(
@@ -112,7 +112,7 @@ impl WebApiInterfaceDescriptor {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> bool {
-        implements_interface(scope, object, self.name)
+        self.resolve_instance(scope, object).is_some()
     }
 }
 

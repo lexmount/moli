@@ -718,12 +718,11 @@ pub(super) fn node_backing_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if object.is_proxy() {
-        let target = moli_webapi_declare::web_api_object_target(scope, object)?;
-        web_api_interfaces::Node::is_instance(scope, target).then_some(target)
-    } else {
-        Some(object)
+    if !object.is_proxy() {
+        return Some(object);
     }
+    let instance = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, object)?;
+    Some(instance.target())
 }
 
 pub(crate) fn node_runtime_and_handle_from_object(
@@ -733,6 +732,13 @@ pub(crate) fn node_runtime_and_handle_from_object(
     let object = v8::Local::new(scope, object);
     let object =
         node_backing_object(scope, object).context("Node receiver has no native backing")?;
+    live_node_from_target(scope, object)
+}
+
+fn live_node_from_target<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
     if let Some(delegate) =
         crate::util::get_private_object(scope, object, super::document::DETACHED_LIVE_DELEGATE_SLOT)
     {
@@ -756,10 +762,9 @@ pub(crate) fn node_runtime_and_handle_from_object_or_detached<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
-    let object = v8::Local::new(scope, object);
     let object =
         node_backing_object(scope, object).context("Node receiver has no native backing")?;
-    if let Ok(node) = node_runtime_and_handle_from_object(scope, object) {
+    if let Ok(node) = live_node_from_target(scope, object) {
         return Ok(node);
     }
     // Detached node indices are host-local too. Borrowed bindings and
@@ -782,11 +787,8 @@ pub(crate) fn branded_node_handle<'s>(
     interface: moli_webapi_declare::WebApiInterfaceDescriptor,
 ) -> Option<DomHandle> {
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
-    if !interface.is_instance(scope, object) {
-        return None;
-    }
-    let target = moli_webapi_declare::web_api_object_target(scope, object)?;
-    node_runtime_and_handle_from_object_or_detached(scope, target)
+    let instance = interface.resolve_instance(scope, object)?;
+    node_runtime_and_handle_from_object_or_detached(scope, instance.target())
         .ok()
         .map(|(_, handle)| handle)
 }

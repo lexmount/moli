@@ -1,5 +1,6 @@
 use super::*;
 use crate::native_bridge::document::AttrReference;
+use moli_webapi_declare::WebApiInstance;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TreeNodeReference {
@@ -12,11 +13,23 @@ impl TreeNodeReference {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
-        let object = moli_webapi_declare::web_api_object_target(scope, object)?;
+        let instance = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, object)?;
+        Self::from_instance(scope, instance)
+    }
+
+    fn from_instance<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        instance: WebApiInstance<'s>,
+    ) -> Option<Self> {
+        let object = instance.target();
         let context = object.get_creation_context(scope)?;
-        let scope = &mut v8::ContextScope::new(scope, context);
-        let (runtime_ptr, handle) =
-            node_runtime_and_handle_from_object_or_detached(scope, object).ok()?;
+        let (runtime_ptr, handle) = if context == scope.get_current_context() {
+            node_runtime_and_handle_from_object_or_detached(scope, object)
+        } else {
+            let scope = &mut v8::ContextScope::new(scope, context);
+            node_runtime_and_handle_from_object_or_detached(scope, object)
+        }
+        .ok()?;
         Some(Self {
             runtime_ptr,
             handle,
@@ -51,28 +64,13 @@ impl<'s> NativeNodeReference<'s> {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
-        let object = web_api_interfaces::Node::DESCRIPTOR.instance_target(scope, object)?;
-        // A direct node wrapper in the current realm needs no Attr state probe
-        // or context switch. The field count is only a hint. Resolve delegates,
-        // owner liveness and the actual Node reflector through the usual bridge.
-        if object.internal_field_count() == 1
-            && object.get_creation_context(scope) == Some(scope.get_current_context())
-            && let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, object)
-        {
-            return Some(Self::Tree {
-                object,
-                node: TreeNodeReference {
-                    runtime_ptr,
-                    handle,
-                },
-            });
-        }
-        if let Some(attr) = AttrReference::from_object(scope, object) {
-            return Some(Self::Attr(attr));
+        let instance = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, object)?;
+        if instance.ty().name() == web_api_interfaces::Attr::NAME {
+            return AttrReference::from_instance(scope, instance).map(Self::Attr);
         }
         Some(Self::Tree {
-            object,
-            node: TreeNodeReference::from_object(scope, object)?,
+            object: instance.target(),
+            node: TreeNodeReference::from_instance(scope, instance)?,
         })
     }
 
