@@ -1050,6 +1050,32 @@ fn stylesheet_font_faces_use_intrinsics_after_public_constructor_replacement() {
 }
 
 #[test]
+fn document_font_set_keeps_its_private_owner_through_stylesheet_changes() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const fonts = document.fonts;
+        const slot = '__moliFontFaceSetOwnerDocument';
+        if (Object.hasOwn(fonts, slot)) return 'own property';
+        Object.defineProperty(fonts, slot, {get() { throw Error('author getter'); }});
+        const style = document.createElement('style');
+        style.textContent = '@font-face { font-family: OwnerFace; src: url(owner.woff2); }';
+        const before = fonts.size;
+        (document.head || document.documentElement).appendChild(style);
+        if (document.fonts !== fonts || fonts.size !== before + 1) return 'connected';
+        style.remove();
+        return document.fonts === fonts && fonts.size === before ? 'ok' : 'removed';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn document_fonts_tracks_connected_style_candidates() {
     let mut vm = new_storage_test_vm("https://document-fonts-candidates.test/");
 
