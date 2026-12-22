@@ -29,9 +29,9 @@ mod line_break;
 mod link;
 mod list;
 mod navigation;
-#[cfg(feature = "devtools")]
-pub(crate) use navigation::keyboard_editing_caret;
 pub(in crate::context_bootstrap) use navigation::{editing_character_target, editing_line_target};
+#[cfg(feature = "devtools")]
+pub(crate) use navigation::{empty_editing_caret, keyboard_editing_caret};
 mod paragraph_break;
 mod paragraphs;
 mod preceding_lines;

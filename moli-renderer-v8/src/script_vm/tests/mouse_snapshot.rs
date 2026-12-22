@@ -537,6 +537,99 @@ fn realtime_mouse_selectstart_does_not_split_replacement_graphemes() {
     }
 }
 
+fn empty_mouse_editor(
+    policy: moli_page_types::LayoutPolicy,
+    markup: &str,
+) -> StandaloneScriptVmHarness {
+    let mut vm = new_parsed_test_vm(
+        "https://empty-mouse-caret.test/",
+        &format!(
+            r#"<!doctype html>
+            <style>
+              #editor {{ position:absolute; left:20px; top:40px; }}
+              #editor > :first-child {{ display:inline-block; padding:24px; vertical-align:top; }}
+            </style>
+            <div id="editor" contenteditable>{markup}</div>"#,
+        ),
+    );
+    vm.set_layout_policy(policy);
+    vm.eval(
+        r#"
+        const box = editor.firstChild;
+        const selection = getSelection();
+        editor.focus();
+        selection.collapse(editor, 0);
+        const at = node => selection.isCollapsed && selection.anchorNode === node
+          && selection.anchorOffset === 0;
+        "#,
+    )
+    .unwrap();
+    vm
+}
+
+#[test]
+fn mouse_places_the_editing_caret_inside_an_empty_element() {
+    use moli_page_types::LayoutPolicy::{Lazy, Realtime};
+    for policy in [Lazy, Realtime] {
+        for markup in [
+            "<strong></strong>",
+            "<span><br></span>",
+            "<b></b><i>following</i>",
+        ] {
+            let mut vm = empty_mouse_editor(policy, markup);
+            vm.eval(
+                "editor.addEventListener('mousedown', e => e.preventDefault(), { once: true })",
+            )
+            .unwrap();
+            click_at(&mut vm, 35.0);
+            assert_eq!(
+                vm.eval("at(editor)").unwrap(),
+                "true",
+                "{policy:?} {markup}"
+            );
+            click_at(&mut vm, 35.0);
+            assert_eq!(vm.eval("at(box)").unwrap(), "true", "{policy:?} {markup}");
+            assert_eq!(
+                vm.eval("document.execCommand('insertText', false, 'x') && box.innerHTML")
+                    .unwrap(),
+                "x",
+                "{policy:?} {markup}"
+            );
+        }
+        for markup in [
+            "<img>",
+            "<span contenteditable=false></span>",
+            "<button></button>",
+        ] {
+            let mut vm = empty_mouse_editor(policy, markup);
+            click_at(&mut vm, 35.0);
+            assert_eq!(vm.eval("at(box)").unwrap(), "false", "{policy:?} {markup}");
+        }
+    }
+}
+
+#[test]
+fn realtime_mouse_rechecks_empty_elements_after_selectstart() {
+    for handler in [
+        "e.preventDefault()",
+        "box.textContent = 'new'",
+        "box.remove()",
+    ] {
+        let mut vm =
+            empty_mouse_editor(moli_page_types::LayoutPolicy::Realtime, "<strong></strong>");
+        vm.eval(&format!(
+            "const starts = []; editor.addEventListener('selectstart', e => {{ starts.push(e.target === box); {handler} }})"
+        )).unwrap();
+        click_at(&mut vm, 35.0);
+        assert_eq!(
+            vm.eval("JSON.stringify(starts)").unwrap(),
+            "[true]",
+            "{handler}"
+        );
+        assert_eq!(vm.eval("at(editor)").unwrap(), "true", "{handler}");
+    }
+}
+
 #[test]
 fn realtime_mouse_selectstart_controls_caret_and_insertion() {
     for (cancel, expected, typed) in [(true, "0", "Xab"), (false, "2", "abX")] {

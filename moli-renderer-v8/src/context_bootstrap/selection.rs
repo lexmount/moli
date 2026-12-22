@@ -10,8 +10,6 @@ mod values;
 
 pub(super) use composed::selection_composed_boundary_order;
 pub(super) use dispatch::{boundary_order, selection_dispatch_change};
-#[cfg(feature = "devtools")]
-pub(crate) use editing::keyboard_editing_caret;
 pub(crate) use editing::{
     DeletionScope, EditingAlignment, EditingAlignmentState, EditingInlineProperty,
     EditingInlineStyle, EditingInlineStyleOverrides, EditingInlineStyleState,
@@ -29,6 +27,8 @@ pub(crate) use editing::{
     unlink_editable_selection,
 };
 pub(super) use editing::{beforeinput_target_range, editing_character_target, editing_line_target};
+#[cfg(feature = "devtools")]
+pub(crate) use editing::{empty_editing_caret, keyboard_editing_caret};
 pub(crate) use focus::focus_element_selection;
 pub(super) use text::{first_text_descendant, last_text_descendant, text_length};
 pub(super) use values::{

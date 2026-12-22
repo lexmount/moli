@@ -3,7 +3,8 @@ use style::values::computed::UserSelect;
 use super::{InputDocument, InputPosition, PendingDragGesture, draggable_element};
 use crate::{
     context_bootstrap::{
-        selection_contains_point, selection_value_for_window, set_document_selection,
+        empty_editing_caret, selection_contains_point, selection_value_for_window,
+        set_document_selection,
     },
     document_runtime::DomHandle,
     native_bridge::{
@@ -30,7 +31,7 @@ impl MouseSelectionTarget {
         self,
         host: &PageScriptHost,
         source: DomHandle,
-        offset: usize,
+        offset: Option<usize>,
         at_source_start: bool,
     ) -> Option<SelectionBoundarySnapshot> {
         let dom = host.dom_host();
@@ -43,8 +44,12 @@ impl MouseSelectionTarget {
         {
             return None;
         }
-        let text = dom.node(source)?.as_text()?.data();
-        let offset = moli_layout::text_caret_offset(text, offset, at_source_start)?;
+        let Some(text) = dom.node(source)?.as_text() else {
+            // Only editable elements can supply a caret without a text hit.
+            self.editor?;
+            return empty_editing_caret(host, source);
+        };
+        let offset = moli_layout::text_caret_offset(text.data(), offset?, at_source_start)?;
         Some(SelectionBoundarySnapshot {
             container: source,
             offset: u32::try_from(offset).ok()?,
@@ -63,7 +68,7 @@ impl MouseSelectionTarget {
             self.normalize_position(
                 host,
                 caret.source,
-                caret.utf16_offset?,
+                caret.utf16_offset,
                 caret.at_source_start,
             )
         }))
@@ -215,9 +220,12 @@ pub(super) fn begin(
     if !target.is_current(host) {
         return Ok(None);
     }
-    let Some(position) =
-        target.normalize_position(host, position.container, position.offset as usize, false)
-    else {
+    let Some(position) = target.normalize_position(
+        host,
+        position.container,
+        Some(position.offset as usize),
+        false,
+    ) else {
         return Ok(None);
     };
     // Preserve the original DOM boundary across reflow. If it disappeared
