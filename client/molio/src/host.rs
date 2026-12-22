@@ -246,12 +246,13 @@ impl TabCommand {
                 },
                 Self::Pointer { input: next, .. },
             ) => {
+                // Keep the latest position during a drag so a release doesn't
+                // have to wait for every queued move to reach the renderer.
                 previous.event == "mousemove"
                     && next.event == "mousemove"
                     && previous.document == next.document
                     && previous.viewport_revision == next.viewport_revision
-                    && previous.buttons == 0
-                    && next.buttons == 0
+                    && previous.buttons == next.buttons
                     && previous.modifiers == next.modifiers
             }
             _ => false,
@@ -1247,6 +1248,73 @@ mod tests {
     use moli_core::RendererViewportCursorKind;
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn queued_mouse_moves_keep_the_latest_position_within_a_drag() {
+        use moli_core::{
+            PageId, RendererViewportPointerInput as Pointer,
+            page::{RendererDocumentToken, RendererFrameToken, RendererLifecycleEpoch},
+        };
+
+        let page_id = PageId::new_for_testing(1);
+        let document = RendererDocumentLifecycleIdentity {
+            frame: RendererFrameToken { page_id },
+            document: RendererDocumentToken::new_for_testing(page_id, 1),
+            epoch: RendererLifecycleEpoch(0),
+        };
+        let drag = Pointer {
+            document,
+            viewport_revision: 1,
+            position: (10., 10.),
+            event: "mousemove",
+            button: -1,
+            buttons: 1,
+            click_count: 0,
+            modifiers: 0,
+        };
+        for buttons in [0, 1, 3] {
+            let first = Pointer { buttons, ..drag };
+            let mut next = TabCommand::pointer(Pointer {
+                position: (30., 20.),
+                ..first
+            });
+            assert!(TabCommand::pointer(first).coalesce_into(&mut next));
+            let TabCommand::Pointer { input, .. } = next else {
+                unreachable!()
+            };
+            assert_eq!(input.position, (30., 20.));
+        }
+
+        let mut navigated = drag;
+        navigated.document.epoch = RendererLifecycleEpoch(1);
+        for boundary in [
+            Pointer {
+                event: "mousedown",
+                button: 0,
+                ..drag
+            },
+            Pointer {
+                event: "mouseup",
+                button: 0,
+                buttons: 0,
+                ..drag
+            },
+            Pointer { buttons: 0, ..drag },
+            Pointer { buttons: 3, ..drag },
+            Pointer {
+                modifiers: 1,
+                ..drag
+            },
+            Pointer {
+                viewport_revision: 2,
+                ..drag
+            },
+            navigated,
+        ] {
+            assert!(!TabCommand::pointer(drag).coalesce_into(&mut TabCommand::pointer(boundary)));
+            assert!(!TabCommand::pointer(boundary).coalesce_into(&mut TabCommand::pointer(drag)));
+        }
+    }
 
     async fn read_http_request(
         socket: &mut BufReader<impl AsyncRead + Unpin>,
