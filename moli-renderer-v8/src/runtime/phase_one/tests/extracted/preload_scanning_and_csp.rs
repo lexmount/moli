@@ -1389,6 +1389,60 @@ fn buffered_script_preload_cache_classifies_parser_blocking_preload_states() {
         assert!(matches!(pending_late.source, ScriptSource::External));
     }));
 }
+#[tokio::test]
+async fn downloaded_defer_preload_waits_for_its_renderer_task() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let PhaseOnePageVmHarness {
+                mut page_vm,
+                loader,
+                state,
+            } = new_phase_one_page_vm_harness_for_test();
+            let mut script = prepared_external_classic("https://example.test/deferred.js");
+            script.mode = crate::types::ScriptMode::Defer;
+            state.buffered_document_preloads.entries.insert(
+                BufferedScriptPreloadKey::from_script(&script).expect("preload key"),
+                ready_preload_entry_for_script_with_resource_type(
+                    &script,
+                    "window.ran = true;",
+                    moli_fetch::RequestResourceType::ClassicAsyncOrDeferScript,
+                ),
+            );
+            let mut driver = ParserDriver {
+                loader,
+                final_url: &state.final_url,
+                parser_session: &mut state.parser_session,
+                scheduler: &mut state.scheduler,
+                buffered_document_preloads: &mut state.buffered_document_preloads,
+                service_worker_preload_context: state.service_worker_preload_context.as_ref(),
+                input_closed: &state.input_closed,
+            };
+            driver
+                .advance_parser_step(
+                    &mut page_vm,
+                    r#"<!doctype html><script defer src="/deferred.js"></script>"#,
+                    None,
+                )
+                .await
+                .expect("parse deferred script");
+            let owner = page_vm.vm().current_main_document_task_owner().unwrap();
+            page_vm
+                .seal_main_parser_deferred_scripts(owner)
+                .expect("defer queue");
+            let owner = crate::module_script_continuation::MainParserDocumentOwner::new(owner);
+            let ready = |page: &PageVm| {
+                page.vm()
+                    .document_runtime
+                    .parser_module_document_scripts()
+                    .next_after_parsing_script_is_ready(owner)
+            };
+
+            assert!(!ready(&page_vm), "download alone cannot unblock defer");
+            deliver_parser_source_for_test(&mut page_vm, loader).await;
+            assert!(ready(&page_vm));
+        })
+        .await;
+}
 #[test]
 fn parser_blocking_ready_preload_executes_without_source_boundary() {
     let runtime = tokio::runtime::Builder::new_current_thread()
