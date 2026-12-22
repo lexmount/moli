@@ -347,6 +347,27 @@ fn optgroup_uses_an_initial_legend_before_its_label_attribute() {
 }
 
 #[test]
+fn optgroup_name_uses_the_first_element_and_checks_the_legend_namespace() {
+    let (mut document, host) = document_with_host();
+    let select = append_element(&mut document, host, "select");
+    let group = append_element(&mut document, select, "optgroup");
+    document.set_attribute(group, "label", "Fallback");
+    let comment = document.create_comment("ignored");
+    assert!(document.append_child(group, comment));
+    append_text(&mut document, group, "prefix");
+    let foreign = document
+        .create_element_ns(Some("urn:test"), "legend")
+        .unwrap();
+    assert!(document.append_child(group, foreign));
+    append_text(&mut document, foreign, "Foreign");
+    let legend = append_element(&mut document, group, "legend");
+    append_text(&mut document, legend, "Group name");
+    assert_group_name(&document, group, "group", "Fallback");
+    assert!(document.remove_child(group, foreign));
+    assert_group_name(&document, group, "group", "Group name");
+}
+
+#[test]
 fn caption_names_the_only_image_after_alt_and_title() {
     let (mut document, host) = document_with_host();
     let figure = append_element(&mut document, host, "figure");
