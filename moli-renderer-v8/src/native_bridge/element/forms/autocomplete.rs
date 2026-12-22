@@ -165,17 +165,21 @@ fn idl_exposed_autofill_value(raw: Option<&str>, wears_autofill_anchor_mantle: b
 }
 
 #[cfg(feature = "devtools")]
+fn canonical_autocomplete(element: &Element) -> String {
+    let wears_autofill_anchor_mantle =
+        element.is_html_input() && element.input_type() == InputType::Hidden;
+    idl_exposed_autofill_value(
+        element.attribute("autocomplete"),
+        wears_autofill_anchor_mantle,
+    )
+}
+
 pub(crate) fn autocomplete_field_name(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> Option<String> {
     let element = runtime.dom_host().node(handle).and_then(Node::as_element)?;
-    let wears_autofill_anchor_mantle =
-        element.is_html_input() && element.input_type() == InputType::Hidden;
-    let canonical = idl_exposed_autofill_value(
-        element.attribute("autocomplete"),
-        wears_autofill_anchor_mantle,
-    );
+    let canonical = canonical_autocomplete(element);
     canonical
         .split_ascii_whitespace()
         .next_back()
@@ -196,13 +200,12 @@ fn autocomplete_getter_for_receiver<'s>(
         return;
     };
     let runtime = unsafe { &*runtime_ptr };
-    let wears_autofill_anchor_mantle = local_name == "input"
-        && runtime
-            .dom_host()
-            .get_attribute(handle, "type")
-            .is_some_and(|value| value.eq_ignore_ascii_case("hidden"));
-    let raw = runtime.dom_host().get_attribute(handle, "autocomplete");
-    let value = idl_exposed_autofill_value(raw.as_deref(), wears_autofill_anchor_mantle);
+    let value = runtime
+        .dom_host()
+        .dom()
+        .element(handle)
+        .map(canonical_autocomplete)
+        .unwrap_or_default();
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {

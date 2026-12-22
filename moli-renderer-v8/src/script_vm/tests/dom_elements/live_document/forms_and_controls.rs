@@ -1656,3 +1656,30 @@ fn custom_command_consumes_button_activation_before_popover_fallback() {
         .unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn autocomplete_canonicalization_tracks_the_current_input_type() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const input = document.createElement('input');
+            input.autocomplete = 'ON';
+            if (input.autocomplete !== 'on') return false;
+            input.type = 'HIDDEN';
+            if (input.autocomplete !== '') return false;
+            input.autocomplete = '  Shipping  EMAIL ';
+            if (input.autocomplete !== 'shipping email') return false;
+            input.type = 'text';
+            input.autocomplete = 'OFF';
+            if (input.autocomplete !== 'off') return false;
+            const area = document.createElement('textarea');
+            area.autocomplete = 'BILLING postal-code';
+            return area.autocomplete === 'billing postal-code';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
