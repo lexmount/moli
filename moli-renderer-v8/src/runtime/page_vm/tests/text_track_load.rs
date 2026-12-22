@@ -283,6 +283,68 @@ Promise.resolve().then(() => {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn parsed_text_track_cues_do_not_invoke_author_constructors_or_attributes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for kind in ["audio", "video"] {
+            let url = Url::parse("https://track-parsing.test/")?;
+            let (mut page, _source, _wake) =
+                page_vm_with_bound_task_sources_and_owner_wake(&loader, url);
+            page.vm_mut().eval(&format!("const media = document.createElement('{kind}')"))?;
+            page.vm_mut().eval(r#"
+                const NativeCue = VTTCue, getters = {};
+                let authorCalls = 0;
+                function unexpected() {
+                    authorCalls++;
+                    throw Error('Unexpected author callback');
+                }
+                for (const [prototype, names] of [
+                    [TextTrackCue.prototype, ['id', 'startTime', 'endTime']],
+                    [NativeCue.prototype, ['text', 'line', 'position', 'size', 'align', 'vertical', 'snapToLines']]
+                ]) {
+                    for (const name of names) {
+                        getters[name] = Object.getOwnPropertyDescriptor(prototype, name).get;
+                        Object.defineProperty(prototype, name, {
+                            configurable: true, get: unexpected, set: unexpected
+                        });
+                    }
+                }
+                Object.defineProperty(globalThis, 'VTTCue', { configurable: true, get: unexpected });
+                const track = document.createElement('track');
+                track.default = true;
+                track.src = 'data:text/vtt,' + encodeURIComponent(
+                    'WEBVTT\n\nlabel\n00:00.000 --> 00:02.000 line:25% position:40% size:50% align:left vertical:rl\nnative text\n'
+                );
+                media.append(track);
+                document.body.append(media);
+            "#)?;
+            for _ in 0..12 {
+                if page.vm_mut().eval("String(track.readyState)")? == "2" {
+                    break;
+                }
+                assert!(page.run_one_oldest_ready_page_task_on_owner_lane_for_test(&loader).await?);
+            }
+            page.vm_mut().eval(r#"
+                if (track.readyState !== 2 || track.track.cues.length !== 1) throw Error('track load');
+                const cue = track.track.cues[0];
+                if (Object.getPrototypeOf(cue) !== NativeCue.prototype || authorCalls !== 0)
+                    throw Error('cue construction');
+                const expected = {
+                    id: 'label', startTime: 0, endTime: 2, text: 'native text', line: 25,
+                    position: 40, size: 50, align: 'left', vertical: 'rl', snapToLines: false
+                };
+                for (const [name, value] of Object.entries(expected)) {
+                    if (getters[name].call(cue) !== value) throw Error(name);
+                }
+            "#)?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("parsed cues use the intrinsic constructor and native slots");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn text_track_data_load_uses_two_natural_networking_turns_without_a_timer() {
     run_page_vm_async_test(async move {
         let loader =
