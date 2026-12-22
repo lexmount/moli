@@ -6,18 +6,26 @@ pub(super) fn class_list_tokens(
     handle: DomHandle,
     kind: DomTokenListKind,
 ) -> Vec<String> {
+    existing_tokens(runtime, handle, kind).unwrap_or_default()
+}
+
+pub(super) fn existing_tokens(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    kind: DomTokenListKind,
+) -> Option<Vec<String>> {
     runtime
         .dom_host()
-        .get_attribute(handle, token_list_attribute_name(kind))
-        .map(|value| {
-            value
+        .dom()
+        .find_attribute(handle, token_list_attribute_name(kind))
+        .map(|attr| {
+            attr.value()
                 .split_ascii_whitespace()
-                .map(str::to_owned)
                 .collect::<IndexSet<_>>()
                 .into_iter()
+                .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 pub(super) fn set_class_list_tokens(

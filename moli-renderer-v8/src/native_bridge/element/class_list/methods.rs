@@ -1,7 +1,9 @@
 pub(super) use super::properties::class_list_value_getter_callback as class_list_to_string_callback;
 use super::{
     identity::class_list_runtime_handle_and_kind_from_object,
-    tokens::{class_list_tokens, set_class_list_tokens, token_list_attribute_name},
+    tokens::{
+        class_list_tokens, existing_tokens, set_class_list_tokens, token_list_attribute_name,
+    },
     *,
 };
 use crate::{util::throw_type_error, webidl};
@@ -145,9 +147,10 @@ pub(super) fn class_list_contains_callback<'s>(
     // units directly without materializing the ordered set for a lookup.
     let dom = unsafe { &*runtime_ptr }.dom_host();
     rv.set_bool(
-        dom.get_attribute(handle, token_list_attribute_name(kind))
-            .is_some_and(|value| {
-                value
+        dom.dom()
+            .find_attribute(handle, token_list_attribute_name(kind))
+            .is_some_and(|attr| {
+                attr.value()
                     .split_ascii_whitespace()
                     .any(|token| token.encode_utf16().eq(parsed.token.iter().copied()))
             }),
@@ -167,11 +170,9 @@ pub(super) fn class_list_add_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ClassListAddArgs>(scope, &args) else {
         return;
     };
-    let had_attribute = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, token_list_attribute_name(kind))
-        .is_some();
-    let mut tokens = class_list_tokens(unsafe { &*runtime_ptr }, handle, kind);
+    let current = existing_tokens(unsafe { &*runtime_ptr }, handle, kind);
+    let had_attribute = current.is_some();
+    let mut tokens = current.unwrap_or_default();
     let mut changed = false;
     for token in parsed.tokens {
         if let Err((name, code, message)) = validate_class_list_token(&token) {
@@ -203,11 +204,9 @@ pub(super) fn class_list_remove_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ClassListRemoveArgs>(scope, &args) else {
         return;
     };
-    let had_attribute = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, token_list_attribute_name(kind))
-        .is_some();
-    let mut tokens = class_list_tokens(unsafe { &*runtime_ptr }, handle, kind);
+    let current = existing_tokens(unsafe { &*runtime_ptr }, handle, kind);
+    let had_attribute = current.is_some();
+    let mut tokens = current.unwrap_or_default();
     for token in parsed.tokens {
         if let Err((name, code, message)) = validate_class_list_token(&token) {
             throw_dom_exception(scope, name, code, message);
