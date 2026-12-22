@@ -1629,6 +1629,40 @@ fn expand_accessor_callbacks(
 
 /// Generate a native callback adapter, without changing callback data or
 /// introducing a JavaScript wrapper. Receiver checks precede argument conversion.
+impl ReceiverAttr {
+    fn check(
+        &self,
+        scope: proc_macro2::TokenStream,
+        object: proc_macro2::TokenStream,
+    ) -> proc_macro2::TokenStream {
+        match self {
+            Self::Predicate(predicate) => quote!(#predicate(#scope, #object)),
+            Self::Interfaces(interfaces) => {
+                if let [interface] = interfaces.as_slice() {
+                    quote!(#interface::is_instance(#scope, #object))
+                } else {
+                    let resolve = resolve_interfaces(interfaces, scope, object);
+                    quote!(#resolve.is_some())
+                }
+            }
+        }
+    }
+}
+
+fn resolve_interfaces(
+    interfaces: &[syn::Path],
+    scope: proc_macro2::TokenStream,
+    object: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    if let [interface] = interfaces {
+        quote!(#interface::DESCRIPTOR.resolve_instance(#scope, #object))
+    } else {
+        quote!(::moli_webapi_declare::WebApiInstance::resolve_any(
+            #scope, #object, &[#(#interfaces::DESCRIPTOR),*]
+        ))
+    }
+}
+
 fn expand_callback(
     callback: &MemberCallback,
     attrs: &crate::attrs::FieldAttrs,
@@ -1643,22 +1677,28 @@ fn expand_callback(
         return;
     };
     let (receiver_check, receiver_arg) = match &attrs.receiver {
-        Some(ReceiverAttr::Interface(interface)) if callback.resolved => (
-            quote! {
-                let Some(__webapi_receiver) = #interface::DESCRIPTOR.resolve_instance(scope, args.this()) else {
-                    #illegal_invocation
-                };
-            },
-            quote!(__webapi_receiver,),
-        ),
-        Some(predicate) => (
-            quote! {
-                if !#predicate(scope, args.this()) {
-                    #illegal_invocation
-                }
-            },
-            quote!(),
-        ),
+        Some(ReceiverAttr::Interfaces(interfaces)) if callback.resolved => {
+            let resolve = resolve_interfaces(interfaces, quote!(scope), quote!(args.this()));
+            (
+                quote! {
+                    let Some(__webapi_receiver) = #resolve else {
+                        #illegal_invocation
+                    };
+                },
+                quote!(__webapi_receiver,),
+            )
+        }
+        Some(receiver) => {
+            let check = receiver.check(quote!(scope), quote!(args.this()));
+            (
+                quote! {
+                    if !#check {
+                        #illegal_invocation
+                    }
+                },
+                quote!(),
+            )
+        }
         None => (quote!(), quote!()),
     };
     let access_check = attrs.access_policy.as_ref().map(|policy| {
@@ -2075,9 +2115,27 @@ mod tests {
     use super::{expand_webapi_function_template, expand_webapi_object};
 
     #[test]
+    fn shared_receiver_uses_a_single_resolution_for_all_declared_interfaces() {
+        let input = syn::parse_quote! {
+            #[webapi(interface = interfaces::Canvas, receiver = [interfaces::Canvas, interfaces::Offscreen])]
+            struct Shared {
+                #[webapi(method, resolved_callback = draw)]
+                draw: (),
+            }
+        };
+        let expanded = expand_webapi_function_template(input).unwrap().to_string();
+        assert_eq!(expanded.matches("resolve_any").count(), 1);
+        assert!(expanded.contains("interfaces :: Canvas :: DESCRIPTOR"));
+        assert!(expanded.contains("interfaces :: Offscreen :: DESCRIPTOR"));
+        assert!(!expanded.contains("is_instance"));
+        assert!(!expanded.contains("resolve_instance"));
+    }
+
+    #[test]
     fn callback_policies_reject_fields_that_cannot_apply_them() {
         let fields: Vec<syn::Field> = vec![
             syn::parse_quote!(#[webapi(method, resolved_callback = call)] value: ()),
+            syn::parse_quote!(#[webapi(method, resolved_callback = call, receiver = [])] value: ()),
             syn::parse_quote!(#[webapi(accessor_property, resolved_getter = get, receiver = check)] value: ()),
             syn::parse_quote!(#[webapi(accessor_property, resolved_setter = set, receiver = false)] value: ()),
             syn::parse_quote!(#[webapi(data_property, receiver = check)] value: ()),

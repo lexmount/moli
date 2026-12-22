@@ -104,7 +104,7 @@ impl WebApiInterfaceDescriptor {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<WebApiInstance<'s>> {
-        WebApiInstance::resolve(scope, object, Some(self.name))
+        WebApiInstance::resolve(scope, object, self.name)
     }
 
     pub fn is_instance<'s>(

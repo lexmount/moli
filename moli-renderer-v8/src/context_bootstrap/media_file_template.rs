@@ -99,229 +99,229 @@ struct XmlSerializerTemplateMethodsDeclaration {
 }
 
 #[derive(WebApiFunctionTemplate)]
-#[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable, receiver = super::canvas::is_canvas_context_receiver)]
+#[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable, receiver = [web_api_interfaces::CanvasRenderingContext2D, web_api_interfaces::OffscreenCanvasRenderingContext2D])]
 struct CanvasRenderingContext2dTemplateDeclaration {
-    #[webapi(accessor_property, getter = super::canvas::canvas_context_owner_getter)]
+    #[webapi(accessor_property, resolved_getter = super::canvas::canvas_context_owner_getter)]
     canvas: (),
     #[webapi(
         method = "getContextAttributes",
         length = 0,
-        callback = moli_webapi::canvas_context_values::settings::get_context_attributes
+        resolved_callback = moli_webapi::canvas_context_values::settings::get_context_attributes
     )]
     get_context_attributes: (),
 
     #[webapi(
         accessor_property = "fillStyle",
-        getter = canvas_context_fill_style_getter_callback,
-        setter = canvas_context_fill_style_setter_callback
+        resolved_getter = canvas_context_fill_style_getter_callback,
+        resolved_setter = canvas_context_fill_style_setter_callback
     )]
     fill_style: (),
 
-    #[webapi(accessor_property = "fontKerning", getter = super::canvas::font_kerning_getter, setter = super::canvas::font_kerning_setter)]
+    #[webapi(accessor_property = "fontKerning", resolved_getter = super::canvas::font_kerning_getter, resolved_setter = super::canvas::font_kerning_setter)]
     font_kerning: (),
-    #[webapi(accessor_property = "fontStretch", getter = super::canvas::font_stretch_getter, setter = super::canvas::font_stretch_setter)]
+    #[webapi(accessor_property = "fontStretch", resolved_getter = super::canvas::font_stretch_getter, resolved_setter = super::canvas::font_stretch_setter)]
     font_stretch: (),
-    #[webapi(accessor_property = "fontVariantCaps", getter = super::canvas::font_variant_caps_getter, setter = super::canvas::font_variant_caps_setter)]
+    #[webapi(accessor_property = "fontVariantCaps", resolved_getter = super::canvas::font_variant_caps_getter, resolved_setter = super::canvas::font_variant_caps_setter)]
     font_variant_caps: (),
-    #[webapi(accessor_property = "textRendering", getter = super::canvas::text_rendering_getter, setter = super::canvas::text_rendering_setter)]
+    #[webapi(accessor_property = "textRendering", resolved_getter = super::canvas::text_rendering_getter, resolved_setter = super::canvas::text_rendering_setter)]
     text_rendering: (),
     #[webapi(
         accessor_property = "font",
-        getter = canvas_context_font_getter_callback,
-        setter = canvas_context_font_setter_callback
+        resolved_getter = canvas_context_font_getter_callback,
+        resolved_setter = canvas_context_font_setter_callback
     )]
     font: (),
 
     #[webapi(
         accessor_property = "textBaseline",
-        getter = canvas_context_text_baseline_getter_callback,
-        setter = canvas_context_text_baseline_setter_callback
+        resolved_getter = canvas_context_text_baseline_getter_callback,
+        resolved_setter = canvas_context_text_baseline_setter_callback
     )]
     text_baseline: (),
 
     #[webapi(
         accessor_property = "imageSmoothingEnabled",
-        getter = canvas_context_image_smoothing_enabled_getter_callback,
-        setter = canvas_context_image_smoothing_enabled_setter_callback
+        resolved_getter = canvas_context_image_smoothing_enabled_getter_callback,
+        resolved_setter = canvas_context_image_smoothing_enabled_setter_callback
     )]
     image_smoothing_enabled: (),
 
     #[webapi(
         accessor_property = "imageSmoothingQuality",
-        getter = canvas_context_image_smoothing_quality_getter_callback,
-        setter = canvas_context_image_smoothing_quality_setter_callback
+        resolved_getter = canvas_context_image_smoothing_quality_getter_callback,
+        resolved_setter = canvas_context_image_smoothing_quality_setter_callback
     )]
     image_smoothing_quality: (),
 
     #[webapi(
         accessor_property = "globalAlpha",
-        getter = canvas_context_global_alpha_getter_callback,
-        setter = canvas_context_global_alpha_setter_callback
+        resolved_getter = canvas_context_global_alpha_getter_callback,
+        resolved_setter = canvas_context_global_alpha_setter_callback
     )]
     global_alpha: (),
 
     #[webapi(
         accessor_property = "globalCompositeOperation",
-        getter = canvas_context_global_composite_operation_getter_callback,
-        setter = canvas_context_global_composite_operation_setter_callback
+        resolved_getter = canvas_context_global_composite_operation_getter_callback,
+        resolved_setter = canvas_context_global_composite_operation_setter_callback
     )]
     global_composite_operation: (),
 
     #[webapi(
         accessor_property = "lineWidth",
-        getter = canvas_context_line_width_getter_callback,
-        setter = canvas_context_line_width_setter_callback
+        resolved_getter = canvas_context_line_width_getter_callback,
+        resolved_setter = canvas_context_line_width_setter_callback
     )]
     line_width: (),
 
     #[webapi(
         accessor_property = "lineCap",
-        getter = canvas_context_line_cap_getter_callback,
-        setter = canvas_context_line_cap_setter_callback
+        resolved_getter = canvas_context_line_cap_getter_callback,
+        resolved_setter = canvas_context_line_cap_setter_callback
     )]
     line_cap: (),
 
     #[webapi(
         accessor_property = "lineJoin",
-        getter = canvas_context_line_join_getter_callback,
-        setter = canvas_context_line_join_setter_callback
+        resolved_getter = canvas_context_line_join_getter_callback,
+        resolved_setter = canvas_context_line_join_setter_callback
     )]
     line_join: (),
 
     #[webapi(
         accessor_property = "miterLimit",
-        getter = canvas_context_miter_limit_getter_callback,
-        setter = canvas_context_miter_limit_setter_callback
+        resolved_getter = canvas_context_miter_limit_getter_callback,
+        resolved_setter = canvas_context_miter_limit_setter_callback
     )]
     miter_limit: (),
 
     #[webapi(
         accessor_property = "lineDashOffset",
-        getter = canvas_context_line_dash_offset_getter_callback,
-        setter = canvas_context_line_dash_offset_setter_callback
+        resolved_getter = canvas_context_line_dash_offset_getter_callback,
+        resolved_setter = canvas_context_line_dash_offset_setter_callback
     )]
     line_dash_offset: (),
 
     #[webapi(
         accessor_property = "strokeStyle",
-        getter = canvas_context_stroke_style_getter_callback,
-        setter = canvas_context_stroke_style_setter_callback
+        resolved_getter = canvas_context_stroke_style_getter_callback,
+        resolved_setter = canvas_context_stroke_style_setter_callback
     )]
     stroke_style: (),
 
     #[webapi(
         method = "setLineDash",
         length = 1,
-        callback = canvas_context_set_line_dash_callback
+        resolved_callback = canvas_context_set_line_dash_callback
     )]
     set_line_dash: (),
 
     #[webapi(
         method = "getLineDash",
         length = 0,
-        callback = canvas_context_get_line_dash_callback
+        resolved_callback = canvas_context_get_line_dash_callback
     )]
     get_line_dash: (),
 
     #[webapi(
         method = "strokeRect",
         length = 4,
-        callback = canvas_context_stroke_rect_callback
+        resolved_callback = canvas_context_stroke_rect_callback
     )]
     stroke_rect: (),
 
-    #[webapi(method = "fillText", length = 3, callback = canvas_context_fill_text_callback)]
+    #[webapi(method = "fillText", length = 3, resolved_callback = canvas_context_fill_text_callback)]
     fill_text: (),
 
     #[webapi(
         method = "strokeText",
         length = 3,
-        callback = canvas_context_stroke_text_callback
+        resolved_callback = canvas_context_stroke_text_callback
     )]
     stroke_text: (),
 
-    #[webapi(method = "save", length = 0, callback = canvas_context_save_callback)]
+    #[webapi(method = "save", length = 0, resolved_callback = canvas_context_save_callback)]
     save: (),
 
-    #[webapi(method = "restore", length = 0, callback = canvas_context_restore_callback)]
+    #[webapi(method = "restore", length = 0, resolved_callback = canvas_context_restore_callback)]
     restore: (),
 
-    #[webapi(method = "scale", length = 2, callback = canvas_context_scale_callback)]
+    #[webapi(method = "scale", length = 2, resolved_callback = canvas_context_scale_callback)]
     scale: (),
 
-    #[webapi(method = "translate", length = 2, callback = canvas_context_translate_callback)]
+    #[webapi(method = "translate", length = 2, resolved_callback = canvas_context_translate_callback)]
     translate: (),
 
-    #[webapi(method = "rotate", length = 1, callback = canvas_context_rotate_callback)]
+    #[webapi(method = "rotate", length = 1, resolved_callback = canvas_context_rotate_callback)]
     rotate: (),
 
-    #[webapi(method = "transform", length = 6, callback = canvas_context_transform_callback)]
+    #[webapi(method = "transform", length = 6, resolved_callback = canvas_context_transform_callback)]
     transform: (),
 
     #[webapi(
         method = "setTransform",
         length = 0,
-        callback = canvas_context_set_transform_callback
+        resolved_callback = canvas_context_set_transform_callback
     )]
     set_transform: (),
 
-    #[webapi(method = "reset", length = 0, callback = canvas_context_reset_callback)]
+    #[webapi(method = "reset", length = 0, resolved_callback = canvas_context_reset_callback)]
     reset: (),
 
     #[webapi(
         method = "resetTransform",
         length = 0,
-        callback = canvas_context_reset_transform_callback
+        resolved_callback = canvas_context_reset_transform_callback
     )]
     reset_transform: (),
 
-    #[webapi(method = "beginPath", length = 0, callback = canvas_context_begin_path_callback)]
+    #[webapi(method = "beginPath", length = 0, resolved_callback = canvas_context_begin_path_callback)]
     begin_path: (),
 
-    #[webapi(method = "closePath", length = 0, callback = canvas_path_close_path_callback)]
+    #[webapi(method = "closePath", length = 0, resolved_callback = canvas_path_close_path_callback)]
     close_path: (),
 
-    #[webapi(method = "moveTo", length = 2, callback = canvas_path_move_to_callback)]
+    #[webapi(method = "moveTo", length = 2, resolved_callback = canvas_path_move_to_callback)]
     move_to: (),
 
-    #[webapi(method = "lineTo", length = 2, callback = canvas_path_line_to_callback)]
+    #[webapi(method = "lineTo", length = 2, resolved_callback = canvas_path_line_to_callback)]
     line_to: (),
 
     #[webapi(
         method = "quadraticCurveTo",
         length = 4,
-        callback = canvas_path_quadratic_curve_to_callback
+        resolved_callback = canvas_path_quadratic_curve_to_callback
     )]
     quadratic_curve_to: (),
 
     #[webapi(
         method = "bezierCurveTo",
         length = 6,
-        callback = canvas_path_bezier_curve_to_callback
+        resolved_callback = canvas_path_bezier_curve_to_callback
     )]
     bezier_curve_to: (),
 
-    #[webapi(method = "arcTo", length = 5, callback = canvas_path_arc_to_callback)]
+    #[webapi(method = "arcTo", length = 5, resolved_callback = canvas_path_arc_to_callback)]
     arc_to: (),
 
-    #[webapi(method = "arc", length = 5, callback = canvas_path_arc_callback)]
+    #[webapi(method = "arc", length = 5, resolved_callback = canvas_path_arc_callback)]
     arc: (),
 
-    #[webapi(method = "ellipse", length = 7, callback = canvas_path_ellipse_callback)]
+    #[webapi(method = "ellipse", length = 7, resolved_callback = canvas_path_ellipse_callback)]
     ellipse: (),
 
-    #[webapi(method = "fill", length = 0, callback = canvas_context_fill_callback)]
+    #[webapi(method = "fill", length = 0, resolved_callback = canvas_context_fill_callback)]
     fill: (),
 
-    #[webapi(method = "stroke", length = 0, callback = canvas_context_stroke_callback)]
+    #[webapi(method = "stroke", length = 0, resolved_callback = canvas_context_stroke_callback)]
     stroke: (),
 
     #[webapi(method = "clip", length = 0, callback = canvas_context_clip_callback)]
     clip: (),
 
-    #[webapi(method = "rect", length = 4, callback = canvas_path_rect_callback)]
+    #[webapi(method = "rect", length = 4, resolved_callback = canvas_path_rect_callback)]
     rect: (),
-    #[webapi(method = "roundRect", length = 4, callback = round_rect_callback)]
+    #[webapi(method = "roundRect", length = 4, resolved_callback = round_rect_callback)]
     round_rect: (),
 
     #[webapi(
@@ -338,54 +338,54 @@ struct CanvasRenderingContext2dTemplateDeclaration {
     )]
     is_point_in_stroke: (),
 
-    #[webapi(method = "createPattern", length = 2, callback = canvas_context_create_pattern_callback)]
+    #[webapi(method = "createPattern", length = 2, resolved_callback = canvas_context_create_pattern_callback)]
     create_pattern: (),
 
-    #[webapi(method = "drawImage", length = 3, callback = canvas_context_draw_image_callback)]
+    #[webapi(method = "drawImage", length = 3, resolved_callback = canvas_context_draw_image_callback)]
     draw_image: (),
 
-    #[webapi(method = "measureText", length = 1, callback = canvas_context_measure_text_callback)]
+    #[webapi(method = "measureText", length = 1, resolved_callback = canvas_context_measure_text_callback)]
     measure_text: (),
 
     #[webapi(
         method = "createConicGradient",
         length = 3,
-        callback = canvas_context_create_conic_gradient_callback
+        resolved_callback = canvas_context_create_conic_gradient_callback
     )]
     create_conic_gradient: (),
 
     #[webapi(
         method = "createLinearGradient",
         length = 4,
-        callback = canvas_context_create_linear_gradient_callback
+        resolved_callback = canvas_context_create_linear_gradient_callback
     )]
     create_linear_gradient: (),
 
     #[webapi(
         method = "createRadialGradient",
         length = 6,
-        callback = canvas_context_create_radial_gradient_callback
+        resolved_callback = canvas_context_create_radial_gradient_callback
     )]
     create_radial_gradient: (),
 
     #[webapi(
         method = "createImageData",
         length = 1,
-        callback = canvas_context_create_image_data_callback
+        resolved_callback = canvas_context_create_image_data_callback
     )]
     create_image_data: (),
 
     #[webapi(
         method = "putImageData",
         length = 3,
-        callback = canvas_context_put_image_data_callback
+        resolved_callback = canvas_context_put_image_data_callback
     )]
     put_image_data: (),
 
     #[webapi(
         method = "getImageData",
         length = 4,
-        callback = canvas_context_get_image_data_callback
+        resolved_callback = canvas_context_get_image_data_callback
     )]
     get_image_data: (),
 }

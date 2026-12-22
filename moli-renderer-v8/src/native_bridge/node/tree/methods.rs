@@ -2,13 +2,14 @@ use super::*;
 
 pub(in crate::native_bridge) fn node_contains_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<NullableNodeArgs>(scope, &args) else {
         return;
     };
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "contains") else {
+    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "contains") else {
         return;
     };
     let other = parsed
@@ -36,13 +37,14 @@ pub(in crate::native_bridge) fn node_has_child_nodes_callback<'s>(
 
 pub(in crate::native_bridge) fn node_is_same_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<NullableNodeArgs>(scope, &args) else {
         return;
     };
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "isSameNode") else {
+    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "isSameNode") else {
         return;
     };
     let other = parsed
@@ -53,13 +55,14 @@ pub(in crate::native_bridge) fn node_is_same_node_callback<'s>(
 
 pub(in crate::native_bridge) fn node_is_equal_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<NullableNodeArgs>(scope, &args) else {
         return;
     };
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "isEqualNode") else {
+    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "isEqualNode") else {
         return;
     };
     let other = parsed
@@ -70,13 +73,15 @@ pub(in crate::native_bridge) fn node_is_equal_node_callback<'s>(
 
 pub(in crate::native_bridge) fn node_compare_document_position_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<RequiredNodeArgs>(scope, &args) else {
         return;
     };
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "compareDocumentPosition")
+    let Some(node) =
+        NativeNodeReference::resolved_receiver(scope, instance, "compareDocumentPosition")
     else {
         return;
     };

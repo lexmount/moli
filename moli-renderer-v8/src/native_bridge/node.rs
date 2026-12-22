@@ -5,7 +5,7 @@ use crate::{
     webidl,
 };
 use anyhow::{Context, bail};
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 use super::super::{
     document_runtime::DomHandle,
@@ -99,15 +99,15 @@ struct NodePrototypeReflectionDeclaration {
     replace_child: (),
     #[webapi(method, length = 0, callback = node_clone_node_callback)]
     clone_node: (),
-    #[webapi(method, length = 1, callback = node_contains_callback)]
+    #[webapi(method, length = 1, resolved_callback = node_contains_callback)]
     contains: (),
     #[webapi(method, length = 0, callback = node_has_child_nodes_callback)]
     has_child_nodes: (),
-    #[webapi(method, length = 1, callback = node_is_same_node_callback)]
+    #[webapi(method, length = 1, resolved_callback = node_is_same_node_callback)]
     is_same_node: (),
-    #[webapi(method, length = 1, callback = node_is_equal_node_callback)]
+    #[webapi(method, length = 1, resolved_callback = node_is_equal_node_callback)]
     is_equal_node: (),
-    #[webapi(method, length = 1, callback = node_compare_document_position_callback)]
+    #[webapi(method, length = 1, resolved_callback = node_compare_document_position_callback)]
     compare_document_position: (),
     #[webapi(method, length = 0, callback = node_get_root_node_callback)]
     get_root_node: (),

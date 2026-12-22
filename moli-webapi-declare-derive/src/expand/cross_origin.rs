@@ -68,8 +68,9 @@ pub(crate) fn expand_webapi_cross_origin(
         };
         let ident = field.ident.as_ref().expect("named field");
         let receiver_check = attrs.receiver.as_ref().map(|receiver| {
+            let check = receiver.check(quote!(__moli_scope), quote!(__moli_receiver));
             quote! {
-                if !#receiver(__moli_scope, __moli_receiver) {
+                if !#check {
                     ::moli_webapi_declare::__private::throw_illegal_invocation(__moli_scope);
                     return None;
                 }

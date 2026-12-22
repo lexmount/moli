@@ -5,6 +5,7 @@
 
 use moli_canvas::TextBaseline;
 use moli_layout::LayoutTransform2D;
+use moli_webapi_declare::WebApiInstance;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use style::color::AbsoluteColor;
 
@@ -120,23 +121,25 @@ macro_rules! text_hint {
     ($field:ident, $ty:ty, $get:ident, $set:ident) => {
         pub(in crate::context_bootstrap) fn $get<'s>(
             scope: &mut v8::PinScope<'s, '_>,
-            args: v8::FunctionCallbackArguments<'s>,
+            instance: WebApiInstance<'s>,
+            _args: v8::FunctionCallbackArguments<'s>,
             mut rv: v8::ReturnValue<'_, v8::Value>,
         ) {
             let token: &'static str =
-                with_canvas_state(scope, args.this(), |state| state.hints.$field.into());
+                with_canvas_state(scope, instance.target(), |state| state.hints.$field.into());
             rv.set(crate::util::v8str(scope, token).into());
         }
 
         pub(in crate::context_bootstrap) fn $set<'s>(
             scope: &mut v8::PinScope<'s, '_>,
+            instance: WebApiInstance<'s>,
             args: v8::FunctionCallbackArguments<'s>,
             _rv: v8::ReturnValue<'_, v8::Value>,
         ) {
             if let Some(value) = args.get(0).to_string(scope)
                 && let Ok(hint) = value.to_rust_string_lossy(scope).parse::<$ty>()
             {
-                with_canvas_state(scope, args.this(), |state| state.hints.$field = hint);
+                with_canvas_state(scope, instance.target(), |state| state.hints.$field = hint);
             }
         }
     };

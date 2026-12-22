@@ -33,7 +33,7 @@ impl<'s> WebApiInstance<'s> {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
-        Self::resolve(scope, object, None)
+        Self::resolve_matching(scope, object, |_, _| true)
     }
 
     /// Check ancestry without inspecting the V8 object or unwrapping it again.
@@ -64,16 +64,40 @@ impl<'s> WebApiInstance<'s> {
         self.ty
     }
 
+    /// Resolve a member shared by multiple interfaces. Read the native target
+    /// and type once, even when only the last interface accepts the receiver.
+    pub fn resolve_any(
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        interfaces: &[crate::WebApiInterfaceDescriptor],
+    ) -> Option<Self> {
+        Self::resolve_matching(scope, object, |registry, id| {
+            interfaces
+                .iter()
+                .any(|interface| registry.implements(id, interface.name()))
+        })
+    }
+
     pub(crate) fn resolve(
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
-        expected: Option<&str>,
+        expected: &str,
+    ) -> Option<Self> {
+        Self::resolve_matching(scope, object, |registry, id| {
+            registry.implements(id, expected)
+        })
+    }
+
+    fn resolve_matching(
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        accepts: impl FnOnce(&TypeRegistry, usize) -> bool,
     ) -> Option<Self> {
         let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>().cloned()?;
         let target = native_identity_target(scope, object, &registry)?;
         let id = target_type_id(scope, target, &registry)?;
         let registry = registry.borrow();
-        if expected.is_some_and(|name| !registry.implements(id, name)) {
+        if !accepts(&registry, id) {
             return None;
         }
         let ty = WebApiType {
@@ -253,7 +277,7 @@ pub fn implements_interface<'s>(
     object: v8::Local<'s, v8::Object>,
     expected: &str,
 ) -> bool {
-    WebApiInstance::resolve(scope, object, Some(expected)).is_some()
+    WebApiInstance::resolve(scope, object, expected).is_some()
 }
 
 /// Attaches identity to an initialized native instance. Generated declarations

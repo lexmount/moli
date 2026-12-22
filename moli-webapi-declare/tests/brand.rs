@@ -285,6 +285,8 @@ struct CheckedBaseTemplate {
     convert_async: (),
     #[webapi(accessor_property, resolved_getter = resolved_target, setter = convert_argument)]
     target: (),
+    #[webapi(accessor_property, receiver = [interfaces::NativeConstructor, interfaces::TestBase], resolved_getter = resolved_target, setter = convert_argument)]
+    shared_target: (),
     #[webapi(method, callback = convert_argument, receiver = false)]
     unchecked_convert: (),
 }
@@ -353,11 +355,14 @@ fn generated_interface_receivers_accept_subtypes_and_reject_forgery_before_conve
           const method = TestBase.prototype.convert;
           Object.setPrototypeOf(real, null);
           const {get, set} = Object.getOwnPropertyDescriptor(TestBase.prototype, 'target');
-          if (get.call(native) !== real) return false;
+          const shared = Object.getOwnPropertyDescriptor(TestBase.prototype, 'sharedTarget');
+          if (get.call(native) !== real || shared.get.call(native) !== real) return false;
           set.call(native, input);
           if (method.call(real, input) !== 'converted') return false;
           for (const fake of [{}, Object.create(TestBase.prototype), Object.create(real), new Proxy(real, {})]) {
             try { get.call(fake); return false; }
+            catch (error) { if (!(error instanceof TypeError)) return false; }
+            try { shared.set.call(fake, input); return false; }
             catch (error) { if (!(error instanceof TypeError)) return false; }
             try { method.call(fake, input); return false; }
             catch (error) { if (!(error instanceof TypeError)) return false; }
@@ -367,6 +372,20 @@ fn generated_interface_receivers_accept_subtypes_and_reject_forgery_before_conve
             && conversions === 3;
         })()
     "#).is_true());
+    native.revoke();
+    assert!(
+        eval(
+            scope,
+            r#"
+        (() => {
+          const {get} = Object.getOwnPropertyDescriptor(TestBase.prototype, 'sharedTarget');
+          try { get.call(native); } catch (error) { return error instanceof TypeError; }
+          return false;
+        })()
+    "#
+        )
+        .is_true()
+    );
     let promise = eval(
         scope,
         "TestBase.prototype.convertAsync.call({}, {toString() { throw Error('must not convert'); }})",

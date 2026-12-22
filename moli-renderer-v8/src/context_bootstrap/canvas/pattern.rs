@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use moli_canvas::{PatternSampler, PatternTile};
 use moli_webapi::canvas_context_values::CanvasImageSource;
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 
 use super::{
     backing_store::canvas_like_dimensions,
@@ -57,6 +57,7 @@ struct PatternArgs<'s> {
 
 pub(crate) fn canvas_context_create_pattern_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -88,7 +89,7 @@ pub(crate) fn canvas_context_create_pattern_callback<'s>(
         rv.set_null();
         return;
     };
-    let realm = canvas_context_relevant_context(scope, args.this())
+    let realm = canvas_context_relevant_context(scope, instance.target())
         .unwrap_or_else(|| scope.get_current_context());
     let scope = &mut v8::ContextScope::new(scope, realm);
     let Ok(pattern) = CanvasPattern::new().bind(scope) else {

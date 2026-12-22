@@ -149,7 +149,7 @@ pub(crate) use context2d::{
     canvas_path_bezier_curve_to_callback, canvas_path_close_path_callback,
     canvas_path_ellipse_callback, canvas_path_line_to_callback, canvas_path_move_to_callback,
     canvas_path_quadratic_curve_to_callback, canvas_path_rect_callback,
-    install_canvas_rect_bindings, is_canvas_context_receiver,
+    install_canvas_rect_bindings,
 };
 pub(crate) use image_bitmap::window_create_image_bitmap_callback;
 pub(crate) use moli_webapi::webgl::{build_webgl_context_object, build_webgl2_context_object};
@@ -163,14 +163,14 @@ pub(crate) use pattern::canvas_context_create_pattern_callback;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WebGLRenderingContext, enumerable)]
 struct WebGlCanvasDeclaration {
-    #[webapi(accessor_property, getter = canvas_context_owner_getter)]
+    #[webapi(accessor_property, resolved_getter = canvas_context_owner_getter)]
     canvas: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::WebGL2RenderingContext, enumerable)]
 struct WebGl2CanvasDeclaration {
-    #[webapi(accessor_property, getter = canvas_context_owner_getter)]
+    #[webapi(accessor_property, resolved_getter = canvas_context_owner_getter)]
     canvas: (),
 }
 

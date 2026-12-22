@@ -24,16 +24,16 @@ struct DetachedNodeMethodsDeclaration {
     )]
     lookup_namespace_uri: (),
 
-    #[webapi(method, length = 1, callback = node_contains_callback, receiver = web_api_interfaces::Node::is_instance)]
+    #[webapi(method, length = 1, resolved_callback = node_contains_callback, receiver = [web_api_interfaces::Node])]
     contains: (),
 
-    #[webapi(method, length = 1, callback = node_is_same_node_callback, receiver = web_api_interfaces::Node::is_instance)]
+    #[webapi(method, length = 1, resolved_callback = node_is_same_node_callback, receiver = [web_api_interfaces::Node])]
     is_same_node: (),
 
-    #[webapi(method, length = 1, callback = node_is_equal_node_callback, receiver = web_api_interfaces::Node::is_instance)]
+    #[webapi(method, length = 1, resolved_callback = node_is_equal_node_callback, receiver = [web_api_interfaces::Node])]
     is_equal_node: (),
 
-    #[webapi(method, length = 1, callback = node_compare_document_position_callback, receiver = web_api_interfaces::Node::is_instance)]
+    #[webapi(method, length = 1, resolved_callback = node_compare_document_position_callback, receiver = [web_api_interfaces::Node])]
     compare_document_position: (),
 
     #[webapi(method, callback = detached_clone_node_method_callback)]
