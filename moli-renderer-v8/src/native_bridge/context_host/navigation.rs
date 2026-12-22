@@ -68,6 +68,9 @@ impl PendingLocationNavigation {
 
 pub(crate) enum PendingTopLevelNavigation {
     Location(Box<PendingLocationNavigation>),
+    // A follow-up from a javascript: task is cancellable immediately, but the
+    // browser must not claim it ahead of the task's queued document events.
+    QueuedLocation(Box<PendingLocationNavigation>),
     #[cfg(test)]
     HistoryTraversal(RendererPendingTopLevelHistoryTraversal),
 }
@@ -248,6 +251,36 @@ impl PageScriptHost {
         }
     }
 
+    pub(crate) fn queue_location_handoff(&mut self, handoff: RendererTopLevelNavigationHandoff) {
+        let Some(PendingTopLevelNavigation::Location(pending)) =
+            self.pending_top_level_navigation.take()
+        else {
+            unreachable!("only a pending Location may be queued");
+        };
+        debug_assert_eq!(pending.handoff, handoff);
+        self.pending_top_level_navigation =
+            Some(PendingTopLevelNavigation::QueuedLocation(pending));
+    }
+
+    pub(crate) fn resume_location_handoff(
+        &mut self,
+        handoff: RendererTopLevelNavigationHandoff,
+    ) -> bool {
+        if !matches!(&self.pending_top_level_navigation,
+            Some(PendingTopLevelNavigation::QueuedLocation(pending)) if pending.handoff == handoff)
+        {
+            return false;
+        }
+        let Some(PendingTopLevelNavigation::QueuedLocation(pending)) =
+            self.pending_top_level_navigation.take()
+        else {
+            unreachable!();
+        };
+        self.pending_top_level_navigation = Some(PendingTopLevelNavigation::Location(pending));
+        self.handoff_ordinary_page_turn_navigation(handoff);
+        true
+    }
+
     pub(crate) fn has_pending_location_navigation(&self) -> bool {
         matches!(
             self.pending_top_level_navigation.as_ref(),
@@ -276,6 +309,7 @@ impl PageScriptHost {
     ) -> Option<crate::runtime::RendererDocumentLifecycleIdentity> {
         match self.pending_top_level_navigation.as_ref()? {
             PendingTopLevelNavigation::Location(pending) => pending.source_document,
+            PendingTopLevelNavigation::QueuedLocation(_) => None,
             #[cfg(test)]
             PendingTopLevelNavigation::HistoryTraversal(_) => None,
         }
@@ -284,6 +318,7 @@ impl PageScriptHost {
     pub(crate) fn pending_location_navigation_kind(&self) -> Option<PendingLocationNavigationKind> {
         match self.pending_top_level_navigation.as_ref()? {
             PendingTopLevelNavigation::Location(pending) => Some(pending.kind()),
+            PendingTopLevelNavigation::QueuedLocation(_) => None,
             #[cfg(test)]
             PendingTopLevelNavigation::HistoryTraversal(_) => None,
         }
@@ -334,7 +369,13 @@ impl PageScriptHost {
     }
 
     pub(crate) fn clear_pending_location_navigation(&mut self) {
-        if self.has_pending_location_navigation() {
+        if matches!(
+            self.pending_top_level_navigation,
+            Some(
+                PendingTopLevelNavigation::Location(_)
+                    | PendingTopLevelNavigation::QueuedLocation(_)
+            )
+        ) {
             self.clear_pending_top_level_navigation();
         }
     }
@@ -376,7 +417,11 @@ impl PageScriptHost {
 
     pub(crate) fn clear_pending_top_level_navigation(&mut self) {
         let pending = self.pending_top_level_navigation.take();
-        let Some(PendingTopLevelNavigation::Location(pending)) = pending else {
+        let Some(
+            PendingTopLevelNavigation::Location(pending)
+            | PendingTopLevelNavigation::QueuedLocation(pending),
+        ) = pending
+        else {
             return;
         };
         let pending = *pending;

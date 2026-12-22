@@ -557,6 +557,7 @@ async fn main_runtime_module_tla_releases_lifecycle_at_evaluation_start() {
         RuntimeScriptContinuation,
         RuntimeOwnedModuleContinuation,
         ParserOwnedModuleContinuation,
+        LocationNavigation,
         PostParseWork,
     }
 
@@ -598,6 +599,9 @@ async fn main_runtime_module_tla_releases_lifecycle_at_evaluation_start() {
                 }
                 crate::page_task_queue::PageMainDocumentRuntimeActionKind::NativeModuleOwnerEvent => {
                     RuntimeModuleTurn::NativeModuleOwner
+                }
+                crate::page_task_queue::PageMainDocumentRuntimeActionKind::LocationNavigation => {
+                    RuntimeModuleTurn::LocationNavigation
                 }
                 crate::page_task_queue::PageMainDocumentRuntimeActionKind::PostParseWork => {
                     RuntimeModuleTurn::PostParseWork

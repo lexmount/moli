@@ -172,6 +172,18 @@ impl PageVm {
                         application,
                     )
                 }
+                RendererPageMainDocumentRuntimeAction::ResumeLocationNavigation(handoff) => {
+                    let resumed = self.vm_mut().resume_location_handoff(handoff);
+                    PageMainDocumentRuntimeTurnAction::remaining_or_runtime_owned(
+                        owner,
+                        kind,
+                        if resumed {
+                            PageMainDocumentRuntimeTargetEffect::AppliedToCurrentOwner
+                        } else {
+                            PageMainDocumentRuntimeTargetEffect::CurrentOwnerHadNoMatchingWork
+                        },
+                    )
+                }
                 RendererPageMainDocumentRuntimeAction::ExecuteReadyPostParseWork(work) => {
                     let completion = self
                         .execute_post_parse_page_owned_task_on_named_owner_lane(
@@ -267,7 +279,8 @@ impl PageVm {
                         ),
                     }
                 }
-                RendererPageMainDocumentRuntimeAction::ContinueRuntimeOwnedModule => {
+                RendererPageMainDocumentRuntimeAction::ResumeLocationNavigation(_)
+                | RendererPageMainDocumentRuntimeAction::ContinueRuntimeOwnedModule => {
                     PageMainDocumentRuntimeTurnAction::remaining_or_runtime_owned(
                         owner,
                         kind,
