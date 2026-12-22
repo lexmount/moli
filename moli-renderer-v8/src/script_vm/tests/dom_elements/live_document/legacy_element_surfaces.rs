@@ -627,6 +627,36 @@ fn legacy_dimension_and_color_accessors_live_on_owner_prototypes() {
 }
 
 #[test]
+fn dataset_descriptors_track_named_and_indexed_attribute_values() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const el = document.createElement('div');
+        const map = el.dataset;
+        for (const [key, attr] of [['someName','data-some-name'],['12','data-12']]) {
+            if (Object.getOwnPropertyDescriptor(map, key)) return key + ' present';
+            for (const value of ['one', '', 'A 🚲']) {
+                el.setAttribute(attr, value);
+                const d = Object.getOwnPropertyDescriptor(map, key);
+                if (!d || d.value !== value || map[key] !== d.value) return key + ' read';
+                if (!d.enumerable || !d.configurable || !d.writable) return key + ' flags';
+            }
+            el.removeAttribute(attr);
+            if (Object.getOwnPropertyDescriptor(map, key) || map[key] !== undefined)
+                return key + ' missing';
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn body_legacy_accessors_live_on_owner_prototype() {
     let mut vm = new_parsed_test_vm(
         "https://body-legacy-owner-prototype.test/",
