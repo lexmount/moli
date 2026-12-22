@@ -232,6 +232,51 @@ fn ax_hidden_reference_names_cross_transparent_shadow_roots() {
     }
 }
 
+fn assert_owner_name(document: &DomHost, id: NodeId, role: &str, name: &str) {
+    let nodes = tree(document);
+    let value = node_by_id(&nodes, id);
+    assert_eq!(value["role"]["value"], role);
+    assert_eq!(value["name"]["value"].as_str().unwrap_or_default(), name);
+}
+
+#[test]
+fn the_first_visible_direct_html_legend_or_caption_names_its_owner() {
+    for (tag, role, child) in [
+        ("fieldset", "group", "legend"),
+        ("table", "table", "caption"),
+    ] {
+        let (mut document, host) = document_with_host();
+        let owner = append_element(&mut document, host, tag);
+        document.set_attribute(owner, "title", "Tooltip");
+        let nested = append_element(&mut document, owner, "div");
+        let indirect = append_element(&mut document, nested, child);
+        append_text(&mut document, indirect, "Nested");
+        let foreign = document
+            .create_element_ns(Some("urn:other"), child)
+            .unwrap();
+        assert!(document.append_child(owner, foreign));
+        append_text(&mut document, foreign, "Foreign");
+        assert_owner_name(&document, owner, role, "Tooltip");
+        let first = append_element(&mut document, owner, child);
+        let text = append_element(&mut document, first, "strong");
+        append_text(&mut document, text, " First   label ");
+        let second = append_element(&mut document, owner, child);
+        append_text(&mut document, second, "Second label");
+        assert_owner_name(&document, owner, role, "First label");
+        document.set_attribute(first, "aria-label", "Alternative");
+        assert_owner_name(&document, owner, role, "Alternative");
+        document.set_attribute(owner, "aria-label", "Explicit");
+        assert_owner_name(&document, owner, role, "Explicit");
+        document.remove_attribute(owner, "aria-label");
+        document.set_attribute(first, "aria-hidden", "true");
+        assert_owner_name(&document, owner, role, "Second label");
+        document.set_attribute(second, "aria-hidden", "true");
+        assert_owner_name(&document, owner, role, "Tooltip");
+        document.remove_attribute(first, "aria-hidden");
+        assert_owner_name(&document, owner, role, "Alternative");
+    }
+}
+
 #[test]
 fn ax_tree_queries_shadow_roots_from_hosts() {
     for mode in ["open", "closed"] {
