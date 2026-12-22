@@ -1,6 +1,7 @@
 use super::parser_blocking_pending::{
     PendingParserBlockingSourceLoad, PendingParsingBlockingClassicScriptContext,
 };
+use super::parser_blocking_source::append_main_parser_script_request_observations;
 use super::parser_blocking_task::{
     MainParserBlockingClassicScriptCompletionAction, MainParserBlockingClassicScriptExecutionEntry,
     MainParserBlockingNextAction, main_parser_blocking_begin_execution_action,
@@ -131,7 +132,10 @@ impl ParserScriptSourceResultOwner<PendingParsingBlockingClassicScriptContext>
         &mut self,
         action: ParserPendingClassicScriptSourceResultAction<'_>,
     ) -> Option<Self::SourceResultAction> {
-        let notification = action.notification();
+        append_main_parser_script_request_observations(
+            self.page_vm,
+            action.network_request_handle(),
+        );
         if let (Some(urls), Some(network_result)) =
             (action.network_record_urls(), action.network_result())
         {
@@ -141,7 +145,7 @@ impl ParserScriptSourceResultOwner<PendingParsingBlockingClassicScriptContext>
                 network_result,
             );
         }
-        Some(notification)
+        Some(action.notification())
     }
 }
 
