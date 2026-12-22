@@ -1752,7 +1752,7 @@ pub(super) fn svg_angle_value<'s>(
             .and_then(|value| value.uint32_value(scope))
             .and_then(svg_angle_unit),
         specified: svg_number_slot(scope, object, SVG_ANGLE_VALUE_IN_SPECIFIED_UNITS_SLOT)
-            .unwrap_or_default(),
+            .unwrap_or_default() as f32,
     }
 }
 
@@ -1768,7 +1768,7 @@ pub(super) fn set_svg_angle_value<'s>(
     let angle = orient.angle();
     let unit = v8::Integer::new_from_unsigned(scope, svg_angle_unit_type(angle.unit));
     set_private_value(scope, object, SVG_ANGLE_UNIT_TYPE_SLOT, unit.into());
-    let specified = v8::Number::new(scope, angle.specified);
+    let specified = v8::Number::new(scope, f64::from(angle.specified));
     set_private_value(
         scope,
         object,

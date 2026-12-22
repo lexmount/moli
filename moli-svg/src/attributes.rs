@@ -276,7 +276,8 @@ impl SvgMarkerOrient {
             _ => {
                 let raw = raw.trim_ascii();
                 let angle = raw.parse::<Angle>().ok()?;
-                if !(angle.number as f32).is_finite() {
+                let specified = angle.number as f32;
+                if !specified.is_finite() {
                     return None;
                 }
                 // svgtypes interprets bare numbers as degrees. SVGAngle exposes
@@ -285,10 +286,7 @@ impl SvgMarkerOrient {
                     AngleUnit::Degrees if parse_number(raw).is_some() => None,
                     unit => Some(unit),
                 };
-                Some(Self::Angle(SvgAngleValue {
-                    unit,
-                    specified: angle.number,
-                }))
+                Some(Self::Angle(SvgAngleValue { unit, specified }))
             }
         }
     }
@@ -304,7 +302,7 @@ impl SvgMarkerOrient {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SvgAngleValue {
     pub unit: Option<AngleUnit>,
-    pub specified: f64,
+    pub specified: f32,
 }
 
 impl SvgAngleValue {
@@ -313,11 +311,25 @@ impl SvgAngleValue {
     }
 
     pub fn degrees(self) -> f64 {
-        self.specified * self.degrees_per_unit()
+        f64::from(self.specified) * self.degrees_per_unit()
+    }
+
+    // Keep degrees wide during unit conversion. Clamp only the value exposed
+    // to a float attribute or stored in the requested unit.
+    pub fn degrees_as_float(self) -> f32 {
+        Self::finite_float(self.degrees())
+    }
+
+    pub fn set_degrees(&mut self, degrees: f64) {
+        self.specified = Self::finite_float(degrees / self.degrees_per_unit());
+    }
+
+    fn finite_float(value: f64) -> f32 {
+        value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
     }
 
     pub fn serialize(self) -> String {
-        let mut text = moli_css_parse::format_css_numeric_literal(self.specified);
+        let mut text = moli_css_parse::format_css_numeric_literal(f64::from(self.specified));
         text.push_str(match self.unit {
             Some(AngleUnit::Degrees) => "deg",
             Some(AngleUnit::Radians) => "rad",
