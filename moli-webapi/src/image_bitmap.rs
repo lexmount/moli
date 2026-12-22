@@ -23,19 +23,19 @@ struct ImageBitmapObjectDeclaration {
 struct ImageBitmapPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = image_bitmap_dimension_getter,
+        resolved_getter = image_bitmap_dimension_getter,
         data = callback_data_index_value(scope, 0)
     )]
     width: (),
 
     #[webapi(
         accessor_property,
-        getter = image_bitmap_dimension_getter,
+        resolved_getter = image_bitmap_dimension_getter,
         data = callback_data_index_value(scope, 1)
     )]
     height: (),
 
-    #[webapi(method, length = 0, callback = image_bitmap_close_callback)]
+    #[webapi(method, length = 0, resolved_callback = image_bitmap_close_callback)]
     close: (),
 }
 
@@ -111,6 +111,7 @@ pub fn image_bitmap_pixels_copy<'s>(
 
 fn image_bitmap_dimension_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -123,7 +124,7 @@ fn image_bitmap_dimension_getter<'s>(
         rv.set_uint32(0);
         return;
     };
-    let value = get_private_value(scope, args.this(), slot)
+    let value = get_private_value(scope, instance.target(), slot)
         .and_then(|value| value.number_value(scope))
         .unwrap_or(0.0);
     rv.set_uint32(value.max(0.0) as u32);
@@ -131,15 +132,21 @@ fn image_bitmap_dimension_getter<'s>(
 
 fn image_bitmap_close_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: moli_webapi_declare::WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     for slot in IMAGE_BITMAP_DIMENSION_SLOTS {
-        set_private_value(scope, args.this(), slot, v8::Number::new(scope, 0.0).into());
+        set_private_value(
+            scope,
+            instance.target(),
+            slot,
+            v8::Number::new(scope, 0.0).into(),
+        );
     }
     set_private_value(
         scope,
-        args.this(),
+        instance.target(),
         IMAGE_BITMAP_RGBA_SLOT,
         v8::undefined(scope).into(),
     );
