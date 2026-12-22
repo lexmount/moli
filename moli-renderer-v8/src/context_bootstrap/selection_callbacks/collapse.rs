@@ -1,6 +1,8 @@
 use super::*;
 use crate::native_bridge::callback_value_dom_handle;
-use crate::native_bridge::element::{contenteditable_editing_host, focus_element};
+use crate::native_bridge::element::{
+    contenteditable_editing_host, focus_element_preserving_selection,
+};
 use crate::native_bridge::throw_dom_exception;
 use crate::webidl;
 
@@ -175,10 +177,18 @@ pub(super) fn selection_focus_editing_host_for_boundary<'s>(
     let Some(handle) = callback_value_dom_handle(scope, node.into()) else {
         return;
     };
-    let Some(editing_host) = contenteditable_editing_host(unsafe { &*runtime_ptr }, handle) else {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(editing_host) = contenteditable_editing_host(runtime, handle) else {
         return;
     };
-    focus_element(scope, runtime_ptr, editing_host);
+    // A script may update the selection of an unfocused frame. That does
+    // not transfer keyboard focus between browsing contexts.
+    if runtime.active_element_handle() != Some(editing_host)
+        && runtime.window_endpoint_for_focus_target(editing_host)
+            == Some(runtime.focused_window_endpoint())
+    {
+        focus_element_preserving_selection(scope, runtime_ptr, editing_host);
+    }
 }
 
 fn selection_shadow_including_tree_root<'s>(
@@ -226,6 +236,7 @@ pub(in crate::context_bootstrap) fn selection_collapse_to_start_callback<'s>(
     };
     let start_offset = range_boundary_offset(scope, range, RangeBoundarySide::Start) as u32;
     if selection_set_collapsed(scope, args.this(), start_node, start_offset) {
+        selection_focus_editing_host_for_boundary(scope, start_node);
         selection_dispatch_change(scope);
     }
 }
@@ -245,6 +256,7 @@ pub(in crate::context_bootstrap) fn selection_collapse_to_end_callback<'s>(
     };
     let end_offset = range_boundary_offset(scope, range, RangeBoundarySide::End) as u32;
     if selection_set_collapsed(scope, args.this(), end_node, end_offset) {
+        selection_focus_editing_host_for_boundary(scope, end_node);
         selection_dispatch_change(scope);
     }
 }
@@ -314,6 +326,7 @@ pub(in crate::context_bootstrap) fn selection_extend_callback<'s>(
         parsed.focus_offset,
         direction,
     );
+    selection_focus_editing_host_for_boundary(scope, anchor_node);
     selection_dispatch_change(scope);
 }
 
@@ -355,7 +368,9 @@ pub(in crate::context_bootstrap) fn selection_select_all_children_callback<'s>(
             object_number_property(scope, child_nodes, "length").map(|len| len as u32)
         })
         .unwrap_or(0);
-    select_all_children(scope, args.this(), document, parsed.node, end_offset);
+    if select_all_children(scope, args.this(), document, parsed.node, end_offset) {
+        selection_focus_editing_host_for_boundary(scope, parsed.node);
+    }
 }
 
 pub(crate) fn select_all_children<'s>(
@@ -485,5 +500,6 @@ pub(in crate::context_bootstrap) fn selection_set_base_and_extent_callback<'s>(
             composed_end_offset,
         );
     }
+    selection_focus_editing_host_for_boundary(scope, parsed.anchor_node);
     selection_dispatch_change(scope);
 }
