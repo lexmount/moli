@@ -995,3 +995,46 @@ fn dialog_open_reflection_preserves_modality_until_close_or_removal() {
         .expect("dialog state should be observable after changing open");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn opening_a_dialog_without_a_delegate_consumes_pending_autofocus() {
+    for (open, pending) in [
+        ("dialog.open = true", true),
+        ("dialog.show()", false),
+        ("dialog.showModal()", false),
+    ] {
+        let mut vm = new_storage_test_vm("https://dialog-autofocus-consumed.test/");
+        vm.eval(&format!(r#"
+            const root = document.documentElement || document.appendChild(document.createElement('html'));
+            const host = document.body || root.appendChild(document.createElement('body'));
+            const dialog = host.appendChild(document.createElement('dialog'));
+            {open};
+            dialog.close();
+            const later = document.createElement('input');
+            later.autofocus = true;
+            host.appendChild(later);
+        "#)).unwrap();
+        vm.with_default_context_scope_and_checkpoint_for_test(|scope, runtime_ptr| {
+            use crate::native_bridge::element::{
+                post_parse_autofocus_is_pending, process_post_parse_autofocus,
+            };
+            assert_eq!(
+                post_parse_autofocus_is_pending(unsafe { &*runtime_ptr }),
+                pending,
+                "{open}"
+            );
+            assert_eq!(
+                process_post_parse_autofocus(scope, runtime_ptr),
+                pending,
+                "{open}"
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            vm.eval("document.activeElement === later").unwrap(),
+            pending.to_string(),
+            "{open}"
+        );
+    }
+}
