@@ -1,5 +1,6 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, rc::Rc};
 
+use moli_selector::ShadowCascadeMap;
 use style::{
     author_styles::AuthorStyles,
     invalidation::stylesheets::StylesheetInvalidationSet,
@@ -194,7 +195,7 @@ pub(super) fn reconcile_dirty_shadow_scopes(
         invalidations.push((scope.root(), scope.flush(&mut retained.stylist, &guard)));
     }
 
-    publish_shadow_cascade_data(retained);
+    retained.shadow_cascade_data = shadow_cascade_map(&retained.shadow_scopes);
     ShadowScopeReconciliation {
         invalidations,
         removed_roots,
@@ -265,7 +266,7 @@ pub(super) fn reconcile_shadow_scopes(
         next_scopes.push(scope);
     }
     retained.shadow_scopes = next_scopes;
-    publish_shadow_cascade_data(retained);
+    retained.shadow_cascade_data = shadow_cascade_map(&retained.shadow_scopes);
     let removed_roots = previous_scopes
         .into_iter()
         .map(|scope| scope.root())
@@ -401,10 +402,11 @@ fn notify_shadow_stylesheet_rule_changes(
     })
 }
 
-fn publish_shadow_cascade_data(retained: &mut RetainedStyleSystem) {
-    retained.shadow_cascade_data = retained
-        .shadow_scopes
-        .iter()
-        .map(|scope| (scope.root(), scope.author_styles().data.clone()))
-        .collect();
+pub(super) fn shadow_cascade_map(scopes: &[ShadowScopeStyles]) -> Rc<ShadowCascadeMap> {
+    Rc::new(
+        scopes
+            .iter()
+            .map(|scope| (scope.root(), scope.author_styles().data.clone()))
+            .collect(),
+    )
 }

@@ -33,8 +33,7 @@ use super::STYLE_RESOLUTION_CONTEXTS;
 use super::{
     DocumentStyleWorld, DomHandle, DomHost, MarkerStyleDecision, MoliStyleEngine,
     StyloAnonymousBoxKind, StyloComputedStyleSnapshot, child_restyle_scope, document_quirks_mode,
-    install_shadow_cascade_data_for_resolution, marker_style_decision,
-    populate_inline_style_attribute_for_resolution, record_screen_restyle,
+    marker_style_decision, populate_inline_style_attribute_for_resolution, record_screen_restyle,
     stylo_pseudo_element_for_computed_style, with_cached_pseudo_style,
 };
 
@@ -45,22 +44,13 @@ pub(in crate::style_engine) struct ResolutionContext<'a, 'dom> {
     adapter: &'dom StyloDomHostBinding<'dom>,
     shared: &'a SharedStyleContext<'a>,
     local: Option<ThreadLocalStyleContext<StyloElement<'dom>>>,
-    shadow_cascade_installed: bool,
 }
 
 impl<'dom> ResolutionContext<'_, 'dom> {
-    fn install_shadow_cascade(&mut self) {
-        if !self.shadow_cascade_installed {
-            install_shadow_cascade_data_for_resolution(self.world, self.adapter);
-            self.shadow_cascade_installed = true;
-        }
-    }
-
     pub(in crate::style_engine) fn with_stylo<R>(
         &mut self,
         resolve: impl FnOnce(&mut StyleContext<'_, StyloElement<'dom>>) -> R,
     ) -> R {
-        self.install_shadow_cascade();
         let local = self.local.get_or_insert_with(|| {
             #[cfg(test)]
             STYLE_RESOLUTION_CONTEXTS.with(|count| count.set(count.get() + 1));
@@ -80,7 +70,6 @@ impl<'dom> ResolutionContext<'_, 'dom> {
         pseudo: &PseudoElement,
         primary: &ComputedValues,
     ) -> Option<ServoArc<ComputedValues>> {
-        self.install_shadow_cascade();
         self.shared.stylist.lazily_compute_pseudo_element_style(
             &self.shared.guards,
             element,
@@ -120,6 +109,7 @@ pub(in crate::style_engine) fn with_resolution_context_and_snapshots<'dom, R>(
     let guard = adapter.shared_lock().read();
     let _layout_thread_state = StyloLayoutThreadGuard::enter();
     world.document_state.with_retained_style_system(|retained| {
+        adapter.use_shadow_cascades(&retained.shadow_cascade_data);
         let shared = layout_style_context(
             &retained.stylist,
             StylesheetGuards::same(&guard),
@@ -130,7 +120,6 @@ pub(in crate::style_engine) fn with_resolution_context_and_snapshots<'dom, R>(
             adapter,
             shared: &shared,
             local: None,
-            shadow_cascade_installed: false,
         })
     })
 }
@@ -685,6 +674,46 @@ mod tests {
     use style::invalidation::element::restyle_hints::RestyleHint;
     use style::matching::MatchMethods;
     use style_traits::ToCss;
+
+    #[test]
+    fn single_element_reads_share_the_retained_shadow_cascades() {
+        let url = url::Url::parse("https://example.test/").unwrap();
+        let mut host = DomHost::from_dom(NativeDom::new_html(url.clone()));
+        let document = host.document_handle();
+        let html = host.create_element("html");
+        assert!(host.append_child(document, html));
+        let mut inputs = FullStyleWorldSnapshot::default();
+        let mut targets = Vec::new();
+        for width in 1..=64 {
+            let element = host.create_element("section");
+            assert!(host.append_child(html, element));
+            let root = host.attach_shadow_root(element, "open").unwrap();
+            let source =
+                StyloStylesheetSource::new(format!(":host {{ width: {width}px }}"), url.clone());
+            inputs.shadow_stylesheet_sources.push((root, vec![source]));
+            targets.push((element, width));
+        }
+
+        let engine = MoliStyleEngine::new();
+        let key = StyleWorldKey::new(&inputs, StyleViewport::default());
+        engine.ensure_retained_style_system_for_document(&host, document, key, &inputs);
+        for (element, width) in targets {
+            with_style_resolution_pass(&engine, &host, &url, document, |pass| {
+                let style = pass.element_styles(element).unwrap();
+                assert_eq!(
+                    style.primary.get_position().width.to_css_string(),
+                    format!("{width}px")
+                );
+                assert!(
+                    engine
+                        .dom_adapter
+                        .shadow_cascade_roots_for_document(document)
+                        .is_empty(),
+                    "a single-element pass must not populate the per-root side table"
+                );
+            });
+        }
+    }
 
     #[test]
     fn stylo_incremental_restyle_keeps_wide_inheritance_demand_driven() {

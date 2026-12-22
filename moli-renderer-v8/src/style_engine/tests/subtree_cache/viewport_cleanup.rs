@@ -645,17 +645,13 @@ fn style_subtree_invalidation_clears_only_affected_shadow_cascade_data() {
         .with_retained_style_system_for_document_for_test(document, |retained| {
             let first = retained
                 .shadow_cascade_data
-                .iter()
-                .find(|(root, _)| *root == first_shadow_root)
+                .get(&first_shadow_root)
                 .expect("retained system should track the first shadow root")
-                .1
                 .clone();
             let second = retained
                 .shadow_cascade_data
-                .iter()
-                .find(|(root, _)| *root == second_shadow_root)
+                .get(&second_shadow_root)
                 .expect("retained system should track the second shadow root")
-                .1
                 .clone();
             (first, second)
         });
@@ -737,17 +733,13 @@ fn detached_subtree_invalidation_clears_only_affected_shadow_cascade_data() {
         .with_retained_style_system_for_document_for_test(document, |retained| {
             let first = retained
                 .shadow_cascade_data
-                .iter()
-                .find(|(root, _)| *root == first_shadow_root)
+                .get(&first_shadow_root)
                 .expect("retained system should track the first shadow root")
-                .1
                 .clone();
             let second = retained
                 .shadow_cascade_data
-                .iter()
-                .find(|(root, _)| *root == second_shadow_root)
+                .get(&second_shadow_root)
                 .expect("retained system should track the second shadow root")
-                .1
                 .clone();
             (first, second)
         });
@@ -848,20 +840,16 @@ fn document_stylesheet_dirty_mark_isolated_to_its_document_world() {
         engine.with_retained_style_system_for_document_for_test(document, |retained| {
             retained
                 .shadow_cascade_data
-                .iter()
-                .find(|(root, _)| *root == active_shadow_root)
+                .get(&active_shadow_root)
                 .expect("active retained system should track the active shadow root")
-                .1
                 .clone()
         });
     let detached_cascade_data =
         engine.with_retained_style_system_for_document_for_test(detached_document, |retained| {
             retained
                 .shadow_cascade_data
-                .iter()
-                .find(|(root, _)| *root == detached_shadow_root)
+                .get(&detached_shadow_root)
                 .expect("detached retained system should track the detached shadow root")
-                .1
                 .clone()
         });
     ensure_adapter_element_data(&engine, &host, active_shadow_host);

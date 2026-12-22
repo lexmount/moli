@@ -13,7 +13,10 @@ use crate::{document_runtime::DomHandle, dom::native::DomHost};
 use super::{
     CssCustomPropertyRegistrationRecord, FullStyleWorldSnapshot,
     active_stylesheets::{notify_document_stylesheet_rule_changes, update_document_stylesheet_set},
-    shadow_scopes::{ShadowScopeStyles, reconcile_dirty_shadow_scopes, reconcile_shadow_scopes},
+    shadow_scopes::{
+        ShadowScopeStyles, reconcile_dirty_shadow_scopes, reconcile_shadow_scopes,
+        shadow_cascade_map,
+    },
     source::store::StyloStylesheetSource,
     state::RetainedStyleSystem,
     stylesheet::{
@@ -113,7 +116,6 @@ pub(super) fn build_retained_style_system(
         }
     }
     let mut shadow_scopes = Vec::new();
-    let mut shadow_cascade_data = Vec::new();
     for (root, sources) in &inputs.shadow_stylesheet_sources {
         let active_stylesheets =
             install_active_stylesheets(host, shared_lock, sources, key.quirks_mode);
@@ -126,7 +128,6 @@ pub(super) fn build_retained_style_system(
                 .append_stylesheet(None, &custom_media, stylesheet, &guard);
         }
         author_styles.flush(&mut stylist, &guard);
-        shadow_cascade_data.push((*root, author_styles.data.clone()));
         shadow_scopes.push(ShadowScopeStyles::new(
             *root,
             active_stylesheets,
@@ -153,13 +154,13 @@ pub(super) fn build_retained_style_system(
         key,
         stylist,
         document_stylesheets,
+        shadow_cascade_data: shadow_cascade_map(&shadow_scopes),
         shadow_scopes,
         stylesheet_resources,
         // `StyleDocumentState::set_retained_style_system` assigns the
         // document-monotonic revision after comparing any replaced world.
         stylesheet_resource_revision: 0,
         user_agent_cascade_data,
-        shadow_cascade_data,
         script_custom_property_registrations: inputs.script_custom_property_registrations.clone(),
     }
 }
