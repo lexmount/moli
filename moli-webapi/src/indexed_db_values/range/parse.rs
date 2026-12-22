@@ -7,10 +7,9 @@ pub fn parse_key_range_from_value<'s>(
     value: v8::Local<'s, v8::Value>,
 ) -> Option<IdbKeyRangeQuery> {
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
-    if !web_api_interfaces::IDBKeyRange::is_instance(scope, object) {
-        return None;
-    }
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
+    let object = web_api_interfaces::IDBKeyRange::DESCRIPTOR
+        .resolve_instance(scope, object)?
+        .target();
     // get_private_value maps undefined to None; an undefined bound is valid
     // and denotes the unbounded end of lowerBound()/upperBound().
     let lower =

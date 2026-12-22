@@ -1,4 +1,5 @@
 use super::*;
+use moli_webapi_declare::WebApiInstance;
 
 const CONSTRAINT_SLOT: &str = "__moliOverconstrainedErrorConstraint";
 
@@ -27,7 +28,7 @@ struct ObjectDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::OverconstrainedError, enumerable)]
 struct PrototypeDeclaration {
-    #[webapi(accessor_property, getter = constraint_getter)]
+    #[webapi(accessor_property, resolved_getter = constraint_getter)]
     constraint: (),
 }
 
@@ -70,11 +71,11 @@ pub fn overconstrained_error_constructor_callback<'s>(
 
 fn constraint_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("OverconstrainedError receiver was validated");
+    let receiver = instance.target();
     if let Some(value) = get_private_value(scope, receiver, CONSTRAINT_SLOT) {
         rv.set(value);
     }

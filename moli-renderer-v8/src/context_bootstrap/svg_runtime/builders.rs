@@ -1154,11 +1154,11 @@ pub(super) fn svg_transform_value_or_throw<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let object = v8::Local::<v8::Object>::try_from(value).ok();
-    if let Some(object) = object
-        && web_api_interfaces::SVGTransform::is_instance(scope, object)
+    if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
+        && let Some(instance) =
+            web_api_interfaces::SVGTransform::DESCRIPTOR.resolve_instance(scope, object)
     {
-        let transform = moli_webapi_declare::web_api_object_target(scope, object)?;
+        let transform = instance.target();
         if !get_private_value(scope, transform, SVG_TRANSFORM_LIST_ITEM_OWNER_LIST_SLOT)
             .is_some_and(|value| value.is_object())
         {
