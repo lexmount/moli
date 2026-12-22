@@ -952,13 +952,19 @@ impl Element {
     }
 
     pub fn indeterminate(&self) -> bool {
-        self.control_state().indeterminate()
+        self.is_html_input()
+            && self
+                .indeterminate_override()
+                .unwrap_or_else(|| self.has_attribute("defaultindeterminate"))
+    }
+
+    pub fn indeterminate_override(&self) -> Option<bool> {
+        self.control_state().indeterminate_override()
     }
 
     /// Switches still store the IDL flag, but never expose a mixed checkbox state.
     pub fn is_indeterminate_checkbox(&self) -> bool {
         self.indeterminate()
-            && self.is_html_input()
             && self.input_type() == InputType::Checkbox
             && !self.has_attribute("switch")
     }
@@ -1044,6 +1050,8 @@ impl Element {
         self.set_input_value_with_dirty(value, true)
     }
 
+    /// Both native and detached clones inherit the current values and whether
+    /// each value still follows its default.
     pub fn copy_input_or_textarea_state_from(&mut self, source: &Self) {
         if !self.is_html_input() && !self.is_html_textarea() {
             return;
@@ -1051,7 +1059,7 @@ impl Element {
         self.copy_text_control_value_from(source);
         if self.is_html_input() {
             self.set_checked_with_dirty(source.checked(), source.checked_dirty());
-            self.set_indeterminate(source.indeterminate());
+            self.set_indeterminate_override(source.indeterminate_override());
         }
     }
 
@@ -1233,10 +1241,14 @@ impl Element {
     }
 
     pub fn set_indeterminate(&mut self, indeterminate: bool) -> bool {
+        self.set_indeterminate_override(Some(indeterminate))
+    }
+
+    pub(crate) fn set_indeterminate_override(&mut self, value: Option<bool>) -> bool {
         if !self.is_html_input() {
             return false;
         }
-        self.control_state_mut().set_indeterminate(indeterminate)
+        self.control_state_mut().set_indeterminate_override(value)
     }
 
     pub fn set_blocks_form_submission(&mut self, blocks: bool) -> bool {

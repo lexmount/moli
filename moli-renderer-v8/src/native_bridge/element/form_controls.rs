@@ -258,6 +258,12 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
     default_checked: (),
     #[webapi(
         accessor_property,
+        getter = input_default_indeterminate_getter,
+        setter = input_default_indeterminate_setter
+    )]
+    default_indeterminate: (),
+    #[webapi(
+        accessor_property,
         getter = input_default_value_getter_function,
         setter = input_default_value_setter_function
     )]
@@ -498,6 +504,32 @@ fn input_alpha_setter<'s>(
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     set_boolean_attribute_property_on_object_or_detached(scope, args.this(), "alpha", args.get(0));
+}
+
+fn input_default_indeterminate_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    boolean_attribute_property_getter_from_object_or_detached(
+        scope,
+        args.this(),
+        "defaultindeterminate",
+        rv,
+    );
+}
+
+fn input_default_indeterminate_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_boolean_attribute_property_on_object_or_detached(
+        scope,
+        args.this(),
+        "defaultindeterminate",
+        args.get(0),
+    );
 }
 
 fn input_switch_getter<'s>(

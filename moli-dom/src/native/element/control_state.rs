@@ -167,7 +167,9 @@ pub struct ElementControlState {
     output_default_value: Option<DomStringValue>,
     select_explicit_none: bool,
     pub(super) select_parser_aborted: Option<Arc<AtomicBool>>,
-    indeterminate: bool,
+    // None follows the content attribute. Even an assignment of the current
+    // value overrides the default until the next form reset.
+    indeterminate_override: Option<bool>,
     script: Option<Box<ScriptElementState>>,
     style_children_parsing: bool,
     pub(super) style_is_module: Option<bool>,
@@ -425,8 +427,8 @@ impl ElementControlState {
         self.output_default_value.as_ref()
     }
 
-    pub fn indeterminate(&self) -> bool {
-        self.indeterminate
+    pub fn indeterminate_override(&self) -> Option<bool> {
+        self.indeterminate_override
     }
 
     pub fn select_explicit_none(&self) -> bool {
@@ -746,11 +748,11 @@ impl ElementControlState {
         true
     }
 
-    pub fn set_indeterminate(&mut self, indeterminate: bool) -> bool {
-        if self.indeterminate == indeterminate {
+    pub fn set_indeterminate_override(&mut self, value: Option<bool>) -> bool {
+        if self.indeterminate_override == value {
             return false;
         }
-        self.indeterminate = indeterminate;
+        self.indeterminate_override = value;
         true
     }
 
