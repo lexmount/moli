@@ -18,6 +18,10 @@ use super::model::{
     LayoutScrollbarControls, LayoutSize, LayoutTransform2D, LayoutViewport,
 };
 
+fn allocation<T>(capacity: usize) -> usize {
+    capacity.saturating_mul(size_of::<T>())
+}
+
 /// A source object without a CSS box, expressed in its owner's local space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutObjectGeometry<N> {
@@ -660,10 +664,6 @@ where
     }
 
     pub(crate) fn box_bytes(layout_box: &FrozenLayoutBox<N>) -> usize {
-        fn allocation<T>(capacity: usize) -> usize {
-            capacity.saturating_mul(size_of::<T>())
-        }
-
         let fragment_bytes = allocation::<LayoutFragmentId>(layout_box.fragments.capacity());
         let grid_bytes = layout_box.resolved_grid_tracks.as_ref().map_or(0, |grid| {
             let numeric_bytes = [
@@ -710,11 +710,14 @@ where
         }
     }
 
-    pub fn retention_metrics(&self) -> LayoutTreeRetentionMetrics {
-        fn allocation<T>(capacity: usize) -> usize {
-            capacity.saturating_mul(std::mem::size_of::<T>())
-        }
+    pub(crate) fn split_inline_allocations(&self) -> usize {
+        self.split_inline_boxes.values().fold(
+            allocation::<(N, Vec<LayoutOutputBoxId>)>(self.split_inline_boxes.capacity()),
+            |bytes, boxes| bytes.saturating_add(allocation::<LayoutOutputBoxId>(boxes.capacity())),
+        )
+    }
 
+    pub fn retention_metrics(&self) -> LayoutTreeRetentionMetrics {
         let box_allocations = self.box_allocations();
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
@@ -723,12 +726,7 @@ where
             .saturating_add(allocation::<LayoutScrollbarControls>(
                 self.scrollbar_controls.capacity(),
             ))
-            .saturating_add(self.split_inline_boxes.values().fold(
-                allocation::<(N, Vec<LayoutOutputBoxId>)>(self.split_inline_boxes.capacity()),
-                |bytes, boxes| {
-                    bytes.saturating_add(allocation::<LayoutOutputBoxId>(boxes.capacity()))
-                },
-            ))
+            .saturating_add(self.split_inline_allocations())
             .saturating_add(allocation::<LayoutFragmentBoxModel>(
                 self.inline_box_models.capacity(),
             ))

@@ -36,7 +36,6 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
                 .iter()
                 .any(|(id, _)| id.index() >= prefix)
             || scroll.sticky.keys().any(|&i| i >= prefix)
-            || !previous.split_inline_boxes.is_empty()
             || scroll.fixed.iter().any(|&i| i >= prefix)
             || previous
                 .scrollbar_controls
@@ -135,6 +134,28 @@ impl<'a, N: Copy + Debug + Eq + Hash> OutputProjection<'a, N> {
             {
                 work.push(parent.index());
             }
+        }
+        // Split inline geometry lists both continuations and promoted blocks
+        // in construction order. Reuse it only for wholly untouched groups.
+        let splits = &previous.split_inline_boxes;
+        if !splits.is_empty()
+            && (splits
+                .values()
+                .flatten()
+                .any(|id| id.index() >= prefix || ids.contains(&id.index()))
+                || ids.iter().any(|&i| {
+                    // A new block may join an existing group through its
+                    // structural parent without adding a continuation.
+                    let item = &world.boxes[i];
+                    item.source.is_some()
+                        && item.is_block_in_flow()
+                        && item
+                            .structural_parent
+                            .and_then(|id| world.boxes[id].source)
+                            .is_some_and(|parent| splits.contains_key(&parent))
+                }))
+        {
+            return None;
         }
         let mut ids: Vec<_> = ids.into_iter().collect();
         ids.sort_unstable();

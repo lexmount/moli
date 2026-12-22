@@ -489,6 +489,7 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
                 self.patch.boxes - changed,
                 &suffix.boxes,
             ))
+            .saturating_add(tree.split_inline_allocations())
             .saturating_add(scroll.estimated_bytes())
             .saturating_add(scroll.local_space_growth(total))
             .saturating_add(
@@ -566,6 +567,7 @@ impl<N: Copy + Debug + Eq + Hash> ScreenLayoutUpdate<N> {
         tree.scroll_projection = Some(scroll);
         tree.clip_chain = std::mem::take(&mut previous.clip_chain);
         tree.image_sources = std::mem::take(&mut previous.image_sources);
+        tree.split_inline_boxes = std::mem::take(&mut previous.split_inline_boxes);
         if let Some(old) = previous.published_svg_layouts.take() {
             for s in &old.layouts {
                 previous.boxes[s.viewport.owner.index()].svg_layout = None;
