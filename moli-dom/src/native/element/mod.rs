@@ -685,7 +685,11 @@ impl Element {
     }
 
     pub fn indeterminate(&self) -> bool {
-        self.control_state().indeterminate()
+        self.is_html_input()
+            && self
+                .control_state()
+                .indeterminate_override()
+                .unwrap_or_else(|| self.has_attribute("defaultindeterminate"))
     }
 
     pub fn script_async(&self) -> bool {
@@ -772,7 +776,7 @@ impl Element {
         }
         if self.is_html_input() {
             self.set_checked_with_dirty(source.checked(), source.checked_dirty());
-            self.set_indeterminate(source.indeterminate());
+            self.set_indeterminate_override(source.control_state().indeterminate_override());
         }
     }
 
@@ -910,10 +914,14 @@ impl Element {
     }
 
     pub fn set_indeterminate(&mut self, indeterminate: bool) -> bool {
+        self.set_indeterminate_override(Some(indeterminate))
+    }
+
+    pub(crate) fn set_indeterminate_override(&mut self, value: Option<bool>) -> bool {
         if !self.is_html_input() {
             return false;
         }
-        self.control_state_mut().set_indeterminate(indeterminate)
+        self.control_state_mut().set_indeterminate_override(value)
     }
 
     pub fn set_script_force_async(&mut self, force_async: bool) -> bool {

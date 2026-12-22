@@ -946,6 +946,10 @@ impl DomHost {
     }
 
     pub fn set_indeterminate_state(&mut self, handle: DomHandle, indeterminate: bool) -> bool {
+        self.set_indeterminate_override(handle, Some(indeterminate))
+    }
+
+    pub fn set_indeterminate_override(&mut self, handle: DomHandle, value: Option<bool>) -> bool {
         let did_change = {
             let Some(element) = self
                 .node_mut(handle)
@@ -953,7 +957,7 @@ impl DomHost {
             else {
                 return false;
             };
-            element.set_indeterminate(indeterminate)
+            element.set_indeterminate_override(value)
         };
         if did_change {
             self.record_mutation(MutationScope::LocalState, [handle]);
