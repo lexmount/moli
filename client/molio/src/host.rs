@@ -196,42 +196,28 @@ impl TabCommand {
         }
     }
 
-    fn is_drag_input(&self) -> bool {
-        matches!(self, Self::Pointer { input, .. } if input.buttons != 0 || input.event == "mouseup")
-    }
-
-    fn collect_batch(
-        mut self,
-        commands: &mut mpsc::UnboundedReceiver<Self>,
+    /// Transfer the moves already waiting before forwarding a display tick.
+    /// Include the lookahead, stop at the first other command and leave new
+    /// arrivals for the next turn so a continuous drag cannot starve the clock.
+    fn drain_mouse_moves(
         queued: &mut Option<Self>,
-    ) -> (Self, Vec<RendererViewportPointerSample>) {
-        // Bound each turn, leaving any excess samples in FIFO order. Only
-        // the final position needs a hit test and a DOM dispatch.
-        const MAX_SAMPLES: usize = 256;
-        let mut samples = Vec::new();
-        loop {
-            if let Self::Pointer {
-                input, sampled_at, ..
-            } = &self
-            {
-                samples.push(RendererViewportPointerSample {
-                    position: input.position,
-                    sampled_at: *sampled_at,
-                });
-                if samples.len() == MAX_SAMPLES {
+        commands: &mut mpsc::UnboundedReceiver<Self>,
+        mut push: impl FnMut(RendererViewportPointerInput, Instant),
+    ) {
+        let pending = commands.len() + usize::from(queued.is_some());
+        for _ in 0..pending {
+            match queued.take().or_else(|| commands.try_recv().ok()) {
+                Some(Self::Pointer {
+                    input, sampled_at, ..
+                }) if input.event == "mousemove" => {
+                    push(input, sampled_at);
+                }
+                next => {
+                    *queued = next;
                     break;
                 }
             }
-            let Ok(mut next) = commands.try_recv() else {
-                break;
-            };
-            if !self.coalesce_into(&mut next) {
-                *queued = Some(next);
-                break;
-            }
-            self = next;
         }
-        (self, samples)
     }
 
     fn coalesce_into(&self, next: &mut Self) -> bool {
@@ -280,20 +266,6 @@ impl TabCommand {
                 }
                 *factor = combined;
                 true
-            }
-            (
-                Self::Pointer {
-                    input: previous, ..
-                },
-                Self::Pointer { input: next, .. },
-            ) => {
-                previous.event == "mousemove"
-                    && next.event == "mousemove"
-                    && previous.document == next.document
-                    && previous.viewport_revision == next.viewport_revision
-                    && previous.button == next.button
-                    && previous.buttons == next.buttons
-                    && previous.modifiers == next.modifiers
             }
             _ => false,
         }
@@ -777,7 +749,7 @@ async fn run_tab(
     tab.state
         .send_modify(|state| state.target_id = target_id.clone());
     let mut surface = None;
-    let mut capture = None;
+    let mut capture: Option<ViewportCapture> = None;
     let mut navigation = None;
     let mut favicon_task: Option<JoinHandle<Option<Arc<gpui::RenderImage>>>> = None;
     let mut queued = initial_url.map(|url| TabCommand::Navigate(Some(url)));
@@ -796,24 +768,12 @@ async fn run_tab(
     };
     navigation_updates.mark_changed();
 
-    let mut drag_since_tick = false;
     loop {
-        // When input and the display clock are both ready, let the next
-        // animation frame observe one fresh drag batch. Give a pending tick
-        // priority over the following batch even under continuous input.
-        if queued.is_none() {
-            queued = tab.commands.try_recv().ok();
+        if let Some(capture) = &capture {
+            TabCommand::drain_mouse_moves(&mut queued, &mut tab.commands, |input, sampled_at| {
+                capture.frames.queue_mouse_move(input, sampled_at);
+            });
         }
-        let display_active = activity.visible && capture.is_some();
-        let drag_ready = queued.as_ref().is_some_and(TabCommand::is_drag_input);
-        let input_first = drag_ready && !drag_since_tick;
-        let tick_first = display_active
-            && drag_ready
-            && drag_since_tick
-            && tab
-                .display_ticks
-                .as_ref()
-                .is_some_and(|clock| clock.has_changed().unwrap_or(false));
         tokio::select! {
             Ok(()) = prefers_dark.changed() => {
                 if let Err(error) = page.refresh_viewport_color_scheme().await {
@@ -896,8 +856,7 @@ async fn run_tab(
                     return *clock.borrow_and_update();
                 }
                 pending().await
-            }, if display_active && !input_first => {
-                drag_since_tick = false;
+            }, if activity.visible && capture.is_some() => {
                 let (revision, time) = tick;
                 let _ = page.viewport_display_tick(revision, time).await;
             }
@@ -916,15 +875,28 @@ async fn run_tab(
                 Some(ViewportUpdate::ResourceChanged) => { let _ = page.wake_viewport_frames().await; }
                 None => { capture = None; }
             },
-            command = async {
-                match queued.take() {
-                    Some(command) => Some(command),
-                    None => tab.commands.recv().await,
+            next = tab.commands.recv(), if queued.is_none() => {
+                let Some(next) = next else { break };
+                queued = Some(next);
+            }
+            Some(mut command) = async { queued.take() }, if queued.is_some() => {
+                if let Some(capture) = &capture {
+                    // Preserve input order even if the next frame is still far away.
+                    for (input, samples) in capture.frames.take_mouse_moves() {
+                        if let Err(error) = page.dispatch_viewport_pointer_with_samples(input, samples).await {
+                            eprintln!("Could not dispatch viewport mouse move: {error:#}");
+                        }
+                    }
                 }
-            }, if !tick_first => {
-                let Some(command) = command else { break };
-                let (command, samples) = command.collect_batch(&mut tab.commands, &mut queued);
-                drag_since_tick |= display_active && command.is_drag_input();
+                if matches!(command, TabCommand::Viewport { .. } | TabCommand::Pinch { .. }) {
+                    while let Ok(mut next) = tab.commands.try_recv() {
+                        if !command.coalesce_into(&mut next) {
+                            queued = Some(next);
+                            break;
+                        }
+                        command = next;
+                    }
+                }
                 let result = match command {
                     TabCommand::Navigate(target) => {
                         if let Some(previous) = navigation.take() {
@@ -1028,7 +1000,8 @@ async fn run_tab(
                             Ok(())
                         }
                     }
-                    TabCommand::Pointer { input, context_menu, .. } if activity.visible => {
+                    TabCommand::Pointer { input, sampled_at, context_menu } if activity.visible => {
+                        let samples = vec![RendererViewportPointerSample { position: input.position, sampled_at }];
                         let refresh = activity.focused && input.event != "mousemove";
                         match page.dispatch_viewport_pointer_with_samples(input, samples).await {
                             Ok(Some(outcome)) => {
@@ -1301,90 +1274,47 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
-    fn test_drag() -> RendererViewportPointerInput {
+    #[test]
+    fn host_drains_only_the_moves_pending_before_the_next_command() {
         use moli_core::{
-            PageId, RendererViewportPointerInput as Pointer,
+            PageId,
             page::{RendererDocumentToken, RendererFrameToken, RendererLifecycleEpoch},
         };
-
         let page_id = PageId::new_for_testing(1);
-        let document = RendererDocumentLifecycleIdentity {
-            frame: RendererFrameToken { page_id },
-            document: RendererDocumentToken::new_for_testing(page_id, 1),
-            epoch: RendererLifecycleEpoch(0),
-        };
-        Pointer {
-            document,
+        let drag = RendererViewportPointerInput {
+            document: RendererDocumentLifecycleIdentity {
+                frame: RendererFrameToken { page_id },
+                document: RendererDocumentToken::new_for_testing(page_id, 1),
+                epoch: RendererLifecycleEpoch(0),
+            },
             viewport_revision: 1,
-            position: (10., 10.),
+            position: (0., 10.),
             event: "mousemove",
             button: -1,
             buttons: 1,
             click_count: 0,
             modifiers: 0,
-        }
-    }
-
-    #[test]
-    fn queued_mouse_moves_keep_the_latest_position_within_a_drag() {
-        use moli_core::{RendererViewportPointerInput as Pointer, page::RendererLifecycleEpoch};
-        let drag = test_drag();
-        for buttons in [0, 1, 3] {
-            let first = Pointer { buttons, ..drag };
-            let mut next = TabCommand::pointer(Pointer {
-                position: (30., 20.),
-                ..first
-            });
-            assert!(TabCommand::pointer(first).coalesce_into(&mut next));
-            let TabCommand::Pointer { input, .. } = next else {
-                unreachable!()
-            };
-            assert_eq!(input.position, (30., 20.));
-        }
-
-        let mut navigated = drag;
-        navigated.document.epoch = RendererLifecycleEpoch(1);
-        for boundary in [
-            Pointer {
-                event: "mousedown",
-                button: 0,
-                ..drag
-            },
-            Pointer {
-                event: "mouseup",
-                button: 0,
-                buttons: 0,
-                ..drag
-            },
-            Pointer { buttons: 0, ..drag },
-            Pointer { buttons: 3, ..drag },
-            Pointer { button: 0, ..drag },
-            Pointer {
-                modifiers: 1,
-                ..drag
-            },
-            Pointer {
-                viewport_revision: 2,
-                ..drag
-            },
-            navigated,
-        ] {
-            assert!(!TabCommand::pointer(drag).coalesce_into(&mut TabCommand::pointer(boundary)));
-            assert!(!TabCommand::pointer(boundary).coalesce_into(&mut TabCommand::pointer(drag)));
-        }
-    }
-
-    #[test]
-    fn drag_batches_preserve_samples_and_do_not_swallow_release() {
-        let drag = test_drag();
+        };
         let (tx, mut rx) = mpsc::unbounded_channel();
-        for i in 0..600 {
+        let mut queued = Some(TabCommand::pointer(drag));
+        for x in 1..600 {
             tx.send(TabCommand::pointer(RendererViewportPointerInput {
-                position: (f64::from(i), 10.),
+                position: (f64::from(x), 10.),
                 ..drag
             }))
             .unwrap();
         }
+        let mut seen = 0;
+        TabCommand::drain_mouse_moves(&mut queued, &mut rx, |input, _| {
+            assert_eq!(input.position.0, f64::from(seen));
+            if seen == 0 {
+                tx.send(TabCommand::pointer(drag)).unwrap();
+            }
+            seen += 1;
+        });
+        assert_eq!(seen, 600);
+        assert!(queued.is_none());
+        assert_eq!(rx.len(), 1);
         tx.send(TabCommand::pointer(RendererViewportPointerInput {
             event: "mouseup",
             button: 0,
@@ -1392,33 +1322,13 @@ mod tests {
             ..drag
         }))
         .unwrap();
-        let mut queued = None;
-        let mut seen = Vec::new();
-        let mut batches = 0;
-        loop {
-            let first = queued.take().unwrap_or_else(|| rx.try_recv().unwrap());
-            let (last, samples) = first.collect_batch(&mut rx, &mut queued);
-            let TabCommand::Pointer { input, .. } = last else {
-                unreachable!()
-            };
-            if input.event == "mouseup" {
-                assert_eq!(samples.len(), 1);
-                assert_eq!(samples[0].position, input.position);
-                break;
-            }
-            assert_eq!(samples.last().unwrap().position, input.position);
-            batches += 1;
-            seen.extend(samples);
-        }
-        assert!(batches > 1);
-        assert_eq!(seen.len(), 600);
+        tx.send(TabCommand::pointer(drag)).unwrap();
+        TabCommand::drain_mouse_moves(&mut queued, &mut rx, |_, _| seen += 1);
+        assert_eq!(seen, 601);
         assert!(
-            seen.windows(2)
-                .all(|pair| pair[0].sampled_at <= pair[1].sampled_at)
+            matches!(queued, Some(TabCommand::Pointer { input, .. }) if input.event == "mouseup")
         );
-        for (i, sample) in seen.iter().enumerate() {
-            assert_eq!(sample.position, (i as f64, 10.));
-        }
+        assert_eq!(rx.len(), 1);
     }
 
     async fn read_http_request(
@@ -2392,6 +2302,49 @@ mod tests {
         })
         .await??;
         Ok(document)
+    }
+
+    #[tokio::test]
+    async fn mouse_moves_wake_an_idle_tab_and_reach_the_page_before_release() -> Result<()> {
+        let (host, _events) = BrowserHost::start(None, None, None)?;
+        let mut tab = host.open_tab()?;
+        navigate(
+            &tab,
+            "data:text/html,<title>Moves</title><style>html{background:red}</style><script>
+             const style = document.documentElement.style;
+             let lastDrag;
+             document.addEventListener('mousemove', e => {
+                 if (e.buttons) lastDrag = e.clientX;
+                 else style.background = 'lime';
+             });
+             document.addEventListener('mouseup', () => {
+                 if (lastDrag === 22) style.background = 'blue';
+             });
+             </script>",
+        )?;
+        let document = show_tab(&mut tab, "Moves", 1, [0, 0, 255, 255]).await?;
+        let send = |event, buttons, x| {
+            let moving = event == "mousemove";
+            tab.commands
+                .send(TabCommand::pointer(RendererViewportPointerInput {
+                    document,
+                    viewport_revision: 1,
+                    event,
+                    position: (x, 10.),
+                    button: if moving { -1 } else { 0 },
+                    buttons,
+                    click_count: i32::from(!moving),
+                    modifiers: 0,
+                }))
+                .map_err(|_| anyhow::anyhow!("dispatch viewport pointer"))
+        };
+        send("mousemove", 0, 10.)?;
+        wait_for_color(&tab, [0, 255, 0, 255]).await?;
+        send("mousedown", 1, 10.)?;
+        send("mousemove", 1, 15.)?;
+        send("mousemove", 1, 22.)?;
+        send("mouseup", 0, 24.)?;
+        wait_for_color(&tab, [255, 0, 0, 255]).await
     }
 
     #[tokio::test]

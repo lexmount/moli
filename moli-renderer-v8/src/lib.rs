@@ -380,10 +380,10 @@ pub use runtime::{
     RendererViewportClipboardSource, RendererViewportContextMenu, RendererViewportCopyTarget,
     RendererViewportCursor, RendererViewportCursorKind, RendererViewportEdit,
     RendererViewportEditAction, RendererViewportEditReply, RendererViewportEditor,
-    RendererViewportFrame, RendererViewportMenuResource, RendererViewportNavigation,
-    RendererViewportPinch, RendererViewportPointerInput, RendererViewportPointerSample,
-    RendererViewportState, RendererViewportSubscription, RendererViewportWheelInput,
-    RendererViewportWheelPhase, ViewportDocumentSource,
+    RendererViewportFrame, RendererViewportMenuResource, RendererViewportMouseMoves,
+    RendererViewportNavigation, RendererViewportPinch, RendererViewportPointerInput,
+    RendererViewportPointerSample, RendererViewportState, RendererViewportSubscription,
+    RendererViewportWheelInput, RendererViewportWheelPhase, ViewportDocumentSource,
 };
 pub use service_worker_runtime::ServiceWorkerResourceStore;
 pub use shared_worker_runtime::RendererSharedWorkerRuntimeDiagnostics;

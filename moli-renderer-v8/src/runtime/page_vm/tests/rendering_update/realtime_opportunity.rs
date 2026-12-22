@@ -131,6 +131,7 @@ fn realtime_viewport_requests_display_ticks_until_it_is_idle() {
             updates,
             cursor: watch::Sender::new(None),
             display_tick_requests,
+            mouse_moves: Default::default(),
             resource_wake: Arc::new(Notify::new()),
         })
         .unwrap();
@@ -181,9 +182,9 @@ fn realtime_viewport_requests_display_ticks_until_it_is_idle() {
 #[test]
 fn realtime_viewport_exposes_drag_samples_once_per_move() {
     use crate::runtime::{
-        RendererViewportPointerInput, RendererViewportPointerSample, RendererViewportSubscription,
+        RendererViewportMouseMoves, RendererViewportPointerInput, RendererViewportSubscription,
     };
-    use std::time::Instant;
+    use std::{sync::Arc, time::Instant};
     use tokio::sync::watch;
 
     run_page_vm_large_stack_async_test("viewport-drag-samples", || async move {
@@ -218,6 +219,7 @@ fn realtime_viewport_exposes_drag_samples_once_per_move() {
         "#,
             )
             .unwrap();
+        let mouse_moves = Arc::new(RendererViewportMouseMoves::default());
         let (updates, _frames) = watch::channel(None);
         page.subscribe_viewport_frames(RendererViewportSubscription {
             surface: Default::default(),
@@ -226,6 +228,7 @@ fn realtime_viewport_exposes_drag_samples_once_per_move() {
             updates: updates.clone(),
             cursor: watch::Sender::new(None),
             display_tick_requests: watch::Sender::new(None),
+            mouse_moves: Arc::clone(&mouse_moves),
             resource_wake: Default::default(),
         })
         .unwrap();
@@ -250,16 +253,22 @@ fn realtime_viewport_exposes_drag_samples_once_per_move() {
             position: (32., 22.),
             ..press
         };
-        let samples = [(26., 20.), (38., 28.), drag.position]
-            .into_iter()
-            .map(|position| RendererViewportPointerSample {
-                position,
-                sampled_at: Instant::now(),
-            })
-            .collect();
-        page.dispatch_viewport_pointer(drag, samples)
-            .unwrap()
+        page.vm_mut()
+            .eval("requestAnimationFrame(() => window.movesAtFrame = moves.length)")
             .unwrap();
+        for (i, position) in [(26., 20.), (38., 28.), drag.position]
+            .into_iter()
+            .enumerate()
+        {
+            let first = mouse_moves.push(
+                RendererViewportPointerInput { position, ..drag },
+                Instant::now(),
+            );
+            assert_eq!(first, i == 0);
+        }
+        assert_eq!(page.vm_mut().eval("moves.length").unwrap(), "0");
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("window.movesAtFrame").unwrap(), "3");
         assert_eq!(
             page.vm_mut()
                 .eval("JSON.stringify(moves.splice(0))")
@@ -275,9 +284,9 @@ fn realtime_viewport_exposes_drag_samples_once_per_move() {
             position: (31., 30.),
             ..drag
         };
-        page.dispatch_viewport_pointer(next, vec![])
-            .unwrap()
-            .unwrap();
+        assert!(mouse_moves.push(next, Instant::now()));
+        page.wake_viewport_frames();
+        run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(
             page.vm_mut()
                 .eval("JSON.stringify(moves.splice(0)[1])")
@@ -375,6 +384,7 @@ fn realtime_viewport_repositions_a_stationary_mouse_without_a_dom_move() {
                 updates,
                 cursor: watch::Sender::new(None),
                 display_tick_requests: watch::Sender::new(None),
+                mouse_moves: Default::default(),
                 resource_wake: Default::default(),
             })
             .unwrap();
@@ -1762,6 +1772,7 @@ fn realtime_viewport_samples_animations_once_per_frame() {
             updates,
             cursor: watch::Sender::new(None),
             display_tick_requests,
+            mouse_moves: Default::default(),
             resource_wake: Arc::new(Notify::new()),
         })
         .unwrap();

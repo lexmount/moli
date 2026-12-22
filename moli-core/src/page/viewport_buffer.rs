@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc, time::Instant};
 
 use anyhow::{Context as _, Result};
 use moli_page_types::ViewportSurface;
@@ -7,7 +7,7 @@ use moli_paint::{
 };
 use moli_renderer_v8::{
     RendererDocumentLifecycleIdentity, RendererRasterStream, RendererViewportCursor,
-    RendererViewportFrame,
+    RendererViewportFrame, RendererViewportPointerInput, RendererViewportPointerSample,
 };
 use parking_lot::Mutex;
 use tokio::{sync::watch, task::JoinHandle};
@@ -342,6 +342,23 @@ pub struct BufferedViewportFrames {
 }
 
 impl BufferedViewportFrames {
+    /// Wake even an idle page for the first move. Subsequent samples share that frame.
+    pub fn queue_mouse_move(&self, input: RendererViewportPointerInput, sampled_at: Instant) {
+        if self.frames.mouse_moves.push(input, sampled_at) {
+            self.frames.resource_wake.notify_one();
+        }
+    }
+
+    /// A discrete command must not overtake moves still waiting for a frame.
+    pub fn take_mouse_moves(
+        &self,
+    ) -> Vec<(
+        RendererViewportPointerInput,
+        Vec<RendererViewportPointerSample>,
+    )> {
+        self.frames.mouse_moves.take()
+    }
+
     pub async fn changed(&mut self) -> Result<ViewportUpdate, watch::error::RecvError> {
         loop {
             tokio::select! {
