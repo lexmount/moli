@@ -708,14 +708,15 @@ fn manual_text_track_array<'s>(
     array
 }
 
-fn update_media_text_track_list<'s>(
+// Selection needs tree order but must not publish the list or queue addtrack.
+fn collect_media_text_tracks<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     media: v8::Local<'s, v8::Object>,
-    list: v8::Local<'s, v8::Object>,
-) {
-    let previous_items = indexed_items(scope, list);
+    media_target: Option<(*mut PageScriptHost, DomHandle)>,
+    queue_loads: bool,
+) -> Vec<v8::Local<'s, v8::Value>> {
     let mut items = Vec::new();
-    let media_target = node_runtime_and_handle_from_object_or_detached(scope, media).ok();
+
     if let Some((runtime_ptr, handle)) = media_target {
         let runtime = unsafe { &*runtime_ptr };
         for child in runtime.dom_host().child_handles(handle) {
@@ -730,7 +731,9 @@ fn update_media_text_track_list<'s>(
             if let Some(track) = track {
                 items.push(track);
             }
-            queue_text_track_load_if_needed(scope, runtime_ptr, child);
+            if queue_loads {
+                queue_text_track_load_if_needed(scope, runtime_ptr, child);
+            }
         }
     }
     let manual = manual_text_track_array(scope, media);
@@ -739,6 +742,17 @@ fn update_media_text_track_list<'s>(
             items.push(track);
         }
     }
+    items
+}
+
+fn update_media_text_track_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    media: v8::Local<'s, v8::Object>,
+    list: v8::Local<'s, v8::Object>,
+) {
+    let previous_items = indexed_items(scope, list);
+    let media_target = node_runtime_and_handle_from_object_or_detached(scope, media).ok();
+    let items = collect_media_text_tracks(scope, media, media_target, true);
     update_indexed_list(scope, list, &items);
     for item in items {
         if previous_items
@@ -770,20 +784,26 @@ fn text_track_kind_getter<'s>(
     let Some(receiver) = text_track_receiver(scope, &args) else {
         return;
     };
-    let kind = if owner_track_handle(scope, receiver).is_some() {
-        owner_track_attribute(scope, receiver, "kind")
-    } else {
-        private_string(scope, receiver, TEXT_TRACK_KIND_SLOT)
-    };
-    let value = kind
-        .as_deref()
-        .map(canonical_text_track_kind)
-        .unwrap_or("subtitles");
+    let value = text_track_kind(scope, receiver);
     rv.set(
         v8_string(scope, value)
             .unwrap_or_else(|| v8str(scope, ""))
             .into(),
     );
+}
+
+fn text_track_kind<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    track: v8::Local<'s, v8::Object>,
+) -> &'static str {
+    let kind = if owner_track_handle(scope, track).is_some() {
+        owner_track_attribute(scope, track, "kind")
+    } else {
+        private_string(scope, track, TEXT_TRACK_KIND_SLOT)
+    };
+    kind.as_deref()
+        .map(canonical_text_track_kind)
+        .unwrap_or("subtitles")
 }
 
 fn text_track_id_getter<'s>(
@@ -1304,16 +1324,76 @@ pub(in crate::native_bridge) fn apply_default_text_track_modes_for_media(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     media_handle: DomHandle,
-) {
+) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    let handles = runtime
+    let has_default_track = runtime
         .dom_host()
         .child_handles(media_handle)
-        .filter(|handle| runtime.dom_host().is_html_element_named(*handle, "track"))
-        .collect::<Vec<_>>();
-    for handle in handles {
-        apply_default_text_track_mode_for_track(scope, runtime_ptr, handle);
+        .any(|handle| {
+            runtime.dom_host().is_html_element_named(handle, "track")
+                && element_attribute(runtime, handle, "default").is_some()
+        });
+    if !has_default_track {
+        return false;
     }
+    let Some(media) = node_wrapper_from_handle(scope, media_handle) else {
+        return false;
+    };
+    struct SelectionCandidate<'s> {
+        track: v8::Local<'s, v8::Object>,
+        kind: &'static str,
+        mode: String,
+        default_owner: Option<DomHandle>,
+    }
+
+    let candidates: Vec<_> =
+        collect_media_text_tracks(scope, media, Some((runtime_ptr, media_handle)), false)
+            .into_iter()
+            .filter_map(|item| v8::Local::<v8::Object>::try_from(item).ok())
+            .map(|track| SelectionCandidate {
+                track,
+                kind: text_track_kind(scope, track),
+                mode: private_string(scope, track, TEXT_TRACK_MODE_SLOT).unwrap_or_default(),
+                default_owner: owner_track_handle(scope, track).filter(|handle| {
+                    element_attribute(unsafe { &*runtime_ptr }, *handle, "default").is_some()
+                }),
+            })
+            .collect();
+    let mut selections = Vec::new();
+    let showing_groups: [&[_]; 2] = [&["subtitles", "captions"], &["descriptions"]];
+    for kinds in showing_groups {
+        if candidates
+            .iter()
+            .any(|candidate| kinds.contains(&candidate.kind) && candidate.mode == "showing")
+        {
+            continue;
+        }
+        let first_default = candidates
+            .iter()
+            .filter(|candidate| kinds.contains(&candidate.kind) && candidate.mode == "disabled")
+            .find_map(|candidate| {
+                candidate
+                    .default_owner
+                    .map(|handle| (candidate.track, handle))
+            });
+        if let Some((track, handle)) = first_default {
+            selections.push((track, handle, "showing"));
+        }
+    }
+    for candidate in candidates {
+        if matches!(candidate.kind, "chapters" | "metadata")
+            && candidate.mode == "disabled"
+            && let Some(handle) = candidate.default_owner
+        {
+            selections.push((candidate.track, handle, "hidden"));
+        }
+    }
+    let applied = !selections.is_empty();
+    for (track, handle, mode) in selections {
+        set_text_track_mode(scope, track, mode);
+        queue_text_track_load_if_needed(scope, runtime_ptr, handle);
+    }
+    applied
 }
 
 pub(crate) fn queue_default_text_track_mode_if_needed(
@@ -1336,28 +1416,11 @@ pub(crate) fn apply_default_text_track_mode_for_track(
     handle: DomHandle,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    if !track_has_media_parent(runtime, handle)
-        || element_attribute(runtime, handle, "default").is_none()
-    {
-        return false;
-    }
-    let Some(wrapper) = node_wrapper_from_handle(scope, handle) else {
+    let Some(media) = track_media_parent(runtime, handle) else {
         return false;
     };
-    let Some(track) = ensure_track_element_text_track(scope, runtime, wrapper, handle) else {
-        return false;
-    };
-    if private_string(scope, track, TEXT_TRACK_MODE_SLOT).as_deref() != Some("disabled") {
-        return false;
-    }
-    let kind = element_attribute(runtime, handle, "kind");
-    let mode = match kind.as_deref().map(canonical_text_track_kind) {
-        Some("chapters" | "metadata") => "hidden",
-        _ => "showing",
-    };
-    set_text_track_mode(scope, track, mode);
-    queue_text_track_load_if_needed(scope, runtime_ptr, handle);
-    true
+    element_attribute(runtime, handle, "default").is_some()
+        && apply_default_text_track_modes_for_media(scope, runtime_ptr, media)
 }
 
 pub(crate) fn queue_text_track_load_if_needed(

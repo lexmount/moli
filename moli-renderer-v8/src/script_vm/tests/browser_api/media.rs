@@ -2390,6 +2390,50 @@ async fn media_text_track_list_addtrack_events_are_queued() {
 }
 
 #[tokio::test]
+async fn default_text_tracks_honor_showing_groups_and_live_order() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://default-track-groups.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const video = document.createElement('video');
+        const media = document.createElement('audio');
+        const add = (parent, kind) => {
+            const node = document.createElement('track');
+            node.kind = kind;
+            node.default = true;
+            parent.append(node);
+            return node.track;
+        };
+        (document.body || document.documentElement || document).appendChild(video);
+        video.after(media);
+        const manual = media.addTextTrack("captions");
+        manual.mode = "showing";
+        const observed = [add(video, "subtitles"), add(video, "captions"),
+            add(video, "descriptions"), add(video, "descriptions"),
+            add(video, "metadata"), add(video, "chapters"),
+            add(media, "subtitles"), manual];
+    "#,
+    )
+    .unwrap();
+    for _ in 0..32 {
+        if !vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        vm.eval("observed.map(t => t.mode).join('|')").unwrap(),
+        "showing|disabled|showing|disabled|hidden|hidden|disabled|showing"
+    );
+}
+
+#[tokio::test]
 async fn media_text_track_mode_change_notifications_are_coalesced() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
