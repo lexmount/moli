@@ -216,6 +216,13 @@
 //! policy. An already-built `getter_value` requires an unchecked declaration
 //! or member because the macro cannot adapt the existing function.
 //!
+//! Use `resolved_getter`, `resolved_setter` or `resolved_callback` in place of
+//! `getter`, `setter` or `callback` to receive the checked [`WebApiInstance`]
+//! immediately after the scope argument. The original `args.this()` remains
+//! available for JavaScript identity. These forms require the default interface
+//! check and can be selected independently for each half of an accessor.
+//! Resolve mutable host state after any argument conversions that can run JS.
+//!
 //! Custom native predicates have signature
 //! `fn(&mut v8::PinScope, v8::Local<v8::Object>) -> bool`. Use them for checks
 //! that require a different native brand or additional native resource state.

@@ -5,9 +5,9 @@ use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Error, Field, Fields, GenericParam, Ident, Lit, LitStr, Type};
 
 use crate::attrs::{
-    ConstructorAttr, ConstructorDefaultAttr, FieldAttrs, FieldDefaults, FieldKind, ObjectAttrs,
-    ObjectRole, RenameRule, ValueInitAttr, parse_field_attrs_with_defaults,
-    parse_function_template_attrs, parse_object_attrs,
+    ConstructorAttr, ConstructorDefaultAttr, FieldAttrs, FieldDefaults, FieldKind, MemberCallback,
+    ObjectAttrs, ObjectRole, ReceiverAttr, RenameRule, ValueInitAttr,
+    parse_field_attrs_with_defaults, parse_function_template_attrs, parse_object_attrs,
 };
 
 /// Static metadata stores mappings so V8's own callback adapter can be resolved
@@ -1606,7 +1606,7 @@ fn expand_accessor_callbacks(
         Option<&syn::Expr>,
     ) -> proc_macro2::TokenStream,
 ) -> (Option<proc_macro2::TokenStream>, proc_macro2::TokenStream) {
-    let mut expand = |callback: &Option<syn::Path>, is_setter| {
+    let mut expand = |callback: &Option<MemberCallback>, is_setter| {
         callback.as_ref().map(|callback| {
             let data = if is_setter {
                 attrs.setter_data.as_ref().or(attrs.data.as_ref())
@@ -1630,7 +1630,7 @@ fn expand_accessor_callbacks(
 /// Generate a native callback adapter, without changing callback data or
 /// introducing a JavaScript wrapper. Receiver checks precede argument conversion.
 fn expand_callback(
-    callback: &syn::Path,
+    callback: &MemberCallback,
     attrs: &crate::attrs::FieldAttrs,
     is_setter: bool,
 ) -> proc_macro2::TokenStream {
@@ -1638,15 +1638,29 @@ fn expand_callback(
     if attrs.receiver.is_none() && attrs.access_policy.is_none() && !returns_promise {
         return quote!(#callback);
     }
-    let receiver_check = attrs.receiver.as_ref().map(|receiver| {
-        let check = quote!(#receiver(scope, args.this()));
-        quote! {
-            if !#check {
-                ::moli_webapi_declare::__private::throw_illegal_invocation(scope);
-                return;
-            }
-        }
-    });
+    let illegal_invocation = quote! {
+        ::moli_webapi_declare::__private::throw_illegal_invocation(scope);
+        return;
+    };
+    let (receiver_check, receiver_arg) = match &attrs.receiver {
+        Some(ReceiverAttr::Interface(interface)) if callback.resolved => (
+            quote! {
+                let Some(__webapi_receiver) = #interface::DESCRIPTOR.resolve_instance(scope, args.this()) else {
+                    #illegal_invocation
+                };
+            },
+            quote!(__webapi_receiver,),
+        ),
+        Some(predicate) => (
+            quote! {
+                if !#predicate(scope, args.this()) {
+                    #illegal_invocation
+                }
+            },
+            quote!(),
+        ),
+        None => (quote!(), quote!()),
+    };
     let access_check = attrs.access_policy.as_ref().map(|policy| {
         quote! {
             if !#policy(scope, args.this()) {
@@ -1678,7 +1692,7 @@ fn expand_callback(
         ) {
             #receiver_check
             #access_check
-            #callback(scope, args, rv);
+            #callback(scope, #receiver_arg args, rv);
         }
         #adapter
     }}
@@ -2063,6 +2077,9 @@ mod tests {
     #[test]
     fn callback_policies_reject_fields_that_cannot_apply_them() {
         let fields: Vec<syn::Field> = vec![
+            syn::parse_quote!(#[webapi(method, resolved_callback = call)] value: ()),
+            syn::parse_quote!(#[webapi(accessor_property, resolved_getter = get, receiver = check)] value: ()),
+            syn::parse_quote!(#[webapi(accessor_property, resolved_setter = set, receiver = false)] value: ()),
             syn::parse_quote!(#[webapi(data_property, receiver = check)] value: ()),
             syn::parse_quote!(#[webapi(static_method, callback = call, receiver = check)] value: ()),
             syn::parse_quote!(#[webapi(native_data_property, getter = get, receiver = check)] value: ()),

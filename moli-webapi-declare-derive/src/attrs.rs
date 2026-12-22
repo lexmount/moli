@@ -1,7 +1,32 @@
 use syn::spanned::Spanned;
 use syn::{Error, Expr, ExprLit, Field, Lit, LitBool, LitInt, LitStr, Path, Token};
 
-pub(crate) type ReceiverAttr = Path;
+#[derive(Clone)]
+pub(crate) enum ReceiverAttr {
+    Interface(Path),
+    Predicate(Path),
+}
+
+impl quote::ToTokens for ReceiverAttr {
+    fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
+        match self {
+            Self::Interface(path) => tokens.extend(quote::quote!(#path::is_instance)),
+            Self::Predicate(path) => path.to_tokens(tokens),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct MemberCallback {
+    pub(crate) path: Path,
+    pub(crate) resolved: bool,
+}
+
+impl quote::ToTokens for MemberCallback {
+    fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
+        self.path.to_tokens(tokens);
+    }
+}
 
 #[derive(Clone)]
 pub(crate) enum ObjectRole {
@@ -20,7 +45,7 @@ impl ObjectRole {
 }
 
 enum ReceiverOverride {
-    Custom(ReceiverAttr),
+    Custom(Path),
     Unchecked,
 }
 
@@ -52,7 +77,7 @@ fn resolve_receiver(
     default: impl FnOnce() -> Option<ReceiverAttr>,
 ) -> Option<ReceiverAttr> {
     match receiver {
-        Some(ReceiverOverride::Custom(predicate)) => Some(predicate),
+        Some(ReceiverOverride::Custom(predicate)) => Some(ReceiverAttr::Predicate(predicate)),
         Some(ReceiverOverride::Unchecked) => None,
         None => default(),
     }
@@ -208,10 +233,10 @@ pub(crate) struct FieldAttrs {
     pub(crate) symbol: Option<LitStr>,
     pub(crate) function_name: Option<LitStr>,
     pub(crate) length: Option<i32>,
-    pub(crate) callback: Option<Path>,
-    pub(crate) getter: Option<Path>,
+    pub(crate) callback: Option<MemberCallback>,
+    pub(crate) getter: Option<MemberCallback>,
     pub(crate) getter_value: Option<Expr>,
-    pub(crate) setter: Option<Path>,
+    pub(crate) setter: Option<MemberCallback>,
     pub(crate) data: Option<Expr>,
     pub(crate) setter_data: Option<Expr>,
     pub(crate) value: Option<Expr>,
@@ -352,7 +377,8 @@ pub(crate) fn parse_object_attrs(attrs: &[syn::Attribute]) -> Result<ObjectAttrs
             .role
             .as_ref()?
             .interface()
-            .map(|interface| syn::parse_quote!(#interface::is_instance))
+            .cloned()
+            .map(ReceiverAttr::Interface)
     });
     Ok(parsed)
 }
@@ -442,7 +468,8 @@ pub(crate) fn parse_function_template_attrs(
         parsed
             .interface
             .as_ref()
-            .map(|interface| syn::parse_quote!(#interface::is_instance))
+            .cloned()
+            .map(ReceiverAttr::Interface)
     });
     Ok(parsed)
 }
@@ -622,12 +649,22 @@ pub(crate) fn parse_field_attrs_with_defaults(
                 parsed.length = Some(length.base10_parse()?);
                 return Ok(());
             }
-            if meta.path.is_ident("callback") {
-                parsed.callback = Some(meta.value()?.parse()?);
+            if meta.path.is_ident("callback") || meta.path.is_ident("resolved_callback") {
+                let callback = MemberCallback {
+                    path: meta.value()?.parse()?,
+                    resolved: meta.path.is_ident("resolved_callback"),
+                };
+                if parsed.callback.replace(callback).is_some() {
+                    return Err(meta.error("field callback can only be specified once"));
+                }
                 return Ok(());
             }
-            if meta.path.is_ident("getter") {
-                if parsed.getter.replace(meta.value()?.parse()?).is_some() {
+            if meta.path.is_ident("getter") || meta.path.is_ident("resolved_getter") {
+                let callback = MemberCallback {
+                    path: meta.value()?.parse()?,
+                    resolved: meta.path.is_ident("resolved_getter"),
+                };
+                if parsed.getter.replace(callback).is_some() {
                     return Err(meta.error("field getter can only be specified once"));
                 }
                 return Ok(());
@@ -642,8 +679,12 @@ pub(crate) fn parse_field_attrs_with_defaults(
                 }
                 return Ok(());
             }
-            if meta.path.is_ident("setter") {
-                if parsed.setter.replace(meta.value()?.parse()?).is_some() {
+            if meta.path.is_ident("setter") || meta.path.is_ident("resolved_setter") {
+                let callback = MemberCallback {
+                    path: meta.value()?.parse()?,
+                    resolved: meta.path.is_ident("resolved_setter"),
+                };
+                if parsed.setter.replace(callback).is_some() {
                     return Err(meta.error("field setter can only be specified once"));
                 }
                 return Ok(());
@@ -708,6 +749,17 @@ pub(crate) fn parse_field_attrs_with_defaults(
         return Err(Error::new(
             field.span(),
             "receiver is only supported on instance methods and accessor_property fields",
+        ));
+    }
+    if !matches!(parsed.receiver, Some(ReceiverAttr::Interface(_)))
+        && [&parsed.callback, &parsed.getter, &parsed.setter]
+            .into_iter()
+            .flatten()
+            .any(|callback| callback.resolved)
+    {
+        return Err(Error::new(
+            field.span(),
+            "a resolved callback requires the default interface receiver check",
         ));
     }
     if parsed.returns_promise
@@ -1198,7 +1250,7 @@ mod tests {
 
     #[test]
     fn inherited_defaults_respect_member_roles() {
-        let receiver = syn::parse_quote!(is_example);
+        let receiver = super::ReceiverAttr::Predicate(syn::parse_quote!(is_example));
         let defaults = FieldDefaults {
             receiver: Some(&receiver),
             data_properties: true,
