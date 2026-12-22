@@ -1,4 +1,4 @@
-use crate::geometry::{DomMatrix2DInit, same_dom_matrix_2d_number};
+use crate::geometry::{DomMatrix2DInit, validated_dom_matrix_2d_init};
 use moli_v8_util::throw_type_error;
 use moli_webidl as webidl;
 
@@ -55,15 +55,5 @@ pub fn transform_init_coefficients(
     scope: &mut v8::PinScope<'_, '_>,
     init: &DomMatrix2DInit,
 ) -> Option<[f64; 6]> {
-    let mut values = [0.0; 6];
-    for (value, (alias, component, default)) in values.iter_mut().zip(init.affine_aliases()) {
-        if let (Some(a), Some(b)) = (alias, component)
-            && !same_dom_matrix_2d_number(a, b)
-        {
-            throw_type_error(scope, "DOMMatrix2DInit contains inconsistent aliases");
-            return None;
-        }
-        *value = alias.or(component).unwrap_or(default);
-    }
-    Some(values)
+    validated_dom_matrix_2d_init(scope, init)
 }

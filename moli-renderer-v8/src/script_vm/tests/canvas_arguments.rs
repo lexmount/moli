@@ -129,6 +129,30 @@ fn canvas_transform_dictionary_reads_members_in_webidl_order() {
 }
 
 #[test]
+fn canvas_and_svg_share_affine_defaults_and_alias_validation() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const ctx = document.createElement('canvas').getContext('2d');
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        const tx = svg.createSVGTransform();
+        const init = {a: 2, m11: 2, m12: 3, e: 5, m42: 7};
+        ctx.setTransform(init);
+        tx.setMatrix(init);
+        const read = m => [m.a, m.b, m.c, m.d, m.e, m.f].join();
+        const expected = '2,3,0,1,5,7';
+        for (const set of [x => ctx.setTransform(x), x => tx.setMatrix(x)]) {
+            try { set({e: 2, m41: 9}); return 'accepted conflict'; }
+            catch (e) { if (!(e instanceof TypeError)) return 'error'; }
+        }
+        return read(ctx.getTransform()) === expected && read(tx.matrix) === expected ? 'ok' : 'matrix';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn canvas_transform_dictionary_getter_exception_preserves_current_transform() {
     check(
         r#"

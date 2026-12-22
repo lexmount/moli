@@ -2773,19 +2773,6 @@ pub struct DomMatrix2DInit {
     m42: Option<f64>,
 }
 
-impl DomMatrix2DInit {
-    pub(crate) fn affine_aliases(&self) -> [(Option<f64>, Option<f64>, f64); 6] {
-        [
-            (self.a, self.m11, 1.0),
-            (self.b, self.m12, 0.0),
-            (self.c, self.m21, 0.0),
-            (self.d, self.m22, 1.0),
-            (self.e, self.m41, 0.0),
-            (self.f, self.m42, 0.0),
-        ]
-    }
-}
-
 pub fn dom_matrix_2d_init_arg<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -2807,6 +2794,13 @@ pub fn dom_matrix_2d_init_arg<'s>(
             return None;
         }
     };
+    validated_dom_matrix_2d_init(scope, &init)
+}
+
+pub(crate) fn validated_dom_matrix_2d_init(
+    scope: &mut v8::PinScope<'_, '_>,
+    init: &DomMatrix2DInit,
+) -> Option<[f64; 6]> {
     Some([
         validated_dom_matrix_2d_alias(scope, "DOMMatrix2DInit", "a", init.a, "m11", init.m11, 1.0)?,
         validated_dom_matrix_2d_alias(scope, "DOMMatrix2DInit", "b", init.b, "m12", init.m12, 0.0)?,
