@@ -3398,6 +3398,29 @@ fn svg_list_and_transform_methods_are_shared_across_elements() {
 }
 
 #[test]
+fn token_list_index_access_tracks_unique_tokens_and_live_descriptors() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const a = document.createElement('a');
+            for (const [attr, list] of [['class', a.classList], ['rel', a.relList]]) {
+                a.setAttribute(attr, '  a b\ta  c\nb c ');
+                if (list.length !== 3 || list.item(1) !== 'b' || list[2] !== 'c') return false;
+                if (Object.getOwnPropertyDescriptor(list, '2').value !== 'c') return false;
+                if (3 in list || list.item(3) !== null || list[3] !== undefined) return false;
+                if (Object.keys(list).filter(k => /^\d+$/.test(k)).join(',') !== '0,1,2') return false;
+                a.setAttribute(attr, 'b b');
+                if (list.length !== 1 || list[0] !== 'b' || 1 in list) return false;
+                a.removeAttribute(attr);
+                if (list.item(0) !== null || list.length !== 0) return false;
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn link_sizes_and_output_html_for_are_distinct_live_forwarding_token_lists() {
     let mut vm = new_storage_html_test_vm("https://link-output-token-lists.test/");
     let result = vm.eval(r##"

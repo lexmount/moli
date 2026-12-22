@@ -1,6 +1,4 @@
-use super::{
-    identity::class_list_runtime_handle_and_kind_from_object, tokens::class_list_tokens, *,
-};
+use super::{identity::class_list_runtime_handle_and_kind_from_object, tokens::indexed_tokens, *};
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
 pub(super) fn class_list_indexed_getter(
@@ -14,13 +12,11 @@ pub(super) fn class_list_indexed_getter(
     else {
         return v8::Intercepted::kNo;
     };
-    let Some(token) = class_list_tokens(unsafe { &*runtime_ptr }, handle, kind)
-        .get(index as usize)
-        .cloned()
+    let Some(token) = indexed_tokens(unsafe { &*runtime_ptr }, handle, kind).nth(index as usize)
     else {
         return v8::Intercepted::kNo;
     };
-    let Some(token) = v8_string(scope, &token) else {
+    let Some(token) = v8_string(scope, token) else {
         return v8::Intercepted::kNo;
     };
     rv.set(token.into());
@@ -38,7 +34,10 @@ pub(super) fn class_list_indexed_query(
     else {
         return v8::Intercepted::kNo;
     };
-    if class_list_tokens(unsafe { &*runtime_ptr }, handle, kind).len() <= index as usize {
+    if indexed_tokens(unsafe { &*runtime_ptr }, handle, kind)
+        .nth(index as usize)
+        .is_none()
+    {
         return v8::Intercepted::kNo;
     }
     rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
@@ -67,7 +66,10 @@ pub(super) fn class_list_indexed_deleter(
     else {
         return v8::Intercepted::kNo;
     };
-    if class_list_tokens(unsafe { &*runtime_ptr }, handle, kind).len() <= index as usize {
+    if indexed_tokens(unsafe { &*runtime_ptr }, handle, kind)
+        .nth(index as usize)
+        .is_none()
+    {
         return v8::Intercepted::kNo;
     }
     rv.set_bool(false);
@@ -85,13 +87,11 @@ pub(super) fn class_list_indexed_descriptor(
     else {
         return v8::Intercepted::kNo;
     };
-    let Some(token) = class_list_tokens(unsafe { &*runtime_ptr }, handle, kind)
-        .get(index as usize)
-        .cloned()
+    let Some(token) = indexed_tokens(unsafe { &*runtime_ptr }, handle, kind).nth(index as usize)
     else {
         return v8::Intercepted::kNo;
     };
-    let Some(value) = v8_string(scope, &token) else {
+    let Some(value) = v8_string(scope, token) else {
         return v8::Intercepted::kNo;
     };
     let Ok(descriptor) =
@@ -125,7 +125,7 @@ pub(super) fn class_list_indexed_enumerator(
         rv.set(v8::Array::new(scope, 0));
         return;
     };
-    let keys = (0..class_list_tokens(unsafe { &*runtime_ptr }, handle, kind).len())
+    let keys = (0..indexed_tokens(unsafe { &*runtime_ptr }, handle, kind).count())
         .map(|index| v8::Integer::new(scope, index as i32).into())
         .collect::<Vec<_>>();
     rv.set(v8::Array::new_with_elements(scope, &keys));

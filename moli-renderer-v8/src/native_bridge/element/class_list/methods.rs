@@ -116,8 +116,8 @@ pub(super) fn class_list_item_callback<'s>(
         rv.set_null();
         return;
     };
-    let Some(value) = class_list_tokens(unsafe { &*runtime_ptr }, handle, kind)
-        .get(parsed.index as usize)
+    let Some(value) = super::tokens::indexed_tokens(unsafe { &*runtime_ptr }, handle, kind)
+        .nth(parsed.index as usize)
         .and_then(|token| v8_string(scope, token))
     else {
         rv.set_null();
