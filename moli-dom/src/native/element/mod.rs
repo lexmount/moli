@@ -28,8 +28,8 @@ use super::node::{NativeNodeId, Node};
 use super::{DomStringValue, NativeDom};
 use crate::custom_elements::is_valid_custom_element_name;
 use crate::forms::{
-    ButtonTypeState, InputType, InputValueSanitizationContext, is_valid_number_input_value,
-    sanitize_input_value_for_type_with_context,
+    ButtonTypeState, InputStepState, InputType, InputValueSanitizationContext,
+    is_valid_number_input_value, sanitize_input_value_for_type_with_context,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -613,6 +613,17 @@ impl Element {
 
     pub fn button_type_state(&self) -> ButtonTypeState {
         ButtonTypeState::from_attribute_value(self.attribute("type"))
+    }
+
+    pub fn input_step_state(&self) -> InputStepState<'_> {
+        InputStepState {
+            input_type: self.input_type(),
+            value: self.control_state().input_value().unwrap_or_default(),
+            min: self.attribute("min"),
+            max: self.attribute("max"),
+            step: self.attribute("step"),
+            value_attribute: self.attribute("value"),
+        }
     }
 
     pub fn input_value(&self) -> String {

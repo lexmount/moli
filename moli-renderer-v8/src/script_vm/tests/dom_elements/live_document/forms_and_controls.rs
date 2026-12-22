@@ -481,6 +481,38 @@ fn option_element_accessors_reject_incompatible_receivers() {
 }
 
 #[test]
+fn input_step_state_separates_the_live_editor_value_and_content_step_base() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const number = document.createElement('input');
+            number.type = 'number';
+            number.defaultValue = '1';
+            number.step = '2';
+            number.value = '5';
+            number.stepUp();
+            if (number.value !== '7' || number.defaultValue !== '1') return false;
+            number.min = '0';
+            number.stepDown();
+            if (number.value !== '6') return false;
+            number.step = 'any';
+            try { number.stepUp(); return false; }
+            catch (e) { if (e.name !== 'InvalidStateError') return false; }
+            const date = document.createElement('input');
+            date.type = 'date';
+            date.value = '2024-02-28';
+            date.stepUp();
+            return date.value === '2024-02-29';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn input_element_accessors_live_on_owner_prototype() {
     let mut vm = new_parsed_test_vm(
         "https://input-accessor-owner-prototypes.test/base/page.html",
