@@ -440,6 +440,38 @@ fn descriptor_registers_unexposed_ancestry_and_rejects_forged_receivers() {
 }
 
 #[test]
+fn repeated_descriptor_registration_checks_ancestors_beyond_the_leaf() {
+    use moli_webapi_declare::WebApiInterfaceDescriptor as Descriptor;
+    static ROOT: Descriptor = Descriptor::new("Root", None);
+    static PARENT: Descriptor = Descriptor::new("Parent", Some(&ROOT));
+    static LEAF: Descriptor = Descriptor::new("Leaf", Some(&PARENT));
+    static SHORT_PARENT: Descriptor = Descriptor::new("Parent", None);
+    static OTHER_ROOT: Descriptor = Descriptor::new("OtherRoot", None);
+    static OTHER_PARENT: Descriptor = Descriptor::new("Parent", Some(&OTHER_ROOT));
+
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+
+    // Parent is interned but its declaration has not arrived yet.
+    register_web_api_interfaces(scope, [("Leaf", Some("Parent"))]).unwrap();
+    LEAF.register(scope).unwrap();
+    LEAF.register(scope).unwrap();
+    for parent in [&SHORT_PARENT, &OTHER_PARENT] {
+        let error = Descriptor::new("Leaf", Some(parent))
+            .register(scope)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("conflicting parents for `Parent`")
+        );
+    }
+    LEAF.register(scope).unwrap();
+}
+
+#[test]
 fn cyclic_native_descriptors_fail_during_registration() {
     use moli_webapi_declare::WebApiInterfaceDescriptor;
     static FIRST: WebApiInterfaceDescriptor =
