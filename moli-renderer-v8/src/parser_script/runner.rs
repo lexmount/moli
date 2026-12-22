@@ -39,7 +39,6 @@ use crate::parser_script::projection::{
 use crate::parser_script::queue::ParserClassicScriptRunnerQueue;
 #[cfg(test)]
 use crate::parser_script::slot::ParserClassicScriptRunnerSlot;
-use crate::planning::PreparedScript;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ParserClassicScriptRunner<C> {
@@ -115,6 +114,7 @@ where
             && self.deferred_scripts.all_contexts_match(predicate)
     }
 
+    #[cfg(test)]
     pub(crate) fn current_parser_blocking_script_handle(&self) -> Option<DomHandle> {
         self.current_parser_blocking_script()?
             .runner_metadata()
@@ -148,28 +148,6 @@ where
         &self,
     ) -> Option<&ParserClassicScriptRunnerItem<C>> {
         self.parser_blocking_scripts.current()
-    }
-
-    pub(crate) fn apply_current_parser_blocking_preloaded_script(
-        &mut self,
-        script_handle: DomHandle,
-        prepared_script: PreparedScript,
-    ) -> bool {
-        self.update_current_parser_blocking_and_keep(|script| {
-            if script
-                .runner_metadata()
-                .map(|metadata| metadata.script_handle())
-                != Some(script_handle)
-            {
-                return Some(false);
-            }
-            let Some(current) = script.runner_script_mut() else {
-                return Some(false);
-            };
-            *current = prepared_script;
-            Some(script.promote_runner_external_pending_to_ready())
-        })
-        .unwrap_or(false)
     }
 
     pub(crate) fn current_parser_blocking_execution_gate_with_owner<Owner>(
@@ -696,12 +674,6 @@ where
             if !owner.is_current_parser_script_owner(script.context()) {
                 return Some(ParserClassicScriptSourceResultApplication::NoSourceLoad);
             }
-            let source_identity = script
-                .runner_external_load_identity()
-                .map(|(source_identity, _)| source_identity);
-            let network_record_urls = script
-                .runner_script()
-                .map(ParserClassicScriptNetworkRecordUrls::from_prepared_script);
             let source_load_outcome =
                 match script.context().parser_classic_source_load_outcome_state() {
                     ParserClassicScriptSourceLoadOutcomeState::NoSourceLoad => {
@@ -712,6 +684,12 @@ where
                     }
                     ParserClassicScriptSourceLoadOutcomeState::Ready(outcome) => outcome,
                 };
+            let source_identity = script
+                .runner_external_load_identity()
+                .map(|(source_identity, _)| source_identity);
+            let network_record_urls = script
+                .runner_script()
+                .map(ParserClassicScriptNetworkRecordUrls::from_prepared_script);
             let Some(source_identity) = source_identity else {
                 return Some(ParserClassicScriptSourceResultApplication::Waiting);
             };

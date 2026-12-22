@@ -157,14 +157,6 @@ impl<C> ParserClassicScriptRunnerItem<C> {
         self.slot.script()
     }
 
-    pub(crate) fn runner_script_mut(&mut self) -> Option<&mut PreparedScript> {
-        self.slot.script_mut()
-    }
-
-    pub(crate) fn promote_runner_external_pending_to_ready(&mut self) -> bool {
-        self.slot.promote_external_pending_to_ready()
-    }
-
     pub(crate) fn notify_runner_source_result_with_network_result(
         &mut self,
         source_result: ParserClassicScriptSourceResult,

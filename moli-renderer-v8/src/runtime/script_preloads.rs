@@ -22,6 +22,7 @@ use crate::modulepreload::{
 use crate::network::ResourceRequestClient;
 use crate::page_task_queue::RendererOwnerWakeSender;
 use crate::parser::{PreparedScript, ScriptSource};
+use crate::parser_script::main_document::MainParserBlockingSource;
 use crate::planning::{
     SharedScriptSourceLoad, prepared_script_with_loaded_source, script_preload_network_result,
 };
@@ -44,8 +45,7 @@ pub(super) struct AppliedPreloadedScriptSource {
 pub(super) enum ParserBlockingPreloadDisposition {
     Missing,
     ExistingButNotReusable,
-    Ready(AppliedPreloadedScriptSource),
-    ReusableSourceLoad(SharedScriptSourceLoad),
+    ReusableSourceLoad(MainParserBlockingSource),
 }
 
 pub(super) struct BufferedDocumentPreloadState {
@@ -97,6 +97,20 @@ pub(super) const MAX_PENDING_CSP_PRELOAD_CANDIDATES: usize = 4096;
 pub(super) struct BufferedScriptPreloadEntry {
     pub(super) request: BufferedScriptPreloadRequest,
     pub(super) load: SharedScriptSourceLoad,
+    pub(super) parser_source: Option<MainParserBlockingSource>,
+}
+
+impl BufferedScriptPreloadEntry {
+    fn parser_source(&mut self, page_vm: &PageVm) -> &MainParserBlockingSource {
+        self.parser_source
+            .get_or_insert_with(|| page_vm.observe_main_parser_blocking_source(&self.load))
+    }
+
+    fn bind_parser_source(&mut self, page_vm: &PageVm) {
+        if self.request.is_parser_blocking_classic() {
+            self.parser_source(page_vm);
+        }
+    }
 }
 
 /// Document-scoped residence for classic script loads started by the HTML
@@ -154,26 +168,33 @@ impl DocumentScriptPreloadStore {
         self.entries.lock().get(key).map(|entry| entry.load.clone())
     }
 
-    fn preload_for_script(
+    pub(super) fn bind_parser_sources(&self, page_vm: &PageVm) {
+        for entry in self.entries.lock().values_mut() {
+            entry.bind_parser_source(page_vm);
+        }
+    }
+
+    fn with_preload<T>(
         &self,
         script: &PreparedScript,
-    ) -> Option<(SharedScriptSourceLoad, moli_fetch::RequestResourceType)> {
+        consume: impl FnOnce(&mut BufferedScriptPreloadEntry) -> T,
+    ) -> Option<T> {
         if !matches!(script.source, ScriptSource::External) {
             return None;
         }
         let key = BufferedScriptPreloadKey::from_script(script)?;
-        let entries = self.entries.lock();
-        let entry = entries
-            .get(&key)
-            .filter(|entry| entry.request.matches_script(script))?;
-        Some((entry.load.clone(), entry.request.resource_type_hint))
+        self.entries
+            .lock()
+            .get_mut(&key)
+            .filter(|entry| entry.request.matches_script(script))
+            .map(consume)
     }
 
     pub(crate) fn shared_preload_for_script(
         &self,
         script: &PreparedScript,
     ) -> Option<SharedScriptSourceLoad> {
-        self.preload_for_script(script).map(|(load, _)| load)
+        self.with_preload(script, |entry| entry.load.clone())
     }
 }
 
@@ -238,6 +259,7 @@ impl BufferedDocumentPreloadState {
 
     fn start_preloads_for_requests(
         &mut self,
+        page_vm: Option<&PageVm>,
         requests: Vec<BufferedScriptPreloadRequest>,
         request_origin: &moli_url::WebOrigin,
         loader: &ResourceRequestClient,
@@ -330,8 +352,15 @@ impl BufferedDocumentPreloadState {
                 resource_task_runner.clone(),
                 owner_wake,
             );
-            self.entries
-                .insert(key, BufferedScriptPreloadEntry { request, load });
+            let mut entry = BufferedScriptPreloadEntry {
+                request,
+                load,
+                parser_source: None,
+            };
+            if let Some(page_vm) = page_vm {
+                entry.bind_parser_source(page_vm);
+            }
+            self.entries.insert(key, entry);
         }
     }
 
@@ -402,6 +431,7 @@ impl BufferedDocumentPreloadState {
         // deferred above. Only the navigation's ordinary tuple origin is
         // needed for the remaining requests before realm creation.
         self.start_preloads_for_requests(
+            None,
             legacy_preloads,
             &moli_url::WebOrigin::from_url(navigation_url),
             loader,
@@ -645,45 +675,26 @@ impl BufferedDocumentPreloadState {
     }
 
     pub(super) fn parser_blocking_preload_disposition_for_script(
-        &mut self,
-        script: &mut PreparedScript,
+        &self,
+        page_vm: &PageVm,
+        script: &PreparedScript,
     ) -> ParserBlockingPreloadDisposition {
-        if !matches!(script.source, ScriptSource::External) {
-            return ParserBlockingPreloadDisposition::Missing;
-        }
-
-        let Some((load, resource_type_hint)) = self.entries.preload_for_script(script) else {
-            return ParserBlockingPreloadDisposition::Missing;
-        };
-        if parser_blocking_consumer_should_refetch_pending_late_preload(
-            script,
-            resource_type_hint,
-            &load,
-        ) {
-            return ParserBlockingPreloadDisposition::ExistingButNotReusable;
-        }
-
-        let Some(outcome) = load.try_outcome() else {
-            return ParserBlockingPreloadDisposition::ReusableSourceLoad(load);
-        };
-
-        match outcome.source_result {
-            Ok(source) => {
-                *script = prepared_script_with_loaded_source(
-                    script.clone(),
-                    source,
-                    outcome.source_bytes,
-                );
-                ParserBlockingPreloadDisposition::Ready(AppliedPreloadedScriptSource {
-                    network_result: script_preload_network_result(outcome.network_result),
-                })
-            }
-            // A completed fetch failure is still the terminal result for this
-            // script request. Keep it attached to the PendingScript so the
-            // parser owner can dispatch `error`; retrying or dropping it would
-            // create a second source-of-truth for the same request.
-            Err(_) => ParserBlockingPreloadDisposition::ReusableSourceLoad(load),
-        }
+        self.entries
+            .with_preload(script, |entry| {
+                if parser_blocking_consumer_should_refetch_pending_late_preload(
+                    script,
+                    entry.request.resource_type_hint,
+                    &entry.load,
+                ) {
+                    return ParserBlockingPreloadDisposition::ExistingButNotReusable;
+                }
+                // The same fetch may have been started for a non-blocking script.
+                // Only its first blocking consumer needs to subscribe in that case.
+                ParserBlockingPreloadDisposition::ReusableSourceLoad(
+                    entry.parser_source(page_vm).clone(),
+                )
+            })
+            .unwrap_or(ParserBlockingPreloadDisposition::Missing)
     }
 
     pub(super) async fn apply_preloaded_source_to_script_if_available(
@@ -695,7 +706,9 @@ impl BufferedDocumentPreloadState {
             return None;
         }
 
-        let (load, resource_type_hint) = self.entries.preload_for_script(script)?;
+        let (load, resource_type_hint) = self.entries.with_preload(script, |entry| {
+            (entry.load.clone(), entry.request.resource_type_hint)
+        })?;
         let probe_started = (wait_for_pending && moli_trace::defer_wait_probe_enabled())
             .then(std::time::Instant::now);
         if probe_started.is_some() {
@@ -780,7 +793,7 @@ fn parser_blocking_consumer_should_refetch_pending_late_preload(
             script.kind,
             script.mode,
             resource_type_hint,
-            load.try_outcome().is_none()
+            !load.is_complete()
         ),
         (
             crate::types::ScriptKind::Classic,
@@ -1079,6 +1092,7 @@ fn admit_script_preloads(
     let document_loader = page_vm.main_document_resource_loader();
     let request_origin = document_loader.fetch_context().request_origin();
     state.start_preloads_for_requests(
+        Some(page_vm),
         legacy_preloads,
         &request_origin,
         document_loader.request_client(),
@@ -1122,6 +1136,9 @@ pub(super) fn admit_pending_preloads(
         state
             .navigation_network
             .adopt_into(document.network_output());
+        // Adoption replays the speculative Network prefix. Register only
+        // afterwards, since a finished load invokes its observer inline.
+        state.entries.bind_parser_sources(page_vm);
     }
     // Subsequent scanner batches still start before parser discovery, using
     // the committed Document's exact authority and request policy.

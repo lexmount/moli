@@ -37,10 +37,13 @@ struct SharedScriptSourceLoadInner {
     notify: Notify,
 }
 
+type ScriptSourceCompletion =
+    Box<dyn FnOnce(&Arc<PreparedScriptSourceLoadOutcome>) + Send + 'static>;
+
 #[derive(Default)]
 struct SharedScriptSourceLoadState {
-    result: Option<PreparedScriptSourceLoadOutcome>,
-    completion_wakes: Vec<Box<dyn FnOnce() + Send + 'static>>,
+    result: Option<Arc<PreparedScriptSourceLoadOutcome>>,
+    completion_wakes: Vec<ScriptSourceCompletion>,
 }
 
 impl SharedScriptSourceLoad {
@@ -100,8 +103,13 @@ impl SharedScriptSourceLoad {
         load
     }
 
+    pub(crate) fn is_complete(&self) -> bool {
+        self.inner.state.lock().result.is_some()
+    }
+
     pub(crate) fn try_outcome(&self) -> Option<PreparedScriptSourceLoadOutcome> {
-        self.inner.state.lock().result.clone()
+        let outcome = self.inner.state.lock().result.clone()?;
+        Some(outcome.as_ref().clone())
     }
 
     pub(crate) async fn wait_outcome(&self) -> PreparedScriptSourceLoadOutcome {
@@ -136,32 +144,39 @@ impl SharedScriptSourceLoad {
     }
 
     pub(crate) fn register_completion_wake(&self, wake: impl FnOnce() + Send + 'static) {
-        let wake = {
+        self.on_complete(move |_| wake());
+    }
+
+    /// Hand off the immutable result without making a pending load retain
+    /// itself. Callbacks always run outside the lock, including late arrivals.
+    pub(crate) fn on_complete(
+        &self,
+        wake: impl FnOnce(&Arc<PreparedScriptSourceLoadOutcome>) + Send + 'static,
+    ) {
+        let result = {
             let mut state = self.inner.state.lock();
-            if state.result.is_some() {
-                Some(Box::new(wake) as Box<dyn FnOnce() + Send + 'static>)
-            } else {
+            let Some(result) = state.result.clone() else {
                 state.completion_wakes.push(Box::new(wake));
-                None
-            }
+                return;
+            };
+            result
         };
-        if let Some(wake) = wake {
-            wake();
-        }
+        wake(&result);
     }
 
     fn finish(&self, result: PreparedScriptSourceLoadOutcome) {
+        let result = Arc::new(result);
         let completion_wakes = {
             let mut state = self.inner.state.lock();
             if state.result.is_some() {
                 return;
             }
-            state.result = Some(result);
+            state.result = Some(result.clone());
             std::mem::take(&mut state.completion_wakes)
         };
         self.inner.notify.notify_waiters();
         for wake in completion_wakes {
-            wake();
+            wake(&result);
         }
     }
 

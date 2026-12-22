@@ -13,7 +13,15 @@ pub(crate) struct PendingBodies {
     bodies: BoundedByteBuffer<u64, SubresourceResponseBody>,
     // Page queries outlive event delivery. Each response has its own entry
     // even when a frame loads the same URL again.
-    page_sources: BoundedByteBuffer<u64, Arc<SubresourceResponseBody>>,
+    page_sources: BoundedByteBuffer<u64, PageSource>,
+}
+
+/// Charge the backing immediately, including while its renderer task is
+/// queued. The report can follow the weak reference only after publication.
+#[derive(Debug)]
+struct PageSource {
+    body: Arc<SubresourceResponseBody>,
+    pending_marker: Option<SubresourceResponseBody>,
 }
 
 impl PendingBodies {
@@ -60,24 +68,29 @@ impl PendingBodies {
         let mut state = store.lock();
         let id = state.next_id;
         state.next_id = id.checked_add(1).expect("pending response id overflow");
-        let marker = if searchable && charge <= state.page_sources.limits().max_entry_bytes {
-            let entry = Arc::new(slot.clone());
-            let marker = SubresourceResponseBody::page_resource_reference(&entry);
+        let marker = SubresourceResponseBody::uncaptured(slot.len());
+        let page = searchable && charge <= state.page_sources.limits().max_entry_bytes;
+        if page {
+            let entry = PageSource {
+                body: Arc::new(slot.clone()),
+                pending_marker: Some(marker.clone()),
+            };
             state.page_sources.insert(id, entry, charge);
-            marker
-        } else {
-            SubresourceResponseBody::uncaptured(slot.len())
-        };
+        }
         let body = std::mem::replace(slot, marker);
-        let result = state.bodies.insert(id, body, charge);
+        let network = matches!(
+            state.bodies.insert(id, body, charge),
+            InsertOutcome::Stored { .. }
+        );
         drop(state);
-        match result {
-            InsertOutcome::Stored { .. } => Some(PendingBody(Arc::new(Lease {
+        (network || page).then(|| {
+            PendingBody(Arc::new(Lease {
                 id,
                 store: store.clone(),
-            }))),
-            InsertOutcome::Rejected { .. } => None,
-        }
+                page,
+                network,
+            }))
+        })
     }
 }
 
@@ -91,7 +104,21 @@ impl PartialEq for PendingBody {
 }
 
 impl PendingBody {
+    /// Commit the Page view at the same boundary as the Network observation.
+    /// Eviction or disabling Page while the task was queued wins.
+    pub(crate) fn publish_page_source(&self) {
+        if self.0.page
+            && let Some(entry) = self.0.store.lock().page_sources.get_mut(&self.0.id)
+            && let Some(marker) = entry.pending_marker.take()
+        {
+            marker.publish_page_resource(&entry.body);
+        }
+    }
+
     pub(crate) fn restore(self, item: &mut ScriptNetworkOutputItem) {
+        if !self.0.network {
+            return;
+        }
         let body = self.0.store.lock().bodies.get(&self.0.id).cloned();
         if let Some(body) = body {
             let slot = item
@@ -107,11 +134,24 @@ impl PendingBody {
 struct Lease {
     id: u64,
     store: Arc<Mutex<PendingBodies>>,
+    page: bool,
+    network: bool,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.store.lock().bodies.remove(&self.id);
+        let mut state = self.store.lock();
+        if self.network {
+            state.bodies.remove(&self.id);
+        }
+        if self.page
+            && state
+                .page_sources
+                .get(&self.id)
+                .is_some_and(|entry| entry.pending_marker.is_some())
+        {
+            state.page_sources.remove(&self.id);
+        }
     }
 }
 
@@ -147,11 +187,14 @@ mod tests {
         assert!(!subscription.needs_response_body(6));
         assert_eq!(subscription.response_body_limit(), 0);
         let mut first = resource(b"old");
-        assert!(subscription.stage_response_body(&mut first).is_none());
+        let first_event = subscription.stage_response_body(&mut first).unwrap();
         let old = first.observation_response_body_mut().unwrap();
         assert!(!old.is_captured());
         assert_eq!(old.retained_size_bytes(), 0);
         assert!(old.materialize_bytes().is_err());
+        assert!(old.materialize_page_resource().is_err());
+        first_event.publish_page_source();
+        drop(first_event);
         assert_eq!(old.materialize_page_resource().unwrap(), b"old");
 
         let mut streamed = response(b"xyz");
@@ -174,7 +217,10 @@ mod tests {
         assert_eq!(old.materialize_page_resource().unwrap(), b"old");
 
         let mut next = resource(b"new");
-        assert!(subscription.stage_response_body(&mut next).is_none());
+        subscription
+            .stage_response_body(&mut next)
+            .unwrap()
+            .publish_page_source();
         let new = next.observation_response_body_mut().unwrap();
         assert!(old.materialize_page_resource().is_err());
         assert_eq!(new.materialize_page_resource().unwrap(), b"new");
@@ -192,6 +238,8 @@ mod tests {
         let first_event = subscription.stage_response_body(&mut first).unwrap();
         let mut second = resource(b"two");
         let second_event = subscription.stage_response_body(&mut second).unwrap();
+        first_event.publish_page_source();
+        second_event.publish_page_source();
 
         let mut delivered = first.clone();
         first_event.restore(&mut delivered);

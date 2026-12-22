@@ -1,15 +1,20 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use crate::DocumentBlockingStylesheetSignature;
 use crate::frame_owner_model::FrameDocumentTaskOwner;
 use crate::live_document_parser::ParserResumePermit;
+use crate::page_resource_completion::{DocumentResource, DocumentResourceCompletion};
 use crate::parser_script::context::{
     ParserClassicScriptDocumentOwnerState, ParserClassicScriptExecutionGateState,
     ParserClassicScriptSourceLoadOutcomeState, ParserClassicScriptSourceLoadStartState,
     ParserClassicScriptSourceLoadState, ParserClassicScriptSourceResultState,
 };
 use crate::parser_script::item::ParserClassicScriptRunnerItem;
-use crate::planning::SharedScriptSourceLoad;
+use crate::planning::PreparedScriptSourceLoadOutcome;
+
+pub(crate) type MainParserBlockingSource = DocumentResource<Arc<PreparedScriptSourceLoadOutcome>>;
+pub(crate) type MainParserBlockingSourceCompletion =
+    DocumentResourceCompletion<Arc<PreparedScriptSourceLoadOutcome>>;
 
 pub(crate) type PendingMainParserScript =
     ParserClassicScriptRunnerItem<PendingParsingBlockingClassicScriptContext>;
@@ -24,14 +29,14 @@ pub(crate) struct PendingParsingBlockingClassicScriptContext {
 
 #[derive(Debug, Clone)]
 pub(crate) enum PendingParserBlockingSourceLoad {
-    ReusablePreload(SharedScriptSourceLoad),
-    ParserDiscovered(SharedScriptSourceLoad),
+    ReusablePreload(MainParserBlockingSource),
+    ParserDiscovered(MainParserBlockingSource),
 }
 
 impl PendingParserBlockingSourceLoad {
-    pub(crate) fn shared_load(&self) -> SharedScriptSourceLoad {
+    pub(crate) fn source(&self) -> &MainParserBlockingSource {
         match self {
-            Self::ReusablePreload(load) | Self::ParserDiscovered(load) => load.clone(),
+            Self::ReusablePreload(source) | Self::ParserDiscovered(source) => source,
         }
     }
 }
@@ -89,10 +94,10 @@ impl ParserClassicScriptSourceResultState for PendingParsingBlockingClassicScrip
         let Some(source_load) = self.source_load.as_ref() else {
             return ParserClassicScriptSourceLoadOutcomeState::NoSourceLoad;
         };
-        let Some(outcome) = source_load.shared_load().try_outcome() else {
+        let Some(outcome) = source_load.source().get() else {
             return ParserClassicScriptSourceLoadOutcomeState::Waiting;
         };
-        ParserClassicScriptSourceLoadOutcomeState::Ready(outcome)
+        ParserClassicScriptSourceLoadOutcomeState::Ready(outcome.as_ref().clone())
     }
 }
 

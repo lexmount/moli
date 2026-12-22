@@ -943,6 +943,7 @@ pub(in crate::runtime) fn response_headers_indicate_download(
 mod tests {
     use super::*;
     use crate::parser::ScriptSource;
+    use crate::planning::SharedScriptSourceLoad;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
@@ -1236,6 +1237,7 @@ mod tests {
             .vm()
             .current_main_document_task_owner()
             .expect("main parser test owner");
+        let load = page_vm.observe_main_parser_blocking_source(&load);
         page_vm
             .vm_mut()
             .document_runtime
@@ -1261,6 +1263,130 @@ mod tests {
             _js_runtime_owner: js_runtime_owner,
             _loader_owner: loader_owner,
         }
+    }
+
+    #[tokio::test]
+    async fn earlier_parser_task_cannot_consume_a_later_script_completion() {
+        use crate::page_task_queue::MainParserContinuationRequest;
+        use crate::runtime::page_vm::PageSelectedTaskTestSelector::{
+            MainParserContinuation, ResourceCompletion,
+        };
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (finish, wait) = tokio::sync::oneshot::channel();
+                let load = SharedScriptSourceLoad::spawn_for_test(async move {
+                    wait.await.unwrap();
+                    Ok("window.blocking = true;".into())
+                });
+                let mut fixture =
+                    streaming_runtime_with_pending_parser_blocking_source_load(load.clone());
+                let runtime = &mut fixture.runtime;
+                let producer = runtime
+                    .page_vm
+                    .vm()
+                    .document_runtime
+                    .main_parser_continuation_producer()
+                    .unwrap();
+                let loader = runtime
+                    .page_vm
+                    .main_document_resource_loader()
+                    .request_client()
+                    .clone();
+                assert_eq!(
+                    producer.request().unwrap(),
+                    MainParserContinuationRequest::Enqueued
+                );
+                // Another resource completes before our blocker. Neither an earlier
+                // input task nor this unrelated terminal may release the blocker.
+                let other = runtime.page_vm.observe_main_parser_blocking_source(
+                    &SharedScriptSourceLoad::ready_ok("other"),
+                );
+                finish.send(()).unwrap();
+                load.wait_outcome().await;
+                assert_eq!(
+                    producer.request().unwrap(),
+                    MainParserContinuationRequest::AlreadyQueued
+                );
+                assert!(
+                    runtime
+                        .page_vm
+                        .run_exact_selected_page_task_for_test(MainParserContinuation, &loader)
+                        .await
+                        .unwrap()
+                );
+                assert!(runtime.has_unready_pending_parser_blocking_source_load());
+                assert_eq!(
+                    runtime.drive_owner_step().await.unwrap(),
+                    OwnerStepProgress::BlockedOnParserScriptSourceLoad
+                );
+
+                assert!(
+                    runtime
+                        .page_vm
+                        .run_exact_selected_page_task_for_test(ResourceCompletion, &loader)
+                        .await
+                        .unwrap()
+                );
+                assert!(other.get().is_some());
+                assert!(runtime.has_unready_pending_parser_blocking_source_load());
+                assert!(
+                    !runtime
+                        .page_vm
+                        .vm()
+                        .document_runtime
+                        .has_main_parser_continuation_admission()
+                );
+
+                assert!(
+                    runtime
+                        .page_vm
+                        .run_exact_selected_page_task_for_test(ResourceCompletion, &loader)
+                        .await
+                        .unwrap()
+                );
+                assert!(!runtime.has_unready_pending_parser_blocking_source_load());
+                assert!(runtime.admit_selected_main_parser_continuation());
+                assert!(!runtime.admit_selected_main_parser_continuation());
+                assert!(!runtime.page_vm.has_ready_page_networking_task());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn document_open_discards_queued_parser_source() {
+        use crate::runtime::page_vm::PageSelectedTaskTestSelector::ResourceCompletion;
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut fixture = streaming_runtime_with_pending_parser_blocking_source_load(
+                    SharedScriptSourceLoad::ready_ok("throw new Error('retired')"),
+                );
+                let old = fixture
+                    .pending_parser_blocking_source_load()
+                    .unwrap()
+                    .clone();
+                let loader = fixture
+                    .page_vm
+                    .main_document_resource_loader()
+                    .request_client()
+                    .clone();
+                fixture.page_vm.vm_mut().eval("document.open()").unwrap();
+                assert!(
+                    fixture
+                        .page_vm
+                        .run_exact_selected_page_task_for_test(ResourceCompletion, &loader)
+                        .await
+                        .unwrap()
+                );
+                assert!(old.get().is_none());
+                assert!(
+                    !fixture
+                        .page_vm
+                        .vm()
+                        .document_runtime
+                        .has_main_parser_continuation_admission()
+                );
+            })
+            .await;
     }
 
     #[tokio::test]

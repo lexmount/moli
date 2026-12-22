@@ -170,20 +170,6 @@ impl ParserClassicScriptRunnerSlot {
         pending_script.script()
     }
 
-    pub(crate) fn script_mut(&mut self) -> Option<&mut PreparedScript> {
-        let ParserClassicScriptRunnerSlotState::Pending(pending_script) = &mut self.state else {
-            return None;
-        };
-        pending_script.script_mut()
-    }
-
-    pub(crate) fn promote_external_pending_to_ready(&mut self) -> bool {
-        let ParserClassicScriptRunnerSlotState::Pending(pending_script) = &mut self.state else {
-            return false;
-        };
-        pending_script.promote_external_pending_to_ready()
-    }
-
     pub(crate) fn notify_source_result_with_network_result(
         &mut self,
         source_result: ParserClassicScriptSourceResult,

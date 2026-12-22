@@ -7,7 +7,6 @@ use super::parser_blocking_pending::{
 use super::parser_blocking_source::{
     MainParserBlockingSourceDisposition, apply_pending_parser_blocking_source_load_if_ready,
     prepare_main_parser_blocking_source_load,
-    record_main_parser_blocking_applied_preload_network_result,
 };
 use super::parser_blocking_task::{
     PendingParsingBlockingClassicScriptBlockedOnExecution,
@@ -665,44 +664,8 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
             // never clear a newer blocker installed by document.write().
             let mut pending_runner =
                 PendingParsingBlockingClassicScriptRunner::from_parser_blocking_script(pending);
-            let parser_blocking_script_handle =
-                pending_runner.current_parser_blocking_script_handle();
-            let preload_candidate = pending_runner
-                .current_parser_blocking_script()
-                .filter(|pending| pending.context().source_load.is_none())
-                .and_then(|pending| pending.runner_script().cloned());
-            let (applied_preload, prepared_script) = if let Some(mut script) = preload_candidate {
-                let applied = self
-                    .buffered_document_preloads
-                    .apply_preloaded_source_to_script_if_available(&mut script, false)
-                    .await;
-                (applied, Some(script))
-            } else {
-                (None, None)
-            };
-            if let Some(network_result) = applied_preload
-                .as_ref()
-                .and_then(|applied| applied.network_result.as_deref())
-                && let Some(script) = prepared_script.as_ref()
-            {
-                page_vm.vm_mut().record_script_resource_timing(
-                    script.initiator_url.clone(),
-                    script.url.clone(),
-                    network_result,
-                );
-            }
-            if let (Some(script_handle), Some(prepared_script)) =
-                (parser_blocking_script_handle, prepared_script)
-                && applied_preload.is_some()
-            {
-                debug_assert!(
-                    pending_runner.apply_current_parser_blocking_preloaded_script(
-                        script_handle,
-                        prepared_script,
-                    ),
-                    "a parser-blocking preload must complete the same external pending script"
-                );
-            }
+            // The handoff already chose this script's source. A stylesheet
+            // wake must not re-read a physically completed scanner load.
             if !apply_pending_parser_blocking_source_load_if_ready(page_vm, &mut pending_runner) {
                 page_vm
                     .vm_mut()
@@ -1005,19 +968,13 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
                 );
                 self.buffered_document_preloads
                     .claim_pending_script_preload_for_parser(&script);
-                let source_decision = prepare_main_parser_blocking_source_load(
+                let source_load = match prepare_main_parser_blocking_source_load(
                     page_vm,
                     self.buffered_document_preloads,
-                    &mut script,
-                );
-                record_main_parser_blocking_applied_preload_network_result(
-                    page_vm,
                     &script,
-                    source_decision.applied_preload.as_ref(),
-                );
-                let source_load = match source_decision.disposition {
+                ) {
                     MainParserBlockingSourceDisposition::Ready => None,
-                    MainParserBlockingSourceDisposition::Pending(source_load) => Some(source_load),
+                    MainParserBlockingSourceDisposition::External(source_load) => Some(source_load),
                     MainParserBlockingSourceDisposition::Suppressed => {
                         let _ = page_vm
                             .vm_mut()
@@ -1037,54 +994,47 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
                 let still_blocked_on_stylesheet = page_vm
                     .vm_mut()
                     .prepare_parser_stylesheet_gate(&blocking_signatures_before);
-                if still_blocked_on_stylesheet {
-                    let resume_permit = self.parser_session.suspend(
-                        ParserSuspensionCause::ParserClassicStylesheets { script: handle },
-                    );
-                    let mut pending = main_parser_blocking_classic_script_item(
-                        parser_document_owner,
-                        ParserPreparedClassicScript::new(
-                            ParserClassicScriptMetadata::new(handle, start_line),
-                            script,
-                        ),
-                        blocking_signatures_before,
-                        source_load,
-                    );
-                    pending.context_mut().install_resume_permit(resume_permit);
-                    return Ok(ScriptHandoffOutcome::BlockedOnStylesheet(Box::new(
-                        stylesheet_blocked_main_parser_blocking_classic_script(pending),
-                    )));
-                }
-                if let Some(source_load) = source_load {
-                    let resume_permit = self
-                        .parser_session
-                        .suspend(ParserSuspensionCause::ParserClassicSource { script: handle });
-                    let mut pending = main_parser_blocking_classic_script_item(
-                        parser_document_owner,
-                        ParserPreparedClassicScript::new(
-                            ParserClassicScriptMetadata::new(handle, start_line),
-                            script,
-                        ),
-                        blocking_signatures_before,
-                        Some(source_load),
-                    );
-                    pending.context_mut().install_resume_permit(resume_permit);
-                    return Ok(ScriptHandoffOutcome::BlockedOnExternalSource(Box::new(
-                        source_load_blocked_main_parser_blocking_classic_script(pending),
-                    )));
-                }
+                let external = source_load.is_some();
+                let pending = main_parser_blocking_classic_script_item(
+                    parser_document_owner,
+                    ParserPreparedClassicScript::new(
+                        ParserClassicScriptMetadata::new(handle, start_line),
+                        script,
+                    ),
+                    blocking_signatures_before,
+                    source_load,
+                );
                 let mut pending_runner =
-                    PendingParsingBlockingClassicScriptRunner::from_parser_blocking_script(
-                        main_parser_blocking_classic_script_item(
-                            parser_document_owner,
-                            ParserPreparedClassicScript::new(
-                                ParserClassicScriptMetadata::new(handle, start_line),
-                                script,
-                            ),
-                            blocking_signatures_before,
-                            None,
-                        ),
+                    PendingParsingBlockingClassicScriptRunner::from_parser_blocking_script(pending);
+                // A delivered preload (including a failed fetch) follows the
+                // same application path as a newly completed external script.
+                let source_ready = !external
+                    || apply_pending_parser_blocking_source_load_if_ready(
+                        page_vm,
+                        &mut pending_runner,
                     );
+                if still_blocked_on_stylesheet || !source_ready {
+                    let mut pending = pending_runner
+                        .take_current_parser_blocking_script()
+                        .expect("blocked script remains pending");
+                    let cause = if still_blocked_on_stylesheet {
+                        ParserSuspensionCause::ParserClassicStylesheets { script: handle }
+                    } else {
+                        ParserSuspensionCause::ParserClassicSource { script: handle }
+                    };
+                    pending
+                        .context_mut()
+                        .install_resume_permit(self.parser_session.suspend(cause));
+                    return Ok(if still_blocked_on_stylesheet {
+                        ScriptHandoffOutcome::BlockedOnStylesheet(Box::new(
+                            stylesheet_blocked_main_parser_blocking_classic_script(pending),
+                        ))
+                    } else {
+                        ScriptHandoffOutcome::BlockedOnExternalSource(Box::new(
+                            source_load_blocked_main_parser_blocking_classic_script(pending),
+                        ))
+                    });
+                }
                 let outcome = script_handoff_from_main_parser_blocking_execution(
                     resolve_main_parser_blocking_classic_after_runtime_gate(
                         self.parser_session,

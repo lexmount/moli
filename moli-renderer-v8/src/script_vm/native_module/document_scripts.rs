@@ -232,15 +232,11 @@ impl ScriptVm {
                     });
                     let completion_tx = self._context_host.borrow().resource_completion_sender();
                     let (pending_script_id, source_load) = source_load.into_parts();
-                    let completed_source_load = source_load.clone();
-                    source_load.register_completion_wake(move || {
-                        let outcome = completed_source_load.try_outcome().expect(
-                            "script source completion callback requires a terminal outcome",
-                        );
+                    source_load.on_complete(move |outcome| {
                         let _ = completion_tx.send_main_parser_deferred_classic_source_load(
                             ParserDeferredClassicSourceLoadCompletion::new(
                                 pending_script_id,
-                                outcome,
+                                outcome.as_ref().clone(),
                             ),
                         );
                     });

@@ -343,6 +343,7 @@ fn parser_blocking_pending_preload_returns_streaming_boundary_without_wait() {
             state.buffered_document_preloads.entries.insert(
                 BufferedScriptPreloadKey::from_script(&blocking_script).expect("preload key"),
                 BufferedScriptPreloadEntry {
+                    parser_source: None,
                     request: preload_request_for_script(
                         &blocking_script,
                         moli_fetch::RequestResourceType::ParserBlockingScript,

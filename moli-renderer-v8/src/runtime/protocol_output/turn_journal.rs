@@ -21,6 +21,16 @@ struct RendererTurnOutputJournalState {
     deferred_close: Option<RendererOutputStreamControl>,
 }
 
+impl RendererTurnOutputJournalState {
+    fn append(&mut self, records: impl IntoIterator<Item = PendingRendererOutputRecord>) {
+        let start = self.records.len();
+        self.records.extend(records);
+        for record in &self.records[start..] {
+            record.publish_page_source();
+        }
+    }
+}
+
 /// Shared journal for one exact renderer output stream.
 ///
 /// Page producers append on their owner lane and settle once per selected
@@ -133,7 +143,7 @@ impl RendererTurnOutputJournal {
             !state.closed,
             "renderer output cannot be appended after stream closure"
         );
-        state.records.push(record);
+        state.append([record]);
     }
 
     pub(crate) fn append_records(
@@ -145,7 +155,7 @@ impl RendererTurnOutputJournal {
             !state.closed,
             "renderer output cannot be appended after stream closure"
         );
-        state.records.extend(records);
+        state.append(records);
     }
 
     /// Appends one non-empty owner-command batch and atomically captures the
@@ -164,7 +174,7 @@ impl RendererTurnOutputJournal {
             "renderer output cannot be appended after stream closure"
         );
         let expected_cursor = RendererOutputCursor::new(state.stream, state.next_sequence);
-        state.records.extend(records);
+        state.append(records);
         expected_cursor
     }
 
@@ -303,7 +313,7 @@ impl RendererTurnOutputJournal {
         // the DevTools session has no adapter-reply fallback if later
         // transport admission fails.
         let transport = state.transport.clone()?;
-        state.records.extend(records);
+        state.append(records);
         let publication = Self::settle_locked(&mut state)
             .expect("newly appended renderer output records must settle")
             .with_terminal_response_admission();

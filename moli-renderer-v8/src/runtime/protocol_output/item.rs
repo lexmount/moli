@@ -216,6 +216,12 @@ impl PendingRendererOutputRecord {
         &self.item
     }
 
+    pub(super) fn publish_page_source(&self) {
+        if let Some(body) = &self.network_body {
+            body.publish_page_source();
+        }
+    }
+
     fn resolution_error(&self) -> Option<RendererOutputResolutionError> {
         match &self.item {
             RendererOutputItem::Observation(RendererProtocolObservation::RuntimeInspector(

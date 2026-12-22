@@ -705,6 +705,18 @@ mod tests {
         env
     }
 
+    async fn deliver_parser_source_for_test(page_vm: &mut PageVm, loader: &ResourceRequestClient) {
+        assert!(
+            page_vm
+                .run_exact_selected_page_task_for_test(
+                    crate::runtime::page_vm::PageSelectedTaskTestSelector::ResourceCompletion,
+                    loader,
+                )
+                .await
+                .expect("run parser source completion")
+        );
+    }
+
     fn ready_preload_entry_for_script(
         script: &PreparedScript,
         source: &str,
@@ -737,6 +749,7 @@ mod tests {
     ) -> BufferedScriptPreloadEntry {
         let request = preload_request_for_script(script, resource_type_hint);
         BufferedScriptPreloadEntry {
+            parser_source: None,
             request,
             load: SharedScriptSourceLoad::ready_ok(source),
         }
@@ -896,6 +909,7 @@ mod tests {
             state.buffered_document_preloads.entries.insert(
                 BufferedScriptPreloadKey::from_script(&blocking_script).expect("preload key"),
                 BufferedScriptPreloadEntry {
+                    parser_source: None,
                     request: preload_request_for_script(
                         &blocking_script,
                         moli_fetch::RequestResourceType::ParserBlockingScript,
@@ -979,6 +993,7 @@ mod tests {
             state.buffered_document_preloads.entries.insert(
                 BufferedScriptPreloadKey::from_script(&blocking_script).expect("preload key"),
                 BufferedScriptPreloadEntry {
+                    parser_source: None,
                     request: preload_request_for_script(
                         &blocking_script,
                         moli_fetch::RequestResourceType::ParserBlockingScript,
@@ -1002,7 +1017,7 @@ mod tests {
             .expect("page vm");
             page_vm
                 .vm()
-                .resource_completion_sender_for_test()
+                .resource_completion_sender()
                 .send_async_subresource_event(
                     crate::types::AsyncSubresourceFetchEvent::ObservedNetworkRecord(Box::new(
                         crate::types::SubresourceNetworkRecord::failure(

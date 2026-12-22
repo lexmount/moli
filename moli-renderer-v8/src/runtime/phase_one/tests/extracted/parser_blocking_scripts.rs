@@ -223,6 +223,8 @@ queueMicrotask(() => window.__mainParserClassicCheckpointEvents.push('script-mic
 "#,
                 ),
             );
+            state.buffered_document_preloads.entries.bind_parser_sources(&page_vm);
+            deliver_parser_source_for_test(&mut page_vm, loader).await;
 
             let mut driver = ParserDriver {
                 loader,
@@ -296,6 +298,8 @@ fn main_parser_blocking_load_event_document_open_is_ignored_during_parser_execut
                     "window.__mainParserClassicReplacementEvents = ['external'];",
                 ),
             );
+            state.buffered_document_preloads.entries.bind_parser_sources(&page_vm);
+            deliver_parser_source_for_test(&mut page_vm, loader).await;
 
             let mut driver = ParserDriver {
                 loader,
@@ -1225,6 +1229,9 @@ fn parser_connected_external_head_script_with_live_head_and_body_mutation_keeps_
                 Instant::now(),
             )
             .expect("page vm");
+
+            driver.buffered_document_preloads.entries.bind_parser_sources(&page_vm);
+            deliver_parser_source_for_test(&mut page_vm, loader).await;
 
             let local_executor = page_vm.local_executor.clone();
             let page_vm_ptr: *mut PageVm = &mut page_vm;
