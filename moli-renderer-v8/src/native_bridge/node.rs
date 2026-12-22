@@ -764,6 +764,15 @@ pub(crate) fn node_runtime_and_handle_from_object_or_detached<'s>(
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
     let object =
         node_backing_object(scope, object).context("Node receiver has no native backing")?;
+    node_runtime_and_handle_from_target_or_detached(scope, object)
+}
+
+// Web IDL has already unwrapped registered native proxies. Identity reads use
+// private slots and the producer's context directly, without entering its realm.
+fn node_runtime_and_handle_from_target_or_detached<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
     if let Ok(node) = live_node_from_target(scope, object) {
         return Ok(node);
     }
@@ -788,7 +797,7 @@ pub(crate) fn branded_node_handle<'s>(
 ) -> Option<DomHandle> {
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
     let instance = interface.resolve_instance(scope, object)?;
-    node_runtime_and_handle_from_object_or_detached(scope, instance.target())
+    node_runtime_and_handle_from_target_or_detached(scope, instance.target())
         .ok()
         .map(|(_, handle)| handle)
 }

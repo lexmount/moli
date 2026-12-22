@@ -1,11 +1,12 @@
 use super::*;
 use crate::native_bridge::{
-    ComputedStyleDescriptor, ComputedStylePseudoKey, ComputedStyleTargetKey,
+    ComputedStyleDescriptor, ComputedStylePseudoKey, ComputedStyleTargetKey, NativeNodeReference,
     node_runtime_and_handle_from_object,
 };
+use crate::util::{ContextHostLifecycle, install_context_host_pointer_slot};
 
 #[test]
-fn native_node_identity_does_not_resolve_an_unowned_reflector_in_the_callers_bridge() {
+fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
     let mut vm = new_storage_test_vm("https://native-bridge-owner.test/");
     vm.eval("globalThis.nativeNode = document.createElement('div')")
         .unwrap();
@@ -27,6 +28,9 @@ fn native_node_identity_does_not_resolve_an_unowned_reflector_in_the_callers_bri
             template.set_internal_field_count(1);
             let object = template.new_instance(scope).unwrap();
             assert!(object.set_internal_field(0, reflector));
+            crate::web_api_interfaces::Node::DESCRIPTOR
+                .initialize(scope, object)
+                .unwrap();
             v8::Global::new(scope, object)
         };
         let unowned = v8::Local::new(scope, &unowned);
@@ -34,6 +38,40 @@ fn native_node_identity_does_not_resolve_an_unowned_reflector_in_the_callers_bri
             node_runtime_and_handle_from_object(scope, unowned).is_err(),
             "a reflector without its owning host must not borrow the caller's identity"
         );
+        assert!(NativeNodeReference::from_object(scope, unowned).is_none());
+
+        // Give the wrapper a separate producer realm whose host can retire
+        // while the caller still has a valid bridge with the same reflector.
+        let producer = v8::Context::new(scope, Default::default());
+        let lifecycle = std::rc::Rc::new(std::cell::Cell::new(ContextHostLifecycle::Active));
+        install_context_host_pointer_slot(producer, host_ptr, lifecycle.clone());
+        let token = {
+            let scope = &mut v8::ContextScope::new(scope, producer);
+            v8::Global::new(scope, v8::Object::new(scope))
+        };
+        let token = v8::Local::new(scope, token);
+        crate::util::set_private_value(scope, unowned, "__moliNativeBridgeOwner", token.into());
+        let node = NativeNodeReference::from_object(scope, unowned)
+            .and_then(|node| node.tree_node())
+            .unwrap();
+        assert_eq!((node.runtime_ptr, node.handle), (owner, handle));
+
+        // ToNumber would convert a boxed ID back to the genuine reflector.
+        let boxed = v8::Local::<v8::Number>::try_from(reflector)
+            .unwrap()
+            .to_object(scope)
+            .unwrap();
+        assert!(unowned.set_internal_field(0, boxed.into()));
+        assert!(NativeNodeReference::from_object(scope, unowned).is_none());
+        assert!(unowned.set_internal_field(0, reflector));
+
+        for state in [
+            ContextHostLifecycle::Detached,
+            ContextHostLifecycle::Destroyed,
+        ] {
+            lifecycle.set(state);
+            assert!(NativeNodeReference::from_object(scope, unowned).is_none());
+        }
         assert_eq!(
             node_runtime_and_handle_from_object(scope, native).unwrap(),
             (owner, handle),
