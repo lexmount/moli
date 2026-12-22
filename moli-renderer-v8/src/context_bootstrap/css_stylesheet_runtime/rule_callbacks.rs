@@ -38,6 +38,9 @@ pub(crate) fn css_rule_nested_rules_slot_for_stylo_rule_type(
         | CssRuleType::LayerBlock
         | CssRuleType::StartingStyle
         | CssRuleType::Function
+        | CssRuleType::Mixin
+        | CssRuleType::ApplyBlock
+        | CssRuleType::ContentsBlock
         | CssRuleType::Page => Some(CSS_AT_RULE_NESTED_RULES_SLOT),
         _ => None,
     }
@@ -198,6 +201,11 @@ fn css_at_rule_interface(rule_type: CssRuleType) -> moli_webapi_declare::WebApiI
         CssRuleType::Scope => web_api_interfaces::CSSScopeRule::DESCRIPTOR,
         CssRuleType::StartingStyle => web_api_interfaces::CSSStartingStyleRule::DESCRIPTOR,
         CssRuleType::Function => web_api_interfaces::CSSFunctionRule::DESCRIPTOR,
+        CssRuleType::Mixin => web_api_interfaces::CSSMixinRule::DESCRIPTOR,
+        CssRuleType::ApplyBlock => web_api_interfaces::CSSApplyBlockRule::DESCRIPTOR,
+        CssRuleType::ContentsBlock => web_api_interfaces::CSSContentsBlockRule::DESCRIPTOR,
+        CssRuleType::ApplyStatement => web_api_interfaces::CSSApplyStatementRule::DESCRIPTOR,
+        CssRuleType::ContentsStatement => web_api_interfaces::CSSContentsStatementRule::DESCRIPTOR,
         CssRuleType::FunctionDeclarations => {
             web_api_interfaces::CSSFunctionDeclarations::DESCRIPTOR
         }

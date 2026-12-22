@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn css_mixin_rules_preserve_parameters_contents_and_live_children() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-mixin.test/",
+        "<!doctype html><body><iframe id=child></iframe>",
+    );
+    assert_eq!(vm.eval(include_str!("css_mixin_rules.js")).unwrap(), "true");
+}
+
+#[test]
 fn css_font_palette_values_rules_preserve_native_values_and_lifecycle() {
     let mut vm = new_parsed_test_vm(
         "https://css-font-palette-values.test/",

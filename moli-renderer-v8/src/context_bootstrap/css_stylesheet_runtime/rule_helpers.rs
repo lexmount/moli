@@ -40,6 +40,17 @@ pub(crate) fn rule_nesting_for_parent<'s>(
     while let Some(rule) = current {
         let rule_type = stylo_rule_type_for_css_rule_object(scope, rule)?;
         containing.insert(rule_type);
+        let rule_type = if matches!(
+            rule_type,
+            CssRuleType::Mixin
+                | CssRuleType::ApplyBlock
+                | CssRuleType::ContentsBlock
+        ) {
+            containing.insert(CssRuleType::Style);
+            CssRuleType::Style
+        } else {
+            rule_type
+        };
         // The innermost style rule or @scope determines relative selector parsing.
         if relative.is_none() && matches!(rule_type, CssRuleType::Style | CssRuleType::Scope) {
             relative = Some(rule_type);
