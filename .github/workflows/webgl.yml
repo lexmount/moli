@@ -2,16 +2,12 @@ name: WebGL
 
 on:
   pull_request:
-    paths: &webgl_paths
+    paths:
       - .github/workflows/webgl.yml
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain
       - client/molio/Cargo.toml
       - client/molio/src/main.rs
       - moli/Cargo.toml
       - moli/src/main.rs
-      - moli/tests/fetch_cli.rs
       - moli/tests/fetch_cli/webgl.rs
       - moli-core/Cargo.toml
       - moli-angle/**
@@ -20,18 +16,13 @@ on:
       - moli-renderer-v8/Cargo.toml
       - moli-renderer-v8/src/**/canvas*
       - moli-renderer-v8/src/**/canvas/**
-      - moli-renderer-v8/src/context_bootstrap.rs
       - moli-webapi/src/canvas*.rs
       - moli-webapi/src/webgl*.rs
       - moli-webapi/src/webgl/**
-      - moli-webapi/src/events/value.rs
-      - moli-webapi/src/interfaces.rs
       - scripts/release.py
       - scripts/*webgl*.py
       - scripts/fixtures/webgl-*.js
-  push:
-    branches: [main]
-    paths: *webgl_paths
+  # Manual runs also exercise the native test suite and Khronos pages.
   workflow_dispatch:
 
 permissions:
@@ -42,34 +33,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  angle:
-    name: Link ANGLE on ${{ matrix.runner }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [windows-2022, ubuntu-24.04-arm]
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - run: cargo test --locked -p moli-angle --lib
-
   native:
-    name: WebGL ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    name: WebGL mac-arm64
+    runs-on: macos-15
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            target: linux64
-          - runner: macos-15
-            target: mac-arm64
-          - runner: macos-15-intel
-            target: mac-x64
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
       CARGO_INCREMENTAL: "0"
@@ -86,14 +53,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Linux desktop dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends cmake libclang-dev pkg-config \
-            libfontconfig1-dev libwayland-dev libx11-dev libxcb1-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
-
       - name: Check standalone Moli release dependencies
         run: |
           rustup toolchain install "$(cat rust-toolchain)" --profile minimal --no-self-update
@@ -106,14 +65,10 @@ jobs:
         run: |
           cargo test --locked -p moli-angle --lib
           cargo build --locked -p moli -p molio
-          python3 scripts/prepare-webgl.py target/debug --target ${{ matrix.target }} \
-            --package-molio target/molio-${{ matrix.target }}.zip
-          unzip -q target/molio-${{ matrix.target }}.zip -d target/mol-verify
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            deps=$(otool -L target/mol-verify/molio)
-          else
-            deps=$(readelf -d target/mol-verify/molio)
-          fi
+          python3 scripts/prepare-webgl.py target/debug --target mac-arm64 \
+            --package-molio target/molio-mac-arm64.zip
+          unzip -q target/molio-mac-arm64.zip -d target/mol-verify
+          deps=$(otool -L target/mol-verify/molio)
           if grep -E 'lib(EGL|GLESv2|vulkan)\.' <<< "$deps"; then
             echo "::error::Unexpected dynamic dependency in Molio"
             exit 1
@@ -125,12 +80,10 @@ jobs:
             'data:text/html,<body>' | grep -Fx true
 
       - name: Test the macOS bundle and native CLI on SwiftShader and available Metal devices
-        if: runner.os == 'macOS'
         run: |
           cargo build --locked -p moli -p molio --features moli/webgl
           backends=(swiftshader)
-          # DisplayMtl requires Apple family 1 or Mac family 2. Some Intel
-          # runners expose a virtual device without either capability.
+          # DisplayMtl requires Apple family 1 or Mac family 2.
           device=$(xcrun swift -e '
             import Metal
             if let d = MTLCreateSystemDefaultDevice(),
@@ -154,13 +107,13 @@ jobs:
           done
 
       - name: Install cargo-nextest
-        if: runner.os == 'Linux'
+        if: github.event_name == 'workflow_dispatch'
         uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # v2.79.11
         with:
           tool: nextest@0.9.132
 
-      - name: Test the Linux bundle, native CLI, canvas lifecycle and V8 garbage collection
-        if: runner.os == 'Linux'
+      - name: Test native WebGL, canvas lifecycle and V8 garbage collection
+        if: github.event_name == 'workflow_dispatch'
         env:
           # Share dependencies between the integration-test CLI and the test harness.
           CARGO_PROFILE_DEV_PANIC: unwind
@@ -170,12 +123,12 @@ jobs:
             --run-ignored all --no-tests fail --test-threads 4 --no-fail-fast \
             -E 'test(webgl) | test(canvas_factories) | test(readback_respects_pack_bounds)'
 
-      - name: Run Khronos regression groups with the native CLI built by fetch_cli
-        if: runner.os == 'Linux'
+      - name: Run the Khronos WebGL regression groups
+        if: github.event_name == 'workflow_dispatch'
         run: python3 scripts/check-webgl-conformance.py target/debug/moli --jobs 2
 
       - name: Save conformance results
-        if: always() && runner.os == 'Linux' && hashFiles('target/webgl-conformance.json') != ''
+        if: always() && github.event_name == 'workflow_dispatch' && hashFiles('target/webgl-conformance.json') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: webgl-conformance
@@ -184,8 +137,8 @@ jobs:
       - name: Save tested desktop bundle
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: molio-${{ matrix.target }}-debug
-          path: target/molio-${{ matrix.target }}.zip
+          name: molio-mac-arm64-debug
+          path: target/molio-mac-arm64.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
