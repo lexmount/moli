@@ -155,7 +155,7 @@ fn set_canvas_dimension_attribute<'s>(
     true
 }
 
-pub(crate) fn canvas_dimension_value<'s>(
+fn canvas_dimension_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     name: &str,
@@ -165,10 +165,12 @@ pub(crate) fn canvas_dimension_value<'s>(
     else {
         return default;
     };
-    let value = (unsafe { &*runtime_ptr })
+    let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute(handle, name);
-    parse_canvas_dimension(value.as_deref(), default)
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute(name));
+    parse_canvas_dimension(value, default)
 }
 
 pub(crate) fn canvas_dimensions(element: &Element) -> (u32, u32) {
@@ -180,32 +182,9 @@ pub(crate) fn canvas_dimensions(element: &Element) -> (u32, u32) {
 
 fn parse_canvas_dimension(value: Option<&str>, default: u32) -> u32 {
     value
-        .and_then(parse_unsigned_long_prefix)
-        .filter(|value| *value <= i32::MAX as u32)
+        .and_then(crate::dom::forms::parse_html_integer_prefix)
+        .and_then(|value| u32::try_from(value).ok())
         .unwrap_or(default)
-}
-
-fn parse_unsigned_long_prefix(value: &str) -> Option<u32> {
-    let value = value.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
-    let (value, negative) = if let Some(value) = value.strip_prefix('+') {
-        (value, false)
-    } else if let Some(value) = value.strip_prefix('-') {
-        (value, true)
-    } else {
-        (value, false)
-    };
-    let digits = value
-        .chars()
-        .take_while(|ch| ch.is_ascii_digit())
-        .collect::<String>();
-    if digits.is_empty() {
-        return None;
-    }
-    let value = digits.parse::<u32>().ok()?;
-    if negative && value != 0 {
-        return None;
-    }
-    Some(value)
 }
 
 pub(crate) fn canvas_get_context_callback<'s>(
