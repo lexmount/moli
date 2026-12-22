@@ -2885,6 +2885,31 @@ fn script_type_and_language_classification_matches_wpt_matrix() {
     assert_eq!(result, "");
 }
 #[test]
+fn cue_alignment_and_vertical_convert_once_and_ignore_unknown_tokens() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm.eval(r###"
+    (() => {
+
+        const cue = new VTTCue(0, 1, 'caption');
+        for (const [member, values] of [['vertical', ['rl','lr','']], ['align', ['left','right','center','end','start']]]) {
+            for (const token of values) {
+                let conversions = 0;
+                cue[member] = { toString() { ++conversions; return token; } };
+                if (cue[member] !== token || conversions !== 1) return member + ' conversion';
+                cue[member] = token ? token.toUpperCase() : 'horizontal';
+                if (cue[member] !== token) return member + ' invalid';
+                const marker = {};
+                try { cue[member] = { toString() { throw marker; } }; return 'missing exception'; }
+                catch (e) { if (e !== marker || cue[member] !== token) return member + ' exception'; }
+            }
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn cue_line_and_position_convert_objects_as_keywords() {
     let mut vm = new_storage_test_vm("https://cue-attributes.test/");
     assert_eq!(vm.eval(r#"(() => {

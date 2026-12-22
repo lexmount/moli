@@ -672,6 +672,50 @@ fn text_track_cue_vertical_getter<'s>(
     );
 }
 
+#[derive(webidl::WebIdlEnum)]
+#[webidl(name = "DirectionSetting")]
+enum DirectionSetting {
+    #[webidl(token = "")]
+    Horizontal,
+    #[webidl(token = "rl")]
+    RightToLeft,
+    #[webidl(token = "lr")]
+    LeftToRight,
+}
+
+#[derive(webidl::WebIdlEnum)]
+#[webidl(name = "AlignSetting", rename_all = "lowercase")]
+enum AlignSetting {
+    Start,
+    Center,
+    End,
+    Left,
+    Right,
+}
+
+fn set_enum_attribute<'s, E: webidl::WebIdlEnum>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    value: v8::Local<'s, v8::Value>,
+    member: &'static str,
+    slot: &'static str,
+) {
+    let value = match webidl::convert::<webidl::DomString>(
+        scope,
+        value,
+        webidl::Context::member("VTTCue", member),
+    ) {
+        Ok(value) => value.0,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    if E::parse_token(&value).is_some() {
+        set_private_string(scope, receiver, slot, &value);
+    }
+}
+
 fn text_track_cue_vertical_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -680,16 +724,13 @@ fn text_track_cue_vertical_setter<'s>(
     let Some(receiver) = text_track_cue_receiver(scope, &args) else {
         return;
     };
-    let Some(value) = args
-        .get(0)
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-    else {
-        return;
-    };
-    if matches!(value.as_str(), "" | "rl" | "lr") {
-        set_private_string(scope, receiver, TEXT_TRACK_CUE_VERTICAL_SLOT, &value);
-    }
+    set_enum_attribute::<DirectionSetting>(
+        scope,
+        receiver,
+        args.get(0),
+        "vertical",
+        TEXT_TRACK_CUE_VERTICAL_SLOT,
+    );
 }
 
 fn text_track_cue_snap_to_lines_getter<'s>(
@@ -912,19 +953,13 @@ fn text_track_cue_align_setter<'s>(
     let Some(receiver) = text_track_cue_receiver(scope, &args) else {
         return;
     };
-    let Some(value) = args
-        .get(0)
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-    else {
-        return;
-    };
-    if matches!(
-        value.as_str(),
-        "start" | "center" | "end" | "left" | "right"
-    ) {
-        set_private_string(scope, receiver, TEXT_TRACK_CUE_ALIGN_SLOT, &value);
-    }
+    set_enum_attribute::<AlignSetting>(
+        scope,
+        receiver,
+        args.get(0),
+        "align",
+        TEXT_TRACK_CUE_ALIGN_SLOT,
+    );
 }
 
 fn text_track_cue_pause_on_exit_getter<'s>(
