@@ -1843,3 +1843,33 @@ fn windowless_textarea_defaults_use_direct_child_text() {
     "#).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn popover_reflection_and_invocation_use_the_current_unqualified_attributes() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const target = document.createElement('div');
+            const button = document.createElement('button');
+            target.id = 'popup';
+            document.body.append(button, target);
+            target.setAttributeNS('urn:example', 'p:popover', 'hint');
+            if (target.popover !== null) return false;
+            target.setAttribute('popover', 'AuTo');
+            button.setAttribute('popovertarget', target.id);
+            button.setAttribute('popovertargetaction', 'ShOW');
+            button.click();
+            button.click();
+            if (target.popover !== 'auto' || !target.matches(':popover-open')) return false;
+            button.setAttribute('popovertargetaction', 'HIDE');
+            button.click();
+            target.setAttribute('popover', 'other');
+            return target.popover === 'manual' && !target.matches(':popover-open');
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
