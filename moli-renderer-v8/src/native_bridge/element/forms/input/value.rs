@@ -2,7 +2,7 @@ use super::super::*;
 use crate::util::utf16_len;
 use crate::webidl;
 use moli_dom::forms::{
-    InputStepDirection, InputStepError, InputStepOutcome, InputStepState, date_input_milliseconds,
+    InputStepDirection, InputStepError, InputStepOutcome, date_input_milliseconds,
     date_input_value_from_milliseconds, month_input_milliseconds,
     month_input_value_from_milliseconds, sanitize_input_value_for_type, step_input_value,
     time_input_milliseconds, time_input_value_from_milliseconds, week_input_milliseconds,
@@ -457,34 +457,13 @@ fn input_step_by(
         return;
     };
 
-    let outcome = {
-        let runtime = unsafe { &*runtime_ptr };
-        let element = runtime
-            .dom_host()
-            .node(handle)
-            .and_then(Node::as_element)
-            .filter(|element| element.is_html_input());
-        match element {
-            Some(element) => {
-                let input_type = element.input_type();
-                let input_value = element.input_value();
-                step_input_value(
-                    InputStepState {
-                        input_type,
-                        value: &input_value,
-                        min: element.attribute("min"),
-                        max: element.attribute("max"),
-                        step: element.attribute("step"),
-                        value_attribute: element.attribute("value"),
-                    },
-                    direction,
-                    n,
-                )
-            }
-            None => Err(InputStepError::Unsupported),
-        }
-    };
-
+    let outcome = (unsafe { &*runtime_ptr })
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .filter(|element| element.is_html_input())
+        .ok_or(InputStepError::Unsupported)
+        .and_then(|element| step_input_value(element.input_step_state(), direction, n));
     match outcome {
         Ok(InputStepOutcome::Set(value)) => {
             let runtime = unsafe { &mut *runtime_ptr };
