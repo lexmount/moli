@@ -9,7 +9,7 @@ use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value,
     throw_type_error, v8_string, v8str,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 use webidl::{SnapshotPrototype, WebIdlDictionarySerialize};
 
@@ -159,32 +159,32 @@ struct DomMatrixJsonDeclaration {
 struct DomPointPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
-        getter = dom_point_getter_callback,
-        setter = dom_point_setter_callback,
+        resolved_getter = dom_point_getter_callback,
+        resolved_setter = dom_point_setter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     x: (),
     #[webapi(
         accessor_property,
-        getter = dom_point_getter_callback,
-        setter = dom_point_setter_callback,
+        resolved_getter = dom_point_getter_callback,
+        resolved_setter = dom_point_setter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     y: (),
     #[webapi(
         accessor_property,
-        getter = dom_point_getter_callback,
-        setter = dom_point_setter_callback,
+        resolved_getter = dom_point_getter_callback,
+        resolved_setter = dom_point_setter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     z: (),
     #[webapi(
         accessor_property,
-        getter = dom_point_getter_callback,
-        setter = dom_point_setter_callback,
+        resolved_getter = dom_point_getter_callback,
+        resolved_setter = dom_point_setter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
@@ -201,20 +201,20 @@ struct DomPointReadOnlyPrototypeMethodsDeclaration {
     )]
     matrix_transform: (),
 
-    #[webapi(method = "toJSON", enumerable, callback = dom_point_to_json_callback)]
+    #[webapi(method = "toJSON", enumerable, resolved_callback = dom_point_to_json_callback)]
     to_json: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::DOMPointReadOnly)]
 struct DomPointReadOnlyPrototypeAccessorsDeclaration {
-    #[webapi(accessor_property, getter = dom_point_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
+    #[webapi(accessor_property, resolved_getter = dom_point_getter_callback, data = callback_data_index_value(scope, 0), enumerable)]
     x: (),
-    #[webapi(accessor_property, getter = dom_point_getter_callback, data = callback_data_index_value(scope, 1), enumerable)]
+    #[webapi(accessor_property, resolved_getter = dom_point_getter_callback, data = callback_data_index_value(scope, 1), enumerable)]
     y: (),
-    #[webapi(accessor_property, getter = dom_point_getter_callback, data = callback_data_index_value(scope, 2), enumerable)]
+    #[webapi(accessor_property, resolved_getter = dom_point_getter_callback, data = callback_data_index_value(scope, 2), enumerable)]
     z: (),
-    #[webapi(accessor_property, getter = dom_point_getter_callback, data = callback_data_index_value(scope, 3), enumerable)]
+    #[webapi(accessor_property, resolved_getter = dom_point_getter_callback, data = callback_data_index_value(scope, 3), enumerable)]
     w: (),
 }
 
@@ -934,6 +934,7 @@ pub fn install_geometry_template_bindings<'s>(
 
 fn dom_point_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -942,13 +943,13 @@ fn dom_point_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let point = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated DOMPointReadOnly receiver");
+    let point = instance.target();
     rv.set(get_private_value(scope, point, slot).unwrap_or_else(|| v8::undefined(scope).into()));
 }
 
 fn dom_point_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -957,8 +958,7 @@ fn dom_point_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let point = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated DOMPoint receiver");
+    let point = instance.target();
 
     let context = webidl::Context::member("DOMPoint", slot);
     let value = if get_private_value(scope, point, DOM_POINT_RESTRICTED_NUMBER_SLOT)
@@ -1310,11 +1310,11 @@ fn dom_matrix_readonly_from_float64_array_callback<'s>(
 
 fn dom_point_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated DOMPointReadOnly receiver");
+    let this = instance.target();
     let point = dom_point_init_from_object(scope, this);
     let Some(object) = point.to_js_snapshot(scope, SnapshotPrototype::Ordinary) else {
         return;

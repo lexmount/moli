@@ -5,7 +5,9 @@ use moli_svg::SvgMatrixComponents;
 use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use moli_webapi_declare::{
+    WebApiFunctionTemplate, WebApiInstance, WebApiObject, web_api_object_target,
+};
 use moli_webidl as webidl;
 
 const SVG_MATRIX_OWNER_TRANSFORM_SLOT: &str = "__moliSvgMatrixOwnerTransform";
@@ -134,90 +136,90 @@ struct SvgMatrixTemplateMethodsDeclaration {
 struct SvgMatrixTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "a",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 0)
     )]
     a: (),
 
     #[webapi(
         accessor_property = "b",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 1)
     )]
     b: (),
 
     #[webapi(
         accessor_property = "c",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 2)
     )]
     c: (),
 
     #[webapi(
         accessor_property = "d",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 3)
     )]
     d: (),
 
     #[webapi(
         accessor_property = "e",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 4)
     )]
     e: (),
 
     #[webapi(
         accessor_property = "f",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 5)
     )]
     f: (),
     #[webapi(
         accessor_property = "m11",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 6)
     )]
     m11: (),
     #[webapi(
         accessor_property = "m12",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 7)
     )]
     m12: (),
     #[webapi(
         accessor_property = "m21",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 8)
     )]
     m21: (),
     #[webapi(
         accessor_property = "m22",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 9)
     )]
     m22: (),
     #[webapi(
         accessor_property = "m41",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 10)
     )]
     m41: (),
     #[webapi(
         accessor_property = "m42",
-        getter = svg_matrix_getter,
-        setter = svg_matrix_setter,
+        resolved_getter = svg_matrix_getter,
+        resolved_setter = svg_matrix_setter,
         data = callback_data_index_value(scope, 11)
     )]
     m42: (),
@@ -360,6 +362,7 @@ fn svg_number_slot<'s>(
 
 fn svg_matrix_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -373,13 +376,14 @@ fn svg_matrix_getter<'s>(
         return;
     };
     let slot = svg_matrix_slot(name).expect("SVGMatrix callback data must name a component");
-    let object = web_api_object_target(scope, args.this()).expect("validated SVGMatrix receiver");
+    let object = instance.target();
     let value = svg_number_slot(scope, object, slot).unwrap_or(svg_matrix_default(slot));
     rv.set(v8::Number::new(scope, value).into());
 }
 
 fn svg_matrix_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -392,7 +396,7 @@ fn svg_matrix_setter<'s>(
         return;
     };
     let slot = svg_matrix_slot(name).expect("SVGMatrix callback data must name a component");
-    let object = web_api_object_target(scope, args.this()).expect("validated SVGMatrix receiver");
+    let object = instance.target();
     let value = match webidl::convert::<webidl::Double>(
         scope,
         args.get(0),

@@ -11,7 +11,7 @@ use crate::{
 };
 use moli_webapi::svg_values::{SVG_RECT_FIELD_SLOTS as FIELDS, new_svg_rect};
 pub(super) use moli_webapi::svg_values::{set_svg_view_box_rect_values, svg_view_box_rect_values};
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 const VIEW_BOX_OWNER: &str = "__moliSvgRectViewBoxOwner";
 const READ_ONLY: &str = "__moliSvgRectReadOnly";
@@ -19,16 +19,16 @@ const READ_ONLY: &str = "__moliSvgRectReadOnly";
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::SVGRect, enumerable)]
 struct SvgRectAccessorsDeclaration {
-    #[webapi(accessor_property, getter = get_field, setter = set_field,
+    #[webapi(accessor_property, resolved_getter = get_field, resolved_setter = set_field,
         data = callback_data_index_value(scope, 0))]
     x: (),
-    #[webapi(accessor_property, getter = get_field, setter = set_field,
+    #[webapi(accessor_property, resolved_getter = get_field, resolved_setter = set_field,
         data = callback_data_index_value(scope, 1))]
     y: (),
-    #[webapi(accessor_property, getter = get_field, setter = set_field,
+    #[webapi(accessor_property, resolved_getter = get_field, resolved_setter = set_field,
         data = callback_data_index_value(scope, 2))]
     width: (),
-    #[webapi(accessor_property, getter = get_field, setter = set_field,
+    #[webapi(accessor_property, resolved_getter = get_field, resolved_setter = set_field,
         data = callback_data_index_value(scope, 3))]
     height: (),
 }
@@ -76,14 +76,14 @@ pub(super) fn svg_view_box_rect_owner<'s>(
 
 fn get_field<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some((_, slot)) = callback_data_item(scope, &args, FIELDS, "SVGRect fields") else {
         return;
     };
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGRect receiver");
+    let receiver = instance.target();
     super::builders::sync_svg_view_box_rect_from_owner(scope, receiver);
     if let Some(value) = get_private_value(scope, receiver, slot) {
         rv.set(value);
@@ -92,14 +92,14 @@ fn get_field<'s>(
 
 fn set_field<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some((name, slot)) = callback_data_item(scope, &args, FIELDS, "SVGRect fields") else {
         return;
     };
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGRect receiver");
+    let receiver = instance.target();
     let value = match webidl::convert::<webidl::Double>(
         scope,
         args.get(0),

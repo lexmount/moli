@@ -5,7 +5,7 @@ use moli_v8_util::{
     callback_data_index_value, callback_data_item, get_private_value, set_private_value,
     throw_type_error,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 use webidl::WebIdlDictionarySerialize;
 
@@ -27,61 +27,61 @@ struct DomRectReadOnlyObjectDeclaration {}
 struct DomRectReadOnlyPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = dom_rect_writable_getter_callback,
+        resolved_getter = dom_rect_writable_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     x: (),
     #[webapi(
         accessor_property,
-        getter = dom_rect_writable_getter_callback,
+        resolved_getter = dom_rect_writable_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     y: (),
     #[webapi(
         accessor_property,
-        getter = dom_rect_writable_getter_callback,
+        resolved_getter = dom_rect_writable_getter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     width: (),
     #[webapi(
         accessor_property,
-        getter = dom_rect_writable_getter_callback,
+        resolved_getter = dom_rect_writable_getter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
     height: (),
     #[webapi(
         accessor_property,
-        getter = dom_rect_readonly_getter_callback,
+        resolved_getter = dom_rect_readonly_getter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     top: (),
     #[webapi(
         accessor_property,
-        getter = dom_rect_readonly_getter_callback,
+        resolved_getter = dom_rect_readonly_getter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     right: (),
     #[webapi(
         accessor_property,
-        getter = dom_rect_readonly_getter_callback,
+        resolved_getter = dom_rect_readonly_getter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     bottom: (),
     #[webapi(
         accessor_property,
-        getter = dom_rect_readonly_getter_callback,
+        resolved_getter = dom_rect_readonly_getter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
     left: (),
-    #[webapi(method = "toJSON", callback = dom_rect_to_json_callback, length = 0, enumerable)]
+    #[webapi(method = "toJSON", resolved_callback = dom_rect_to_json_callback, length = 0, enumerable)]
     to_json: (),
 }
 
@@ -90,32 +90,32 @@ struct DomRectReadOnlyPrototypeDeclaration {
 struct DomRectPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = dom_rect_writable_getter_callback,
-        setter = dom_rect_setter_callback,
+        resolved_getter = dom_rect_writable_getter_callback,
+        resolved_setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 0),
         enumerable
     )]
     x: (),
     #[webapi(
         accessor_property,
-        getter = dom_rect_writable_getter_callback,
-        setter = dom_rect_setter_callback,
+        resolved_getter = dom_rect_writable_getter_callback,
+        resolved_setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 1),
         enumerable
     )]
     y: (),
     #[webapi(
         accessor_property,
-        getter = dom_rect_writable_getter_callback,
-        setter = dom_rect_setter_callback,
+        resolved_getter = dom_rect_writable_getter_callback,
+        resolved_setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 2),
         enumerable
     )]
     width: (),
     #[webapi(
         accessor_property,
-        getter = dom_rect_writable_getter_callback,
-        setter = dom_rect_setter_callback,
+        resolved_getter = dom_rect_writable_getter_callback,
+        resolved_setter = dom_rect_setter_callback,
         data = callback_data_index_value(scope, 3),
         enumerable
     )]
@@ -430,6 +430,7 @@ pub fn dom_rect_init_arg<'s>(
 
 fn dom_rect_writable_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -442,13 +443,13 @@ fn dom_rect_writable_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated DOMRectReadOnly receiver");
+    let receiver = instance.target();
     rv.set(get_private_value(scope, receiver, slot).unwrap_or_else(|| v8::undefined(scope).into()));
 }
 
 fn dom_rect_readonly_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -461,14 +462,14 @@ fn dom_rect_readonly_getter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated DOMRectReadOnly receiver");
+    let receiver = instance.target();
     let value = dom_rect_readonly_attribute_value(scope, receiver, attribute);
     rv.set(v8::Number::new(scope, value).into());
 }
 
 fn dom_rect_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -481,8 +482,7 @@ fn dom_rect_setter_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated DOMRect receiver");
+    let receiver = instance.target();
     let value = match webidl::convert::<webidl::UnrestrictedDouble>(
         scope,
         args.get(0),
@@ -500,11 +500,11 @@ fn dom_rect_setter_callback<'s>(
 
 fn dom_rect_to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let this = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated DOMRectReadOnly receiver");
+    let this = instance.target();
     let declaration = DomRectJsonDeclaration {
         x: dom_rect_slot(this, scope, DOM_RECT_X_SLOT),
         y: dom_rect_slot(this, scope, DOM_RECT_Y_SLOT),

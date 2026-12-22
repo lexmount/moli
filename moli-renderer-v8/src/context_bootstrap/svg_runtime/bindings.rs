@@ -47,14 +47,14 @@ struct SvgLengthTemplateMethodsDeclaration {
     #[webapi(
         method = "newValueSpecifiedUnits",
         length = 2,
-        callback = svg_length_new_value_specified_units_callback
+        resolved_callback = svg_length_new_value_specified_units_callback
     )]
     new_value_specified_units: (),
 
     #[webapi(
         method = "convertToSpecifiedUnits",
         length = 1,
-        callback = svg_length_convert_to_specified_units_callback
+        resolved_callback = svg_length_convert_to_specified_units_callback
     )]
     convert_to_specified_units: (),
 }
@@ -83,14 +83,14 @@ struct SvgAngleTemplateMethodsDeclaration {
     #[webapi(
         method = "newValueSpecifiedUnits",
         length = 2,
-        callback = svg_angle_new_value_specified_units_callback
+        resolved_callback = svg_angle_new_value_specified_units_callback
     )]
     new_value_specified_units: (),
 
     #[webapi(
         method = "convertToSpecifiedUnits",
         length = 1,
-        callback = svg_angle_convert_to_specified_units_callback
+        resolved_callback = svg_angle_convert_to_specified_units_callback
     )]
     convert_to_specified_units: (),
 }
@@ -654,31 +654,31 @@ struct SvgSvgElementTemplateMethodsDeclaration {
 struct SvgLengthTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "unitType",
-        getter = svg_length_getter,
+        resolved_getter = svg_length_getter,
         data = callback_data_index_value(scope, 0)
     )]
     unit_type: (),
 
     #[webapi(
         accessor_property = "value",
-        getter = svg_length_getter,
-        setter = svg_length_setter,
+        resolved_getter = svg_length_getter,
+        resolved_setter = svg_length_setter,
         data = callback_data_index_value(scope, 1)
     )]
     value: (),
 
     #[webapi(
         accessor_property = "valueInSpecifiedUnits",
-        getter = svg_length_getter,
-        setter = svg_length_setter,
+        resolved_getter = svg_length_getter,
+        resolved_setter = svg_length_setter,
         data = callback_data_index_value(scope, 2)
     )]
     value_in_specified_units: (),
 
     #[webapi(
         accessor_property = "valueAsString",
-        getter = svg_length_getter,
-        setter = svg_length_setter,
+        resolved_getter = svg_length_getter,
+        resolved_setter = svg_length_setter,
         data = callback_data_index_value(scope, 3)
     )]
     value_as_string: (),
@@ -689,31 +689,31 @@ struct SvgLengthTemplateAccessorsDeclaration {
 struct SvgAngleTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "unitType",
-        getter = svg_angle_getter,
+        resolved_getter = svg_angle_getter,
         data = callback_data_index_value(scope, 0)
     )]
     unit_type: (),
 
     #[webapi(
         accessor_property = "value",
-        getter = svg_angle_getter,
-        setter = svg_angle_setter,
+        resolved_getter = svg_angle_getter,
+        resolved_setter = svg_angle_setter,
         data = callback_data_index_value(scope, 1)
     )]
     value: (),
 
     #[webapi(
         accessor_property = "valueInSpecifiedUnits",
-        getter = svg_angle_getter,
-        setter = svg_angle_setter,
+        resolved_getter = svg_angle_getter,
+        resolved_setter = svg_angle_setter,
         data = callback_data_index_value(scope, 2)
     )]
     value_in_specified_units: (),
 
     #[webapi(
         accessor_property = "valueAsString",
-        getter = svg_angle_getter,
-        setter = svg_angle_setter,
+        resolved_getter = svg_angle_getter,
+        resolved_setter = svg_angle_setter,
         data = callback_data_index_value(scope, 3)
     )]
     value_as_string: (),
@@ -724,15 +724,15 @@ struct SvgAngleTemplateAccessorsDeclaration {
 struct SvgAnimatedStringTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_string_getter,
-        setter = svg_animated_string_setter,
+        resolved_getter = svg_animated_string_getter,
+        resolved_setter = svg_animated_string_setter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_string_getter,
+        resolved_getter = svg_animated_string_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -780,14 +780,14 @@ struct SvgAnimatedLengthTemplateAccessorsDeclaration {
 struct SvgAnimatedAngleTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_angle_getter,
+        resolved_getter = svg_animated_angle_getter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_angle_getter,
+        resolved_getter = svg_animated_angle_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -798,14 +798,14 @@ struct SvgAnimatedAngleTemplateAccessorsDeclaration {
 struct SvgAnimatedRectTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_rect_getter,
+        resolved_getter = svg_animated_rect_getter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_rect_getter,
+        resolved_getter = svg_animated_rect_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -854,7 +854,7 @@ struct SvgAnimatedPreserveAspectRatioTemplateAccessorsDeclaration {
 struct SvgNumberTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "value",
-        getter = svg_number_getter,
+        resolved_getter = svg_number_getter,
         setter = svg_number_setter
     )]
     value: (),
@@ -865,14 +865,14 @@ struct SvgNumberTemplateAccessorsDeclaration {
 struct SvgAnimatedLengthListTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_length_list_getter,
+        resolved_getter = svg_animated_length_list_getter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_length_list_getter,
+        resolved_getter = svg_animated_length_list_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -883,15 +883,15 @@ struct SvgAnimatedLengthListTemplateAccessorsDeclaration {
 struct SvgAnimatedNumberTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_number_getter,
-        setter = svg_animated_number_setter,
+        resolved_getter = svg_animated_number_getter,
+        resolved_setter = svg_animated_number_setter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_number_getter,
+        resolved_getter = svg_animated_number_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -902,15 +902,15 @@ struct SvgAnimatedNumberTemplateAccessorsDeclaration {
 struct SvgAnimatedIntegerTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_integer_getter,
-        setter = svg_animated_integer_setter,
+        resolved_getter = svg_animated_integer_getter,
+        resolved_setter = svg_animated_integer_setter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_integer_getter,
+        resolved_getter = svg_animated_integer_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -939,7 +939,7 @@ struct SvgAnimatedNumberListTemplateAccessorsDeclaration {
 struct SvgAnimatedEnumerationTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_enumeration_getter,
+        resolved_getter = svg_animated_enumeration_getter,
         setter = svg_animated_enumeration_setter,
         data = callback_data_index_value(scope, 0)
     )]
@@ -947,7 +947,7 @@ struct SvgAnimatedEnumerationTemplateAccessorsDeclaration {
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_enumeration_getter,
+        resolved_getter = svg_animated_enumeration_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -1010,14 +1010,14 @@ struct SvgStringListTemplateAccessorsDeclaration {
 struct SvgAnimatedTransformListTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "baseVal",
-        getter = svg_animated_transform_list_getter,
+        resolved_getter = svg_animated_transform_list_getter,
         data = callback_data_index_value(scope, 0)
     )]
     base_val: (),
 
     #[webapi(
         accessor_property = "animVal",
-        getter = svg_animated_transform_list_getter,
+        resolved_getter = svg_animated_transform_list_getter,
         data = callback_data_index_value(scope, 1)
     )]
     anim_val: (),
@@ -1041,21 +1041,21 @@ struct SvgTransformListTemplateAccessorsDeclaration {
 struct SvgTransformTemplateAccessorsDeclaration {
     #[webapi(
         accessor_property = "type",
-        getter = svg_transform_getter,
+        resolved_getter = svg_transform_getter,
         data = callback_data_index_value(scope, 0)
     )]
     type_: (),
 
     #[webapi(
         accessor_property = "matrix",
-        getter = svg_transform_getter,
+        resolved_getter = svg_transform_getter,
         data = callback_data_index_value(scope, 1)
     )]
     matrix: (),
 
     #[webapi(
         accessor_property = "angle",
-        getter = svg_transform_getter,
+        resolved_getter = svg_transform_getter,
         data = callback_data_index_value(scope, 2)
     )]
     angle: (),
