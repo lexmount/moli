@@ -20,10 +20,12 @@ pub(in crate::native_bridge) fn node_contains_callback<'s>(
 
 pub(in crate::native_bridge) fn node_has_child_nodes_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "hasChildNodes") else {
+    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "hasChildNodes")
+    else {
         return;
     };
     let has_children = node.tree_node().is_some_and(|node| {
@@ -189,13 +191,15 @@ fn non_empty_value(value: &str) -> Option<String> {
 
 pub(in crate::native_bridge) fn node_lookup_namespace_uri_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<NodeNamespaceArgs>(scope, &args) else {
         return;
     };
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "lookupNamespaceURI") else {
+    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "lookupNamespaceURI")
+    else {
         return;
     };
     let prefix = parsed.namespace.filter(|value| !value.is_empty());
@@ -214,13 +218,15 @@ pub(in crate::native_bridge) fn node_lookup_namespace_uri_callback<'s>(
 
 pub(in crate::native_bridge) fn node_is_default_namespace_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<NodeNamespaceArgs>(scope, &args) else {
         return;
     };
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "isDefaultNamespace") else {
+    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "isDefaultNamespace")
+    else {
         return;
     };
     let namespace = parsed.namespace.filter(|value| !value.is_empty());
@@ -232,13 +238,14 @@ pub(in crate::native_bridge) fn node_is_default_namespace_callback<'s>(
 
 pub(in crate::native_bridge) fn node_lookup_prefix_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<NodeNamespaceArgs>(scope, &args) else {
         return;
     };
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "lookupPrefix") else {
+    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "lookupPrefix") else {
         return;
     };
     let prefix = parsed
@@ -286,10 +293,11 @@ fn locate_prefix(runtime: &PageScriptHost, start: DomHandle, namespace: &str) ->
 
 pub(in crate::native_bridge) fn node_get_root_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(node) = NativeNodeReference::receiver(scope, args.this(), "getRootNode") else {
+    let Some(node) = NativeNodeReference::resolved_receiver(scope, instance, "getRootNode") else {
         return;
     };
     let Some(parsed) = webidl::parse_args::<GetRootNodeArgs>(scope, &args) else {

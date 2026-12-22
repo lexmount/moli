@@ -85,23 +85,23 @@ struct NodePrototypeReflectionDeclaration {
     next_sibling: (),
     #[webapi(
         accessor_property,
-        getter = node_text_content_getter_function,
+        resolved_getter = node_text_content_getter_function,
         setter = node_text_content_setter_function
     )]
     text_content: (),
-    #[webapi(method, length = 1, callback = node_append_child_callback)]
+    #[webapi(method, length = 1, resolved_callback = node_append_child_callback)]
     append_child: (),
-    #[webapi(method, length = 2, callback = node_insert_before_callback)]
+    #[webapi(method, length = 2, resolved_callback = node_insert_before_callback)]
     insert_before: (),
-    #[webapi(method, length = 1, callback = node_remove_child_callback)]
+    #[webapi(method, length = 1, resolved_callback = node_remove_child_callback)]
     remove_child: (),
-    #[webapi(method, length = 2, callback = node_replace_child_callback)]
+    #[webapi(method, length = 2, resolved_callback = node_replace_child_callback)]
     replace_child: (),
-    #[webapi(method, length = 0, callback = node_clone_node_callback)]
+    #[webapi(method, length = 0, resolved_callback = node_clone_node_callback)]
     clone_node: (),
     #[webapi(method, length = 1, resolved_callback = node_contains_callback)]
     contains: (),
-    #[webapi(method, length = 0, callback = node_has_child_nodes_callback)]
+    #[webapi(method, length = 0, resolved_callback = node_has_child_nodes_callback)]
     has_child_nodes: (),
     #[webapi(method, length = 1, resolved_callback = node_is_same_node_callback)]
     is_same_node: (),
@@ -109,15 +109,15 @@ struct NodePrototypeReflectionDeclaration {
     is_equal_node: (),
     #[webapi(method, length = 1, resolved_callback = node_compare_document_position_callback)]
     compare_document_position: (),
-    #[webapi(method, length = 0, callback = node_get_root_node_callback)]
+    #[webapi(method, length = 0, resolved_callback = node_get_root_node_callback)]
     get_root_node: (),
-    #[webapi(method, length = 1, callback = node_lookup_prefix_callback)]
+    #[webapi(method, length = 1, resolved_callback = node_lookup_prefix_callback)]
     lookup_prefix: (),
-    #[webapi(method = "lookupNamespaceURI", length = 1, callback = node_lookup_namespace_uri_callback)]
+    #[webapi(method = "lookupNamespaceURI", length = 1, resolved_callback = node_lookup_namespace_uri_callback)]
     lookup_namespace_uri: (),
-    #[webapi(method, length = 1, callback = node_is_default_namespace_callback)]
+    #[webapi(method, length = 1, resolved_callback = node_is_default_namespace_callback)]
     is_default_namespace: (),
-    #[webapi(method, length = 0, callback = node_normalize_callback)]
+    #[webapi(method, length = 0, resolved_callback = node_normalize_callback)]
     normalize: (),
 }
 

@@ -78,3 +78,69 @@ fn table_legacy_string_reflections_observe_attribute_changes_and_null() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn node_and_svg_list_methods_use_the_registered_target() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://node-svg-receivers.test/");
+    vm.eval(
+        r#"
+        globalThis.owner = document.createElement('div');
+        globalThis.text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        text.setAttribute('x', '2 5');
+        globalThis.lengths = text.x.baseVal;
+        text.setAttribute('transform', 'translate(1 2)');
+        globalThis.transform = text.transform.baseVal.getItem(0);
+    "#,
+    )
+    .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        for (original, wrapped) in [
+            ("owner", "nodeProxy"),
+            ("lengths", "listProxy"),
+            ("transform", "transformProxy"),
+        ] {
+            let key = crate::util::v8str(scope, original);
+            let value = global.get(scope, key.into()).unwrap();
+            let target = v8::Local::<v8::Object>::try_from(value).unwrap();
+            let handler = v8::Object::new(scope);
+            let proxy = v8::Proxy::new(scope, target, handler).unwrap();
+            moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+            let key = crate::util::v8str(scope, wrapped);
+            assert_eq!(
+                global.create_data_property(scope, key.into(), proxy.into()),
+                Some(true)
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+                const child = document.createTextNode('value');
+                if (nodeProxy.appendChild(child) !== child || child.parentNode !== owner ||
+                    !nodeProxy.hasChildNodes() || nodeProxy.textContent !== 'value') return false;
+                if (nodeProxy.removeChild(child) !== child || owner.hasChildNodes()) return false;
+                transformProxy.setTranslate(12, 34);
+                if (transform.matrix.e !== 12 || transform.matrix.f !== 34 ||
+                    !text.getAttribute('transform').includes('12')) return false;
+                transformProxy.matrix.e = 56;
+                if (transform.matrix.e !== 56 || !text.getAttribute('transform').includes('56')) return false;
+                if (listProxy.length !== 2 || listProxy.getItem(1) !== lengths.getItem(1)) return false;
+                text.setAttribute('x', '7 8 9');
+                if (listProxy.removeItem(1).value !== 8 || lengths.length !== 2 ||
+                    lengths.getItem(1).value !== 9) return false;
+                let converted = false;
+                try {
+                    SVGLengthList.prototype.getItem.call(new Proxy(lengths, {}), {
+                        valueOf() { converted = true; return 0; }
+                    });
+                    return false;
+                } catch (e) { return e instanceof TypeError && !converted; }
+            })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
