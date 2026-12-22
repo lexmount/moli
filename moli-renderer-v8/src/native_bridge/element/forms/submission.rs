@@ -572,10 +572,10 @@ pub(in crate::native_bridge) fn submit_form_default_action(
     let (target_name, action, source_document) = {
         let runtime = unsafe { &*runtime_ptr };
         // A present but empty formtarget selects the source browsing context.
-        let target_name = submitter
-            .and_then(|handle| runtime.dom_host().get_attribute(handle, "formtarget"))
-            .or_else(|| runtime.dom_host().get_attribute(form_handle, "target"))
-            .filter(|value| !value.is_empty());
+        let target_name =
+            submission_attribute(runtime, form_handle, submitter, "formtarget", "target")
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
         let source_document = runtime.dom_host().owner_document_handle(form_handle);
         (
             target_name,
@@ -1322,15 +1322,26 @@ fn form_owner_document_url(runtime: &PageScriptHost, form_handle: DomHandle) -> 
         .unwrap_or_else(|| runtime.document_url().to_string())
 }
 
+// Only absence falls back to the form. An explicitly empty override wins.
+fn submission_attribute<'a>(
+    runtime: &'a PageScriptHost,
+    form: DomHandle,
+    submitter: Option<DomHandle>,
+    override_name: &str,
+    name: &str,
+) -> Option<&'a str> {
+    let dom = runtime.dom_host().dom();
+    submitter
+        .and_then(|handle| dom.element(handle)?.attribute(override_name))
+        .or_else(|| dom.element(form)?.attribute(name))
+}
+
 fn resolve_form_submission_method(
     runtime: &PageScriptHost,
     form_handle: DomHandle,
     submitter: Option<DomHandle>,
 ) -> &'static str {
-    submitter
-        .and_then(|handle| runtime.dom_host().get_attribute(handle, "formmethod"))
-        .or_else(|| runtime.dom_host().get_attribute(form_handle, "method"))
-        .as_deref()
+    submission_attribute(runtime, form_handle, submitter, "formmethod", "method")
         .map(normalized_form_method)
         .unwrap_or("get")
 }
@@ -1340,10 +1351,7 @@ fn resolve_form_submission_enctype(
     form_handle: DomHandle,
     submitter: Option<DomHandle>,
 ) -> &'static str {
-    submitter
-        .and_then(|handle| runtime.dom_host().get_attribute(handle, "formenctype"))
-        .or_else(|| runtime.dom_host().get_attribute(form_handle, "enctype"))
-        .as_deref()
+    submission_attribute(runtime, form_handle, submitter, "formenctype", "enctype")
         .map(normalized_form_enctype)
         .unwrap_or("application/x-www-form-urlencoded")
 }

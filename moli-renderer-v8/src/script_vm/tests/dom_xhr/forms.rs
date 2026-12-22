@@ -6844,3 +6844,35 @@ fn select_option_peer_attribute_preserves_dirty_selectedness_until_reset() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn empty_submitter_overrides_do_not_fall_through_to_the_form() {
+    for (attributes, method, content_type) in [
+        ("", "POST", Some("text/plain")),
+        (
+            "formenctype=''",
+            "POST",
+            Some("application/x-www-form-urlencoded"),
+        ),
+        ("formmethod=''", "GET", None),
+    ] {
+        let mut vm = new_storage_html_test_vm("https://form-override.test/");
+        vm.eval(&format!(r#"
+            document.body.innerHTML = "<form method=post enctype=text/plain action=/send><input name=q value=yes><button {attributes}>go</button></form>";
+            document.querySelector("form").requestSubmit(document.querySelector("button"));
+        "#)).unwrap();
+        let pending = vm.take_pending_location_navigation_with_seed().unwrap();
+        assert_eq!(pending.request_method, method);
+        if let Some(content_type) = content_type {
+            assert!(
+                pending
+                    .request_headers
+                    .iter()
+                    .any(|(name, value)| name.eq_ignore_ascii_case("Content-Type")
+                        && value.starts_with(content_type))
+            );
+        } else {
+            assert_eq!(pending.url.query(), Some("q=yes"));
+        }
+    }
+}
