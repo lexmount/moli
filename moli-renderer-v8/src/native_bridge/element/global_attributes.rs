@@ -1264,7 +1264,7 @@ pub(in crate::native_bridge) fn html_no_shade_setter_function<'s>(
     rv.set_undefined();
 }
 
-fn html_boolean_attribute_getter<'s>(
+pub(super) fn html_boolean_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
     interface: &'static str,
@@ -1282,12 +1282,11 @@ fn html_boolean_attribute_getter<'s>(
     rv.set_bool(
         unsafe { &*runtime_ptr }
             .dom_host()
-            .get_attribute(handle, attribute)
-            .is_some(),
+            .has_attribute(handle, attribute),
     );
 }
 
-fn html_boolean_attribute_setter<'s>(
+pub(super) fn html_boolean_attribute_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
     value: v8::Local<'s, v8::Value>,

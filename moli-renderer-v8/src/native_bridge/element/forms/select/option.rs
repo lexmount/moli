@@ -33,16 +33,16 @@ fn option_boolean_attribute_getter<'s>(
     receiver: v8::Local<'s, v8::Object>,
     attribute: &'static str,
     property: &'static str,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = option_getter_receiver(scope, receiver, property) else {
-        rv.set_bool(false);
-        return;
-    };
-    rv.set_bool(
-        (unsafe { &*runtime_ptr })
-            .dom_host()
-            .has_attribute(handle, attribute),
+    crate::native_bridge::element::global_attributes::html_boolean_attribute_getter(
+        scope,
+        receiver,
+        "HTMLOptionElement",
+        property,
+        "option",
+        attribute,
+        rv,
     );
 }
 

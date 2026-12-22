@@ -41,18 +41,18 @@ fn set_textarea_dom_string_attribute_on_receiver<'s>(
 fn textarea_boolean_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
-    attribute: &str,
+    attribute: &'static str,
     property: &'static str,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some((runtime_ptr, handle)) = textarea_getter_receiver(scope, receiver, property) else {
-        rv.set_bool(false);
-        return;
-    };
-    rv.set_bool(
-        (unsafe { &*runtime_ptr })
-            .dom_host()
-            .has_attribute(handle, attribute),
+    crate::native_bridge::element::global_attributes::html_boolean_attribute_getter(
+        scope,
+        receiver,
+        "HTMLTextAreaElement",
+        property,
+        "textarea",
+        attribute,
+        rv,
     );
 }
 

@@ -1,8 +1,9 @@
 use crate::util::v8_string;
 
 use super::super::{
+    global_attributes::{html_boolean_attribute_getter, html_boolean_attribute_setter},
     html_element_getter_receiver, html_element_setter_receiver, property_string_value,
-    set_reflected_attribute, set_reflected_boolean_attribute,
+    set_reflected_attribute,
 };
 use super::parse_i32_attribute_or;
 
@@ -81,7 +82,7 @@ pub(in crate::native_bridge::element) fn ol_reversed_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    boolean_attribute_getter(
+    html_boolean_attribute_getter(
         scope,
         args.this(),
         "HTMLOListElement",
@@ -95,18 +96,18 @@ pub(in crate::native_bridge::element) fn ol_reversed_getter_function<'s>(
 pub(in crate::native_bridge::element) fn ol_reversed_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    boolean_attribute_setter(
+    html_boolean_attribute_setter(
         scope,
         args.this(),
+        args.get(0),
         "HTMLOListElement",
         "reversed",
         "ol",
         "reversed",
-        args.get(0),
-        rv,
     );
+    rv.set_undefined();
 }
 
 pub(in crate::native_bridge::element) fn ol_type_getter_function<'s>(
@@ -153,7 +154,7 @@ pub(in crate::native_bridge::element) fn optgroup_disabled_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    boolean_attribute_getter(
+    html_boolean_attribute_getter(
         scope,
         args.this(),
         "HTMLOptGroupElement",
@@ -167,18 +168,18 @@ pub(in crate::native_bridge::element) fn optgroup_disabled_getter_function<'s>(
 pub(in crate::native_bridge::element) fn optgroup_disabled_setter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'s, v8::Value>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    boolean_attribute_setter(
+    html_boolean_attribute_setter(
         scope,
         args.this(),
+        args.get(0),
         "HTMLOptGroupElement",
         "disabled",
         "optgroup",
         "disabled",
-        args.get(0),
-        rv,
     );
+    rv.set_undefined();
 }
 
 fn i32_attribute_getter<'s>(
@@ -247,53 +248,5 @@ fn string_attribute_setter<'s>(
         return;
     };
     set_reflected_attribute(scope, runtime_ptr, handle, attribute, &value);
-    rv.set_undefined();
-}
-
-fn boolean_attribute_getter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    interface: &'static str,
-    member: &'static str,
-    local_name: &'static str,
-    attribute: &str,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Some((runtime_ptr, handle)) =
-        html_element_getter_receiver(scope, object, interface, member, local_name)
-    else {
-        rv.set_bool(false);
-        return;
-    };
-    rv.set_bool(
-        (unsafe { &*runtime_ptr })
-            .dom_host()
-            .has_attribute(handle, attribute),
-    );
-}
-
-fn boolean_attribute_setter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    interface: &'static str,
-    member: &'static str,
-    local_name: &'static str,
-    attribute: &str,
-    value: v8::Local<'s, v8::Value>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Some((runtime_ptr, handle)) =
-        html_element_setter_receiver(scope, object, interface, member, local_name)
-    else {
-        rv.set_undefined();
-        return;
-    };
-    set_reflected_boolean_attribute(
-        scope,
-        runtime_ptr,
-        handle,
-        attribute,
-        value.boolean_value(scope),
-    );
     rv.set_undefined();
 }
