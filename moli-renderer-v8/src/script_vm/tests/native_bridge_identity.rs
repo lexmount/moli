@@ -17,7 +17,13 @@ fn native_node_identity_requires_a_live_wrapper_or_explicit_owner_context() {
         let native = v8::Local::<v8::Object>::try_from(value).unwrap();
         let (owner, handle) = node_runtime_and_handle_from_object(scope, native).unwrap();
         assert_eq!(owner, host_ptr);
-        let reflector = native.get_internal_field(scope, 0).unwrap();
+        assert_eq!(native.internal_field_count(), 2);
+        let type_field = native.get_internal_field(scope, 0).unwrap();
+        assert!(v8::Local::<v8::Uint32>::try_from(type_field).is_ok());
+        assert!(crate::web_api_interfaces::HTMLDivElement::is_instance(
+            scope, native
+        ));
+        let reflector = native.get_internal_field(scope, 1).unwrap();
 
         // This V8-only fixture has a real, colliding reflector ID but no host.
         // Looking up that ID in the caller's bridge would return nativeNode.

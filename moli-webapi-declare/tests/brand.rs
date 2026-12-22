@@ -715,3 +715,54 @@ fn installing_a_catalog_after_dynamic_brands_preserves_existing_ids() {
     assert!(!catalog::Root::is_instance(scope, first));
     assert!(catalog::Root::is_instance(scope, second));
 }
+
+#[test]
+fn the_type_field_belongs_only_to_the_registered_native_template_family() {
+    use moli_webapi_declare::{WebApiObjectTemplate, register_web_api_type_field};
+
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    catalog::CATALOG.install(scope, []).unwrap();
+    let root = catalog::Root::DESCRIPTOR.illegal_constructor_template(scope);
+    assert!(root.instance_template(scope).set_internal_field_count(2));
+    register_web_api_type_field(scope, root).unwrap();
+    let child = catalog::Leaf::DESCRIPTOR.illegal_constructor_template(scope);
+    child.inherit(root);
+    let template = child.instance_template(scope);
+    assert!(template.set_internal_field_count(2));
+    let uninitialized = template.new_instance(scope).unwrap();
+    assert!(web_api_object_type(scope, uninitialized).is_none());
+    catalog::Root::DESCRIPTOR
+        .initialize(scope, uninitialized)
+        .unwrap();
+    catalog::Leaf::DESCRIPTOR
+        .initialize(scope, uninitialized)
+        .unwrap();
+    assert!(catalog::Leaf::is_instance(scope, uninitialized));
+
+    let factory =
+        WebApiObjectTemplate::new(v8::Global::new(scope, template), catalog::Leaf::DESCRIPTOR);
+    let leaf = factory.new_instance(scope).unwrap();
+    let id = v8::Local::<v8::Uint32>::try_from(leaf.get_internal_field(scope, 0).unwrap()).unwrap();
+    assert!(leaf.set_prototype(scope, v8::null(scope).into()).unwrap());
+    assert!(catalog::Root::is_instance(scope, leaf));
+    assert!(catalog::Leaf::is_instance(scope, leaf));
+    assert!(catalog::Other::DESCRIPTOR.initialize(scope, leaf).is_err());
+
+    // A separate embedder can use the same field count and integer values.
+    let foreign = v8::ObjectTemplate::new(scope);
+    assert!(foreign.set_internal_field_count(2));
+    let other = foreign.new_instance(scope).unwrap();
+    assert!(other.set_internal_field(0, id.into()));
+    assert!(other.set_prototype(scope, leaf.into()).unwrap());
+    assert!(web_api_object_type(scope, other).is_none());
+    catalog::Other::DESCRIPTOR.initialize(scope, other).unwrap();
+    assert!(catalog::Other::is_instance(scope, other));
+    let unchanged =
+        v8::Local::<v8::Uint32>::try_from(other.get_internal_field(scope, 0).unwrap()).unwrap();
+    assert_eq!(id.value(), unchanged.value());
+}
