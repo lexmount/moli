@@ -33,6 +33,21 @@ pub fn script_processor(
     output_channels: u32,
     quantum: u32,
 ) -> Result<ScriptProcessor, ScriptProcessorError> {
+    let size = script_processor_size(buffer_size, input_channels, output_channels, quantum)?;
+    Ok(ScriptProcessor::new(
+        size as usize,
+        input_channels as usize,
+        output_channels as usize,
+    ))
+}
+
+/// Validate constructor arguments without creating audio graph state.
+pub fn script_processor_size(
+    buffer_size: u32,
+    input_channels: u32,
+    output_channels: u32,
+    quantum: u32,
+) -> Result<u32, ScriptProcessorError> {
     const DEFAULT_BUFFER_SIZE: u32 = 2048;
     const MAX_BUFFER_SIZE: u32 = 16384;
     if (buffer_size != 0
@@ -55,11 +70,7 @@ pub fn script_processor(
     {
         return Err(ScriptProcessorError::NotSupported);
     }
-    Ok(ScriptProcessor::new(
-        size as usize,
-        input_channels as usize,
-        output_channels as usize,
-    ))
+    Ok(size)
 }
 
 #[cfg(test)]
@@ -117,6 +128,29 @@ mod tests {
                 script_processor(size, inputs, outputs, quantum).err(),
                 Some(NotSupported)
             );
+        }
+    }
+
+    #[test]
+    fn script_processor_size_matches_allocated_frames_and_constructor_errors() {
+        use ScriptProcessorError::{IndexSize, NotSupported};
+        for (request, inputs, outputs, quantum, expected) in [
+            (0, 0, 1, 128, Ok(2048)),
+            (0, 1, 0, 4096, Ok(4096)),
+            (16384, 1, 2, 8192, Ok(16384)),
+            (128, 33, 1, 0, Err(IndexSize)),
+            (0, 0, 0, 128, Err(IndexSize)),
+            (256, 1, 1, 192, Err(NotSupported)),
+            (0, 1, 1, 0, Err(NotSupported)),
+            (0, 33, 1, 128, Err(NotSupported)),
+        ] {
+            assert_eq!(
+                script_processor_size(request, inputs, outputs, quantum),
+                expected
+            );
+            let actual = script_processor(request, inputs, outputs, quantum)
+                .map(|node| node.frames_until_callback() as u32);
+            assert_eq!(actual, expected);
         }
     }
 }
