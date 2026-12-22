@@ -21,6 +21,8 @@ use moli_core::runtime::{
 use moli_fetch::Request;
 use tokio::sync::Notify;
 
+mod cdp;
+
 const OK: i32 = 0;
 const INVALID_ARGUMENT: i32 = 1;
 const ALREADY_STARTED: i32 = 2;
@@ -107,6 +109,21 @@ pub struct MoliHeadlessHeader {
     pub value: MoliHeadlessBytes,
 }
 
+fn temporary_profile(parent: Option<PathBuf>) -> std::io::Result<Option<tempfile::TempDir>> {
+    parent
+        .map(|parent| {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("moli-headless-");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(std::fs::Permissions::from_mode(0o700));
+            }
+            builder.tempdir_in(parent)
+        })
+        .transpose()
+}
+
 struct Snapshot {
     html: String,
     url: String,
@@ -184,20 +201,7 @@ impl Options {
     async fn load(self, deadline: FetchDeadline) -> Outcome {
         // Keep the guard outside the Browser so teardown releases the profile
         // lock before cleanup, including cancellation and early errors.
-        let profile = self
-            .profile_parent
-            .map(|parent| {
-                let mut builder = tempfile::Builder::new();
-                builder.prefix("moli-headless-");
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    builder.permissions(std::fs::Permissions::from_mode(0o700));
-                }
-                builder.tempdir_in(parent)
-            })
-            .transpose()
-            .map_err(Failure::engine)?;
+        let profile = temporary_profile(self.profile_parent).map_err(Failure::engine)?;
         let mut config = BrowserConfig::default();
         config.set_profile_dir(
             profile

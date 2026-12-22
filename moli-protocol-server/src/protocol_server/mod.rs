@@ -37,6 +37,8 @@ mod cdp_owner;
 #[cfg(unix)]
 mod cdp_pipe;
 mod cdp_socket;
+mod cdp_stream;
+pub use cdp_stream::MAX_INBOUND_MESSAGE_BYTES;
 #[cfg(feature = "molio")]
 pub mod desktop;
 mod instance_control;

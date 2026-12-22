@@ -35,6 +35,25 @@ static void *serve(void *arg) {
     return NULL;
 }
 
+static void check_cdp(const char *temporary_root) {
+    MoliCdp *session = moli_cdp_create(temporary_root, NULL);
+    CHECK(session != NULL);
+    const char command[] = "{\"id\":1,\"method\":\"Browser.getVersion\"}";
+    CHECK(moli_cdp_send(session, (const uint8_t *)command, sizeof(command) - 1, 5000)
+          == MOLI_HEADLESS_OK);
+    MoliHeadlessBytes message;
+    CHECK(moli_cdp_receive(session, &message, 10000) == MOLI_HEADLESS_OK);
+    char *text = malloc(message.len + 1);
+    CHECK(text != NULL);
+    memcpy(text, message.data, message.len);
+    text[message.len] = 0;
+    CHECK(strstr(text, "\"product\"") != NULL);
+    free(text);
+    moli_cdp_close(session);
+    CHECK(moli_cdp_receive(session, &message, 0) == MOLI_CDP_CLOSED);
+    CHECK(moli_cdp_destroy(session) == MOLI_HEADLESS_OK);
+}
+
 int main(int argc, char **argv) {
     CHECK(moli_headless_abi_version() == MOLI_HEADLESS_ABI_VERSION);
     int listener = socket(AF_INET, SOCK_STREAM, 0);
@@ -84,6 +103,7 @@ int main(int argc, char **argv) {
     moli_headless_cancel(job);
     CHECK(moli_headless_render(job, &request, sizeof request) == MOLI_HEADLESS_CANCELLED);
     moli_headless_destroy(job);
+    check_cdp(request.temporary_root);
     puts("Moli headless ABI smoke passed");
     return 0;
 }
