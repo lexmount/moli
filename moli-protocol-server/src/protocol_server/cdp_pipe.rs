@@ -6,19 +6,12 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use axum::extract::ws::Message;
-use moli_protocol_cdp::CdpFrontendRequest;
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
     ReadBuf,
 };
 
-use super::{AppState, BrowserInstanceControl, InstanceCommand, ProtocolServer, SHUTDOWN_BUDGET};
-use crate::{cdp_frontend::CdpFrontendEndpoint, cdp_writer::spawn_socket_sink};
-
-/// Largest inbound CDP message, excluding its NUL terminator. This is the
-/// WebSocket transport's inbound limit (axum's default maximum message size).
-const MAX_INBOUND_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+use super::{BrowserInstanceControl, ProtocolServer, cdp_stream::MAX_INBOUND_MESSAGE_BYTES};
 
 struct PipeFd(tokio::io::unix::AsyncFd<std::fs::File>);
 
@@ -93,82 +86,43 @@ impl ProtocolServer {
         input: impl AsyncRead + Unpin,
         output: impl AsyncWrite + Unpin + Send + 'static,
     ) -> Result<()> {
-        let mut control = BrowserInstanceControl::new();
-        control.expose_command_line = self.config.enable_automation;
-        let state = AppState::new_with_storage_partition_and_runtime_config(
-            ([127, 0, 0, 1], 0).into(),
-            self.storage_partition.clone(),
-            self.navigation_runtime_config.clone(),
-            self.config.screencast_interval_ms,
-            control.clone(),
-        )?;
-        let endpoint = state.cdp_owner_registry.shared_owner()?;
-        #[cfg(feature = "ace-protocol")]
-        self.notify_runtime_ready(&state);
-        let result = run_pipe(input, output, endpoint, control.clone()).await;
-        control.request(InstanceCommand::Shutdown);
-        // Like `serve_listener`: stop the CDP owner, then flush storage and
-        // report a failed flush instead of leaving it to `Drop`.
-        let storage_partition = state.storage_partition.clone();
-        let stopped = tokio::time::timeout(SHUTDOWN_BUDGET, async {
-            state.cdp_owner_registry.shutdown().await;
-            control.drained().await;
-            tokio::task::spawn_blocking(move || storage_partition.shutdown())
-                .await
-                .context("storage shutdown worker stopped")?
-        })
+        self.serve_cdp_messages(
+            messages(input),
+            writer(output),
+            BrowserInstanceControl::new(),
+        )
         .await
-        .context("protocol pipe shutdown timed out; storage may be incomplete")
-        .and_then(|stopped| stopped);
-        match (result, stopped) {
-            (Err(error), Err(stop)) => {
-                Err(error.context(format!("shutdown also failed: {stop:#}")))
-            }
-            (Err(error), Ok(())) => Err(error),
-            (Ok(()), stopped) => stopped,
-        }
     }
 }
 
+fn messages(input: impl AsyncRead + Unpin) -> impl futures_util::Stream<Item = Result<String>> {
+    futures_util::stream::try_unfold(BufReader::new(input), |mut reader| async move {
+        let mut frame = Vec::new();
+        if !read_frame(&mut reader, &mut frame, MAX_INBOUND_MESSAGE_BYTES).await? {
+            return Ok(None);
+        }
+        let text = String::from_utf8(frame).context("CDP pipe message is not UTF-8")?;
+        Ok(Some((text, reader)))
+    })
+}
+
+fn writer(output: impl AsyncWrite + Unpin) -> impl futures_util::Sink<axum::body::Bytes> {
+    futures_util::sink::unfold(output, |mut output, text: axum::body::Bytes| async move {
+        output.write_all(&text).await?;
+        output.write_all(&[0]).await?;
+        output.flush().await?;
+        Ok::<_, std::io::Error>(output)
+    })
+}
+
+#[cfg(test)]
 pub(super) async fn run_pipe(
     input: impl AsyncRead + Unpin,
     output: impl AsyncWrite + Unpin + Send + 'static,
-    endpoint: CdpFrontendEndpoint,
+    endpoint: crate::cdp_frontend::CdpFrontendEndpoint,
     control: BrowserInstanceControl,
 ) -> Result<()> {
-    let writer = futures_util::sink::unfold(output, |mut output, message| async move {
-        if let Message::Text(text) = message {
-            output.write_all(text.as_bytes()).await?;
-            output.write_all(&[0]).await?;
-            output.flush().await?;
-        }
-        Ok::<_, std::io::Error>(output)
-    });
-    let (sink, mut finished) = spawn_socket_sink(Box::pin(writer));
-    let frontend_id = endpoint.attach_browser(sink.clone()).await?;
-    let mut reader = BufReader::new(input);
-    let result = tokio::select! {
-        biased;
-        _ = &mut finished => Ok(()),
-        _ = control.shutdown_requested() => Ok(()),
-        _ = endpoint.wait_for_shutdown() => Ok(()),
-        result = async {
-            let mut frame = Vec::new();
-            while read_frame(&mut reader, &mut frame, MAX_INBOUND_MESSAGE_BYTES).await? {
-                let text = String::from_utf8(frame.clone()).context("CDP pipe message is not UTF-8")?;
-                if !endpoint
-                    .command(frontend_id, CdpFrontendRequest::parse_str(&text))
-                    .await
-                {
-                    break;
-                }
-            }
-            Ok(())
-        } => result,
-    };
-    endpoint.detach_browser(frontend_id);
-    sink.close();
-    result
+    super::cdp_stream::run_messages(messages(input), writer(output), endpoint, control).await
 }
 
 /// Reads one NUL-terminated message into `frame` (terminator removed). Returns

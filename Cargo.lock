@@ -5407,8 +5407,14 @@ name = "moli-headless"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
+ "flume",
+ "futures-util",
  "moli-core",
  "moli-fetch",
+ "moli-protocol-server",
+ "parking_lot 0.13.0",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

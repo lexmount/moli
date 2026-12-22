@@ -76,6 +76,29 @@ MoliHeadlessHeader moli_headless_header(const MoliHeadless *job, size_t index);
 /* Join all calls (including cancellation) and copy any needed bytes first. */
 void moli_headless_destroy(MoliHeadless *job);
 
+/* Each session owns a browser and an isolated temporary profile. Both paths
+ * are optional UTF-8 C strings with the same meaning as in MoliHeadlessRequest.
+ * Creation blocks until ready and returns NULL on failure. No port is opened. */
+typedef struct MoliCdp MoliCdp;
+#define MOLI_CDP_CLOSED 100
+MoliCdp *moli_cdp_create(const char *temporary_root, const char *ca_bundle);
+
+/* Each operation transfers one UTF-8 CDP JSON message without a terminator.
+ * Use one reader. Sends may run concurrently. Zero timeout polls. TIMEOUT
+ * means nothing was transferred. A successful send queues a command. Match
+ * replies by id and handle interleaved events. The returned bytes are valid
+ * until the next receive or destroy. Copy them before that point. */
+int32_t moli_cdp_send(const MoliCdp *session, const uint8_t *data, size_t len,
+                      uint32_t timeout_ms);
+int32_t moli_cdp_receive(const MoliCdp *session, MoliHeadlessBytes *message,
+                         uint32_t timeout_ms);
+
+/* Close is thread-safe and idempotent. Wait for all other calls and borrowed
+ * reads to finish before destroy. Destroy also closes and joins the worker.
+ * It returns ENGINE_ERROR if the worker or browser teardown failed. */
+void moli_cdp_close(const MoliCdp *session);
+int32_t moli_cdp_destroy(MoliCdp *session);
+
 #ifdef __cplusplus
 }
 #endif

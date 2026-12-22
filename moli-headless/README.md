@@ -67,6 +67,33 @@ zero or NULL as the default and handle the field in `Options::parse`. Keep
 published sizes in `PREFIX_SIZES`. Add new accessors for additional outputs
 because the response is returned by value.
 
+## Use an embedded CDP session
+
+Use `moli_cdp_create(temporary_root, ca_bundle)` on a worker thread for
+multiple actions on the same page. Each handle owns an independent browser,
+a disposable profile and a worker thread. Commands and events travel over
+bounded in-memory channels. There is no child process, port or HTTP endpoint.
+Only give the handle to trusted application code.
+
+1. Send one UTF-8 CDP JSON message per `moli_cdp_send`, without a trailing NUL.
+   The browser endpoint accepts `Target.createTarget` followed by
+   `Target.attachToTarget` with `flatten: true`. Put the returned `sessionId`
+   on page commands such as `Runtime.evaluate`.
+2. Run one continuous reader using `moli_cdp_receive`. Copy the returned
+   byte span before receiving again. Match responses by ID and route events
+   separately. Keep draining events even when no command is outstanding.
+3. Both operations take a timeout in milliseconds. Use zero to poll.
+   `MOLI_HEADLESS_TIMEOUT` means the operation transferred no message. A
+   receive timeout does not cancel a command already sent. The input limit
+   is 64 MiB per command. A slow reader can exhaust the CDP writer budget
+   and cause disconnection.
+4. Call `moli_cdp_close` to stop a session and wake blocked callers.
+   `MOLI_CDP_CLOSED` signals the end of the stream. Join all callers before
+   `moli_cdp_destroy`, which waits for teardown. To shut down through the
+   protocol, read the `Browser.close` reply before destroying the session.
+
+See the [C smoke client](examples/smoke.c) for a complete command round trip.
+
 ## Build the C examples on Linux
 
 Run from the repository root with the usual Moli build prerequisites.
