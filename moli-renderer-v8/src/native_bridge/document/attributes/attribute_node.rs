@@ -631,13 +631,11 @@ fn cache_attached_attr_node<'s>(
     }
 }
 
-fn attach_attr_node<'s>(
+fn set_attr_snapshot_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     state: v8::Local<'s, v8::Object>,
-    element: v8::Local<'s, v8::Object>,
     value: &str,
 ) {
-    let _ = state.set(scope, v8str(scope, "ownerElement").into(), element.into());
     let _ = state.set(
         scope,
         v8str(scope, "value").into(),
@@ -647,18 +645,22 @@ fn attach_attr_node<'s>(
     );
 }
 
+fn attach_attr_node<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    state: v8::Local<'s, v8::Object>,
+    element: v8::Local<'s, v8::Object>,
+    value: &str,
+) {
+    let _ = state.set(scope, v8str(scope, "ownerElement").into(), element.into());
+    set_attr_snapshot_value(scope, state, value);
+}
+
 fn detach_attr_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     state: v8::Local<'s, v8::Object>,
     value: &str,
 ) {
-    let _ = state.set(
-        scope,
-        v8str(scope, "value").into(),
-        v8_string(scope, value)
-            .map(Into::<v8::Local<'_, v8::Value>>::into)
-            .unwrap_or_else(|| v8::String::empty(scope).into()),
-    );
+    set_attr_snapshot_value(scope, state, value);
     let _ = state.set(
         scope,
         v8str(scope, "ownerElement").into(),
