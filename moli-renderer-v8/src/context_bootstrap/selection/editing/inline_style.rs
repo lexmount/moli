@@ -1112,6 +1112,50 @@ impl EditingInlineStyleOverrides {
             .chain(self.script_position.map(ScriptPosition::change))
     }
 
+    fn typing_insertion_point(
+        &mut self,
+        runtime: &PageScriptHost,
+        document: DomHandle,
+        point: Boundary,
+    ) -> (DomHandle, u32) {
+        let (mut parent, mut offset) =
+            fragment_insertion_point(runtime, point.container, point.offset);
+        if css_styling_enabled(runtime, document)
+            || !self.run_tags.is_empty()
+            || self.values.iter().any(Option::is_some)
+        {
+            return (parent, offset);
+        }
+
+        // Match the outermost legacy tags in the order wrap_typing_text builds
+        // them. Prepend the new run without moving the existing text or tags.
+        let dom = runtime.dom_host();
+        for style in EditingInlineStyle::INDEPENDENT_TOGGLES {
+            let Some(enabled) = self.get(style) else {
+                continue;
+            };
+            let Some(next) = dom.child_handles(parent).nth(offset as usize) else {
+                break;
+            };
+            let Some(element) = dom.node(next).and_then(Node::as_element) else {
+                break;
+            };
+            if !enabled
+                || !element.is_html_element(style.tag())
+                || !element.attributes().is_empty()
+                || !node_has_rich_editing_host(runtime, document, self.host, next)
+                || !is_inline_node(runtime, next)
+                || !style.is_active(&mut StyleObservation::new(runtime), next)
+            {
+                break;
+            }
+            self.toggles[style as usize] = None;
+            parent = next;
+            offset = 0;
+        }
+        (parent, offset)
+    }
+
     // A wrapper emptied by removing its padding break can carry the new
     // text's formatting. Never restyle the host or any existing content.
     pub(super) fn reuse_placeholder_wrapper(
@@ -3422,10 +3466,10 @@ pub(super) fn insert_text_with_editing_styles<'s>(
     range: v8::Local<'s, v8::Object>,
     point: Boundary,
     data: DomStringValue,
-    styles: EditingInlineStyleOverrides,
+    mut styles: EditingInlineStyleOverrides,
 ) -> Option<DomHandle> {
     let runtime = unsafe { &mut *runtime_ptr };
-    let (container, offset) = fragment_insertion_point(runtime, point.container, point.offset);
+    let (container, offset) = styles.typing_insertion_point(runtime, document, point);
     let text = runtime.create_text_node_for_document(document, data);
     let root = wrap_typing_text(scope, runtime_ptr, document, text, &styles)?;
     let insertion_node = node_wrapper_from_handle(scope, container)?;

@@ -9854,6 +9854,55 @@ fn exec_command_typing_reuses_the_wrapper_of_a_padding_break() {
 }
 
 #[test]
+fn exec_command_typing_reuses_matching_legacy_tags_after_the_caret() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing-adjacent-tags.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const box = document.querySelector("div");
+  const selection = getSelection();
+  const exec = (command, value = "") => document.execCommand(command, false, value);
+  box.focus();
+  exec("styleWithCSS", "false");
+  for (const [following, expected] of [
+    ["<b>c</b>", "a<b><i>b</i>c</b>"],
+    ["<b><i>c</i></b>", "a<b><i>bc</i></b>"],
+    ["<i>c</i>", "a<b><i>b</i></b><i>c</i>"],
+    ['<b id="keep">c</b>', 'a<b><i>b</i></b><b id="keep">c</b>'],
+    ['<b contenteditable="false">c</b>', 'a<b><i>b</i></b><b contenteditable="false">c</b>']
+  ]) {
+    const before = "a" + following;
+    box.innerHTML = before;
+    const original = box.lastChild;
+    const tail = original.querySelector("i") || original;
+    const text = tail.firstChild;
+    selection.collapse(box.firstChild, 1);
+    if (!exec("bold") || !exec("italic") || !exec("insertText", "b")) return "commands";
+    if (box.innerHTML !== expected || box.lastChild !== original || tail.lastChild !== text ||
+        text.data !== "c" || !selection.isCollapsed || selection.anchorOffset !== 1 ||
+        selection.anchorNode?.data !== "b") return following + " -> " + box.innerHTML;
+    if (!exec("undo") || box.innerHTML !== before || !exec("redo") || box.innerHTML !== expected)
+      return "history: " + following;
+  }
+  box.innerHTML = "a<b>c</b>";
+  selection.collapse(box.firstChild, 1);
+  exec("styleWithCSS", "true");
+  if (!exec("bold") || !exec("insertText", "b") ||
+      box.firstElementChild?.localName !== "span" || box.lastElementChild.outerHTML !== "<b>c</b>")
+    return "CSS mode " + box.innerHTML;
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_typing_combines_pending_legacy_font_attributes() {
     let mut vm = new_parsed_test_vm(
         "https://typing-legacy-font.test/",
