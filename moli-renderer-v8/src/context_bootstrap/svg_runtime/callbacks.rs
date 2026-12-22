@@ -826,30 +826,18 @@ pub(super) fn svg_gradient_transform_getter<'s>(
 pub(super) fn svg_transform_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
     slot: &str,
     attribute: &str,
 ) {
-    let Some(context) = owner.get_creation_context(scope) else {
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, context);
-    if let Some(value) = get_private_value(scope, owner, slot) {
-        if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_value_list_from_owner_attribute(
-                scope,
-                object,
-                owner,
-                attribute,
-                SvgListKind::Transform,
-            );
-        }
-        rv.set(value);
-        return;
-    }
-    let value = build_svg_animated_transform_list_for_attribute(scope, owner, attribute);
-    set_private_value(scope, owner, slot, value.into());
-    rv.set(value.into());
+    svg_animated_value_list_attribute_getter(
+        scope,
+        owner,
+        rv,
+        slot,
+        attribute,
+        SvgListKind::Transform,
+    );
 }
 
 pub(super) fn svg_geometry_path_length_getter<'s>(
@@ -1060,7 +1048,11 @@ pub(super) fn svg_animated_value_list_attribute_getter<'s>(
     let scope = &mut v8::ContextScope::new(scope, context);
     if let Some(value) = get_private_value(scope, receiver, slot) {
         if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-            sync_svg_animated_value_list_from_owner_attribute(scope, object, receiver, name, kind);
+            for member in ["baseVal", "animVal"] {
+                if let Some(list) = svg_animated_value_list_member(scope, object, member, kind) {
+                    sync_svg_value_list_from_owner_attribute(scope, list, kind);
+                }
+            }
         }
         rv.set(value);
         return;

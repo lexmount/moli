@@ -104,13 +104,13 @@ fn svg_value_lists_preserve_items_and_validate_receivers() {
         .unwrap();
     vm.eval(include_str!("svg_value_lists.js")).unwrap();
     assert_eq!(vm.eval("__uiEventResults.complete").unwrap(), "true");
-    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "6864");
+    assert_eq!(vm.eval("__uiEventResults.total").unwrap(), "6924");
     assert_eq!(
         vm.eval("JSON.stringify(__uiEventResults.checks.filter(row => !row.passed).slice(0, 20))")
             .unwrap(),
         "[]"
     );
-    assert_eq!(vm.eval("__uiEventResults.passed").unwrap(), "6864");
+    assert_eq!(vm.eval("__uiEventResults.passed").unwrap(), "6924");
 }
 
 #[test]

@@ -33,16 +33,12 @@ pub(crate) fn apply_parser_mutation_effects(
         return;
     }
     let prepared = owner.prepare_parser_mutation_effects(effects);
-    let number_lists =
-        crate::context_bootstrap::svg_runtime::collect_number_list_attribute_projections(
-            scope,
-            host_ptr,
-            effects.style().attribute_mutations(),
-        );
-    crate::context_bootstrap::svg_runtime::apply_number_list_attribute_projections(
+    let svg_lists = crate::context_bootstrap::svg_runtime::collect_svg_list_attribute_projections(
         scope,
-        number_lists,
+        host_ptr,
+        effects.style().attribute_mutations(),
     );
+    crate::context_bootstrap::svg_runtime::apply_svg_list_attribute_projections(scope, svg_lists);
     notify_dom_mutation(
         scope,
         host_ptr,

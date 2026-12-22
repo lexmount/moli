@@ -279,32 +279,32 @@ fn svg_animated_string_attributes_preserve_lone_surrogates() {
 }
 
 #[test]
-fn retained_svg_lengths_do_not_undo_list_attribute_replacement() {
-    let mut vm = new_storage_html_test_vm(
-        "https://retained-svg-lengths-do-not-undo-list-attribute-replacement.test/",
-    );
+fn retained_svg_lengths_write_back_using_the_updated_list() {
+    let mut vm = new_storage_html_test_vm("https://retained-svg-lengths.test/");
     let result = vm
         .eval(
             r#"
         (() => {
           const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-          for (const write of [
-            item => item.value = 10,
-            item => item.valueAsString = '9px',
-            item => item.newValueSpecifiedUnits(5, 3),
-            item => item.convertToSpecifiedUnits(6)
+          for (const [write, unit, value] of [
+            [item => item.value = 10, 5, 10],
+            [item => item.valueAsString = '9px', 5, 9],
+            [item => item.newValueSpecifiedUnits(5, 3), 5, 3],
+            [item => item.convertToSpecifiedUnits(6), 6, 7]
           ]) {
             text.setAttribute('x', '1px 2px');
             const list = text.x.baseVal;
-            const old = list.getItem(0);
+            const item = list.getItem(0);
             text.setAttribute('x', '7px 8px');
-            write(old);
-            if (text.getAttribute('x') !== '7px 8px' || list.getItem(0) === old ||
-                list.getItem(0).value !== 7) return false;
+            write(item);
+            const copy = text.cloneNode(false).x.baseVal;
+            if (list[0] !== item || copy[0].unitType !== unit ||
+                Math.abs(copy[0].value - value) > 1e-5 || copy[1].value !== 8) return false;
           }
-          const item = text.x.baseVal.getItem(0);
+          const [item, tail] = [text.x.baseVal[0], text.x.baseVal[1]];
           item.valueInSpecifiedUnits = { valueOf() { text.setAttribute('x', '12'); return 3; } };
-          return text.getAttribute('x') === '12' && item.value === 3;
+          tail.value = 4;
+          return text.getAttribute('x') === '3' && item.value === 3 && tail.value === 4;
         })()
     "#,
         )
@@ -327,16 +327,23 @@ fn retained_svg_transform_lists_follow_attribute_replacements() {
               node.setAttribute(attr, 'translate(1 2)');
               const old = list.getItem(0);
               node.setAttribute(attr, next);
+              if (list.getItem(0) !== old || old.matrix.e !== (next.includes('scale') ? 4 : 1))
+                return 'stale ' + attr;
               old.setScale(7, 8);
-              if (node.getAttribute(attr) !== next) return 'stale ' + attr;
+              if (anim.getItem(0).matrix.a !== 7 || anim.getItem(0).matrix.d !== 8)
+                return 'write ' + attr;
               const count = next.includes('scale') ? 2 : 1;
               if (list.length !== count || anim.length !== count) return 'length ' + attr;
               const current = list.getItem(0);
               current.setTranslate(9, 10);
               if (anim.getItem(0).matrix.e !== 9) return 'animation ' + attr;
               current.matrix.e = {valueOf() { node.setAttribute(attr, 'scale(3 3)'); return 22; }};
-              if (node.getAttribute(attr) !== 'scale(3 3)' || list.getItem(0).matrix.a !== 3)
+              if (list.getItem(0) !== current || current.matrix.a !== 3 ||
+                  current.matrix.e !== 22 || anim.getItem(0).matrix.e !== 22)
                 return 'reentry ' + attr;
+              node.removeAttribute(attr);
+              current.setScale(1, 1);
+              if (node.hasAttribute(attr) || list.length !== 0) return 'detached ' + attr;
             }
           }
           return 'ok';
@@ -348,7 +355,7 @@ fn retained_svg_transform_lists_follow_attribute_replacements() {
 }
 
 #[test]
-fn retained_svg_numbers_do_not_undo_list_attribute_replacement() {
+fn retained_svg_numbers_follow_their_index_until_removal() {
     let mut vm = new_storage_html_test_vm("https://svg-number-list-replacement.test/");
     let result = vm
         .eval(
@@ -360,17 +367,21 @@ fn retained_svg_numbers_do_not_undo_list_attribute_replacement() {
             const list = text.rotate.baseVal;
             const old = list.getItem(0);
             text.setAttribute('rotate', replacement);
-            old.value = 60;
-            if (old.value !== 60 || text.getAttribute('rotate') !== replacement)
-              return 'stale write ' + replacement;
             const current = list.getItem(0);
-            if (current === old || current.value !== first) return 'stale item ' + replacement;
+            if (current !== old || old.value !== first) return 'stale item ' + replacement;
+            old.value = 60;
+            if (old.value !== 60 || text.getAttribute('rotate') !== '60 ' + second)
+              return 'stale write ' + replacement;
             current.value = 70;
             if (text.getAttribute('rotate') !== '70 ' + second) return 'live write';
           }
           const item = text.rotate.baseVal.getItem(0);
           item.value = { valueOf() { text.setAttribute('rotate', '12'); return 3; } };
-          return text.getAttribute('rotate') === '12' && item.value === 3 ? 'ok' : 'reentry';
+          if (text.getAttribute('rotate') !== '3' || item.value !== 3) return 'reentry';
+          text.removeAttribute('rotate');
+          text.setAttribute('rotate', '12');
+          item.value = 4;
+          return text.getAttribute('rotate') === '12' && item.value === 4 ? 'ok' : 'detached';
         })()
     "#,
         )
@@ -379,7 +390,7 @@ fn retained_svg_numbers_do_not_undo_list_attribute_replacement() {
 }
 
 #[test]
-fn writable_svg_lists_clone_detached_animated_items() {
+fn writable_svg_lists_clone_live_animated_items_and_reuse_detached_items() {
     let mut vm = new_storage_html_test_vm("https://svg-animated-list-copy.test/");
     let result = vm
         .eval(
@@ -388,21 +399,28 @@ fn writable_svg_lists_clone_detached_animated_items() {
           const svg = name => document.createElementNS('http://www.w3.org/2000/svg', name);
           const text = svg('text');
           const polygon = svg('polygon');
-          for (const [node, attr, base, anim, field, initial, changed, tail] of [
-            [text, 'x', text.x.baseVal, text.x.animVal, 'value', '10 20', '30 40', '44'],
-            [text, 'rotate', text.rotate.baseVal, text.rotate.animVal, 'value', '10 20', '30 40', '44'],
-            [polygon, 'points', polygon.points, polygon.animatedPoints, 'x', '1 2 3 4', '5 6 7 8', '44 2'],
+          for (const [node, attr, base, anim, field, initial, changed] of [
+            [text, 'x', text.x.baseVal, text.x.animVal, 'value', '10 20', '30 40'],
+            [text, 'rotate', text.rotate.baseVal, text.rotate.animVal, 'value', '10 20', '30 40'],
+            [polygon, 'points', polygon.points, polygon.animatedPoints, 'x', '1 2 3 4', '5 6 7 8'],
           ]) {
             for (const next of [initial, changed]) {
               node.setAttribute(attr, initial);
               const old = anim.getItem(0);
               node.setAttribute(attr, next);
+              if (anim.getItem(0) !== old) return 'replaced ' + attr;
+              const tail = field === 'x' ? '44 ' + next.split(' ')[1] : '44';
               const copy = base.appendItem(old);
               if (copy === old) return 'reused ' + attr;
               copy[field] = 44;
               if (node.getAttribute(attr) !== next + ' ' + tail) return 'write ' + attr;
               try { old[field] = 55; return 'writable ' + attr; }
               catch (e) { if (e.name !== 'NoModificationAllowedError') throw e; }
+              node.removeAttribute(attr);
+              old[field] = 55;
+              if (anim.numberOfItems || base.numberOfItems) return 'still attached ' + attr;
+              if (base.appendItem(old) !== old || base.getItem(0)[field] !== 55)
+                return 'detached ' + attr;
             }
           }
           return 'ok';
@@ -1615,11 +1633,14 @@ fn svg_matrix_component_writes_update_the_transform_and_owner() {
             if (e.name !== 'NoModificationAllowedError') return false;
           }
           matrix.f = { valueOf() { g.setAttribute('transform', 'scale(5 6)'); return 3; } };
-          if (matrix.f !== 3 || g.getAttribute('transform') !== 'scale(5 6)' ||
-              list.getItem(0).matrix.d !== 6) return false;
+          const copy = g.cloneNode(false).transform.baseVal[0];
+          if (list[0] !== item || item.matrix !== matrix || matrix.f !== 3 ||
+              copy.type !== SVGTransform.SVG_TRANSFORM_MATRIX ||
+              copy.matrix.a !== 5 || copy.matrix.d !== 6 || copy.matrix.f !== 3) return false;
+          const reflected = g.getAttribute('transform');
           const standalone = document.createElementNS(g.namespaceURI, 'svg').createSVGMatrix();
           standalone.a = 7;
-          return standalone.a === 7 && g.getAttribute('transform') === 'scale(5 6)';
+          return standalone.a === 7 && g.getAttribute('transform') === reflected;
         })()
     "#).unwrap();
     assert_eq!(result, "true");
@@ -1800,10 +1821,8 @@ fn svg_value_lists_convert_arguments_before_consulting_the_list() {
 }
 
 #[test]
-fn retained_svg_points_do_not_overwrite_replaced_or_removed_coordinates() {
-    let mut vm = new_storage_html_test_vm(
-        "https://retained-svg-points-do-not-overwrite-replaced-or-removed-coordinates.test/",
-    );
+fn retained_svg_points_write_back_until_removed() {
+    let mut vm = new_storage_html_test_vm("https://retained-svg-points.test/");
     let result = vm
         .eval(
             r#"
@@ -1815,15 +1834,15 @@ fn retained_svg_points_do_not_overwrite_replaced_or_removed_coordinates() {
           polygon.setAttribute("points", "5,6 7,8");
           old.x = 22;
           const current = points.getItem(0);
-          if (old.x !== 22 || old === current || current.x !== 5 || current.y !== 6) return false;
+          if (current !== old || current.x !== 22 || current.y !== 6 || points[1].x !== 7) return false;
           current.y = { valueOf() {
             polygon.setAttribute("points", "9,10");
             return 20;
           }};
           const next = points.getItem(0);
-          if (current.y !== 20 || points.length !== 1 || next.y !== 10) return false;
+          if (current !== next || points.length !== 1 || next.x !== 9 || next.y !== 20) return false;
           next.x = 14;
-          if (polygon.getAttribute("points").split(/[ ,]+/).join(",") !== "14,10") return false;
+          if (polygon.getAttribute("points").split(/[ ,]+/).join(",") !== "14,20") return false;
           polygon.removeAttribute("points");
           next.y = 42;
           return next.y === 42 && points.length === 0 && !polygon.hasAttribute("points");

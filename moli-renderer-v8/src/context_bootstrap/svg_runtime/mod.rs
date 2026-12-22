@@ -48,17 +48,17 @@ mod coordinates;
 mod cors;
 mod filters;
 mod geometry;
-mod number_list_attributes;
 mod path_api;
 mod rect;
 mod redraw;
 mod tree;
 mod user_transform;
+mod value_list_attributes;
 
 pub(crate) use builders::sampled_svg_geometry_length;
-pub(crate) use number_list_attributes::{
-    NumberListAttributeProjection, apply_number_list_attribute_projections,
-    collect_number_list_attribute_projections,
+pub(crate) use value_list_attributes::{
+    SvgListAttributeProjection, apply_svg_list_attribute_projections,
+    collect_svg_list_attribute_projections,
 };
 
 const SVG_GRAPHICS_TRANSFORM_SLOT: &str = "__moliSvgGraphicsTransform";
@@ -101,6 +101,7 @@ const SVG_STRING_LIST_SYNCED_ATTRIBUTE_PRESENT_SLOT: &str =
 const SVG_VALUE_LIST_OWNER_ELEMENT_SLOT: &str = "__moliSvgValueListOwnerElement";
 const SVG_VALUE_LIST_OWNER_ATTRIBUTE_SLOT: &str = "__moliSvgValueListOwnerAttribute";
 const SVG_VALUE_LIST_ITEM_OWNER_LIST_SLOT: &str = "__moliSvgValueListItemOwnerList";
+const SVG_VALUE_LIST_REVISION_SLOT: &str = "__moliSvgValueListRevision";
 const SVG_VALUE_LIST_READ_ONLY_SLOT: &str = "__moliSvgValueListReadOnly";
 const SVG_VALUE_LIST_SYNCED_ATTRIBUTE_VALUE_SLOT: &str = "__moliSvgValueListSyncedAttributeValue";
 const SVG_CLIP_PATH_UNITS_SLOT: &str = "__moliSvgClipPathUnits";
