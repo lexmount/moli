@@ -1353,7 +1353,7 @@ fn perform_click_default_action(
     if dispatch_button_command_event_if_needed(scope, runtime_ptr, handle) {
         return None;
     }
-    if apply_button_popover_action_if_needed(scope, runtime_ptr, handle) {
+    if apply_form_control_popover_action_if_needed(scope, runtime_ptr, handle) {
         return None;
     }
     if perform_popover_invoker_default_action(scope, runtime_ptr, handle) {
@@ -1485,13 +1485,24 @@ fn dispatch_button_command_event_if_needed(
     true
 }
 
-fn apply_button_popover_action_if_needed(
+fn apply_form_control_popover_action_if_needed(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    if !runtime.dom_host().is_html_element_named(handle, "button") {
+    let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
+        return false;
+    };
+    if element.is_html_input() {
+        if !matches!(
+            element.input_type(),
+            InputType::Button | InputType::Submit | InputType::Reset | InputType::Image
+        ) {
+            // Other input types reflect the attributes but cannot invoke a popover.
+            return true;
+        }
+    } else if !element.is_html_button() {
         return false;
     }
     let Some(target) = popover_target_element_target(runtime_ptr, handle) else {
