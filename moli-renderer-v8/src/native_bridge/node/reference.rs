@@ -21,15 +21,8 @@ impl TreeNodeReference {
         scope: &mut v8::PinScope<'s, '_>,
         instance: WebApiInstance<'s>,
     ) -> Option<Self> {
-        let object = instance.target();
-        let context = object.get_creation_context(scope)?;
-        let (runtime_ptr, handle) = if context == scope.get_current_context() {
-            node_runtime_and_handle_from_object_or_detached(scope, object)
-        } else {
-            let scope = &mut v8::ContextScope::new(scope, context);
-            node_runtime_and_handle_from_object_or_detached(scope, object)
-        }
-        .ok()?;
+        let (runtime_ptr, handle) =
+            node_runtime_and_handle_from_target_or_detached(scope, instance.target()).ok()?;
         Some(Self {
             runtime_ptr,
             handle,
