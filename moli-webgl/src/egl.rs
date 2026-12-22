@@ -65,6 +65,8 @@ functions!(Angle {
     glTexSubImage2DRobustANGLE: (u32,i32,i32,i32,i32,i32,u32,u32,i32,*const c_void),
     glTexImage3DRobustANGLE: (u32,i32,i32,i32,i32,i32,i32,u32,u32,i32,*const c_void),
     glTexSubImage3DRobustANGLE: (u32,i32,i32,i32,i32,i32,i32,i32,u32,u32,i32,*const c_void),
+    glGetUniformivRobustANGLE: (u32,i32,i32,*mut i32,*mut i32),
+    glGetUniformuivRobustANGLE: (u32,i32,i32,*mut i32,*mut u32),
     glGetUniformfvRobustANGLE: (u32,i32,i32,*mut i32,*mut f32),
     glGetIntegervRobustANGLE: (u32, i32, *mut i32, *mut i32),
     glRequestExtensionANGLE: (*const std::ffi::c_char),

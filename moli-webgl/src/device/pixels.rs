@@ -204,6 +204,132 @@ impl Device {
         }
     }
 
+    // TexImageSource inputs are straight RGBA8 rows. Pixel store skips
+    // address the source after flipping, before packing the requested format.
+    fn image_bytes(
+        &self,
+        source: Vec<u8>,
+        [sw, sh]: [usize; 2],
+        [w, h, depth]: [usize; 3],
+        format: u32,
+        ty: u32,
+        is_3d: bool,
+    ) -> Result<(Vec<u8>, u32), u32> {
+        use gl::*;
+        let skip = |key| {
+            if self.cfg.version == 2 {
+                self.integer(key) as usize
+            } else {
+                0
+            }
+        };
+        let x = skip(UNPACK_SKIP_PIXELS);
+        let mut y = skip(UNPACK_SKIP_ROWS);
+        let mut rows = h;
+        if is_3d {
+            let stride = skip(UNPACK_IMAGE_HEIGHT);
+            if stride != 0 {
+                rows = stride;
+            }
+            y = y.saturating_add(rows.saturating_mul(skip(UNPACK_SKIP_IMAGES)));
+        }
+        let end = y
+            .saturating_add(rows.saturating_mul(depth.saturating_sub(1)))
+            .saturating_add(h);
+        if x.saturating_add(w) > sw
+            || end > sh
+            || rows < h
+            || sw.checked_mul(sh).and_then(|n| n.checked_mul(4)) != Some(source.len())
+        {
+            return Err(INVALID_VALUE);
+        }
+        if w == 0 || h == 0 || depth == 0 {
+            return Ok((Vec::new(), ty));
+        }
+        if (w, h, depth, format, ty) == (sw, sh, 1, RGBA, UNSIGNED_BYTE)
+            && !self.flip_y
+            && !self.premultiply
+        {
+            return Ok((source, ty));
+        }
+        // GLES accepts FLOAT uploads to these sized floating point formats
+        // and performs the rounding to the destination precision.
+        let ty = match ty {
+            HALF_FLOAT | UNSIGNED_INT_10F_11F_11F_REV if self.cfg.version == 2 => FLOAT,
+            _ => ty,
+        };
+        let channels = match format {
+            RED | RED_INTEGER | ALPHA | LUMINANCE => 1,
+            RG | RG_INTEGER | LUMINANCE_ALPHA => 2,
+            RGB | RGB_INTEGER => 3,
+            RGBA | RGBA_INTEGER => 4,
+            _ => return Err(INVALID_ENUM),
+        };
+        let bpp = match (format, ty) {
+            (_, UNSIGNED_BYTE) => channels,
+            (_, FLOAT) => channels * 4,
+            (RGB, UNSIGNED_SHORT_5_6_5)
+            | (RGBA, UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1) => 2,
+            (RGBA, UNSIGNED_INT_2_10_10_10_REV) => 4,
+            _ => return Err(INVALID_OPERATION),
+        };
+        let bytes = (w * h * depth)
+            .checked_mul(bpp)
+            .filter(|&n| n <= MAX_TRANSFER)
+            .ok_or(OUT_OF_MEMORY)?;
+        let mut output = Vec::with_capacity(bytes);
+        for layer in 0..depth {
+            for j in 0..h {
+                let row = y + layer * rows + j;
+                let row = if self.flip_y { sh - 1 - row } else { row };
+                let start = (sw * row + x) * 4;
+                for &[r, g, b, a] in source[start..start + 4 * w].as_chunks::<4>().0 {
+                    let mut pixel = [r, g, b, a];
+                    if self.premultiply {
+                        for v in &mut pixel[..3] {
+                            *v = ((u16::from(*v) * u16::from(a) + 127) / 255) as u8;
+                        }
+                    }
+                    match format {
+                        ALPHA => pixel[0] = a,
+                        LUMINANCE_ALPHA => pixel[1] = a,
+                        _ => {}
+                    }
+                    let data = &pixel[..channels];
+                    match ty {
+                        UNSIGNED_BYTE => output.extend_from_slice(data),
+                        FLOAT => {
+                            for &v in data {
+                                output.extend((f32::from(v) / 255.).to_ne_bytes());
+                            }
+                        }
+                        UNSIGNED_INT_2_10_10_10_REV => {
+                            let [r, g, b, a] = pixel.map(u32::from);
+                            let scale = |x: u32| (x * 1023 + 127) / 255;
+                            let packed = scale(r)
+                                | (scale(g) << 10)
+                                | (scale(b) << 20)
+                                | (((a * 3 + 127) / 255) << 30);
+                            output.extend(packed.to_ne_bytes());
+                        }
+                        _ => {
+                            let [r, g, b, a] = pixel.map(u16::from);
+                            let packed = match ty {
+                                UNSIGNED_SHORT_5_6_5 => (r >> 3) << 11 | (g >> 2) << 5 | (b >> 3),
+                                UNSIGNED_SHORT_4_4_4_4 => {
+                                    (r >> 4) << 12 | (g >> 4) << 8 | (b >> 4) << 4 | (a >> 4)
+                                }
+                                _ => (r >> 3) << 11 | (g >> 3) << 6 | (b >> 3) << 1 | (a >> 7),
+                            };
+                            output.extend(packed.to_ne_bytes());
+                        }
+                    }
+                }
+            }
+        }
+        Ok((output, ty))
+    }
+
     pub(super) fn upload(&mut self, mut c: Call) -> Value {
         use Op::*;
         let i = |n: usize| c.args[n] as i32;
@@ -224,9 +350,22 @@ impl Device {
         if let Err(code) = validate_extent(w, h, depth) {
             return self.fail(code);
         }
-        let image = c.source == Source::Image;
+        let image = matches!(c.source, Source::Image { .. });
+        let mut ty = u(format + 1);
         let mut unpack = Vec::new();
-        if image || (c.source == Source::Data && (self.flip_y || self.premultiply)) {
+        if let Source::Image { width, height } = c.source {
+            (c.bytes, ty) = match self.image_bytes(
+                c.bytes,
+                [width as usize, height as usize],
+                [w as usize, h as usize, depth as usize],
+                u(format),
+                ty,
+                is_3d,
+            ) {
+                Ok(data) => data,
+                Err(code) => return self.fail(code),
+            };
+        } else if c.source == Source::Data && (self.flip_y || self.premultiply) {
             if depth != 1 || u(format) != gl::RGBA || u(format + 1) != gl::UNSIGNED_BYTE {
                 return self.fail(INVALID_OPERATION);
             }
@@ -249,7 +388,7 @@ impl Device {
         let ptr = match c.source {
             Source::Null => null(),
             Source::Offset(n) => n as *const c_void,
-            Source::Data | Source::Image => c.bytes.as_ptr().cast(),
+            Source::Data | Source::Image { .. } => c.bytes.as_ptr().cast(),
         };
         let len = c.bytes.len() as i32;
         let a = &self.surface.angle;
@@ -260,6 +399,8 @@ impl Device {
                     gl::UNPACK_ROW_LENGTH,
                     gl::UNPACK_SKIP_ROWS,
                     gl::UNPACK_SKIP_PIXELS,
+                    gl::UNPACK_SKIP_IMAGES,
+                    gl::UNPACK_IMAGE_HEIGHT,
                 ] {
                     if key != gl::UNPACK_ALIGNMENT && self.cfg.version == 1 {
                         break;
@@ -272,20 +413,11 @@ impl Device {
             }
             match c.op {
                 TexImage2D => {
-                    (a.glTexImage2DRobustANGLE)(u(0), i(1), i(2), w, h, i(5), u(6), u(7), len, ptr)
+                    (a.glTexImage2DRobustANGLE)(u(0), i(1), i(2), w, h, i(5), u(6), ty, len, ptr)
                 }
-                TexSubImage2D => (a.glTexSubImage2DRobustANGLE)(
-                    u(0),
-                    i(1),
-                    i(2),
-                    i(3),
-                    w,
-                    h,
-                    u(6),
-                    u(7),
-                    len,
-                    ptr,
-                ),
+                TexSubImage2D => {
+                    (a.glTexSubImage2DRobustANGLE)(u(0), i(1), i(2), i(3), w, h, u(6), ty, len, ptr)
+                }
                 TexImage3D => (a.glTexImage3DRobustANGLE)(
                     u(0),
                     i(1),
@@ -295,7 +427,7 @@ impl Device {
                     depth,
                     i(6),
                     u(7),
-                    u(8),
+                    ty,
                     len,
                     ptr,
                 ),
@@ -309,7 +441,7 @@ impl Device {
                     h,
                     depth,
                     u(8),
-                    u(9),
+                    ty,
                     len,
                     ptr,
                 ),

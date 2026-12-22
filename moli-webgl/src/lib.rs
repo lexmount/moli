@@ -51,7 +51,10 @@ pub enum Source {
     Null,
     Data,
     Offset(usize),
-    Image,
+    Image {
+        width: u32,
+        height: u32,
+    },
 }
 
 /// Numeric arguments have already undergone Web IDL conversion. Array and

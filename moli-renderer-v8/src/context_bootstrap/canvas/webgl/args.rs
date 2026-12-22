@@ -71,6 +71,13 @@ pub(super) fn convert<'s>(
             Offset => v.number_value(scope)?.trunc(),
             Text => {
                 let text = v.to_string(scope)?;
+                if matches!(
+                    m.op,
+                    GetUniformLocation | GetAttribLocation | BindAttribLocation
+                ) && text.length() > if webgl2 { 1024 } else { 256 }
+                {
+                    return invalid(INVALID_VALUE);
+                }
                 if text.length() > 1024 * 1024 {
                     return invalid(INVALID_VALUE);
                 }
@@ -91,6 +98,13 @@ pub(super) fn convert<'s>(
                         return None;
                     }
                 };
+                if m.op == GetUniform
+                    && kind == Kind::UniformLocation
+                    && get_private_object(scope, obj, PROGRAM)
+                        .is_some_and(|p| !p.strict_equals(args.get(0)))
+                {
+                    return invalid(INVALID_OPERATION);
+                }
                 objects::handle(scope, ctx, obj, kind, state, m.op)?.into()
             }
             Names => {
@@ -110,8 +124,19 @@ pub(super) fn convert<'s>(
                 }
                 continue;
             }
-            Floats | Ints | Uints if !v.is_array_buffer_view() => {
-                let obj = v.to_object(scope)?;
+            // A differently typed view takes the Web IDL sequence overload.
+            // Convert its elements instead of reinterpreting their bits.
+            Floats | Ints | Uints
+                if !match ty {
+                    Floats => v.is_float32_array(),
+                    Ints => v.is_int32_array(),
+                    _ => v.is_uint32_array(),
+                } =>
+            {
+                let Ok(obj) = v.try_cast::<v8::Object>() else {
+                    throw_type_error(scope, "Expected a WebGL sequence");
+                    return None;
+                };
                 let len = array_len(scope, obj)?;
                 if len as usize > MAX_TRANSFER / 4 {
                     return invalid(INVALID_VALUE);
@@ -153,13 +178,20 @@ pub(super) fn convert<'s>(
                         continue;
                     }
                 }
-                if matches!(ty, Bytes) && v.is_number() {
-                    let x = v.number_value(scope)?;
-                    if m.op == BufferData {
-                        c.args[n] = x;
-                        continue;
+                if m.op == BufferData
+                    && !v.is_array_buffer_view()
+                    && !v.is_array_buffer()
+                    && !v.is_shared_array_buffer()
+                {
+                    if v.is_null_or_undefined() {
+                        return invalid(INVALID_VALUE);
                     }
-                    if !(texture || m.op == ReadPixels) || state.cfg.get().version != 2 || x < 0. {
+                    c.args[n] = v.number_value(scope)?.trunc();
+                    continue;
+                }
+                if matches!(ty, Bytes) && v.is_number() && (texture || m.op == ReadPixels) {
+                    let x = v.number_value(scope)?;
+                    if !webgl2 || x < 0. {
                         return invalid(INVALID_OPERATION);
                     }
                     c.source = Source::Offset(x as usize);
@@ -206,14 +238,12 @@ pub(super) fn convert<'s>(
                         if j == 3 {
                             c.args[5] = 0.
                         }
-                    } else if matches!(m.op, TexImage2D | TexSubImage2D) {
-                        let j = if m.op == TexImage2D { 3 } else { 4 };
-                        if c.args[j] != f64::from(w) || c.args[j + 1] != f64::from(h) {
-                            return invalid(INVALID_VALUE);
-                        }
                     }
                     c.bytes = data;
-                    c.source = Source::Image;
+                    c.source = Source::Image {
+                        width: w,
+                        height: h,
+                    };
                     continue;
                 }
                 if texture && !extended {
@@ -233,13 +263,6 @@ pub(super) fn convert<'s>(
                 };
                 if buffer.byte_length() > MAX_TRANSFER {
                     return invalid(INVALID_VALUE);
-                }
-                if matches!(ty, Floats) && !v.is_float32_array()
-                    || matches!(ty, Ints) && !v.is_int32_array()
-                    || matches!(ty, Uints) && !v.is_uint32_array()
-                {
-                    throw_type_error(scope, "Incorrect typed array for WebGL argument");
-                    return None;
                 }
                 if (texture || m.op == ReadPixels) && !valid_pixel_type(v, c.args[n - 1] as u32) {
                     return invalid(INVALID_OPERATION);

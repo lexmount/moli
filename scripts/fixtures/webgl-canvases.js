@@ -35,6 +35,41 @@
     gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0);
     check(gl.getError() === gl.NO_ERROR, "readback error");
 
+    function uniforms() {
+        const program = gl.createProgram();
+        for (const [type, source] of [
+            [gl.VERTEX_SHADER, `#version 300 es
+                uniform bool enabled;
+                uniform ivec2 offset;
+                uniform int count;
+                void main() { gl_Position = vec4(vec2(offset), float(count), enabled ? 1.0 : 0.0); }`],
+            [gl.FRAGMENT_SHADER, `#version 300 es
+                precision highp float; out vec4 c; void main() { c = vec4(1); }`],
+        ]) {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            gl.attachShader(program, shader);
+        }
+        gl.linkProgram(program);
+        check(gl.getProgramParameter(program, gl.LINK_STATUS), "uniform link");
+        return program;
+    }
+    const a = uniforms(), b = uniforms();
+    gl.useProgram(a);
+    const enabled = gl.getUniformLocation(a, "enabled");
+    const offset = gl.getUniformLocation(a, "offset");
+    const count = gl.getUniformLocation(a, "count");
+    gl.uniform1i(enabled, 1);
+    gl.uniform2i(offset, 2, -3);
+    gl.uniform1i(count, 16777217);
+    gl.useProgram(b);
+    check(gl.getUniform(a, enabled) === true, "boolean uniform");
+    const vector = gl.getUniform(a, offset);
+    check(vector instanceof Int32Array && String(vector) === "2,-3", "integer vector");
+    check(gl.getUniform(a, count) === 16777217 && !gl.getError(), "full integer precision");
+    check(gl.getUniform(b, count) === null && gl.getError() === gl.INVALID_OPERATION, "location owner");
+
     const off = new OffscreenCanvas(2, 2);
     const gl1 = off.getContext("webgl");
     gl1.clearColor(0, 0, 1, 1);
