@@ -7,7 +7,8 @@ use crate::{
 };
 
 use super::{
-    AccessibilityFrameState, AccessibilityInput, AccessibilityStyleSource,
+    AccessibilityFrameState, AccessibilityGeneratedText, AccessibilityInput,
+    AccessibilityStyleSource,
     ax_dom::{ax_child_ids, ax_child_ids_reversed},
     ax_roles::{AxRole, ax_role},
 };
@@ -21,6 +22,7 @@ pub(super) struct AxTreeProjection<'dom, 'styles> {
     modal: Option<NodeId>,
     frame_inert: bool,
     states: HashMap<NodeId, AxNodeState>,
+    generated_text: HashMap<NodeId, AccessibilityGeneratedText>,
     entries: HashMap<NodeId, AxProjectionEntry>,
     children: HashMap<NodeId, Vec<NodeId>>,
 }
@@ -99,9 +101,14 @@ impl<'dom, 'styles> AxTreeProjection<'dom, 'styles> {
             modal: document.active_modal_dialog_for_document(root),
             frame_inert: input.frame_state == AccessibilityFrameState::Inert,
             states: HashMap::new(),
+            generated_text: HashMap::new(),
             entries: HashMap::new(),
             children: HashMap::new(),
         })
+    }
+
+    pub(super) fn generated_text(&self, id: NodeId) -> Option<&AccessibilityGeneratedText> {
+        self.generated_text.get(&id)
     }
 
     pub(super) fn state(&mut self, node_id: NodeId) -> Result<AxNodeState, AxUnavailable> {
@@ -142,7 +149,13 @@ impl<'dom, 'styles> AxTreeProjection<'dom, 'styles> {
                 state.inert_reason = self.frame_inert.then_some(AxIgnoredReason::InertFrame);
             }
             if let Some(element) = node.as_element() {
-                let style = self.styles.element_style(id).ok_or(AxUnavailable)?;
+                let (style, text) = self
+                    .styles
+                    .element_style_with_generated_text(id)
+                    .ok_or(AxUnavailable)?;
+                if !text.before.is_empty() || !text.after.is_empty() {
+                    self.generated_text.insert(id, text);
+                }
                 state.not_rendered |= style.display_none;
                 state.visibility_visible = style.visibility_visible;
                 state.hides_contents = style.hides_contents;
