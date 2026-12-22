@@ -320,9 +320,10 @@ pub fn get_element_css_value_command(
     })
 }
 
-pub fn get_element_displayed_command(
+fn read_element_state(
     context: &ClassicDevToolsCommandContext,
     object_id: impl Into<String>,
+    function: &str,
 ) -> AutomationCommand {
     AutomationCommand::CallFunction(DevToolsCallFunctionCommand {
         context: context.command_context(),
@@ -330,7 +331,7 @@ pub fn get_element_displayed_command(
         world_name: None,
         object_id: Some(DevToolsRemoteHandleId::from(object_id.into())),
         this_parameter: None,
-        function_declaration: CLASSIC_IS_DISPLAYED_FUNCTION.to_owned(),
+        function_declaration: function.to_owned(),
         arguments: Vec::new(),
         await_promise: false,
         user_gesture: false,
@@ -341,98 +342,41 @@ pub fn get_element_displayed_command(
         materialize_bidi_script_result: false,
         serialization_options: None,
     })
+}
+
+pub fn get_element_displayed_command(
+    context: &ClassicDevToolsCommandContext,
+    object_id: impl Into<String>,
+) -> AutomationCommand {
+    read_element_state(context, object_id, CLASSIC_IS_DISPLAYED_FUNCTION)
 }
 
 pub fn get_element_rendered_text_command(
     context: &ClassicDevToolsCommandContext,
     object_id: impl Into<String>,
 ) -> AutomationCommand {
-    AutomationCommand::CallFunction(DevToolsCallFunctionCommand {
-        context: context.command_context(),
-        realm_id: None,
-        world_name: None,
-        object_id: Some(DevToolsRemoteHandleId::from(object_id.into())),
-        this_parameter: None,
-        function_declaration: CLASSIC_RENDERED_TEXT_FUNCTION.to_owned(),
-        arguments: Vec::new(),
-        await_promise: false,
-        user_gesture: false,
-        webdriver_bidi_file_prompt_handler: None,
-        result_ownership: DevToolsResultOwnership::None,
-        object_group: None,
-        preserve_remote_metadata: false,
-        materialize_bidi_script_result: false,
-        serialization_options: None,
-    })
+    read_element_state(context, object_id, CLASSIC_RENDERED_TEXT_FUNCTION)
 }
 
 pub fn get_element_enabled_command(
     context: &ClassicDevToolsCommandContext,
     object_id: impl Into<String>,
 ) -> AutomationCommand {
-    AutomationCommand::CallFunction(DevToolsCallFunctionCommand {
-        context: context.command_context(),
-        realm_id: None,
-        world_name: None,
-        object_id: Some(DevToolsRemoteHandleId::from(object_id.into())),
-        this_parameter: None,
-        function_declaration: CLASSIC_IS_ENABLED_FUNCTION.to_owned(),
-        arguments: Vec::new(),
-        await_promise: false,
-        user_gesture: false,
-        webdriver_bidi_file_prompt_handler: None,
-        result_ownership: DevToolsResultOwnership::None,
-        object_group: None,
-        preserve_remote_metadata: false,
-        materialize_bidi_script_result: false,
-        serialization_options: None,
-    })
+    read_element_state(context, object_id, CLASSIC_IS_ENABLED_FUNCTION)
 }
 
 pub fn get_element_computed_label_command(
     context: &ClassicDevToolsCommandContext,
     object_id: impl Into<String>,
 ) -> AutomationCommand {
-    AutomationCommand::CallFunction(DevToolsCallFunctionCommand {
-        context: context.command_context(),
-        realm_id: None,
-        world_name: None,
-        object_id: Some(DevToolsRemoteHandleId::from(object_id.into())),
-        this_parameter: None,
-        function_declaration: CLASSIC_COMPUTED_LABEL_FUNCTION.to_owned(),
-        arguments: Vec::new(),
-        await_promise: false,
-        user_gesture: false,
-        webdriver_bidi_file_prompt_handler: None,
-        result_ownership: DevToolsResultOwnership::None,
-        object_group: None,
-        preserve_remote_metadata: false,
-        materialize_bidi_script_result: false,
-        serialization_options: None,
-    })
+    read_element_state(context, object_id, CLASSIC_COMPUTED_LABEL_FUNCTION)
 }
 
 pub fn get_element_computed_role_command(
     context: &ClassicDevToolsCommandContext,
     object_id: impl Into<String>,
 ) -> AutomationCommand {
-    AutomationCommand::CallFunction(DevToolsCallFunctionCommand {
-        context: context.command_context(),
-        realm_id: None,
-        world_name: None,
-        object_id: Some(DevToolsRemoteHandleId::from(object_id.into())),
-        this_parameter: None,
-        function_declaration: CLASSIC_COMPUTED_ROLE_FUNCTION.to_owned(),
-        arguments: Vec::new(),
-        await_promise: false,
-        user_gesture: false,
-        webdriver_bidi_file_prompt_handler: None,
-        result_ownership: DevToolsResultOwnership::None,
-        object_group: None,
-        preserve_remote_metadata: false,
-        materialize_bidi_script_result: false,
-        serialization_options: None,
-    })
+    read_element_state(context, object_id, CLASSIC_COMPUTED_ROLE_FUNCTION)
 }
 
 pub fn get_element_shadow_root_command(
@@ -1545,3 +1489,47 @@ const CLASSIC_IS_ENABLED_FUNCTION: &str = r#"function() {
     }
     return !isActuallyDisabled(this);
 }"#;
+
+#[cfg(test)]
+mod element_read_tests {
+    use super::*;
+
+    #[test]
+    fn element_read_commands_keep_the_object_and_choose_the_matching_script() {
+        let context = ClassicDevToolsCommandContext::with_target_id("session-2", "target-3");
+        for (command, script) in [
+            (
+                get_element_displayed_command(&context, "element-7"),
+                CLASSIC_IS_DISPLAYED_FUNCTION,
+            ),
+            (
+                get_element_rendered_text_command(&context, "element-7"),
+                CLASSIC_RENDERED_TEXT_FUNCTION,
+            ),
+            (
+                get_element_enabled_command(&context, "element-7"),
+                CLASSIC_IS_ENABLED_FUNCTION,
+            ),
+            (
+                get_element_computed_label_command(&context, "element-7"),
+                CLASSIC_COMPUTED_LABEL_FUNCTION,
+            ),
+            (
+                get_element_computed_role_command(&context, "element-7"),
+                CLASSIC_COMPUTED_ROLE_FUNCTION,
+            ),
+        ] {
+            let AutomationCommand::CallFunction(call) = command else {
+                panic!("expected an element function call");
+            };
+            assert_eq!(
+                call.object_id,
+                Some(DevToolsRemoteHandleId::from("element-7".to_owned()))
+            );
+            assert_eq!(call.function_declaration, script);
+            assert!(call.arguments.is_empty());
+            assert!(!call.await_promise);
+            assert!(!call.user_gesture);
+        }
+    }
+}
