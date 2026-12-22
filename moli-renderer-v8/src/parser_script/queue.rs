@@ -92,13 +92,14 @@ impl<C> ParserClassicScriptRunnerQueue<C> {
         })
     }
 
-    pub(crate) fn update_first_matching_and_keep<R>(
+    pub(super) fn current_mut(&mut self) -> Option<&mut ParserClassicScriptRunnerItem<C>> {
+        self.scripts.current_mut()
+    }
+
+    pub(super) fn iter_mut(
         &mut self,
-        mut matches: impl FnMut(&ParserClassicScriptRunnerItem<C>) -> bool,
-        update: impl FnOnce(&mut ParserClassicScriptRunnerItem<C>) -> Option<R>,
-    ) -> Option<R> {
-        let script = self.scripts.iter_mut().find(|script| matches(script))?;
-        update(script)
+    ) -> impl Iterator<Item = &mut ParserClassicScriptRunnerItem<C>> {
+        self.scripts.iter_mut()
     }
 
     fn update_current_with_transition<R>(

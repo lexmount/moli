@@ -210,7 +210,7 @@ impl ParserClassicScriptSourceFailure {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct ParserClassicScriptSourceResult {
     identity: ParserClassicScriptSourceIdentity,
     outcome: PreparedScriptSourceLoadOutcome,

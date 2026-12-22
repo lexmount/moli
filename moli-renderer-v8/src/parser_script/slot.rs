@@ -1,7 +1,7 @@
 use crate::document_runtime::DomHandle;
 use crate::parser_script::action::{
-    ParserClassicScriptRunnerStep, ParserPendingClassicScriptExecution,
-    ParserPendingClassicScriptNotification,
+    ParserClassicScriptRunnerStep, ParserPendingClassicScriptBeginExecutionAction,
+    ParserPendingClassicScriptExecution, ParserPendingClassicScriptNotification,
 };
 use crate::parser_script::payload::{
     ParserClassicScriptMetadata, ParserClassicScriptSourceFailure,
@@ -63,7 +63,7 @@ impl ParserClassicScriptRunnerSlot {
     pub(crate) fn begin_ready_execution(
         &mut self,
         script_handle: DomHandle,
-    ) -> Option<ParserPendingClassicScriptExecution> {
+    ) -> Option<ParserPendingClassicScriptBeginExecutionAction> {
         if self.script_handle() != Some(script_handle) {
             return None;
         }
@@ -71,8 +71,20 @@ impl ParserClassicScriptRunnerSlot {
             return None;
         };
         let execution = pending_script.ready_execution(script_handle)?;
-        self.state = ParserClassicScriptRunnerSlotState::Executing(execution);
-        Some(execution)
+        // The executing slot only needs metadata. Move the ready script into
+        // the action after validating the handle and readiness above.
+        let ParserClassicScriptRunnerSlotState::Pending(pending) = std::mem::replace(
+            &mut self.state,
+            ParserClassicScriptRunnerSlotState::Executing(execution),
+        ) else {
+            unreachable!("validated pending slot");
+        };
+        let script = pending
+            .into_executable_script()
+            .expect("ready execution owns a loaded script");
+        Some(ParserPendingClassicScriptBeginExecutionAction::new(
+            execution, script,
+        ))
     }
 
     pub(crate) fn dispose_ready_without_execution(
@@ -154,9 +166,7 @@ impl ParserClassicScriptRunnerSlot {
         pending_script.fail_external_pending_before_load(error)
     }
 
-    pub(crate) fn external_load_identity(
-        &self,
-    ) -> Option<(ParserClassicScriptSourceIdentity, Url)> {
+    pub(crate) fn external_load_identity(&self) -> Option<ParserClassicScriptSourceIdentity> {
         let ParserClassicScriptRunnerSlotState::Pending(pending_script) = &self.state else {
             return None;
         };

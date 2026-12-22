@@ -7,7 +7,7 @@ use crate::parser_script::action::{
 use crate::parser_script::payload::{
     ParserClassicScriptMetadata, ParserClassicScriptSourceFailure,
     ParserClassicScriptSourceIdentity, ParserClassicScriptSourceResult,
-    ParserPreparedClassicScript, ParserReadyClassicScript,
+    ParserExecutableClassicScript, ParserPreparedClassicScript, ParserReadyClassicScript,
 };
 use crate::planning::PreparedScript;
 use crate::types::SharedNavigationResponseResult;
@@ -130,6 +130,15 @@ impl ParserPendingClassicScriptEntry {
         self.readiness.ready_execution(script_handle)
     }
 
+    pub(super) fn into_executable_script(self) -> Option<ParserExecutableClassicScript> {
+        let script = match self.readiness {
+            ParserPendingClassicScriptReadiness::InlineReady { script }
+            | ParserPendingClassicScriptReadiness::ExternalReady { script } => script,
+            _ => return None,
+        };
+        ParserExecutableClassicScript::from_prepared_script(script.input.into_script())
+    }
+
     pub(crate) fn external_pending_script_url(&self) -> Option<&Url> {
         self.readiness.external_pending_script_url()
     }
@@ -158,9 +167,7 @@ impl ParserPendingClassicScriptEntry {
         self.readiness.fail_external_pending_before_load(error)
     }
 
-    pub(crate) fn external_load_identity(
-        &self,
-    ) -> Option<(ParserClassicScriptSourceIdentity, Url)> {
+    pub(crate) fn external_load_identity(&self) -> Option<ParserClassicScriptSourceIdentity> {
         self.readiness.external_load_identity()
     }
 
@@ -333,17 +340,14 @@ impl ParserPendingClassicScriptReadiness {
         true
     }
 
-    pub(crate) fn external_load_identity(
-        &self,
-    ) -> Option<(ParserClassicScriptSourceIdentity, Url)> {
+    pub(crate) fn external_load_identity(&self) -> Option<ParserClassicScriptSourceIdentity> {
         let Self::ExternalLoading {
-            script,
-            source_identity,
+            source_identity, ..
         } = self
         else {
             return None;
         };
-        Some((*source_identity, script.script_url().clone()))
+        Some(*source_identity)
     }
 
     pub(crate) fn failed_source(&self) -> Option<ParserClassicScriptSourceFailure> {

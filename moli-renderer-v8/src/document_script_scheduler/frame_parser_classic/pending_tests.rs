@@ -207,7 +207,7 @@ impl TestChildParserClassicScriptHarness {
     ) -> Option<ParserPendingClassicScriptNotification> {
         let mut owner = FrameParserSourceResultOwner { owner_current };
         self.runner
-            .take_current_parser_blocking_source_result_action_with_owner(source_result, &mut owner)
+            .take_source_result_action_with_owner(source_result, &mut owner)
     }
 }
 
@@ -876,18 +876,26 @@ fn child_pending_external_source_result_readies_front_pending_script() {
         ),
     ]);
 
+    let source = "globalThis.__externalReady = true".to_owned();
+    let original = source.as_ptr();
     assert_eq!(
         queue.notify_external_source_result(
-            ParserClassicScriptSourceResult::new(
-                17,
-                metadata(script_handle, 23),
-                Ok("globalThis.__externalReady = true".to_owned()),
-            ),
+            ParserClassicScriptSourceResult::new(17, metadata(script_handle, 23), Ok(source),),
             true,
         ),
         Some(ParserPendingClassicScriptNotification::SourceReady)
     );
 
+    let prepared = queue
+        .runner
+        .current_parser_blocking_script()
+        .unwrap()
+        .runner_script()
+        .unwrap();
+    let ScriptSource::Loaded(source) = &prepared.source else {
+        panic!("child script did not receive its source");
+    };
+    assert_eq!(source.as_ptr(), original);
     let ready = ready_work(
         queue
             .next_task(child_handle, owner, true)
@@ -900,10 +908,9 @@ fn child_pending_external_source_result_readies_front_pending_script() {
     let execution = queue
         .begin_ready_execution(child_handle, script_handle, owner, true)
         .expect("ready source should produce a child execution entry");
-    assert_eq!(
-        execution_source(execution),
-        "globalThis.__externalReady = true"
-    );
+    let source = execution_source(execution);
+    assert_eq!(source, "globalThis.__externalReady = true");
+    assert_eq!(source.as_ptr(), original);
 }
 
 #[test]

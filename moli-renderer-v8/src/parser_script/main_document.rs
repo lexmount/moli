@@ -97,7 +97,7 @@ impl ParserClassicScriptSourceResultState for PendingParsingBlockingClassicScrip
         let Some(outcome) = source_load.source().get() else {
             return ParserClassicScriptSourceLoadOutcomeState::Waiting;
         };
-        ParserClassicScriptSourceLoadOutcomeState::Ready(outcome.as_ref().clone())
+        ParserClassicScriptSourceLoadOutcomeState::Ready(Arc::clone(outcome))
     }
 }
 

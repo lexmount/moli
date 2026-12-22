@@ -355,13 +355,6 @@ impl FrameParserClassicScriptRunner {
     ) -> Option<ParserPendingClassicScriptNotification> {
         let mut owner = FrameParserSourceResultOwner { owner_current };
         self.parser_runner
-            .take_current_parser_blocking_source_result_action_with_owner(
-                source_result.clone(),
-                &mut owner,
-            )
-            .or_else(|| {
-                self.parser_runner
-                    .take_deferred_source_result_action_with_owner(source_result, &mut owner)
-            })
+            .take_source_result_action_with_owner(source_result, &mut owner)
     }
 }

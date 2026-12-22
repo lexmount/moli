@@ -1,35 +1,38 @@
 use super::*;
 
 impl ScriptVm {
-    pub(crate) async fn prepare_prepared_script_run(
+    pub(crate) async fn prepare_prepared_script_run<'script>(
         &mut self,
         loader: &ResourceRequestClient,
-        script: &PreparedScript,
-    ) -> std::result::Result<Option<PreparedScriptRunInput>, PreparedScriptExecutionError> {
+        script: &'script PreparedScript,
+    ) -> std::result::Result<Option<PreparedScriptRunInput<'script>>, PreparedScriptExecutionError>
+    {
         self.prepare_prepared_script_run_with_options(loader, script, true, None)
             .await
     }
 
-    pub(crate) async fn prepare_prepared_script_run_without_blocker_wait(
+    pub(crate) async fn prepare_prepared_script_run_without_blocker_wait<'script>(
         &mut self,
         loader: &ResourceRequestClient,
-        script: &PreparedScript,
-    ) -> std::result::Result<Option<PreparedScriptRunInput>, PreparedScriptExecutionError> {
+        script: &'script PreparedScript,
+    ) -> std::result::Result<Option<PreparedScriptRunInput<'script>>, PreparedScriptExecutionError>
+    {
         self.prepare_prepared_script_run_with_options(loader, script, false, None)
             .await
     }
 
-    pub(super) async fn prepare_prepared_script_run_with_options(
+    pub(super) async fn prepare_prepared_script_run_with_options<'script>(
         &mut self,
         loader: &ResourceRequestClient,
-        script: &PreparedScript,
+        script: &'script PreparedScript,
         wait_for_blocking_stylesheets: bool,
         blocking_signatures_before: Option<
             &std::collections::HashSet<
                 crate::stylesheet_blocking::DocumentBlockingStylesheetSignature,
             >,
         >,
-    ) -> std::result::Result<Option<PreparedScriptRunInput>, PreparedScriptExecutionError> {
+    ) -> std::result::Result<Option<PreparedScriptRunInput<'script>>, PreparedScriptExecutionError>
+    {
         if !self.prepared_script_is_live_for_execution(script) {
             return Ok(None);
         }
@@ -117,18 +120,27 @@ impl ScriptVm {
                 body: PreparedScriptRunBody::ExternalModuleGraph,
             }));
         }
-        let (source, source_bytes) = match &script.source {
-            crate::planning::ScriptSource::Loaded(source) => (source.clone(), None),
+        let body = match &script.source {
+            crate::planning::ScriptSource::Inline(source)
+            | crate::planning::ScriptSource::Loaded(source) => PreparedScriptRunBody::Prepared {
+                source,
+                source_bytes: None,
+            },
             crate::planning::ScriptSource::LoadedBinary { source, bytes } => {
-                (source.clone(), Some(bytes.clone().into()))
+                PreparedScriptRunBody::Prepared {
+                    source,
+                    source_bytes: Some(bytes),
+                }
             }
-            _ => {
+            crate::planning::ScriptSource::External => {
                 let document_character_set =
                     self.document_runtime.document_character_set().to_owned();
                 let outcome =
                     crate::planning::load_prepared_script_source_outcome_with_document_character_set(
                         script,
-&self.current_main_document_resource_loader().expect("script load requires its Document authority").fetch_context().request_origin(),
+                        &self.current_main_document_resource_loader()
+                            .expect("script load requires its Document authority")
+                            .fetch_context().request_origin(),
                         loader,
                         Some(&document_character_set),
                         None,
@@ -150,12 +162,16 @@ impl ScriptVm {
                         PreparedScriptExecutionError::from_message(message)
                     }
                 })?;
-                (source, outcome.source_bytes)
+                PreparedScriptRunBody::Fetched {
+                    source,
+                    source_bytes: outcome.source_bytes,
+                }
             }
         };
+        let source_len = body.source().map_or(0, |(text, _)| text.len());
         debug!(
             url = %script.url,
-            source_len = source.len(),
+            source_len,
             elapsed_ms = load_started.elapsed().as_millis(),
             "execute_prepared_script_once source loaded"
         );
@@ -164,7 +180,7 @@ impl ScriptVm {
                 target: "moli_cdp_nav_timing",
                 url = %script.url,
                 elapsed_ms = load_started.elapsed().as_millis(),
-                source_len = source.len(),
+                source_len,
                 kind = ?script.kind,
                 mode = ?script.mode,
                 source_kind = ?script.source_kind,
@@ -175,10 +191,7 @@ impl ScriptVm {
             current_script,
             parser_write_insertion_point_active: script.kind == ScriptKind::Classic
                 && script.mode == ScriptMode::Normal,
-            body: PreparedScriptRunBody::LoadedSource {
-                source,
-                source_bytes,
-            },
+            body,
         }))
     }
 
@@ -427,17 +440,14 @@ impl ScriptVm {
     pub(super) async fn execute_prepared_script_run_body(
         &mut self,
         script: &PreparedScript,
-        body: PreparedScriptRunBody,
+        body: PreparedScriptRunBody<'_>,
     ) -> std::result::Result<LoadedScriptExecutionOutcome, PreparedScriptExecutionError> {
-        match body {
-            PreparedScriptRunBody::LoadedSource {
-                source,
-                source_bytes,
-            } => {
-                self.execute_loaded_prepared_script_source(script, &source, source_bytes.as_deref())
+        match body.source() {
+            Some((source, bytes)) => {
+                self.execute_loaded_prepared_script_source(script, source, bytes)
                     .await
             }
-            PreparedScriptRunBody::ExternalModuleGraph => {
+            None => {
                 self.execute_external_prepared_module_script_graph(script)
                     .await
             }

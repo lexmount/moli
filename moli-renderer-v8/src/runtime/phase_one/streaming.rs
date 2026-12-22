@@ -1266,6 +1266,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parser_moves_exclusive_source_and_preserves_a_shared_preload() {
+        use crate::runtime::page_vm::PageSelectedTaskTestSelector::ResourceCompletion;
+        use crate::runtime::phase_one::{
+            parser_blocking_pending::PendingParsingBlockingClassicScriptRunner,
+            parser_blocking_source::apply_pending_parser_blocking_source_load_if_ready,
+        };
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                for shared in [false, true] {
+                    let text = "window.loaded = true;".to_owned();
+                    let original = text.as_ptr();
+                    let load = SharedScriptSourceLoad::ready_ok(text);
+                    let preload = shared.then(|| load.clone());
+                    let mut fixture =
+                        streaming_runtime_with_pending_parser_blocking_source_load(load);
+                    let page = &mut fixture.runtime.page_vm;
+                    let loader = page
+                        .main_document_resource_loader()
+                        .request_client()
+                        .clone();
+                    assert!(
+                        page.run_exact_selected_page_task_for_test(ResourceCompletion, &loader)
+                            .await
+                            .unwrap()
+                    );
+                    let pending = page
+                        .vm_mut()
+                        .document_runtime
+                        .take_pending_main_parser_script()
+                        .unwrap();
+                    let mut runner =
+                        PendingParsingBlockingClassicScriptRunner::from_parser_blocking_script(
+                            pending,
+                        );
+                    assert!(apply_pending_parser_blocking_source_load_if_ready(
+                        page,
+                        &mut runner
+                    ));
+                    let script = runner
+                        .current_parser_blocking_script()
+                        .unwrap()
+                        .runner_script()
+                        .unwrap();
+                    let crate::planning::ScriptSource::Loaded(source) = &script.source else {
+                        panic!("expected the delivered source");
+                    };
+                    assert_eq!(source, "window.loaded = true;");
+                    if let Some(preload) = preload {
+                        assert_eq!(
+                            preload.try_outcome().unwrap().source_result.as_ref(),
+                            Ok(source)
+                        );
+                    } else {
+                        assert_eq!(source.as_ptr(), original);
+                    }
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn earlier_parser_task_cannot_consume_a_later_script_completion() {
         use crate::page_task_queue::MainParserContinuationRequest;
         use crate::runtime::page_vm::PageSelectedTaskTestSelector::{
