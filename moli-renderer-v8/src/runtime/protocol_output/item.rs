@@ -343,6 +343,27 @@ impl RendererOutputRecord {
 }
 
 impl super::RendererOutputPublication {
+    /// Even captures that fit their individual inspector limits can exceed
+    /// the transport budget in a single turn. Evict oldest first, keeping
+    /// the full sequence of network events and the command fence together.
+    pub(super) fn evict_local_media_captures(&mut self, mut excess: usize) {
+        for record in &mut self.records {
+            if excess == 0 {
+                break;
+            }
+            let before = record.transport_charge_bytes();
+            if let RendererOutputItem::Observation(RendererProtocolObservation::Network {
+                item: ScriptNetworkOutputItem::SubresourceNetworkRecord(network),
+                ..
+            }) = &mut record.item
+            {
+                network.evict_local_media_capture();
+                excess =
+                    excess.saturating_sub(before.saturating_sub(record.transport_charge_bytes()));
+            }
+        }
+    }
+
     pub(super) fn prepare_desktop_downloads(&mut self, limit: usize) {
         use std::cmp::Reverse;
 

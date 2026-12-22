@@ -167,6 +167,35 @@ impl InspectorIssueSnapshot {
     }
 }
 
+impl SubresourceNetworkRecord {
+    /// Drop an optional local media capture from a queued observation. The
+    /// page's copy, request identity and delivered byte count stay intact.
+    #[doc(hidden)]
+    pub fn evict_local_media_capture(&mut self) {
+        if !matches!(
+            self.resource_type(),
+            SubresourceResourceType::Audio | SubresourceResourceType::Video
+        ) || !matches!(self.url().scheme(), "blob" | "data")
+        {
+            return;
+        }
+        let SubresourceNetworkOutcome::Success { response_body, .. } = self.outcome() else {
+            return;
+        };
+        if !response_body.is_captured()
+            || response_body.renderer_transport_retained_memory_bytes()
+                <= std::mem::size_of::<SubresourceResponseBodyInner>()
+        {
+            return;
+        }
+        if let SubresourceNetworkOutcome::Success { response_body, .. } =
+            &mut Arc::make_mut(&mut self.inner).outcome
+        {
+            *response_body = SubresourceResponseBody::uncaptured(response_body.len());
+        }
+    }
+}
+
 impl SubresourceResponseBody {
     #[doc(hidden)]
     pub fn renderer_transport_retained_memory_bytes(&self) -> usize {

@@ -4,8 +4,13 @@ use super::*;
 use crate::native_bridge::{
     MediaLoadSequenceId, OwnerDispatchScope, PageScriptHost, PendingMediaLoadOwner,
 };
-use crate::types::SubresourceRequestInitiatorType;
+use crate::network::context::SubresourceRequestEnvironment;
+use crate::types::{
+    ScriptNetworkOutputItem, SubresourceRequestInitiatorType, SubresourceResponseBody,
+    SubresourceResponseBodyWriter,
+};
 use anyhow::{Context, Result, bail, ensure};
+use bytes::Bytes;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MediaElementResourceFetchStart {
@@ -69,40 +74,30 @@ pub(crate) fn start_media_element_resource_fetch(
         return Ok(MediaElementResourceFetchStart::Pending);
     }
 
-    if let Some(response) = local_url_response(&request_url) {
-        let response: crate::protocol_types::NavigationResponse = response.into();
-        // A completed local response cannot provide media when it has no
-        // bytes, even if the URL resolved successfully with a 2xx status.
-        let successful = media_response_status_is_successful(response.status)
-            && !response.body_bytes().is_empty();
-        #[allow(unused_mut)]
-        let mut result = Ok(response);
-        host.record_get_subresource_network_result_with_initiator(
-            environment.frame_id,
-            environment.document_url,
+    if let Some(media) = LocalMedia::resolve(host, media_handle, &request_url)? {
+        let successful = !media.bytes.is_empty();
+        media.record(
+            host,
+            resource_loader.request_client(),
+            environment,
             request_url,
             options.resource_type,
-            SubresourceRequestInitiatorType::Other,
-            &result,
         );
         #[cfg(all(
             feature = "media-ext",
             any(target_os = "linux", target_os = "macos"),
             target_pointer_width = "64"
         ))]
-        if successful
-            && host.manages_video(media_handle)
-            && let Ok(response) = &mut result
-        {
-            if is_mp4_video_response(response) {
+        if successful && host.manages_video(media_handle) {
+            if is_mp4_video_response(&media.bytes, &media.headers) {
                 ensure!(
                     host.start_buffered_video(
                         scope,
                         media_handle,
                         sequence,
                         None,
-                        response.body_bytes().len(),
-                        || bytes::Bytes::from(response.take_body_bytes()),
+                        media.bytes.len(),
+                        || media.bytes,
                     ),
                     "video resource owner changed before decoding"
                 );
@@ -153,6 +148,115 @@ pub(crate) fn start_media_element_resource_fetch(
     Ok(MediaElementResourceFetchStart::Pending)
 }
 
+struct LocalMedia {
+    bytes: Bytes,
+    headers: Vec<(String, Vec<u8>)>,
+}
+
+impl LocalMedia {
+    // Media consumers need binary bytes only. In particular, multiple object
+    // URLs for one in-memory Blob can all decode from the same backing.
+    fn resolve(
+        host: &mut PageScriptHost,
+        handle: crate::document_runtime::DomHandle,
+        url: &url::Url,
+    ) -> Result<Option<Self>> {
+        match url.scheme() {
+            "blob" => {
+                let (data, mime) = blob::object_url_data_for_node(host, handle, url.as_str())
+                    .context("media Blob URL is unavailable")?;
+                let bytes = match data.memory_bytes() {
+                    Some(bytes) => bytes,
+                    None => Bytes::from(data.read_blocking()?),
+                };
+                Ok(Some(Self {
+                    headers: browser_response::blob_url_headers(bytes.len(), mime),
+                    bytes,
+                }))
+            }
+            "data" => {
+                let (bytes, mime) = moli_web_mime::data_url_body_and_mime_type(url.as_str())
+                    .context("invalid media data URL")?;
+                Ok(Some(Self {
+                    bytes: bytes.into(),
+                    headers: browser_response::data_url_headers(&mime),
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn record(
+        &self,
+        host: &mut PageScriptHost,
+        client: &ResourceRequestClient,
+        environment: SubresourceRequestEnvironment,
+        url: url::Url,
+        resource_type: SubresourceResourceType,
+    ) {
+        let observers = client.page_network_policy().network_event_subscription();
+        let retain = observers.retain_local_media_response_bodies;
+        let url = if retain {
+            url
+        } else {
+            media_observation_url(url)
+        };
+        let body = if !retain && self.bytes.len() > observers.inspector_response_body_limit() {
+            SubresourceResponseBody::uncaptured(self.bytes.len())
+        } else {
+            self.capture(client)
+        };
+        host.record_network_body(body, retain, |body| {
+            let record = SubresourceNetworkRecord::success_with_body(
+                environment.frame_id.clone(),
+                environment.document_url.clone(),
+                url.clone(),
+                "GET".to_owned(),
+                Default::default(),
+                None,
+                resource_type,
+                None,
+                Vec::new(),
+                url.clone(),
+                200,
+                self.headers.clone(),
+                body,
+                Vec::new(),
+            )
+            .with_request_initiator_type(SubresourceRequestInitiatorType::Other);
+            ScriptNetworkOutputItem::SubresourceNetworkRecord(Box::new(record))
+        });
+    }
+
+    fn capture(&self, client: &ResourceRequestClient) -> SubresourceResponseBody {
+        // Give the inspector a tightly sized copy. A small Blob slice could
+        // otherwise pin the entire original allocation beyond cache eviction.
+        let mut writer = SubresourceResponseBodyWriter::with_disk_pool(client.disk_pool());
+        if !writer.may_write_to_disk(self.bytes.len()) {
+            return SubresourceResponseBody::from_bytes(self.bytes.to_vec());
+        }
+        writer.append(&self.bytes);
+        writer.finish()
+    }
+}
+
+fn media_observation_url(url: url::Url) -> url::Url {
+    // A data URL embeds the payload again in both request and final URL.
+    // Bound those diagnostic copies too. The DOM and decoder still use the
+    // complete source, as do standalone Browser reports.
+    if url.scheme() != "data"
+        || url.as_str().len() <= moli_file_api::body_data::DEFAULT_BODY_MEMORY_LIMIT
+    {
+        return url;
+    }
+    let prefix = url
+        .as_str()
+        .split_once(',')
+        .filter(|(prefix, _)| prefix.len() <= 1024)
+        .map_or("data:", |(prefix, _)| prefix);
+    url::Url::parse(&format!("{prefix},...")).expect("valid data URL prefix")
+}
+
 pub(crate) fn media_response_status_is_successful(status: u16) -> bool {
     (200..300).contains(&status)
 }
@@ -162,13 +266,11 @@ pub(crate) fn media_response_status_is_successful(status: u16) -> bool {
     any(target_os = "linux", target_os = "macos"),
     target_pointer_width = "64"
 ))]
-pub(crate) fn is_mp4_video_response(response: &crate::protocol_types::NavigationResponse) -> bool {
-    matches!(response.body_bytes().get(4..8), Some(b"ftyp" | b"moov"))
-        || moli_web_mime::response_header_value(&response.headers, "content-type").is_some_and(
-            |mime| {
-                let essence = mime.split(';').next().unwrap_or_default().trim();
-                essence.eq_ignore_ascii_case("video/mp4")
-                    || essence.eq_ignore_ascii_case("application/mp4")
-            },
-        )
+pub(crate) fn is_mp4_video_response(bytes: &[u8], headers: &[(String, Vec<u8>)]) -> bool {
+    matches!(bytes.get(4..8), Some(b"ftyp" | b"moov"))
+        || moli_web_mime::response_header_value(headers, "content-type").is_some_and(|mime| {
+            let essence = mime.split(';').next().unwrap_or_default().trim();
+            essence.eq_ignore_ascii_case("video/mp4")
+                || essence.eq_ignore_ascii_case("application/mp4")
+        })
 }
