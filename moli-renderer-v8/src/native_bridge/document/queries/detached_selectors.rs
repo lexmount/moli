@@ -331,14 +331,8 @@ fn detached_native_query_selector_objects<'s>(
     find_all: bool,
 ) -> Option<Result<Vec<v8::Local<'s, v8::Object>>, crate::selector::SelectorError>> {
     let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
-    let root_handle = detached_native_handle_for_runtime(scope, runtime_ptr, root)?;
-    let handles = if find_all {
-        unsafe { &*runtime_ptr }.query_selector_all(Some(root_handle), selector)
-    } else {
-        unsafe { &*runtime_ptr }
-            .query_selector(Some(root_handle), selector)
-            .map(|handle| handle.into_iter().collect())
-    };
+    let handles =
+        detached_native_query_selector_handles(scope, runtime_ptr, root, selector, find_all)?;
     Some(handles.map(|handles: Vec<DomHandle>| {
         handles
             .into_iter()
@@ -349,12 +343,20 @@ fn detached_native_query_selector_objects<'s>(
 
 fn detached_native_query_selector_handles<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
     root: v8::Local<'s, v8::Object>,
     selector: &str,
+    find_all: bool,
 ) -> Option<Result<Vec<DomHandle>, crate::selector::SelectorError>> {
-    let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
     let root_handle = detached_native_handle_for_runtime(scope, runtime_ptr, root)?;
-    Some(unsafe { &*runtime_ptr }.query_selector_all(Some(root_handle), selector))
+    let runtime = unsafe { &*runtime_ptr };
+    Some(if find_all {
+        runtime.query_selector_all(Some(root_handle), selector)
+    } else {
+        runtime
+            .query_selector(Some(root_handle), selector)
+            .map(|handle| handle.into_iter().collect())
+    })
 }
 
 fn detached_native_matches_selector<'s>(
@@ -540,7 +542,15 @@ pub(in crate::native_bridge) fn bridge_detached_query_selector_all_callback<'a>(
     else {
         return;
     };
-    if let Some(result) = detached_native_query_selector_handles(scope, root, &parsed.selectors) {
+    if let Some(runtime_ptr) = context_host_ptr_from_global_bridge(scope)
+        && let Some(result) = detached_native_query_selector_handles(
+            scope,
+            runtime_ptr,
+            root,
+            &parsed.selectors,
+            true,
+        )
+    {
         match result {
             Ok(handles) => {
                 match build_detached_native_node_list(scope, &handles) {

@@ -1566,3 +1566,21 @@ fn table_insertion_uses_default_index_for_undefined_and_converts_null() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn detached_document_selector_queries_share_order_and_preserve_snapshots() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const doc = document.implementation.createHTMLDocument('');
+            doc.body.innerHTML = '<i class="hit"></i><b class="hit"></b>';
+            const first = doc.querySelector('.hit');
+            const hits = doc.querySelectorAll('.hit');
+            if (hits.length !== 2 || first !== hits[0] || first !== doc.body.firstChild) return false;
+            first.remove();
+            return hits[0] === first && doc.querySelector('.hit') === hits[1] &&
+                doc.querySelector('i') === null && doc.querySelectorAll('i').length === 0;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
