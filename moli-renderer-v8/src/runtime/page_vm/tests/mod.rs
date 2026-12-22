@@ -2366,3 +2366,21 @@ mod blob_support;
 mod request_body_transfer;
 
 mod response_body_clone;
+
+#[test]
+fn module_error_prefix_preserves_failure_metadata() {
+    let key = ModuleMapKey::java_script(Url::parse("https://modules.test/failure.js").unwrap());
+    let error = ModuleLoadError::new(ModuleLoadStage::Instantiate, "unknown export")
+        .with_error_constructor(crate::types::ScriptErrorConstructorKind::SyntaxError)
+        .with_top_level_module_load_failure()
+        .with_failed_resource(key.clone());
+    let wrapped = super::wrap_native_esm_module_load_error("link", error);
+    assert_eq!(wrapped.message(), "link: unknown export");
+    assert_eq!(wrapped.stage(), ModuleLoadStage::Instantiate);
+    assert_eq!(wrapped.failed_resource(), Some(&key));
+    assert!(wrapped.is_top_level_module_load_failure());
+    assert_eq!(
+        wrapped.error_constructor(),
+        Some(crate::types::ScriptErrorConstructorKind::SyntaxError)
+    );
+}
