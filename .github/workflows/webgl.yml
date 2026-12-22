@@ -1,0 +1,159 @@
+name: WebGL
+
+on:
+  pull_request:
+    paths: &webgl_paths
+      - .github/workflows/webgl.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain
+      - client/molio/Cargo.toml
+      - client/molio/src/main.rs
+      - moli/Cargo.toml
+      - moli/src/main.rs
+      - moli/tests/fetch_cli.rs
+      - moli/tests/fetch_cli/webgl.rs
+      - moli-core/Cargo.toml
+      - moli-webgl/**
+      - moli-canvas/**
+      - moli-renderer-v8/Cargo.toml
+      - moli-renderer-v8/src/**/canvas*
+      - moli-renderer-v8/src/**/canvas/**
+      - moli-renderer-v8/src/context_bootstrap.rs
+      - moli-webapi/src/canvas*.rs
+      - moli-webapi/src/webgl*.rs
+      - moli-webapi/src/webgl/**
+      - moli-webapi/src/events/value.rs
+      - moli-webapi/src/interfaces.rs
+      - scripts/release.py
+      - scripts/*webgl*.py
+      - scripts/fixtures/webgl-*.js
+  push:
+    branches: [main]
+    paths: *webgl_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webgl-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: WebGL ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux64
+          - runner: macos-15
+            target: mac-arm64
+          - runner: macos-15-intel
+            target: mac-x64
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+      MOLI_WEBGL_BACKEND: swiftshader
+      MOLI_WEBGL_EXECUTABLE: ${{ github.workspace }}/target/mol-verify/molio
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cmake libclang-dev pkg-config \
+            libfontconfig1-dev libwayland-dev libx11-dev libxcb1-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - name: Check standalone Moli release dependencies
+        run: |
+          rustup toolchain install "$(cat rust-toolchain)" --profile minimal --no-self-update
+          python3 - <<'PY'
+          from scripts.release import rust_host_target, verify_release_features
+          verify_release_features(rust_host_target())
+          PY
+
+      - name: Build default Moli alongside native Molio and unpack the desktop bundle
+        run: |
+          cargo build --locked -p moli -p molio
+          python3 scripts/prepare-webgl.py target/debug --target ${{ matrix.target }} \
+            --package-molio target/molio-${{ matrix.target }}.zip
+          unzip -q target/molio-${{ matrix.target }}.zip -d target/mol-verify
+
+      - name: Check the default CLI keeps the facade even with a working helper
+        run: |
+          target/debug/moli fetch --lazy --eval "$(cat scripts/fixtures/webgl-facade.js)" \
+            'data:text/html,<body>' | grep -Fx true
+
+      - name: Test the macOS bundle and native CLI on SwiftShader and available Metal devices
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --locked -p moli -p molio --features moli/webgl
+          backends=(swiftshader)
+          device=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice()?.name ?? "")')
+          if [[ -n "$device" ]]; then
+            echo "Testing Metal on $device"
+            backends+=(metal)
+          else
+            echo "::notice::No Metal device on this runner. Only SwiftShader will run."
+            echo "Metal skipped because the runner reported no device." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          for backend in "${backends[@]}"; do
+            export MOLI_WEBGL_BACKEND="$backend"
+            cargo test --locked -p moli-webgl --test angle -- --ignored --nocapture
+            target/debug/moli fetch --lazy --timeout-ms 60000 \
+              --eval "$(cat scripts/fixtures/webgl-canvases.js)" 'data:text/html,<body>' \
+              | grep -Fx '{"passed":true}'
+            echo "WebGL 1 and 2 pixel tests passed on $backend." >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Install cargo-nextest
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # v2.79.11
+        with:
+          tool: nextest@0.9.132
+
+      - name: Test the Linux bundle, native CLI, canvas lifecycle and V8 garbage collection
+        if: runner.os == 'Linux'
+        env:
+          # Share dependencies between the integration-test CLI and the test harness.
+          CARGO_PROFILE_DEV_PANIC: unwind
+        run: |
+          cargo nextest run --locked -p moli-webgl -p moli-renderer-v8 -p moli \
+            --features moli/webgl --lib --test angle --test fetch_cli \
+            --run-ignored all --no-tests fail --test-threads 4 --no-fail-fast \
+            -E 'test(webgl) | test(canvas_factories) | test(readback_respects_pack_bounds)'
+
+      - name: Run Khronos regression groups with the native CLI built by fetch_cli
+        if: runner.os == 'Linux'
+        run: python3 scripts/check-webgl-conformance.py target/debug/moli --jobs 2
+
+      - name: Save conformance results
+        if: always() && runner.os == 'Linux' && hashFiles('target/webgl-conformance.json') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: webgl-conformance
+          path: target/webgl-conformance.json
+
+      - name: Save tested desktop bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: molio-${{ matrix.target }}-debug
+          path: target/molio-${{ matrix.target }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

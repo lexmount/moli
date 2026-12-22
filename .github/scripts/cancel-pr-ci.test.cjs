@@ -147,7 +147,7 @@ test('closing a fork PR matches the fork repository rather than a same-named loc
   assert.deepEqual(await cancelClosedPrCi(f), [1]);
 });
 
-test('cancels all four validation workflows and preserves unrelated runs', async () => {
+test('cancels validation workflows and preserves unrelated runs', async () => {
   const f = fixture({ pages: [[
     run(1, { status: 'completed' }),
     run(2, { pull_requests: [{ number: 43 }] }),
@@ -161,9 +161,10 @@ test('cancels all four validation workflows and preserves unrelated runs', async
     run(10, { path: '.github/workflows/linux-armv7.yml' }),
     run(11, { path: '.github/workflows/pr-closed.yml' }),
     run(12, { event: 'workflow_run' }),
+    run(13, { path: '.github/workflows/webgl.yml' }),
   ]] });
-  assert.deepEqual(await cancelClosedPrCi(f), [7, 8, 9, 10]);
-  assert.deepEqual(f.calls.cancelled, [7, 8, 9, 10]);
+  assert.deepEqual(await cancelClosedPrCi(f), [7, 8, 9, 10, 13]);
+  assert.deepEqual(f.calls.cancelled, [7, 8, 9, 10, 13]);
 });
 
 test('a delayed close event does not cancel a reopened PR', async () => {
