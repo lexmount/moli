@@ -62,13 +62,17 @@ pub(crate) enum SpecializedTemplateInstaller {
     HtmlProgressElement,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct RuntimeInstallGroups {
-    pub(crate) svg_geometry_path_length: bool,
-    pub(crate) svg_rect_animated_lengths: bool,
-    pub(crate) svg_text_positioning_lists: bool,
-    pub(crate) svg_pattern_transform: bool,
-    pub(crate) svg_gradient_transform: bool,
+/// Own properties that must give way to the interface prototype.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InstanceCleanup {
+    #[default]
+    None,
+    HtmlBody,
+    SvgGeometry,
+    SvgRect,
+    SvgTextPositioning,
+    SvgPattern,
+    SvgGradient,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -76,5 +80,5 @@ pub(crate) struct BridgeDescriptor {
     pub(crate) interface: moli_webapi_declare::WebApiInterfaceDescriptor,
     pub(crate) install_groups: InstallGroups,
     pub(crate) specialized_template_installer: SpecializedTemplateInstaller,
-    pub(crate) runtime_install_groups: RuntimeInstallGroups,
+    pub(crate) instance_cleanup: InstanceCleanup,
 }

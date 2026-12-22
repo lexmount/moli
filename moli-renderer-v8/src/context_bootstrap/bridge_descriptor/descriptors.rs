@@ -1,4 +1,4 @@
-use super::{BridgeDescriptor, InstallGroups, RuntimeInstallGroups, SpecializedTemplateInstaller};
+use super::{BridgeDescriptor, InstallGroups, InstanceCleanup, SpecializedTemplateInstaller};
 use crate::web_api_interfaces;
 
 const fn descriptor(
@@ -9,7 +9,7 @@ const fn descriptor(
         interface,
         install_groups,
         SpecializedTemplateInstaller::None,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     )
 }
 
@@ -17,13 +17,13 @@ const fn specialized_descriptor(
     interface: moli_webapi_declare::WebApiInterfaceDescriptor,
     install_groups: InstallGroups,
     specialized_template_installer: SpecializedTemplateInstaller,
-    runtime_install_groups: RuntimeInstallGroups,
+    instance_cleanup: InstanceCleanup,
 ) -> BridgeDescriptor {
     BridgeDescriptor {
         interface,
         install_groups,
         specialized_template_installer,
-        runtime_install_groups,
+        instance_cleanup,
     }
 }
 
@@ -63,22 +63,6 @@ const HTML_ELEMENT_GROUPS: InstallGroups = InstallGroups {
     document_methods: false,
 };
 
-const NONE_RUNTIME_INSTALL_GROUPS: RuntimeInstallGroups = RuntimeInstallGroups {
-    svg_geometry_path_length: false,
-    svg_rect_animated_lengths: false,
-    svg_text_positioning_lists: false,
-    svg_pattern_transform: false,
-    svg_gradient_transform: false,
-};
-
-const SVG_GEOMETRY_RUNTIME_INSTALL_GROUPS: RuntimeInstallGroups = RuntimeInstallGroups {
-    svg_geometry_path_length: true,
-    svg_rect_animated_lengths: false,
-    svg_text_positioning_lists: false,
-    svg_pattern_transform: false,
-    svg_gradient_transform: false,
-};
-
 const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
     descriptor(web_api_interfaces::Node::DESCRIPTOR, BASE_GROUPS),
     descriptor(web_api_interfaces::Document::DESCRIPTOR, DOCUMENT_GROUPS),
@@ -96,7 +80,7 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::ShadowRoot::DESCRIPTOR,
         MARKUP_CONTAINER_GROUPS,
         SpecializedTemplateInstaller::ShadowRoot,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     descriptor(web_api_interfaces::Element::DESCRIPTOR, ELEMENT_GROUPS),
     descriptor(web_api_interfaces::SVGElement::DESCRIPTOR, ELEMENT_GROUPS),
@@ -149,7 +133,7 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::SVGCircleElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        SVG_GEOMETRY_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::SvgGeometry,
     ),
     descriptor(
         web_api_interfaces::SVGDefsElement::DESCRIPTOR,
@@ -163,7 +147,7 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::SVGEllipseElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        SVG_GEOMETRY_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::SvgGeometry,
     ),
     descriptor(
         web_api_interfaces::SVGComponentTransferFunctionElement::DESCRIPTOR,
@@ -282,7 +266,7 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::SVGLineElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        SVG_GEOMETRY_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::SvgGeometry,
     ),
     descriptor(
         web_api_interfaces::SVGGradientElement::DESCRIPTOR,
@@ -292,13 +276,7 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::SVGLinearGradientElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        RuntimeInstallGroups {
-            svg_geometry_path_length: false,
-            svg_rect_animated_lengths: false,
-            svg_text_positioning_lists: false,
-            svg_pattern_transform: false,
-            svg_gradient_transform: true,
-        },
+        InstanceCleanup::SvgGradient,
     ),
     descriptor(
         web_api_interfaces::SVGMarkerElement::DESCRIPTOR,
@@ -324,43 +302,31 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::SVGPathElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        SVG_GEOMETRY_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::SvgGeometry,
     ),
     specialized_descriptor(
         web_api_interfaces::SVGPatternElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        RuntimeInstallGroups {
-            svg_geometry_path_length: false,
-            svg_rect_animated_lengths: false,
-            svg_text_positioning_lists: false,
-            svg_pattern_transform: true,
-            svg_gradient_transform: false,
-        },
+        InstanceCleanup::SvgPattern,
     ),
     specialized_descriptor(
         web_api_interfaces::SVGPolygonElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        SVG_GEOMETRY_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::SvgGeometry,
     ),
     specialized_descriptor(
         web_api_interfaces::SVGPolylineElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        SVG_GEOMETRY_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::SvgGeometry,
     ),
     specialized_descriptor(
         web_api_interfaces::SVGRadialGradientElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        RuntimeInstallGroups {
-            svg_geometry_path_length: false,
-            svg_rect_animated_lengths: false,
-            svg_text_positioning_lists: false,
-            svg_pattern_transform: false,
-            svg_gradient_transform: true,
-        },
+        InstanceCleanup::SvgGradient,
     ),
     descriptor(
         web_api_interfaces::SVGSVGElement::DESCRIPTOR,
@@ -394,25 +360,13 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::SVGTextElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        RuntimeInstallGroups {
-            svg_geometry_path_length: false,
-            svg_rect_animated_lengths: false,
-            svg_text_positioning_lists: true,
-            svg_pattern_transform: false,
-            svg_gradient_transform: false,
-        },
+        InstanceCleanup::SvgTextPositioning,
     ),
     specialized_descriptor(
         web_api_interfaces::SVGTSpanElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        RuntimeInstallGroups {
-            svg_geometry_path_length: false,
-            svg_rect_animated_lengths: false,
-            svg_text_positioning_lists: true,
-            svg_pattern_transform: false,
-            svg_gradient_transform: false,
-        },
+        InstanceCleanup::SvgTextPositioning,
     ),
     descriptor(
         web_api_interfaces::SVGTitleElement::DESCRIPTOR,
@@ -426,25 +380,13 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::SVGRectElement::DESCRIPTOR,
         ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        RuntimeInstallGroups {
-            svg_geometry_path_length: true,
-            svg_rect_animated_lengths: true,
-            svg_text_positioning_lists: false,
-            svg_pattern_transform: false,
-            svg_gradient_transform: false,
-        },
+        InstanceCleanup::SvgRect,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        RuntimeInstallGroups {
-            svg_geometry_path_length: false,
-            svg_rect_animated_lengths: false,
-            svg_text_positioning_lists: false,
-            svg_pattern_transform: false,
-            svg_gradient_transform: false,
-        },
+        InstanceCleanup::None,
     ),
     descriptor(
         web_api_interfaces::HTMLUnknownElement::DESCRIPTOR,
@@ -454,7 +396,7 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLAnchorElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlAnchorElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     descriptor(
         web_api_interfaces::HTMLAreaElement::DESCRIPTOR,
@@ -476,7 +418,7 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLBodyElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlBodyElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::HtmlBody,
     ),
     descriptor(
         web_api_interfaces::HTMLBRElement::DESCRIPTOR,
@@ -486,7 +428,7 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLMediaElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlMediaElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     descriptor(
         web_api_interfaces::HTMLPictureElement::DESCRIPTOR,
@@ -496,37 +438,31 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLAudioElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlAudioElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLButtonElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlButtonElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLDetailsElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlDetailsElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLDialogElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlDialogElement,
-        RuntimeInstallGroups {
-            svg_geometry_path_length: false,
-            svg_rect_animated_lengths: false,
-            svg_text_positioning_lists: false,
-            svg_pattern_transform: false,
-            svg_gradient_transform: false,
-        },
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLCanvasElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlCanvasElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     descriptor(
         web_api_interfaces::HTMLDataElement::DESCRIPTOR,
@@ -536,7 +472,7 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLDataListElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlDataListElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     descriptor(
         web_api_interfaces::HTMLDivElement::DESCRIPTOR,
@@ -558,13 +494,13 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLIFrameElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlIFrameElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLImageElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlImageElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     descriptor(
         web_api_interfaces::HTMLFontElement::DESCRIPTOR,
@@ -590,103 +526,103 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLLIElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlLiElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLOListElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlOListElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLOptGroupElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlOptGroupElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLQuoteElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlQuoteElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLScriptElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlScriptElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLStyleElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlStyleElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLTitleElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlTitleElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLTemplateElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlTemplateElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLTableCellElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlTableCellElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLTimeElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlTimeElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLInputElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlInputElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLSelectElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlSelectElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLOptionElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlOptionElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLTrackElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlTrackElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLTextAreaElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlTextAreaElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLVideoElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlVideoElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLFieldSetElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlFieldSetElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLFormElement::DESCRIPTOR,
@@ -699,25 +635,25 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         // when the underlying DOM node is a real `<form>`, which is exactly the regression the
         // upstream select/form fixtures caught.
         SpecializedTemplateInstaller::HtmlFormElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLLegendElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlLegendElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLLabelElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlLabelElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLLinkElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlLinkElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     descriptor(
         web_api_interfaces::HTMLMapElement::DESCRIPTOR,
@@ -739,13 +675,13 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLMetaElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlMetaElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLMeterElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlMeterElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     descriptor(
         web_api_interfaces::HTMLModElement::DESCRIPTOR,
@@ -755,13 +691,13 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLObjectElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlObjectElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLOutputElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlOutputElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     descriptor(
         web_api_interfaces::HTMLParagraphElement::DESCRIPTOR,
@@ -779,19 +715,13 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLProgressElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlProgressElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLSlotElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::None,
-        RuntimeInstallGroups {
-            svg_geometry_path_length: false,
-            svg_rect_animated_lengths: false,
-            svg_text_positioning_lists: false,
-            svg_pattern_transform: false,
-            svg_gradient_transform: false,
-        },
+        InstanceCleanup::None,
     ),
     descriptor(
         web_api_interfaces::HTMLSourceElement::DESCRIPTOR,
@@ -813,19 +743,19 @@ const NODE_BRIDGE_DESCRIPTORS: &[BridgeDescriptor] = &[
         web_api_interfaces::HTMLTableElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlTableElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLTableRowElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlTableRowElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     specialized_descriptor(
         web_api_interfaces::HTMLTableSectionElement::DESCRIPTOR,
         HTML_ELEMENT_GROUPS,
         SpecializedTemplateInstaller::HtmlTableSectionElement,
-        NONE_RUNTIME_INSTALL_GROUPS,
+        InstanceCleanup::None,
     ),
     descriptor(
         web_api_interfaces::HTMLUListElement::DESCRIPTOR,
@@ -888,75 +818,23 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_maps_runtime_install_groups() {
-        let html_element = node_bridge_descriptor("HTMLElement").unwrap();
-        assert!(
-            !html_element
-                .runtime_install_groups
-                .svg_rect_animated_lengths
-        );
-        assert!(
-            !html_element
-                .runtime_install_groups
-                .svg_text_positioning_lists
-        );
-
-        let rect = node_bridge_descriptor("SVGRectElement").unwrap();
-        assert!(rect.runtime_install_groups.svg_rect_animated_lengths);
-        assert!(!rect.runtime_install_groups.svg_text_positioning_lists);
-
-        let text = node_bridge_descriptor("SVGTextElement").unwrap();
-        assert!(text.runtime_install_groups.svg_text_positioning_lists);
-        assert!(!text.runtime_install_groups.svg_rect_animated_lengths);
-
-        let pattern = node_bridge_descriptor("SVGPatternElement").unwrap();
-        assert!(pattern.runtime_install_groups.svg_pattern_transform);
-        assert!(!pattern.runtime_install_groups.svg_gradient_transform);
-        assert!(!pattern.runtime_install_groups.svg_rect_animated_lengths);
-        assert!(!pattern.runtime_install_groups.svg_text_positioning_lists);
-
-        let linear_gradient = node_bridge_descriptor("SVGLinearGradientElement").unwrap();
-        assert!(
-            linear_gradient
-                .runtime_install_groups
-                .svg_gradient_transform
-        );
-        assert!(!linear_gradient.runtime_install_groups.svg_pattern_transform);
-        assert!(
-            !linear_gradient
-                .runtime_install_groups
-                .svg_rect_animated_lengths
-        );
-        assert!(
-            !linear_gradient
-                .runtime_install_groups
-                .svg_text_positioning_lists
-        );
-
-        let radial_gradient = node_bridge_descriptor("SVGRadialGradientElement").unwrap();
-        assert!(
-            radial_gradient
-                .runtime_install_groups
-                .svg_gradient_transform
-        );
-        assert!(!radial_gradient.runtime_install_groups.svg_pattern_transform);
-        assert!(
-            !radial_gradient
-                .runtime_install_groups
-                .svg_rect_animated_lengths
-        );
-        assert!(
-            !radial_gradient
-                .runtime_install_groups
-                .svg_text_positioning_lists
-        );
-
-        let dialog = node_bridge_descriptor("HTMLDialogElement").unwrap();
-        assert!(!dialog.runtime_install_groups.svg_rect_animated_lengths);
-        assert!(!dialog.runtime_install_groups.svg_text_positioning_lists);
-
-        let slot = node_bridge_descriptor("HTMLSlotElement").unwrap();
-        assert!(!slot.runtime_install_groups.svg_rect_animated_lengths);
-        assert!(!slot.runtime_install_groups.svg_text_positioning_lists);
+    fn only_specialized_interfaces_remove_instance_properties() {
+        use super::InstanceCleanup;
+        for descriptor in super::node_bridge_descriptors() {
+            let name = descriptor.interface.name();
+            let expected = match name {
+                "HTMLBodyElement" => InstanceCleanup::HtmlBody,
+                "SVGRectElement" => InstanceCleanup::SvgRect,
+                "SVGCircleElement" | "SVGEllipseElement" | "SVGLineElement" | "SVGPathElement"
+                | "SVGPolylineElement" | "SVGPolygonElement" => InstanceCleanup::SvgGeometry,
+                "SVGTextElement" | "SVGTSpanElement" => InstanceCleanup::SvgTextPositioning,
+                "SVGPatternElement" => InstanceCleanup::SvgPattern,
+                "SVGLinearGradientElement" | "SVGRadialGradientElement" => {
+                    InstanceCleanup::SvgGradient
+                }
+                _ => InstanceCleanup::None,
+            };
+            assert_eq!(descriptor.instance_cleanup, expected, "{name}");
+        }
     }
 }
