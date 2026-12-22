@@ -113,7 +113,7 @@ fn font_face_set_attribute_getter_callback<'s>(
     }
 }
 
-const DOCUMENT_FONT_FACE_SET_OWNER: &str = "__moliFontFaceSetOwnerDocument";
+pub(super) const DOCUMENT_FONT_FACE_SET_OWNER: &str = "__moliFontFaceSetOwnerDocument";
 
 fn font_face_set_document_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -309,10 +309,14 @@ pub(crate) fn check_realtime_document_font_readiness(
 
 pub(crate) fn new_font_face_set<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    document: Option<v8::Local<'s, v8::Object>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let object = FontFaceSetObjectDeclaration::default().bind(scope).ok()?;
     initialize_font_face_set_event_target(scope, object);
     replace_font_face_set_ready_promise(scope, object);
+    if let Some(document) = document {
+        set_private_value(scope, object, DOCUMENT_FONT_FACE_SET_OWNER, document.into());
+    }
     Some(object)
 }
 

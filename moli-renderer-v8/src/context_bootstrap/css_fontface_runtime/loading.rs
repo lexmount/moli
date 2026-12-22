@@ -7,7 +7,6 @@ use crate::util::{get_private_value, set_private_value};
 const RESOLVER: &str = "__moliFontFaceResolver";
 const PROMISE_OWNER: &str = "__moliFontFacePromiseOwner";
 const REQUEST_QUEUED: &str = "__moliFontFaceRequestQueued";
-const OWNER_DOCUMENT: &str = "__moliFontFaceSetOwnerDocument";
 static NEXT_REGISTRATION: AtomicU64 = AtomicU64::new(1);
 const QUERY_RESOLVER: &str = "__moliFontQueryResolver";
 const QUERY_FACES: &str = "__moliFontQueryFaces";
@@ -503,8 +502,9 @@ pub(super) fn sync_registration<'s>(
     owner: v8::Local<'s, v8::Object>,
     face: v8::Local<'s, v8::Object>,
 ) {
-    let Some(document) = get_private_value(scope, owner, OWNER_DOCUMENT)
-        .and_then(|value| crate::native_bridge::callback_value_dom_handle(scope, value))
+    let Some(document) =
+        get_private_value(scope, owner, super::storage::DOCUMENT_FONT_FACE_SET_OWNER)
+            .and_then(|value| crate::native_bridge::callback_value_dom_handle(scope, value))
     else {
         return;
     };
