@@ -1469,13 +1469,7 @@ fn set_lightweight_style_named_property_value<'s>(
         return false;
     }
     if let Some(value) = crate::css_style::css_style_declaration_property_value(scope, value) {
-        set_style_entry(
-            scope,
-            style,
-            &canonical_style_property_identifier(name),
-            &value,
-            false,
-        );
+        set_style_entry(scope, style, name, &value, false);
         notify_style_changed(scope, style);
     }
     true
@@ -1551,8 +1545,8 @@ fn style_named_property_setter_callback<'s>(
         return;
     };
     let value = args.get(0);
-    let name = name.to_rust_string_lossy(scope);
-    let name = canonical_style_property_identifier(&name);
+    let name =
+        moli_css_parse::style_property_identifier_for_parsing(&name.to_rust_string_lossy(scope));
     if !is_lightweight_style_object(scope, args.this()) {
         if !crate::native_bridge::element::is_live_style_declaration_object(scope, args.this()) {
             throw_type_error(scope, "Illegal invocation");

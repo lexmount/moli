@@ -698,6 +698,75 @@ fn css_style_declaration_webkit_border_radius_longhand_aliases_use_pdb_projectio
     );
 }
 #[test]
+fn css_style_declaration_keeps_unitless_perspective_in_prefixed_setters() {
+    let mut vm = new_parsed_test_vm("https://example.test/perspective", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule('div {}');
+    for (const [property, suffix, input, expected, invalid] of [
+        ['perspective', 'Perspective', '25', '25px', 'calc(25)'],
+        ['transform', 'Transform', 'translateX(1px) perspective(25)',
+            'translateX(1px) perspective(25px)', 'perspective(calc(25))'],
+    ]) {
+        const prefixed = '-webkit-' + property;
+        for (const style of [document.createElement('div').style, sheet.cssRules[0].style]) {
+            for (const name of [prefixed, 'webkit' + suffix, 'Webkit' + suffix]) {
+                style.cssText = '';
+                style[name] = input;
+                if (style.getPropertyValue(prefixed) !== expected || style[property] !== expected)
+                    return name + ' wrote ' + style.cssText;
+                if (style.length !== 1 || style[0] !== property)
+                    return name + ' stored as ' + style[0];
+                style[name] = invalid;
+                style[property] = input;
+                if (style[name] !== expected)
+                    return name + ' accepted an invalid update';
+                style[name] = '';
+                if (style.length !== 0) return name + ' was not removed';
+            }
+        }
+    }
+    return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn css_supports_uses_prefixed_perspective_grammar_in_both_forms() {
+    let mut vm = new_parsed_test_vm("https://example.test/perspective", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+    for (const [property, value, supported] of [
+        ['-webkit-perspective', '25', true],
+        ['-WebKit-Perspective', '25', true],
+        ['-webkit-transform', 'perspective(25)', true],
+        ['perspective', '25', false],
+        ['transform', 'perspective(25)', false],
+        ['block-step-size', '25', false],
+        ['-webkit-perspective', 'calc(25)', false],
+        ['-webkit-transform', 'perspective(calc(25))', false],
+    ]) {
+        const condition = '(' + property + ': ' + value + ')';
+        if (CSS.supports(condition) !== supported) return 'condition ' + condition;
+        if (CSS.supports(property, value) !== supported) return 'property ' + condition;
+    }
+    return 'ok';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn css_style_declaration_webkit_perspective_alias_uses_pdb_projection() {
     let mut vm = new_storage_test_vm("https://css-style-webkit-perspective-pdb.test/");
 
