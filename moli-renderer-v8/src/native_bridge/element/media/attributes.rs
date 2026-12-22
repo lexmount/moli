@@ -152,6 +152,19 @@ pub(in crate::native_bridge) fn media_cross_origin_setter_function<'s>(
     rv.set_undefined();
 }
 
+fn media_keyword<'a>(
+    runtime: &'a PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+    name: &str,
+) -> &'a str {
+    runtime
+        .dom_host()
+        .node(handle)
+        .and_then(Node::as_element)
+        .and_then(|element| element.attribute(name))
+        .unwrap_or_default()
+}
+
 pub(in crate::native_bridge) fn media_loading_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -163,8 +176,8 @@ pub(in crate::native_bridge) fn media_loading_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "loading").unwrap_or_default();
-    let Some(value) = v8_string(scope, canonical_loading_value(&value)) else {
+    let value = media_keyword(unsafe { &*runtime_ptr }, handle, "loading");
+    let Some(value) = v8_string(scope, canonical_loading_value(value)) else {
         rv.set_null();
         return;
     };
@@ -205,8 +218,8 @@ pub(in crate::native_bridge) fn media_preload_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = element_attribute(unsafe { &*runtime_ptr }, handle, "preload").unwrap_or_default();
-    if let Some(value) = v8_string(scope, canonical_preload_value(&value)) {
+    let value = media_keyword(unsafe { &*runtime_ptr }, handle, "preload");
+    if let Some(value) = v8_string(scope, canonical_preload_value(value)) {
         rv.set(value.into());
     } else {
         rv.set_empty_string();
