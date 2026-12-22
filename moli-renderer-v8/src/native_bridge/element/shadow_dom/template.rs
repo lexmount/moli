@@ -66,9 +66,10 @@ fn template_shadow_root_slot_assignment_for_object<'s>(
     rv.set(value.into());
 }
 
-fn template_shadow_root_adopted_style_sheets_for_object<'s>(
+fn template_shadow_root_string_for_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
+    name: &str,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
@@ -79,31 +80,11 @@ fn template_shadow_root_adopted_style_sheets_for_object<'s>(
     let runtime = unsafe { &*runtime_ptr };
     let value = runtime
         .dom_host()
-        .get_attribute(handle, "shadowrootadoptedstylesheets")
+        .node(handle)
+        .and_then(Node::as_element)
+        .and_then(|element| element.attribute(name))
         .unwrap_or_default();
-    let Some(value) = v8_string(scope, &value) else {
-        rv.set_undefined();
-        return;
-    };
-    rv.set(value.into());
-}
-
-fn template_shadow_root_custom_element_registry_for_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
-    else {
-        rv.set_undefined();
-        return;
-    };
-    let runtime = unsafe { &*runtime_ptr };
-    let value = runtime
-        .dom_host()
-        .get_attribute(handle, "shadowrootcustomelementregistry")
-        .unwrap_or_default();
-    let Some(value) = v8_string(scope, &value) else {
+    let Some(value) = v8_string(scope, value) else {
         rv.set_undefined();
         return;
     };
@@ -122,10 +103,9 @@ fn template_shadow_root_boolean_for_object<'s>(
         return;
     };
     rv.set_bool(
-        (unsafe { &*runtime_ptr })
+        unsafe { &*runtime_ptr }
             .dom_host()
-            .get_attribute(handle, name)
-            .is_some(),
+            .has_attribute(handle, name),
     );
 }
 
@@ -285,7 +265,12 @@ pub(in crate::native_bridge) fn template_shadow_root_custom_element_registry_get
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    template_shadow_root_custom_element_registry_for_object(scope, args.this(), rv);
+    template_shadow_root_string_for_object(
+        scope,
+        args.this(),
+        "shadowrootcustomelementregistry",
+        rv,
+    );
 }
 
 pub(in crate::native_bridge) fn template_shadow_root_custom_element_registry_setter_function<'s>(
@@ -327,7 +312,7 @@ pub(in crate::native_bridge) fn template_shadow_root_adopted_style_sheets_getter
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    template_shadow_root_adopted_style_sheets_for_object(scope, args.this(), rv);
+    template_shadow_root_string_for_object(scope, args.this(), "shadowrootadoptedstylesheets", rv);
 }
 
 pub(in crate::native_bridge) fn template_shadow_root_adopted_style_sheets_setter_function<'s>(

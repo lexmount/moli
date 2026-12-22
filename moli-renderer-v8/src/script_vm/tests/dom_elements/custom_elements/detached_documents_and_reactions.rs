@@ -2467,3 +2467,26 @@ fn child_document_write_constructs_predefined_custom_elements_without_a_body() {
         assert_eq!(result[method], expected, "document.{method}");
     }
 }
+
+#[test]
+fn template_shadow_root_getters_distinguish_strings_and_presence() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const t = document.createElement('template');
+            for (const prop of ['shadowRootAdoptedStyleSheets','shadowRootCustomElementRegistry',
+                                'shadowRootDelegatesFocus','shadowRootClonable','shadowRootSerializable']) {
+                const name = prop.toLowerCase();
+                const text = prop === 'shadowRootAdoptedStyleSheets' || prop === 'shadowRootCustomElementRegistry';
+                t.setAttributeNS('urn:other', 'n:' + name, 'foreign');
+                if (t[prop] !== (text ? '' : false)) return false;
+                t.setAttribute(name, 'false');
+                if (t[prop] !== (text ? 'false' : true)) return false;
+                t.removeAttribute(name);
+                if (t[prop] !== (text ? '' : false)) return false;
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
