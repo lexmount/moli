@@ -138,6 +138,7 @@ impl Device {
             "WEBGL_debug_renderer_info".into(),
         ];
         for (min, max, name) in [
+            (1, 1, "OES_vertex_array_object"),
             (1, 1, "OES_texture_float"),
             (1, 1, "OES_texture_half_float"),
             (1, 1, "OES_texture_half_float_linear"),
@@ -152,6 +153,13 @@ impl Device {
             (1, 2, "EXT_texture_filter_anisotropic"),
         ] {
             if (min..=max).contains(&self.cfg.version)
+                && (name != "OES_vertex_array_object" || {
+                    let g = &self.surface.gl;
+                    g.GenVertexArraysOES.is_loaded()
+                        && g.DeleteVertexArraysOES.is_loaded()
+                        && g.BindVertexArrayOES.is_loaded()
+                        && g.IsVertexArrayOES.is_loaded()
+                })
                 && available
                     .split_ascii_whitespace()
                     .any(|e| e.strip_prefix("GL_") == Some(name))
@@ -305,6 +313,9 @@ impl Device {
                                 return Value::Null;
                             }
                         }
+                    }
+                    if name == "OES_vertex_array_object" {
+                        self.vao_extension = true;
                     }
                     Value::Text(name)
                 }
