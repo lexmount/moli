@@ -221,6 +221,8 @@ pub(super) enum DomStringReflection {
     MarqueeBgColor,
     MarqueeHeight,
     MarqueeWidth,
+    MetaContent,
+    MetaHttpEquiv,
     MetaMedia,
     MetaScheme,
     ModDateTime,
@@ -644,6 +646,24 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::MarqueeWidth,
             DomStringReflectionDescriptor::new("HTMLMarqueeElement", "width", "width"),
+        ),
+        (
+            DomStringReflection::MetaContent,
+            DomStringReflectionDescriptor::new_html_element(
+                "HTMLMetaElement",
+                "meta",
+                "content",
+                "content",
+            ),
+        ),
+        (
+            DomStringReflection::MetaHttpEquiv,
+            DomStringReflectionDescriptor::new_html_element(
+                "HTMLMetaElement",
+                "meta",
+                "http-equiv",
+                "httpEquiv",
+            ),
         ),
         (
             DomStringReflection::MetaMedia,
