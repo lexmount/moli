@@ -1924,8 +1924,10 @@ fn draw_canvas_context_text<'s>(
     let font = context_string_slot(scope, context, CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     let baseline = canvas_text_baseline(scope, context);
+    let caps = super::state::canvas_text_caps(scope, context);
+    let synthesize = caps.requires_synthesis_for(text);
     let paint = context_paint(scope, context, style, transform);
-    if paint.pattern.is_none() && transform == PaintTransform2D::IDENTITY {
+    if paint.pattern.is_none() && transform == PaintTransform2D::IDENTITY && !synthesize {
         let rgba = paint.ink.components().map(clamp_unit_f32);
         let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
             draw_text_composited(
@@ -1947,9 +1949,15 @@ fn draw_canvas_context_text<'s>(
     // Both text styles use the bitmap font's coverage. Transform the glyphs
     // with the CTM, but apply the pattern's own transform only when sampling.
     let mut glyphs = super::path::Canvas2dPathState::default();
-    moli_canvas::visit_text_rects(text, x, y, &font, baseline, |x, y, w, h| {
-        glyphs.rect(x, y, w, h);
-    });
+    if synthesize {
+        caps.visit_rects(text, &font, baseline, |dx, dy, w, h| {
+            glyphs.rect(x + dx, y + dy, w, h);
+        });
+    } else {
+        moli_canvas::visit_text_rects(text, x, y, &font, baseline, |x, y, w, h| {
+            glyphs.rect(x, y, w, h);
+        });
+    }
     if glyphs.is_empty() {
         return;
     }
@@ -2363,11 +2371,24 @@ pub(crate) fn canvas_context_measure_text_callback<'s>(
     };
     let font = context_string_slot(scope, args.this(), CANVAS_CONTEXT_FONT_SLOT)
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
+    let caps = super::state::canvas_text_caps(scope, args.this());
+    let width;
     let baseline = canvas_text_baseline(scope, args.this());
     let (actual_bounding_box_ascent, actual_bounding_box_descent) =
-        measure_text_vertical_bounds(&parsed.text, &font, baseline);
+        if caps.requires_synthesis_for(&parsed.text) {
+            let mut top = f64::INFINITY;
+            let mut bottom = f64::NEG_INFINITY;
+            width = caps.visit_rects(&parsed.text, &font, baseline, |_, y, _, h| {
+                top = top.min(y);
+                bottom = bottom.max(y + h);
+            });
+            (-top, bottom)
+        } else {
+            width = measure_text_width(&parsed.text, &font);
+            measure_text_vertical_bounds(&parsed.text, &font, baseline)
+        };
     let declaration = CanvasTextMetricsDeclaration {
-        width: measure_text_width(&parsed.text, &font),
+        width,
         actual_bounding_box_ascent,
         actual_bounding_box_descent,
     };

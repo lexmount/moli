@@ -1871,6 +1871,40 @@ fn html_canvas_clear_rect_only_clears_target_region() {
 }
 
 #[test]
+fn bitmap_caps_share_measurement_and_painted_coverage() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 96;
+            const ctx = canvas.getContext('2d');
+            ctx.font = '56px serif';
+            const width = ch => ctx.measureText(ch).width;
+            const normal = width('H'), digit = width('5');
+            ctx.fontVariantCaps = 'small-caps';
+            const small = width('h');
+            if (!(small < normal) || width('H') !== normal || width('5') !== digit) return 'advance';
+            if (ctx.measureText('h').actualBoundingBoxAscent !== 35) return 'ascent';
+            ctx.save();
+            ctx.fontVariantCaps = 'all-petite-caps';
+            if (width('H') !== small || width('h') !== small) return 'petite';
+            ctx.restore();
+            if (width('H') !== normal) return 'restore';
+            const raster = ch => {
+               ctx.clearRect(0,0,96,96);
+               ctx.fillText(ch,0,56);
+               return ctx.getImageData(0,0,96,96).data;
+            };
+            const lower = raster('h');
+            ctx.fontVariantCaps = 'all-small-caps';
+            const upper = raster('H');
+            return lower.some(v => v) && upper.every((v,i) => v === lower[i]);
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn html_canvas_arc_fill_renders_pixels() {
     let mut vm = new_storage_test_vm("https://canvas-arc-fill.test/");
 

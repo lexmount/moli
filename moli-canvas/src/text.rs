@@ -202,27 +202,92 @@ pub fn visit_text_rects(
     let top = y + baseline.top_offset(scale);
     let scale = f64::from(scale);
     for ch in text.chars() {
-        if let Some(glyph) = BASIC_FONTS.get(ch) {
-            for (row, bits) in glyph.into_iter().enumerate() {
-                let mut bits = u16::from(bits);
-                let mut col = 0;
-                while bits != 0 {
-                    let skip = bits.trailing_zeros();
-                    col += skip;
-                    bits >>= skip;
-                    let len = bits.trailing_ones();
-                    visit(
-                        x + f64::from(col) * scale,
-                        top + row as f64 * scale,
-                        f64::from(len) * scale,
-                        scale,
-                    );
-                    bits >>= len;
-                    col += len;
-                }
+        visit_bitmap_glyph(ch, x, top, scale, &mut visit);
+        x += 9.0 * scale;
+    }
+}
+
+fn visit_bitmap_glyph(
+    ch: char,
+    x: f64,
+    top: f64,
+    scale: f64,
+    mut visit: impl FnMut(f64, f64, f64, f64),
+) {
+    if let Some(glyph) = BASIC_FONTS.get(ch) {
+        for (row, bits) in glyph.into_iter().enumerate() {
+            let mut bits = u16::from(bits);
+            let mut col = 0;
+            while bits != 0 {
+                let skip = bits.trailing_zeros();
+                col += skip;
+                bits >>= skip;
+                let len = bits.trailing_ones();
+                visit(
+                    x + f64::from(col) * scale,
+                    top + row as f64 * scale,
+                    f64::from(len) * scale,
+                    scale,
+                );
+                bits >>= len;
+                col += len;
             }
         }
-        x += 9.0 * scale;
+    }
+}
+
+#[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
+#[strum(serialize_all = "kebab-case")]
+pub enum FontVariantCaps {
+    #[default]
+    Normal,
+    SmallCaps,
+    AllSmallCaps,
+    PetiteCaps,
+    AllPetiteCaps,
+    Unicase,
+    TitlingCaps,
+}
+
+impl FontVariantCaps {
+    // This bitmap face only contains Basic Latin, with no OpenType variants.
+    // Petite caps fall back to small caps. Caseless glyphs keep their size.
+    fn synthesize(self, ch: char) -> bool {
+        match self {
+            Self::SmallCaps | Self::PetiteCaps => ch.is_ascii_lowercase(),
+            Self::AllSmallCaps | Self::AllPetiteCaps => ch.is_ascii_alphabetic(),
+            Self::Unicase => ch.is_ascii_uppercase(),
+            Self::Normal | Self::TitlingCaps => false,
+        }
+    }
+    pub fn requires_synthesis_for(self, text: &str) -> bool {
+        !matches!(self, Self::Normal | Self::TitlingCaps)
+            && text.chars().any(|ch| self.synthesize(ch))
+    }
+
+    /// Emit ink in user coordinates and return the final pen advance.
+    pub fn visit_rects(
+        self,
+        text: &str,
+        font: &str,
+        baseline: TextBaseline,
+        mut visit: impl FnMut(f64, f64, f64, f64),
+    ) -> f64 {
+        // The bitmap face has a 7-row cap height and a 5-row x-height.
+        let scale = text_scale(font);
+        let origin = baseline.top_offset(scale) - TextBaseline::Alphabetic.top_offset(scale);
+        let mut x = 0.0;
+        for ch in text.chars() {
+            let (glyph, ratio) = if self.synthesize(ch) {
+                (ch.to_ascii_uppercase(), 5.0 / 7.0)
+            } else {
+                (ch, 1.0)
+            };
+            let scale = f64::from(scale) * ratio;
+            visit_bitmap_glyph(glyph, x, origin - 7.0 * scale, scale, &mut visit);
+            x += 9.0 * scale;
+        }
+        x
     }
 }
 

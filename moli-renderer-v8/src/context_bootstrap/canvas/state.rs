@@ -3,7 +3,7 @@
 //! The isolate owns the table. Weak context handles remove entries on GC;
 //! dropping the isolate also drops every remaining entry without needing GC.
 
-use moli_canvas::TextBaseline;
+use moli_canvas::{FontVariantCaps, TextBaseline};
 use moli_layout::LayoutTransform2D;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use style::color::AbsoluteColor;
@@ -76,19 +76,6 @@ enum FontStretch {
     Expanded,
     ExtraExpanded,
     UltraExpanded,
-}
-
-#[derive(Clone, Copy, Default, strum::EnumString, strum::IntoStaticStr)]
-#[strum(serialize_all = "kebab-case")]
-enum FontVariantCaps {
-    #[default]
-    Normal,
-    SmallCaps,
-    AllSmallCaps,
-    PetiteCaps,
-    AllPetiteCaps,
-    Unicase,
-    TitlingCaps,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -345,6 +332,13 @@ impl StyleSlot {
             set_private_value(scope, context, self.pattern_key(), v8::null(scope).into());
         }
     }
+}
+
+pub(super) fn canvas_text_caps<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    context: v8::Local<'s, v8::Object>,
+) -> FontVariantCaps {
+    with_canvas_state(scope, context, |state| state.hints.caps)
 }
 
 pub(super) fn canvas_text_baseline<'s>(
