@@ -2149,3 +2149,69 @@ fn indeterminate_state_change_invalidates_held_computed_style() {
 
     assert_eq!(result, "rgb(0, 128, 0)|rgb(255, 0, 0)");
 }
+
+#[test]
+fn nested_media_changes_invalidate_enclosing_declarations_and_child_selectors() {
+    let mut vm = new_parsed_test_vm(
+        "https://nested-media-change.test/",
+        r#"<!doctype html>
+<style>
+  @layer early, late;
+  #target {
+    --outer: off;
+    @layer early { @private { --name: early; } }
+    @layer late { @private { --name: late; } }
+    @media not all {
+      @supports (color: red) { --outer: on; }
+      @private { --name: active; }
+      & + .sibling { --sibling: active; }
+    }
+    --value: var(--name);
+  }
+</style>
+<div id="target"></div><div class="sibling"></div>"#,
+    );
+    vm.eval("getComputedStyle(document.getElementById('target')).getPropertyValue('--value')")
+        .expect("initial stylesheet should be active");
+
+    crate::style_engine::reset_live_stylesheet_update_counts_for_test();
+    assert_eq!(
+        vm.eval(
+            r#"
+const target = document.getElementById('target');
+const sibling = target.nextElementSibling;
+const owner = document.querySelector("style").sheet.cssRules[1];
+const media = owner.cssRules[2].media;
+const read = () => {
+  const current = getComputedStyle(target);
+  return [current.getPropertyValue('--outer'), current.getPropertyValue('--value'),
+          getComputedStyle(sibling).getPropertyValue('--sibling')].join('/');
+};
+const states = [read()];
+media.mediaText = 'all';
+states.push(read());
+media.mediaText = 'not all';
+states.push(read());
+owner.insertRule('@media all { @supports (color: red) { --outer: inserted; } }', 3);
+states.push(read());
+owner.deleteRule(3);
+states.push(read());
+owner.insertRule('@media all { & + .sibling { @media all { --sibling: child; } } }', 3);
+states.push(read());
+states.join('|');
+"#
+        )
+        .expect("conditional declarations and child rules should change together"),
+        "off/late/|on/active/active|off/late/|inserted/late/|off/late/|off/late/child"
+    );
+    assert_eq!(
+        crate::style_engine::exact_rule_change_notification_count_for_test(),
+        9,
+        "four groups also affect the owner, the final group only affects its child selector",
+    );
+    assert_eq!(
+        crate::style_engine::full_cascade_update_fallback_count_for_test(),
+        0,
+        "nested group mutations should use exact rule notifications",
+    );
+}
