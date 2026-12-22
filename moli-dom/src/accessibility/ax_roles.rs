@@ -20,7 +20,10 @@ pub(super) fn is_image(role: &str) -> bool {
 #[derive(Clone, Copy)]
 pub(super) enum AxRole {
     Fixed(&'static str),
-    NamedLandmark(&'static str),
+    NamedLandmark {
+        role: &'static str,
+        fallback: &'static str,
+    },
     Presentational,
 }
 
@@ -28,16 +31,15 @@ impl AxRole {
     pub(super) fn for_name(self) -> &'static str {
         match self {
             Self::Fixed(role) => role,
-            Self::NamedLandmark(role) => role,
+            Self::NamedLandmark { role, .. } => role,
             Self::Presentational => "none",
         }
     }
 
     pub(super) fn with_name(self, name: &str) -> &'static str {
-        if matches!(self, Self::NamedLandmark(_)) && name.is_empty() {
-            "generic"
-        } else {
-            self.for_name()
+        match self {
+            Self::NamedLandmark { fallback, .. } if name.is_empty() => fallback,
+            _ => self.for_name(),
         }
     }
 }
@@ -48,27 +50,36 @@ pub(super) fn ax_role(document: &DomHost, node: &Node) -> AxRole {
         NodeData::Document(_) => "RootWebArea",
         NodeData::DocumentType(_) => "none",
         NodeData::Element(element) => {
-            let role = match explicit_aria_role(document, node, element) {
-                Some("none") => return AxRole::Presentational,
-                Some(role) => role,
-                None if element.is_html_element("aside")
-                    && has_sectioning_ancestor(document, node.id()) =>
-                {
-                    return AxRole::NamedLandmark("complementary");
-                }
-                None => native_ax_role(element),
+            let implicit = || implicit_role(document, node.id(), element);
+            return match explicit_aria_role(document, node, element, true) {
+                Some("none") => AxRole::Presentational,
+                // WAI-ARIA 9.1 skips unnamed form and region tokens, then
+                // resumes the role list before falling back to HTML.
+                Some(role @ ("form" | "region")) => AxRole::NamedLandmark {
+                    role,
+                    fallback: explicit_aria_role(document, node, element, false)
+                        .unwrap_or_else(|| implicit().with_name("")),
+                },
+                Some(role) => AxRole::Fixed(role),
+                None => implicit(),
             };
-            // HTML-AAM maps an unnamed section to generic. Core-AAM also
-            // falls back to the host role for an explicit unnamed region.
-            if role == "region" && element.is_html_element("section") {
-                return AxRole::NamedLandmark("region");
-            }
-            role
         }
         NodeData::Text(_) | NodeData::CDataSection(_) => "StaticText",
         NodeData::Comment(_) | NodeData::ProcessingInstruction(_) => "none",
         NodeData::DocumentFragment(_) => "generic",
     })
+}
+
+fn implicit_role(document: &DomHost, id: NodeId, element: &Element) -> AxRole {
+    let role = native_ax_role(element);
+    if role == "region" || (role == "complementary" && has_sectioning_ancestor(document, id)) {
+        AxRole::NamedLandmark {
+            role,
+            fallback: "generic",
+        }
+    } else {
+        AxRole::Fixed(role)
+    }
 }
 
 fn has_sectioning_ancestor(document: &DomHost, id: NodeId) -> bool {
@@ -185,11 +196,13 @@ fn explicit_aria_role(
     document: &NativeDom,
     node: &Node,
     element: &Element,
+    include_landmarks: bool,
 ) -> Option<&'static str> {
     let role = element
         .attribute("role")?
         .split_ascii_whitespace()
-        .find_map(aria_role_to_ax_role)?;
+        .filter_map(aria_role_to_ax_role)
+        .find(|role| include_landmarks || !matches!(*role, "form" | "region"))?;
     // Blink resolves presentational-role conflicts before selecting the native
     // role. Explicit semantic overrides such as button keep their precedence.
     if role == "none"
