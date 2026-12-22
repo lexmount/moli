@@ -109,9 +109,7 @@ impl BufferSource {
     }
 
     pub(super) fn begin_quantum(&mut self, start: usize, end: usize) -> usize {
-        for param in &mut self.parameters {
-            param.begin_quantum(start);
-        }
+        Param::sample_quantum(&mut self.parameters, start);
         if !self.generates_signal() || self.schedule.first >= end || self.schedule.stop <= start {
             return 1;
         }

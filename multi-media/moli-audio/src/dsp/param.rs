@@ -303,6 +303,12 @@ impl Param {
             .clamp(*self.limits.start(), *self.limits.end()) as f32;
     }
 
+    pub(super) fn sample_quantum(parameters: &mut [Param], start: usize) {
+        for parameter in parameters {
+            parameter.begin_quantum(start);
+        }
+    }
+
     pub(super) fn begin_quantum(&mut self, frame: usize) {
         self.advance_to(frame);
         // AudioParam.value samples the intrinsic value at the start of the quantum.

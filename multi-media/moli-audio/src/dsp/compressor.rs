@@ -6,7 +6,7 @@ use super::Param;
 const ENVELOPE_FRAMES: usize = 32;
 
 pub struct Compressor {
-    parameters: [Param; 5],
+    pub(super) parameters: [Param; 5],
     curve: Option<CompressionCurve>,
     detector: f32,
     gain: f32,
@@ -38,14 +38,8 @@ impl Compressor {
         f64::from(self.reduction_db)
     }
 
-    pub(super) fn begin_quantum(&mut self, frame: usize) {
-        for param in &mut self.parameters {
-            param.begin_quantum(frame);
-        }
-    }
-
     pub(super) fn parameter_values(&self) -> [f32; 5] {
-        std::array::from_fn(|index| self.parameters[index].current_value())
+        self.parameters.each_ref().map(Param::current_value)
     }
 
     pub(super) fn render<const BLOCK: usize>(
@@ -229,7 +223,7 @@ mod tests {
         let controls = [-12.0, 0.0, 4.0, 0.01, 0.02].map(|value| Param::new(value, vec![], true));
         let mut compressor = Compressor::new(controls);
         let mut buffer = [[1.0; BLOCK], [0.5; BLOCK]];
-        compressor.begin_quantum(0);
+        Param::sample_quantum(&mut compressor.parameters, 0);
         compressor.render(BLOCK, &mut buffer, RATE);
         assert!(buffer[0][..48].iter().all(|sample| *sample == 0.0));
         // Chrome 158, 8 kHz, stereo step with the controls above.
@@ -244,19 +238,19 @@ mod tests {
         let initial_reduction = compressor.reduction();
         for block in 1..8 {
             buffer = [[1.0; BLOCK], [0.5; BLOCK]];
-            compressor.begin_quantum(block * BLOCK);
+            Param::sample_quantum(&mut compressor.parameters, block * BLOCK);
             compressor.render(BLOCK, &mut buffer, RATE);
         }
         assert!(compressor.reduction() < initial_reduction);
         assert!((compressor.reduction() + 9.0).abs() < 0.02);
         buffer = [[0.1; BLOCK], [0.05; BLOCK]];
-        compressor.begin_quantum(8 * BLOCK);
+        Param::sample_quantum(&mut compressor.parameters, 8 * BLOCK);
         compressor.render(BLOCK, &mut buffer, RATE);
         assert!(compressor.reduction() > -9.0 && compressor.reduction() < 0.0);
         assert!(buffer[0][47] > buffer[0][48]);
         for block in 9..16 {
             buffer = [[0.1; BLOCK], [0.05; BLOCK]];
-            compressor.begin_quantum(block * BLOCK);
+            Param::sample_quantum(&mut compressor.parameters, block * BLOCK);
             compressor.render(BLOCK, &mut buffer, RATE);
         }
         // Audio has recovered by this point. The reduction meter releases
