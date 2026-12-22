@@ -1784,3 +1784,24 @@ fn script_async_reflection_preserves_same_named_foreign_attributes() {
     "##).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn link_destination_and_table_scope_use_the_common_keyword_reflector() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const [tag, property, keyword] of [['link','as','image'], ['th','scope','rowgroup']]) {
+                const node = document.createElement(tag);
+                if (node[property] !== '') return false;
+                node.setAttributeNS('urn:test', 't:' + property, keyword);
+                if (node[property] !== '') return false;
+                node.setAttribute(property, keyword.toUpperCase());
+                if (node[property] !== keyword) return false;
+                node.setAttribute(property, 'unknown-token');
+                if (node[property] !== '') return false;
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
