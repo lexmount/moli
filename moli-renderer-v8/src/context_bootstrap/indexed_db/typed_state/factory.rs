@@ -70,8 +70,11 @@ impl FactoryRequest {
 #[cfg(test)]
 impl FactoryRequest {
     pub(super) fn has_pending_native_work_for_test(&self) -> bool {
-        if let Stage::Resolving(ready) = &self.stage {
-            return ready.get().is_none();
+        // The worker can fill the result between the scheduler's readiness
+        // check and this idle check. The request remains outstanding until
+        // the owner consumes the result and leaves Resolving.
+        if matches!(self.stage, Stage::Resolving(_)) {
+            return true;
         }
         // Unregistration can precede the notification acknowledgement and its
         // owner wake. A requesting realm must not be considered idle in between.
