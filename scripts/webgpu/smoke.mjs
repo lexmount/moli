@@ -2,7 +2,7 @@
 // Node 22+, no npm dependencies. Usage: node scripts/webgpu/smoke.mjs BINARY enabled|disabled|unavailable
 import assert from 'node:assert/strict';
 import { runBrowser } from './browser.mjs';
-import { conversions, copyValidation, explicitLayout, lifecycle, probe } from './probe.mjs';
+import { configuration, conversions, copyValidation, explicitLayout, lifecycle, probe } from './probe.mjs';
 
 const [, , binary, mode] = process.argv;
 assert(['enabled', 'disabled', 'unavailable'].includes(mode));
@@ -116,6 +116,31 @@ await runBrowser(
                 allowed: [null, [255, 0, 0, 255]],
             });
             console.log('Canvas copy permissions and invalid command buffers passed');
+            const defaults = {
+                device: true,
+                format: 'rgba8unorm',
+                usage: 16,
+                alphaMode: 'opaque',
+                colorSpace: 'srgb',
+                toneMapping: { mode: 'standard' },
+                viewFormats: [],
+            };
+            assert.deepEqual(await evaluate('(' + configuration + ')()'), {
+                defaults,
+                initial: [0, 0, 0, 0],
+                acquired: [0, 0, 0, 255],
+                current: {
+                    ...defaults,
+                    alphaMode: 'premultiplied',
+                    colorSpace: 'display-p3',
+                    toneMapping: { mode: 'extended' },
+                    viewFormats: ['rgba8unorm-srgb'],
+                },
+                replaced: true,
+                transparent: [0, 0, 0, 0],
+                unconfigured: null,
+            });
+            console.log('Configuration snapshots and initial canvas pixels passed');
             const lifecycleResult = await evaluate('(' + lifecycle + ')()');
             assert.deepEqual(lifecycleResult, {
                 unaligned: 'RangeError',

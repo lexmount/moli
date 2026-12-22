@@ -3,10 +3,11 @@ use super::*;
 use moli_image::RgbaImage;
 use parking_lot::Mutex;
 use std::sync::Weak;
+use webidl::WebIdlDictionarySerialize;
 
 const CONTEXT: &str = "moli.webgpu.context";
 const CURRENT: &str = "moli.webgpu.current";
-const CONFIG_DEVICE: &str = "moli.webgpu.device";
+const CONFIG: &str = "moli.webgpu.configuration";
 pub(crate) const DETACHED: &str = "moli.webgpu.detached";
 
 /// Also shared with the HTML placeholder when control is transferred to a
@@ -33,6 +34,7 @@ struct Frame {
 }
 
 enum Pixels {
+    Clear,
     Dirty,
     Pending(moli_webgpu::Readback),
     Complete(Option<Arc<RgbaImage>>),
@@ -67,10 +69,20 @@ impl Frame {
         if let Pixels::Complete(image) = &*pixels {
             return image.clone();
         }
-        let Pixels::Pending(rx) = std::mem::replace(&mut *pixels, Pixels::Complete(None)) else {
-            return None;
+        let rgba = match std::mem::replace(&mut *pixels, Pixels::Complete(None)) {
+            Pixels::Pending(rx) => rx.wait()?,
+            Pixels::Clear => {
+                let mut bytes =
+                    vec![0; moli_canvas::byte_len(self.target.width, self.target.height)?];
+                if self.target.opaque {
+                    for pixel in bytes.as_chunks_mut::<4>().0 {
+                        pixel[3] = 255;
+                    }
+                }
+                bytes
+            }
+            _ => return None,
         };
-        let rgba = rx.wait()?;
         let image = Arc::new(RgbaImage::try_new(self.target.width, self.target.height, rgba).ok()?);
         *pixels = Pixels::Complete(Some(image.clone()));
         Some(image)
@@ -112,6 +124,14 @@ impl Target {
         Arc::ptr_eq(&self.texture, &other.texture)
     }
     pub(super) fn publish(&self) {
+        self.install(Pixels::Dirty);
+    }
+    // Acquiring the drawing buffer replaces the previous frame, even when
+    // script never submits work. Materialize the clear color only on demand.
+    pub(super) fn acquire(&self) {
+        self.install(Pixels::Clear);
+    }
+    fn install(&self, pixels: Pixels) {
         let Some(p) = self.surface.upgrade() else {
             return;
         };
@@ -121,7 +141,7 @@ impl Target {
         }
         p.frame = Some(Arc::new(Frame {
             target: self.clone(),
-            pixels: Mutex::new(Pixels::Dirty),
+            pixels: Mutex::new(pixels),
         }));
         if let Some(wake) = &p.wake {
             wake();
@@ -132,6 +152,32 @@ impl Target {
 pub(super) struct Context {
     surface: Surface,
     config: RefCell<Option<Config>>,
+}
+
+#[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "GPUCanvasToneMapping", snapshot)]
+struct ToneMapping {
+    #[webidl(default = "standard".to_owned())]
+    mode: String,
+}
+
+#[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "GPUCanvasConfiguration", snapshot)]
+struct Configuration<'s> {
+    #[webidl(default = "opaque".to_owned())]
+    alpha_mode: String,
+    #[webidl(default = "srgb".to_owned())]
+    color_space: String,
+    #[webidl(required)]
+    device: v8::Local<'s, v8::Object>,
+    #[webidl(required)]
+    format: String,
+    #[webidl(dictionary)]
+    tone_mapping: ToneMapping,
+    #[webidl(converter="enforce_range_unsigned_long",default=t::TextureUsages::RENDER_ATTACHMENT.bits())]
+    usage: u32,
+    #[webidl(sequence,default=Vec::new())]
+    view_formats: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -295,30 +341,41 @@ pub(super) fn call<'s>(
     let canvas = get_private_object(scope, ctx, "canvas")?;
     match method {
         "configure" => {
-            let desc = dict(scope, args.get(0))?;
-            let device = member(scope, desc, "device")?;
+            let desc = convert::<webidl::Dictionary<Configuration>>(scope, args.get(0))?.0;
             let Some(d) =
-                lookup(scope, device).filter(|obj| matches!(obj.key(), Some(Key::Device(_))))
+                lookup(scope, desc.device).filter(|obj| matches!(obj.key(), Some(Key::Device(_))))
             else {
                 return invalid(scope, "Expected a GPUDevice");
             };
-            let format = text(scope, desc, "format", "")?;
-            if !matches!(format.as_str(), "rgba8unorm" | "bgra8unorm") {
+            if !matches!(desc.format.as_str(), "rgba8unorm" | "bgra8unorm") {
                 return invalid(scope, "Unsupported GPU canvas format");
             }
-            let opaque = match text(scope, desc, "alphaMode", "opaque")?.as_str() {
-                "opaque" => true,
-                "premultiplied" => false,
-                _ => return invalid(scope, "Invalid alpha mode"),
-            };
-            let usage = t::TextureUsages::from_bits(uint(scope, desc, "usage", 16u32)? & 31)?;
-            let views = texture::view_formats(scope, desc)?;
+            if !matches!(desc.alpha_mode.as_str(), "opaque" | "premultiplied") {
+                return invalid(scope, "Invalid alpha mode");
+            }
+            if !matches!(desc.color_space.as_str(), "srgb" | "display-p3") {
+                return invalid(scope, "Invalid canvas color space");
+            }
+            if !matches!(desc.tone_mapping.mode.as_str(), "standard" | "extended") {
+                return invalid(scope, "Invalid canvas tone mapping mode");
+            }
+            let views = desc
+                .view_formats
+                .iter()
+                .map(|name| choice(scope, name))
+                .collect::<Option<Vec<_>>>()?;
+            let device = d.device()?.clone();
+            let usage = t::TextureUsages::from_bits_truncate(desc.usage & 31);
+            if usage.is_empty() || usage.bits() != desc.usage {
+                device
+                    .validation_error("GPUCanvasContext.configure", "Invalid canvas texture usage");
+            }
+            desc.to_snapshot(scope)?.store_private(scope, ctx, CONFIG)?;
             reset(scope, canvas);
-            attr(scope, ctx, CONFIG_DEVICE, device.into());
             c.config.replace(Some(Config {
-                device: d.device()?.clone(),
-                format,
-                opaque,
+                device,
+                format: desc.format,
+                opaque: desc.alpha_mode == "opaque",
                 usage,
                 views,
             }));
@@ -326,38 +383,19 @@ pub(super) fn call<'s>(
         }
         "unconfigure" => {
             reset(scope, canvas);
-            attr(scope, ctx, CONFIG_DEVICE, v8::undefined(scope).into());
+            attr(scope, ctx, CONFIG, v8::undefined(scope).into());
             c.config.take();
             return_void(scope)
         }
         "getConfiguration" => {
-            let Some(config) = c.config.borrow().clone() else {
+            let Some(config) =
+                webidl::DictionarySnapshot::<Configuration>::from_private_slot(scope, ctx, CONFIG)
+            else {
                 return Some(v8::null(scope).into());
             };
-            let d = v8::Object::new(scope);
-            let device = get_private_value(scope, ctx, CONFIG_DEVICE)?;
-            d.create_data_property(scope, v8str(scope, "device").into(), device)?;
-            let format = v8_string(scope, &config.format)?;
-            d.create_data_property(scope, v8str(scope, "format").into(), format.into())?;
-            d.create_data_property(
-                scope,
-                v8str(scope, "usage").into(),
-                v8::Integer::new_from_unsigned(scope, config.usage.bits()).into(),
-            )?;
-            d.create_data_property(
-                scope,
-                v8str(scope, "alphaMode").into(),
-                v8str(
-                    scope,
-                    if config.opaque {
-                        "opaque"
-                    } else {
-                        "premultiplied"
-                    },
-                )
-                .into(),
-            )?;
-            Some(d.into())
+            config
+                .to_js_snapshot(scope, webidl::SnapshotPrototype::Ordinary)
+                .map(Into::into)
         }
         _ => {
             let Some(config) = c.config.borrow().clone() else {

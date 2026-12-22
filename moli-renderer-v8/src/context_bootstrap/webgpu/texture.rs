@@ -98,6 +98,9 @@ pub(super) fn allocate<'s>(
     let lease = dev.client.lease(Key::Texture(id));
     let target = canvas.and_then(|c| c.target(lease.clone(), size));
     let obj = new(scope, "GPUTexture")?;
+    if let Some(target) = &target {
+        target.acquire();
+    }
     bind(
         scope,
         obj,

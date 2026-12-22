@@ -384,3 +384,46 @@ export async function copyValidation() {
     device.destroy();
     return output;
 }
+
+export async function configuration() {
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+    const canvas = new OffscreenCanvas(2, 2);
+    const context = canvas.getContext('webgpu');
+    const format = 'rgba8unorm';
+    const sample = () => {
+        const ctx = new OffscreenCanvas(2, 2).getContext('2d');
+        ctx.drawImage(canvas, 0, 0);
+        return [...ctx.getImageData(0, 0, 1, 1).data];
+    };
+    const get = () => {
+        const config = context.getConfiguration();
+        return { ...config, device: config.device === device };
+    };
+    context.configure({ device, format });
+    const defaults = get();
+    const initial = sample();
+    const texture = context.getCurrentTexture();
+    const acquired = sample();
+    const views = new Set(['rgba8unorm-srgb']);
+    const tone = { mode: 'extended' };
+    context.configure({
+        device,
+        format,
+        viewFormats: views,
+        colorSpace: 'display-p3',
+        toneMapping: tone,
+        alphaMode: 'premultiplied',
+    });
+    views.clear();
+    tone.mode = 'standard';
+    const first = context.getConfiguration();
+    first.viewFormats.length = 0;
+    first.toneMapping.mode = 'standard';
+    const current = get();
+    const replaced = context.getCurrentTexture() !== texture;
+    const transparent = sample();
+    context.unconfigure();
+    const unconfigured = context.getConfiguration();
+    device.destroy();
+    return { defaults, initial, acquired, current, replaced, transparent, unconfigured };
+}
