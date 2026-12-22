@@ -12,6 +12,7 @@ pub struct InputEventCoordinates {
     pub screen_y: f64,
     pub client_x: f64,
     pub client_y: f64,
+    pub movement: (f64, f64),
 }
 
 impl InputEventCoordinates {
@@ -21,6 +22,7 @@ impl InputEventCoordinates {
             screen_y: y,
             client_x: x,
             client_y: y,
+            movement: (0., 0.),
         }
     }
 
@@ -30,6 +32,10 @@ impl InputEventCoordinates {
             client_y: y,
             ..self
         }
+    }
+
+    pub fn with_movement(self, movement: (f64, f64)) -> Self {
+        Self { movement, ..self }
     }
 }
 
@@ -90,6 +96,7 @@ impl<'s> MouseEventInit<'s> {
             client_y,
             screen_x,
             screen_y,
+            movement: (movement_x, movement_y),
         } = coordinates;
         finite_doubles(
             scope,
@@ -99,6 +106,8 @@ impl<'s> MouseEventInit<'s> {
                 ("clientY", client_y),
                 ("screenX", screen_x),
                 ("screenY", screen_y),
+                ("movementX", movement_x),
+                ("movementY", movement_y),
             ],
         )?;
         let related_target = match related_target.filter(|value| !value.is_null_or_undefined()) {
@@ -129,6 +138,8 @@ impl<'s> MouseEventInit<'s> {
             client_y,
             screen_x,
             screen_y,
+            movement_x,
+            movement_y,
             related_target,
             ..Self::default()
         })
@@ -211,6 +222,7 @@ pub fn construct_native_pointer_event<'s>(
     event_type: &str,
     mouse: MouseEventInit<'s>,
     pointer: &PointerEventProperties,
+    coalesced_events: Vec<v8::Local<'s, v8::Object>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let pressure = pointer.pressure as f32;
     let tangential_pressure = pointer.tangential_pressure as f32;
@@ -229,6 +241,7 @@ pub fn construct_native_pointer_event<'s>(
     }
     let mut init =
         PointerEventInit::from_native_mouse(mouse, pointer.pointer_id, &pointer.pointer_type);
+    init.coalesced_events = coalesced_events;
     init.is_primary = pointer.is_primary;
     init.pressure = pressure;
     init.tangential_pressure = tangential_pressure;

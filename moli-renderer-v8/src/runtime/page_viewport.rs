@@ -7,11 +7,11 @@ use tokio::sync::{Notify, watch};
 
 use super::{
     PageVm, RendererDocumentLifecycleIdentity, RendererInputDispatchOutcome,
-    RendererScreencastPaintSession, RendererVisualStateToken,
+    RendererScreencastPaintSession, RendererViewportPointerSample, RendererVisualStateToken,
 };
 use crate::layout_renderer::layout_viewport_for_surface;
 use crate::native_bridge::{HoverSample, LayoutPublicationRequest, element::WheelScrollTarget};
-use crate::script_vm::WheelDispatchOptions;
+use crate::script_vm::{MousePointerInput, WheelDispatchOptions};
 use crate::wheel_input::{WheelInput, WheelPhase, WheelSource};
 
 mod types;
@@ -85,6 +85,8 @@ pub(super) struct ViewportFrameState {
     editing: crate::context_bootstrap::viewport_edit::ViewportEditing,
     pointer: Option<(f64, f64)>,
     sampled_pointer: Option<(f64, f64)>,
+    // Hover and wheel hit testing can move the cursor without a mouse event.
+    last_mouse_position: Option<(f64, f64)>,
     pressed_pointer: Option<RendererViewportPointerInput>,
 }
 
@@ -106,6 +108,7 @@ impl ViewportFrameState {
     pub(super) fn discard_document(&mut self) {
         self.painted = None;
         self.editing = Default::default();
+        self.last_mouse_position = None;
         self.pressed_pointer = None;
         self.subscription.updates.send_replace(None);
         self.clear_cursor();
@@ -173,6 +176,9 @@ impl PageVm {
             self.document_settings.document_activity.visible,
             position,
         );
+        if position.is_none() {
+            state.last_mouse_position = None;
+        }
         if state.pointer != position {
             state.pointer = position;
             if self.devtools.overlay.inspecting() && position.is_none() {
@@ -201,6 +207,7 @@ impl PageVm {
     pub(super) fn dispatch_viewport_pointer(
         &mut self,
         mut input: RendererViewportPointerInput,
+        mut samples: Vec<RendererViewportPointerSample>,
     ) -> anyhow::Result<Option<RendererInputDispatchOutcome>> {
         if self.viewport_pressed_buttons() == 0 {
             if input.event == "mouseup" {
@@ -210,14 +217,46 @@ impl PageVm {
                 input.buttons = 0;
             }
         }
-        input.position = self.vm().pinch_zoom().layout_point(input.position);
-        let outcome = self.dispatch_viewport_mouse(input, (0., 0.))?;
+        let zoom = self.vm().pinch_zoom();
+        if let Some(last) = samples.last() {
+            anyhow::ensure!(
+                (input.event == "mousemove" || samples.len() == 1)
+                    && last.position == input.position,
+                "pointer samples must end at the dispatched position and only moves can be batched"
+            );
+        } else {
+            samples.push(RendererViewportPointerSample {
+                position: input.position,
+                sampled_at: std::time::Instant::now(),
+            });
+        }
+        let previous_position = self
+            .viewport_frames
+            .active
+            .as_ref()
+            .and_then(|state| state.last_mouse_position)
+            .map(|point| zoom.layout_point(point));
+        let position = input.position;
+        input.position = zoom.layout_point(position);
+        for sample in &mut samples {
+            sample.position = zoom.layout_point(sample.position);
+        }
+        let outcome = self.dispatch_viewport_mouse(
+            input,
+            MousePointerInput {
+                properties: Default::default(),
+                previous_position,
+                samples,
+            },
+        )?;
         if outcome.is_some() {
-            self.viewport_frames
+            let state = self
+                .viewport_frames
                 .active
                 .as_mut()
-                .expect("input requires a viewport subscription")
-                .pressed_pointer = (input.buttons != 0).then_some(input);
+                .expect("input requires a viewport subscription");
+            state.last_mouse_position = Some(position);
+            state.pressed_pointer = (input.buttons != 0).then_some(input);
         } else if input.event == "mouseup" {
             self.cancel_viewport_pointer(input.document, input.viewport_revision)?;
         }
@@ -245,6 +284,7 @@ impl PageVm {
         let document = self.document_lifecycle.identity();
         let pressed = self.viewport_frames.active.as_mut().and_then(|state| {
             let pressed = state.pressed_pointer_for(document);
+            state.last_mouse_position = None;
             state.pressed_pointer = None;
             pressed
         });
@@ -277,7 +317,7 @@ impl PageVm {
     fn dispatch_viewport_mouse(
         &mut self,
         input: RendererViewportPointerInput,
-        delta: (f64, f64),
+        pointer: MousePointerInput,
     ) -> anyhow::Result<Option<RendererInputDispatchOutcome>> {
         if !self.accepts_viewport_input(input.document, input.viewport_revision) {
             return Ok(None);
@@ -289,9 +329,9 @@ impl PageVm {
             input.button,
             Some(input.buttons),
             input.click_count,
-            delta.0,
-            delta.1,
-            super::RendererPointerEventProperties::default(),
+            0.,
+            0.,
+            pointer,
             input.modifiers,
             false,
         ) {
@@ -665,6 +705,7 @@ impl PageVm {
             editing,
             pointer,
             sampled_pointer: None,
+            last_mouse_position: None,
             pressed_pointer: None,
         }));
         Ok(())

@@ -180,6 +180,7 @@ pub fn construct_native_touch<'s>(
         screen_y,
         client_x,
         client_y,
+        ..
     } = coordinates;
     if ![screen_x, screen_y, client_x, client_y, page_x, page_y]
         .into_iter()

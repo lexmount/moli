@@ -504,6 +504,18 @@ fn pointer_event_sequence_copy<'s>(
     let entries = (0..stored.length())
         .filter_map(|index| stored.get_index(scope, index))
         .collect::<Vec<_>>();
+    // Expose the dispatch target visible to this listener, including shadow
+    // retargeting. Author-supplied PointerEvents keep their original targets.
+    if slot == POINTER_EVENT_COALESCED_EVENTS_SLOT
+        && crate::events::state::event_trusted(scope, event)
+        && let Some(target) = crate::events::state::event_attribute(scope, event, "target")
+    {
+        for &entry in &entries {
+            if let Ok(sample) = v8::Local::<v8::Object>::try_from(entry) {
+                crate::events::state::set_event_target(scope, sample, target);
+            }
+        }
+    }
     v8::Array::new_with_elements(scope, &entries)
 }
 

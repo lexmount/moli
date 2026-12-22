@@ -573,6 +573,13 @@ pub struct RendererInputDispatchOutcome {
 
 pub use moli_webapi::events::subclasses::PointerEventProperties as RendererPointerEventProperties;
 
+/// One mouse position in viewport CSS pixels, timed when the host received it.
+#[derive(Clone, Copy, Debug)]
+pub struct RendererViewportPointerSample {
+    pub position: (f64, f64),
+    pub sampled_at: std::time::Instant,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RendererTouchPoint {
     pub id: i32,
@@ -5076,7 +5083,10 @@ pub enum RendererPageCommand {
     #[cfg(feature = "molio")]
     WakeViewportFrames,
     #[cfg(feature = "molio")]
-    DispatchViewportPointer(super::RendererViewportPointerInput),
+    DispatchViewportPointer(
+        super::RendererViewportPointerInput,
+        Vec<RendererViewportPointerSample>,
+    ),
     #[cfg(feature = "molio")]
     CancelViewportPointer {
         document: RendererDocumentLifecycleIdentity,

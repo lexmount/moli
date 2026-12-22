@@ -179,6 +179,138 @@ fn realtime_viewport_requests_display_ticks_until_it_is_idle() {
 
 #[cfg(feature = "molio")]
 #[test]
+fn realtime_viewport_exposes_drag_samples_once_per_move() {
+    use crate::runtime::{
+        RendererViewportPointerInput, RendererViewportPointerSample, RendererViewportSubscription,
+    };
+    use std::time::Instant;
+    use tokio::sync::watch;
+
+    run_page_vm_large_stack_async_test("viewport-drag-samples", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/viewport").unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        let page_id = page.page_id;
+        page.vm_mut().bind_page_command_output_for_test(page_id);
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = '<div style="width:200px;height:120px"></div>';
+            window.moves = [];
+            document.addEventListener('pointercancel', () => window.cancelled = true);
+            for (const type of ['pointerrawupdate', 'pointermove', 'mousemove']) {
+                document.addEventListener(type, e => {
+                    const samples = e.getCoalescedEvents?.() || [];
+                    const valid = samples.every((s, i) =>
+                        s !== e && s === e.getCoalescedEvents()[i] && s.type === e.type &&
+                        s.target === e.target && s.pointerId === e.pointerId &&
+                        s.isTrusted && s.buttons === e.buttons && !s.bubbles && !s.cancelable &&
+                        !s.getCoalescedEvents().length && s.timeStamp <= e.timeStamp &&
+                        (!i || s.timeStamp >= samples[i-1].timeStamp));
+                    moves.push([e.type, e.movementX, e.movementY, valid,
+                        samples.map(s => [s.clientX, s.clientY, s.movementX, s.movementY])]);
+                });
+            }
+        "#,
+            )
+            .unwrap();
+        let (updates, _frames) = watch::channel(None);
+        page.subscribe_viewport_frames(RendererViewportSubscription {
+            surface: Default::default(),
+            viewport_revision: 1,
+            initial_pointer_position: None,
+            updates: updates.clone(),
+            cursor: watch::Sender::new(None),
+            display_tick_requests: watch::Sender::new(None),
+            resource_wake: Default::default(),
+        })
+        .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        let press = RendererViewportPointerInput {
+            document: page.document_lifecycle.identity(),
+            viewport_revision: 1,
+            position: (20., 25.),
+            event: "mousedown",
+            button: 0,
+            buttons: 1,
+            click_count: 1,
+            modifiers: 0,
+        };
+        page.dispatch_viewport_pointer(press, vec![])
+            .unwrap()
+            .unwrap();
+        let drag = RendererViewportPointerInput {
+            event: "mousemove",
+            button: -1,
+            click_count: 0,
+            position: (32., 22.),
+            ..press
+        };
+        let samples = [(26., 20.), (38., 28.), drag.position]
+            .into_iter()
+            .map(|position| RendererViewportPointerSample {
+                position,
+                sampled_at: Instant::now(),
+            })
+            .collect();
+        page.dispatch_viewport_pointer(drag, samples)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify(moves.splice(0))")
+                .unwrap(),
+            concat!(
+                r#"[["pointerrawupdate",12,-3,true,[[26,20,6,-5],[38,28,12,8],[32,22,-6,-6]]],"#,
+                r#"["pointermove",12,-3,true,[[26,20,6,-5],[38,28,12,8],[32,22,-6,-6]]],"#,
+                r#"["mousemove",12,-3,true,[]]]"#
+            )
+        );
+
+        let next = RendererViewportPointerInput {
+            position: (31., 30.),
+            ..drag
+        };
+        page.dispatch_viewport_pointer(next, vec![])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify(moves.splice(0)[1])")
+                .unwrap(),
+            r#"["pointermove",-1,8,true,[[31,30,-1,8]]]"#
+        );
+        // A release can arrive while a viewport has no usable geometry.
+        // It still has to retire both capture and the previous mouse position.
+        let frame = updates.send_replace(None);
+        let release = RendererViewportPointerInput {
+            event: "mouseup",
+            buttons: 0,
+            ..press
+        };
+        assert!(
+            page.dispatch_viewport_pointer(release, vec![])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(page.vm_mut().eval("window.cancelled").unwrap(), "true");
+        updates.send_replace(frame);
+        page.dispatch_viewport_pointer(drag, vec![])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(moves[1])").unwrap(),
+            r#"["pointermove",0,0,true,[[32,22,0,0]]]"#
+        );
+    });
+}
+
+#[cfg(feature = "molio")]
+#[test]
 fn realtime_viewport_repositions_a_stationary_mouse_without_a_dom_move() {
     use crate::runtime::{RendererViewportPointerInput, RendererViewportSubscription};
     use tokio::sync::watch;
@@ -262,7 +394,11 @@ fn realtime_viewport_repositions_a_stationary_mouse_without_a_dom_move() {
             click_count: 0,
             modifiers: 0,
         };
-        assert!(page.dispatch_viewport_pointer(input).unwrap().is_some());
+        assert!(
+            page.dispatch_viewport_pointer(input, vec![])
+                .unwrap()
+                .is_some()
+        );
         run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(
             page.vm_mut().eval("events.splice(0).at(-1)").unwrap(),
@@ -299,7 +435,11 @@ fn realtime_viewport_repositions_a_stationary_mouse_without_a_dom_move() {
                 click_count: i32::from(button == 0),
                 ..input
             };
-            assert!(page.dispatch_viewport_pointer(input).unwrap().is_some());
+            assert!(
+                page.dispatch_viewport_pointer(input, vec![])
+                    .unwrap()
+                    .is_some()
+            );
         };
         for frame_before_release in [true, false] {
             dispatch(&mut page, "mousemove", 20., -1, 0);

@@ -64,7 +64,8 @@ use crate::native_bridge::{
 };
 use crate::runtime::{
     RendererDragData, RendererInputDispatchOutcome, RendererInterceptedDrag,
-    RendererPointerEventProperties, RendererTouchPoint, RendererWheelDispatchOutcome,
+    RendererPointerEventProperties, RendererTouchPoint, RendererViewportPointerSample,
+    RendererWheelDispatchOutcome,
 };
 use crate::util::node_wrapper_from_handle;
 #[cfg(feature = "molio")]
@@ -114,6 +115,7 @@ impl InputPosition {
             screen_y: self.screen.1,
             client_x,
             client_y,
+            movement: (0., 0.),
         }
     }
 
@@ -123,11 +125,18 @@ impl InputPosition {
         target: DomHandle,
         fallback_sample: Option<&PublishedFrameGeometry>,
     ) -> InputEventCoordinates {
-        let transform = runtime
+        self.coordinates(Self::target_transform(runtime, target, fallback_sample))
+    }
+
+    fn target_transform(
+        runtime: &PageScriptHost,
+        target: DomHandle,
+        fallback_sample: Option<&PublishedFrameGeometry>,
+    ) -> Option<LayoutTransform2D> {
+        runtime
             .dom_host()
             .owner_document_handle(target)
-            .and_then(|document| runtime.input_frame_transform(document, fallback_sample));
-        self.coordinates(transform)
+            .and_then(|document| runtime.input_frame_transform(document, fallback_sample))
     }
 }
 
@@ -616,6 +625,32 @@ pub(crate) enum MouseDispatchCompletion {
     DeferToBatch,
 }
 
+pub(crate) struct MousePointerInput {
+    pub(crate) properties: RendererPointerEventProperties,
+    pub(crate) previous_position: Option<(f64, f64)>,
+    pub(crate) samples: Vec<RendererViewportPointerSample>,
+}
+
+impl From<RendererPointerEventProperties> for MousePointerInput {
+    fn from(properties: RendererPointerEventProperties) -> Self {
+        Self {
+            properties,
+            previous_position: None,
+            samples: Vec::new(),
+        }
+    }
+}
+
+impl MousePointerInput {
+    fn movement(&self) -> (f64, f64) {
+        let Some(last) = self.samples.last() else {
+            return (0., 0.);
+        };
+        let start = self.previous_position.unwrap_or(self.samples[0].position);
+        (last.position.0 - start.0, last.position.1 - start.1)
+    }
+}
+
 pub(crate) struct WheelDispatchOptions {
     /// Overrides the default action for this sample without changing which
     /// scroll box the wheel controller will latch for subsequent events.
@@ -760,6 +795,36 @@ impl PreparedPointerEvent<'_> {
             self.pointer,
             related,
             self.modifiers,
+            std::iter::empty(),
+        )
+    }
+
+    fn construct_move<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        event_name: &str,
+        input: &MousePointerInput,
+        transform: Option<LayoutTransform2D>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let mut previous = input.previous_position;
+        let samples = input.samples.iter().map(|sample| {
+            let (x, y) = sample.position;
+            let (px, py) = previous.replace((x, y)).unwrap_or((x, y));
+            let point = InputPosition::headless(x, y)
+                .coordinates(transform)
+                .with_movement((x - px, y - py));
+            (point, sample.sampled_at)
+        });
+        construct_pointer_event(
+            scope,
+            event_name,
+            self.coordinates.with_movement(input.movement()),
+            self.button,
+            self.buttons,
+            self.pointer,
+            None,
+            self.modifiers,
+            samples,
         )
     }
 
@@ -1050,11 +1115,12 @@ impl ScriptVm {
         click_count: i32,
         delta_x: f64,
         delta_y: f64,
-        pointer: RendererPointerEventProperties,
+        pointer: impl Into<MousePointerInput>,
         modifiers: u8,
         intercept_drags: bool,
         completion: MouseDispatchCompletion,
     ) -> Result<RendererInputDispatchOutcome> {
+        let pointer = pointer.into();
         if event_name == "wheel" {
             return self.dispatch_direct_wheel(
                 (x, y),
@@ -1065,7 +1131,7 @@ impl ScriptVm {
                     button,
                     buttons,
                     click_count,
-                    pointer,
+                    pointer: pointer.properties,
                     intercept_drags,
                     completion,
                 },
@@ -1098,7 +1164,7 @@ impl ScriptVm {
         click_count: i32,
         delta_x: f64,
         delta_y: f64,
-        pointer: RendererPointerEventProperties,
+        pointer: MousePointerInput,
         modifiers: u8,
         intercept_drags: bool,
         completion: MouseDispatchCompletion,
@@ -1122,8 +1188,8 @@ impl ScriptVm {
         if full_release || idle_move {
             // A release can land outside the viewport or on a native control.
             let mut runtime = self._context_host.borrow_mut();
-            if runtime.pointer_is_known(pointer.pointer_id) {
-                runtime.set_pointer_buttons_active(pointer.pointer_id, false);
+            if runtime.pointer_is_known(pointer.properties.pointer_id) {
+                runtime.set_pointer_buttons_active(pointer.properties.pointer_id, false);
             }
             #[cfg(feature = "molio")]
             let _ = runtime.take_compat_mouse_press_owners();
@@ -1475,7 +1541,7 @@ impl ScriptVm {
         click_count: i32,
         delta_x: f64,
         delta_y: f64,
-        pointer: RendererPointerEventProperties,
+        input: MousePointerInput,
         modifiers: u8,
         intercept_drags: bool,
         wheel_cancelable: bool,
@@ -1489,6 +1555,7 @@ impl ScriptVm {
         let PreparedMouseInputDispatch {
             button, buttons, ..
         } = prepared;
+        let pointer = &input.properties;
         let position = InputPosition::headless(x, y);
         let sampled = self._context_host.borrow().published_frame_geometry();
         let drag_input = DragInput {
@@ -1622,7 +1689,7 @@ impl ScriptVm {
                             coordinates,
                             button,
                             buttons,
-                            pointer: &pointer,
+                            pointer,
                             modifiers,
                         };
                         if releases_capture {
@@ -1704,13 +1771,15 @@ impl ScriptVm {
                     .map(|(source, data)| (source, data, gesture.position))
             });
             let runtime = move || unsafe { &*runtime_ptr };
-            let coordinates_for =
-                |target| position.for_target(runtime(), target, sampled.as_deref());
+            let transform_for =
+                |target| InputPosition::target_transform(runtime(), target, sampled.as_deref());
+            let coordinates_for = |target| position.coordinates(transform_for(target));
+            let initial_transform = transform_for(initial_target);
             let mut pointer_data = PreparedPointerEvent {
-                coordinates: coordinates_for(initial_target),
+                coordinates: position.coordinates(initial_transform),
                 button,
                 buttons,
-                pointer: &pointer,
+                pointer,
                 modifiers,
             };
             let initial_document = InputDocument::for_target(runtime(), initial_target);
@@ -1718,10 +1787,27 @@ impl ScriptVm {
             let is_move = event_name == "mousemove";
             let mut pointer_event = None;
             if let Some(name) = pointer_event_name {
-                let trigger_name = if is_move { "pointerrawupdate" } else { name };
-                let Some(trigger) = pointer_data.construct(scope, trigger_name) else {
+                let trigger = if is_move {
+                    pointer_data.construct_move(
+                        scope,
+                        "pointerrawupdate",
+                        &input,
+                        initial_transform,
+                    )
+                } else {
+                    pointer_data.construct(scope, name)
+                };
+                let Some(trigger) = trigger else {
                     return Ok(input_dispatch_outcome(false));
                 };
+                if !is_move
+                    && let Some(sample) = input.samples.last()
+                    && let Some(clock) = moli_webapi::performance::clock::current(scope)
+                {
+                    let time = clock
+                        .relative_millis(moli_time::monotonic_epoch_millis_at(sample.sampled_at));
+                    moli_webapi::events::state::set_event_time_stamp(scope, trigger, time);
+                }
                 // Capture callbacks still see the active Document from the
                 // previous pointerdown, pointermove or pointerup.
                 unsafe { &mut *runtime_ptr }.set_pointer_buttons_active(pointer_id, buttons != 0);
@@ -1800,14 +1886,17 @@ impl ScriptVm {
                                 .filter(|target| input_document.contains(runtime(), *target))
                         })
                         .unwrap_or(pointer_dispatch_handle);
-                    pointer_data.coordinates = coordinates_for(next_target);
+                    let next_transform = transform_for(next_target);
+                    pointer_data.coordinates = position.coordinates(next_transform);
                     let Some(next_document) = InputDocument::for_target(runtime(), next_target)
                         .filter(|document| document.contains(runtime(), next_target))
                     else {
                         return Ok(input_dispatch_outcome(false));
                     };
                     input_document = next_document;
-                    let Some(event) = pointer_data.construct(scope, name) else {
+                    let Some(event) =
+                        pointer_data.construct_move(scope, name, &input, next_transform)
+                    else {
                         return Ok(input_dispatch_outcome(false));
                     };
                     pointer_data.process_capture(scope, runtime_ptr, Some(event));
@@ -1919,13 +2008,18 @@ impl ScriptVm {
                         runtime_ptr,
                         mouse_dispatch_handle,
                         event_name,
-                        mouse_coordinates,
+                        mouse_coordinates.with_movement(input.movement()),
                         button,
                         buttons,
                         modifiers,
                     )
                 };
                 if let Some(event) = event {
+                    if !input.samples.is_empty()
+                        && let Some((source, _)) = pointer_event
+                    {
+                        moli_webapi::events::state::inherit_event_time_stamp(scope, event, source);
+                    }
                     if event_name == "mousedown" && pointer_event_name != Some("pointerdown") {
                         unsafe { &mut *runtime_ptr }
                             .notify_input_user_activation(mouse_dispatch_handle);
@@ -2149,7 +2243,7 @@ impl ScriptVm {
                         coordinates: cancel_target.map(coordinates_for).unwrap_or_default(),
                         button: -1,
                         buttons: 0,
-                        pointer: &pointer,
+                        pointer,
                         modifiers,
                     };
                     unsafe { &mut *runtime_ptr }.set_pointer_buttons_active(pointer_id, false);
@@ -2200,7 +2294,7 @@ impl ScriptVm {
             } else {
                 None
             };
-            let click_source = ClickEventSource::from(&pointer);
+            let click_source = ClickEventSource::from(pointer);
             match follow_up {
                 Some(MouseReleaseFollowUp::ActivateViaClick(click_target)) => {
                     let coordinates = coordinates_for(click_target);
@@ -2305,7 +2399,7 @@ impl ScriptVm {
             let mut host = self._context_host.borrow_mut();
             host.set_hover_sample(Some(HoverSample {
                 position: (x, y),
-                pointer,
+                pointer: input.properties,
                 buttons,
                 modifiers,
             }));
