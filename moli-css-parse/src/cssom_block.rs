@@ -92,6 +92,9 @@ impl CssDeclarationBlock {
     }
 
     fn mutate<T>(&mut self, operation: impl FnOnce(&mut PropertyDeclarationBlock) -> T) -> T {
+        if let BlockStorage::Owned(block) = &mut self.0 {
+            return operation(block);
+        }
         let mut block = std::mem::take(self).into_inner();
         let result = operation(&mut block);
         *self = Self::new(block);
@@ -321,6 +324,23 @@ mod tests {
             declaration_block_css_text(next.read_with(&guard)),
             "width: 30px; height: 20px;"
         );
+    }
+
+    #[test]
+    fn edits_detach_one_published_copy_and_keep_the_original_declarations() {
+        let mut source = parse_declaration_block("width: 10px; height: 20px;");
+        let published = source.publish();
+        let mut copy = source.clone();
+        assert!(Arc::ptr_eq(&published, &copy.publish()));
+        copy.set_property("width", "30px", true);
+        assert!(matches!(copy.0, BlockStorage::Owned(_)));
+        copy.remove_property("height");
+        copy.set_property("color", "blue", false);
+        assert!(copy.property_priority("width"));
+        assert!(!copy.property_is_declared("height"));
+        assert_eq!(copy.property_value("color").as_deref(), Some("blue"));
+        assert_eq!(source.css_text(), "width: 10px; height: 20px;");
+        assert!(Arc::ptr_eq(&published, &source.publish()));
     }
 
     #[test]
