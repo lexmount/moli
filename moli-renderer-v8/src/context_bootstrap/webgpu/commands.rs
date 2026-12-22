@@ -166,35 +166,55 @@ fn image_buffer<'s>(scope: &mut Scope<'s, '_>, d: Obj<'s>) -> Option<c::TexelCop
         layout: image_layout(scope, d)?,
     })
 }
-fn image_texture<'s>(
-    scope: &mut Scope<'s, '_>,
-    d: Obj<'s>,
-    writes: Option<&Writes>,
-) -> Option<(c::TexelCopyTextureInfo, t::TextureFormat)> {
+struct ImageCopy {
+    info: c::TexelCopyTextureInfo,
+    texture: texture::Texture,
+}
+
+impl ImageCopy {
+    fn destination(self, writes: &Writes) -> c::TexelCopyTextureInfo {
+        if let Some(target) = &self.texture.target {
+            writes.add(target);
+        }
+        self.info
+    }
+
+    fn source(mut self, dev: &Device) -> (c::TexelCopyTextureInfo, Option<Arc<Lease>>) {
+        // The presentation texture has a private COPY_SRC bit for readback.
+        // For a disallowed script read, give wgpu its native error resource.
+        // This lets finish() invalidate the whole command buffer and keeps
+        // validation ordered with GPUDevice error scopes.
+        let desc = self.texture.descriptor;
+        if self.texture.target.is_none() || desc.usage.contains(t::TextureUsages::COPY_SRC) {
+            return (self.info, None);
+        }
+        let device = dev.id;
+        let id = dev.client.allocate(|h| h.textures.process());
+        dev.client
+            .send(move |g| g.create_texture_error(device, id, &desc));
+        self.info.texture = id;
+        (self.info, Some(dev.client.lease(Key::Texture(id))))
+    }
+}
+
+fn image_texture<'s>(scope: &mut Scope<'s, '_>, d: Obj<'s>) -> Option<ImageCopy> {
     let obj = member(scope, d, "texture")?;
-    let o = lookup(scope, obj)?;
-    let Key::Texture(texture) = o.key()? else {
+    let Some(o) = lookup(scope, obj) else {
         return invalid(scope, "Expected a GPUTexture");
     };
-    let State::Texture(info) = &o.state else {
-        return None;
+    let (Some(Key::Texture(texture)), State::Texture(data)) = (o.key(), &o.state) else {
+        return invalid(scope, "Expected a GPUTexture");
     };
-    if let Some(w) = writes {
-        w.track(scope, obj);
-    } else if info.target.is_some() && !info.usage.contains(t::TextureUsages::COPY_SRC) {
-        return invalid(scope, "Canvas texture was not configured for COPY_SRC");
-    }
     let [x, y, z] = origin(scope, d)?;
-    let origin = t::Origin3d { x, y, z };
-    Some((
-        c::TexelCopyTextureInfo {
+    Some(ImageCopy {
+        info: c::TexelCopyTextureInfo {
             texture,
-            origin,
+            origin: t::Origin3d { x, y, z },
             mip_level: uint(scope, d, "mipLevel", 0u32)?,
             aspect: option(scope, d, "aspect", "all")?,
         },
-        info.format,
-    ))
+        texture: data.clone(),
+    })
 }
 
 fn external_pixels<'s>(
@@ -220,7 +240,11 @@ fn external_pixels<'s>(
         || x.checked_add(size.width).is_none_or(|end| end > width)
         || y.checked_add(size.height).is_none_or(|end| end > height)
     {
-        webidl::throw_dom_exception(scope, "OperationError", "Image copy outside source");
+        moli_webapi::dom_exception::throw_dom_exception_value(
+            scope,
+            "Image copy outside source",
+            "OperationError",
+        );
         return None;
     }
     let flip = flag(scope, source, "flipY")?;
@@ -288,10 +312,10 @@ fn queue<'s>(
                 .get(start..start.checked_add(len)?)
                 .filter(|s| s.len().is_multiple_of(4))
             else {
-                crate::webidl::throw_dom_exception(
+                moli_webapi::dom_exception::throw_dom_exception_value(
                     scope,
-                    "OperationError",
                     "Invalid writeBuffer source range",
+                    "OperationError",
                 );
                 return None;
             };
@@ -304,7 +328,7 @@ fn queue<'s>(
         }
         "writeTexture" => {
             let d = dict(scope, args.get(0))?;
-            let (dest, _) = image_texture(scope, d, Some(&writes))?;
+            let dest = image_texture(scope, d)?.destination(&writes);
             let data = moli_v8_util::buffer_source_bytes_from_value(scope, args.get(1))?;
             let layout = dict(scope, args.get(2))?;
             let layout = image_layout(scope, layout)?;
@@ -314,10 +338,24 @@ fn queue<'s>(
         "copyExternalImageToTexture" => {
             let source = dict(scope, args.get(0))?;
             let d = dict(scope, args.get(1))?;
-            let (dest, format) = image_texture(scope, d, Some(&writes))?;
+            let dest = image_texture(scope, d)?;
+            let premultiply = flag(scope, d, "premultipliedAlpha")?;
             let size = extent(scope, args.get(2))?;
             let mut bytes = external_pixels(scope, source, size)?;
-            let bgra = match format {
+            let descriptor = &dest.texture.descriptor;
+            if !descriptor
+                .usage
+                .contains(t::TextureUsages::COPY_DST | t::TextureUsages::RENDER_ATTACHMENT)
+                || descriptor.sample_count != 1
+                || descriptor.dimension != t::TextureDimension::D2
+            {
+                dev.validation_error(
+                    "GPUQueue.copyExternalImageToTexture",
+                    "Expected a single-sampled 2D texture with COPY_DST and RENDER_ATTACHMENT",
+                );
+                return return_void(scope);
+            }
+            let bgra = match descriptor.format {
                 t::TextureFormat::Bgra8Unorm | t::TextureFormat::Bgra8UnormSrgb => true,
                 t::TextureFormat::Rgba8Unorm | t::TextureFormat::Rgba8UnormSrgb => false,
                 _ => {
@@ -328,7 +366,7 @@ fn queue<'s>(
                     return return_void(scope);
                 }
             };
-            let premultiply = flag(scope, d, "premultipliedAlpha")?;
+            let dest = dest.destination(&writes);
             for pixel in bytes.as_chunks_mut::<4>().0 {
                 if bgra {
                     pixel.swap(0, 2);
@@ -449,22 +487,24 @@ pub(super) fn call<'s>(
             let size = extent(scope, args.get(2))?;
             match method {
                 "copyTextureToBuffer" => {
-                    let (src, _) = image_texture(scope, src, None)?;
+                    let src = image_texture(scope, src)?;
                     let dst = image_buffer(scope, dst)?;
+                    let (src, _error_texture) = src.source(dev);
                     client.send(move |g| {
                         g.command_encoder_copy_texture_to_buffer(enc, &src, &dst, &size)
                     });
                 }
                 "copyBufferToTexture" => {
                     let src = image_buffer(scope, src)?;
-                    let (dst, _) = image_texture(scope, dst, Some(writes))?;
+                    let dst = image_texture(scope, dst)?.destination(writes);
                     client.send(move |g| {
                         g.command_encoder_copy_buffer_to_texture(enc, &src, &dst, &size)
                     });
                 }
                 _ => {
-                    let (src, _) = image_texture(scope, src, None)?;
-                    let (dst, _) = image_texture(scope, dst, Some(writes))?;
+                    let src = image_texture(scope, src)?;
+                    let dst = image_texture(scope, dst)?.destination(writes);
+                    let (src, _error_texture) = src.source(dev);
                     client.send(move |g| {
                         g.command_encoder_copy_texture_to_texture(enc, &src, &dst, &size)
                     });
@@ -629,10 +669,10 @@ fn dynamic_offsets<'s>(scope: &mut Scope<'s, '_>, args: &Args<'s>) -> Option<Vec
         let start = integer(scope, args.get(3), 0usize)?;
         let n = integer(scope, args.get(4), 0u32)? as usize;
         if start.checked_add(n).is_none_or(|end| end > array.length()) {
-            webidl::throw_dom_exception(
+            moli_webapi::dom_exception::throw_dom_exception_value(
                 scope,
-                "OperationError",
                 "Dynamic offset range outside array",
+                "OperationError",
             );
             return None;
         }

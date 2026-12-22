@@ -361,10 +361,10 @@ pub(super) fn call<'s>(
         }
         _ => {
             let Some(config) = c.config.borrow().clone() else {
-                crate::webidl::throw_dom_exception(
+                moli_webapi::dom_exception::throw_dom_exception_value(
                     scope,
-                    "InvalidStateError",
                     "The WebGPU canvas is not configured",
+                    "InvalidStateError",
                 );
                 return None;
             };
@@ -418,18 +418,18 @@ impl Transfer {
             OFFSCREEN_CANVAS_HEIGHT_SLOT, OFFSCREEN_CANVAS_WIDTH_SLOT, canvas_like_has_context,
         };
         if get_private_value(scope, canvas, DETACHED).is_some() {
-            crate::webidl::throw_dom_exception(
+            moli_webapi::dom_exception::throw_dom_exception_value(
                 scope,
-                "DataCloneError",
                 "OffscreenCanvas was already transferred",
+                "DataCloneError",
             );
             return None;
         }
         if canvas_like_has_context(scope, canvas) {
-            crate::webidl::throw_dom_exception(
+            moli_webapi::dom_exception::throw_dom_exception_value(
                 scope,
-                "InvalidStateError",
                 "OffscreenCanvas has a rendering context",
+                "InvalidStateError",
             );
             return None;
         }

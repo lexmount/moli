@@ -1,9 +1,10 @@
 use super::*;
 
+#[derive(Clone)]
 pub(super) struct Texture {
     pub(super) target: Option<canvas::Target>,
-    pub(super) usage: t::TextureUsages,
-    pub(super) format: t::TextureFormat,
+    // Keep the public descriptor separate from internal presentation usage.
+    pub(super) descriptor: Arc<rt::TextureDescriptor<'static>>,
 }
 
 pub(super) fn view_formats<'s>(
@@ -76,7 +77,7 @@ pub(super) fn allocate<'s>(
     canvas: Option<&canvas::Context>,
 ) -> Option<Obj<'s>> {
     let usage = d.usage;
-    let texture_format = d.format;
+    let descriptor = Arc::new(d.clone());
     let size = d.size;
     let dimension = match d.dimension {
         t::TextureDimension::D1 => "1d",
@@ -103,11 +104,7 @@ pub(super) fn allocate<'s>(
         Object {
             lease: Some(lease),
             device: Some(dev.clone()),
-            state: State::Texture(Texture {
-                target,
-                usage,
-                format: texture_format,
-            }),
+            state: State::Texture(Texture { target, descriptor }),
         },
     );
     attr_str(scope, obj, "dimension", dimension);
@@ -159,11 +156,7 @@ pub(super) fn call<'s>(
     let view = dev.client.allocate(|h| h.texture_views.process());
     dev.client
         .send(move |g| g.texture_create_view(tex, &d, view));
-    let state = State::Texture(Texture {
-        target: texture.target.clone(),
-        usage: texture.usage,
-        format: texture.format,
-    });
+    let state = State::Texture(texture.clone());
     let view = wrap(scope, "GPUTextureView", dev, Key::View(view), state)?;
     attr(scope, view, "moli.webgpu.texture", args.this().into());
     Some(view.into())

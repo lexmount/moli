@@ -157,10 +157,10 @@ fn mapped_range<'s>(
             && size <= 256 * 1024 * 1024
             && !m.ranges.iter().any(|r| offset < r.end && end > r.start)
     }) else {
-        crate::webidl::throw_dom_exception(
+        moli_webapi::dom_exception::throw_dom_exception_value(
             scope,
-            "OperationError",
             "Invalid or overlapping mapped range",
+            "OperationError",
         );
         return None;
     };
