@@ -317,7 +317,7 @@ impl ConcurrentParseTimeRuntime {
 
     pub(super) fn pending_parser_blocking_source_load(
         &self,
-    ) -> Option<&crate::parser_script::main_document::MainParserBlockingSource> {
+    ) -> Option<&crate::parser_script::main_document::MainParserClassicSource> {
         self.page_vm
             .vm()
             .document_runtime

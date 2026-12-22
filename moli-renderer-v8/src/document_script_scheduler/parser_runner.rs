@@ -12,10 +12,7 @@ use super::{
         ParserModuleScriptRunner, ParserOrderedModuleTerminalState, ParserPendingScriptId,
         ParserPendingScriptKey,
     },
-    post_parse::{
-        ParserDeferredClassicReady, ResolvedDeferPhaseScript,
-        should_directly_own_external_defer_like_source,
-    },
+    post_parse::{ParserDeferredClassicReady, ResolvedDeferPhaseScript},
 };
 
 #[derive(Debug)]
@@ -60,7 +57,6 @@ pub(crate) struct ParserDeferredClassicSourceLoad<Owner> {
 pub(crate) struct ParserDeferredClassicSourceLoadRequest<Owner> {
     pending_script_id: ParserPendingScriptId<Owner>,
     script: PreparedScript,
-    shared_load: Option<SharedScriptSourceLoad>,
     document_character_set: Option<String>,
 }
 
@@ -69,13 +65,11 @@ impl<Owner: Copy> ParserDeferredClassicSourceLoadRequest<Owner> {
         owner: Owner,
         key: ParserPendingScriptKey,
         script: PreparedScript,
-        shared_load: Option<SharedScriptSourceLoad>,
         document_character_set: Option<String>,
     ) -> Self {
         Self {
             pending_script_id: ParserPendingScriptId::from_key(owner, key),
             script,
-            shared_load,
             document_character_set,
         }
     }
@@ -84,24 +78,10 @@ impl<Owner: Copy> ParserDeferredClassicSourceLoadRequest<Owner> {
         self,
         start_source_load: impl FnOnce(PreparedScript, Option<String>) -> SharedScriptSourceLoad,
     ) -> ParserDeferredClassicSourceLoad<Owner> {
-        let source_load = self
-            .shared_load
-            .unwrap_or_else(|| start_source_load(self.script, self.document_character_set));
+        let source_load = start_source_load(self.script, self.document_character_set);
         ParserDeferredClassicSourceLoad {
             pending_script_id: self.pending_script_id,
             source_load,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn start_with_injected_source_load_for_test(
-        self,
-    ) -> ParserDeferredClassicSourceLoad<Owner> {
-        ParserDeferredClassicSourceLoad {
-            pending_script_id: self.pending_script_id,
-            source_load: self
-                .shared_load
-                .expect("source-loading unit test must inject its SharedScriptSourceLoad"),
         }
     }
 
@@ -187,7 +167,6 @@ impl<Owner: Copy> ParserDeferredClassicSourceLoadCompletion<Owner> {
 pub(super) struct ParserDeferredClassicSourceLoadStart {
     key: ParserPendingScriptKey,
     script: PreparedScript,
-    shared_load: Option<SharedScriptSourceLoad>,
     document_character_set: Option<String>,
 }
 
@@ -220,13 +199,11 @@ impl ParserDeferredClassicSourceLoadStart {
     fn new(
         key: ParserPendingScriptKey,
         script: PreparedScript,
-        shared_load: Option<SharedScriptSourceLoad>,
         document_character_set: Option<String>,
     ) -> Self {
         Self {
             key,
             script,
-            shared_load,
             document_character_set,
         }
     }
@@ -239,19 +216,7 @@ impl ParserDeferredClassicSourceLoadStart {
             owner,
             self.key,
             self.script,
-            self.shared_load,
             self.document_character_set,
-        )
-    }
-
-    #[cfg(test)]
-    pub(super) fn start_with_injected_source_load_for_test(
-        self,
-    ) -> (ParserPendingScriptKey, SharedScriptSourceLoad) {
-        (
-            self.key,
-            self.shared_load
-                .expect("source-loading unit test must inject its SharedScriptSourceLoad"),
         )
     }
 }
@@ -339,7 +304,7 @@ impl<Target, ParserModuleGraphFailure> ParserScriptRunner<Target, ParserModuleGr
     pub(super) fn claim_defer_script(
         &mut self,
         script: PreparedScript,
-        shared_load: Option<SharedScriptSourceLoad>,
+        preload: Option<crate::parser_script::main_document::MainParserClassicSource>,
         document_character_set: Option<&str>,
         blocking_signatures_before: HashSet<DocumentBlockingStylesheetSignature>,
         load_delay_token: DocumentLoadDelayTokenId,
@@ -378,13 +343,19 @@ impl<Target, ParserModuleGraphFailure> ParserScriptRunner<Target, ParserModuleGr
                     debug_assert_eq!(module_key, key);
                     self.after_parsing_module_keys.insert(key);
                 }
-                let needs_source_load = should_directly_own_external_defer_like_source(&script);
-                let source_load_script = needs_source_load.then(|| script.clone());
                 let pending = ResolvedDeferPhaseScript::from_script(
                     script,
+                    preload,
                     blocking_signatures_before,
                     load_delay_token,
                 );
+                let classic_source_load = pending.needs_classic_fetch().then(|| {
+                    ParserDeferredClassicSourceLoadStart::new(
+                        key,
+                        (*pending).clone(),
+                        document_character_set.map(str::to_owned),
+                    )
+                });
                 let insert_at = self
                     .deferred_scripts
                     .iter()
@@ -395,19 +366,10 @@ impl<Target, ParserModuleGraphFailure> ParserScriptRunner<Target, ParserModuleGr
                     parser_position = key.parser_position(),
                     script_node_id = ?key.script_node_id(),
                     pending_count = self.deferred_scripts.len(),
-                    source_pending = needs_source_load,
+                    starts_classic_fetch = classic_source_load.is_some(),
                     parser_finished = self.defer_phase_sealed,
                     "accepted parser-deferred PendingScript before source work"
                 );
-                let classic_source_load = needs_source_load.then(|| {
-                    ParserDeferredClassicSourceLoadStart::new(
-                        key,
-                        source_load_script
-                            .expect("source-owning classic defer requires its prepared script"),
-                        shared_load,
-                        document_character_set.map(str::to_owned),
-                    )
-                });
                 Some(ParserDeferredScriptClaim::new(key, classic_source_load))
             }
             ScriptMode::Async => {

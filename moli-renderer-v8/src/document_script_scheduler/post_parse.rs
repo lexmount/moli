@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use crate::{
     frame_owner_model::DocumentLoadDelayTokenId,
+    parser_script::main_document::MainParserClassicSource,
     planning::{
         PreparedScript, PreparedScriptSourceLoadOutcome, prepared_script_with_loaded_source,
     },
@@ -37,6 +38,7 @@ impl ParserDeferredClassicReady {
 enum ParserDeferredClassicSourceState {
     NotClassic,
     Pending,
+    Preloaded(MainParserClassicSource),
     Ready(Option<SharedNavigationResponseResult>),
     Failed {
         error: String,
@@ -55,13 +57,17 @@ pub(crate) struct ResolvedDeferPhaseScript {
 impl ResolvedDeferPhaseScript {
     pub(crate) fn from_script(
         script: PreparedScript,
+        preload: Option<MainParserClassicSource>,
         blocking_signatures_before: HashSet<DocumentBlockingStylesheetSignature>,
         load_delay_token: DocumentLoadDelayTokenId,
     ) -> Self {
         let classic_source_state = if script.kind != ScriptKind::Classic {
             ParserDeferredClassicSourceState::NotClassic
         } else if should_directly_own_external_defer_like_source(&script) {
-            ParserDeferredClassicSourceState::Pending
+            preload.map_or(
+                ParserDeferredClassicSourceState::Pending,
+                ParserDeferredClassicSourceState::Preloaded,
+            )
         } else {
             ParserDeferredClassicSourceState::Ready(None)
         };
@@ -78,6 +84,9 @@ impl ResolvedDeferPhaseScript {
         &self,
     ) -> Option<&std::result::Result<crate::types::NavigationResponse, String>> {
         match &self.classic_source_state {
+            ParserDeferredClassicSourceState::Preloaded(source) => {
+                source.get()?.network_result.as_deref()
+            }
             ParserDeferredClassicSourceState::Ready(network_result)
             | ParserDeferredClassicSourceState::Failed { network_result, .. } => {
                 network_result.as_deref()
@@ -93,16 +102,25 @@ impl ResolvedDeferPhaseScript {
         &self.blocking_signatures_before
     }
 
+    pub(super) fn needs_classic_fetch(&self) -> bool {
+        matches!(
+            self.classic_source_state,
+            ParserDeferredClassicSourceState::Pending
+        )
+    }
+
     pub(super) fn apply_classic_source_load_outcome(
         &mut self,
         outcome: PreparedScriptSourceLoadOutcome,
     ) -> bool {
-        if !matches!(
-            self.classic_source_state,
-            ParserDeferredClassicSourceState::Pending
-        ) {
+        if !self.needs_classic_fetch() {
             return false;
         }
+        self.set_classic_source(outcome);
+        true
+    }
+
+    fn set_classic_source(&mut self, outcome: PreparedScriptSourceLoadOutcome) {
         let PreparedScriptSourceLoadOutcome {
             source_result,
             source_bytes,
@@ -122,18 +140,23 @@ impl ResolvedDeferPhaseScript {
                 };
             }
         }
-        true
     }
 
     pub(super) fn classic_source_is_terminal(&self) -> bool {
-        matches!(
-            self.classic_source_state,
+        match &self.classic_source_state {
+            ParserDeferredClassicSourceState::Preloaded(source) => source.get().is_some(),
             ParserDeferredClassicSourceState::Ready(_)
-                | ParserDeferredClassicSourceState::Failed { .. }
-        )
+            | ParserDeferredClassicSourceState::Failed { .. } => true,
+            ParserDeferredClassicSourceState::NotClassic
+            | ParserDeferredClassicSourceState::Pending => false,
+        }
     }
 
-    pub(super) fn into_classic_ready(self) -> Option<ParserDeferredClassicReady> {
+    pub(super) fn into_classic_ready(mut self) -> Option<ParserDeferredClassicReady> {
+        // Keep a shared preload in the queue until this element gets its turn.
+        if let ParserDeferredClassicSourceState::Preloaded(source) = &self.classic_source_state {
+            self.set_classic_source(source.get()?.as_ref().clone());
+        }
         let Self {
             script,
             classic_source_state,
@@ -158,6 +181,7 @@ impl ResolvedDeferPhaseScript {
                 load_delay_token,
             }),
             ParserDeferredClassicSourceState::NotClassic
+            | ParserDeferredClassicSourceState::Preloaded(_)
             | ParserDeferredClassicSourceState::Pending => None,
         }
     }
@@ -175,7 +199,7 @@ impl std::ops::Deref for ResolvedDeferPhaseScript {
     }
 }
 
-pub(super) fn should_directly_own_external_defer_like_source(script: &PreparedScript) -> bool {
+fn should_directly_own_external_defer_like_source(script: &PreparedScript) -> bool {
     script.source_kind == ScriptSourceKind::External
         && matches!(script.source, crate::parser::ScriptSource::External)
         && matches!(

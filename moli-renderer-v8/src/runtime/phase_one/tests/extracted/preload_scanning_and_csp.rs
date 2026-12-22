@@ -1420,7 +1420,7 @@ async fn downloaded_defer_preload_waits_for_its_renderer_task() {
             driver
                 .advance_parser_step(
                     &mut page_vm,
-                    r#"<!doctype html><script defer src="/deferred.js"></script>"#,
+                    r#"<!doctype html><script defer src="/deferred.js"></script><script defer src="/deferred.js"></script>"#,
                     None,
                 )
                 .await
@@ -1439,7 +1439,13 @@ async fn downloaded_defer_preload_waits_for_its_renderer_task() {
 
             assert!(!ready(&page_vm), "download alone cannot unblock defer");
             deliver_parser_source_for_test(&mut page_vm, loader).await;
-            assert!(ready(&page_vm));
+            let scripts = page_vm.vm_mut().document_runtime.parser_module_document_scripts_mut();
+            for _ in 0..2 {
+                scripts.take_next_after_parsing_ready_script(owner)
+                    .expect("one delivery releases both deferred consumers");
+            }
+            assert!(!scripts.has_after_parsing_script(owner));
+            assert!(!page_vm.page_resource_completion_queue().has_ready_completion());
         })
         .await;
 }

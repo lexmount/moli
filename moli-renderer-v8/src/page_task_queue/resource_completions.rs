@@ -5,7 +5,7 @@ use crate::page_resource_completion::{
     RendererPageResourceCompletion, RendererPageResourceCompletionSender,
     RendererResourceCompletionRouteClosed,
 };
-use crate::parser_script::main_document::MainParserBlockingSourceCompletion;
+use crate::parser_script::main_document::MainParserClassicSourceCompletion;
 #[cfg(feature = "devtools")]
 use crate::runtime::RendererRuntimeInspectorResponsePublication;
 use crate::runtime::{
@@ -494,12 +494,12 @@ impl RendererResourceCompletionSender {
         })
     }
 
-    pub(crate) fn send_main_parser_blocking_source(
+    pub(crate) fn send_main_parser_classic_source(
         &self,
-        completion: MainParserBlockingSourceCompletion,
+        completion: MainParserClassicSourceCompletion,
     ) -> Result<(), RendererResourceCompletionRouteClosed> {
         self.send_page_completion(|root_document| {
-            RendererPageResourceCompletion::main_parser_blocking_source(root_document, completion)
+            RendererPageResourceCompletion::main_parser_classic_source(root_document, completion)
         })
     }
 

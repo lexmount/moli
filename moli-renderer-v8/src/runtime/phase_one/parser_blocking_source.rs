@@ -48,7 +48,7 @@ pub(super) fn prepare_main_parser_blocking_source_load(
                 document_character_set,
             );
             PendingParserBlockingSourceLoad::ParserDiscovered(
-                page_vm.observe_main_parser_blocking_source(&load),
+                page_vm.observe_main_parser_classic_source(&load),
             )
         }
     };

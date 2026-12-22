@@ -1,5 +1,5 @@
 use crate::module_script_continuation::MainParserDeferredClassicSourceLoadCompletion;
-use crate::parser_script::main_document::MainParserBlockingSourceCompletion;
+use crate::parser_script::main_document::MainParserClassicSourceCompletion;
 use crate::runtime::{RendererDocumentToken, RendererOwnerResourceActivitySource};
 use crate::types::{
     AsyncSubresourceFetchEvent, ChildClassicScriptLoadCompletion, ChildDocumentLoadCompletion,
@@ -22,8 +22,8 @@ pub(crate) enum RendererPageResourceTerminal {
     DocumentWriteExternalScript {
         completion: DocumentWriteExternalScriptLoadCompletion,
     },
-    MainParserBlockingSource {
-        completion: MainParserBlockingSourceCompletion,
+    MainParserClassicSource {
+        completion: MainParserClassicSourceCompletion,
     },
     MainParserDeferredClassicSource {
         completion: MainParserDeferredClassicSourceLoadCompletion,
@@ -92,13 +92,13 @@ impl RendererPageResourceCompletion {
         }
     }
 
-    pub(crate) fn main_parser_blocking_source(
+    pub(crate) fn main_parser_classic_source(
         root_document: RendererDocumentToken,
-        completion: MainParserBlockingSourceCompletion,
+        completion: MainParserClassicSourceCompletion,
     ) -> Self {
         Self {
             root_document,
-            terminal: RendererPageResourceTerminal::MainParserBlockingSource { completion },
+            terminal: RendererPageResourceTerminal::MainParserClassicSource { completion },
         }
     }
 
@@ -274,7 +274,7 @@ impl RendererPageResourceCompletion {
                     completion.target(),
                 )
             }
-            RendererPageResourceTerminal::MainParserBlockingSource { completion } => {
+            RendererPageResourceTerminal::MainParserClassicSource { completion } => {
                 RendererPageResourceCompletionOwner::main_document(
                     self.root_document,
                     completion.owner,
@@ -373,8 +373,8 @@ impl RendererPageResourceCompletion {
             RendererPageResourceTerminal::DocumentWriteExternalScript { .. } => {
                 RendererOwnerResourceActivitySource::DocumentWriteExternalScript
             }
-            RendererPageResourceTerminal::MainParserBlockingSource { .. } => {
-                RendererOwnerResourceActivitySource::MainParserBlockingSource
+            RendererPageResourceTerminal::MainParserClassicSource { .. } => {
+                RendererOwnerResourceActivitySource::MainParserClassicSource
             }
             RendererPageResourceTerminal::MainParserDeferredClassicSource { .. } => {
                 RendererOwnerResourceActivitySource::MainParserDeferredClassicSource

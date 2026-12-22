@@ -702,7 +702,7 @@ fn non_async_post_parse_handoff_registers_pending_before_source_and_seals_withou
                 .expect("defer source completion should make progress");
             assert_eq!(
                 completion.action.source(),
-                RendererOwnerResourceActivitySource::MainParserDeferredClassicSource
+                RendererOwnerResourceActivitySource::MainParserClassicSource
             );
             assert!(
                 page_vm

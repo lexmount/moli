@@ -242,7 +242,7 @@ pub enum RendererOwnerResourceActivitySource {
     WebCryptoTask,
     StorageIo,
     DocumentWriteExternalScript,
-    MainParserBlockingSource,
+    MainParserClassicSource,
     MainParserDeferredClassicSource,
     MessagePort,
     BroadcastChannel,

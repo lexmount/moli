@@ -22,7 +22,7 @@ use crate::modulepreload::{
 use crate::network::ResourceRequestClient;
 use crate::page_task_queue::RendererOwnerWakeSender;
 use crate::parser::{PreparedScript, ScriptSource};
-use crate::parser_script::main_document::MainParserBlockingSource;
+use crate::parser_script::main_document::MainParserClassicSource;
 use crate::planning::{
     SharedScriptSourceLoad, prepared_script_with_loaded_source, script_preload_network_result,
 };
@@ -45,7 +45,7 @@ pub(super) struct AppliedPreloadedScriptSource {
 pub(super) enum ParserBlockingPreloadDisposition {
     Missing,
     ExistingButNotReusable,
-    ReusableSourceLoad(MainParserBlockingSource),
+    ReusableSourceLoad(MainParserClassicSource),
 }
 
 pub(super) struct BufferedDocumentPreloadState {
@@ -97,18 +97,21 @@ pub(super) const MAX_PENDING_CSP_PRELOAD_CANDIDATES: usize = 4096;
 pub(super) struct BufferedScriptPreloadEntry {
     pub(super) request: BufferedScriptPreloadRequest,
     pub(super) load: SharedScriptSourceLoad,
-    pub(super) parser_source: Option<MainParserBlockingSource>,
+    pub(super) parser_source: Option<MainParserClassicSource>,
 }
 
 impl BufferedScriptPreloadEntry {
-    fn parser_source(&mut self, page_vm: &PageVm) -> &MainParserBlockingSource {
+    fn parser_source(
+        &mut self,
+        observe: impl FnOnce(&SharedScriptSourceLoad) -> MainParserClassicSource,
+    ) -> &MainParserClassicSource {
         self.parser_source
-            .get_or_insert_with(|| page_vm.observe_main_parser_blocking_source(&self.load))
+            .get_or_insert_with(|| observe(&self.load))
     }
 
     fn bind_parser_source(&mut self, page_vm: &PageVm) {
         if self.request.is_parser_blocking_classic() {
-            self.parser_source(page_vm);
+            self.parser_source(|load| page_vm.observe_main_parser_classic_source(load));
         }
     }
 }
@@ -188,6 +191,19 @@ impl DocumentScriptPreloadStore {
             .get_mut(&key)
             .filter(|entry| entry.request.matches_script(script))
             .map(consume)
+    }
+
+    /// All parser consumers of one matching preload share a single delivery,
+    /// even if the scanner started it for a different script mode.
+    pub(crate) fn classic_source_for_script(
+        &self,
+        script: &PreparedScript,
+        observe: impl FnOnce(&SharedScriptSourceLoad) -> MainParserClassicSource,
+    ) -> Option<MainParserClassicSource> {
+        if script.kind != crate::types::ScriptKind::Classic {
+            return None;
+        }
+        self.with_preload(script, |entry| entry.parser_source(observe).clone())
     }
 
     pub(crate) fn shared_preload_for_script(
@@ -688,10 +704,10 @@ impl BufferedDocumentPreloadState {
                 ) {
                     return ParserBlockingPreloadDisposition::ExistingButNotReusable;
                 }
-                // The same fetch may have been started for a non-blocking script.
-                // Only its first blocking consumer needs to subscribe in that case.
                 ParserBlockingPreloadDisposition::ReusableSourceLoad(
-                    entry.parser_source(page_vm).clone(),
+                    entry
+                        .parser_source(|load| page_vm.observe_main_parser_classic_source(load))
+                        .clone(),
                 )
             })
             .unwrap_or(ParserBlockingPreloadDisposition::Missing)

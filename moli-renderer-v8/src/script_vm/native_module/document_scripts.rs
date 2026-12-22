@@ -121,7 +121,7 @@ impl ScriptVm {
         &mut self,
         task_owner: FrameDocumentTaskOwner,
         script: PreparedScript,
-        shared_load: Option<crate::planning::SharedScriptSourceLoad>,
+        preload: Option<crate::parser_script::main_document::MainParserClassicSource>,
         document_character_set: Option<&str>,
         blocking_signatures_before: std::collections::HashSet<
             crate::DocumentBlockingStylesheetSignature,
@@ -130,7 +130,7 @@ impl ScriptVm {
         let Some(start) = self.accept_main_parser_deferred_script(
             task_owner,
             script,
-            shared_load,
+            preload,
             document_character_set,
             blocking_signatures_before,
         ) else {
@@ -143,7 +143,7 @@ impl ScriptVm {
         &mut self,
         task_owner: FrameDocumentTaskOwner,
         script: PreparedScript,
-        shared_load: Option<crate::planning::SharedScriptSourceLoad>,
+        preload: Option<crate::parser_script::main_document::MainParserClassicSource>,
         document_character_set: Option<&str>,
         blocking_signatures_before: std::collections::HashSet<
             crate::DocumentBlockingStylesheetSignature,
@@ -177,7 +177,7 @@ impl ScriptVm {
         let start_action = self.document_runtime.accept_main_parser_deferred_script(
             task_owner,
             script,
-            shared_load,
+            preload,
             document_character_set,
             blocking_signatures_before,
             load_delay_token,

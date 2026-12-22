@@ -70,18 +70,19 @@ impl<
         shared_load: Option<SharedScriptSourceLoad>,
     ) {
         let load_delay_token = DocumentLoadDelayTokenId(script.position as u64 + 1);
-        let claim = self
-            .claim_parser_non_async_post_parse_script_with_shared_load_and_document_character_set(
-                script,
-                shared_load,
-                None,
-                HashSet::new(),
-                load_delay_token,
-            );
-        if let Some(source_load) =
-            claim.and_then(ParserDeferredScriptClaim::into_classic_source_load)
-        {
-            let (key, source_load) = source_load.start_with_injected_source_load_for_test();
+        let claim = self.claim_parser_deferred_pending_script(
+            script,
+            None,
+            None,
+            HashSet::new(),
+            load_delay_token,
+        );
+        if let Some(claim) = claim {
+            let key = claim.key();
+            if claim.into_classic_source_load().is_none() {
+                return;
+            }
+            let source_load = shared_load.expect("test must supply external classic script source");
             if let Some(outcome) = source_load.try_outcome() {
                 assert!(
                     self.complete_parser_deferred_classic_source_load(key, outcome),
@@ -91,17 +92,17 @@ impl<
         }
     }
 
-    pub(super) fn claim_parser_non_async_post_parse_script_with_shared_load_and_document_character_set(
+    pub(super) fn claim_parser_deferred_pending_script(
         &mut self,
         script: PreparedScript,
-        shared_load: Option<SharedScriptSourceLoad>,
+        preload: Option<crate::parser_script::main_document::MainParserClassicSource>,
         document_character_set: Option<&str>,
         blocking_signatures_before: HashSet<DocumentBlockingStylesheetSignature>,
         load_delay_token: DocumentLoadDelayTokenId,
     ) -> Option<ParserDeferredScriptClaim> {
         self.parser_runner.claim_defer_script(
             script,
-            shared_load,
+            preload,
             document_character_set,
             blocking_signatures_before,
             load_delay_token,

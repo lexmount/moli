@@ -1237,7 +1237,7 @@ mod tests {
             .vm()
             .current_main_document_task_owner()
             .expect("main parser test owner");
-        let load = page_vm.observe_main_parser_blocking_source(&load);
+        let load = page_vm.observe_main_parser_classic_source(&load);
         page_vm
             .vm_mut()
             .document_runtime
@@ -1298,9 +1298,9 @@ mod tests {
                 );
                 // Another resource completes before our blocker. Neither an earlier
                 // input task nor this unrelated terminal may release the blocker.
-                let other = runtime.page_vm.observe_main_parser_blocking_source(
-                    &SharedScriptSourceLoad::ready_ok("other"),
-                );
+                let other = runtime
+                    .page_vm
+                    .observe_main_parser_classic_source(&SharedScriptSourceLoad::ready_ok("other"));
                 finish.send(()).unwrap();
                 load.wait_outcome().await;
                 assert_eq!(

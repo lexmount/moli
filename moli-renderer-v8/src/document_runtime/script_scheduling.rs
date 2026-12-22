@@ -29,7 +29,7 @@ impl DocumentRuntime {
         &mut self,
         task_owner: crate::frame_owner_model::FrameDocumentTaskOwner,
         script: crate::planning::PreparedScript,
-        shared_load: Option<crate::planning::SharedScriptSourceLoad>,
+        preload: Option<crate::parser_script::main_document::MainParserClassicSource>,
         document_character_set: Option<&str>,
         blocking_signatures_before: std::collections::HashSet<
             crate::DocumentBlockingStylesheetSignature,
@@ -43,7 +43,7 @@ impl DocumentRuntime {
             .claim_parser_deferred_script(
                 owner,
                 script,
-                shared_load,
+                preload,
                 document_character_set,
                 blocking_signatures_before,
                 load_delay_token,

@@ -2086,8 +2086,8 @@ impl DocumentRuntime {
         if matches!(script.mode, ScriptMode::Defer | ScriptMode::ModuleDefer) {
             let script_node_id = script.node_id;
             let script_url = script.url.clone();
-            let Some(task_owner) = (unsafe { &*host_ptr }).current_main_document_task_owner()
-            else {
+            let host = unsafe { &mut *host_ptr };
+            let Some(task_owner) = host.current_main_document_task_owner() else {
                 debug!(
                     ?script_node_id,
                     url = %script_url,
@@ -2095,8 +2095,8 @@ impl DocumentRuntime {
                 );
                 return;
             };
-            let Some(load_delay_token) = (unsafe { &mut *host_ptr })
-                .acquire_current_main_parser_deferred_script_load_delay(task_owner)
+            let Some(load_delay_token) =
+                host.acquire_current_main_parser_deferred_script_load_delay(task_owner)
             else {
                 debug!(
                     ?task_owner,
@@ -2106,19 +2106,25 @@ impl DocumentRuntime {
                 );
                 return;
             };
-            let shared_preload = self
+            let preload = self
                 .main_document_script_preloads
-                .shared_preload_for_script(&script);
+                .classic_source_for_script(&script, |load| {
+                    crate::parser_script::main_document::MainParserClassicSource::observe(
+                        task_owner,
+                        host.resource_completion_sender(),
+                        load,
+                    )
+                });
             let document_character_set = self.document_character_set().to_owned();
             let Some(start) = self.accept_main_parser_deferred_script(
                 task_owner,
                 script,
-                shared_preload,
+                preload,
                 Some(&document_character_set),
                 blocking_signatures_before,
                 load_delay_token,
             ) else {
-                let released = (unsafe { &mut *host_ptr })
+                let released = host
                     .release_main_parser_deferred_script_load_delay(task_owner, load_delay_token);
                 debug_assert!(
                     released,
