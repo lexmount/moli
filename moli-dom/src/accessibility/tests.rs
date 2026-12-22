@@ -265,6 +265,40 @@ fn ax_tree_queries_shadow_roots_from_hosts() {
     }
 }
 
+fn assert_group_name(document: &DomHost, id: NodeId, role: &str, name: &str) {
+    let nodes = tree(document);
+    let value = node_by_id(&nodes, id);
+    assert_eq!(value["role"]["value"], role);
+    assert_eq!(value["name"]["value"].as_str().unwrap_or_default(), name);
+}
+
+#[test]
+fn optgroup_uses_an_initial_legend_before_its_label_attribute() {
+    let (mut document, host) = document_with_host();
+    let select = append_element(&mut document, host, "select");
+    let group = append_element(&mut document, select, "optgroup");
+    document.set_attribute(group, "title", "Tooltip");
+    document.set_attribute(group, "label", "Attribute");
+    assert_group_name(&document, group, "group", "Attribute");
+    append_text(&mut document, group, " \n");
+    let legend = append_element(&mut document, group, "legend");
+    append_text(&mut document, legend, " From ");
+    let img = append_element(&mut document, legend, "img");
+    document.set_attribute(img, "alt", " Image ");
+    let script = append_element(&mut document, legend, "script");
+    append_text(&mut document, script, "Ignored");
+    let option = append_element(&mut document, group, "option");
+    append_text(&mut document, option, "Choice");
+    assert_group_name(&document, group, "group", "From Image");
+    document.set_attribute(group, "aria-label", "Override");
+    assert_group_name(&document, group, "group", "Override");
+    document.remove_attribute(group, "aria-label");
+    assert!(document.append_child(group, legend));
+    assert_group_name(&document, group, "group", "Attribute");
+    document.remove_attribute(group, "label");
+    assert_group_name(&document, group, "group", "Tooltip");
+}
+
 #[test]
 fn caption_names_the_only_image_after_alt_and_title() {
     let (mut document, host) = document_with_host();

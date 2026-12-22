@@ -15,7 +15,7 @@ pub use interface_names::{
 pub use svg::{SvgElementRef, SvgGeometryRef};
 
 use super::inline_style::CssomStyleAttribute;
-use attribute::{normalized_option_text_content, split_class_names};
+use attribute::{html_aware_text_content, split_class_names};
 use html5ever::{LocalName, Namespace, Prefix};
 use indexmap::IndexSet;
 use rare_data::ElementRareData;
@@ -1381,7 +1381,18 @@ impl Element {
     }
 
     pub fn option_text(&self, dom: &NativeDom, handle: NativeNodeId) -> String {
-        normalized_option_text_content(dom, handle)
+        html_aware_text_content(dom, handle, false)
+    }
+
+    pub(crate) fn optgroup_label(&self, dom: &NativeDom, handle: NativeNodeId) -> Option<String> {
+        if let Some(first) = dom
+            .child_ids(handle)
+            .find(|id| dom.node(*id).is_some_and(|node| node.is_element()))
+            && dom.is_html_element_named(first, "legend")
+        {
+            return Some(html_aware_text_content(dom, first, true));
+        }
+        self.attribute("label").map(str::to_owned)
     }
 
     pub fn option_label(&self, dom: &NativeDom, handle: NativeNodeId) -> String {
