@@ -229,7 +229,10 @@ pub fn cancel_and_hold(value: f32, events: &mut Vec<AutomationEvent>, time: f64)
         None
     };
     let hold = kind.map(|kind| {
-        let held_value = automation_segments(value, events, 1.0)
+        // The first event after the hold can define the current ramp.
+        // Later events only affect segments that will be discarded.
+        let end = (keep + 1).min(events.len());
+        let held_value = automation_segments(value, &events[..end], 1.0)
             .into_iter()
             .rfind(|segment| segment.start <= time)
             .expect("AudioParam timeline starts at zero")
@@ -485,6 +488,36 @@ mod target_tests {
         assert!((param.at(64) - (1.0 - one)).abs() < 1e-6);
         assert!((param.at(96) - (1.0 - one) * one).abs() < 1e-6);
         assert_eq!(param.at(128), 0.75);
+    }
+
+    #[test]
+    fn holding_an_early_ramp_uses_its_endpoint_and_discards_the_remaining_schedule() {
+        let mut events = (5..1024)
+            .rev()
+            .map(|frame| AutomationEvent {
+                time: f64::from(frame),
+                value: 12.0,
+                kind: AutomationKind::SetValue,
+            })
+            .collect::<Vec<_>>();
+        events.push(AutomationEvent {
+            time: 4.0,
+            value: 10.0,
+            kind: AutomationKind::LinearRamp { initial_value: 2.0 },
+        });
+        cancel_and_hold(2.0, &mut events, 2.0);
+        assert_eq!(events.len(), 1);
+        let mut param = Param::with_automation(2.0, events, 1.0, -16.0..=16.0, false);
+        assert_eq!(
+            [param.at(0), param.at(1), param.at(2), param.at(1024)],
+            [2., 4., 6., 6.]
+        );
+
+        let mut events = vec![target(0., 0., 1.)];
+        cancel_and_hold(1., &mut events, 2.);
+        let mut param = Param::with_automation(1., events, 1., -16.0..=16.0, false);
+        assert_eq!(param.at(2), (-2.0f64).exp() as f32);
+        assert_eq!(param.at(1024), param.at(2048));
     }
 
     #[test]
