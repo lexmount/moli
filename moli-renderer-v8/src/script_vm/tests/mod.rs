@@ -31,7 +31,10 @@ mod native_drag_pointer_suppression;
 mod native_drag_source_events;
 mod picture_in_picture_interfaces;
 #[cfg(feature = "devtools")]
+mod scroll_input_listeners;
+#[cfg(feature = "devtools")]
 mod stationary_pointer;
+
 mod touch_native_receivers;
 #[cfg(feature = "devtools")]
 mod touch_snapshot;

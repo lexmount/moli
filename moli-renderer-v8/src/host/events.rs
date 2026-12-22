@@ -14,7 +14,11 @@ use crate::{
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
-use moli_webapi::events::{construct_native_event, init::EventInit, state::set_event_target};
+use moli_webapi::events::{
+    construct_native_event,
+    init::EventInit,
+    state::{define_event_property, set_event_target},
+};
 use smallvec::SmallVec;
 use std::{
     cell::{Cell, RefCell},
@@ -715,6 +719,26 @@ pub(crate) fn dispatch_public_event_with_original_target<'s, 'i>(
     result
 }
 
+// Decide before capture listeners can remove or abort other registrations.
+fn has_blocking_scroll_listener(
+    host: &PageScriptHost,
+    path: &[EventTargetHandle],
+    event_type: &str,
+) -> bool {
+    path.iter().copied().any(|target| {
+        let blocks = |name: &str| {
+            host.events
+                .entries(target, name)
+                .iter()
+                .any(|entry| !entry.passive)
+        };
+        // Handler attributes on prebuilt documents are imported lazily.
+        blocks(event_type)
+            || (event_type == "wheel" && blocks("mousewheel"))
+            || host.has_pending_inline_handler(target, event_type)
+    })
+}
+
 fn dispatch_public_event_with_original_target_impl<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i>,
     host_ptr: *mut PageScriptHost,
@@ -767,6 +791,21 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
     } else {
         propagation_path
     };
+    // Only clear the flag. Later wheel events in a nonblocking gesture can
+    // already be uncancelable, and script-dispatched events keep their init.
+    if let name @ ("wheel" | "touchstart" | "touchmove") = event_type.as_str()
+        && crate::context_bootstrap::event_trusted(scope, event)
+        && event_bool_property(scope, event, "cancelable")
+        && !has_blocking_scroll_listener(unsafe { &*host_ptr }, propagation_path, name)
+    {
+        define_event_property(
+            scope,
+            event,
+            "cancelable",
+            v8::Boolean::new(scope, false).into(),
+        );
+    }
+
     let post_dispatch_target =
         post_dispatch_retargeted_target(host_ptr, original_target, propagation_path);
     let post_dispatch_related_target = original_related_target.map(|original_related_target| {
