@@ -51,16 +51,6 @@ pub(super) fn encoder<'s>(scope: &mut Scope<'s, '_>, dev: &Arc<Device>) -> Optio
     )
 }
 
-fn color<'s>(scope: &mut Scope<'s, '_>, v: Val<'s>) -> Option<t::Color> {
-    let d = dict(scope, v)?;
-    Some(t::Color {
-        r: coordinate(scope, d, 0, "r", 0.)?,
-        g: coordinate(scope, d, 1, "g", 0.)?,
-        b: coordinate(scope, d, 2, "b", 0.)?,
-        a: coordinate(scope, d, 3, "a", 0.)?,
-    })
-}
-
 fn attachment<'s>(scope: &mut Scope<'s, '_>, w: &Writes, v: Val<'s>) -> Option<id::TextureViewId> {
     let o = Obj::try_from(v).ok()?;
     let Key::View(id) = key(scope, v)? else {
@@ -93,7 +83,11 @@ fn render_pass<'s>(
         let load_op = match text(scope, d, "loadOp", "")?.as_str() {
             "clear" => {
                 let v = field(scope, d, "clearValue")?;
-                c::LoadOp::Clear(color(scope, v)?)
+                c::LoadOp::Clear(if v.is_undefined() {
+                    t::Color::TRANSPARENT
+                } else {
+                    color(scope, v)?
+                })
             }
             "load" => c::LoadOp::Load,
             _ => return invalid(scope, "Invalid loadOp"),
@@ -120,7 +114,11 @@ fn render_pass<'s>(
                 "load" => F::Some(c::LoadOp::Load),
                 "clear" => {
                     let n = field(scope, d, "depthClearValue")?;
-                    F::Some(c::LoadOp::Clear(F::Some(number(scope, n, 0.)? as f32)))
+                    F::Some(c::LoadOp::Clear(if n.is_undefined() {
+                        F::None
+                    } else {
+                        F::Some(float(scope, n, 0.)?)
+                    }))
                 }
                 _ => F::None,
             },
@@ -186,12 +184,8 @@ fn image_texture<'s>(
     } else if info.target.is_some() && !info.usage.contains(t::TextureUsages::COPY_SRC) {
         return invalid(scope, "Canvas texture was not configured for COPY_SRC");
     }
-    let origin = member(scope, d, "origin")?;
-    let origin = t::Origin3d {
-        x: coordinate(scope, origin, 0, "x", 0.)? as u32,
-        y: coordinate(scope, origin, 1, "y", 0.)? as u32,
-        z: coordinate(scope, origin, 2, "z", 0.)? as u32,
-    };
+    let [x, y, z] = origin(scope, d)?;
+    let origin = t::Origin3d { x, y, z };
     Some((
         c::TexelCopyTextureInfo {
             texture,
@@ -221,14 +215,12 @@ fn external_pixels<'s>(
             crate::native_bridge::CanvasImageSize::NaturalPixels,
         )?
     };
-    let origin = member(scope, source, "origin")?;
-    let x = coordinate(scope, origin, 0, "x", 0.)? as u32;
-    let y = coordinate(scope, origin, 1, "y", 0.)? as u32;
-    if size.depth_or_array_layers != 1
-        || x.checked_add(size.width)? > width
-        || y.checked_add(size.height)? > height
+    let [x, y] = origin(scope, source)?;
+    if size.depth_or_array_layers > 1
+        || x.checked_add(size.width).is_none_or(|end| end > width)
+        || y.checked_add(size.height).is_none_or(|end| end > height)
     {
-        crate::webidl::throw_dom_exception(scope, "OperationError", "Image copy outside source");
+        webidl::throw_dom_exception(scope, "OperationError", "Image copy outside source");
         return None;
     }
     let flip = flag(scope, source, "flipY")?;
@@ -253,8 +245,10 @@ fn queue<'s>(
     match method {
         "submit" => {
             let mut ids = vec![];
-            for v in list(scope, args.get(0))? {
-                let obj = lookup(scope, Obj::try_from(v).ok()?)?;
+            for value in convert::<webidl::Sequence<Obj<'s>>>(scope, args.get(0))?.0 {
+                let Some(obj) = lookup(scope, value) else {
+                    return invalid(scope, "Expected a GPUCommandBuffer");
+                };
                 let Key::Command(id) = obj.key()? else {
                     return invalid(scope, "Expected a GPUCommandBuffer");
                 };
@@ -498,13 +492,7 @@ pub(super) fn call<'s>(
                 writes.extend(&group);
                 Some(id)
             };
-            let offsets = list(scope, args.get(2))?
-                .into_iter()
-                .map(|v| integer(scope, v, 0u32))
-                .collect::<Option<Vec<_>>>()?;
-            let start = integer(scope, args.get(3), 0usize)?;
-            let n = integer(scope, args.get(4), offsets.len().saturating_sub(start))?;
-            let offsets = offsets.get(start..start.checked_add(n)?)?.to_vec();
+            let offsets = dynamic_offsets(scope, args)?;
             match receiver {
                 Key::ComputePass(p) => {
                     client.send(move |g| g.compute_pass_set_bind_group(p, index, group, &offsets))
@@ -537,7 +525,7 @@ pub(super) fn call<'s>(
                 a(scope, 2, 0)?,
                 a(scope, 4, 0)?,
             );
-            let base = number(scope, args.get(3), 0.)? as i32;
+            let base = signed(scope, args.get(3))?;
             client.send(move |g| g.render_pass_draw_indexed(p, n, i, v, base, b));
         }
         (_, "dispatchWorkgroupsIndirect" | "drawIndirect" | "drawIndexedIndirect") => {
@@ -583,7 +571,7 @@ pub(super) fn call<'s>(
             client.send(move |g| g.render_pass_set_index_buffer(p, b, index, off, size));
         }
         (Key::RenderPass(p), "setViewport") => {
-            let f = |s: &mut Scope<'s, '_>, i| number(s, args.get(i), 0.).map(|x| x as f32);
+            let f = |s: &mut Scope<'s, '_>, i| float(s, args.get(i), 0.);
             let (x, y, w, h, near, far) = (
                 f(scope, 0)?,
                 f(scope, 1)?,
@@ -630,4 +618,38 @@ pub(super) fn call<'s>(
         }
     }
     return_void(scope)
+}
+
+fn dynamic_offsets<'s>(scope: &mut Scope<'s, '_>, args: &Args<'s>) -> Option<Vec<u32>> {
+    let v = args.get(2);
+    if args.length() >= 5 {
+        let Ok(array) = v8::Local::<v8::Uint32Array>::try_from(v) else {
+            return invalid(scope, "Expected Uint32Array for dynamic offsets");
+        };
+        let start = integer(scope, args.get(3), 0usize)?;
+        let n = integer(scope, args.get(4), 0u32)? as usize;
+        if start.checked_add(n).is_none_or(|end| end > array.length()) {
+            webidl::throw_dom_exception(
+                scope,
+                "OperationError",
+                "Dynamic offset range outside array",
+            );
+            return None;
+        }
+        let mut offsets = vec![0u32; n];
+        let store = array.get_backing_store()?;
+        let offset = array.byte_offset() + start * 4;
+        for (word, bytes) in offsets
+            .iter_mut()
+            .zip(store.get(offset..offset + n * 4)?.as_chunks::<4>().0)
+        {
+            *word = u32::from_ne_bytes(bytes.each_ref().map(|b| b.get()));
+        }
+        return Some(offsets);
+    }
+    if v.is_undefined() {
+        return Some(Vec::new());
+    }
+    let seq = convert::<webidl::Sequence<webidl::EnforceRangeUnsignedLong>>(scope, v)?;
+    Some(seq.0.into_iter().map(|v| v.0).collect())
 }

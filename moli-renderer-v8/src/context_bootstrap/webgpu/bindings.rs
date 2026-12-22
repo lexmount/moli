@@ -200,32 +200,63 @@ fn invoke<'s>(scope: &mut Scope<'s, '_>, args: Args<'s>, mut rv: v8::ReturnValue
         return;
     };
     let (method, len) = api.methods[index];
-    if args.length() < len {
-        throw_type_error(scope, "Not enough arguments for WebGPU method");
-        return;
+    // WebIDL reports conversion failures for promise-returning operations
+    // through the returned promise, including exceptions from author iterators.
+    if matches!(
+        method,
+        "requestAdapter"
+            | "requestDevice"
+            | "createComputePipelineAsync"
+            | "createRenderPipelineAsync"
+            | "popErrorScope"
+            | "mapAsync"
+            | "onSubmittedWorkDone"
+            | "getCompilationInfo"
+    ) {
+        let caught = std::pin::pin!(v8::TryCatch::new(scope));
+        let mut scope = caught.init();
+        if let Some(value) = dispatch(&mut scope, api, method, len, &args) {
+            rv.set(value);
+        } else if let Some(exception) = scope.exception() {
+            scope.reset();
+            if let Some(resolver) = v8::PromiseResolver::new(&scope) {
+                let _ = resolver.reject(&scope, exception);
+                rv.set(resolver.get_promise(&scope).into());
+            }
+        }
+    } else if let Some(value) = dispatch(scope, api, method, len, &args) {
+        rv.set(value);
     }
-    let result = match api.name {
-        "GPU" => device::gpu(scope, method, &args),
-        "GPUCanvasContext" => canvas::call(scope, method, &args),
+}
+
+fn dispatch<'s>(
+    scope: &mut Scope<'s, '_>,
+    api: &Interface,
+    method: &'static str,
+    len: i32,
+    args: &Args<'s>,
+) -> Option<Val<'s>> {
+    if args.length() < len {
+        return invalid(scope, "Not enough arguments for WebGPU method");
+    }
+    match api.name {
+        "GPU" => device::gpu(scope, method, args),
+        "GPUCanvasContext" => canvas::call(scope, method, args),
         _ => {
             let Some(obj) = lookup(scope, args.this()) else {
-                throw_type_error(scope, "Illegal invocation");
-                return;
+                return invalid(scope, "Illegal invocation");
             };
             match api.name {
                 "GPUAdapter" | "GPUDevice" | "GPUShaderModule" => {
-                    device::call(scope, &obj, method, &args)
+                    device::call(scope, &obj, method, args)
                 }
-                "GPUBuffer" => buffer::call(scope, &obj, method, &args),
-                "GPUTexture" => texture::call(scope, &obj, method, &args),
+                "GPUBuffer" => buffer::call(scope, &obj, method, args),
+                "GPUTexture" => texture::call(scope, &obj, method, args),
                 "GPUComputePipeline" | "GPURenderPipeline" => {
-                    pipeline::group_layout(scope, &obj, &args)
+                    pipeline::group_layout(scope, &obj, args)
                 }
-                _ => commands::call(scope, &obj, method, &args),
+                _ => commands::call(scope, &obj, method, args),
             }
         }
-    };
-    if let Some(value) = result {
-        rv.set(value);
     }
 }

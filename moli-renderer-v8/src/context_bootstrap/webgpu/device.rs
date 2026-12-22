@@ -79,18 +79,15 @@ macro_rules! web_limits {
             Some(obj)
         }
 
-        fn required_limits(scope: &mut Scope<'_, '_>, obj: Obj<'_>) -> Option<t::Limits> {
+        fn required_limits(entries: Vec<(webidl::DomString, Limit)>) -> Option<t::Limits> {
             let mut limits = t::Limits::default();
-            let names = obj.get_own_property_names(scope, Default::default())?;
-            for i in 0..names.length() {
-                let name = names.get_index(scope, i)?;
-                let v = obj.get(scope, name)?;
-                if v.is_undefined() { continue; }
-                match string(scope, name)?.as_str() {
+            for (name, Limit(value)) in entries {
+                let Some(v) = value else { continue };
+                match name.0.as_str() {
                     $($name => {
-                        let n = integer(scope, v, limits.$field)?;
+                        let n = v.try_into().ok()?;
                         limits.$field = if $name.starts_with("min") {
-                            if !n.is_power_of_two() { return None; }
+                            if !v.is_power_of_two() { return None; }
                             limits.$field.min(n)
                         } else {
                             limits.$field.max(n)
@@ -101,6 +98,24 @@ macro_rules! web_limits {
             }
             Some(limits)
         }
+    }
+}
+
+// requiredLimits allows explicitly undefined entries.
+struct Limit(Option<u64>);
+impl<'s> webidl::WebIdlConverter<'s> for Limit {
+    type Options = ();
+    fn convert(
+        scope: &mut Scope<'s, '_>,
+        v: Val<'s>,
+        context: webidl::Context,
+        _: &(),
+    ) -> Result<Self, webidl::WebIdlError> {
+        if v.is_undefined() {
+            return Ok(Self(None));
+        }
+        webidl::convert::<webidl::EnforceRangeUnsignedLongLong>(scope, v, context)
+            .map(|n| Self(Some(n.0)))
     }
 }
 
@@ -196,9 +211,13 @@ fn request_device<'s>(
     };
     let client = &adapter.lease.as_ref()?.client;
     let opts = dict(scope, args.get(0))?;
-    let features = items(scope, opts, "requiredFeatures")?;
-    let limits = member(scope, opts, "requiredLimits")?;
-    let limits = required_limits(scope, limits);
+    let features = optional_items::<webidl::DomString>(scope, opts, "requiredFeatures")?;
+    let limits = field(scope, opts, "requiredLimits")?;
+    let limits = if limits.is_undefined() {
+        Some(t::Limits::default())
+    } else {
+        required_limits(convert::<webidl::Record<webidl::DomString, Limit>>(scope, limits)?.0)
+    };
     let (promise, reply) = Pending::create(scope, Some(args.this()))?;
     if !features.is_empty() {
         reply.send(Reply::Failed(

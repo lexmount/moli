@@ -2,7 +2,7 @@
 // Node 22+, no npm dependencies. Usage: node scripts/webgpu/smoke.mjs BINARY enabled|disabled|unavailable
 import assert from 'node:assert/strict';
 import { runBrowser } from './browser.mjs';
-import { explicitLayout, lifecycle, probe } from './probe.mjs';
+import { conversions, explicitLayout, lifecycle, probe } from './probe.mjs';
 
 const [, , binary, mode] = process.argv;
 assert(['enabled', 'disabled', 'unavailable'].includes(mode));
@@ -98,6 +98,15 @@ await runBrowser(
         check(await evaluate('(' + workerProbe + ')(' + JSON.stringify(script) + ')'));
         console.log(mode, 'Window and DedicatedWorker passed');
         if (mode === 'enabled') {
+            assert.deepEqual(await evaluate('(' + conversions + ')()'), {
+                bad: 'TypeError',
+                rejected: true,
+                cleared: 0,
+                reads: 1,
+                size: [5, 2],
+                errors: Array(7).fill('TypeError'),
+            });
+            console.log('Iterable commands, dictionary unions and conversion failures passed');
             assert.deepEqual(await evaluate('(' + explicitLayout + ')()'), [43, 44, 45, 46]);
             const lifecycleResult = await evaluate('(' + lifecycle + ')()');
             assert.deepEqual(lifecycleResult, {

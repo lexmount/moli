@@ -3,6 +3,7 @@
 use crate::util::{
     get_private_object, get_private_value, set_private_value, throw_type_error, v8_string, v8str,
 };
+use crate::webidl;
 use moli_webapi::webgpu as api;
 use moli_webgpu::{Client, Lease, Resource as Key, id, remote as rt, types as t};
 use std::{
