@@ -512,3 +512,20 @@ fn removing_one_chorded_press_preserves_the_other_buttons_activation() {
         );
     }
 }
+
+#[test]
+fn a_new_button_press_drops_an_unreported_release_but_keeps_held_buttons() {
+    for (buttons, expected) in [(4, "0"), (5, "1")] {
+        let mut vm = scan_link_vm();
+        for (event, button, mask) in [
+            ("mousedown", 0, 1),
+            ("mousedown", 1, buttons),
+            ("mouseup", 0, 4),
+            ("mouseup", 1, 0),
+        ] {
+            vm.dispatch_mouse_event_at_point(20.0, 20.0, event, button, Some(mask), 0.0, 0.0)
+                .unwrap();
+        }
+        assert_eq!(vm.eval("scans").unwrap(), expected);
+    }
+}

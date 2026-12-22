@@ -71,11 +71,6 @@ impl PageScriptHost {
         self.mouse_input.presses.values().next().copied()
     }
 
-    pub(crate) fn mouse_press_button(&self) -> Option<i32> {
-        let presses = &self.mouse_input.presses;
-        (presses.len() == 1).then(|| *presses.first_key_value().unwrap().0)
-    }
-
     pub(crate) fn begin_mouse_press(&mut self, handle: DomHandle, button: i32) {
         self.mouse_input.presses.insert(button, handle);
     }
