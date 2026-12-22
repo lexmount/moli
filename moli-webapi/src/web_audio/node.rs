@@ -104,20 +104,24 @@ pub fn install<'s>(
     }
 }
 
+fn set_port_counts<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: v8::Local<'s, v8::Object>,
+    inputs: u32,
+    outputs: u32,
+) {
+    set_web_audio_number_slot(scope, node, INPUT_COUNT, f64::from(inputs));
+    set_web_audio_number_slot(scope, node, OUTPUT_COUNT, f64::from(outputs));
+}
+
 pub fn initialize<'s>(scope: &mut v8::PinScope<'s, '_>, node: v8::Local<'s, v8::Object>) {
     let source = web_api_interfaces::AudioScheduledSourceNode::is_instance(scope, node)
         || web_api_interfaces::MediaElementAudioSourceNode::is_instance(scope, node);
     let destination = web_api_interfaces::AudioDestinationNode::is_instance(scope, node);
     let clamped = has_stereo_channel_limit(scope, node);
-    set_web_audio_number_slot(scope, node, INPUT_COUNT, if source { 0.0 } else { 1.0 });
     // The existing terminal destination backend has no output port. Capturing
     // its output, as proposed by Web Audio 1.1, needs a separate backend change.
-    set_web_audio_number_slot(
-        scope,
-        node,
-        OUTPUT_COUNT,
-        if destination { 0.0 } else { 1.0 },
-    );
+    set_port_counts(scope, node, u32::from(!source), u32::from(!destination));
     set_web_audio_number_slot(scope, node, CHANNEL_COUNT, 2.0);
     let mode = if destination {
         "explicit"
@@ -145,8 +149,7 @@ pub fn initialize_channel_layout<'s>(
         ChannelLayout::Merger(count) => (count, 1, 1, "speakers"),
         ChannelLayout::Splitter(count) => (1, count, count, "discrete"),
     };
-    set_web_audio_number_slot(scope, node, INPUT_COUNT, f64::from(inputs));
-    set_web_audio_number_slot(scope, node, OUTPUT_COUNT, f64::from(outputs));
+    set_port_counts(scope, node, inputs, outputs);
     set_web_audio_number_slot(scope, node, CHANNEL_COUNT, f64::from(channels));
     set_private_value(scope, node, CHANNEL_MODE, v8str(scope, "explicit").into());
     set_private_value(
