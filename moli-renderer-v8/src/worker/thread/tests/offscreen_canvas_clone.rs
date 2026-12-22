@@ -48,7 +48,7 @@ async fn worker_offscreen_canvas_transfer_preserves_native_state_across_global_k
         };
         let result: serde_json::Value =
             serde_json::from_str(console.message.strip_prefix("log: ").unwrap()).unwrap();
-        assert_eq!(result["total"], 50, "{result}");
+        assert_eq!(result["total"], 52, "{result}");
         assert_eq!(result["failures"], serde_json::json!([]), "{result}");
         handle.terminate_and_join();
     }

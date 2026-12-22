@@ -34,7 +34,7 @@ async fn offscreen_canvas_transfer_preserves_native_state_and_receiving_realms()
         "{}",
         vm.eval("JSON.stringify(__offscreenTransfers)").unwrap()
     );
-    assert_eq!(vm.eval("__offscreenTransfers.length").unwrap(), "208");
+    assert_eq!(vm.eval("__offscreenTransfers.length").unwrap(), "216");
     assert_eq!(
         vm.eval("JSON.stringify(__offscreenTransfers.filter(row=>!row.passed))")
             .unwrap(),
