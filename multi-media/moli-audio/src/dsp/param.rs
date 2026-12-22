@@ -66,7 +66,8 @@ impl Segment {
     fn step(start: f64, value: f64) -> Self {
         Self {
             start,
-            curve: Curve::Constant(value),
+            // The held sample also anchors the next automation segment.
+            curve: Curve::Constant(f64::from(value as f32)),
         }
     }
 
@@ -130,7 +131,6 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
     let mut segments = Vec::with_capacity(events.len() + 1);
     for (index, event) in events.iter().enumerate() {
         let frame = event.time * rate;
-        let value = event.value;
         if frame > current.start {
             if let Some((initial_value, exponential)) = event.kind.ramp() {
                 // A ramp without a predecessor starts with the value at
@@ -142,16 +142,24 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
                 };
                 current.curve = Curve::Ramp {
                     from,
-                    to: value,
+                    to: event.value,
                     end: frame,
                     exponential,
                 };
             }
             segments.push(current.clone());
         }
-        let curve = match event.kind {
+        current = match &event.kind {
+            AutomationKind::SetTarget { time_constant } if *time_constant > 0.0 => Segment {
+                start: frame,
+                curve: Curve::Target {
+                    from: current.value_at(frame),
+                    to: event.value,
+                    time_constant: f64::from(*time_constant) * rate,
+                },
+            },
             AutomationKind::ValueCurve {
-                ref values,
+                values,
                 duration,
                 end_time,
             } => {
@@ -163,26 +171,16 @@ fn automation_segments(value: f32, events: &[AutomationEvent], rate: f64) -> Vec
                     },
                 };
                 let end = end_time * rate;
-                let held = if end_time == event.time + duration {
+                let held = if *end_time == event.time + duration {
                     f64::from(*values.last().expect("Nonempty value curve"))
                 } else {
                     curve.value_at(end)
                 };
                 segments.push(curve);
                 // Subsequent events start from the final sample of the curve.
-                current = Segment::step(end, held);
-                continue;
+                Segment::step(end, held)
             }
-            AutomationKind::SetTarget { time_constant } if time_constant > 0.0 => Curve::Target {
-                from: current.value_at(frame),
-                to: value,
-                time_constant: f64::from(time_constant) * rate,
-            },
-            _ => Curve::Constant(value),
-        };
-        current = Segment {
-            start: frame,
-            curve,
+            _ => Segment::step(frame, event.value),
         };
     }
     segments.push(current);
@@ -547,6 +545,30 @@ mod value_curve_tests {
         let mut param = Param::with_automation(1.0, events, 1.0, -16.0..=16.0, false);
         let values: Vec<_> = (0..5).map(|frame| param.at(frame)).collect();
         assert_eq!(values, [1.0, 2.0, 4.0, 8.0, 12.0]);
+    }
+
+    #[test]
+    fn a_ramp_after_a_shortened_curve_starts_at_the_held_float_sample() {
+        let mut events = vec![AutomationEvent {
+            time: 0.0,
+            value: 0.0,
+            kind: AutomationKind::ValueCurve {
+                values: Arc::from([0.0, 1.0]),
+                duration: 3.0,
+                end_time: 3.0,
+            },
+        }];
+        cancel_and_hold(0.0, &mut events, 1.0);
+        let held = f64::from(1.0_f32 / 3.0);
+        events.push(AutomationEvent {
+            time: 3.0,
+            value: -held,
+            kind: AutomationKind::LinearRamp { initial_value: 0.0 },
+        });
+        let mut param = Param::with_automation(0.0, events, 1.0, -1.0..=1.0, false);
+        assert_eq!(param.at(1), held as f32);
+        assert_eq!(param.at(2), 0.0);
+        assert_eq!(param.at(3), -held as f32);
     }
 
     #[test]
