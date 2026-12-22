@@ -284,25 +284,26 @@ fn remove_dataset_attribute(
     });
 }
 
+fn dataset_property_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    holder: v8::Local<'_, v8::Object>,
+    key: v8::Local<'_, v8::Name>,
+) -> Option<v8::Local<'s, v8::String>> {
+    let (runtime_ptr, handle) = dataset_runtime_and_handle_from_object(scope, holder).ok()?;
+    let key = v8::Local::<v8::String>::try_from(key)
+        .ok()?
+        .to_rust_string_lossy(scope);
+    let attribute = dataset_attribute_for_key(unsafe { &*runtime_ptr }, handle, &key)?;
+    v8_string(scope, attribute.value())
+}
+
 fn dataset_named_getter(
     scope: &mut v8::PinScope<'_, '_>,
     key: v8::Local<'_, v8::Name>,
     args: v8::PropertyCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, handle)) = dataset_runtime_and_handle_from_object(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
-    };
-    let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
-        return v8::Intercepted::kNo;
-    };
-    let key = key.to_rust_string_lossy(scope);
-    let runtime = unsafe { &*runtime_ptr };
-    let Some(attribute) = dataset_attribute_for_key(runtime, handle, &key) else {
-        return v8::Intercepted::kNo;
-    };
-    let Some(value) = v8_string(scope, attribute.value()) else {
+    let Some(value) = dataset_property_value(scope, args.holder(), key) else {
         return v8::Intercepted::kNo;
     };
     rv.set(value.into());
@@ -336,19 +337,7 @@ fn dataset_named_descriptor(
     args: v8::PropertyCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, handle)) = dataset_runtime_and_handle_from_object(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
-    };
-    let Ok(key) = v8::Local::<v8::String>::try_from(key) else {
-        return v8::Intercepted::kNo;
-    };
-    let key = key.to_rust_string_lossy(scope);
-    let runtime = unsafe { &*runtime_ptr };
-    let Some(attribute) = dataset_attribute_for_key(runtime, handle, &key) else {
-        return v8::Intercepted::kNo;
-    };
-    let Some(value) = v8_string(scope, attribute.value()) else {
+    let Some(value) = dataset_property_value(scope, args.holder(), key) else {
         return v8::Intercepted::kNo;
     };
     let Ok(descriptor) =
