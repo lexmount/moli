@@ -297,29 +297,15 @@ pub(in crate::native_bridge) fn usv_string_reflection_setter_function<'s>(
 pub(in crate::native_bridge) fn html_as_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_null();
-        return;
-    };
-    if !node_is_element(unsafe { &*runtime_ptr }, handle) {
-        rv.set_undefined();
-        return;
-    }
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, "as");
-    let Some(value) = v8_string(
+    canonical_attribute_getter_from_object(
         scope,
-        crate::link_as::link_as_destination(value.as_deref()).reflected_value(),
-    ) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(value.into());
+        args.this(),
+        "as",
+        |value| crate::link_as::link_as_destination(Some(value)).reflected_value(),
+        rv,
+    );
 }
 
 fn html_url_attribute_getter<'s>(
@@ -571,28 +557,9 @@ pub(in crate::native_bridge) fn table_cell_axis_getter_function<'s>(
 pub(in crate::native_bridge) fn table_cell_scope_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Ok((runtime_ptr, handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.this())
-    else {
-        rv.set_null();
-        return;
-    };
-    if !node_is_element(unsafe { &*runtime_ptr }, handle) {
-        rv.set_undefined();
-        return;
-    }
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, "scope")
-        .unwrap_or_default();
-    let canonical = canonical_scope_value(&value);
-    let Some(out) = v8_string(scope, canonical) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(out.into());
+    canonical_attribute_getter_from_object(scope, args.this(), "scope", canonical_scope_value, rv);
 }
 
 pub(in crate::native_bridge) fn table_cell_no_wrap_getter_function<'s>(
@@ -2423,9 +2390,11 @@ fn canonical_attribute_getter_from_object<'s>(
     }
     let value = unsafe { &*runtime_ptr }
         .dom_host()
-        .get_attribute(handle, name)
+        .dom()
+        .element(handle)
+        .and_then(|element| element.attribute(name))
         .unwrap_or_default();
-    let Some(value) = v8_string(scope, canonical(&value)) else {
+    let Some(value) = v8_string(scope, canonical(value)) else {
         rv.set_null();
         return;
     };
