@@ -307,6 +307,57 @@ pub fn implements_interface<'s>(
     WebApiInstance::resolve(scope, object, expected).is_some()
 }
 
+/// A native template and its isolate-local interface identity. A fresh
+/// instance has no previous brand to refine. Keep this path limited to
+/// allocation so existing objects always go through normal brand validation.
+pub struct WebApiObjectTemplate {
+    template: v8::Global<v8::ObjectTemplate>,
+    interface: crate::WebApiInterfaceDescriptor,
+    brand: Option<(Rc<RefCell<TypeRegistry>>, u32)>,
+}
+
+impl WebApiObjectTemplate {
+    pub fn new(
+        template: v8::Global<v8::ObjectTemplate>,
+        interface: crate::WebApiInterfaceDescriptor,
+    ) -> Self {
+        Self {
+            template,
+            interface,
+            brand: None,
+        }
+    }
+
+    pub fn template(&self) -> &v8::Global<v8::ObjectTemplate> {
+        &self.template
+    }
+
+    pub fn new_instance<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Result<v8::Local<'s, v8::Object>, BindError> {
+        // Opening the template checks its isolate. The registry belongs to
+        // that isolate, while the object belongs to the current realm.
+        let template = v8::Local::new(scope, &self.template);
+        let name = self.interface.name();
+        let (registry, id) = match &self.brand {
+            Some(brand) => brand,
+            None => {
+                self.interface.register(scope)?;
+                let registry = registry(scope);
+                let id = registry.borrow_mut().intern(name);
+                let id = u32::try_from(id).map_err(|_| BindError::new("too many Web API types"))?;
+                self.brand.insert((registry, id))
+            }
+        };
+        let object = template
+            .new_instance(scope)
+            .ok_or_else(|| BindError::new(format!("failed to allocate `{name}`")))?;
+        set_identity(scope, object, registry, *id, name)?;
+        Ok(object)
+    }
+}
+
 /// Attaches identity to an initialized native instance. Generated declarations
 /// call this automatically; native wrapper factories use the same entry point.
 /// Base initialization preserves a derived type, and derived initialization can
@@ -338,6 +389,16 @@ pub fn initialize_web_api_object<'s>(
         }
     }
     let id = u32::try_from(id).map_err(|_| BindError::new("too many Web API types"))?;
+    set_identity(scope, object, &registry, id, interface)
+}
+
+fn set_identity<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    registry: &RefCell<TypeRegistry>,
+    id: u32,
+    interface: &'static str,
+) -> Result<(), BindError> {
     let key = v8::Local::new(scope, &registry.borrow().key);
     let value = v8::Integer::new_from_unsigned(scope, id);
     if object.set_private(scope, key, value.into()) != Some(true) {

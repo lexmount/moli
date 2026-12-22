@@ -854,7 +854,8 @@ pub(crate) fn node_bridge_descriptors() -> &'static [BridgeDescriptor] {
     NODE_BRIDGE_DESCRIPTORS
 }
 
-pub(crate) fn node_bridge_descriptor(name: &str) -> Option<&'static BridgeDescriptor> {
+#[cfg(test)]
+fn node_bridge_descriptor(name: &str) -> Option<&'static BridgeDescriptor> {
     NODE_BRIDGE_DESCRIPTORS
         .iter()
         .find(|descriptor| descriptor.interface.name() == name)
