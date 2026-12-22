@@ -650,19 +650,15 @@ fn meter_values_for_receiver<'s>(
 }
 
 fn meter_values(runtime: &PageScriptHost, handle: DomHandle) -> MeterElementValues {
-    let value = runtime.dom_host().get_attribute(handle, "value");
-    let min = runtime.dom_host().get_attribute(handle, "min");
-    let max = runtime.dom_host().get_attribute(handle, "max");
-    let low = runtime.dom_host().get_attribute(handle, "low");
-    let high = runtime.dom_host().get_attribute(handle, "high");
-    let optimum = runtime.dom_host().get_attribute(handle, "optimum");
+    let element = runtime.dom_host().dom().element(handle);
+    let attr = |name| element.and_then(|element| element.attribute(name));
     meter_element_values(
-        value.as_deref(),
-        min.as_deref(),
-        max.as_deref(),
-        low.as_deref(),
-        high.as_deref(),
-        optimum.as_deref(),
+        attr("value"),
+        attr("min"),
+        attr("max"),
+        attr("low"),
+        attr("high"),
+        attr("optimum"),
     )
 }
 
@@ -676,9 +672,9 @@ fn progress_values_for_receiver<'s>(
 }
 
 fn progress_values(runtime: &PageScriptHost, handle: DomHandle) -> ProgressElementValues {
-    let value = runtime.dom_host().get_attribute(handle, "value");
-    let max = runtime.dom_host().get_attribute(handle, "max");
-    progress_element_values(value.as_deref(), max.as_deref())
+    let element = runtime.dom_host().dom().element(handle);
+    let attr = |name| element.and_then(|element| element.attribute(name));
+    progress_element_values(attr("value"), attr("max"))
 }
 
 fn set_finite_double_attribute_on_receiver<'s>(

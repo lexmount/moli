@@ -834,3 +834,26 @@ fn meter_progress_content_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn meter_and_progress_borrow_only_the_current_html_attributes() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const m = document.createElement('meter');
+            m.min = 2; m.max = 8; m.low = 1; m.high = 10; m.optimum = 20;
+            m.setAttribute('value', '6');
+            if ([m.min, m.low, m.value, m.high, m.max, m.optimum].join() !== '2,2,6,8,8,8') return false;
+            m.max = 4;
+            if (m.value !== 4 || m.optimum !== 4 || m.high !== 4) return false;
+            const p = document.createElement('progress');
+            p.setAttributeNS('urn:test', 'x:value', '1');
+            if (p.position !== -1) return false;
+            p.max = 4; p.value = 2;
+            if (p.position !== 0.5) return false;
+            p.removeAttribute('value');
+            return p.position === -1;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
