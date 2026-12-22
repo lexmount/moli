@@ -15,6 +15,8 @@ mod font_selection;
 mod math;
 mod media;
 pub use media::MediaQueryNotFound;
+mod numeric_serialization;
+pub use numeric_serialization::serialize_css_number;
 mod root_margin;
 mod stylesheet_imports;
 mod stylo_prefs;

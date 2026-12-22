@@ -1423,51 +1423,7 @@ fn parse_css_percent(value: &str) -> Option<f64> {
 }
 
 pub(super) fn format_css_px(value: f64) -> String {
-    format!("{}px", format_css_numeric_literal(value))
-}
-
-/// Matches Blink's `CSSNumericLiteralValue` serialization, which uses `%g`
-/// with six significant digits for finite non-integer dimensions.
-fn format_css_numeric_literal(value: f64) -> String {
-    if value == 0.0 {
-        return "0".to_owned();
-    }
-    if !value.is_finite() {
-        return value.to_string();
-    }
-
-    // Formatting in scientific notation first gives us both the six-digit
-    // rounding and the post-rounding exponent without reimplementing floating
-    // point decimal conversion.
-    let scientific = format!("{value:.5e}");
-    let (mantissa, exponent) = scientific
-        .rsplit_once('e')
-        .expect("finite f64 scientific formatting must contain an exponent");
-    let exponent = exponent
-        .parse::<i32>()
-        .expect("f64 scientific formatting must contain a decimal exponent");
-    if (-4..6).contains(&exponent) {
-        let fractional_digits = usize::try_from((5 - exponent).max(0)).unwrap_or(0);
-        let mut serialized = format!("{value:.fractional_digits$}");
-        trim_decimal_zeros(&mut serialized);
-        return serialized;
-    }
-
-    let mut mantissa = mantissa.to_owned();
-    trim_decimal_zeros(&mut mantissa);
-    format!("{mantissa}e{exponent:+03}")
-}
-
-fn trim_decimal_zeros(serialized: &mut String) {
-    if !serialized.contains('.') {
-        return;
-    }
-    while serialized.ends_with('0') {
-        serialized.pop();
-    }
-    if serialized.ends_with('.') {
-        serialized.pop();
-    }
+    format!("{}px", moli_css_parse::serialize_css_number(value))
 }
 
 fn format_non_negative_used_css_px(value: f64) -> String {

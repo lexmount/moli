@@ -62,27 +62,22 @@ fn parse_root_margin_component<'i>(
 }
 
 fn format_css_number(value: f32) -> Option<String> {
-    if !value.is_finite() {
-        return None;
-    }
-    if value == 0.0 {
-        return Some("0".to_owned());
-    }
-    let mut text = value.to_string();
-    if let Some(dot) = text.find('.') {
-        while text.ends_with('0') {
-            text.pop();
-        }
-        if text.len() == dot + 1 {
-            text.pop();
-        }
-    }
-    Some(text)
+    value
+        .is_finite()
+        .then(|| crate::serialize_css_number(f64::from(value)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{normalize_root_margin, root_margin_components};
+
+    #[test]
+    fn percentages_hide_binary_rounding_in_margin_serialization() {
+        assert_eq!(
+            normalize_root_margin("29% 0.12345678px 0.00001% -0px").as_deref(),
+            Some("29% 0.123457px 1e-05% 0px"),
+        );
+    }
 
     #[test]
     fn parser_uses_cssparser_tokens() {
