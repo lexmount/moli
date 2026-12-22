@@ -358,23 +358,18 @@ impl<'a> QueryElement<'a> {
     }
 
     pub(super) fn radio_group_has_checked_input(self) -> bool {
-        let name = self.element().attribute("name").unwrap_or_default();
-        let mut stack = self
-            .host
-            .child_handles_reversed(self.host.document_handle())
-            .collect::<Vec<_>>();
-        while let Some(handle) = stack.pop() {
-            stack.extend(self.host.child_handles_reversed(handle));
-            if let Some(element) = self.host.node(handle).and_then(Node::as_element)
-                && element.local_name() == "input"
-                && element.input_type() == InputType::Radio
-                && element.attribute("name").unwrap_or_default() == name
-                && element.checked()
-            {
-                return true;
-            }
+        if self.element().checked() {
+            return true;
         }
-        false
+        self.host
+            .radio_group_members(self.handle)
+            .into_iter()
+            .any(|handle| {
+                self.host
+                    .node(handle)
+                    .and_then(Node::as_element)
+                    .is_some_and(|radio| radio.checked())
+            })
     }
 
     pub(super) fn is_constraint_validation_candidate(self) -> bool {
