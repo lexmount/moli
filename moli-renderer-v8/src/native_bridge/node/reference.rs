@@ -58,6 +58,13 @@ impl<'s> NativeNodeReference<'s> {
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
         let instance = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, object)?;
+        Self::from_instance(scope, instance)
+    }
+
+    fn from_instance(
+        scope: &mut v8::PinScope<'s, '_>,
+        instance: WebApiInstance<'s>,
+    ) -> Option<Self> {
         if instance.ty().name() == web_api_interfaces::Attr::NAME {
             return AttrReference::from_instance(scope, instance).map(Self::Attr);
         }
@@ -73,6 +80,23 @@ impl<'s> NativeNodeReference<'s> {
         method: &str,
     ) -> Option<Self> {
         let node = Self::from_object(scope, object);
+        Self::require_receiver(scope, node, method)
+    }
+
+    pub(super) fn resolved_receiver(
+        scope: &mut v8::PinScope<'s, '_>,
+        instance: WebApiInstance<'s>,
+        method: &str,
+    ) -> Option<Self> {
+        let node = Self::from_instance(scope, instance);
+        Self::require_receiver(scope, node, method)
+    }
+
+    fn require_receiver(
+        scope: &mut v8::PinScope<'s, '_>,
+        node: Option<Self>,
+        method: &str,
+    ) -> Option<Self> {
         if node.is_none() {
             throw_incompatible_method_receiver(scope, "Node", method);
         }

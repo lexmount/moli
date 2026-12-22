@@ -50,38 +50,38 @@ pub(super) use self::tree::*;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Node, enumerable)]
 struct NodePrototypeReflectionDeclaration {
-    #[webapi(accessor_property = "nodeType", getter = node_node_type_getter_function)]
+    #[webapi(accessor_property = "nodeType", resolved_getter = node_node_type_getter_function)]
     node_type: (),
-    #[webapi(accessor_property = "nodeName", getter = node_node_name_getter_function)]
+    #[webapi(accessor_property = "nodeName", resolved_getter = node_node_name_getter_function)]
     node_name: (),
     #[webapi(
         accessor_property = "nodeValue",
-        getter = node_node_value_getter_function,
+        resolved_getter = node_node_value_getter_function,
         setter = node_node_value_setter_function
     )]
     node_value: (),
-    #[webapi(accessor_property = "isConnected", getter = node_is_connected_getter_function)]
+    #[webapi(accessor_property = "isConnected", resolved_getter = node_is_connected_getter_function)]
     is_connected: (),
     #[webapi(
         accessor_property = "ownerDocument",
-        getter = node_owner_document_getter_function
+        resolved_getter = node_owner_document_getter_function
     )]
     owner_document: (),
-    #[webapi(accessor_property = "baseURI", getter = node_base_uri_getter_function)]
+    #[webapi(accessor_property = "baseURI", resolved_getter = node_base_uri_getter_function)]
     base_uri: (),
-    #[webapi(accessor_property, getter = node_parent_node_getter_function)]
+    #[webapi(accessor_property, resolved_getter = node_parent_node_getter_function)]
     parent_node: (),
-    #[webapi(accessor_property, getter = node_parent_element_getter_function)]
+    #[webapi(accessor_property, resolved_getter = node_parent_element_getter_function)]
     parent_element: (),
-    #[webapi(accessor_property, getter = node_child_nodes_getter_function)]
+    #[webapi(accessor_property, resolved_getter = node_child_nodes_getter_function)]
     child_nodes: (),
-    #[webapi(accessor_property, getter = node_first_child_getter_function)]
+    #[webapi(accessor_property, resolved_getter = node_first_child_getter_function)]
     first_child: (),
-    #[webapi(accessor_property, getter = node_last_child_getter_function)]
+    #[webapi(accessor_property, resolved_getter = node_last_child_getter_function)]
     last_child: (),
-    #[webapi(accessor_property, getter = node_previous_sibling_getter_function)]
+    #[webapi(accessor_property, resolved_getter = node_previous_sibling_getter_function)]
     previous_sibling: (),
-    #[webapi(accessor_property, getter = node_next_sibling_getter_function)]
+    #[webapi(accessor_property, resolved_getter = node_next_sibling_getter_function)]
     next_sibling: (),
     #[webapi(
         accessor_property,

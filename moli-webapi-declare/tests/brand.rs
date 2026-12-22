@@ -281,10 +281,33 @@ fn only_explicitly_registered_native_proxies_share_target_identity() {
 struct CheckedBaseTemplate {
     #[webapi(method, callback = convert_argument)]
     convert: (),
-    #[webapi(method, callback = convert_argument, returns_promise)]
+    #[webapi(method, resolved_callback = convert_resolved, returns_promise)]
     convert_async: (),
+    #[webapi(accessor_property, resolved_getter = resolved_target, setter = convert_argument)]
+    target: (),
     #[webapi(method, callback = convert_argument, receiver = false)]
     unchecked_convert: (),
+}
+
+fn resolved_target<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    receiver: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'s>,
+) {
+    assert_eq!(receiver.ty().name(), interfaces::TestDerived::NAME);
+    assert!(args.this().is_proxy());
+    rv.set(receiver.target().into());
+}
+
+fn convert_resolved<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: moli_webapi_declare::WebApiInstance<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s>,
+) {
+    assert_eq!(receiver.ty().name(), interfaces::TestDerived::NAME);
+    convert_argument(scope, args, rv);
 }
 
 fn convert_argument<'s>(
@@ -318,20 +341,30 @@ fn generated_interface_receivers_accept_subtypes_and_reject_forgery_before_conve
     let object_key = v8::String::new(scope, "real").unwrap();
     global.set(scope, constructor_key.into(), constructor.into());
     global.set(scope, object_key.into(), object.into());
+    let handler = v8::Object::new(scope);
+    let native = v8::Proxy::new(scope, object, handler).unwrap();
+    moli_webapi_declare::register_web_api_proxy(scope, native).unwrap();
+    let key = v8::String::new(scope, "native").unwrap();
+    global.set(scope, key.into(), native.into());
     assert!(eval(scope, r#"
         (() => {
           let conversions = 0;
           const input = {toString() { conversions++; return 'converted'; }};
           const method = TestBase.prototype.convert;
           Object.setPrototypeOf(real, null);
+          const {get, set} = Object.getOwnPropertyDescriptor(TestBase.prototype, 'target');
+          if (get.call(native) !== real) return false;
+          set.call(native, input);
           if (method.call(real, input) !== 'converted') return false;
           for (const fake of [{}, Object.create(TestBase.prototype), Object.create(real), new Proxy(real, {})]) {
+            try { get.call(fake); return false; }
+            catch (error) { if (!(error instanceof TypeError)) return false; }
             try { method.call(fake, input); return false; }
             catch (error) { if (!(error instanceof TypeError)) return false; }
           }
-          return conversions === 1
+          return conversions === 2
             && TestBase.prototype.uncheckedConvert.call({}, input) === 'converted'
-            && conversions === 2;
+            && conversions === 3;
         })()
     "#).is_true());
     let promise = eval(
