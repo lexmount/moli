@@ -284,9 +284,30 @@ impl PendingNativeInvalidation {
                             }
                         }
 
+                        let insertions =
+                            net_insertions(host, adapter, &splice_fallbacks, &self.structures);
                         for &parent in &splice_fallbacks {
-                            subtrees.insert(parent);
-                            invalidate_relative_boundaries(host, adapter, parent, &mut subtrees);
+                            if let Some(nodes) = insertions.get(&parent) {
+                                for &node in nodes {
+                                    if host.parent_node(node) == Some(parent)
+                                        && let Some(element) = adapter.element(host, node)
+                                    {
+                                        invalidate_relative_splice(
+                                            stylist,
+                                            element,
+                                            DomMutationOperation::Insert,
+                                        );
+                                    }
+                                }
+                            } else {
+                                subtrees.insert(parent);
+                                invalidate_relative_boundaries(
+                                    host,
+                                    adapter,
+                                    parent,
+                                    &mut subtrees,
+                                );
+                            }
                         }
                         for mutation in &self.structures {
                             let replay_relative = relative_selectors
@@ -347,6 +368,47 @@ fn relative_splice_fallback_parents(
         .into_iter()
         .filter_map(|(parent, (single, append_only))| (!single && !append_only).then_some(parent))
         .collect()
+}
+
+/// A renderer can insert a new child, remove it and insert it elsewhere
+/// before the next style flush. If no selector inspected child positions and
+/// every old child survives in order, only the final additions can supply a
+/// new relative match. Keep the full fallback for any original removal.
+fn net_insertions(
+    host: &DomHost,
+    adapter: &StyloDomHostBinding<'_>,
+    parents: &IndexSet<DomHandle>,
+    structures: &[StyleMutationEffect],
+) -> IndexMap<DomHandle, IndexSet<DomHandle>> {
+    let mut inserted: IndexMap<_, _> = parents
+        .iter()
+        .copied()
+        .filter(|&parent| adapter.selector_flags(host, parent).for_parent().is_empty())
+        .map(|parent| (parent, IndexSet::new()))
+        .collect();
+    if inserted.is_empty() {
+        return inserted;
+    }
+    for effect in structures {
+        let StyleMutationEffect::ChildList {
+            parent,
+            added_nodes,
+            removed_nodes,
+            ..
+        } = effect
+        else {
+            continue;
+        };
+        let Some(nodes) = inserted.get_mut(parent) else {
+            continue;
+        };
+        if removed_nodes.iter().any(|node| !nodes.swap_remove(node)) {
+            inserted.swap_remove(parent);
+        } else {
+            nodes.extend(added_nodes.iter().copied());
+        }
+    }
+    inserted
 }
 
 fn mutation_root(effect: &StyleMutationEffect) -> Option<DomHandle> {
@@ -490,7 +552,13 @@ fn invalidate_structure(
                 }
             }
 
-            if !removed_nodes.is_empty() {
+            // Text replacement can change :empty (handled above), but cannot
+            // change element adjacency. Replaying a text node as a removed
+            // element would fall back to invalidating every relative anchor.
+            if removed_nodes
+                .iter()
+                .any(|&node| host.node(node).is_none_or(Node::is_element))
+            {
                 let previous = adjacent_element(host, *previous_sibling, |host, node| {
                     host.node(node).and_then(Node::prev_sibling)
                 });

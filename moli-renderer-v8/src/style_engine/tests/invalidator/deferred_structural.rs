@@ -259,3 +259,47 @@ fn consecutive_insertions_and_attribute_changes_share_one_pending_invalidation()
     assert_eq!(fixture.computed(anchor, "color"), BASE_COLOR);
     assert_eq!(fixture.computed(target, "color"), HAS_CHILD_COLOR);
 }
+
+#[test]
+fn moving_new_children_before_a_flush_rechecks_only_relevant_relative_matches() {
+    let mut fixture = Fixture::new(
+        "p { color: rgb(1, 2, 3) }
+         main:has(.marker) p { color: rgb(4, 5, 6) }",
+    );
+    let document = fixture.host.document_handle();
+    let main = fixture.host.create_element("main");
+    let group = fixture.host.create_element("div");
+    let last = fixture.host.create_element("span");
+    let subject = fixture.host.create_element("p");
+    assert!(fixture.host.append_child(document, main));
+    assert!(fixture.host.append_child(main, group));
+    assert!(fixture.host.append_child(group, last));
+    assert!(fixture.host.append_child(main, subject));
+    assert_eq!(fixture.computed(subject, "color"), BASE_COLOR);
+
+    for marked in [false, true] {
+        let added = fixture.host.create_element("span");
+        if marked {
+            assert!(fixture.host.set_attribute(added, "class", "marker"));
+        }
+        fixture.append(group, added);
+        fixture.remove(group, added);
+        let insertion = fixture.host.insert_before_effects(group, added, Some(last));
+        fixture.invalidate(&insertion);
+        fixture.drain();
+        if marked {
+            assert_eq!(fixture.computed(subject, "color"), HAS_CHILD_COLOR);
+            fixture.remove(group, added);
+            let replacement = fixture.host.create_element("span");
+            fixture.append(group, replacement);
+            fixture.drain();
+        } else {
+            assert!(
+                fixture
+                    .engine
+                    .computed_style_cache_contains_handle_for_document_for_test(document, subject)
+            );
+        }
+        assert_eq!(fixture.computed(subject, "color"), BASE_COLOR);
+    }
+}
