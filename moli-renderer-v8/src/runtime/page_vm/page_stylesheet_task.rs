@@ -1,9 +1,13 @@
+use crate::page_resource_completion::{
+    PageResourceCompletionOutputEffect, PageResourceCompletionPostCheckpointEffect,
+    PageResourceCompletionTurnAction, RendererPageResourceCompletionOwner,
+};
 use crate::page_task_queue::{
     PageConnectedStyleEventTargetEffect, PageConnectedStyleEventTurnAction,
     PageConnectedStyleEventTurnOutcome, PageStylesheetNetworkingTargetEffect,
-    PageStylesheetNetworkingTurnAction, PageStylesheetNetworkingTurnOutcome,
     RendererPageConnectedStyleEventTask, RendererPageStylesheetNetworkingTask,
 };
+use crate::runtime::RendererOwnerResourceActivitySource;
 
 use super::{IntoPageTaskCompletion, PageTaskCompletion, PageVm};
 
@@ -17,27 +21,6 @@ impl IntoPageTaskCompletion for PageConnectedStyleEventTurnAction {
                 PageTaskCompletion::CheckpointOnly
             }
             PageConnectedStyleEventTargetEffect::DiscardedStaleOwner => {
-                PageTaskCompletion::NoCompletion
-            }
-        }
-    }
-}
-
-impl IntoPageTaskCompletion for PageStylesheetNetworkingTurnAction {
-    fn into_page_task_completion(self) -> PageTaskCompletion {
-        match self.target_effect {
-            // A stylesheet fetch terminal is a real Networking task even
-            // though publishing its CSS/state does not run page script. The
-            // selected-task dispatcher therefore owns the ordinary task-end
-            // checkpoint, but not callback-style runtime reconciliation. A
-            // later link/style load or error event remains a separate task.
-            PageStylesheetNetworkingTargetEffect::AppliedToCurrentOwner => {
-                PageTaskCompletion::CheckpointOnly
-            }
-            // Retired stylesheet state may still record its historical
-            // network result, but it is not a task of the replacement agent
-            // and must not checkpoint that agent's microtask queue.
-            PageStylesheetNetworkingTargetEffect::RecordedForStaleOwner => {
                 PageTaskCompletion::NoCompletion
             }
         }
@@ -64,43 +47,80 @@ impl PageVm {
             // after the callback checkpoint and runtime reconciliation.
             self.vm_mut()
                 .prime_document_lifecycle_and_publish_stylesheets();
-            // A parser started by document.open()/setDocumentContent after
-            // phase one has no main-parser continuation producer. Its script
-            // gate can now become ready only after the link event finishes.
-            // Recheck the exact Document after callbacks and their checkpoint.
-            if self.vm().stylesheet_task_owner_is_current(
-                self.document_lifecycle.identity().document,
-                event_owner,
-            ) && self.vm().current_main_document_task_owner()
-                == Some(event_owner.document_owner())
-                && self
-                    .vm()
-                    .document_runtime
-                    .main_parser_continuation_producer()
-                    .is_none()
-            {
-                self.run_ready_document_write_stylesheet_blocked_script()
-                    .await?;
-            }
+            self.resume_stylesheet_blocked_parser(event_owner).await?;
         }
         Ok(())
     }
 
-    pub(in crate::runtime) fn apply_selected_page_stylesheet_networking_turn(
+    /// The phase-one parser has its own continuation. document.open() and
+    /// setDocumentContent can start a later parser without one. A checkpoint
+    /// or an event handler can also replace the owner before we reach here.
+    pub(super) async fn resume_stylesheet_blocked_parser(
         &mut self,
+        owner: crate::page_task_queue::RendererPageStylesheetTaskOwner,
+    ) -> anyhow::Result<()> {
+        if self
+            .vm()
+            .stylesheet_task_owner_is_current(self.document_lifecycle.identity().document, owner)
+            && self.vm().current_main_document_task_owner() == Some(owner.document_owner())
+            && self
+                .vm()
+                .document_runtime
+                .main_parser_continuation_producer()
+                .is_none()
+        {
+            self.run_ready_document_write_stylesheet_blocked_script()
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_stylesheet_terminal(
+        &mut self,
+        source: RendererOwnerResourceActivitySource,
+        owner: RendererPageResourceCompletionOwner,
         task: RendererPageStylesheetNetworkingTask,
-    ) -> anyhow::Result<PageStylesheetNetworkingTurnOutcome> {
-        let owner = task.owner();
-        let root_document = self.document_lifecycle.identity().document;
-        let target_effect = self
+    ) -> PageResourceCompletionTurnAction {
+        let target = task.owner();
+        let root = self.document_lifecycle.identity().document;
+        // A retired stylesheet can still own historical network accounting.
+        let capture = PageResourceCompletionOutputEffect::CaptureRequired;
+        match self
             .vm_mut()
-            .apply_page_stylesheet_networking_task(root_document, task);
-        Ok(PageStylesheetNetworkingTurnOutcome::new(
-            PageStylesheetNetworkingTurnAction {
-                owner,
-                target_effect,
-            },
-        ))
+            .apply_page_stylesheet_networking_task(root, task)
+        {
+            PageStylesheetNetworkingTargetEffect::AppliedToCurrentOwner => {
+                PageResourceCompletionTurnAction::applied(source, owner, capture)
+                    .with_post_checkpoint_effect(
+                        PageResourceCompletionPostCheckpointEffect::ResumeStylesheetBlockedParser(
+                            target,
+                        ),
+                    )
+            }
+            PageStylesheetNetworkingTargetEffect::RecordedForStaleOwner => {
+                PageResourceCompletionTurnAction::discarded_stale(source, owner, None, capture)
+            }
+        }
+    }
+
+    pub(super) fn apply_css_image_terminal(
+        &mut self,
+        source: RendererOwnerResourceActivitySource,
+        owner: RendererPageResourceCompletionOwner,
+        completion: crate::native_bridge::CssImageDecodeCompletion,
+    ) -> PageResourceCompletionTurnAction {
+        let current = self.current_page_resource_completion_owner(owner);
+        let output = PageResourceCompletionOutputEffect::None;
+        if current != Some(owner) {
+            return PageResourceCompletionTurnAction::discarded_stale(
+                source, owner, current, output,
+            );
+        }
+        if self.vm_mut().apply_css_image_decode(completion) {
+            PageResourceCompletionTurnAction::applied(source, owner, output)
+        } else {
+            PageResourceCompletionTurnAction::current_owner_without_payload(source, owner, output)
+        }
     }
 
     pub(in crate::runtime) fn apply_selected_page_connected_style_event_turn(

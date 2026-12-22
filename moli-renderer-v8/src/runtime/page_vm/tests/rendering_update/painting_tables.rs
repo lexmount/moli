@@ -840,9 +840,8 @@ async fn css_image_discovery_runs_inside_each_fresh_paint_layout() {
         loader.set_optional_resource_fetch_mask(
             crate::protocol_types::OptionalResourceFetchMask::IMAGE,
         );
-        let mut page_vm = test_page_vm_with_loader_and_document_url(
+        let (mut page_vm, _, mut wake) = page_vm_with_bound_task_sources_and_owner_wake(
             &loader,
-            Vec::new(),
             Url::parse("https://example.com/css-url-image-layers.html")?,
         );
         page_vm
@@ -903,29 +902,9 @@ html,body{{margin:0;padding:0;background:white}}
             let passes_after_first = page_vm.vm().layout_pass_observability_for_test().1;
             assert_eq!(passes_after_first, passes_before + 1);
             let urls = [&raster_url, &vector_url, &mask_url, &pseudo_url];
-            let completion_notify = page_vm.vm().css_image_completion_notify_for_test();
-            let all_ready = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                loop {
-                    // Register before checking state so a completion between
-                    // the check and await cannot be lost.
-                    let notified = completion_notify.notified();
-                    if urls.iter().all(|url| {
-                        page_vm
-                            .vm()
-                            .css_image_resource_is_ready_for_test(url)
-                    }) {
-                        break;
-                    }
-                    notified.await;
-                }
-            })
-            .await
-            .is_ok();
-            assert!(
-                all_ready,
-                "bounded local CSS image decodes must complete: {:?}",
-                page_vm.vm().css_image_resource_observability_for_test()
-            );
+            for url in urls {
+                wait_for_css_image(&mut page_vm, &loader, &mut wake, url).await;
+            }
 
             let snapshot = page_vm
                 .vm_mut()

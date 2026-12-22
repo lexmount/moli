@@ -1601,8 +1601,8 @@ async fn child_parser_link_completion_after_mutation(mutation: &'static str) {
                 }
                 assert_eq!(page_vm.vm_mut().eval("getComputedStyle(__staleFrame.contentDocument.documentElement).getPropertyValue('--new-sheet').trim()")?, "current");
             }
-            let outcome = page_vm.apply_selected_page_stylesheet_networking_turn(old)?;
-            assert_eq!(outcome.action.target_effect, PageStylesheetNetworkingTargetEffect::AppliedToCurrentOwner);
+            let outcome = page_vm.apply_selected_page_resource_completion_turn(old)?;
+            assert_eq!(outcome.action.document_effect, PageResourceCompletionDocumentEffect::AppliedToCurrentOwner);
             assert_eq!(page_vm.vm_mut().eval("getComputedStyle(__staleFrame.contentDocument.documentElement).getPropertyValue('--old-sheet').trim()")?,
                 if mutation == "media" { "stale" } else { "" },
                 "only the element's current stylesheet processing can install a terminal: {mutation}");
@@ -1710,7 +1710,7 @@ async fn child_parser_stylesheet_media(media: &'static str, imports: bool, block
 
                 let terminal = take_stylesheet_networking_task(&mut page_vm).await;
                 let owner = terminal.owner();
-                let completion = page_vm.apply_selected_page_stylesheet_networking_turn(terminal)?;
+                let completion = page_vm.apply_selected_page_resource_completion_turn(terminal)?;
                 assert_eq!(completion.action.owner, owner);
                 let events_after_completion = page_vm
                     .vm_mut()
@@ -1790,8 +1790,8 @@ async fn child_parser_stylesheet_media(media: &'static str, imports: bool, block
 
         assert_eq!(navigation_source, ChildFrameSemanticTurnKind::NavigationCommit);
         assert_eq!(
-            completion.action.target_effect,
-            PageStylesheetNetworkingTargetEffect::AppliedToCurrentOwner,
+            completion.action.document_effect,
+            PageResourceCompletionDocumentEffect::AppliedToCurrentOwner,
         );
         assert_eq!(
             events_after_completion, if blocks_scripts { "" } else { "script::loading" },

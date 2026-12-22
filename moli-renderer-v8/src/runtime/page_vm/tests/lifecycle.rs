@@ -3391,12 +3391,13 @@ document.body.appendChild(replacementFrame);
                         old_child_owner,
                         crate::document_runtime::LiveStylesheetImportLoadCompletion::for_test(Vec::new()),
                     );
+                    let task = RendererPageResourceCompletion::stylesheet(task);
                     let stylesheet_owner = task.owner();
-                    let child_outcome = page_vm.apply_selected_page_stylesheet_networking_turn(task)?;
+                    let child_outcome = page_vm.apply_selected_page_resource_completion_turn(task)?;
                     assert_eq!(child_outcome.action.owner, stylesheet_owner);
                     assert_eq!(
-                        child_outcome.action.target_effect,
-                        PageStylesheetNetworkingTargetEffect::RecordedForStaleOwner,
+                        child_outcome.action.document_effect,
+                        PageResourceCompletionDocumentEffect::DiscardedStaleOwner { current_owner: None },
                     );
                     assert_eq!(
                         page_vm.vm().subresource_activity_epoch(),

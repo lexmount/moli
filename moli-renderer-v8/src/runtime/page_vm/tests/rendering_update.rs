@@ -57,6 +57,30 @@ async fn dispatch_main_document_domcontentloaded_for_rendering_test(
     Ok(owner)
 }
 
+async fn wait_for_css_image(
+    page: &mut PageVm,
+    loader: &crate::network::ResourceRequestClient,
+    wake: &mut tokio::sync::mpsc::UnboundedReceiver<crate::page_task_queue::RendererOwnerWake>,
+    image_url: &str,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !page.vm().css_image_resource_is_ready_for_test(image_url) {
+            if !page
+                .run_exact_selected_page_task_for_test(
+                    PageSelectedTaskTestSelector::ResourceCompletion,
+                    loader,
+                )
+                .await
+                .unwrap()
+            {
+                assert!(wake.recv().await.is_some());
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("CSS image must decode: {image_url}"));
+}
+
 mod document_events;
 mod form_controls;
 mod layout_geometry;

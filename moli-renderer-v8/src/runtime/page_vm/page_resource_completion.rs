@@ -41,6 +41,12 @@ impl PageVm {
         let owner = completion.owner();
         let source = completion.activity_source();
         let action = match completion.into_terminal() {
+            RendererPageResourceTerminal::Stylesheet(task) => {
+                self.apply_stylesheet_terminal(source, owner, *task)
+            }
+            RendererPageResourceTerminal::CssImageDecode(completion) => {
+                self.apply_css_image_terminal(source, owner, completion)
+            }
             RendererPageResourceTerminal::DocumentWriteExternalScript { completion } => {
                 self.apply_document_write_external_script_terminal(source, owner, completion)?
             }

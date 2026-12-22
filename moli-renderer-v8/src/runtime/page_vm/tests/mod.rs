@@ -33,9 +33,8 @@ use crate::page_resource_completion::{
 };
 use crate::page_task_queue::{
     PageMainDocumentRuntimeActionKind, PageMainDocumentRuntimeTargetEffect,
-    PageModulepreloadStartDocumentEffect, PageStylesheetNetworkingTargetEffect, PageTask,
-    RendererPageModulepreloadStartOwner, RendererPageNetworkingSource,
-    RendererPageStylesheetNetworkingTask,
+    PageModulepreloadStartDocumentEffect, PageTask, RendererPageModulepreloadStartOwner,
+    RendererPageNetworkingSource, RendererPageStylesheetNetworkingTask,
 };
 use crate::page_task_queue::{PostParseLifecycleWork, PostParsePageOwnedWork};
 use crate::parser::HtmlParser;
@@ -198,9 +197,7 @@ pub(super) fn test_page_vm() -> PageVm {
     test_page_vm_with_config(FetchConfig::default(), Vec::new())
 }
 
-async fn take_stylesheet_networking_task(
-    page_vm: &mut PageVm,
-) -> RendererPageStylesheetNetworkingTask {
+async fn take_stylesheet_networking_task(page_vm: &mut PageVm) -> RendererPageResourceCompletion {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
         if let Some(task) = page_vm.take_stylesheet_networking_body_task_for_test() {
@@ -217,10 +214,10 @@ async fn take_stylesheet_networking_task(
 
 async fn apply_stylesheet_networking_task(page_vm: &mut PageVm) -> anyhow::Result<()> {
     let task = take_stylesheet_networking_task(page_vm).await;
-    let outcome = page_vm.apply_selected_page_stylesheet_networking_turn(task)?;
+    let outcome = page_vm.apply_selected_page_resource_completion_turn(task)?;
     assert_eq!(
-        outcome.action.target_effect,
-        PageStylesheetNetworkingTargetEffect::AppliedToCurrentOwner
+        outcome.action.document_effect,
+        PageResourceCompletionDocumentEffect::AppliedToCurrentOwner
     );
     Ok(())
 }

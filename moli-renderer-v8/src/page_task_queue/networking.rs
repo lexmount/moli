@@ -11,10 +11,9 @@ use crate::{
 
 use super::{
     PageConnectedStyleEventTurnAction, PageMainParserContinuationTurnAction, PageRuntimeWakeSignal,
-    PageStylesheetNetworkingTurnAction, PageTextTrackLoadTurnAction,
-    PageWorkerHostBridgeTurnAction, RendererOwnerWakeSender, RendererPageConnectedStyleEventTask,
-    RendererPageMainParserContinuationOwner, RendererPageMainParserContinuationTask,
-    RendererPageStylesheetNetworkingTask, RendererPageStylesheetTaskOwner,
+    PageTextTrackLoadTurnAction, PageWorkerHostBridgeTurnAction, RendererOwnerWakeSender,
+    RendererPageConnectedStyleEventTask, RendererPageMainParserContinuationOwner,
+    RendererPageMainParserContinuationTask, RendererPageStylesheetTaskOwner,
     RendererPageTextTrackLoadOwner, RendererPageTextTrackLoadTask,
     RendererPageWorkerHostBridgeOwner, RendererPageWorkerHostBridgeTask,
 };
@@ -26,7 +25,6 @@ pub(crate) enum RendererPageNetworkingOwner {
     MainParserContinuation(RendererPageMainParserContinuationOwner),
     StyleElementEvent(RendererPageStylesheetTaskOwner),
     TextTrackLoad(RendererPageTextTrackLoadOwner),
-    StylesheetCompletion(RendererPageStylesheetTaskOwner),
     WorkerHostBridge(RendererPageWorkerHostBridgeOwner),
 }
 
@@ -37,7 +35,6 @@ pub(crate) enum RendererPageNetworkingTask {
     MainParserContinuation(RendererPageMainParserContinuationTask),
     StyleElementEvent(RendererPageConnectedStyleEventTask),
     TextTrackLoad(RendererPageTextTrackLoadTask),
-    StylesheetCompletion(RendererPageStylesheetNetworkingTask),
     WorkerHostBridge(RendererPageWorkerHostBridgeTask),
 }
 
@@ -54,9 +51,6 @@ impl RendererPageNetworkingTask {
                 RendererPageNetworkingOwner::StyleElementEvent(task.owner())
             }
             Self::TextTrackLoad(task) => RendererPageNetworkingOwner::TextTrackLoad(task.owner()),
-            Self::StylesheetCompletion(task) => {
-                RendererPageNetworkingOwner::StylesheetCompletion(task.owner())
-            }
             Self::WorkerHostBridge(task) => {
                 RendererPageNetworkingOwner::WorkerHostBridge(task.owner())
             }
@@ -213,7 +207,6 @@ impl RendererPageNetworkingSource {
             RendererPageNetworkingTask::MainParserContinuation(_)
             | RendererPageNetworkingTask::StyleElementEvent(_)
             | RendererPageNetworkingTask::TextTrackLoad(_)
-            | RendererPageNetworkingTask::StylesheetCompletion(_)
             | RendererPageNetworkingTask::WorkerHostBridge(_) => None,
         }
     }
@@ -230,7 +223,6 @@ impl RendererPageNetworkingSource {
             RendererPageNetworkingTask::MainParserContinuation(_)
             | RendererPageNetworkingTask::StyleElementEvent(_)
             | RendererPageNetworkingTask::TextTrackLoad(_)
-            | RendererPageNetworkingTask::StylesheetCompletion(_)
             | RendererPageNetworkingTask::WorkerHostBridge(_) => return None,
         }
         let (ready, task) = self.pop_front_task()?;
@@ -255,7 +247,6 @@ pub(crate) enum PageNetworkingTurnAction {
     MainParserContinuation(PageMainParserContinuationTurnAction),
     StyleElementEvent(PageConnectedStyleEventTurnAction),
     TextTrackLoad(PageTextTrackLoadTurnAction),
-    StylesheetCompletion(PageStylesheetNetworkingTurnAction),
     WorkerHostBridge(PageWorkerHostBridgeTurnAction),
 }
 

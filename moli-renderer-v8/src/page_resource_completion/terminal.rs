@@ -19,6 +19,8 @@ use super::{
 /// Document that created it.
 #[derive(Debug)]
 pub(crate) enum RendererPageResourceTerminal {
+    Stylesheet(Box<crate::page_task_queue::RendererPageStylesheetNetworkingTask>),
+    CssImageDecode(crate::native_bridge::CssImageDecodeCompletion),
     DocumentWriteExternalScript {
         completion: DocumentWriteExternalScriptLoadCompletion,
     },
@@ -82,6 +84,35 @@ pub(crate) struct RendererPageResourceCompletion {
 }
 
 impl RendererPageResourceCompletion {
+    pub(crate) fn stylesheet(
+        task: crate::page_task_queue::RendererPageStylesheetNetworkingTask,
+    ) -> Self {
+        Self {
+            root_document: task.owner().root_document(),
+            terminal: RendererPageResourceTerminal::Stylesheet(Box::new(task)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_stylesheet_for_test(
+        self,
+    ) -> crate::page_task_queue::RendererPageStylesheetNetworkingTask {
+        let RendererPageResourceTerminal::Stylesheet(task) = self.terminal else {
+            panic!("expected a stylesheet terminal");
+        };
+        *task
+    }
+
+    pub(crate) fn css_image_decode(
+        root_document: RendererDocumentToken,
+        completion: crate::native_bridge::CssImageDecodeCompletion,
+    ) -> Self {
+        Self {
+            root_document,
+            terminal: RendererPageResourceTerminal::CssImageDecode(completion),
+        }
+    }
+
     pub(crate) fn document_write_external_script(
         root_document: RendererDocumentToken,
         completion: DocumentWriteExternalScriptLoadCompletion,
@@ -268,6 +299,15 @@ impl RendererPageResourceCompletion {
 
     pub(crate) fn owner(&self) -> RendererPageResourceCompletionOwner {
         match &self.terminal {
+            RendererPageResourceTerminal::Stylesheet(task) => {
+                RendererPageResourceCompletionOwner::stylesheet(task.owner())
+            }
+            RendererPageResourceTerminal::CssImageDecode(completion) => {
+                RendererPageResourceCompletionOwner::css_image_decode(
+                    self.root_document,
+                    completion.owner(),
+                )
+            }
             RendererPageResourceTerminal::DocumentWriteExternalScript { completion } => {
                 RendererPageResourceCompletionOwner::document_write_external_script(
                     self.root_document,
@@ -370,6 +410,10 @@ impl RendererPageResourceCompletion {
 
     pub(crate) fn activity_source(&self) -> RendererOwnerResourceActivitySource {
         match &self.terminal {
+            RendererPageResourceTerminal::Stylesheet(_)
+            | RendererPageResourceTerminal::CssImageDecode(_) => {
+                RendererOwnerResourceActivitySource::Stylesheet
+            }
             RendererPageResourceTerminal::DocumentWriteExternalScript { .. } => {
                 RendererOwnerResourceActivitySource::DocumentWriteExternalScript
             }
