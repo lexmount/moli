@@ -55,3 +55,25 @@ fn reflection_keeps_foreign_attribute_identity_across_documents() {
     "##).unwrap();
     assert_eq!(result, "");
 }
+
+#[test]
+fn boolean_reflection_uses_html_presence_across_lists_and_controls() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            for (const [tag, key, attr] of [['ol','reversed','reversed'],['optgroup','disabled','disabled'],
+                    ['input','readOnly','readonly'],['textarea','required','required'],
+                    ['button','disabled','disabled'],['select','multiple','multiple'],['option','defaultSelected','selected']]) {
+                const node = document.createElement(tag);
+                node.setAttributeNS('urn:example', 'x:' + attr, 'true');
+                if (node[key]) return false;
+                node.setAttribute(attr, 'false');
+                if (!node[key]) return false;
+                node[key] = false;
+                if (node.hasAttributeNS(null, attr) || !node.hasAttributeNS('urn:example', attr)) return false;
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
