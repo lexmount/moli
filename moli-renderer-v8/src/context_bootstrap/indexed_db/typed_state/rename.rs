@@ -38,7 +38,7 @@ pub(in crate::context_bootstrap::indexed_db) fn rename_indexed_db_object_store<'
             }
         }
     }
-    sync_transaction_object_store_names_from_database(scope, transaction, database);
+    sync_transaction_scope_from_database(scope, transaction, database);
     Ok(())
 }
 
