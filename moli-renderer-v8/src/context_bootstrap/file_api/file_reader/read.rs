@@ -2,6 +2,7 @@ use super::*;
 use crate::web_api_interfaces;
 use crate::webidl;
 use moli_file_api::{file_reader_binary_string, file_reader_data_url, file_reader_text};
+use moli_webapi_declare::WebApiInstance;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "FileReader.read")]
@@ -30,11 +31,11 @@ struct FileReaderReadAsTextArgs<'s> {
 
 pub(in crate::context_bootstrap) fn file_reader_read_as_text_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let reader = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("FileReader receiver validated by WebIDL");
+    let reader = instance.target();
     let Some(parsed) = webidl::parse_args::<FileReaderReadAsTextArgs<'s>>(scope, &args) else {
         return;
     };
@@ -56,11 +57,11 @@ pub(in crate::context_bootstrap) fn file_reader_read_as_text_callback<'s>(
 
 pub(in crate::context_bootstrap) fn file_reader_read_as_data_url_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let reader = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("FileReader receiver validated by WebIDL");
+    let reader = instance.target();
     let Some(parsed) = webidl::parse_args::<FileReaderReadBlobArgs<'s>>(scope, &args) else {
         return;
     };
@@ -75,11 +76,11 @@ pub(in crate::context_bootstrap) fn file_reader_read_as_data_url_callback<'s>(
 
 pub(in crate::context_bootstrap) fn file_reader_read_as_array_buffer_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let reader = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("FileReader receiver validated by WebIDL");
+    let reader = instance.target();
     let Some(parsed) = webidl::parse_args::<FileReaderReadBlobArgs<'s>>(scope, &args) else {
         return;
     };
@@ -97,11 +98,11 @@ pub(in crate::context_bootstrap) fn file_reader_read_as_array_buffer_callback<'s
 
 pub(in crate::context_bootstrap) fn file_reader_read_as_binary_string_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let reader = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("FileReader receiver validated by WebIDL");
+    let reader = instance.target();
     let Some(parsed) = webidl::parse_args::<FileReaderReadBlobArgs<'s>>(scope, &args) else {
         return;
     };
@@ -119,11 +120,11 @@ pub(in crate::context_bootstrap) fn file_reader_read_as_binary_string_callback<'
 
 pub(in crate::context_bootstrap) fn file_reader_abort_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let reader = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("FileReader receiver validated by WebIDL");
+    let reader = instance.target();
     if file_reader_ready_state(scope, reader) != 1.0 {
         set_file_reader_result(scope, reader, v8::null(scope).into());
         rv.set_undefined();

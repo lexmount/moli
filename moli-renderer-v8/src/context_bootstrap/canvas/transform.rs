@@ -2,19 +2,19 @@
 
 use crate::web_api_interfaces;
 use moli_geometry::DomMatrixComponents;
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::CanvasRenderingContext2D, enumerable)]
 struct CanvasTransformPrototypeDeclaration {
-    #[webapi(method = "getTransform", length = 0, callback = get_transform_callback)]
+    #[webapi(method = "getTransform", length = 0, resolved_callback = get_transform_callback)]
     get_transform: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::OffscreenCanvasRenderingContext2D, enumerable)]
 struct OffscreenCanvasTransformPrototypeDeclaration {
-    #[webapi(method = "getTransform", length = 0, callback = get_transform_callback)]
+    #[webapi(method = "getTransform", length = 0, resolved_callback = get_transform_callback)]
     get_transform: (),
 }
 
@@ -38,11 +38,11 @@ pub(crate) fn install_canvas_transform_bindings<'s>(
 
 fn get_transform_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated canvas receiver has native identity");
+    let context = instance.target();
     let [a, b, c, d, e, f] = super::state::canvas_path_state(scope, context)
         .borrow()
         .transform()

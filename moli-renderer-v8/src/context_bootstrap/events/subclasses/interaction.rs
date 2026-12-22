@@ -2,17 +2,15 @@ use super::super::event_attribute;
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::PageScriptHost;
 use crate::web_api_interfaces;
-use moli_webapi_declare::web_api_object_target;
 
 fn native_node_identity<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
 ) -> Option<(*mut PageScriptHost, DomHandle)> {
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
-    if !web_api_interfaces::Node::is_instance(scope, object) {
-        return None;
-    }
-    let target = web_api_object_target(scope, object)?;
+    let target = web_api_interfaces::Node::DESCRIPTOR
+        .resolve_instance(scope, object)?
+        .target();
     let context = target.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, target).ok()

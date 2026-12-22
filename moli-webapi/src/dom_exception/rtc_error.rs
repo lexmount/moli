@@ -1,5 +1,6 @@
 use super::*;
 use moli_v8_util::apply_webidl_constructor_prototype_fallback;
+use moli_webapi_declare::WebApiInstance;
 use webidl::WebIdlDictionarySerialize;
 
 const ERROR_DETAIL: &str = "__moliRtcErrorDetail";
@@ -60,15 +61,15 @@ struct ObjectDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::RTCError, enumerable)]
 struct PrototypeDeclaration {
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, ERROR_DETAIL))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, ERROR_DETAIL))]
     error_detail: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, SDP_LINE_NUMBER))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, SDP_LINE_NUMBER))]
     sdp_line_number: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, SCTP_CAUSE_CODE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, SCTP_CAUSE_CODE))]
     sctp_cause_code: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, RECEIVED_ALERT))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, RECEIVED_ALERT))]
     received_alert: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, SENT_ALERT))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, SENT_ALERT))]
     sent_alert: (),
 }
 
@@ -115,14 +116,14 @@ pub fn rtc_error_constructor_callback<'s>(
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let slot = v8::Local::<v8::String>::try_from(args.data())
         .expect("RTCError attribute slot")
         .to_rust_string_lossy(scope);
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("RTCError receiver was validated");
+    let receiver = instance.target();
     if let Some(value) = get_private_value(scope, receiver, &slot) {
         rv.set(value);
     }

@@ -483,6 +483,35 @@ fn shared_new_target_fallback_uses_the_target_realm_without_repeating_proxy_gett
 }
 
 #[test]
+fn exception_conversions_read_the_same_native_target_as_the_accessors() {
+    with_values(|scope| {
+        let object = eval(
+            scope,
+            "new WebTransportError('native message', {source:'session', streamErrorCode:7})",
+        )
+        .to_object(scope)
+        .unwrap();
+        let handler = v8::Object::new(scope);
+        let proxy = v8::Proxy::new(scope, object, handler).unwrap();
+        assert!(dom_exception::dom_exception_clone_fields(scope, proxy.into()).is_none());
+        moli_webapi_declare::register_web_api_proxy(scope, proxy).unwrap();
+        publish(scope, "transportProxy", proxy.into());
+        assert!(eval(scope, "transportProxy.message === 'native message' && transportProxy.streamErrorCode === 7").is_true());
+        let (message, _) = dom_exception::dom_exception_clone_fields(scope, proxy.into()).unwrap();
+        assert_eq!(message, "native message");
+        let payload =
+            dom_exception::web_transport_error_clone_payload_from_object(scope, proxy.into())
+                .unwrap();
+        assert_eq!(payload.stream_error_code, Some(7));
+        proxy.revoke();
+        assert!(
+            dom_exception::web_transport_error_clone_payload_from_object(scope, proxy.into())
+                .is_none()
+        );
+    });
+}
+
+#[test]
 fn native_error_and_transport_clone_builders_use_destination_intrinsics_after_global_replacement() {
     ensure_v8();
     let mut isolate = v8::Isolate::new(Default::default());
@@ -727,6 +756,14 @@ fn raw_video_frame_conversion_and_clone_without_a_renderer() {
           const output = new Uint8Array(4);
           cloned.copyTo(output, {format: 'RGBA'});
           check(output.join() === '40,20,30,50', 'identity color and alpha');
+          const victim = cloned.clone();
+          let error;
+          try {
+            victim.allocationSize({get format() { victim.close(); return 'RGBA'; }});
+          } catch (e) { error = e; }
+          check(error?.name === 'InvalidStateError', 'frame closed during conversion');
+          check(victim.codedWidth === 0 && victim.timestamp === 9 && cloned.codedWidth === 1,
+                'resource state must be read after argument conversion');
         "#,
         );
     });

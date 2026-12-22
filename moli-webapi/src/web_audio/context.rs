@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::event_target::SIMPLE_EVENT_TARGET_LISTENERS_SLOT;
+use moli_webapi_declare::WebApiInstance;
 use offline_context_options::{
     RenderSizeCategory, RenderSizeHint, parse_offline_audio_context_options,
 };
@@ -193,11 +194,11 @@ fn render_quantum<'s>(
 
 pub fn current_time_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s>,
 ) {
-    let context = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated audio context");
+    let context = instance.target();
     rv.set_double(web_audio_number_slot(scope, context, AUDIO_CONTEXT_TIME_SLOT).unwrap_or(0.0));
 }
 

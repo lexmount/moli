@@ -10,7 +10,7 @@ use moli_v8_util::{
     array_buffer_from_bytes, get_private_value, set_private_value, throw_range_error,
     throw_type_error, v8str,
 };
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl as webidl;
 
 pub use samples::AudioSampleFormat;
@@ -116,25 +116,25 @@ struct AudioDataObject<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AudioData, enumerable)]
 struct AudioDataPrototype {
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, FORMAT))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, FORMAT))]
     format: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, SAMPLE_RATE))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, SAMPLE_RATE))]
     sample_rate: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, FRAMES))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, FRAMES))]
     number_of_frames: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, CHANNELS))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, CHANNELS))]
     number_of_channels: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, TIMESTAMP))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, TIMESTAMP))]
     timestamp: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, DURATION))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, DURATION))]
     duration: (),
-    #[webapi(method, length = 1, callback = allocation_size)]
+    #[webapi(method, length = 1, resolved_callback = allocation_size)]
     allocation_size: (),
-    #[webapi(method, length = 2, callback = copy_to)]
+    #[webapi(method, length = 2, resolved_callback = copy_to)]
     copy_to: (),
-    #[webapi(method, length = 0, callback = clone_audio)]
+    #[webapi(method, length = 0, resolved_callback = clone_audio)]
     clone: (),
-    #[webapi(method, length = 0, callback = close)]
+    #[webapi(method, length = 0, resolved_callback = close)]
     close: (),
 }
 
@@ -259,25 +259,29 @@ pub fn constructor<'s>(
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    let target = web_api_object_target(scope, args.this()).expect("AudioData receiver");
+    let target = instance.target();
     rv.set(get_private_value(scope, target, &slot).expect("AudioData slot"));
 }
 
 fn resource<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<(v8::Local<'s, v8::Object>, v8::Local<'s, v8::ArrayBuffer>)> {
-    let target = web_api_object_target(scope, object)?;
+    let target = instance.target();
     let data = v8::Local::try_from(get_private_value(scope, target, DATA)?).ok()?;
     Some((target, data))
 }
 
 pub fn is_closed<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) -> bool {
-    resource(scope, object).is_none()
+    web_api_interfaces::AudioData::DESCRIPTOR
+        .resolve_instance(scope, object)
+        .and_then(|instance| resource(scope, instance))
+        .is_none()
 }
 
 fn read_info<'s>(
@@ -304,9 +308,9 @@ fn read_info<'s>(
 
 fn require_open<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    instance: WebApiInstance<'s>,
 ) -> Option<(AudioDataInfo, v8::Local<'s, v8::ArrayBuffer>)> {
-    let Some((target, data)) = resource(scope, object) else {
+    let Some((target, data)) = resource(scope, instance) else {
         webidl::throw_dom_exception(scope, "InvalidStateError", "The AudioData is closed.");
         return None;
     };
@@ -315,6 +319,7 @@ fn require_open<'s>(
 
 fn allocation_size<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -322,7 +327,7 @@ fn allocation_size<'s>(
     else {
         return;
     };
-    let Some((info, _)) = require_open(scope, args.this()) else {
+    let Some((info, _)) = require_open(scope, instance) else {
         return;
     };
     let Some(size) = options
@@ -337,6 +342,7 @@ fn allocation_size<'s>(
 
 fn copy_to<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -347,7 +353,7 @@ fn copy_to<'s>(
     else {
         return;
     };
-    let Some((info, data)) = require_open(scope, args.this()) else {
+    let Some((info, data)) = require_open(scope, instance) else {
         return;
     };
     let Some(plan) = options.plan(info) else {
@@ -367,10 +373,11 @@ fn copy_to<'s>(
 
 fn clone_audio<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some((info, data)) = require_open(scope, args.this())
+    if let Some((info, data)) = require_open(scope, instance)
         && let Ok(clone) = info.declaration(data).bind(scope)
     {
         rv.set(clone.into());
@@ -379,14 +386,23 @@ fn clone_audio<'s>(
 
 fn close<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     _: v8::ReturnValue<'_, v8::Value>,
 ) {
-    close_object(scope, args.this());
+    close_audio(scope, instance);
 }
 
 pub fn close_object<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) {
-    if let Some((target, _)) = resource(scope, object) {
+    if let Some(instance) =
+        web_api_interfaces::AudioData::DESCRIPTOR.resolve_instance(scope, object)
+    {
+        close_audio(scope, instance);
+    }
+}
+
+fn close_audio<'s>(scope: &mut v8::PinScope<'s, '_>, instance: WebApiInstance<'s>) {
+    if let Some((target, _)) = resource(scope, instance) {
         let null = v8::null(scope);
         let zero = v8::Integer::new(scope, 0);
         set_private_value(scope, target, DATA, null.into());
@@ -401,7 +417,8 @@ pub fn clone_payload_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<AudioDataClonePayload> {
-    let (target, data) = resource(scope, object)?;
+    let instance = web_api_interfaces::AudioData::DESCRIPTOR.resolve_instance(scope, object)?;
+    let (target, data) = resource(scope, instance)?;
     Some(AudioDataClonePayload {
         info: read_info(scope, target),
         bytes: data
