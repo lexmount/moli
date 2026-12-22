@@ -73,24 +73,6 @@ pub(in crate::native_bridge::element) fn form_dom_string_property_value<'s>(
     }
 }
 
-pub(in crate::native_bridge::element) fn set_form_dom_string_attribute_property_on_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    attribute: &str,
-    value: v8::Local<'s, v8::Value>,
-    owner: &'static str,
-    property: &'static str,
-) {
-    let Some(value) = form_dom_string_property_value(scope, value, owner, property, false) else {
-        return;
-    };
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
-    else {
-        return;
-    };
-    set_reflected_attribute(scope, runtime_ptr, handle, attribute, &value);
-}
-
 pub(in crate::native_bridge::element) fn textarea_getter_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,

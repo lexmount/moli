@@ -2,6 +2,7 @@ use super::*;
 use crate::custom_elements::is_form_associated_custom_element_handle;
 use crate::native_bridge::bridge::wrapped_handle_value_for_receiver;
 use crate::native_bridge::element::html_element_getter_receiver;
+use crate::native_bridge::element::set_dom_string_attribute_property_on_object;
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 use std::ops::ControlFlow;
 
@@ -32,7 +33,7 @@ pub(in crate::native_bridge) fn form_action_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "action",
@@ -56,7 +57,7 @@ pub(in crate::native_bridge) fn form_accept_charset_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "accept-charset",
@@ -96,7 +97,7 @@ pub(in crate::native_bridge) fn form_autocomplete_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "autocomplete",
@@ -137,7 +138,7 @@ pub(in crate::native_bridge) fn form_enctype_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "enctype",
@@ -161,7 +162,7 @@ pub(in crate::native_bridge) fn form_encoding_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "enctype",
@@ -537,7 +538,7 @@ pub(in crate::native_bridge) fn form_name_setter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_form_dom_string_attribute_property_on_object(
+    set_dom_string_attribute_property_on_object(
         scope,
         args.this(),
         "name",
