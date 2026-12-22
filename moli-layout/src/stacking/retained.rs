@@ -20,6 +20,7 @@ struct OrderNode {
 pub(crate) struct OrderEdit {
     root: LayoutBoxId,
     nodes: Vec<OrderNode>,
+    top_layer: Vec<LayoutBoxId>,
     closed: bool,
 }
 
@@ -65,6 +66,7 @@ pub(crate) struct OrderIndex {
     sequence: Vec<usize>,
     interior_probes: Vec<LayoutBoxId>,
     contexts: HashMap<LayoutBoxId, Slots>,
+    top_layer: Slots,
     // A block flow participates in three non-contiguous painting phases.
     // Only track anchors for actual numeric relayout boundaries.
     flows: HashMap<LayoutBoxId, [usize; 3]>,
@@ -101,6 +103,7 @@ impl OrderIndex {
             );
         }
         let mut stack: Vec<(LayoutBoxId, Slots)> = Vec::new();
+        self.top_layer.end = events.len();
         for (i, &event) in events.iter().enumerate() {
             match event {
                 BoxBackground(id)
@@ -122,7 +125,11 @@ impl OrderIndex {
                     }
                 }
                 PushStackingContext(id) => {
-                    if let Some((_, parent)) = stack.last_mut()
+                    if stack.is_empty() && id != world.root {
+                        self.top_layer
+                            .before
+                            .push(((0, self.sequence[world.boxes.index_of(id)]), i));
+                    } else if let Some((_, parent)) = stack.last_mut()
                         && let Role::Context(z) = role(world, id)
                         && z >= 0
                     {
@@ -154,9 +161,9 @@ impl OrderIndex {
             }
         }
     }
-    /// A positive context that owns a complete storage suffix can use the
-    /// same sequence from the first publication through removal. The base
-    /// events keep only the permanent phases, including trailing outlines.
+    /// Top-layer and positive contexts that own a complete storage suffix
+    /// can use the same sequence from first publication through removal.
+    /// Base events retain the permanent phases, including trailing outlines.
     pub(crate) fn group_contexts<N: Copy + Debug + Eq + Hash>(
         &mut self,
         world: &LayoutWorld<N>,
@@ -164,8 +171,14 @@ impl OrderIndex {
         last_clip: Option<usize>,
     ) {
         use PaintOrderEvent::*;
-        let Some(root) = self.contexts.get_mut(&world.root) else {
+        let Some(document) = self.contexts.get_mut(&world.root) else {
             return;
+        };
+        let top_layer = !self.top_layer.before.is_empty();
+        let root = if top_layer {
+            &mut self.top_layer
+        } else {
+            document
         };
         let mut end = root.end;
         let mut base = self.sequence.len();
@@ -174,8 +187,7 @@ impl OrderIndex {
                 break;
             };
             let first = world.boxes.index_of(id);
-            if z <= 0
-                || !world.boxes[id].style.is_absolute_positioned()
+            if (!top_layer && (z <= 0 || !world.boxes[id].style.is_absolute_positioned()))
                 || first >= base
                 || last_clip.is_some_and(|clip| clip >= first)
                 || events[end - 1] != PopStackingContext(id)
@@ -286,6 +298,7 @@ impl OrderEdit {
             Self {
                 root,
                 nodes,
+                top_layer: world.top_layer.clone(),
                 closed,
             },
             inline,
@@ -317,7 +330,7 @@ impl OrderEdit {
             return None;
         }
         if delta == 0 {
-            if old != nodes {
+            if old != nodes || self.top_layer != updated.top_layer {
                 return None;
             }
             // Rebuilding probes also reprojects any inserted groups that
@@ -353,6 +366,14 @@ impl OrderEdit {
                 return None;
             }
             let root = index.groups[retired].root;
+            if self
+                .top_layer
+                .iter()
+                .filter(|&&id| id != root)
+                .ne(&updated.top_layer)
+            {
+                return None;
+            }
             index.groups.retain(|g| g.root != root);
             return Some(base);
         }
@@ -365,6 +386,16 @@ impl OrderEdit {
             return None;
         }
         let node = &nodes[start];
+        let top_layer = node.role == Role::TopLayer;
+        if top_layer {
+            // A newly opened context follows the entire existing stack.
+            // A previously hidden entry can instead appear in the middle.
+            if updated.top_layer.split_last() != Some((&node.id, self.top_layer.as_slice())) {
+                return None;
+            }
+        } else if self.top_layer != updated.top_layer {
+            return None;
+        }
         if node.role == Role::Flow {
             // Derive each insertion point from the same three phases used by
             // emit_flow. Require an unbroken run of simple block siblings.
@@ -414,45 +445,16 @@ impl OrderEdit {
             }
             return Some(base);
         }
-        if !world.boxes[node.id].style.is_absolute_positioned()
+        if (!top_layer && !world.boxes[node.id].style.is_absolute_positioned())
             || nodes[start + 1..start + delta]
                 .iter()
                 .any(|b| b.parent.is_none_or(|p| inline.slot(world, p) < start))
         {
             return None;
         }
-        let mut context = node.parent?;
-        while context != world.root && !matches!(role(world, context), Role::Context(_)) {
-            context = world.boxes[context].parent?;
-        }
-        let z = match node.role {
-            Role::Context(z) if z >= 0 => z,
-            Role::Positioned => 0,
-            _ => return None,
-        };
-        let bucket = index.contexts.get(&context)?;
-        // The retained prefix has the same pre-order. The new group follows
-        // its predecessor and precedes any existing entry of the next rank.
-        let predecessor = nodes[..start]
-            .iter()
-            .rev()
-            .find_map(|b| index.sequence.get(world.boxes.index_of(b.id)).copied())?;
-        let mut slot = bucket
-            .before
-            .iter()
-            .find(|(key, _)| *key > (z, predecessor))
-            .map_or(bucket.end, |&(_, i)| i);
-        // A top-layer box is outside its ancestors' content clips. Their
-        // scrollbars still follow the last clipped event, before this box.
-        if world.boxes[node.id].style.is_in_top_layer() {
-            while matches!(events.get(slot), Some(PaintOrderEvent::Scrollbar(id)) if *id != context)
-            {
-                slot += 1;
-            }
-        }
         let sequence = (0..nodes.len()).collect::<Vec<_>>();
         let mut added = Vec::new();
-        if z > 0 {
+        if matches!(node.role, Role::TopLayer | Role::Context(_)) {
             emit_context(world, node.id, &sequence, &inline, &mut added);
         } else {
             let mut stacking = StackingDescendants::default();
@@ -479,7 +481,40 @@ impl OrderEdit {
         }) {
             return None;
         }
+        if top_layer {
+            index.groups.push(PaintGroup {
+                root: node.id,
+                key: (0, 0),
+                count: delta,
+                slot: events.len(),
+                events: added.into_boxed_slice(),
+            });
+            return Some(base);
+        }
+        let mut context = node.parent?;
+        while context != world.root
+            && !matches!(role(world, context), Role::Context(_) | Role::TopLayer)
+        {
+            context = world.boxes[context].parent?;
+        }
+        let z = match node.role {
+            Role::Context(z) if z >= 0 => z,
+            Role::Positioned => 0,
+            _ => return None,
+        };
+        let bucket = index.contexts.get(&context)?;
+        // The retained prefix has the same pre-order. The new group follows
+        // its predecessor and precedes any existing entry of the next rank.
+        let predecessor = nodes[..start]
+            .iter()
+            .rev()
+            .find_map(|b| index.sequence.get(world.boxes.index_of(b.id)).copied())?;
         let key = (z, predecessor);
+        let slot = bucket
+            .before
+            .iter()
+            .find(|(other, _)| *other > key)
+            .map_or(bucket.end, |&(_, i)| i);
         // Equal-z siblings may share a gap in the original sequence. Resolve
         // that tie using the new tree order, including reinsertions.
         let mut at = index

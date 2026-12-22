@@ -347,7 +347,9 @@ impl InlineOrder {
 /// CSS atomic pseudo-contexts have their own block/float/inline stages, while
 /// positioned descendants and real stacking contexts escape to the enclosing
 /// real stacking context. They must not inherit one flattened paint level.
-pub(crate) fn build_paint_order<N>(world: &LayoutWorld<N>) -> (Vec<PaintOrderEvent>, Vec<usize>)
+pub(crate) fn build_paint_order<N>(
+    world: &LayoutWorld<N>,
+) -> (Vec<PaintOrderEvent>, Vec<usize>, usize)
 where
     N: Copy + Debug + Eq + Hash,
 {
@@ -357,7 +359,13 @@ where
     let inline = InlineOrder::new(world);
     let mut events = Vec::with_capacity(world.boxes.len() * 4);
     emit_context(world, world.root, &sequence, &inline, &mut events);
-    (events, sequence)
+    let root_end = events.len();
+    // Top-layer contexts are siblings of the root. Neither ancestor effects
+    // nor author z-index can reorder them with the rest of the document.
+    for &id in &world.top_layer {
+        emit_context(world, id, &sequence, &inline, &mut events);
+    }
+    (events, sequence, root_end)
 }
 
 fn assign_tree_order<N>(
@@ -414,6 +422,7 @@ fn emit_context<N>(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {
+    TopLayer,
     Context(i32),
     Positioned,
     Float,
@@ -424,7 +433,9 @@ pub(crate) enum Role {
 pub(crate) fn role<N: Copy + Debug + Eq + Hash>(world: &LayoutWorld<N>, id: LayoutBoxId) -> Role {
     let b = &world.boxes[id];
     let item = is_flex_or_grid_item(world, id);
-    if b.creates_stacking_context(false, item) {
+    if b.style.is_in_top_layer() {
+        Role::TopLayer
+    } else if b.creates_stacking_context(false, item) {
         Role::Context(b.style.explicit_z_index().unwrap_or(0))
     } else if b.style.position() != LayoutPosition::Static {
         Role::Positioned
@@ -449,6 +460,9 @@ fn collect_subtree<N>(
 {
     let layout_box = &world.boxes[id];
     let role = role(world, id);
+    if role == Role::TopLayer {
+        return;
+    }
     if let Role::Context(z_index) = role {
         let context = ChildContext {
             id,

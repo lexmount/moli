@@ -610,6 +610,8 @@ where
     /// Native track positions and names read by Taffy's out-of-flow pass.
     pub(crate) native_grid_details: HashMap<LayoutBoxId, DetailedLayoutInfo<Atom>>,
     pub(crate) source_mapping: HashMap<N, LayoutBoxId>,
+    /// Rendered top-layer boxes in opening order, retained for style-only projections.
+    pub(crate) top_layer: Vec<LayoutBoxId>,
     pub(crate) image_box_changes: crate::ImageBoxChanges<N>,
     /// Password shadows share their mask offsets between selection and projection.
     pub(crate) password_offsets: HashMap<N, crate::form::PasswordOffsetMap>,
@@ -999,6 +1001,7 @@ where
             grid_layout_outputs: HashMap::new(),
             native_grid_details: HashMap::new(),
             source_mapping: HashMap::new(),
+            top_layer: Vec::new(),
             image_box_changes: crate::ImageBoxChanges::new(true),
             password_offsets: HashMap::new(),
             display_contents_mapping: HashMap::new(),

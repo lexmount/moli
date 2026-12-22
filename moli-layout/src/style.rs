@@ -1416,6 +1416,7 @@ impl ResolvedLayoutStyle {
         containment_eligible: bool,
     ) -> bool {
         if is_root
+            || self.is_in_top_layer()
             || self.opacity < 1.0
             || self.blend_mode != PaintBlendMode::Normal
             || self.establishes_transform_containing_block

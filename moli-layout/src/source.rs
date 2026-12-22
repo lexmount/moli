@@ -646,6 +646,11 @@ pub trait LayoutSource {
         Self: 'a;
 
     fn root(&self) -> Self::NodeId;
+    /// Elements in the document's top layer, in opening order.
+    fn top_layer(&self) -> &[Self::NodeId] {
+        &[]
+    }
+
     /// Whether the view root is the document element associated with its
     /// layout viewport.
     ///

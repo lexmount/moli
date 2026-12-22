@@ -53,18 +53,28 @@ impl OwnerLifecycleTraversal {
 }
 
 impl NativeDom {
+    pub(super) fn update_top_layer(
+        &mut self,
+        owner: Option<NativeNodeId>,
+        handle: NativeNodeId,
+        open: bool,
+    ) {
+        if let Some(document) = owner
+            .and_then(|document| self.node_mut(document))
+            .and_then(|node| node.data_mut().as_document_mut())
+        {
+            document.update_top_layer(handle, open);
+        }
+    }
+
     pub(crate) fn set_dialog_modal(&mut self, handle: NativeNodeId, modal: bool) -> bool {
         let owner_document = self.node(handle).and_then(Node::owner_document);
         let did_change = self
             .node_mut(handle)
             .and_then(|node| node.data_mut().as_element_mut())
             .is_some_and(|element| element.set_dialog_modal(modal));
-        if did_change
-            && let Some(document) = owner_document
-                .and_then(|document| self.node_mut(document))
-                .and_then(|node| node.data_mut().as_document_mut())
-        {
-            document.update_modal_dialog(handle, modal);
+        if did_change {
+            self.update_top_layer(owner_document, handle, modal);
         }
         did_change
     }

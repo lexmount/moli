@@ -57,7 +57,7 @@ impl DomHost {
     pub fn active_modal_dialog_for_document(&self, document: DomHandle) -> Option<DomHandle> {
         self.node(document)?
             .as_document()?
-            .modal_dialogs()
+            .top_layer()
             .iter()
             .rev()
             .copied()
