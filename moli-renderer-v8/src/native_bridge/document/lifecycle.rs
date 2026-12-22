@@ -674,8 +674,7 @@ pub(crate) fn exec_command_select_all<'s>(
     document_handle: DomHandle,
 ) -> bool {
     use crate::native_bridge::element::{
-        construct_simple_event_for_target, dispatch_public_event,
-        text_control_set_selection_range_internal,
+        construct_simple_event_for_target, dispatch_public_event, select_text_control_contents,
     };
     let Some(target_handle) =
         exec_command_select_all_target(unsafe { &*runtime_ptr }, document_handle)
@@ -735,8 +734,7 @@ pub(crate) fn exec_command_select_all<'s>(
         }
     }
     if is_control {
-        // Clamp the endpoint against the current UTF-16 length after listeners run.
-        text_control_set_selection_range_internal(scope, runtime_ptr, target_handle, 0, u32::MAX);
+        select_text_control_contents(scope, runtime_ptr, target_handle);
         return true;
     }
     select_node_contents_in_current_window(scope, runtime_ptr, document, target_handle)
