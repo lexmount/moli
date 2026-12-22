@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn cloned_and_imported_inputs_preserve_dirty_values_and_checkedness() {
+    let mut vm = new_storage_html_test_vm("https://input-clone.test/");
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const other = document.implementation.createHTMLDocument();
+            for (const attached of [false, true]) {
+                const text = document.createElement('input');
+                const box = document.createElement('input');
+                box.type = 'checkbox';
+                if (attached) document.body.append(text, box);
+                text.defaultValue = 'start';
+                text.value = 'edited';
+                box.checked = true;
+                box.indeterminate = true;
+                for (const clone of [el => el.cloneNode(), el => other.importNode(el, true)]) {
+                    const field = clone(text);
+                    if (field.defaultValue !== 'start' || field.value !== 'edited') return 'value';
+                    field.defaultValue = 'next';
+                    if (field.value !== 'edited') return 'dirty value';
+                    const copy = clone(box);
+                    if (!copy.checked || copy.defaultChecked || !copy.indeterminate) return 'state';
+                    copy.defaultChecked = true;
+                    copy.defaultChecked = false;
+                    if (!copy.checked) return 'dirty checkedness';
+                    copy.checked = copy.indeterminate = false;
+                    if (!box.checked || !box.indeterminate) return 'shared';
+                }
+            }
+            return 'ok';
+        })()
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn textarea_default_value_preserves_dirty_values_equal_to_defaults() {
     let mut vm = new_parsed_test_vm(
         "https://textarea-default-value-dirty.test/",

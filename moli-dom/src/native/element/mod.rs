@@ -758,6 +758,24 @@ impl Element {
         self.control_state_mut().set_input_value(&value)
     }
 
+    /// Called after cloning attributes, before the new control is inserted.
+    /// Selection state and the list of selected files stay local to the source.
+    pub fn copy_input_or_textarea_state_from(&mut self, source: &Self) {
+        if !self.is_html_input() && !self.is_html_textarea() {
+            return;
+        }
+        let value = source.input_value();
+        if source.input_value_user_edited() {
+            self.set_input_value_from_user_edit(&value);
+        } else {
+            self.set_input_value_with_dirty(&value, source.input_value_dirty());
+        }
+        if self.is_html_input() {
+            self.set_checked_with_dirty(source.checked(), source.checked_dirty());
+            self.set_indeterminate(source.indeterminate());
+        }
+    }
+
     pub fn set_input_value_with_dirty(&mut self, value: &str, dirty: bool) -> bool {
         if !self.is_html_input() && !self.is_html_textarea() {
             return false;
