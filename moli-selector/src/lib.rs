@@ -1912,6 +1912,46 @@ mod tests {
     }
 
     #[test]
+    fn radio_indeterminate_respects_form_owner_and_missing_names() {
+        let url = url::Url::parse("https://example.test/").unwrap();
+        let mut host = DomHost::from_dom(NativeDom::new_html(url));
+        host.reset_html_document_shell();
+        let body = host.document_body_handle().unwrap();
+        let engine = QueryEngine;
+        let form = host.create_element("form");
+        assert!(host.set_attribute(form, "id", "group-owner"));
+        assert!(host.append_child(body, form));
+        let peer = host.create_element("input");
+        let target = host.create_element("input");
+        for radio in [peer, target] {
+            assert!(host.set_attribute(radio, "type", "radio"));
+            assert!(host.set_attribute(radio, "name", "choice"));
+        }
+        assert!(host.append_child(form, peer));
+        assert!(host.append_child(body, target));
+        assert!(host.set_checked_state(peer, true));
+        assert!(
+            engine
+                .matches_host(&host, target, ":indeterminate")
+                .unwrap()
+        );
+        assert!(host.set_attribute(target, "form", "group-owner"));
+        assert!(
+            !engine
+                .matches_host(&host, target, ":indeterminate")
+                .unwrap()
+        );
+        assert!(host.remove_attribute(peer, "name"));
+        assert!(host.remove_attribute(target, "name"));
+        assert!(
+            engine
+                .matches_host(&host, target, ":indeterminate")
+                .unwrap()
+        );
+        assert!(!engine.matches_host(&host, peer, ":indeterminate").unwrap());
+    }
+
+    #[test]
     fn dom_api_selectors_radio_indeterminate_walks_deep_dom_iteratively() {
         let url = url::Url::parse("https://example.test/").unwrap();
         let mut host = DomHost::from_dom(NativeDom::new_html(url));
