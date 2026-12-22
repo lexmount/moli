@@ -1230,6 +1230,13 @@ fn cue_is_active_at<'s>(
     start <= current_time && current_time < end
 }
 
+#[derive(crate::webidl::WebIdlArgs)]
+#[webidl(prefix = "TextTrackCueList.getCueById")]
+struct GetCueByIdArgs {
+    #[webidl(required, converter = "dom_string")]
+    id: String,
+}
+
 fn text_track_cue_list_get_cue_by_id_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1238,8 +1245,8 @@ fn text_track_cue_list_get_cue_by_id_callback<'s>(
     let Some(list) = text_track_cue_list_receiver(scope, &args) else {
         return;
     };
-    let Some(id) = callback_arg_string(scope, &args, 0) else {
-        rv.set_null();
+    let Some(GetCueByIdArgs { id }) = crate::webidl::parse_args::<GetCueByIdArgs>(scope, &args)
+    else {
         return;
     };
     if id.is_empty() {
@@ -1258,6 +1265,13 @@ fn text_track_cue_list_get_cue_by_id_callback<'s>(
     rv.set_null();
 }
 
+#[derive(crate::webidl::WebIdlArgs)]
+#[webidl(prefix = "TextTrackList.getTrackById")]
+struct GetTrackByIdArgs {
+    #[webidl(required, converter = "dom_string")]
+    id: String,
+}
+
 fn text_track_list_get_track_by_id_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1266,8 +1280,8 @@ fn text_track_list_get_track_by_id_callback<'s>(
     let Some(list) = text_track_list_receiver(scope, &args) else {
         return;
     };
-    let Some(id) = callback_arg_string(scope, &args, 0) else {
-        rv.set_null();
+    let Some(GetTrackByIdArgs { id }) = crate::webidl::parse_args::<GetTrackByIdArgs>(scope, &args)
+    else {
         return;
     };
     for item in indexed_items(scope, list) {
