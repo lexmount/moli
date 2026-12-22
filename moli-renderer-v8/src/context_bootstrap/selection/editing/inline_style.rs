@@ -1112,6 +1112,68 @@ impl EditingInlineStyleOverrides {
             .chain(self.script_position.map(ScriptPosition::change))
     }
 
+    // A wrapper emptied by removing its padding break can carry the new
+    // text's formatting. Never restyle the host or any existing content.
+    pub(super) fn reuse_placeholder_wrapper(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        document: DomHandle,
+        node: DomHandle,
+    ) -> Option<()> {
+        let runtime = unsafe { &*runtime_ptr };
+        let dom = runtime.dom_host();
+        let css = css_styling_enabled(runtime, document);
+        if node == self.host
+            || !dom.is_html_element_named(node, if css { "span" } else { "font" })
+            || dom.first_child(node).is_some()
+            || !is_inline_node(runtime, node)
+        {
+            return Some(());
+        }
+        for change in self.changes().filter(|change| !change.needs_source_edit()) {
+            if css {
+                // Decorations can share a property. Keep their separate lines
+                // and any explicit tags restored from the preceding run.
+                if change.legacy_tag(css).is_some()
+                    || change.property() == TEXT_DECORATION
+                    || self
+                        .run_tags
+                        .iter()
+                        .any(|&(style, _)| change.font_toggle() == Some((style, true)))
+                {
+                    continue;
+                }
+                write_editing_style(
+                    scope,
+                    runtime_ptr,
+                    node,
+                    change.property(),
+                    change.css_value(),
+                    false,
+                )?;
+            } else if let Some((name, value)) = change.font_attribute() {
+                if change.has_inline_declaration(unsafe { &*runtime_ptr }, node) {
+                    // Keep the style attribute in place so undo can restore
+                    // the declaration without reordering the attributes.
+                    let style = style_for_element_handle(scope, runtime_ptr, node)?;
+                    set_style_property_from_object(scope, style, change.property(), "", false);
+                }
+                unsafe { &mut *runtime_ptr }
+                    .set_attribute_appending_to_current_reaction_queue(
+                        scope,
+                        runtime_ptr,
+                        node,
+                        name,
+                        value,
+                    )
+                    .then_some(())?;
+            }
+        }
+        self.retain_changes_for_node(unsafe { &*runtime_ptr }, node);
+        Some(())
+    }
+
     fn retain_changes_for_node(&mut self, runtime: &PageScriptHost, node: DomHandle) {
         let mut observation = StyleObservation::new(runtime);
         for style in EditingInlineStyle::INDEPENDENT_TOGGLES {

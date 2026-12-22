@@ -190,7 +190,7 @@ pub(crate) fn replace_editable_selection_text(
     let dom = runtime.dom_host();
     let replacement_data = DomStringValue::from(replacement);
     let units = replacement_data.utf16_units();
-    let styles = (!units.is_empty() && order.is_eq())
+    let mut styles = (!units.is_empty() && order.is_eq())
         .then(|| typing_style_changes(runtime, document, start))
         .flatten();
     let window = scope.get_current_context().global(scope);
@@ -272,6 +272,11 @@ pub(crate) fn replace_editable_selection_text(
             start = range::native_range_boundary_handles(scope, range)?.start;
             if !insertion_point_is_editable(unsafe { &*runtime_ptr }, start.container) {
                 return None;
+            }
+            if parent == start.container
+                && let Some(styles) = styles.as_mut()
+            {
+                styles.reuse_placeholder_wrapper(scope, runtime_ptr, document, parent)?;
             }
         }
         let runtime = unsafe { &*runtime_ptr };

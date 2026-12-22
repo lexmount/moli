@@ -9805,6 +9805,55 @@ fn exec_command_forecolor_joins_compatible_runs_across_selection_boundaries() {
 }
 
 #[test]
+fn exec_command_typing_reuses_the_wrapper_of_a_padding_break() {
+    let mut vm = new_parsed_test_vm(
+        "https://typing-placeholder.test/",
+        "<!doctype html><div contenteditable></div><span contenteditable><br></span>",
+    );
+    let result = vm.eval(r##"
+(() => {
+  const box = document.querySelector("div");
+  const host = document.querySelector("body > span");
+  const selection = getSelection();
+  const exec = (command, value = "") => document.execCommand(command, false, value);
+  box.focus();
+  for (const [html, css, commands, check] of [
+    ['<font size="7"><br></font>', false, [["fontSize", "4"]],
+      el => el.outerHTML === '<font size="4">a</font>'],
+    ['<font id="x" style="font-size: 30px;" size="7"><br></font>', false,
+      [["fontSize", "4"], ["foreColor", "red"], ["bold"]],
+      el => el.id === "x" && el.size === "4" && el.color === "#ff0000" &&
+        el.getAttribute("style") === "" && el.innerHTML === "<b>a</b>"],
+    ['<span style="font-weight:bold"><br></span>', true, [["italic"]],
+      el => el.style.fontWeight === "bold" && el.style.fontStyle === "italic" && el.innerHTML === "a"],
+    ['<span style="font-weight:bold">x</span>', true, [["italic"]],
+      el => !el.style.fontStyle && el.firstElementChild?.style.fontStyle === "italic" &&
+        el.lastChild.data === "x"]
+  ]) {
+    box.innerHTML = html;
+    const before = box.innerHTML;
+    selection.collapse(box.firstChild, 0);
+    if (!exec("styleWithCSS", String(css)) || !commands.every(args => exec(...args)) ||
+        box.innerHTML !== before || !exec("insertText", "a")) return "commands";
+    const after = box.innerHTML;
+    if (!check(box.firstElementChild) || !selection.isCollapsed || selection.anchorOffset !== 1 ||
+        selection.anchorNode.data !== "a") return after;
+    if (!exec("undo") || box.innerHTML !== before || !exec("redo") || box.innerHTML !== after)
+      return "history";
+  }
+
+  host.focus();
+  selection.collapse(host, 0);
+  exec("styleWithCSS", "true");
+  if (!exec("italic") || !exec("insertText", "a") || host.hasAttribute("style") ||
+      host.firstElementChild?.style.fontStyle !== "italic") return host.outerHTML;
+  return "ok";
+})()
+"##).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_typing_combines_pending_legacy_font_attributes() {
     let mut vm = new_parsed_test_vm(
         "https://typing-legacy-font.test/",
