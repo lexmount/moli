@@ -222,63 +222,51 @@ fn first_implicit_label_control(
     None
 }
 
+struct LabelAssociation {
+    control: DomHandle,
+    reflected: DomHandle,
+}
+
+fn label_association(
+    runtime: &PageScriptHost,
+    label_handle: DomHandle,
+) -> Option<LabelAssociation> {
+    let label = runtime
+        .dom_host()
+        .node(label_handle)
+        .and_then(Node::as_element)?;
+    if !label.is_html_label() {
+        return None;
+    }
+
+    // Only an absent for attribute permits an implicit descendant label.
+    let Some(id) = label.attribute("for") else {
+        let control = first_implicit_label_control(runtime, label_handle)?;
+        return Some(LabelAssociation {
+            control,
+            reflected: control,
+        });
+    };
+    if id.is_empty() {
+        return None;
+    }
+
+    // label.control exposes the host, while activation and labels use the
+    // labelable control reached through the shadow reference target.
+    let reflected = element_by_id_in_label_tree_scope(runtime, label_handle, id)?;
+    let control = runtime
+        .dom_host()
+        .resolve_reference_target_chain(reflected)?;
+    let element = runtime.dom_host().node(control)?.as_element()?;
+    is_labelable_handle(runtime, control, element)
+        .then_some(LabelAssociation { control, reflected })
+}
+
 pub(in crate::native_bridge) fn label_control_handle(
     runtime: &PageScriptHost,
     label_handle: DomHandle,
 ) -> Option<DomHandle> {
-    let label = runtime
-        .dom_host()
-        .node(label_handle)
-        .and_then(Node::as_element)?;
-    if !label.is_html_label() {
-        return None;
-    }
-
-    if let Some(for_id) = label.attribute("for").filter(|value| !value.is_empty()) {
-        let candidate = element_by_id_in_label_tree_scope(runtime, label_handle, for_id)?;
-        let candidate = runtime
-            .dom_host()
-            .resolve_reference_target_chain(candidate)?;
-        return runtime
-            .dom_host()
-            .node(candidate)
-            .and_then(Node::as_element)
-            .filter(|element| is_labelable_handle(runtime, candidate, element))
-            .map(|_| candidate);
-    }
-
-    first_implicit_label_control(runtime, label_handle)
-}
-
-fn label_reflected_control_handle(
-    runtime: &PageScriptHost,
-    label_handle: DomHandle,
-) -> Option<DomHandle> {
-    let label = runtime
-        .dom_host()
-        .node(label_handle)
-        .and_then(Node::as_element)?;
-    if !label.is_html_label() {
-        return None;
-    }
-
-    if let Some(for_id) = label.attribute("for").filter(|value| !value.is_empty()) {
-        let candidate = element_by_id_in_label_tree_scope(runtime, label_handle, for_id)?;
-        let resolved = runtime
-            .dom_host()
-            .resolve_reference_target_chain(candidate)?;
-        return runtime
-            .dom_host()
-            .node(resolved)
-            .and_then(Node::as_element)
-            .filter(|element| is_labelable_handle(runtime, resolved, element))
-            // `label.control` is a reflected IDL surface. Reference-target
-            // reflection exposes the host while validation uses the resolved
-            // inner control.
-            .map(|_| candidate);
-    }
-
-    label_control_handle(runtime, label_handle)
+    label_association(runtime, label_handle).map(|association| association.control)
 }
 
 pub(crate) fn control_label_handles(
@@ -389,7 +377,8 @@ pub(in crate::native_bridge) fn label_control_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let owner = label_reflected_control_handle(unsafe { &*runtime_ptr }, handle);
+    let owner = label_association(unsafe { &*runtime_ptr }, handle)
+        .map(|association| association.reflected);
     set_wrapped_handle_or_null_for_receiver(scope, &mut rv, runtime_ptr, args.this(), owner);
 }
 

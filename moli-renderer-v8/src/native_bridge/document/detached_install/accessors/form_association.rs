@@ -9,9 +9,7 @@ pub(in crate::native_bridge) fn detached_label_control_object<'s>(
     if !detached_element_local_name_is(scope, label, "label") {
         return None;
     }
-    if let Some(for_id) =
-        detached_element_attribute_value(scope, label, "for").filter(|value| !value.is_empty())
-    {
+    if let Some(for_id) = detached_element_attribute_value(scope, label, "for") {
         let root = detached_tree_root_object(scope, label);
         let candidate = find_detached_element_by_id(scope, root, &for_id)?;
         return detached_is_labelable_element(scope, candidate).then_some(candidate);
