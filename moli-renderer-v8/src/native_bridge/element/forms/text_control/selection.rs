@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use super::events::{queue_text_control_select_event, queue_text_control_selection_change_event};
 use super::value::{
     clamp_text_control_offset, is_text_control, normalize_textarea_api_value,
-    supports_variable_length_selection,
+    selectable_text_control, supports_variable_length_selection,
 };
 use super::*;
 use crate::dom::forms::parse_non_negative_length_attribute;
@@ -483,18 +483,11 @@ pub(in crate::native_bridge) fn text_control_selection_start_getter_function<'s>
         rv.set_uint32(0);
         return;
     };
-    let runtime = unsafe { &*runtime_ptr };
-    if !supports_variable_length_selection(runtime, handle) {
+    let Some(element) = selectable_text_control(unsafe { &*runtime_ptr }, handle) else {
         rv.set_null();
         return;
-    }
-    let value = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .map(Element::selection_start)
-        .unwrap_or(0);
-    rv.set_uint32(value);
+    };
+    rv.set_uint32(element.selection_start());
 }
 
 pub(in crate::native_bridge) fn text_control_selection_start_setter_function<'s>(
@@ -538,18 +531,11 @@ pub(in crate::native_bridge) fn text_control_selection_end_getter_function<'s>(
         rv.set_uint32(0);
         return;
     };
-    let runtime = unsafe { &*runtime_ptr };
-    if !supports_variable_length_selection(runtime, handle) {
+    let Some(element) = selectable_text_control(unsafe { &*runtime_ptr }, handle) else {
         rv.set_null();
         return;
-    }
-    let value = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .map(Element::selection_end)
-        .unwrap_or(0);
-    rv.set_uint32(value);
+    };
+    rv.set_uint32(element.selection_end());
 }
 
 pub(in crate::native_bridge) fn text_control_selection_end_setter_function<'s>(
@@ -598,17 +584,11 @@ pub(in crate::native_bridge) fn text_control_selection_direction_getter_function
         rv.set_null();
         return;
     };
-    if !supports_variable_length_selection(unsafe { &*runtime_ptr }, handle) {
+    let Some(element) = selectable_text_control(unsafe { &*runtime_ptr }, handle) else {
         rv.set_null();
         return;
-    }
-    let direction = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .and_then(Node::as_element)
-        .map(Element::selection_direction)
-        .unwrap_or("none");
-    rv.set(v8str(scope, direction).into());
+    };
+    rv.set(v8str(scope, element.selection_direction()).into());
 }
 
 pub(in crate::native_bridge) fn text_control_selection_direction_setter_function<'s>(

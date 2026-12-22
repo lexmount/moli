@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn text_control_selection_getters_share_the_current_type_and_offsets() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const input = document.createElement('input');
+            const area = document.createElement('textarea');
+            const read = el => [el.selectionStart, el.selectionEnd, el.selectionDirection];
+            for (const el of [input, area]) {
+                el.value = 'a😀b';
+                el.setSelectionRange(1, 3, 'backward');
+                if (read(el).join('|') !== '1|3|backward') return false;
+                document.body.appendChild(el);
+                el.setSelectionRange(3, 10, 'forward');
+                if (read(el).join('|') !== '3|4|forward') return false;
+            }
+            input.type = 'number';
+            if (!read(input).every(x => x === null)) return false;
+            input.type = 'text';
+            input.value = 'updated';
+            input.setSelectionRange(2, 5, 'backward');
+            return read(input).join('|') === '2|5|backward';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn textarea_dimension_state_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-textarea-dimension-state-reflection.test/");
     let result = vm

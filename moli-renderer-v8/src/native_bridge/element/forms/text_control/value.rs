@@ -41,19 +41,26 @@ pub(crate) fn is_text_control(runtime: &PageScriptHost, handle: DomHandle) -> bo
         })
 }
 
-pub(super) fn supports_variable_length_selection(
+pub(super) fn selectable_text_control(
     runtime: &PageScriptHost,
     handle: DomHandle,
-) -> bool {
+) -> Option<&Element> {
     runtime
         .dom_host()
         .node(handle)
         .and_then(Node::as_element)
-        .is_some_and(|element| {
+        .filter(|element| {
             element.is_html_textarea()
                 || (element.is_html_input()
                     && element.input_type().supports_variable_length_selection())
         })
+}
+
+pub(super) fn supports_variable_length_selection(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> bool {
+    selectable_text_control(runtime, handle).is_some()
 }
 
 pub(in crate::native_bridge) fn textarea_value_getter_function<'s>(
