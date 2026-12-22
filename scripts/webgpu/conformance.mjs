@@ -29,6 +29,17 @@ const queries = [
     ...['stencil8', 'depth24plus-stencil8'].map(
         (format) => `render_pass,clear_value:stencil_clear_value:stencilFormat="${format}";*`,
     ),
+    'rendering,depth_bias:*',
+    ...['stencil8', 'depth24plus-stencil8'].flatMap((format) =>
+        [
+            'stencil_compare_func',
+            'stencil_passOp_operation',
+            'stencil_failOp_operation',
+            'stencil_read_write_mask',
+            'stencil_reference_initialized',
+        ].map((test) => `rendering,stencil:${test}:format="${format}";*`),
+    ),
+    'rendering,stencil:stencil_depthFailOp_operation:format="depth24plus-stencil8";*',
     ...['rgba8unorm', 'bgra8unorm'].map(
         (format) =>
             `render_pass,storeOp:render_pass_store_op,color_attachment_only:colorFormat="${format}";*`,

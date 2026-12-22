@@ -63,6 +63,47 @@ fn blend_component<'s>(
     })
 }
 
+fn stencil_face<'s>(
+    scope: &mut Scope<'s, '_>,
+    d: Obj<'s>,
+    name: &'static str,
+) -> Option<t::StencilFaceState> {
+    let face = member(scope, d, name)?;
+    Some(t::StencilFaceState {
+        compare: option(scope, face, "compare", "always")?,
+        depth_fail_op: option(scope, face, "depthFailOp", "keep")?,
+        fail_op: option(scope, face, "failOp", "keep")?,
+        pass_op: option(scope, face, "passOp", "keep")?,
+    })
+}
+
+fn depth_stencil<'s>(scope: &mut Scope<'s, '_>, d: Obj<'s>) -> Option<t::DepthStencilState> {
+    let bias = field(scope, d, "depthBias")?;
+    let constant = signed(scope, bias)?;
+    let clamp = field(scope, d, "depthBiasClamp")?;
+    let clamp = float(scope, clamp, 0.)?;
+    let slope_scale = field(scope, d, "depthBiasSlopeScale")?;
+    let slope_scale = float(scope, slope_scale, 0.)?;
+    let depth_compare = optional(scope, d, "depthCompare")?;
+    let write = field(scope, d, "depthWriteEnabled")?;
+    Some(t::DepthStencilState {
+        format: option(scope, d, "format", "")?,
+        depth_write_enabled: (!write.is_undefined()).then(|| write.boolean_value(scope)),
+        depth_compare,
+        stencil: t::StencilState {
+            back: stencil_face(scope, d, "stencilBack")?,
+            front: stencil_face(scope, d, "stencilFront")?,
+            read_mask: uint(scope, d, "stencilReadMask", u32::MAX)?,
+            write_mask: uint(scope, d, "stencilWriteMask", u32::MAX)?,
+        },
+        bias: t::DepthBiasState {
+            constant,
+            slope_scale,
+            clamp,
+        },
+    })
+}
+
 fn render<'s>(
     scope: &mut Scope<'s, '_>,
     desc: Obj<'s>,
@@ -141,14 +182,7 @@ fn render<'s>(
         None
     } else {
         let d = dict(scope, depth)?;
-        let write = field(scope, d, "depthWriteEnabled")?;
-        Some(t::DepthStencilState {
-            format: option(scope, d, "format", "")?,
-            depth_write_enabled: (!write.is_undefined()).then(|| write.boolean_value(scope)),
-            depth_compare: optional(scope, d, "depthCompare")?,
-            stencil: Default::default(),
-            bias: Default::default(),
-        })
+        Some(depth_stencil(scope, d)?)
     };
     Some(p::RenderPipelineDescriptor {
         label: None,
