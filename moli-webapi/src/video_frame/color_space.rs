@@ -3,7 +3,7 @@
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{get_private_value, throw_type_error, v8str};
 use moli_video_frame::{ColorSpace, Matrix, Primaries, Transfer};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 use moli_webidl::{self as webidl, WebIdlDictionarySerialize};
 
 const PRIMARIES_SLOT: &str = "__moliVideoColorSpacePrimaries";
@@ -57,15 +57,15 @@ struct VideoColorSpaceJsonDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::VideoColorSpace, enumerable)]
 struct VideoColorSpacePrototypeDeclaration {
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, PRIMARIES_SLOT))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, PRIMARIES_SLOT))]
     primaries: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, TRANSFER_SLOT))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, TRANSFER_SLOT))]
     transfer: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, MATRIX_SLOT))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, MATRIX_SLOT))]
     matrix: (),
-    #[webapi(accessor_property, getter = slot_getter, data = v8str(scope, FULL_RANGE_SLOT))]
+    #[webapi(accessor_property, resolved_getter = slot_getter, data = v8str(scope, FULL_RANGE_SLOT))]
     full_range: (),
-    #[webapi(method = "toJSON", length = 0, callback = to_json_callback)]
+    #[webapi(method = "toJSON", length = 0, resolved_callback = to_json_callback)]
     to_json: (),
 }
 
@@ -163,22 +163,22 @@ impl VideoColorSpaceInit {
 
 fn slot_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let slot = args.data().to_rust_string_lossy(scope);
-    let target = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated VideoColorSpace receiver");
+    let target = instance.target();
     rv.set(get_private_value(scope, target, &slot).expect("VideoColorSpace slot"));
 }
 
 fn to_json_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let target = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated VideoColorSpace receiver");
+    let target = instance.target();
     // Return a fresh dictionary in the method's realm using native getter
     // values, ignoring shadowing author properties and prototype setters.
     let json = VideoColorSpaceJsonDeclaration::new(

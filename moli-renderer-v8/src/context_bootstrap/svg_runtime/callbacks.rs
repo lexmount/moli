@@ -1,3 +1,4 @@
+use moli_webapi_declare::WebApiInstance;
 use std::cell::RefCell;
 
 use super::builders::*;
@@ -1082,6 +1083,7 @@ pub(super) fn svg_text_positioning_list_getter<'s>(
 
 pub(super) fn svg_animated_string_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1102,8 +1104,7 @@ pub(super) fn svg_animated_string_getter<'s>(
             return;
         }
     };
-    let animated = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGAnimatedString receiver");
+    let animated = instance.target();
     sync_svg_animated_string_from_owner_attribute(scope, animated);
     rv.set(
         get_private_value(scope, animated, slot).unwrap_or_else(|| v8::String::empty(scope).into()),
@@ -1184,11 +1185,11 @@ pub(super) fn svg_animated_boolean_setter<'s>(
 
 pub(super) fn svg_animated_string_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let animated = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGAnimatedString receiver");
+    let animated = instance.target();
     let Some(owner) = get_private_value(scope, animated, SVG_ANIMATED_STRING_OWNER_ELEMENT_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     else {
@@ -1250,6 +1251,7 @@ pub(super) fn svg_animated_length_getter<'s>(
 
 pub(super) fn svg_animated_angle_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1262,16 +1264,7 @@ pub(super) fn svg_animated_angle_getter<'s>(
         rv.set_undefined();
         return;
     };
-    if !require_svg_receiver(
-        scope,
-        args.this(),
-        "SVGAnimatedAngle",
-        &format!("{name} getter"),
-    ) {
-        return;
-    }
-    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGAnimatedAngle receiver");
+    let angle = instance.target();
     let slot = match name {
         "baseVal" => SVG_ANIMATED_ANGLE_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_ANGLE_ANIM_VAL_SLOT,
@@ -1285,6 +1278,7 @@ pub(super) fn svg_animated_angle_getter<'s>(
 
 pub(super) fn svg_animated_rect_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1297,8 +1291,7 @@ pub(super) fn svg_animated_rect_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGAnimatedRect receiver");
+    let receiver = instance.target();
     let slot = match name {
         "baseVal" => SVG_ANIMATED_RECT_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_RECT_ANIM_VAL_SLOT,
@@ -1459,6 +1452,7 @@ pub(super) fn svg_preserve_aspect_ratio_setter<'s>(
 
 pub(super) fn svg_animated_length_list_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1479,19 +1473,17 @@ pub(super) fn svg_animated_length_list_getter<'s>(
             return;
         }
     };
-    let Some(animated) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
-        return;
-    };
+    let animated = instance.target();
     rv.set(get_private_value(scope, animated, slot).unwrap_or_else(|| v8::undefined(scope).into()));
 }
 
 pub(super) fn svg_length_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGLength receiver");
+    let length = instance.target();
     let Some(name) = callback_data_item(
         scope,
         &args,
@@ -1530,6 +1522,7 @@ pub(super) fn svg_length_getter<'s>(
 
 pub(super) fn svg_angle_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1542,11 +1535,7 @@ pub(super) fn svg_angle_getter<'s>(
         rv.set_undefined();
         return;
     };
-    if !require_svg_receiver(scope, args.this(), "SVGAngle", &format!("{name} getter")) {
-        return;
-    }
-    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGAngle receiver");
+    let angle = instance.target();
     sync_svg_angle_from_owner_attribute(scope, angle);
     match name {
         "unitType" => {
@@ -1574,6 +1563,7 @@ pub(super) fn svg_angle_getter<'s>(
 
 pub(super) fn svg_angle_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1585,11 +1575,7 @@ pub(super) fn svg_angle_setter<'s>(
     ) else {
         return;
     };
-    if !require_svg_receiver(scope, args.this(), "SVGAngle", &format!("{name} setter")) {
-        return;
-    }
-    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGAngle receiver");
+    let angle = instance.target();
     if svg_angle_is_read_only(scope, angle) {
         throw_dom_exception(
             scope,
@@ -1644,11 +1630,11 @@ pub(super) fn svg_angle_setter<'s>(
 
 pub(super) fn svg_length_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGLength receiver");
+    let length = instance.target();
     let Some(name) = callback_data_item(
         scope,
         &args,
@@ -1730,14 +1716,11 @@ fn require_writable_svg_length<'s>(
 
 pub(super) fn svg_number_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    instance: WebApiInstance<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_svg_receiver(scope, args.this(), "SVGNumber", "value getter") {
-        return;
-    }
-    let number = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGNumber receiver");
+    let number = instance.target();
     let value = svg_number_slot(scope, number, SVG_NUMBER_VALUE_SLOT).unwrap_or(0.0);
     rv.set(v8::Number::new(scope, value).into());
 }
@@ -1783,6 +1766,7 @@ pub(super) fn svg_number_setter<'s>(
 
 pub(super) fn svg_animated_number_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1795,8 +1779,7 @@ pub(super) fn svg_animated_number_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let animated = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("animated number receiver validated by WebIDL");
+    let animated = instance.target();
     let slot = match name {
         "baseVal" => SVG_ANIMATED_NUMBER_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_NUMBER_ANIM_VAL_SLOT,
@@ -1815,6 +1798,7 @@ pub(super) fn svg_animated_number_getter<'s>(
 
 pub(super) fn svg_animated_integer_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1827,17 +1811,7 @@ pub(super) fn svg_animated_integer_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(receiver) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
-        return;
-    };
-    if !require_svg_receiver(
-        scope,
-        receiver,
-        "SVGAnimatedInteger",
-        &format!("{name} getter"),
-    ) {
-        return;
-    }
+    let receiver = instance.target();
     let slot = match name {
         "baseVal" => SVG_ANIMATED_INTEGER_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_INTEGER_ANIM_VAL_SLOT,
@@ -1893,6 +1867,7 @@ pub(super) fn svg_animated_number_list_getter<'s>(
 
 pub(super) fn svg_animated_enumeration_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1905,8 +1880,7 @@ pub(super) fn svg_animated_enumeration_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("generated receiver check validates native SVGAnimatedEnumeration identity");
+    let receiver = instance.target();
     let slot = match name {
         "baseVal" => SVG_ANIMATED_ENUMERATION_BASE_VAL_SLOT,
         "animVal" => SVG_ANIMATED_ENUMERATION_ANIM_VAL_SLOT,
@@ -1962,6 +1936,7 @@ pub(super) fn svg_animated_enumeration_setter<'s>(
 
 pub(super) fn svg_animated_number_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -1976,8 +1951,7 @@ pub(super) fn svg_animated_number_setter<'s>(
     if name != "baseVal" {
         return;
     }
-    let animated = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("animated number receiver validated by WebIDL");
+    let animated = instance.target();
     let value = match webidl::convert::<webidl::Float>(
         scope,
         args.get(0),
@@ -1995,6 +1969,7 @@ pub(super) fn svg_animated_number_setter<'s>(
 
 pub(super) fn svg_animated_integer_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -2006,9 +1981,7 @@ pub(super) fn svg_animated_integer_setter<'s>(
     ) else {
         return;
     };
-    let Some(receiver) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
-        return;
-    };
+    let receiver = instance.target();
     if !require_svg_receiver(
         scope,
         receiver,
@@ -2035,6 +2008,7 @@ pub(super) fn svg_animated_integer_setter<'s>(
 
 pub(super) fn svg_animated_transform_list_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -2055,9 +2029,7 @@ pub(super) fn svg_animated_transform_list_getter<'s>(
             return;
         }
     };
-    let Some(animated) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
-        return;
-    };
+    let animated = instance.target();
     rv.set(get_private_value(scope, animated, slot).unwrap_or_else(|| v8::undefined(scope).into()));
 }
 
@@ -3248,6 +3220,7 @@ pub(super) fn svg_transform_list_consolidate_callback<'s>(
 
 pub(super) fn svg_transform_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -3260,9 +3233,7 @@ pub(super) fn svg_transform_getter<'s>(
         rv.set_undefined();
         return;
     };
-    let Some(transform) = moli_webapi_declare::web_api_object_target(scope, args.this()) else {
-        return;
-    };
+    let transform = instance.target();
     match name {
         "type" => {
             let value = svg_number_slot(scope, transform, SVG_TRANSFORM_TYPE_SLOT)
@@ -3599,11 +3570,11 @@ pub(super) fn svg_transform_set_skew_y_callback<'s>(
 
 pub(super) fn svg_length_new_value_specified_units_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGLength receiver");
+    let length = instance.target();
     let Some(parsed) = webidl::parse_args::<SvgLengthNewValueSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
@@ -3629,14 +3600,11 @@ pub(super) fn svg_length_new_value_specified_units_callback<'s>(
 
 pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_svg_receiver(scope, args.this(), "SVGAngle", "newValueSpecifiedUnits") {
-        return;
-    }
-    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGAngle receiver");
+    let angle = instance.target();
     if svg_angle_is_read_only(scope, angle) {
         throw_dom_exception(
             scope,
@@ -3665,11 +3633,11 @@ pub(super) fn svg_angle_new_value_specified_units_callback<'s>(
 
 pub(super) fn svg_length_convert_to_specified_units_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let length = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGLength receiver");
+    let length = instance.target();
     let Some(parsed) = webidl::parse_args::<SvgLengthConvertToSpecifiedUnitsArgs>(scope, &args)
     else {
         return;
@@ -3707,14 +3675,11 @@ fn svg_length_unit_type_is_supported(unit_type: u32) -> bool {
 
 pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_svg_receiver(scope, args.this(), "SVGAngle", "convertToSpecifiedUnits") {
-        return;
-    }
-    let angle = moli_webapi_declare::web_api_object_target(scope, args.this())
-        .expect("validated SVGAngle receiver");
+    let angle = instance.target();
     if svg_angle_is_read_only(scope, angle) {
         throw_dom_exception(
             scope,

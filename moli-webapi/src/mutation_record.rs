@@ -1,6 +1,6 @@
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{callback_data_index_value, callback_data_item, get_private_value};
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 const TYPE_SLOT: &str = "__moliMutationRecordType";
 const TARGET_SLOT: &str = "__moliMutationRecordTarget";
 const ADDED_NODES_SLOT: &str = "__moliMutationRecordAddedNodes";
@@ -49,23 +49,23 @@ pub struct MutationRecordDeclaration<'s> {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MutationRecord, enumerable)]
 struct MutationRecordPrototypeDeclaration {
-    #[webapi(accessor_property = "type", getter = attribute_getter, data = callback_data_index_value(scope, 0))]
+    #[webapi(accessor_property = "type", resolved_getter = attribute_getter, data = callback_data_index_value(scope, 0))]
     record_type: (),
-    #[webapi(accessor_property, getter = attribute_getter, data = callback_data_index_value(scope, 1))]
+    #[webapi(accessor_property, resolved_getter = attribute_getter, data = callback_data_index_value(scope, 1))]
     target: (),
-    #[webapi(accessor_property, getter = attribute_getter, data = callback_data_index_value(scope, 2))]
+    #[webapi(accessor_property, resolved_getter = attribute_getter, data = callback_data_index_value(scope, 2))]
     added_nodes: (),
-    #[webapi(accessor_property, getter = attribute_getter, data = callback_data_index_value(scope, 3))]
+    #[webapi(accessor_property, resolved_getter = attribute_getter, data = callback_data_index_value(scope, 3))]
     removed_nodes: (),
-    #[webapi(accessor_property, getter = attribute_getter, data = callback_data_index_value(scope, 4))]
+    #[webapi(accessor_property, resolved_getter = attribute_getter, data = callback_data_index_value(scope, 4))]
     previous_sibling: (),
-    #[webapi(accessor_property, getter = attribute_getter, data = callback_data_index_value(scope, 5))]
+    #[webapi(accessor_property, resolved_getter = attribute_getter, data = callback_data_index_value(scope, 5))]
     next_sibling: (),
-    #[webapi(accessor_property, getter = attribute_getter, data = callback_data_index_value(scope, 6))]
+    #[webapi(accessor_property, resolved_getter = attribute_getter, data = callback_data_index_value(scope, 6))]
     attribute_name: (),
-    #[webapi(accessor_property, getter = attribute_getter, data = callback_data_index_value(scope, 7))]
+    #[webapi(accessor_property, resolved_getter = attribute_getter, data = callback_data_index_value(scope, 7))]
     attribute_namespace: (),
-    #[webapi(accessor_property, getter = attribute_getter, data = callback_data_index_value(scope, 8))]
+    #[webapi(accessor_property, resolved_getter = attribute_getter, data = callback_data_index_value(scope, 8))]
     old_value: (),
 }
 
@@ -79,6 +79,7 @@ pub fn install_template_bindings<'s>(
 
 fn attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -86,8 +87,7 @@ fn attribute_getter<'s>(
     else {
         return;
     };
-    let target = web_api_object_target(scope, args.this())
-        .expect("validated MutationRecord receiver has native backing");
+    let target = instance.target();
     rv.set(
         get_private_value(scope, target, slot)
             .expect("initialized MutationRecord retains its private attributes"),
