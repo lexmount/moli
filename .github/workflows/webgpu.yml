@@ -5,7 +5,12 @@ on:
     paths:
       - .github/workflows/webgpu.yml
       - Cargo.lock
+      - Cargo.toml
       - client/molio/Cargo.toml
+      - moli/Cargo.toml
+      - moli-core/Cargo.toml
+      - moli-headless/Cargo.toml
+      - moli-webapi/Cargo.toml
       - moli-renderer-v8/Cargo.toml
       - moli-webgpu/**
       - moli-renderer-v8/src/context_bootstrap/shared/clone.rs
@@ -15,6 +20,7 @@ on:
       - moli-renderer-v8/src/context_bootstrap/webgpu/**
       - moli-renderer-v8/src/context_bootstrap/owner_promise.rs
       - moli-renderer-v8/src/context_bootstrap/canvas/**
+      - moli-renderer-v8/src/native_bridge/element.rs
       - moli-renderer-v8/src/native_bridge/element/canvas.rs
       - moli-renderer-v8/src/native_bridge/context_host/canvas_resources.rs
       - moli-renderer-v8/src/structured_clone.rs

@@ -30,6 +30,9 @@ const operations = [
     ...['stencil8', 'depth24plus-stencil8'].map(
         (format) => `render_pass,clear_value:stencil_clear_value:stencilFormat="${format}";*`,
     ),
+    'rendering,basic:clear:*',
+    'rendering,basic:fullscreen_quad:*',
+    'rendering,depth:depth_test_fail:*',
     'rendering,depth_bias:*',
     ...['stencil8', 'depth24plus-stencil8'].flatMap((format) =>
         [
@@ -68,6 +71,10 @@ const validation = [
     'buffer,mapping:mapAsync,*',
     'buffer,mapping:getMappedRange,*',
     'buffer,mapping:unmap,*',
+    'compute_pipeline:basic:*',
+    'compute_pipeline:overrides,value,type_error:*',
+    'compute_pipeline:shader_module,*',
+    'error_scope:*',
     'queue,submit:*',
     'queue,buffer_mapped:*',
     'queue,writeBuffer:*',
@@ -110,7 +117,8 @@ const ctsRunner = `<!doctype html><meta charset="utf-8"><script type="module">
             const [recorder, result] = log.record(name);
             await test.run(recorder, []);
             if (result.status !== "pass") {
-                failures.push([name, result.status, result.logs?.[0]?.message]);
+                const detail = result.logs?.find(entry => entry.message !== 'subcase ran');
+                failures.push([name, result.status, detail?.message]);
             }
         }
         globalThis.report = {count: log.results.size, failures, status: 0};
@@ -151,7 +159,10 @@ async function runSuites({ origin, navigate, evaluate }) {
     ]) {
         await navigate(origin + path);
         let report;
-        for (let i = 0; i < 600 && !report; i++) {
+        // The error scope stress cases push and pop 100,000 scopes per filter.
+        const timeout = path.includes('validation,error_scope:') ? 180_000 : 30_000;
+        const deadline = performance.now() + timeout;
+        while (!report && performance.now() < deadline) {
             report = await evaluate('globalThis.report');
             if (!report) await delay(50);
         }
