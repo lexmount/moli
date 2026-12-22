@@ -442,9 +442,6 @@ impl Canvas2dPathState {
 }
 
 fn path_bounds(elements: &[PaintPathElement]) -> PaintRect {
-    if elements.is_empty() {
-        return LayoutRect::ZERO;
-    }
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -466,6 +463,11 @@ fn path_bounds(elements: &[PaintPathElement]) -> PaintRect {
             PaintPathElement::Close => {}
         }
     }
+    // A close verb has no coordinates. Reject invalid extents before casting.
+    if ![min_x, min_y, max_x, max_y].into_iter().all(f64::is_finite) {
+        return LayoutRect::ZERO;
+    }
+
     LayoutRect::new(
         min_x as f32,
         min_y as f32,
@@ -552,6 +554,20 @@ mod tests {
             path.set_transform(scale, 0., 0., 1., 0., 0.);
             assert!(path.inverse_transform().is_none());
         }
+    }
+
+    #[test]
+    fn paths_without_finite_coordinates_have_empty_bounds() {
+        assert_eq!(path_bounds(&[]), LayoutRect::ZERO);
+        assert_eq!(path_bounds(&[PaintPathElement::Close]), LayoutRect::ZERO);
+        let invalid = PaintPathElement::MoveTo(LayoutPoint::new(1.0, f32::INFINITY));
+        assert_eq!(path_bounds(&[invalid]), LayoutRect::ZERO);
+        let rect = path_bounds(&[
+            PaintPathElement::MoveTo(LayoutPoint::new(-1.0, 4.0)),
+            PaintPathElement::LineTo(LayoutPoint::new(5.0, 2.0)),
+            PaintPathElement::Close,
+        ]);
+        assert_eq!(rect, LayoutRect::new(-1.0, 2.0, 6.0, 2.0));
     }
 
     #[test]
