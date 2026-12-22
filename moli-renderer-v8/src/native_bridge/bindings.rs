@@ -14,8 +14,9 @@ use super::{
 mod native_template;
 mod node_template;
 
+use crate::context_bootstrap::NodeInterface;
 use native_template::build_native_bridge_template;
-use node_template::build_node_wrapper_template;
+use node_template::install_node_wrapper_template;
 
 #[derive(WebApiObject)]
 #[webapi(plain)]
@@ -123,15 +124,60 @@ impl NodeWrapperTemplates {
 
 struct NodeWrapperTemplate {
     descriptor: &'static BridgeDescriptor,
-    factory: OnceCell<WebApiObjectTemplate>,
+    factory: OnceCell<NodeFactory>,
+}
+
+struct NodeFactory {
+    objects: WebApiObjectTemplate,
+    interface: Option<NodeInterface>,
+}
+
+// Called before V8 publishes the FunctionTemplate, even if it is first
+// requested by a constructor lookup instead of a native wrapper allocation.
+pub(crate) fn prepare_node_instance_template<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    constructor: v8::Local<'s, v8::FunctionTemplate>,
+    name: &str,
+) {
+    let templates = NodeWrapperTemplates::for_isolate(scope);
+    if let Some(slot) = templates.entries.get(name)
+        && slot.uses_interface_template()
+    {
+        let template = constructor.instance_template(scope);
+        install_node_wrapper_template(scope, template, slot.descriptor);
+    }
 }
 
 impl NodeWrapperTemplate {
-    fn factory(&self, scope: &mut v8::PinScope<'_, '_>) -> &WebApiObjectTemplate {
+    fn uses_interface_template(&self) -> bool {
+        // Named/indexed interceptors on these wrappers must not be added
+        // to the receiver allocated by a public constructor or subclass.
+        !matches!(
+            self.descriptor.interface.name(),
+            "HTMLDocument" | "HTMLFormElement" | "HTMLSelectElement"
+        )
+    }
+
+    fn factory(&self, scope: &mut v8::PinScope<'_, '_>) -> &NodeFactory {
         self.factory.get_or_init(|| {
             v8::scope!(let scope, scope);
-            let template = build_node_wrapper_template(scope, self.descriptor);
-            WebApiObjectTemplate::new(v8::Global::new(scope, template), self.descriptor.interface)
+            let (template, interface) = if self.uses_interface_template() {
+                let (template, id) =
+                    NodeInterface::template(scope, self.descriptor.interface.name())
+                        .expect("node interface template must be available");
+                (template, Some(id))
+            } else {
+                let template = v8::ObjectTemplate::new(scope);
+                install_node_wrapper_template(scope, template, self.descriptor);
+                (template, None)
+            };
+            NodeFactory {
+                objects: WebApiObjectTemplate::new(
+                    v8::Global::new(scope, template),
+                    self.descriptor.interface,
+                ),
+                interface,
+            }
         })
     }
 
@@ -141,12 +187,20 @@ impl NodeWrapperTemplate {
         reflector_id: ReflectorId,
     ) -> v8::Local<'s, v8::Object> {
         let prototype_name = self.descriptor.interface.name();
-        let wrapper = self
-            .factory(scope)
+        let factory = self.factory(scope);
+        if let Some(interface) = factory.interface {
+            interface
+                .ensure_ready(scope)
+                .expect("node interface must be initialized in the current realm");
+        }
+        let wrapper = factory
+            .objects
             .new_instance(scope)
             .expect("native node wrapper should initialize");
         set_reflector_id(scope, wrapper, reflector_id);
-        set_named_constructor_prototype(scope, wrapper, prototype_name);
+        if factory.interface.is_none() {
+            set_named_constructor_prototype(scope, wrapper, prototype_name);
+        }
         if matches!(prototype_name, "Document" | "HTMLDocument" | "XMLDocument") {
             crate::context_bootstrap::install_constructed_document_location_runtime_state(
                 scope, wrapper,
@@ -516,7 +570,7 @@ impl NativeBridgeTemplates {
     ) -> Option<v8::Local<'s, v8::ObjectTemplate>> {
         let template = self.node_wrapper_templates.entries.get(prototype_name)?;
         let factory = template.factory(scope);
-        Some(v8::Local::new(scope, factory.template()))
+        Some(v8::Local::new(scope, factory.objects.template()))
     }
 
     fn window_wrapper_template(&mut self) -> &v8::ObjectTemplate {
@@ -586,11 +640,11 @@ mod tests {
             let peer = NodeWrapperTemplates::for_isolate(scope);
             assert!(Rc::ptr_eq(&templates, &peer));
             let factory = peer.entries["HTMLFormElement"].factory(scope);
-            let raw = v8::Local::new(scope, factory.template())
+            let raw = v8::Local::new(scope, factory.objects.template())
                 .new_instance(scope)
                 .unwrap();
             assert!(moli_webapi_declare::web_api_object_type(scope, raw).is_none());
-            let live = factory.new_instance(scope).unwrap();
+            let live = factory.objects.new_instance(scope).unwrap();
             assert_eq!(live.get_creation_context(scope), Some(context));
             assert!(moli_webapi_declare::implements_interface(
                 scope, live, "Node"

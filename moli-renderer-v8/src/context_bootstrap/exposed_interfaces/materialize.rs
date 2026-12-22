@@ -187,6 +187,41 @@ fn build_intrinsic_interface_instance<'s>(
         .ok_or_else(|| anyhow!("failed to instantiate `{name}` instance template"))
 }
 
+/// A template can be shared across contexts, but each realm must finish
+/// linking its prototype and installing context-dependent members once.
+#[derive(Clone, Copy)]
+pub(crate) struct NodeInterface(InterfaceId);
+
+impl NodeInterface {
+    pub(crate) fn template<'s>(
+        scope: &mut v8::PinScope<'s, '_, ()>,
+        name: &str,
+    ) -> Result<(v8::Local<'s, v8::ObjectTemplate>, Self)> {
+        let registry = ExposedInterfaceTemplateRegistry::current(scope)
+            .ok_or_else(|| anyhow!("missing exposed interface template registry"))?;
+        let id = registry
+            .id_by_name(name)
+            .ok_or_else(|| anyhow!("unknown node interface `{name}`"))?;
+        let constructor = registry.get_or_build_template(scope, id)?;
+        Ok((constructor.instance_template(scope), Self(id)))
+    }
+
+    pub(crate) fn ensure_ready(self, scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
+        let realm = scope
+            .get_current_context()
+            .get_slot::<IntrinsicInterfaceRegistry>()
+            .ok_or_else(|| anyhow!("missing node realm registry"))?;
+        let ready = matches!(
+            realm.entry(self.0).as_deref(),
+            Some(RealmInterfaceEntry::Ready)
+        );
+        if !ready {
+            materialize_interface(scope, self.0)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn ensure_intrinsic_interface_prototype<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     name: &str,

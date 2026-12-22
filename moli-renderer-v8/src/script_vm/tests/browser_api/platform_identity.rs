@@ -230,3 +230,38 @@ fn indexed_nodes_share_template_metadata_but_keep_distinct_native_identities() {
     })
     .expect("cached interface identities should preserve native brands");
 }
+
+#[test]
+fn shared_node_templates_use_the_creation_realms_intrinsic_prototype() {
+    let mut vm = new_parsed_test_vm(
+        "https://node-wrapper-template.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        (() => {
+            const outer = document.createElement('div');
+            const frame = document.createElement('iframe');
+            document.body.appendChild(frame);
+            const child = frame.contentWindow;
+            const inner = child.document.createElement('div');
+            const original = child.HTMLDivElement.prototype;
+            if (original === HTMLDivElement.prototype ||
+                Object.getPrototypeOf(inner) !== original) return false;
+            Object.setPrototypeOf(inner, null);
+            delete child.HTMLDivElement;
+            Object.defineProperty(child, 'HTMLDivElement', {
+                get() { throw new Error('consulted replaced interface'); }
+            });
+            const another = child.document.createElement('div');
+            return Object.getPrototypeOf(another) === original &&
+                another instanceof child.HTMLElement && !(another instanceof HTMLElement) &&
+                Object.getPrototypeOf(outer) === HTMLDivElement.prototype &&
+                Object.getPrototypeOf(document.createElement('div')) === HTMLDivElement.prototype;
+        })()
+    "#,
+        )
+        .expect("wrapper creation must use the creation realm");
+    assert_eq!(result, "true");
+}
