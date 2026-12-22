@@ -1417,25 +1417,22 @@ fn focusable_adjacent_to_negative_shadow_host(
     host: DomHandle,
     reverse: bool,
 ) -> Option<DomHandle> {
-    let parent = runtime.dom_host().node(host).and_then(Node::parent_node)?;
-    let siblings = runtime.dom_host().child_handles(parent).collect::<Vec<_>>();
-    let position = siblings.iter().position(|candidate| *candidate == host)?;
-    if reverse {
-        for sibling in siblings[..position].iter().rev() {
-            let order = sequential_focus_order_for_children(runtime, vec![*sibling], None);
-            if let Some(candidate) = order.last().copied() {
-                return Some(candidate);
-            }
+    let dom = runtime.dom_host().dom();
+    let adjacent = |handle| {
+        if reverse {
+            dom.previous_sibling(handle)
+        } else {
+            dom.next_sibling(handle)
         }
-        return None;
-    }
-    for sibling in siblings.iter().skip(position + 1) {
-        let order = sequential_focus_order_for_children(runtime, vec![*sibling], None);
-        if let Some(candidate) = order.first().copied() {
-            return Some(candidate);
+    };
+    std::iter::successors(adjacent(host), |&sibling| adjacent(sibling)).find_map(|sibling| {
+        let order = sequential_focus_order_for_children(runtime, vec![sibling], None);
+        if reverse {
+            order.last().copied()
+        } else {
+            order.first().copied()
         }
-    }
-    None
+    })
 }
 
 fn access_key_target(

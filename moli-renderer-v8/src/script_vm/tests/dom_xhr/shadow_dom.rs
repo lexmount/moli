@@ -5724,6 +5724,35 @@ fn tab_key_follows_nested_shadow_focus_pairwise_navigation() {
     );
 }
 #[test]
+fn tab_leaves_negative_shadow_host_through_the_nearest_focusable_subtree() {
+    let mut vm = new_streamed_parser_test_vm(
+        "https://shadow-sibling-focus.test/",
+        r#"<!doctype html>
+        <section><input><input id="before"></section>
+        <span>skip</span><button disabled>x</button>
+        <div id="host" tabindex="-1"></div>
+        <span>skip</span><input disabled>
+        <section><input id="after"><input></section>"#,
+    );
+    let result = vm.eval(r###"
+    (() => {
+
+        const host = document.getElementById('host');
+        const root = host.attachShadow({mode:'open'});
+        const input = root.appendChild(document.createElement('input'));
+        for (const [reverse, expected] of [[false, 'after'], [true, 'before']]) {
+            input.focus();
+            if (root.activeElement !== input) return 'focus';
+            __moliDispatchTrustedKey('keydown', 'Tab', 'Tab', false, false, false, reverse);
+            if (document.activeElement.id !== expected) return expected + '/' + document.activeElement.id;
+        }
+        return 'ok';
+    })()
+    "###).unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn tab_key_handles_negative_shadow_focus_scopes() {
     let mut vm = new_streamed_parser_test_vm(
         "https://shadow-focus-negative-scope.test/",
