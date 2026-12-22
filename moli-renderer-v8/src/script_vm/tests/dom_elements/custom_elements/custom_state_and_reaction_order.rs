@@ -1993,3 +1993,46 @@ fn element_internals_keeps_the_committed_aria_references_when_iteration_throws()
         .unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn internals_will_validate_respects_the_first_legend_of_a_disabled_fieldset() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            customElements.define('x-valid-legend', class extends HTMLElement {
+                static get formAssociated() { return true; }
+                constructor() {
+                    super();
+                    this.api = this.attachInternals();
+                }
+            });
+            const fieldset = document.createElement('fieldset');
+            const first = document.createElement('legend');
+            const second = document.createElement('legend');
+            const control = document.createElement('x-valid-legend');
+            fieldset.disabled = true;
+            fieldset.append(first, second);
+            first.appendChild(control);
+            document.body.appendChild(fieldset);
+            const api = control.api;
+            api.setValidity({customError: true}, 'invalid');
+            if (!api.willValidate || api.checkValidity()) return false;
+            second.appendChild(control);
+            if (api.willValidate || !api.checkValidity()) return false;
+            first.remove();
+            if (!api.willValidate) return false;
+            control.setAttribute('readonly', '');
+            if (api.willValidate) return false;
+            control.removeAttribute('readonly');
+            const list = document.createElement('datalist');
+            second.appendChild(list);
+            list.appendChild(control);
+            return !api.willValidate;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
