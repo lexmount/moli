@@ -635,3 +635,83 @@ fn unmanaged_factories_share_the_registered_prototype_even_when_the_global_chang
         assert!(interfaces::TestBase::is_instance(scope, instance));
     }
 }
+
+mod catalog {
+    moli_webapi_declare::declare_web_api_catalog! {
+        Leaf = "Leaf Alias": Parent;
+        Sibling: Parent;
+        Parent: Root;
+        Root;
+        Other;
+    }
+}
+
+#[test]
+fn catalog_subclasses_share_native_checks_with_dynamic_extensions() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    catalog::CATALOG.install(scope, []).unwrap();
+    let leaf = v8::Object::new(scope);
+    catalog::Leaf::DESCRIPTOR.initialize(scope, leaf).unwrap();
+    assert!(catalog::Parent::is_instance(scope, leaf));
+    assert!(!catalog::Sibling::is_instance(scope, leaf));
+    assert!(!catalog::Other::is_instance(scope, leaf));
+    assert!(catalog::Root::DESCRIPTOR.initialize(scope, leaf).is_ok());
+    assert_eq!(
+        web_api_object_type(scope, leaf).unwrap().name(),
+        "Leaf Alias"
+    );
+
+    register_web_api_interfaces(
+        scope,
+        [
+            ("FutureLeaf", Some("AliasChild")),
+            ("AliasChild", Some("Leaf Alias")),
+        ],
+    )
+    .unwrap();
+    let child = v8::Object::new(scope);
+    initialize_web_api_object(scope, child, "FutureLeaf").unwrap();
+    assert!(catalog::Root::is_instance(scope, child));
+    assert!(catalog::Leaf::is_instance(scope, child));
+    assert!(!catalog::Sibling::is_instance(scope, child));
+    assert!(
+        register_web_api_interfaces(
+            scope,
+            [
+                ("Unpublished", Some("Parent")),
+                ("Leaf Alias", Some("Other")),
+            ]
+        )
+        .is_err()
+    );
+    let unpublished = v8::Object::new(scope);
+    initialize_web_api_object(scope, unpublished, "Unpublished").unwrap();
+    assert!(!catalog::Root::is_instance(scope, unpublished));
+    assert!(catalog::Other::DESCRIPTOR.initialize(scope, leaf).is_err());
+}
+
+#[test]
+fn installing_a_catalog_after_dynamic_brands_preserves_existing_ids() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let first = v8::Object::new(scope);
+    initialize_web_api_object(scope, first, "AlreadyRegistered").unwrap();
+    catalog::CATALOG.install(scope, []).unwrap();
+    let second = v8::Object::new(scope);
+    catalog::Leaf::DESCRIPTOR.initialize(scope, second).unwrap();
+    assert_eq!(
+        web_api_object_type(scope, first).unwrap().name(),
+        "AlreadyRegistered"
+    );
+    assert!(!catalog::Root::is_instance(scope, first));
+    assert!(catalog::Root::is_instance(scope, second));
+}

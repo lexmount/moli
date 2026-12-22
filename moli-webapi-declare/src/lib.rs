@@ -315,7 +315,10 @@ mod value;
 
 pub mod __private;
 
-pub use interface::WebApiInterfaceDescriptor;
+#[doc(hidden)]
+pub use interface::StaticInterface;
+pub use interface::{StaticInterfaceCatalog, WebApiInterfaceDescriptor};
+pub use moli_webapi_declare_derive::declare_web_api_catalog;
 pub use moli_webapi_declare_derive::{WebApiCrossOrigin, WebApiFunctionTemplate, WebApiObject};
 pub use reflect::{
     capture_web_api_reflect_methods, web_api_reflect_define_property, web_api_reflect_get,

@@ -6,7 +6,7 @@ use std::{
 
 use moli_v8_util::v8str;
 
-use crate::{BindError, v8};
+use crate::{BindError, StaticInterfaceCatalog, WebApiInterfaceDescriptor, v8};
 
 /// The primary Web IDL interface of a native platform object.
 ///
@@ -28,7 +28,16 @@ impl WebApiType {
 #[derive(Clone, Copy)]
 pub struct WebApiInstance<'s> {
     target: v8::Local<'s, v8::Object>,
-    ty: WebApiType,
+    ty: InstanceType,
+    id: usize,
+}
+
+// A resolved static receiver can answer further typed checks without even
+// looking up the isolate registry. Dynamic types keep their registered name.
+#[derive(Clone, Copy)]
+enum InstanceType {
+    Catalog(&'static StaticInterfaceCatalog),
+    Dynamic(WebApiType),
 }
 
 impl<'s> WebApiInstance<'s> {
@@ -46,18 +55,21 @@ impl<'s> WebApiInstance<'s> {
         scope: &v8::PinScope<'s, '_>,
         interface: crate::WebApiInterfaceDescriptor,
     ) -> bool {
-        let name = self.ty.name();
-        if name == interface.name() {
+        if let InstanceType::Catalog(catalog) = self.ty
+            && let Some(base) = interface.index_in(catalog)
+        {
+            return catalog.implements(self.id, base);
+        }
+        if self.ty().name() == interface.name() {
             return true;
         }
         let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() else {
             return false;
         };
-        let registry = registry.borrow();
         registry
-            .names
-            .get(name)
-            .is_some_and(|&id| registry.implements(id, interface.name()))
+            .borrow()
+            .types
+            .implements_descriptor(self.id, interface)
     }
 
     pub fn target(self) -> v8::Local<'s, v8::Object> {
@@ -65,7 +77,12 @@ impl<'s> WebApiInstance<'s> {
     }
 
     pub fn ty(self) -> WebApiType {
-        self.ty
+        match self.ty {
+            InstanceType::Catalog(catalog) => WebApiType {
+                name: catalog.entries[self.id].name,
+            },
+            InstanceType::Dynamic(ty) => ty,
+        }
     }
 
     /// Resolve a member shared by multiple interfaces. Read the native target
@@ -78,7 +95,17 @@ impl<'s> WebApiInstance<'s> {
         Self::resolve_matching(scope, object, |registry, id| {
             interfaces
                 .iter()
-                .any(|interface| registry.implements(id, interface.name()))
+                .any(|interface| registry.implements_descriptor(id, *interface))
+        })
+    }
+
+    pub(crate) fn resolve_descriptor(
+        scope: &mut v8::PinScope<'s, '_>,
+        object: v8::Local<'s, v8::Object>,
+        expected: WebApiInterfaceDescriptor,
+    ) -> Option<Self> {
+        Self::resolve_matching(scope, object, |types, id| {
+            types.implements_descriptor(id, expected)
         })
     }
 
@@ -95,23 +122,26 @@ impl<'s> WebApiInstance<'s> {
     fn resolve_matching(
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
-        accepts: impl FnOnce(&TypeRegistry, usize) -> bool,
+        accepts: impl FnOnce(&RegisteredTypes, usize) -> bool,
     ) -> Option<Self> {
         let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>().cloned()?;
         let target = native_identity_target(scope, object, &registry)?;
         let id = target_type_id(scope, target, &registry)?;
         let registry = registry.borrow();
-        if !accepts(&registry, id) {
+        if !accepts(&registry.types, id) {
             return None;
         }
-        let ty = WebApiType {
-            name: registry.entries[id].name,
+        let ty = match registry.types.catalog {
+            Some(catalog) if id < catalog.entries.len() => InstanceType::Catalog(catalog),
+            _ => InstanceType::Dynamic(WebApiType {
+                name: registry.types.entry(id)?.name,
+            }),
         };
-        Some(Self { target, ty })
+        Some(Self { target, ty, id })
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct TypeEntry {
     name: &'static str,
     parent: Option<usize>,
@@ -121,16 +151,62 @@ struct TypeEntry {
 struct TypeRegistry {
     key: v8::Global<v8::Private>,
     proxy_key: v8::Global<v8::Private>,
+    types: RegisteredTypes,
+}
+
+// Static IDs index an immutable, process-wide prefix. Only additional types
+// and unresolved parents occupy the per-isolate vectors and hash table.
+#[derive(Clone, Default)]
+struct RegisteredTypes {
+    catalog: Option<&'static StaticInterfaceCatalog>,
     entries: Vec<TypeEntry>,
     names: HashMap<&'static str, usize>,
 }
 
-impl TypeRegistry {
-    fn intern(&mut self, name: &'static str) -> usize {
-        if let Some(id) = self.names.get(name) {
-            return *id;
+impl RegisteredTypes {
+    fn install(&mut self, catalog: &'static StaticInterfaceCatalog) -> bool {
+        if let Some(current) = self.catalog {
+            return std::ptr::eq(current, catalog);
         }
-        let id = self.entries.len();
+        // A standalone embedder can attach types before installing a catalog.
+        // Leave those objects' numbers intact and use dynamic registration.
+        if !self.entries.is_empty() {
+            return false;
+        }
+        self.catalog = Some(catalog);
+        true
+    }
+
+    fn static_len(&self) -> usize {
+        self.catalog.map_or(0, |catalog| catalog.entries.len())
+    }
+
+    fn len(&self) -> usize {
+        self.static_len() + self.entries.len()
+    }
+
+    fn entry(&self, id: usize) -> Option<TypeEntry> {
+        if let Some(entry) = self.catalog.and_then(|catalog| catalog.entries.get(id)) {
+            return Some(TypeEntry {
+                name: entry.name,
+                parent: entry.parent,
+                declared: true,
+            });
+        }
+        self.entries.get(id - self.static_len()).copied()
+    }
+
+    fn lookup(&self, name: &str) -> Option<usize> {
+        self.catalog
+            .and_then(|catalog| (catalog.lookup)(name))
+            .or_else(|| self.names.get(name).copied())
+    }
+
+    fn intern(&mut self, name: &'static str) -> usize {
+        if let Some(id) = self.lookup(name) {
+            return id;
+        }
+        let id = self.len();
         self.entries.push(TypeEntry {
             name,
             parent: None,
@@ -140,25 +216,79 @@ impl TypeRegistry {
         id
     }
 
-    fn implements(&self, mut id: usize, expected: &str) -> bool {
-        // The receiver already identifies its entry. Compare names along the
-        // short ancestry chain to avoid hashing the interface on every access.
-        // Registration rejects cycles. The bound also makes incomplete native
-        // metadata harmless while a batch of interfaces is being registered.
-        for _ in 0..self.entries.len() {
-            let Some(entry) = self.entries.get(id) else {
-                return false;
-            };
-            if entry.name == expected {
+    fn interface_id(&mut self, descriptor: WebApiInterfaceDescriptor) -> usize {
+        self.catalog
+            .and_then(|catalog| descriptor.index_in(catalog))
+            .unwrap_or_else(|| self.intern(descriptor.name()))
+    }
+
+    fn implements_descriptor(&self, id: usize, expected: WebApiInterfaceDescriptor) -> bool {
+        if let Some(catalog) = self.catalog
+            && let Some(base) = expected.index_in(catalog)
+        {
+            return self.implements_index(id, base);
+        }
+        self.implements(id, expected.name())
+    }
+
+    fn implements_index(&self, mut id: usize, base: usize) -> bool {
+        // Dynamic subclasses can enter the static tree through any parent.
+        // A static type can never inherit a dynamically declared interface.
+        let prefix = self.static_len();
+        while id >= prefix {
+            if id == base {
                 return true;
             }
-            let Some(parent) = entry.parent else {
+            let Some(parent) = self.entries.get(id - prefix).and_then(|entry| entry.parent) else {
                 return false;
             };
             id = parent;
         }
-        false
+        self.catalog
+            .is_some_and(|catalog| catalog.implements(id, base))
     }
+
+    fn implements(&self, id: usize, expected: &str) -> bool {
+        self.lookup(expected)
+            .is_some_and(|base| self.implements_index(id, base))
+    }
+
+    fn register(
+        &mut self,
+        name: &'static str,
+        parent: Option<&'static str>,
+    ) -> Result<(), BindError> {
+        if name == "Object" || parent == Some("Object") {
+            return Err(BindError::new("Object is not a Web IDL interface"));
+        }
+        let id = self.intern(name);
+        let parent = parent.map(|name| self.intern(name));
+        let existing = self.entry(id).unwrap();
+        if existing.declared {
+            if existing.parent != parent {
+                return Err(BindError::new(format!("conflicting parents for `{name}`")));
+            }
+            return Ok(());
+        }
+        let local = id - self.static_len();
+        self.entries[local] = TypeEntry {
+            name,
+            parent,
+            declared: true,
+        };
+        Ok(())
+    }
+}
+
+pub(crate) fn install_catalog<C>(
+    scope: &mut v8::PinScope<'_, '_, C>,
+    catalog: &'static StaticInterfaceCatalog,
+) -> bool {
+    if let Some(registry) = scope.get_slot::<Rc<RefCell<TypeRegistry>>>() {
+        return registry.borrow_mut().types.install(catalog);
+    }
+    v8::scope!(let scope, scope.as_mut());
+    registry(scope).borrow_mut().types.install(catalog)
 }
 
 fn registry(scope: &mut v8::PinScope<'_, '_, ()>) -> Rc<RefCell<TypeRegistry>> {
@@ -171,8 +301,7 @@ fn registry(scope: &mut v8::PinScope<'_, '_, ()>) -> Rc<RefCell<TypeRegistry>> {
     let registry = Rc::new(RefCell::new(TypeRegistry {
         proxy_key: v8::Global::new(scope, proxy_key),
         key: v8::Global::new(scope, key),
-        entries: Vec::new(),
-        names: HashMap::new(),
+        types: RegisteredTypes::default(),
     }));
     scope.as_mut().set_slot(registry.clone());
     registry
@@ -189,15 +318,15 @@ pub(crate) fn has_registered_ancestry<C>(
         return false;
     };
     let registry = registry.borrow();
-    let Some(&id) = registry.names.get(name) else {
+    let types = &registry.types;
+    let Some(mut entry) = types.lookup(name).and_then(|id| types.entry(id)) else {
         return false;
     };
-    let mut entry = &registry.entries[id];
     while entry.declared {
         let Some(parent) = entry.parent else {
             return parents.next().is_none();
         };
-        entry = &registry.entries[parent];
+        entry = types.entry(parent).unwrap();
         if parents.next() != Some(entry.name) {
             return false;
         }
@@ -215,59 +344,42 @@ pub fn register_web_api_interfaces<C>(
     v8::scope!(let scope, scope.as_mut());
     let registry = registry(scope);
     let mut registry = registry.borrow_mut();
-    // Object declarations can register their parent on every construction.
-    // Repeated metadata needs no copies or cycle validation of the whole graph.
+    let types = &registry.types;
     let mut changes = interfaces.into_iter().filter(|(name, parent)| {
-        !registry.names.get(name).is_some_and(|id| {
-            let entry = &registry.entries[*id];
-            entry.declared && entry.parent.map(|id| registry.entries[id].name) == *parent
-        })
+        !types
+            .lookup(name)
+            .and_then(|id| types.entry(id))
+            .is_some_and(|entry| {
+                entry.declared && entry.parent.map(|id| types.entry(id).unwrap().name) == *parent
+            })
     });
     let Some(first) = changes.next() else {
         return Ok(());
     };
-    // Validate the whole batch before publishing any inheritance changes.
-    let mut entries = registry.entries.clone();
-    let mut names = registry.names.clone();
+
+    // Publish atomically. Generated edges were validated at compile time,
+    // so only new dynamic edges need cycle checks.
+    let mut next = types.clone();
     for (name, parent) in std::iter::once(first).chain(changes) {
-        if name == "Object" || parent == Some("Object") {
-            return Err(BindError::new("Object is not a Web IDL interface"));
-        }
-        let mut intern = |name| {
-            *names.entry(name).or_insert_with(|| {
-                let id = entries.len();
-                entries.push(TypeEntry {
-                    name,
-                    parent: None,
-                    declared: false,
-                });
-                id
-            })
-        };
-        let id = intern(name);
-        let parent = parent.map(intern);
-        let entry = &mut entries[id];
-        if entry.declared && entry.parent != parent {
-            return Err(BindError::new(format!("conflicting parents for `{name}`")));
-        }
-        entry.parent = parent;
-        entry.declared = true;
+        next.register(name, parent)?;
     }
-    for entry in &entries {
+    let prefix = next.static_len();
+    for entry in &next.entries {
         let mut parent = entry.parent;
-        for depth in 0..=entries.len() {
-            let Some(id) = parent else { break };
-            if depth == entries.len() {
+        for depth in 0..=next.entries.len() {
+            let Some(id) = parent.filter(|&id| id >= prefix) else {
+                break;
+            };
+            if depth == next.entries.len() {
                 return Err(BindError::new(format!(
                     "interface inheritance cycle at `{}`",
                     entry.name
                 )));
             }
-            parent = entries[id].parent;
+            parent = next.entries[id - prefix].parent;
         }
     }
-    registry.entries = entries;
-    registry.names = names;
+    registry.types = next;
     Ok(())
 }
 
@@ -280,7 +392,7 @@ fn target_type_id<'s>(
     let key = v8::Local::new(scope, &registry.borrow().key);
     let value = target.get_private(scope, key)?;
     let id = v8::Local::<v8::Uint32>::try_from(value).ok()?.value() as usize;
-    (id < registry.borrow().entries.len()).then_some(id)
+    (id < registry.borrow().types.len()).then_some(id)
 }
 
 /// Reads the object's own native identity, or the target identity of an
@@ -349,7 +461,7 @@ impl WebApiObjectTemplate {
             None => {
                 self.interface.register(scope)?;
                 let registry = registry(scope);
-                let id = registry.borrow_mut().intern(name);
+                let id = registry.borrow_mut().types.interface_id(self.interface);
                 let id = u32::try_from(id).map_err(|_| BindError::new("too many Web API types"))?;
                 self.brand.get_or_init(|| (registry, id))
             }
@@ -371,6 +483,19 @@ pub fn initialize_web_api_object<'s>(
     object: v8::Local<'s, v8::Object>,
     interface: &'static str,
 ) -> Result<(), BindError> {
+    initialize_descriptor(
+        scope,
+        object,
+        WebApiInterfaceDescriptor::new(interface, None),
+    )
+}
+
+pub(crate) fn initialize_descriptor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    descriptor: WebApiInterfaceDescriptor,
+) -> Result<(), BindError> {
+    let interface = descriptor.name();
     if interface == "Object" {
         return Err(BindError::new(
             "platform identity requires a native interface instance",
@@ -379,14 +504,14 @@ pub fn initialize_web_api_object<'s>(
     let registry = registry(scope);
     let object = native_identity_target(scope, object, &registry)
         .ok_or_else(|| BindError::new("author proxies cannot carry platform identity"))?;
-    let id = registry.borrow_mut().intern(interface);
+    let id = registry.borrow_mut().types.interface_id(descriptor);
     if let Some(existing) = target_type_id(scope, object, &registry) {
         let registry = registry.borrow();
-        if registry.implements(existing, interface) {
+        if registry.types.implements_index(existing, id) {
             return Ok(());
         }
-        let existing_name = registry.entries[existing].name;
-        if !registry.implements(id, existing_name) {
+        if !registry.types.implements_index(id, existing) {
+            let existing_name = registry.types.entry(existing).unwrap().name;
             return Err(BindError::new(format!(
                 "cannot change `{existing_name}` identity to `{interface}`"
             )));

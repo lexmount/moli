@@ -1,28 +1,118 @@
-use crate::{
-    BindError, WebApiInstance, initialize_web_api_object, register_web_api_interfaces, v8,
-};
+use crate::{BindError, WebApiInstance, register_web_api_interfaces, v8};
+
+/// A generated, immutable Web IDL inheritance forest in preorder.
+pub struct StaticInterfaceCatalog {
+    pub(crate) entries: &'static [StaticInterface],
+    pub(crate) lookup: fn(&str) -> Option<usize>,
+}
+
+#[doc(hidden)]
+pub struct StaticInterface {
+    pub name: &'static str,
+    pub parent: Option<usize>,
+    /// Exclusive end of this interface's subtree.
+    pub end: usize,
+}
+
+impl StaticInterfaceCatalog {
+    #[doc(hidden)]
+    pub const fn new(
+        entries: &'static [StaticInterface],
+        lookup: fn(&str) -> Option<usize>,
+    ) -> Self {
+        Self { entries, lookup }
+    }
+
+    #[doc(hidden)]
+    pub const fn at(&'static self, index: usize) -> WebApiInterfaceDescriptor {
+        WebApiInterfaceDescriptor(Descriptor::Static(self, index))
+    }
+
+    pub(crate) fn implements(&self, id: usize, base: usize) -> bool {
+        self.entries
+            .get(base)
+            .is_some_and(|entry| (base..entry.end).contains(&id))
+    }
+
+    pub fn descriptor(&'static self, name: &str) -> Option<WebApiInterfaceDescriptor> {
+        (self.lookup)(name).map(|id| self.at(id))
+    }
+
+    pub fn interfaces(&'static self) -> impl ExactSizeIterator<Item = WebApiInterfaceDescriptor> {
+        (0..self.entries.len()).map(|id| self.at(id))
+    }
+
+    /// Keep the static portion shared and register only additional declarations.
+    /// An isolate that has already assigned IDs keeps its original numbering.
+    pub fn install<C>(
+        &'static self,
+        scope: &mut v8::PinScope<'_, '_, C>,
+        interfaces: impl IntoIterator<Item = WebApiInterfaceDescriptor>,
+    ) -> Result<(), BindError> {
+        let installed = crate::brand::install_catalog(scope, self);
+        register_web_api_interfaces(
+            scope,
+            interfaces
+                .into_iter()
+                .filter(|interface| !installed || interface.index_in(self).is_none())
+                .map(|interface| (interface.name(), interface.parent_name())),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Descriptor {
+    Static(&'static StaticInterfaceCatalog, usize),
+    Dynamic(&'static str, Option<&'static WebApiInterfaceDescriptor>),
+}
 
 /// Native interface metadata shared by constructors, factories and receivers.
 /// Public JavaScript prototypes never supply this identity or its inheritance.
-#[derive(Clone, Copy, Debug)]
-pub struct WebApiInterfaceDescriptor {
-    name: &'static str,
-    parent: Option<&'static Self>,
+#[derive(Clone, Copy)]
+pub struct WebApiInterfaceDescriptor(Descriptor);
+
+impl std::fmt::Debug for WebApiInterfaceDescriptor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebApiInterfaceDescriptor")
+            .field("name", &self.name())
+            .field("parent", &self.parent_name())
+            .finish()
+    }
 }
 
 impl WebApiInterfaceDescriptor {
     pub const fn new(name: &'static str, parent: Option<&'static Self>) -> Self {
-        Self { name, parent }
+        Self(Descriptor::Dynamic(name, parent))
     }
 
     pub const fn name(self) -> &'static str {
-        self.name
+        match self.0 {
+            Descriptor::Static(catalog, id) => catalog.entries[id].name,
+            Descriptor::Dynamic(name, _) => name,
+        }
+    }
+
+    const fn parent(self) -> Option<Self> {
+        match self.0 {
+            Descriptor::Static(catalog, id) => match catalog.entries[id].parent {
+                Some(parent) => Some(catalog.at(parent)),
+                None => None,
+            },
+            Descriptor::Dynamic(_, parent) => parent.copied(),
+        }
     }
 
     pub const fn parent_name(self) -> Option<&'static str> {
-        match self.parent {
-            Some(parent) => Some(parent.name),
+        match self.parent() {
+            Some(parent) => Some(parent.name()),
             None => None,
+        }
+    }
+
+    pub(crate) fn index_in(self, installed: &'static StaticInterfaceCatalog) -> Option<usize> {
+        match self.0 {
+            Descriptor::Static(catalog, id) if std::ptr::eq(catalog, installed) => Some(id),
+            _ => None,
         }
     }
 
@@ -30,14 +120,19 @@ impl WebApiInterfaceDescriptor {
     /// Each edge is validated before following it; repeated metadata is cheap,
     /// and invalid cyclic native descriptors fail rather than looping forever.
     pub fn register<C>(self, scope: &mut v8::PinScope<'_, '_, C>) -> Result<(), BindError> {
-        let parents = std::iter::successors(self.parent, |p| p.parent).map(|p| p.name);
-        if crate::brand::has_registered_ancestry(scope, self.name, parents) {
+        if let Descriptor::Static(catalog, _) = self.0
+            && crate::brand::install_catalog(scope, catalog)
+        {
+            return Ok(());
+        }
+        let parents = std::iter::successors(self.parent(), |p| p.parent()).map(Self::name);
+        if crate::brand::has_registered_ancestry(scope, self.name(), parents) {
             return Ok(());
         }
         let mut current = Some(self);
         while let Some(interface) = current {
-            register_web_api_interfaces(scope, [(interface.name, interface.parent_name())])?;
-            current = interface.parent.copied();
+            register_web_api_interfaces(scope, [(interface.name(), interface.parent_name())])?;
+            current = interface.parent();
         }
         Ok(())
     }
@@ -61,19 +156,19 @@ impl WebApiInterfaceDescriptor {
         require_prototype: bool,
     ) -> Result<(v8::Local<'s, v8::Object>, bool), BindError> {
         use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup, lookup_web_api_intrinsic};
-        match lookup_web_api_intrinsic(scope, self.name, WebApiIntrinsicKind::Instance) {
+        match lookup_web_api_intrinsic(scope, self.name(), WebApiIntrinsicKind::Instance) {
             WebApiIntrinsicLookup::Managed(Some(instance)) => Ok((instance, true)),
             WebApiIntrinsicLookup::Managed(None) => Err(BindError::new(format!(
                 "failed to allocate `{}`",
-                self.name
+                self.name()
             ))),
             WebApiIntrinsicLookup::Unmanaged => {
                 let object = v8::Object::new(scope);
                 let bound = if require_prototype {
-                    crate::set_required_interface_prototype(scope, object, self.name)?;
+                    crate::set_required_interface_prototype(scope, object, self.name())?;
                     true
                 } else {
-                    crate::set_interface_prototype(scope, object, self.name)
+                    crate::set_interface_prototype(scope, object, self.name())
                 };
                 Ok((object, bound))
             }
@@ -85,7 +180,7 @@ impl WebApiInterfaceDescriptor {
         self,
         scope: &mut v8::PinScope<'s, '_, ()>,
     ) -> v8::Local<'s, v8::FunctionTemplate> {
-        let name = moli_v8_util::v8str(scope, self.name);
+        let name = moli_v8_util::v8str(scope, self.name());
         v8::FunctionTemplate::builder(non_constructible_interface_callback)
             .data(name.into())
             .length(0)
@@ -98,7 +193,7 @@ impl WebApiInterfaceDescriptor {
         object: v8::Local<'s, v8::Object>,
     ) -> Result<(), BindError> {
         self.register(scope)?;
-        initialize_web_api_object(scope, object, self.name)
+        crate::brand::initialize_descriptor(scope, object, self)
     }
 
     /// Validate the interface and retain the target's concrete type, even
@@ -108,7 +203,7 @@ impl WebApiInterfaceDescriptor {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<WebApiInstance<'s>> {
-        WebApiInstance::resolve(scope, object, self.name)
+        WebApiInstance::resolve_descriptor(scope, object, self)
     }
 
     pub fn is_instance<'s>(

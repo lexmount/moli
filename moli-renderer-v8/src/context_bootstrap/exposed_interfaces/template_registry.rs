@@ -59,12 +59,8 @@ impl ExposedInterfaceTemplateRegistry {
         profile: TemplateBuildProfile,
     ) -> Result<Rc<Self>> {
         let metadata = ExposedInterfaceMetadataTable::from_constructor_specs(&specs)?;
-        moli_webapi_declare::register_web_api_interfaces(
-            scope,
-            specs
-                .iter()
-                .map(|spec| (spec.interface.name(), spec.interface.parent_name())),
-        )?;
+        crate::web_api_interfaces::CATALOG
+            .install(scope, specs.iter().map(|spec| spec.interface))?;
         let templates = (0..metadata.len())
             .map(|_| ExposedInterfaceTemplateEntry::new())
             .collect();

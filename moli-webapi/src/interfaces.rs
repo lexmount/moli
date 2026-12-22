@@ -4,23 +4,51 @@
 
 use moli_webapi_declare::{BindError, WebApiInterfaceDescriptor};
 
-macro_rules! interfaces {
-    ($($name:ident $(= $js_name:literal)? $(: $parent:path)?;)+) => {
-        moli_webapi_declare::declare_web_api_interfaces! {
-            $(pub $name $(= $js_name)? $(: $parent)?;)+
-        }
-
-        /// Look up a native interface by its JavaScript name.
-        pub fn descriptor(name: &str) -> std::option::Option<WebApiInterfaceDescriptor> {
-            match name {
-                $(<$name>::NAME => Some(<$name>::DESCRIPTOR),)+
-                name => crate::webgpu::descriptor(name),
-            }
-        }
-    };
+/// Look up a native interface by its JavaScript name.
+pub fn descriptor(name: &str) -> std::option::Option<WebApiInterfaceDescriptor> {
+    CATALOG.descriptor(name)
 }
 
-interfaces! {
+moli_webapi_declare::declare_web_api_catalog! {
+    GPU;
+    WGSLLanguageFeatures;
+    GPUSupportedFeatures;
+    GPUAdapter;
+    GPUAdapterInfo;
+    GPUSupportedLimits;
+    GPUDevice: EventTarget;
+    GPUQueue;
+    GPUBuffer;
+    GPUTexture;
+    GPUTextureView;
+    GPUExternalTexture;
+    GPUQuerySet;
+    GPURenderBundle;
+    GPURenderBundleEncoder;
+    GPUSampler;
+    GPUShaderModule;
+    GPUCompilationInfo;
+    GPUCompilationMessage;
+    GPUBindGroupLayout;
+    GPUPipelineLayout;
+    GPUBindGroup;
+    GPUComputePipeline;
+    GPURenderPipeline;
+    GPUCommandEncoder;
+    GPUComputePassEncoder;
+    GPURenderPassEncoder;
+    GPUCommandBuffer;
+    GPUCanvasContext;
+    GPUDeviceLostInfo;
+    GPUPipelineError: DOMException;
+    GPUError;
+    GPUValidationError: GPUError;
+    GPUOutOfMemoryError: GPUError;
+    GPUInternalError: GPUError;
+    GPUUncapturedErrorEvent: Event;
+    WGSLLanguageFeaturesIterator = "WGSLLanguageFeatures Iterator";
+    GPUSupportedFeaturesIterator = "GPUSupportedFeatures Iterator";
+
     AuthenticatorAssertionResponse: AuthenticatorResponse;
     AuthenticatorAttestationResponse: AuthenticatorResponse;
     AuthenticatorResponse;
@@ -789,4 +817,33 @@ pub fn initialize<'s>(
     descriptor(name)
         .ok_or_else(|| BindError::new(format!("unknown native interface `{name}`")))?
         .initialize(scope, object)
+}
+
+#[test]
+fn catalog_ranges_match_declared_inheritance_for_every_receiver_pair() {
+    moli_v8_test_util::ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    CATALOG.install(scope, []).unwrap();
+    for actual in CATALOG.interfaces() {
+        let object = v8::Object::new(scope);
+        actual.initialize(scope, object).unwrap();
+        let receiver = moli_webapi_declare::WebApiInstance::from_object(scope, object).unwrap();
+        assert_eq!(receiver.ty().name(), actual.name());
+        let parents = std::iter::successors(Some(actual), |d| d.parent_name().and_then(descriptor))
+            .map(WebApiInterfaceDescriptor::name)
+            .collect::<Vec<_>>();
+        for expected in CATALOG.interfaces() {
+            assert_eq!(
+                receiver.implements(scope, expected),
+                parents.contains(&expected.name()),
+                "{} as {}",
+                actual.name(),
+                expected.name()
+            );
+        }
+    }
 }
