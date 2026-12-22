@@ -335,6 +335,59 @@ pub struct InputStepState<'a> {
     pub value_attribute: Option<&'a str>,
 }
 
+pub fn step_number_from_user_input(
+    state: InputStepState<'_>,
+    direction: InputStepDirection,
+) -> Option<String> {
+    if state.input_type != InputType::Number {
+        return None;
+    }
+    // "any" disallows the IDL methods, but the spinner can still move by
+    // one unit. Anchor that step at the current value to retain its fraction,
+    // and clamp afterwards since neither bound needs to be on that grid.
+    let any = state.step.is_some_and(|s| s.eq_ignore_ascii_case("any"));
+    let step_state = if any {
+        InputStepState {
+            min: None,
+            max: None,
+            step: None,
+            value_attribute: Some(state.value),
+            ..state
+        }
+    } else {
+        state
+    };
+    let InputStepOutcome::Set(value) = step_input_value(step_state, direction, 1.0).ok()? else {
+        return None;
+    };
+    let mut next = parse_finite_number(&value)?;
+    if any {
+        let min = state
+            .min
+            .and_then(parse_finite_number)
+            .unwrap_or(f64::NEG_INFINITY);
+        let max = state
+            .max
+            .and_then(parse_finite_number)
+            .unwrap_or(f64::INFINITY);
+        if min > max {
+            return None;
+        }
+        next = next.clamp(min, max);
+    }
+    // A key at a limit must not change the spelling of an equivalent number
+    // (e.g. "2.00") or fire an edit event.
+    if let Some(current) = parse_finite_number(state.value)
+        && match direction {
+            InputStepDirection::Up => next <= current,
+            InputStepDirection::Down => next >= current,
+        }
+    {
+        return None;
+    }
+    Some(next.to_string())
+}
+
 pub fn step_input_value(
     state: InputStepState<'_>,
     direction: InputStepDirection,
