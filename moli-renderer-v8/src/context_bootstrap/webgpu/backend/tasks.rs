@@ -1,5 +1,5 @@
-use super::super::owner_promise::OwnerPromiseSink;
 use super::*;
+use crate::context_bootstrap::owner_promise::OwnerPromiseSink;
 
 const TARGET: &str = "moli.webgpu.pendingTarget";
 pub(super) struct Pending(OwnerPromiseSink);
@@ -28,7 +28,9 @@ impl Pending {
 
     pub(super) fn send(self, result: Reply) {
         self.0
-            .send(super::super::OwnerPromiseResult::Gpu(Box::new(result)));
+            .send(crate::context_bootstrap::OwnerPromiseResult::Gpu(Box::new(
+                result,
+            )));
     }
 }
 
@@ -68,7 +70,7 @@ pub(super) fn reject<'s>(
         let msg = v8_string(scope, message).unwrap_or_else(|| v8str(scope, "WebGPU error"));
         v8::Exception::type_error(scope, msg)
     } else {
-        super::super::new_dom_exception_value(scope, message, name)
+        crate::context_bootstrap::new_dom_exception_value(scope, message, name)
     };
     let _ = resolver.reject(scope, error);
 }
@@ -139,10 +141,9 @@ impl Reply {
             }
             Self::Created => target.map(Into::into),
             Self::PipelineError(reason, message) => {
-                if let Some(error) =
-                    moli_webapi::dom_exception::new_gpu_pipeline_error(scope, &message)
+                if let Some(error) = new(scope, "GPUPipelineError")
+                    && errors::init_pipeline_error(scope, error, &message, reason).is_some()
                 {
-                    attr_str(scope, error, "reason", reason);
                     let _ = resolver.reject(scope, error.into());
                     return;
                 }

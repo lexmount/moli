@@ -1,38 +1,19 @@
-use super::super::initialize_simple_event_target;
+use super::super::limits::{Limit, limits_object, required_limits};
 use super::*;
+use crate::context_bootstrap::initialize_simple_event_target;
 
-pub(super) fn gpu<'s>(scope: &mut Scope<'s, '_>, method: &str, args: &Args<'s>) -> Option<Val<'s>> {
-    if method == "getPreferredCanvasFormat" {
-        return Some(
-            v8str(
-                scope,
-                if cfg!(target_vendor = "apple") {
-                    "bgra8unorm"
-                } else {
-                    "rgba8unorm"
-                },
-            )
-            .into(),
-        );
-    }
-    let opts = dict(scope, args.get(0))?;
-    if !matches!(
-        text(scope, opts, "featureLevel", "core")?.as_str(),
-        "core" | "compatibility"
-    ) {
-        let (promise, reply) = Pending::create(scope, None)?;
-        reply.send(Reply::Unavailable);
-        return Some(promise);
-    }
-    let power_preference = match text(scope, opts, "powerPreference", "")?.as_str() {
-        "low-power" => t::PowerPreference::LowPower,
-        "high-performance" => t::PowerPreference::HighPerformance,
-        "" => t::PowerPreference::None,
-        _ => return invalid(scope, "Invalid powerPreference"),
-    };
+pub(in crate::context_bootstrap::webgpu) fn request_adapter<'s>(
+    scope: &mut Scope<'s, '_>,
+    power_preference: Option<&str>,
+    force_fallback_adapter: bool,
+) -> Option<Val<'s>> {
     let opts = rt::RequestAdapterOptions {
-        power_preference,
-        force_fallback_adapter: flag(scope, opts, "forceFallbackAdapter")?,
+        power_preference: match power_preference {
+            Some("low-power") => t::PowerPreference::LowPower,
+            Some("high-performance") => t::PowerPreference::HighPerformance,
+            _ => t::PowerPreference::None,
+        },
+        force_fallback_adapter,
     };
     let (promise, reply) = Pending::create(scope, None)?;
     let client = if let Some(c) = scope.get_slot::<Arc<Client>>() {
@@ -66,102 +47,11 @@ pub(super) fn gpu<'s>(scope: &mut Scope<'s, '_>, method: &str, args: &Args<'s>) 
     Some(promise)
 }
 
-macro_rules! web_limits {
-    ($($name:literal => $field:ident),* $(,)?) => {
-        fn limits_object<'s>(scope: &mut Scope<'s, '_>, limits: &t::Limits) -> Option<Obj<'s>> {
-            let obj = new(scope, "GPUSupportedLimits")?;
-            $(
-                let n = v8::Number::new(scope, limits.$field as f64);
-                obj.define_own_property(
-                    scope, v8str(scope, $name).into(), n.into(), v8::PropertyAttribute::READ_ONLY,
-                )?;
-            )*
-            Some(obj)
-        }
-
-        fn required_limits(entries: Vec<(webidl::DomString, Limit)>) -> Option<t::Limits> {
-            let mut limits = t::Limits::default();
-            for (name, Limit(value)) in entries {
-                let Some(v) = value else { continue };
-                match name.0.as_str() {
-                    $($name => {
-                        let n = v.try_into().ok()?;
-                        limits.$field = if $name.starts_with("min") {
-                            if !v.is_power_of_two() { return None; }
-                            limits.$field.min(n)
-                        } else {
-                            limits.$field.max(n)
-                        };
-                    })*
-                    _ => return None,
-                }
-            }
-            Some(limits)
-        }
-    }
-}
-
-// requiredLimits allows explicitly undefined entries.
-struct Limit(Option<u64>);
-impl<'s> webidl::WebIdlConverter<'s> for Limit {
-    type Options = ();
-    fn convert(
-        scope: &mut Scope<'s, '_>,
-        v: Val<'s>,
-        context: webidl::Context,
-        _: &(),
-    ) -> Result<Self, webidl::WebIdlError> {
-        if v.is_undefined() {
-            return Ok(Self(None));
-        }
-        webidl::convert::<webidl::EnforceRangeUnsignedLongLong>(scope, v, context)
-            .map(|n| Self(Some(n.0)))
-    }
-}
-
-web_limits! {
-    "maxTextureDimension1D" => max_texture_dimension_1d,
-    "maxTextureDimension2D" => max_texture_dimension_2d,
-    "maxTextureDimension3D" => max_texture_dimension_3d,
-    "maxTextureArrayLayers" => max_texture_array_layers,
-    "maxBindGroups" => max_bind_groups,
-    "maxBindGroupsPlusVertexBuffers" => max_bind_groups_plus_vertex_buffers,
-    "maxBindingsPerBindGroup" => max_bindings_per_bind_group,
-    "maxDynamicUniformBuffersPerPipelineLayout" => max_dynamic_uniform_buffers_per_pipeline_layout,
-    "maxDynamicStorageBuffersPerPipelineLayout" => max_dynamic_storage_buffers_per_pipeline_layout,
-    "maxSampledTexturesPerShaderStage" => max_sampled_textures_per_shader_stage,
-    "maxSamplersPerShaderStage" => max_samplers_per_shader_stage,
-    "maxStorageBuffersPerShaderStage" => max_storage_buffers_per_shader_stage,
-    "maxStorageTexturesPerShaderStage" => max_storage_textures_per_shader_stage,
-    "maxStorageBuffersInVertexStage" => max_storage_buffers_in_vertex_stage,
-    "maxStorageBuffersInFragmentStage" => max_storage_buffers_in_fragment_stage,
-    "maxStorageTexturesInVertexStage" => max_storage_textures_in_vertex_stage,
-    "maxStorageTexturesInFragmentStage" => max_storage_textures_in_fragment_stage,
-    "maxImmediateSize" => max_immediate_size,
-    "maxUniformBuffersPerShaderStage" => max_uniform_buffers_per_shader_stage,
-    "maxUniformBufferBindingSize" => max_uniform_buffer_binding_size,
-    "maxStorageBufferBindingSize" => max_storage_buffer_binding_size,
-    "maxVertexBuffers" => max_vertex_buffers,
-    "maxBufferSize" => max_buffer_size,
-    "maxVertexAttributes" => max_vertex_attributes,
-    "maxVertexBufferArrayStride" => max_vertex_buffer_array_stride,
-    "maxInterStageShaderVariables" => max_inter_stage_shader_variables,
-    "minUniformBufferOffsetAlignment" => min_uniform_buffer_offset_alignment,
-    "minStorageBufferOffsetAlignment" => min_storage_buffer_offset_alignment,
-    "maxColorAttachments" => max_color_attachments,
-    "maxColorAttachmentBytesPerSample" => max_color_attachment_bytes_per_sample,
-    "maxComputeWorkgroupStorageSize" => max_compute_workgroup_storage_size,
-    "maxComputeInvocationsPerWorkgroup" => max_compute_invocations_per_workgroup,
-    "maxComputeWorkgroupSizeX" => max_compute_workgroup_size_x,
-    "maxComputeWorkgroupSizeY" => max_compute_workgroup_size_y,
-    "maxComputeWorkgroupSizeZ" => max_compute_workgroup_size_z,
-    "maxComputeWorkgroupsPerDimension" => max_compute_workgroups_per_dimension,
-}
-
 fn capabilities<'s>(scope: &mut Scope<'s, '_>, obj: Obj<'s>, limits: &t::Limits) -> Option<()> {
     let limits = limits_object(scope, limits)?;
     attr(scope, obj, "limits", limits.into());
-    attr(scope, obj, "features", v8::Set::new(scope).into());
+    let features = feature_set::create(scope, "GPUSupportedFeatures", [])?;
+    attr(scope, obj, "features", features.into());
     Some(())
 }
 
@@ -404,16 +294,14 @@ pub(super) fn dispatch_errors<'s>(scope: &mut Scope<'s, '_>, wrapper: u64) -> Op
     for error in batch {
         let event = new(scope, "GPUUncapturedErrorEvent")?;
         let error = error_object(scope, error)?;
-        super::super::events::initialize_event_object(
+        errors::init_uncaptured_error(scope, event, "uncapturederror", error.into())?;
+        crate::context_bootstrap::mark_event_trusted(scope, event);
+        crate::context_bootstrap::dispatch_simple_event_target_event(
             scope,
-            event,
+            obj,
             "uncapturederror",
-            false,
-            false,
+            event,
         );
-        super::super::mark_event_trusted(scope, event);
-        attr(scope, event, "error", error.into());
-        super::super::dispatch_simple_event_target_event(scope, obj, "uncapturederror", event);
     }
     Some(())
 }

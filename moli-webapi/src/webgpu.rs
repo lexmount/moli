@@ -11,14 +11,24 @@ macro_rules! gpu_interfaces {
         pub fn descriptor(name: &str) -> Option<WebApiInterfaceDescriptor> {
             match name {
                 $($name::NAME => Some($name::DESCRIPTOR),)+
+                WGSLLanguageFeaturesIterator::NAME => Some(WGSLLanguageFeaturesIterator::DESCRIPTOR),
+                GPUSupportedFeaturesIterator::NAME => Some(GPUSupportedFeaturesIterator::DESCRIPTOR),
                 _ => None,
             }
         }
     };
 }
 
+// Iterator prototypes are realm-local and have no global constructor.
+moli_webapi_declare::declare_web_api_interfaces! {
+    pub WGSLLanguageFeaturesIterator = "WGSLLanguageFeatures Iterator";
+    pub GPUSupportedFeaturesIterator = "GPUSupportedFeatures Iterator";
+}
+
 gpu_interfaces! {
     GPU;
+    WGSLLanguageFeatures;
+    GPUSupportedFeatures;
     GPUAdapter;
     GPUAdapterInfo;
     GPUSupportedLimits;
@@ -27,6 +37,10 @@ gpu_interfaces! {
     GPUBuffer;
     GPUTexture;
     GPUTextureView;
+    GPUExternalTexture;
+    GPUQuerySet;
+    GPURenderBundle;
+    GPURenderBundleEncoder;
     GPUSampler;
     GPUShaderModule;
     GPUCompilationInfo;

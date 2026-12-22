@@ -13,7 +13,6 @@ pub(crate) use runtime_state::{
 mod broadcast_channel;
 pub(crate) mod canvas;
 mod owner_promise;
-#[cfg(feature = "webgpu")]
 pub(crate) mod webgpu;
 pub(crate) use canvas::CanvasPixels;
 #[cfg(feature = "webgl")]

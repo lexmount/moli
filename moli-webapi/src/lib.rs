@@ -108,7 +108,6 @@ pub mod web_mcp_values;
 pub mod webassembly;
 pub mod webgl;
 pub mod webgl_values;
-#[cfg(feature = "webgpu")]
 pub mod webgpu;
 pub mod webidl_iterator;
 pub mod websocket_values;

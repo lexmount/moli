@@ -1,6 +1,7 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::context_bootstrap) enum ConstructorKind {
     Illegal,
+    WebGpu,
     /// Interface exposure and inheritance without a constructor implementation.
     Shell {
         length: u8,
