@@ -1786,3 +1786,31 @@ fn source_dimensions_and_legacy_spacing_share_unsigned_reflection() {
     "##).unwrap();
     assert_eq!(result, "true");
 }
+
+#[test]
+fn reflected_string_getters_read_live_null_namespace_values() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const a = document.createElement('a');
+            const img = document.createElement('img');
+            for (const [el, prop] of [[a, 'target'], [img, 'alt'], [a, 'title']]) {
+                el.setAttributeNS('urn:other', 'n:' + prop, 'foreign');
+                if (el[prop] !== '') return false;
+                el.setAttribute(prop, 'café 😀');
+                if (el[prop] !== 'café 😀') return false;
+                document.body.appendChild(el);
+                el.setAttribute(prop, 'updated');
+                if (el[prop] !== 'updated') return false;
+                el.removeAttribute(prop);
+                if (el[prop] !== '') return false;
+            }
+            return true;
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}

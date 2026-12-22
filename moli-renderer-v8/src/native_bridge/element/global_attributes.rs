@@ -208,15 +208,14 @@ pub(in crate::native_bridge) fn dom_string_reflection_getter_function<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, descriptor.attribute)
-        .unwrap_or_default();
-    let Some(value) = v8_string(scope, &value) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(value.into());
+    super::reflection::return_reflected_string(
+        scope,
+        unsafe { &*runtime_ptr },
+        handle,
+        descriptor.attribute,
+        Some(""),
+        rv,
+    );
 }
 
 fn html_dom_string_attribute_getter<'s>(
@@ -1534,15 +1533,14 @@ fn html_target_getter_for_receiver<'s>(
         rv.set_empty_string();
         return;
     };
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, "target")
-        .unwrap_or_default();
-    let Some(value) = v8_string(scope, &value) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(value.into());
+    super::reflection::return_reflected_string(
+        scope,
+        unsafe { &*runtime_ptr },
+        handle,
+        "target",
+        Some(""),
+        rv,
+    );
 }
 
 pub(in crate::native_bridge) fn anchor_target_getter_function<'s>(
