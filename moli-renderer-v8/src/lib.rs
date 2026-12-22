@@ -145,6 +145,7 @@ mod webidl_callback_execution;
 mod webidl_callback_source_boundary_tests;
 use moli_webapi::webidl_iterator;
 #[cfg(feature = "devtools")]
+mod webvtt_region;
 mod wheel_input;
 mod window_document_identity;
 mod window_host;

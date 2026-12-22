@@ -1634,8 +1634,21 @@ fn apply_track_terminal(
             RendererPageTextTrackLoadTaskKind::NetworkTerminal,
             PendingTextTrackLoadTerminal::Ready(body),
         ) => {
-            for cue in parse_vtt_cues(&body) {
+            let (cues, regions) = parse_vtt_with_regions(&body);
+            let regions: Vec<_> = regions
+                .iter()
+                .map(|region| crate::context_bootstrap::new_vtt_region_for_parsed(scope, region))
+                .collect();
+            for cue in cues {
                 if let Some(cue_object) = build_vtt_cue(scope, &cue) {
+                    if let Some(region) = cue.region.and_then(|index| regions[index]) {
+                        set_private_value(
+                            scope,
+                            cue_object,
+                            moli_webapi::media_cue_values::TEXT_TRACK_CUE_REGION_SLOT,
+                            region.into(),
+                        );
+                    }
                     add_cue_to_track(scope, track, cue_object);
                     set_text_track_cue_track(scope, cue_object, track.into());
                 }
@@ -1846,7 +1859,10 @@ pub(in crate::native_bridge) fn track_ready_state_for_handle(
         .unwrap_or(TRACK_READY_STATE_NONE)
 }
 
+use crate::webvtt_region::{ParsedRegion, parse_vtt_region_settings};
+
 struct ParsedCue {
+    region: Option<usize>,
     id: String,
     start: f64,
     end: f64,
@@ -1865,7 +1881,14 @@ enum ParsedCueLine {
     Percent(f64),
 }
 
+#[cfg(test)]
 fn parse_vtt_cues(text: &str) -> Vec<ParsedCue> {
+    parse_vtt_with_regions(text).0
+}
+
+fn parse_vtt_with_regions(text: &str) -> (Vec<ParsedCue>, Vec<ParsedRegion>) {
+    let mut regions = Vec::new();
+    let mut identifiers = std::collections::HashMap::<String, usize>::new();
     let mut cues = Vec::new();
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines = normalized.lines().collect::<Vec<_>>();
@@ -1899,6 +1922,25 @@ fn parse_vtt_cues(text: &str) -> Vec<ParsedCue> {
             index += 1;
             continue;
         };
+
+        if cues.is_empty()
+            && index > 0
+            && lines[index - 1].is_empty()
+            && first.trim_end_matches([' ', '\t', '\u{0c}']) == "REGION"
+            && lines
+                .get(index + 1)
+                .is_some_and(|s| !s.is_empty() && !s.contains("-->"))
+        {
+            index += 1;
+            let begin = index;
+            while index < lines.len() && !lines[index].is_empty() && !lines[index].contains("-->") {
+                index += 1;
+            }
+            let region = parse_vtt_region_settings(&lines[begin..index].join("\n"));
+            identifiers.insert(region.id.clone(), regions.len());
+            regions.push(region);
+            continue;
+        }
 
         let mut id = String::new();
         let timing_index = if is_vtt_timing_line(first) {
@@ -1949,8 +1991,9 @@ fn parse_vtt_cues(text: &str) -> Vec<ParsedCue> {
             continue;
         }
         let text = text_lines.join("\n");
-        let settings = parse_vtt_cue_settings(settings);
+        let settings = parse_vtt_cue_settings(settings, &identifiers);
         cues.push(ParsedCue {
+            region: settings.region,
             id,
             start,
             end,
@@ -1966,7 +2009,7 @@ fn parse_vtt_cues(text: &str) -> Vec<ParsedCue> {
             index += 1;
         }
     }
-    cues
+    (cues, regions)
 }
 
 fn is_vtt_timing_line(line: &str) -> bool {
@@ -1990,6 +2033,7 @@ fn parse_vtt_timing_line(line: &str) -> Option<(f64, f64, &str)> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ParsedCueSettings {
+    region: Option<usize>,
     line: ParsedCueLine,
     position: Option<f64>,
     size: Option<f64>,
@@ -2001,6 +2045,7 @@ impl Default for ParsedCueSettings {
     fn default() -> Self {
         Self {
             line: ParsedCueLine::Auto,
+            region: None,
             position: None,
             size: None,
             align: None,
@@ -2009,16 +2054,21 @@ impl Default for ParsedCueSettings {
     }
 }
 
-fn parse_vtt_cue_settings(settings: &str) -> ParsedCueSettings {
+fn parse_vtt_cue_settings(
+    settings: &str,
+    regions: &std::collections::HashMap<String, usize>,
+) -> ParsedCueSettings {
     let mut parsed = ParsedCueSettings::default();
     for token in settings.split_ascii_whitespace() {
         let Some((name, value)) = token.split_once(':') else {
             continue;
         };
         match name {
+            "region" if !value.is_empty() => parsed.region = regions.get(value).copied(),
             "line" => {
                 if let Some(value) = parse_vtt_line_setting(value) {
                     parsed.line = value;
+                    parsed.region = None;
                 }
             }
             "position" => {
@@ -2029,6 +2079,9 @@ fn parse_vtt_cue_settings(settings: &str) -> ParsedCueSettings {
             "size" => {
                 if let Some(value) = parse_vtt_percentage_setting(value) {
                     parsed.size = Some(value);
+                    if value != 100.0 {
+                        parsed.region = None;
+                    }
                 }
             }
             "align" => match value {
@@ -2039,11 +2092,10 @@ fn parse_vtt_cue_settings(settings: &str) -> ParsedCueSettings {
                 "right" => parsed.align = Some("right"),
                 _ => {}
             },
-            "vertical" => match value {
-                "rl" => parsed.vertical = Some("rl"),
-                "lr" => parsed.vertical = Some("lr"),
-                _ => {}
-            },
+            "vertical" if matches!(value, "rl" | "lr") => {
+                parsed.vertical = Some(if value == "rl" { "rl" } else { "lr" });
+                parsed.region = None;
+            }
             _ => {}
         }
     }
