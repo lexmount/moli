@@ -1406,47 +1406,49 @@ pub(super) fn set_nullable_dom_string_attribute_property_on_object<'s>(
     set_reflected_attribute(scope, runtime_ptr, handle, name, &value);
 }
 
+pub(super) fn return_reflected_string<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime: &super::super::PageScriptHost,
+    handle: DomHandle,
+    name: &str,
+    missing: Option<&str>,
+    mut rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    let value = runtime
+        .dom_host()
+        .node(handle)
+        .and_then(|node| node.as_element())
+        .and_then(|element| element.attribute(name))
+        .or(missing);
+    if let Some(value) = value.and_then(|value| v8_string(scope, value)) {
+        rv.set(value.into());
+    } else {
+        rv.set_null();
+    }
+}
+
 pub(super) fn attribute_property_getter_from_object_or_detached<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     name: &str,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some((runtime_ptr, handle)) = element_reflection_receiver_or_throw(scope, object) else {
         return;
     };
-    let value = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, name)
-        .unwrap_or_default();
-    let Some(value) = v8_string(scope, &value) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(value.into());
+    return_reflected_string(scope, unsafe { &*runtime_ptr }, handle, name, Some(""), rv);
 }
 
 pub(super) fn nullable_attribute_property_getter_from_object_or_detached<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     name: &str,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
+    rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let Some((runtime_ptr, handle)) = element_reflection_receiver_or_throw(scope, object) else {
         return;
     };
-    let Some(value) = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .get_attribute(handle, name)
-    else {
-        rv.set_null();
-        return;
-    };
-    let Some(value) = v8_string(scope, &value) else {
-        rv.set_null();
-        return;
-    };
-    rv.set(value.into());
+    return_reflected_string(scope, unsafe { &*runtime_ptr }, handle, name, None, rv);
 }
 
 pub(super) fn element_reflection_receiver_or_throw<'s>(
