@@ -4,6 +4,8 @@ use moli_v8_util::throw_type_error;
 use moli_webapi_declare::WebApiObject;
 use moli_webidl as webidl;
 
+pub const TEXT_TRACK_CUE_REGION_SLOT: &str = "__moliTextTrackCueRegion";
+
 pub const TEXT_TRACK_CUE_TRACK_SLOT: &str = "__moliTextTrackCueTrack";
 
 pub const TEXT_TRACK_CUE_START_TIME_SLOT: &str = "__moliTextTrackCueStartTime";
@@ -57,6 +59,9 @@ struct VttCuePrivateStateDeclaration {
 
     #[webapi(slot = TEXT_TRACK_CUE_PAUSE_ON_EXIT_SLOT, constructor_default = false)]
     _pause_on_exit: bool,
+
+    #[webapi(slot = TEXT_TRACK_CUE_REGION_SLOT, init = "null")]
+    _region: (),
 
     #[webapi(slot = TEXT_TRACK_CUE_VERTICAL_SLOT, constructor_default = "")]
     _vertical: &'static str,
