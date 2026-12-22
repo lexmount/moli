@@ -11152,6 +11152,87 @@ fn exec_command_lists_merge_across_collapsed_text_and_keep_its_ranges() {
 }
 
 #[test]
+fn exec_command_lists_continue_in_an_existing_styled_list() {
+    let mut vm = new_parsed_test_vm(
+        "https://continue-list.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector("[contenteditable]");
+  const selection = getSelection();
+  host.focus();
+  for (const [command, tag] of [["insertOrderedList", "ol"], ["insertUnorderedList", "ul"]]) {
+    const list = '<' + tag + ' style="font-family: times; color: blue"><li>old</li></' + tag + '>';
+    const line = '<span style="font-family: italic; color: green">new</span>';
+    for (const prepend of [false, true]) {
+      host.innerHTML = "<div><div>" + (prepend ? line + list : list + line) + "</div></div>";
+      const original = host.innerHTML;
+      const kept = host.querySelector(tag);
+      const old = kept.firstChild;
+      const span = host.querySelector("span");
+      const text = span.firstChild;
+      const live = document.createRange();
+      live.selectNodeContents(text);
+      selection.setBaseAndExtent(text, 3, text, 0);
+      const range = selection.getRangeAt(0);
+      if (!document.execCommand(command) || host.firstChild !== kept || host.lastChild !== kept ||
+          kept.childNodes.length !== 2 || kept.children[Number(prepend)] !== old ||
+          kept.children[Number(!prepend)].firstChild !== span || span.firstChild !== text ||
+          kept.style.color !== "blue" || span.style.color !== "green" ||
+          selection.getRangeAt(0) !== range || selection.anchorNode !== text || selection.anchorOffset !== 3 ||
+          selection.focusNode !== text || selection.focusOffset !== 0 ||
+          live.startContainer !== text || live.endContainer !== text || live.toString() !== "new")
+        return command + " " + prepend + " " + host.innerHTML;
+      const result = host.innerHTML;
+      if (!document.execCommand("undo") || host.innerHTML !== original ||
+          !document.execCommand("redo") || host.innerHTML !== result)
+        return "history " + host.innerHTML;
+    }
+
+    host.innerHTML = '<div id="keep">' + list + 'new</div>';
+    const wrapper = host.firstChild;
+    const kept = wrapper.firstChild;
+    const text = wrapper.lastChild;
+    selection.collapse(text, 1);
+    if (!document.execCommand(command) || host.firstChild !== wrapper || wrapper.firstChild !== kept ||
+        wrapper.lastChild !== kept || kept.lastChild.firstChild !== text ||
+        getComputedStyle(text.parentElement).color !== getComputedStyle(kept).color)
+      return "inherit " + host.innerHTML;
+
+    host.innerHTML = '<div>' + list + line + '</div><p>tail</p>';
+    const block = host.firstChild;
+    selection.selectAllChildren(host.querySelector("span"));
+    if (!document.execCommand(command) || host.firstChild !== block || block.children.length !== 1 ||
+        block.firstChild.children.length !== 2 || host.lastChild.textContent !== "tail")
+      return "sibling " + host.innerHTML;
+
+    host.innerHTML = list + line + '<' + tag + ' id="other"><li>end</li></' + tag + '>';
+    const other = host.lastChild;
+    selection.selectAllChildren(host.querySelector("span"));
+    if (!document.execCommand(command) || host.children.length !== 2 || host.lastChild !== other ||
+        other.innerHTML !== "<li>end</li>" || host.firstChild.children.length !== 2)
+      return "other " + host.innerHTML;
+
+    host.innerHTML = list + line;
+    const locked = host.firstChild;
+    locked.contentEditable = "false";
+    selection.selectAllChildren(host.querySelector("span"));
+    if (!document.execCommand(command) || host.firstChild !== locked || locked.childNodes.length !== 1 ||
+        host.children.length !== 2 || host.lastChild.localName !== tag)
+      return "locked " + host.innerHTML;
+  }
+  return "ok";
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn exec_command_lists_use_first_paragraph_direction_for_markers() {
     let mut vm = new_parsed_test_vm(
         "https://list-direction.test/",

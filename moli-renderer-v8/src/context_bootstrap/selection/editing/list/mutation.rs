@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::super::block_selection::{block_bounds, is_inline_node, node_edges, visible_content};
 use super::super::bookmarks::{SelectionBookmark, split_bookmarked_element};
+use super::super::deletion::is_only_plain_div_line;
 use super::super::horizontal_rule::requires_phrasing_content;
 use super::super::indentation::{nest_indented_list, normalize_selected_sublists};
 use super::super::inline_style::create_block_style_wrapper;
@@ -117,7 +118,8 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         let (item_contents, blocks): (Vec<_>, Vec<_>) = nodes.into_iter().partition(|&node| {
             self.editable(node) && list_item_for_content(self.dom(), self.host, node).is_some()
         });
-        changed |= self.apply_blocks(blocks, disable)?;
+        let mut lists_to_merge = Vec::new();
+        changed |= self.apply_blocks(blocks, disable, &mut lists_to_merge)?;
 
         // A range crossing a nested list can include only part of its
         // enclosing item. Descendant edits may split that item, so resolve
@@ -128,9 +130,16 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
             .filter_map(|node| list_item_for_content(self.dom(), self.host, node))
             .filter(|&item| seen.insert(item))
             .collect();
-        changed |= self.apply_blocks(items, disable)?;
+        changed |= self.apply_blocks(items, disable, &mut lists_to_merge)?;
         if changed {
+            // Restore formatting lost during conversion before joining a
+            // neighboring list. Plain lines inherit the destination's style.
             self.restore_text_styles(text_styles)?;
+        }
+        for list in lists_to_merge {
+            if self.dom().parent_node(list).is_some() {
+                changed |= self.merge_neighbors(list)?;
+            }
         }
         Some(changed)
     }
@@ -377,10 +386,14 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
         Some((kind, items))
     }
 
-    fn apply_blocks(&mut self, nodes: Vec<DomHandle>, disable: bool) -> Option<bool> {
+    fn apply_blocks(
+        &mut self,
+        nodes: Vec<DomHandle>,
+        disable: bool,
+        lists_to_merge: &mut Vec<DomHandle>,
+    ) -> Option<bool> {
         let mut changed = false;
         let mut pending = VecDeque::from(nodes);
-        let mut lists_to_merge = Vec::new();
         while let Some(node) = pending.pop_front() {
             let Some(parent) = self.dom().parent_node(node) else {
                 continue;
@@ -457,11 +470,6 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
                     lists_to_merge.push(self.wrap_lines(&line, paragraphs)?);
                     changed = true;
                 }
-            }
-        }
-        for list in lists_to_merge {
-            if self.dom().parent_node(list).is_some() {
-                changed |= self.merge_neighbors(list)?;
             }
         }
         Some(changed)
@@ -892,19 +900,38 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
     }
 
     fn merge_neighbors(&mut self, list: DomHandle) -> Option<bool> {
-        if !self.is_mergeable_list(list) {
+        // An existing list can receive items without losing its attributes.
+        // Only discard a list element if it carries no attributes of its own.
+        if self.has_attributes(list) || !self.is_mergeable_list(list) {
             return Some(false);
         }
         let next = self.adjacent_list(list, false);
-        if let Some((previous, gap)) = self.adjacent_list(list, true) {
+        let kept = if let Some((previous, gap)) = self.adjacent_list(list, true) {
             self.merge_into(previous, list, false, &gap)?;
-            if let Some((next, gap)) = next {
+            if let Some((next, gap)) = next
+                && !self.has_attributes(next)
+                && !self.has_attributes(previous)
+            {
                 self.merge_into(previous, next, false, &gap)?;
             }
+            previous
         } else if let Some((next, gap)) = next {
             self.merge_into(next, list, true, &gap)?;
+            next
         } else {
             return Some(false);
+        };
+        // After the two lines become one list, a plain div around the
+        // whole block no longer separates it from any other content.
+        while let Some(wrapper) = self.dom().parent_node(kept)
+            && wrapper != self.host
+            && self.dom().child_handles(wrapper).eq([kept])
+            && let Some(parent) = self.dom().parent_node(wrapper)
+            && is_only_plain_div_line(self.dom(), parent, wrapper)
+            && self.editable(parent)
+        {
+            self.move_children_preserving_ranges(wrapper, &[kept], self.before(wrapper)?, true)?;
+            self.remove_empty_container(wrapper, kept, kept)?;
         }
         Some(true)
     }
@@ -944,9 +971,12 @@ impl<Editability: Fn(&PageScriptHost, DomHandle) -> bool> ListEdit<'_, '_, '_, E
     }
 
     fn is_mergeable_list(&self, node: DomHandle) -> bool {
-        self.editable(node)
-            && EditingListKind::at(self.dom(), node) == Some(self.kind)
-            && !self.has_attributes(node)
+        EditingListKind::at(self.dom(), node) == Some(self.kind)
+            && self.editable(node)
+            && self
+                .dom()
+                .node(node)
+                .is_some_and(|data| visible_content(self.runtime(), node, data))
     }
 
     fn has_attributes(&self, node: DomHandle) -> bool {
