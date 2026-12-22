@@ -11,24 +11,6 @@ pub(super) enum Phase {
     RestoreQueued,
 }
 
-fn queue<'s>(scope: &mut v8::PinScope<'s, '_>, ctx: v8::Local<'s, v8::Object>) {
-    let Some(realm) = ctx.get_creation_context(scope) else {
-        return;
-    };
-    let scope = &mut v8::ContextScope::new(scope, realm);
-    let Some(callback) = v8::Function::builder(run_task)
-        .data(ctx.into())
-        .build(scope)
-    else {
-        return;
-    };
-    if crate::worker::get_worker_state(scope).is_some() {
-        crate::worker::queue_worker_networking_task(scope, callback);
-    } else if let Some(host) = crate::util::context_host_ptr_from_global_bridge(scope) {
-        unsafe { &mut *host }.queue_internal_task(scope, callback);
-    }
-}
-
 pub(super) fn notify<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     ctx: v8::Local<'s, v8::Object>,
@@ -40,7 +22,7 @@ pub(super) fn notify<'s>(
         s.resources.reset();
         resources::clear_links(scope, ctx);
         s.error.set(0x9242); // CONTEXT_LOST_WEBGL, reported once.
-        queue(scope, ctx);
+        queue_canvas_task(scope, ctx, run_task);
     }
 }
 
@@ -72,7 +54,7 @@ pub(super) fn restore_context<'s>(
         match s.phase.get() {
             Phase::Restorable => {
                 s.phase.set(Phase::RestoreQueued);
-                queue(scope, ctx);
+                queue_canvas_task(scope, ctx, run_task);
             }
             Phase::RestoreQueued => {}
             _ => s.error(INVALID_OPERATION),
@@ -105,7 +87,7 @@ fn run_task<'s>(
                     s.phase.set(Phase::Restorable);
                 } else {
                     s.phase.set(Phase::RestoreQueued);
-                    queue(scope, ctx);
+                    queue_canvas_task(scope, ctx, run_task);
                 }
             }
         }

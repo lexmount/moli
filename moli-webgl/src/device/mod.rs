@@ -27,7 +27,7 @@ fn validate_extent(w: i32, h: i32, layers: i32) -> Result<(), u32> {
 pub(crate) struct Device {
     surface: Surface,
     cfg: Config,
-    error: u32,
+    errors: Vec<u32>,
     syncs: HashMap<u32, gl::types::GLsync>,
     next_sync: u32,
     flip_y: bool,
@@ -49,7 +49,7 @@ impl Device {
         let device = Self {
             surface,
             cfg: *cfg,
-            error: 0,
+            errors: Vec::new(),
             syncs: HashMap::new(),
             next_sync: 1,
             flip_y: false,
@@ -77,8 +77,8 @@ impl Device {
     }
 
     fn fail(&mut self, code: u32) -> Value {
-        if self.error == 0 {
-            self.error = code
+        if !self.errors.contains(&code) {
+            self.errors.push(code);
         }
         Value::Void
     }
@@ -146,6 +146,9 @@ impl Device {
             }
             return self.fail(INVALID_OPERATION);
         }
+        if super::METHODS[c.op as usize].query && !c.valid_query_enums(self.cfg.version) {
+            return self.fail(INVALID_ENUM);
+        }
         let extent = match c.op {
             TexStorage2D => validate_extent(i(3), i(4), 1),
             TexStorage3D => validate_extent(i(3), i(4), i(5)),
@@ -183,9 +186,17 @@ impl Device {
         // Variable length transfers use checked storage or robust ANGLE calls.
         unsafe {
             match c.op {
+                Enable | Disable | IsEnabled if u(0) == gl::PRIMITIVE_RESTART_FIXED_INDEX => {
+                    return self.fail(INVALID_ENUM);
+                }
+                TexParameterf | TexParameteri
+                    if matches!(u(1), gl::TEXTURE_SWIZZLE_R..=gl::TEXTURE_SWIZZLE_A) =>
+                {
+                    return self.fail(INVALID_ENUM);
+                }
                 GetError => {
-                    if self.error != 0 {
-                        return std::mem::take(&mut self.error).into();
+                    if !self.errors.is_empty() {
+                        return self.errors.remove(0).into();
                     }
                     return g.GetError().into();
                 }
@@ -481,7 +492,25 @@ impl Device {
                     self.uniform_types.remove(&u(0));
                     g.DeleteProgram(u(0));
                 }
-                DeleteQuery => g.DeleteQueries(1, &u(0)),
+                DeleteQuery => {
+                    // WebGL releases a query's active target on deletion.
+                    // GLES can keep a delete-marked query active until EndQuery.
+                    if u(0) != 0 {
+                        for target in [
+                            gl::ANY_SAMPLES_PASSED,
+                            gl::ANY_SAMPLES_PASSED_CONSERVATIVE,
+                            gl::TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN,
+                        ] {
+                            let mut active = 0;
+                            g.GetQueryiv(target, gl::CURRENT_QUERY, &mut active);
+                            if active as u32 == u(0) {
+                                g.EndQuery(target);
+                                break;
+                            }
+                        }
+                        g.DeleteQueries(1, &u(0));
+                    }
+                }
                 DeleteRenderbuffer => g.DeleteRenderbuffers(1, &u(0)),
                 DeleteSampler => g.DeleteSamplers(1, &u(0)),
                 DeleteShader => g.DeleteShader(u(0)),

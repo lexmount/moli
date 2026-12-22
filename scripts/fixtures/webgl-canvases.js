@@ -70,6 +70,20 @@
     check(gl.getUniform(a, count) === 16777217 && !gl.getError(), "full integer precision");
     check(gl.getUniform(b, count) === null && gl.getError() === gl.INVALID_OPERATION, "location owner");
 
+    const query = gl.createQuery();
+    const target = gl.TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN;
+    gl.beginQuery(target, query);
+    check(gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE) === null &&
+        gl.getError() === gl.INVALID_OPERATION, "active query");
+    gl.endQuery(target);
+    gl.finish();
+    await Promise.resolve();
+    check(gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE) === false &&
+        gl.getQueryParameter(query, gl.QUERY_RESULT) === 0, "query before next task");
+    gl.beginQuery(target, query);
+    gl.deleteQuery(query);
+    check(gl.getQuery(target, gl.CURRENT_QUERY) === null && !gl.getError(), "deleted active query");
+
     const off = new OffscreenCanvas(2, 2);
     const gl1 = off.getContext("webgl");
     gl1.clearColor(0, 0, 1, 1);
@@ -151,6 +165,11 @@
 
     const workerUrl = URL.createObjectURL(new Blob([`onmessage = () => {
         const gl = new OffscreenCanvas(4, 4).getContext("webgl2");
+        if (typeof WEBGL_debug_renderer_info !== "undefined" ||
+            typeof WEBGL_lose_context !== "undefined" ||
+            !gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_VENDOR_WEBGL ||
+            typeof gl.getExtension("WEBGL_lose_context").loseContext !== "function")
+            throw Error("worker extension exposure");
         gl.clearColor(0, 1, 0, 1);
         gl.clear(gl.COLOR_BUFFER_BIT);
         const pixel = new Uint8Array(4);

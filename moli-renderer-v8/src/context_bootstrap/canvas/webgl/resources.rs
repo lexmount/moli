@@ -91,6 +91,8 @@ impl Resources {
     }
 }
 
+const QUERY_TARGET: &str = "__moliGLQueryTarget";
+const QUERY_TURN: &str = "__moliGLQueryTurn";
 const LINKS: &str = "__moliGLBindings";
 const BUFFER_ELEMENT: &str = "__moliGLElementArray";
 const TEXTURE_TARGET: &str = "__moliGLTextureTarget";
@@ -162,12 +164,19 @@ impl Resources {
         ctx: v8::Local<'s, v8::Object>,
         args: &v8::FunctionCallbackArguments<'s>,
         call: &Call,
+        version: u8,
     ) -> Result<(), u32> {
         use Op::*;
         let a = call.args[0] as u32;
         let b = call.args[1] as u32;
         let root = |scope: &mut v8::PinScope<'s, '_>| Links::of(scope, ctx);
         match call.op {
+            BindTexture if version == 1 && matches!(a, TEXTURE_3D | TEXTURE_2D_ARRAY) => {
+                return Err(moli_webgl::INVALID_ENUM);
+            }
+            BindBuffer if version == 1 && !matches!(a, ARRAY_BUFFER | ELEMENT_ARRAY_BUFFER) => {
+                return Err(moli_webgl::INVALID_ENUM);
+            }
             BindBuffer | BindBufferBase | BindBufferRange => {
                 let indexed_binding = call.op != BindBuffer;
                 if !matches!(a, UNIFORM_BUFFER | TRANSFORM_FEEDBACK_BUFFER)
@@ -353,12 +362,32 @@ impl Resources {
                 } else {
                     a
                 };
-                let value = if call.op == BeginQuery {
-                    args.get(1)
-                } else {
-                    v8::null(scope).into()
+                let links = root(scope);
+                let current = links.get(scope, target);
+                let query_target = |scope: &mut v8::PinScope<'s, '_>, query| {
+                    get_private_value(scope, query, QUERY_TARGET)
+                        .and_then(|v| v.uint32_value(scope))
                 };
-                root(scope).set(scope, target, value);
+                if call.op == BeginQuery {
+                    let query = args
+                        .get(1)
+                        .try_cast::<v8::Object>()
+                        .map_err(|_| INVALID_OPERATION)?;
+                    if current.is_some() || query_target(scope, query).is_some_and(|t| t != a) {
+                        return Err(INVALID_OPERATION);
+                    }
+                    let number = v8::Integer::new_from_unsigned(scope, a);
+                    set_private_value(scope, query, QUERY_TARGET, number.into());
+                    set_private_value(scope, query, QUERY_TURN, v8::undefined(scope).into());
+                    links.set(scope, target, query.into());
+                } else {
+                    let query = current.ok_or(INVALID_OPERATION)?;
+                    if query_target(scope, query) != Some(a) {
+                        return Err(INVALID_OPERATION);
+                    }
+                    defer_query(scope, ctx, query);
+                    links.set(scope, target, v8::null(scope).into());
+                }
             }
             DeleteBuffer
             | DeleteTexture
@@ -406,4 +435,59 @@ pub(super) fn normalized<'s>(
     let key = v8::Integer::new_from_unsigned(scope, indexed(VERTEX_ATTRIB_ARRAY_NORMALIZED, index));
     let val = vao.0.get(scope, key.into())?;
     val.is_boolean().then(|| val.boolean_value(scope))
+}
+
+fn next_query_turn<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _: v8::ReturnValue<'s>,
+) {
+    if let Ok(ctx) = args.data().try_cast::<v8::Object>() {
+        set_private_value(scope, ctx, QUERY_TURN, v8::undefined(scope).into());
+    }
+}
+
+// WebGL 2 query objects. Ended and still-unavailable queries cannot become
+// available within a script turn. Share one task and token per context,
+// without keeping finished query wrappers alive until that task runs.
+fn defer_query<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    ctx: v8::Local<'s, v8::Object>,
+    query: v8::Local<'s, v8::Object>,
+) {
+    let turn = get_private_object(scope, ctx, QUERY_TURN).unwrap_or_else(|| {
+        let token = v8::Object::new(scope);
+        set_private_value(scope, ctx, QUERY_TURN, token.into());
+        queue_canvas_task(scope, ctx, next_query_turn);
+        token
+    });
+    set_private_value(scope, query, QUERY_TURN, turn.into());
+}
+
+pub(super) fn query_parameter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    ctx: v8::Local<'s, v8::Object>,
+    state: &State,
+    value: v8::Local<'s, v8::Value>,
+    call: Call,
+) -> Value {
+    let Ok(query) = value.try_cast::<v8::Object>() else {
+        return Value::Null;
+    };
+    let blocked = get_private_object(scope, ctx, QUERY_TURN)
+        .zip(get_private_object(scope, query, QUERY_TURN))
+        .is_some_and(|(turn, token)| turn.strict_equals(token.into()));
+    let availability = call.args[1] as u32 == QUERY_RESULT_AVAILABLE;
+    if !blocked {
+        let result = state.client.borrow_mut().call(call);
+        if !matches!(result, Value::Bool(false)) {
+            return result;
+        }
+        defer_query(scope, ctx, query);
+    }
+    if availability {
+        Value::Bool(false)
+    } else {
+        0u32.into()
+    }
 }
