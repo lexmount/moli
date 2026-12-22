@@ -4467,6 +4467,30 @@ fn media_source_selection_ignores_namespaced_src_attributes() {
 }
 
 #[test]
+fn video_dimensions_parse_html_integer_prefixes_with_the_signed_limit() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm.eval(r##"
+        (() => {
+            const video = document.createElement('video');
+            for (const name of ['width', 'height']) {
+                video.setAttributeNS('urn:other', 'n:' + name, '72');
+                if (video[name] !== 0) return false;
+                for (const [raw, expected] of [['', 0], ['0', 0], [' +41px', 41],
+                        ['\f002é', 2], ['\u00a012', 0], ['-1', 0], ['+ 7', 0],
+                        ['2147483647', 2147483647], ['2147483648', 0], ['99999999999999999999', 0]]) {
+                    video.setAttribute(name, raw);
+                    if (video[name] !== expected) return false;
+                }
+                video.removeAttribute(name);
+                if (video[name] !== 0) return false;
+            }
+            return true;
+        })()
+    "##).unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn media_loading_and_dimensions_only_reflect_local_attributes() {
     let mut vm = new_storage_html_test_vm(
         "https://media-loading-and-dimensions-only-reflect-local-attributes.test/",
