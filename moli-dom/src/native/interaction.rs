@@ -95,7 +95,7 @@ impl NativeDom {
             .find(|child| self.is_html_element_named(*child, "summary"))
     }
 
-    /// The nearest explicit editable element used by input and selection.
+    /// The explicit editor or the designMode root containing this node.
     pub fn contenteditable_editing_host(&self, node_id: NativeNodeId) -> Option<NativeNodeId> {
         self.editable_ancestor(node_id, false)
     }
@@ -107,13 +107,26 @@ impl NativeDom {
     fn editable_ancestor(
         &self,
         node_id: NativeNodeId,
-        include_design_mode: bool,
+        include_document: bool,
     ) -> Option<NativeNodeId> {
         let mut current = Some(node_id);
         while let Some(id) = current {
             let node = self.node(id)?;
             if let Some(document) = node.as_document() {
-                return (include_design_mode && document.design_mode_enabled()).then_some(id);
+                if !document.design_mode_enabled() {
+                    return None;
+                }
+                if include_document {
+                    return Some(id);
+                }
+                // Keep body edits out of the head and the document wrapper.
+                return self
+                    .document_body_handle_for_document(id)
+                    .filter(|&body| self.contains(body, node_id))
+                    .or_else(|| {
+                        self.document_element_handle_for_document(id)
+                            .filter(|&root| self.contains(root, node_id))
+                    });
             }
             if let Some(element) = node.as_element() {
                 match element.content_editable_state() {
