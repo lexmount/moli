@@ -24,16 +24,40 @@ from pathlib import Path
 REV = "39443210f7f81db4773eb104facadfb85d05dfa4"
 DIGEST = "0c02f7cbfd2ebe4354445842689fa36018f9ffaa3472bddd55bd364169a4e1b9"
 GROUPS = (
+    "conformance/programs",
+    "conformance/state",
     "conformance/uniforms",
     "conformance/context/context-lost.html",
     "conformance/context/context-lost-restored.html",
     "conformance/offscreencanvas/context-lost.html",
     "conformance/offscreencanvas/context-lost-restored.html",
+    "conformance/offscreencanvas/context-lost-worker.html",
+    "conformance/offscreencanvas/context-lost-restored-worker.html",
+    "conformance/context/deleted-object-behavior.html",
+    "conformance/context/incorrect-context-object-behaviour.html",
+    "conformance/context/user-defined-properties-on-context.html",
+    "conformance/context/context-no-alpha-fbo-with-alpha.html",
+    "conformance/context/zero-sized-canvas.html",
+    "conformance/context/context-size-change.html",
     "conformance/textures/image_data",
-    "conformance/buffers/buffer-data-and-buffer-sub-data.html",
-    "conformance/buffers/buffer-data-array-buffer-delete.html",
+    "conformance/textures/image",
+    "conformance/textures/canvas",
+    "conformance/textures/canvas_sub_rectangle",
+    "conformance/textures/webgl_canvas",
+    "conformance/buffers",
+    "conformance2/context",
+    "conformance2/programs",
+    "conformance2/state",
+    "conformance2/query",
+    "conformance2/vertex_arrays",
     "conformance2/uniforms",
-    "conformance2/buffers/delete-buffer.html",
+    "conformance2/buffers",
+    "conformance2/textures/image_data",
+)
+# These pages are marked --max-version 1.9.9 in the upstream list.
+WEBGL1_ONLY = (
+    "conformance/extensions/oes-vertex-array-object.html",
+    "conformance/extensions/oes-vertex-array-object-bufferData.html",
 )
 # js-test-pre.js reports to window.parent.webglTestHarness. Install it
 # before any page scripts run, without changing tests or replacing GL calls.
@@ -147,14 +171,16 @@ def main():
         "--report", type=Path, default=Path("target/webgl-conformance.json")
     )
     parser.add_argument("--jobs", type=int, default=4)
-    parser.add_argument("--timeout", type=int, default=30)
+    parser.add_argument("--timeout", type=int, default=90)
     opts = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         root = (opts.suite or upstream(tmp)).resolve()
         tests = {}
-        for case in opts.case or GROUPS:
+        for case in opts.case or GROUPS + WEBGL1_ONLY:
             for version in [opts.version] if opts.version else [1, 2]:
                 if version == 1 and case.startswith("conformance2/"):
+                    continue
+                if version == 2 and case in WEBGL1_ONLY:
                     continue
                 for path in cases(root / case, version):
                     tests[version, path.resolve().relative_to(root).as_posix()] = None
