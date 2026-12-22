@@ -723,9 +723,15 @@ fn update_editing_selection_for_mouse(
     if contenteditable_editing_host(runtime, position.source) != Some(host) {
         return None;
     }
-    let caret = SelectionBoundarySnapshot {
-        container: position.source,
-        offset: u32::try_from(position.utf16_offset?).ok()?,
+    let caret = match position.utf16_offset {
+        Some(offset) => SelectionBoundarySnapshot {
+            container: position.source,
+            offset: u32::try_from(offset).ok()?,
+        },
+        None if position.source == hit.handle => {
+            crate::context_bootstrap::empty_editing_caret(runtime, hit.handle)?
+        }
+        None => return None,
     };
     let order = |boundary: SelectionBoundarySnapshot| {
         crate::range_boundary::point_order_in_dom(

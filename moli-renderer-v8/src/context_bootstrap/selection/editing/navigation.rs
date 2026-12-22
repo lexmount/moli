@@ -13,6 +13,32 @@ use crate::native_bridge::{PageScriptHost, SelectionBoundarySnapshot as Boundary
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
 use icu_segmenter::GraphemeClusterSegmenter;
 
+// A hit on an empty editor descendant has no text fragment and therefore
+// no UTF-16 offset. Its DOM caret is before the optional padding break.
+#[cfg(feature = "devtools")]
+pub(crate) fn empty_editing_caret(
+    runtime: &PageScriptHost,
+    container: DomHandle,
+) -> Option<Boundary> {
+    let dom = runtime.dom_host();
+    let element = dom.element(container)?;
+    if !super::line_break::allows_inline_editing_content(element)
+        || is_replaced_element(element)
+        || element.is_html_button()
+        || element.hyperlink_href().is_some()
+        || dom.is_inert_in_document(container)
+        || dom.shadow_root_handle(container).is_some()
+        || (dom.first_child(container).is_some()
+            && super::lone_editor_break(dom, container).is_none())
+    {
+        return None;
+    }
+    Some(Boundary {
+        container,
+        offset: 0,
+    })
+}
+
 #[cfg(feature = "devtools")]
 pub(crate) fn keyboard_editing_caret(
     runtime: &PageScriptHost,
