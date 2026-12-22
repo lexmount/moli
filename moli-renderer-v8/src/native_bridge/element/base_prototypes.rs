@@ -1138,8 +1138,9 @@ pub(super) struct HtmlOListElementPrototypeDeclaration {
     reversed: (),
     #[webapi(
         accessor_property,
-        getter = ol_type_getter_function,
-        setter = ol_type_setter_function
+        getter = dom_string_reflection_getter_function,
+        setter = dom_string_reflection_setter_function,
+        data = DomStringReflection::OlType
     )]
     r#type: (),
 }

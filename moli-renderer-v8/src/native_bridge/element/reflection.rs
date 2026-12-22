@@ -270,6 +270,8 @@ pub(super) enum DomStringReflection {
     TableWidth,
     TemplateHtmlFor,
     TrackLabel,
+    OlType,
+
     UlType,
     SvgAnchorDownload,
     SvgAnchorRel,
@@ -865,6 +867,15 @@ const DOM_STRING_REFLECTION_DESCRIPTORS: &[(DomStringReflection, DomStringReflec
         (
             DomStringReflection::TrackLabel,
             DomStringReflectionDescriptor::new("HTMLTrackElement", "label", "label"),
+        ),
+        (
+            DomStringReflection::OlType,
+            DomStringReflectionDescriptor::new_html_element(
+                "HTMLOListElement",
+                "ol",
+                "type",
+                "type",
+            ),
         ),
         (
             DomStringReflection::UlType,

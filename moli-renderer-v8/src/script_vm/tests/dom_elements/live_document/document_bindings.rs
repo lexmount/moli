@@ -319,6 +319,38 @@ fn disconnected_form_attribute_uses_only_a_nearest_ancestor_form() {
 }
 
 #[test]
+fn ordered_list_type_uses_plain_string_reflection_on_the_ordered_list_receiver() {
+    let mut vm = new_storage_html_test_vm("https://web-api.test/");
+    let result = vm
+        .eval(
+            r##"
+        (() => {
+            const ol = document.createElement('ol');
+            const {get, set} = Object.getOwnPropertyDescriptor(HTMLOListElement.prototype, 'type');
+            ol.setAttributeNS('urn:other', 'n:type', 'foreign');
+            if (get.call(ol) !== '') return false;
+            let calls = 0;
+            const value = {toString() { calls++; return 'custom'; }};
+            set.call(ol, value);
+            if (ol.getAttribute('type') !== 'custom' || calls !== 1) return false;
+            try {
+                set.call(document.createElement('ul'), value);
+                return false;
+            } catch (e) {
+                if (!(e instanceof TypeError) || calls !== 1) return false;
+            }
+            ol.type = null;
+            if (ol.type !== 'null') return false;
+            ol.removeAttribute('type');
+            return get.call(ol) === '';
+        })()
+    "##,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn html_element_hidden_reflects_nullable_boolean_number_and_string_union() {
     let mut vm = new_parsed_test_vm(
         "https://hidden-reflection.test/",
