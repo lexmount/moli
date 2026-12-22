@@ -4,6 +4,9 @@
 use std::cell::Cell;
 
 use moli_canvas::{PatternSampler, PatternTile};
+use moli_webapi::canvas_context_values::transform::transform_init_coefficients;
+use moli_webapi::geometry::DomMatrix2DInit;
+
 use moli_webapi::canvas_context_values::CanvasImageSource;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance, WebApiObject};
 
@@ -107,13 +110,22 @@ pub(crate) fn canvas_context_create_pattern_callback<'s>(
     rv.set(pattern.into());
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "CanvasPattern.setTransform")]
+struct SetTransformArgs {
+    #[webidl(dictionary, default = DomMatrix2DInit::default())]
+    transform: DomMatrix2DInit,
+}
+
 fn set_transform<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(matrix) =
-        moli_webapi::geometry::dom_matrix_2d_init_arg(scope, &args, 0, "CanvasPattern.setTransform")
+    let Some(parsed) = webidl::parse_args::<SetTransformArgs>(scope, &args) else {
+        return;
+    };
+    if let Some(matrix) = transform_init_coefficients(scope, &parsed.transform)
         && matrix.iter().all(|n| n.is_finite())
         && let Some(pattern) = pattern_state(scope, args.this())
     {
