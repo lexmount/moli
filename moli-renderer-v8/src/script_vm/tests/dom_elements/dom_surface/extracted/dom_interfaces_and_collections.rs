@@ -1391,6 +1391,36 @@ fn tag_name_live_collection_freezes_document_htmlness() {
     assert_eq!(result, "xhtml:a,A|xhtml:A,A|false|xhtml:A,A");
 }
 #[test]
+fn element_id_and_class_read_unqualified_values_in_both_document_kinds() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        for (const doc of [document, document.implementation.createHTMLDocument('')]) {
+            const node = doc.createElement('span');
+            for (const [member, name] of [['id','id'], ['className','class']]) {
+                node.setAttributeNS('urn:other', 'x:' + name, 'other');
+                if (node[member] !== '') return member + ' missing';
+                node.setAttribute(name, ' a  b 🚲 ');
+                if (node[member] !== ' a  b 🚲 ') return member + ' read';
+                node[member] = 'next';
+                if (node.getAttribute(name) !== 'next') return member + ' write';
+                node.removeAttribute(name);
+                if (node[member] !== '' || node.getAttributeNS('urn:other', name) !== 'other')
+                    return member + ' remove';
+            }
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn indexed_collection_reads_keep_node_identity_across_replacement() {
     let mut vm = new_storage_test_vm("https://collection-wrapper.test/");
     let result = vm

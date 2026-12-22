@@ -960,11 +960,14 @@ fn element_id_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, "id")
-        .unwrap_or_default();
-    set_element_string_return_value(scope, &mut rv, &value);
+    reflection::return_reflected_string(
+        scope,
+        unsafe { &*runtime_ptr },
+        handle,
+        "id",
+        Some(""),
+        rv,
+    );
 }
 
 fn element_id_setter_function<'s>(
@@ -996,11 +999,14 @@ fn element_class_name_getter_function<'s>(
         rv.set_null();
         return;
     };
-    let value = unsafe { &*runtime_ptr }
-        .dom_host()
-        .get_attribute(handle, "class")
-        .unwrap_or_default();
-    set_element_string_return_value(scope, &mut rv, &value);
+    reflection::return_reflected_string(
+        scope,
+        unsafe { &*runtime_ptr },
+        handle,
+        "class",
+        Some(""),
+        rv,
+    );
 }
 
 fn element_class_name_setter_function<'s>(
