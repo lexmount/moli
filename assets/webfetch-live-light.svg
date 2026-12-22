@@ -17,12 +17,12 @@
   <path d="M619 76V391" stroke="#e7e6e2"/>
   <text x="619" y="408" font-size="11" font-weight="400" text-anchor="middle" fill="#6e6e73">100%</text>
   <text x="148" y="105" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">Overall</text>
-  <text x="687" y="105" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">75.6%</text>
-  <path d="M362.13 100H431.26" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
-  <circle cx="508.06" cy="100" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="431.26" cy="100" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="427.84" cy="90" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="421.87" cy="110" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
+  <text x="687" y="105" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">75.8%</text>
+  <path d="M362.13 100H432.11" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="508.91" cy="100" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="432.11" cy="100" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="428.7" cy="90" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="422.72" cy="110" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="362.13" cy="100" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
   <text x="148" y="150" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Static</text>
   <text x="687" y="150" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">89.2%</text>
@@ -65,13 +65,13 @@
   <circle cx="546.36" cy="325" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="514.58" cy="315" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
   <text x="148" y="375" font-size="14" font-weight="400" text-anchor="end" fill="#1d1d1f">Documents &amp; media</text>
-  <text x="687" y="375" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">53.3%</text>
-  <path d="M331.47 370H376.87" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
-  <circle cx="407.13" cy="370" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="331.47" cy="370" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="346.6" cy="370" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="376.87" cy="370" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
-  <circle cx="361.73" cy="370" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
+  <text x="687" y="375" font-size="14" font-weight="700" text-anchor="end" fill="#1d1d1f">56.7%</text>
+  <path d="M346.6 370H392" stroke="#efeeea" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="422.27" cy="370" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="346.6" cy="370" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="361.73" cy="370" r="4.8" fill="#0a6e8c" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="392" cy="370" r="4.8" fill="#222327" stroke="#ffffff" stroke-width="1.6"/>
+  <circle cx="361.73" cy="360" r="4.8" fill="#ef4b2d" stroke="#ffffff" stroke-width="1.6"/>
   <circle cx="130" cy="436" r="6.5" fill="#29a35f" stroke="#ffffff" stroke-width="1.6"/>
   <text x="146" y="441" font-size="14" font-weight="400" text-anchor="start" fill="#1d1d1f">Moli</text>
   <circle cx="213" cy="436" r="4.8" fill="#4685f2" stroke="#ffffff" stroke-width="1.6"/>

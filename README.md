@@ -321,7 +321,7 @@ nextest regression suite.
 
 | Theme | Tests | Moli |
 | --- | --- | --- |
-| [Web crawl and fetch](#web-crawl-and-fetch) | Mixed public-web crawl, 192 URLs; [Web Fetch](#web-fetch), 532 live-site tasks and 545 saved pages | 103 useful pages (53.6%); 75.6% task success on live sites and a 55.53 extraction score on saved pages |
+| [Web crawl and fetch](#web-crawl-and-fetch) | Mixed public-web crawl, 192 URLs; [Web Fetch](#web-fetch), 532 live-site tasks and 545 saved pages | 103 useful pages (53.6%); 75.8% task success on live sites and a 55.53 extraction score on saved pages |
 | [Browser automation](#browser-automation) | Lexbench-Headless-Browser, 1,308 comparable tasks | 81.9% success; Chrome 99.8% |
 | [Resource use](#resource-use) | 557 tasks all four local engines completed; one sample agent episode | 15% of Chrome's CPU time and 13% of its peak memory |
 | [Web standards](#web-standards) | Selected WPT tests | 1.612 million tests passed |
@@ -352,7 +352,7 @@ The gray bar spans the other browsers' scores.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/webfetch-live-dark.svg">
-  <img alt="Moli passed 402/532 live tasks (75.6%), Chromium 312, Lightpanda 308, Obscura 301 and Kitesurf 231. Moli passed 72/100 access-restricted websites, 53/100 popular sites and 16/30 document and media tasks." src="assets/webfetch-live-light.svg" width="100%">
+  <img alt="Moli passed 403/532 live tasks (75.8%), Chromium 313, Lightpanda 309, Obscura 302 and Kitesurf 231. Moli passed 72/100 access-restricted websites, 53/100 popular sites and 17/30 document and media tasks." src="assets/webfetch-live-light.svg" width="100%">
 </picture>
 
 A pass requires both site access and correct content.
@@ -364,10 +364,10 @@ A pass requires both site access and correct content.
 
 | Method | Overall | Static /102 | Dynamic /100 | Popular /100 | Access-restricted /100 | Articles /100 | Documents and media /30 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Moli | **402/532 · 75.6%** | **91** | **80** | 53 | **72** | **90** | **16** |
-| Chromium | 312/532 · 58.6% | 89 | 71 | **57** | 15 | 69 | 11 |
-| Lightpanda | 308/532 · 57.9% | 83 | 57 | 55 | 24 | 77 | 12 |
-| Obscura | 301/532 · 56.6% | 87 | 44 | 56 | 16 | 84 | 14 |
+| Moli | **403/532 · 75.8%** | **91** | **80** | 53 | **72** | **90** | **17** |
+| Chromium | 313/532 · 58.8% | 89 | 71 | **57** | 15 | 69 | 12 |
+| Lightpanda | 309/532 · 58.1% | 83 | 57 | 55 | 24 | 77 | 13 |
+| Obscura | 302/532 · 56.8% | 87 | 44 | 56 | 16 | 84 | 15 |
 | Kitesurf | 231/532 · 43.4% | 71 | 30 | 22 | 18 | 77 | 13 |
 
 The last column combines 10 documents, 17 tasks with embedded webpage media and 3 direct media files.
