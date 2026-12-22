@@ -2066,6 +2066,41 @@ fn track_event_track_uses_prototype_private_slot() {
 }
 
 #[test]
+fn media_list_id_lookups_require_an_argument_before_string_conversion() {
+    let mut vm = new_storage_html_test_vm("https://elements.test/");
+    let result = vm
+        .eval(
+            r###"
+    (() => {
+
+        const video = document.createElement('video');
+        const el = document.createElement('track');
+        el.id = 'undefined';
+        video.appendChild(el);
+        const track = el.track;
+        track.mode = 'hidden';
+        const cue = new VTTCue(0, 1, 'caption');
+        cue.id = 'undefined';
+        track.addCue(cue);
+        for (const [list, key, expected] of [[track.cues, 'getCueById', cue],
+                                             [video.textTracks, 'getTrackById', track]]) {
+            try { list[key](); return key + ' omitted'; }
+            catch (e) { if (!(e instanceof TypeError)) return key + ' type'; }
+            if (list[key](undefined) !== expected) return key + ' undefined';
+            const marker = {};
+            try { list[key]({toString() { throw marker; }}); return key + ' conversion'; }
+            catch (e) { if (e !== marker) return key + ' exception'; }
+            if (list[key]('missing') !== null) return key + ' miss';
+        }
+        return 'ok';
+    })()
+    "###,
+        )
+        .unwrap();
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn media_text_track_reflection_and_cue_list_indexing_match_wpt_edges() {
     let mut vm = new_storage_test_vm("https://media-text-track-wpt-edges.test/");
 
