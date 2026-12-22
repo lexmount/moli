@@ -784,11 +784,19 @@ pub fn dom_point_clone_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(bool, [f64; 4])> {
-    if !web_api_interfaces::DOMPointReadOnly::is_instance(scope, object) {
+    let instance = WebApiInstance::from_object(scope, object)?;
+    dom_point_clone_data_from_instance(scope, instance)
+}
+
+pub(crate) fn dom_point_clone_data_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<(bool, [f64; 4])> {
+    if !instance.implements(scope, web_api_interfaces::DOMPointReadOnly::DESCRIPTOR) {
         return None;
     }
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
-    let mutable = web_api_interfaces::DOMPoint::is_instance(scope, object);
+    let object = instance.target();
+    let mutable = instance.implements(scope, web_api_interfaces::DOMPoint::DESCRIPTOR);
     Some((
         mutable,
         [
@@ -1349,10 +1357,19 @@ pub fn dom_matrix_clone_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(bool, bool, [f64; DOM_MATRIX_COMPONENT_COUNT])> {
-    if !web_api_interfaces::DOMMatrixReadOnly::is_instance(scope, object) {
+    let instance = WebApiInstance::from_object(scope, object)?;
+    dom_matrix_clone_data_from_instance(scope, instance)
+}
+
+pub(crate) fn dom_matrix_clone_data_from_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: WebApiInstance<'s>,
+) -> Option<(bool, bool, [f64; DOM_MATRIX_COMPONENT_COUNT])> {
+    if !instance.implements(scope, web_api_interfaces::DOMMatrixReadOnly::DESCRIPTOR) {
         return None;
     }
-    let mutable = web_api_interfaces::DOMMatrix::is_instance(scope, object);
+    let object = instance.target();
+    let mutable = instance.implements(scope, web_api_interfaces::DOMMatrix::DESCRIPTOR);
     let is_2d = dom_matrix_is_2d(scope, object);
     let mut components = dom_matrix_components(scope, object);
     if is_2d {

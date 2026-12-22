@@ -68,7 +68,8 @@ impl v8::ValueSerializerImpl for IndexedDbStructuredCloneSerializer {
         object: v8::Local<'s, v8::Object>,
         serializer: &dyn v8::ValueSerializerHelper,
     ) -> Option<bool> {
-        match moli_webapi_declare::web_api_object_type(scope, object).map(|kind| kind.name()) {
+        let instance = moli_webapi_declare::WebApiInstance::from_object(scope, object);
+        match instance.map(|instance| instance.ty().name()) {
             Some("DOMException")
                 if write_dom_exception_payload(scope, object, serializer).is_some() =>
             {
@@ -83,7 +84,7 @@ impl v8::ValueSerializerImpl for IndexedDbStructuredCloneSerializer {
                 "DOMPoint" | "DOMPointReadOnly" | "DOMRect" | "DOMRectReadOnly" | "DOMQuad"
                 | "DOMMatrix" | "DOMMatrixReadOnly",
             ) => {
-                return write_geometry_clone_object(scope, object, serializer);
+                return write_geometry_clone_object(scope, instance?, serializer);
             }
             Some("WebTransportError") => {
                 if let Some(payload) = web_transport_error_clone_payload_from_object(scope, object)
