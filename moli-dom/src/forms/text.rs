@@ -144,21 +144,11 @@ fn integer_prefix_digits(value: &str) -> &str {
 }
 
 pub fn parse_html_integer_prefix(value: &str) -> Option<i32> {
-    let value = value.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
-    let mut chars = value.chars();
-    let (sign, rest) = match chars.next() {
-        Some('+') => (1_i64, chars.as_str()),
-        Some('-') => (-1_i64, chars.as_str()),
-        Some(_) => (1_i64, value),
-        None => return None,
-    };
-    let digits = rest
-        .chars()
-        .take_while(|ch| ch.is_ascii_digit())
-        .collect::<String>();
-    if digits.is_empty() {
-        return None;
-    }
-    let value = sign * digits.parse::<i64>().ok()?;
-    i32::try_from(value).ok()
+    let value = value.trim_ascii_start();
+    let sign_len = usize::from(value.starts_with(['+', '-']));
+    let digits = value[sign_len..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    value[..sign_len + digits].parse().ok()
 }

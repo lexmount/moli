@@ -15,7 +15,7 @@ pub(super) use self::misc::*;
 pub(super) use self::table::*;
 pub(super) use self::track::*;
 
-fn parse_i32_attribute_or(
+pub(super) fn parse_i32_attribute_or(
     runtime: &PageScriptHost,
     handle: DomHandle,
     name: &str,
