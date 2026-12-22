@@ -473,6 +473,15 @@ impl RendererResourceCompletionSender {
         )))
     }
 
+    pub(crate) fn send_resource_output(
+        &self,
+        wake: crate::network::interception_output::InterceptionOutputWake,
+    ) -> Result<(), RendererResourceCompletionRouteClosed> {
+        self.send_page_completion(|root_document| {
+            RendererPageResourceCompletion::resource_output(root_document, wake)
+        })
+    }
+
     pub(crate) fn send_async_subresource_event(
         &self,
         event: AsyncSubresourceFetchEvent,

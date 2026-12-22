@@ -40,6 +40,7 @@ pub(crate) enum RendererPageResourceTerminal {
     MainModulepreloadFetch {
         completion: Box<MainModulepreloadFetchCompletion>,
     },
+    ResourceOutput(crate::network::interception_output::InterceptionOutputWake),
     AsyncSubresource {
         event: Box<AsyncSubresourceFetchEvent>,
     },
@@ -157,6 +158,16 @@ impl RendererPageResourceCompletion {
             terminal: RendererPageResourceTerminal::MainModulepreloadFetch {
                 completion: Box::new(completion),
             },
+        }
+    }
+
+    pub(crate) fn resource_output(
+        root_document: RendererDocumentToken,
+        wake: crate::network::interception_output::InterceptionOutputWake,
+    ) -> Self {
+        Self {
+            root_document,
+            terminal: RendererPageResourceTerminal::ResourceOutput(wake),
         }
     }
 
@@ -310,6 +321,12 @@ impl RendererPageResourceCompletion {
                     completion.target(),
                 )
             }
+            RendererPageResourceTerminal::ResourceOutput(_) => {
+                RendererPageResourceCompletionOwner::async_subresource(
+                    self.root_document,
+                    crate::types::AsyncSubresourceFetchEventTarget::ObservedNetworkRecord,
+                )
+            }
             RendererPageResourceTerminal::AsyncSubresource { event } => {
                 RendererPageResourceCompletionOwner::async_subresource(
                     self.root_document,
@@ -391,7 +408,8 @@ impl RendererPageResourceCompletion {
             RendererPageResourceTerminal::MainModulepreloadFetch { .. } => {
                 RendererOwnerResourceActivitySource::ModuleGraphFetch
             }
-            RendererPageResourceTerminal::AsyncSubresource { .. } => {
+            RendererPageResourceTerminal::ResourceOutput(_)
+            | RendererPageResourceTerminal::AsyncSubresource { .. } => {
                 RendererOwnerResourceActivitySource::AsyncSubresource
             }
             RendererPageResourceTerminal::ChildClassicScript { .. } => {

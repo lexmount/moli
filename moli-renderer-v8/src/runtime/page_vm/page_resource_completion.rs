@@ -62,6 +62,9 @@ impl PageVm {
             RendererPageResourceTerminal::MainModulepreloadFetch { completion } => {
                 self.apply_main_modulepreload_fetch_terminal(source, owner, *completion)?
             }
+            RendererPageResourceTerminal::ResourceOutput(wake) => {
+                self.apply_resource_output(source, owner, wake)
+            }
             RendererPageResourceTerminal::AsyncSubresource { event } => {
                 self.apply_async_subresource_terminal(source, owner, *event)?
             }
