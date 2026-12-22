@@ -1359,21 +1359,45 @@ async fn websocket_cdp_parser_script_network_events_capture_response_body() {
 
 #[tokio::test]
 async fn websocket_cdp_parser_script_network_backlog_flushes_before_domcontentloaded() {
-    verify_parser_script_delivery(false).await;
+    verify_parser_script_delivery(ParserScriptFixture::Blocking, false).await;
 }
 
 #[tokio::test]
 async fn websocket_cdp_parser_script_network_completion_precedes_execution() {
-    verify_parser_script_delivery(true).await;
+    verify_parser_script_delivery(ParserScriptFixture::Blocking, true).await;
 }
 
-async fn verify_parser_script_delivery(observe_execution: bool) {
-    async fn page() -> impl IntoResponse {
+#[tokio::test]
+async fn websocket_cdp_defer_script_network_completion_precedes_execution() {
+    verify_parser_script_delivery(ParserScriptFixture::Defer, true).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_async_script_network_completion_precedes_execution() {
+    verify_parser_script_delivery(ParserScriptFixture::Async, true).await;
+}
+
+enum ParserScriptFixture {
+    Blocking,
+    Defer,
+    Async,
+}
+
+async fn verify_parser_script_delivery(fixture: ParserScriptFixture, observe_execution: bool) {
+    // Async scripts delay load but may execute after DOMContentLoaded.
+    let (attribute, boundary, page_event) = match fixture {
+        ParserScriptFixture::Blocking => ("", "DOMContentLoaded", "Page.domContentEventFired"),
+        ParserScriptFixture::Defer => ("defer", "DOMContentLoaded", "Page.domContentEventFired"),
+        ParserScriptFixture::Async => ("async", "load", "Page.loadEventFired"),
+    };
+    let page = move || async move {
         (
             [(axum::http::header::CONTENT_TYPE.as_str(), "text/html")],
-            r#"<!doctype html><html><head><script src="/script.js"></script></head><body>network-before-dcl</body></html>"#,
+            format!(
+                r#"<!doctype html><html><head><script {attribute} src="/script.js"></script></head><body></body></html>"#
+            ),
         )
-    }
+    };
 
     let source = if observe_execution {
         r#"console.log("parser-script-ran");"#
@@ -1453,31 +1477,31 @@ async fn verify_parser_script_delivery(observe_execution: bool) {
         .and_then(|message| message["result"]["loaderId"].as_str())
         .unwrap_or_else(|| panic!("Page.navigate should return a loader ID: {messages:#?}"))
         .to_owned();
-    let is_navigation_dcl = |message: &serde_json::Value| {
+    let is_boundary = |message: &serde_json::Value| {
         message["sessionId"] == json!(target.session_id)
             && message["method"] == "Page.lifecycleEvent"
             && message["params"]["loaderId"] == loader_id
-            && message["params"]["name"] == "DOMContentLoaded"
+            && message["params"]["name"] == boundary
     };
-    if !messages.iter().any(is_navigation_dcl) {
-        messages.extend(recv_until_match(&mut socket, is_navigation_dcl).await);
+    if !messages.iter().any(is_boundary) {
+        messages.extend(recv_until_match(&mut socket, is_boundary).await);
     }
 
     // Both events carry the same timestamp. Use the loader-scoped marker
     // to identify the matching Page.domContentEventFired in the stream.
-    let dcl_marker_index = messages
+    let marker_index = messages
         .iter()
-        .position(is_navigation_dcl)
-        .expect("navigation DCL");
-    let dcl_timestamp = &messages[dcl_marker_index]["params"]["timestamp"];
-    let dcl_index = messages
+        .position(is_boundary)
+        .expect("navigation lifecycle boundary");
+    let boundary_timestamp = &messages[marker_index]["params"]["timestamp"];
+    let boundary_index = messages
         .iter()
         .position(|message| {
             message["sessionId"] == json!(target.session_id)
-                && message["method"] == "Page.domContentEventFired"
-                && &message["params"]["timestamp"] == dcl_timestamp
+                && message["method"] == page_event
+                && &message["params"]["timestamp"] == boundary_timestamp
         })
-        .unwrap_or_else(|| panic!("navigation Page.domContentEventFired missing: {messages:#?}"));
+        .unwrap_or_else(|| panic!("navigation {page_event} missing: {messages:#?}"));
     let script_request = messages
         .iter()
         .position(|message| {
@@ -1486,7 +1510,7 @@ async fn verify_parser_script_delivery(observe_execution: bool) {
                 && message["params"]["type"] == json!("Script")
                 && message["params"]["request"]["url"] == json!(script_url)
         })
-        .expect("parser script requestWillBeSent should be emitted before DCL");
+        .unwrap_or_else(|| panic!("missing script request before {boundary}"));
     let script_request_id = messages[script_request]["params"]["requestId"]
         .as_str()
         .expect("script request id")
@@ -1499,7 +1523,9 @@ async fn verify_parser_script_delivery(observe_execution: bool) {
                 && message["params"]["type"] == json!("Script")
                 && message["params"]["requestId"] == json!(script_request_id)
         })
-        .unwrap_or_else(|| panic!("parser script responseReceived missing at DCL: {messages:#?}"));
+        .unwrap_or_else(|| {
+            panic!("parser script responseReceived missing at {boundary}: {messages:#?}")
+        });
     let script_finished = messages
         .iter()
         .position(|message| {
@@ -1507,13 +1533,15 @@ async fn verify_parser_script_delivery(observe_execution: bool) {
                 && message["method"] == json!("Network.loadingFinished")
                 && message["params"]["requestId"] == json!(script_request_id)
         })
-        .unwrap_or_else(|| panic!("parser script loadingFinished missing at DCL: {messages:#?}"));
+        .unwrap_or_else(|| {
+            panic!("parser script loadingFinished missing at {boundary}: {messages:#?}")
+        });
 
     assert!(
         script_request < script_response
             && script_response < script_finished
-            && script_finished < dcl_index,
-        "parser script Network sequence must complete before DCL {messages:#?}"
+            && script_finished < boundary_index,
+        "parser script Network sequence must complete before {boundary} {messages:#?}"
     );
     if observe_execution {
         let script_ran = messages
@@ -1523,17 +1551,19 @@ async fn verify_parser_script_delivery(observe_execution: bool) {
                     && message["method"] == "Runtime.consoleAPICalled"
                     && message["params"]["args"][0]["value"] == "parser-script-ran"
             })
-            .unwrap_or_else(|| panic!("missing parser script console event at DCL {messages:#?}"));
+            .unwrap_or_else(|| {
+                panic!("missing parser script console event at {boundary} {messages:#?}")
+            });
         assert!(
-            script_finished < script_ran && script_ran < dcl_index,
-            "Network completion must precede parser script execution and DCL {messages:#?}"
+            script_finished < script_ran && script_ran < boundary_index,
+            "Network completion must precede parser script execution and {boundary} {messages:#?}"
         );
         let response = send_cdp_command(
             &mut socket,
             41,
             "Page.getResourceContent",
             Some(&target.session_id),
-            json!({"frameId": messages[dcl_marker_index]["params"]["frameId"], "url": script_url}),
+            json!({"frameId": messages[marker_index]["params"]["frameId"], "url": script_url}),
         )
         .await;
         let result = response

@@ -1151,19 +1151,9 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
                     self.buffered_document_preloads
                         .shared_preload_for_script(&script)
                 };
-                if script.kind != crate::types::ScriptKind::Module
-                    && let Some(applied) = self
-                        .buffered_document_preloads
-                        .apply_preloaded_source_to_script_if_available(&mut script, false)
-                        .await
-                    && let Some(network_result) = applied.network_result.as_deref()
-                {
-                    page_vm.vm_mut().record_script_resource_timing(
-                        script.initiator_url.clone(),
-                        script.url.clone(),
-                        network_result,
-                    );
-                }
+                // Keep a deferred classic external until its source completion
+                // reaches the renderer. Even an already downloaded preload can
+                // still have its Network output waiting in the same FIFO.
                 bind_parser_owned_script_handle(page_vm, &mut script);
                 let _ = page_vm
                     .vm_mut()
