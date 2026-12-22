@@ -1477,8 +1477,10 @@ pub(super) fn svg_angle_getter<'s>(
         "unitType" => {
             rv.set(v8::Integer::new_from_unsigned(scope, svg_angle_unit_type(value.unit)).into())
         }
-        "value" => rv.set(v8::Number::new(scope, value.degrees()).into()),
-        "valueInSpecifiedUnits" => rv.set(v8::Number::new(scope, value.specified).into()),
+        "value" => rv.set(v8::Number::new(scope, f64::from(value.degrees_as_float())).into()),
+        "valueInSpecifiedUnits" => {
+            rv.set(v8::Number::new(scope, f64::from(value.specified)).into())
+        }
         "valueAsString" if value.unit == Some(SvgAngleUnit::Turns) => {
             rv.set(v8str(scope, "0").into())
         }
@@ -1527,7 +1529,7 @@ pub(super) fn svg_angle_setter<'s>(
     }
     match name {
         "value" | "valueInSpecifiedUnits" => {
-            let value = match webidl::convert::<webidl::Double>(
+            let value = match webidl::convert::<webidl::Float>(
                 scope,
                 args.get(0),
                 webidl::Context::member("SVGAngle", name),
@@ -1539,11 +1541,11 @@ pub(super) fn svg_angle_setter<'s>(
                 }
             };
             let mut parsed = svg_angle_value(scope, angle);
-            parsed.specified = if name == "value" {
-                value / parsed.degrees_per_unit()
+            if name == "value" {
+                parsed.set_degrees(f64::from(value));
             } else {
-                value
-            };
+                parsed.specified = value;
+            }
             set_svg_angle_value(scope, angle, SvgMarkerOrient::Angle(parsed));
         }
         "valueAsString" => {
@@ -3496,7 +3498,7 @@ pub(super) fn svg_angle_convert_to_specified_units_callback<'s>(
         unit: svg_angle_unit(unit_type),
         specified: 0.0,
     };
-    value.specified = svg_angle_value(scope, angle).degrees() / value.degrees_per_unit();
+    value.set_degrees(svg_angle_value(scope, angle).degrees());
     set_svg_angle_value(scope, angle, SvgMarkerOrient::Angle(value));
     rv.set_undefined();
 }
